@@ -11,7 +11,7 @@ import { channel } from '../../../../operator.mjs'
 
 const { HOME, NAME } = process.env
 const fixture = HOME && isAbsolute(HOME) &&
-  /^hafatv-launch-pipe-(focused|waiting|node-cutoff|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
+  /^hafatv-launch-pipe-(focused|waiting|node-cutoff|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
 assert(fixture && NAME === 'launcher.example.test')
 const mode = fixture[1]
 const factory = mode === 'legacy' ? trials.integratedHandoffTrial : trials.supervisedHandoffTrial
@@ -34,6 +34,8 @@ const store = {
   async save(value) {
     await disk.save(value)
     committed = structuredClone(value)
+    // Expire only the first opening, once its reservation is on disk.
+    if (mode === 'pregrant' && value.unresolved?.reason === 'pending' && now === 0) now = 10_000
   }
 }
 

@@ -51,6 +51,10 @@ public struct OperatorMachine: Sendable {
     /// A launch that may have reached the TV without a Match or a proven non-dispatch.
     public var unresolvedLaunch: Bool { launch == .pending || launch == .accepted }
 
+    var awaitingGrant: Bool {
+        supervised && (sent?.action == .start || sent?.action == .relaunch)
+    }
+
     var clearingNonDispatch: Bool { reported == .launchNotSent }
 
     /// A violation leaves the machine unchanged. The caller must stop the host.
@@ -67,8 +71,8 @@ public struct OperatorMachine: Sendable {
             guard event == nil else { throw .unsolicited }
         case .launchPending:
             // Once, as the direct reply to this Mac's Start or Relaunch, and only with an injected launcher.
-            guard supervised, event != nil, windowKind == .opening, deadline != nil,
-                  sent?.action == .start || sent?.action == .relaunch else { throw .unsolicited }
+            guard awaitingGrant, event != nil, windowKind == .opening,
+                  let deadline, now < deadline else { throw .unsolicited }
         case .waiting, .comparing:
             // No automatic start. A screen session needs a Start or Relaunch from this Mac.
             guard event != nil, windowKind == .opening, deadline != nil else { throw .unsolicited }
@@ -114,7 +118,7 @@ public struct OperatorMachine: Sendable {
         switch next.state {
         case .launchPending: launch = .pending
         case .waiting, .comparing: if launch == .pending { launch = .accepted }
-        case .ended: launch = launch == .pending ? .notSent : nil
+        case .ended: launch = awaitingGrant || launch == .pending ? .notSent : nil
         // Stop still reports the unresolved launch. Node keeps its journal entry.
         case .failed: break
         default: launch = nil
@@ -200,7 +204,9 @@ public struct OperatorMachine: Sendable {
     // A timely non-dispatch report leaves only journal cleanup. No launch
     // or Match can occur while we wait for ended, warning or failed.
     func openingTimedOut(at now: Instant) -> Bool {
-        guard windowKind == .opening, reported != .launchNotSent, let deadline,
+        // Before a supervised grant, the host may still be clearing an unsent
+        // attempt. Keep the pipe open for that outcome. receive rejects late grants.
+        guard !awaitingGrant, windowKind == .opening, !clearingNonDispatch, let deadline,
               sent?.action == .start || sent?.action == .relaunch || state == .launchPending else { return false }
         return now >= deadline
     }

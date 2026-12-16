@@ -74,6 +74,6 @@ Run `node --test MacPairing/build-operator.test.mjs` to verify the packaging pat
 
 ## Offline launcher callback
 
-Only tests inject a launch callback into `OperatorSession`. The callback runs once per new `launchPending` revision after a local Start or Relaunch. The session checks the original ten-second deadline before invoking the callback and again before reporting its result. An accepted request still needs an explicit Match.
+Only tests inject a launch callback into `OperatorSession`. The callback runs once per new `launchPending` revision after a local Start or Relaunch. The session checks the original ten-second deadline before invoking the callback and again before reporting its result. An accepted request still needs an explicit Match. At ten seconds the Mac refuses new grants and Match. If the host is still clearing an opening it never granted, the Mac waits for that result with Stop available. A successful clear shows Launcher unavailable and permits an explicit Relaunch.
 
 Stop invalidates the session, cancels the callback and closes the child. The session waits for the callback to return before allowing another Start. Any future transport must bound its own work and respond to cancellation, since a callback that never returns would also prevent Quit from finishing.

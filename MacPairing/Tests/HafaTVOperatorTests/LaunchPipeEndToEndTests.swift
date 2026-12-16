@@ -37,6 +37,30 @@ struct LaunchPipeEndToEndTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func preGrantExpiryAllowsManualRelaunch(tickFirst: Bool) async throws {
+        try await withLaunchHome(.pregrant) { home in
+            try await withLaunchPipe(home) { pipe in
+                // Deliver the actual terminal line at the local cutoff, with or without a prior tick.
+                pipe.host.beforeEnded = { [weak session = pipe.session, clock = pipe.clock] in
+                    clock.advance(.seconds(10))
+                    if tickFirst { session?.tick() }
+                }
+                try #require(await launchUntil { pipe.session.phase == .stopped || pipe.session.machine.state == .ended })
+                try #require(pipe.session.phase == .running)
+                #expect(pipe.host.events.map(\.state) == [.idle, .ended])
+                #expect(pipe.launch.calls == 0 && pipe.host.resultWrites.isEmpty)
+                #expect(try !hasUnresolvedLaunch(home))
+                #expect(Copy(session: pipe.session).headline == "Launcher unavailable")
+                #expect(!pipe.session.allows(.start) && !pipe.session.allows(.match))
+                try #require(pipe.session.allows(.relaunch))
+                pipe.session.perform(.relaunch)
+                let pending = try await pipe.launchPending(call: 1)
+                try await pipe.acceptAndMatch(pending)
+            }
+        }
+    }
+
     @Test @MainActor func definitelyUnsentRequiresASeparateRelaunch() async throws {
         try await withLaunchHome(.focused) { home in
             try await withLaunchPipe(home) { pipe in
@@ -186,7 +210,7 @@ struct LaunchPipeEndToEndTests {
 }
 
 enum LaunchFixture: String {
-    case focused, waiting, legacy
+    case focused, waiting, legacy, pregrant
     case nodeCutoff = "node-cutoff"
 }
 
@@ -234,14 +258,19 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var sent: [Data] = []
     private var received: [HostOutput] = []
+    @MainActor var beforeEnded: (() -> Void)?
 
     init(_ configuration: HostConfiguration) { process = HostProcess(configuration) }
 
     func launch() throws -> AsyncStream<HostOutput> {
         let inner = try process.launch()
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
-        Task {
+        Task { @MainActor in
             for await output in inner {
+                if case .line(let data) = output, (try? HostEvent(line: data))?.state == .ended {
+                    beforeEnded?()
+                    beforeEnded = nil
+                }
                 lock.withLock { received.append(output) }
                 continuation.yield(output)
             }

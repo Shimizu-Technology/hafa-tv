@@ -477,3 +477,21 @@ func invalidatedHostCancelsPendingLauncher(_ state: String) async throws {
     #expect(host.sent.last == "{\"action\":\"relaunch\",\"revision\":3}\n")
     await session.stop()
 }
+
+@MainActor @Test(arguments: [false, true])
+func grantAtCutoffCannotLaunch(tickFirst: Bool) async throws {
+    let (session, host, launcher, clock) = make()
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    clock.value += .seconds(10)
+    if tickFirst { session.tick() }
+    #expect(session.phase == .running && session.allows(.stop))
+    #expect(!session.allows(.relaunch) && !session.allows(.match))
+    session.handle(.line(Data(#"{"revision":1,"state":"launchPending"}"#.utf8)))
+    try await drain()
+    #expect(launcher.calls == 0)
+    launcher.reply(.uncertain)
+    await session.stop()
+    #expect(session.notice == .violation)
+}

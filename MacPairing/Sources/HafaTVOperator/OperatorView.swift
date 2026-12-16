@@ -312,6 +312,9 @@ struct Copy {
         case (_, nil):
             (symbol, tint, headline, detail) = ("power", .secondary, "Host stopped",
                 "Press Home on the remote and confirm Vizio Home is showing. Press Start and wait for this window to say “Waiting for the TV screen”.")
+        case (.running, _) where session.machine.awaitingGrant:
+            (symbol, tint, headline, detail) = ("clock", .secondary, "Waiting for the host",
+                "The host is preparing the simulated launch or saving its result. Stop is available.")
         case (_, .idle?):
             (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
                 "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
