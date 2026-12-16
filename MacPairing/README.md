@@ -16,3 +16,13 @@ macOS library for issue 4. It includes foreground Bonjour discovery and a pairin
 On December 16, 2026, Swift 6.3.3 on arm64 macOS built this draft and passed the original nine Swift Testing cases using swift test with a disposable scratch directory. The tests use synthetic identities, mock channels and a memory store. They inspect Keychain request dictionaries without making any Security framework store calls. Tests cover record scope, malformed input, changed identity and pin, cancellation and refusal, transient outage versus explicit rejection, independent pairings, storage failure, Forget during validation, Stop during validation and Stop during PIN entry.
 
 Run `swift test --package-path MacPairing` from the repository root. The additional tests use synthetic Bonjour results, a fake transport and request construction checks. They do not browse the LAN, perform TLS handshakes or pair with a TV. Live certificate, pairing, cancellation and saved credential behavior still require the integrated Mac and Vizio test.
+
+## Pairing preview
+
+Run `MacPairing/build-operator.sh --paired` from the repository root to package the separate ad hoc signed preview. It opens with **Pairing is off**. The app sets authorization to false in source. No environment variable or web request can enable it. The default build still contains only the rehearsal. Neither build can launch a TV app.
+
+The pairing flow requires an explicit search, selection, inspection and confirmation. Only a verified selection supplies the rehearsal's TV address. The PIN and pairing credential stay on the Mac side of the child process boundary. Changing windows cancels unfinished pairing and leaves a verified connection available. Stop, mismatch, window close and quit end the rehearsal before closing the pairing. Forget requires confirmation and waits for the rehearsal to stop before removing the selected local record. It cannot remove the TV's own pairing entry.
+
+Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing` with Node 22.13 or later. The optional pipe test uses a temporary home directory, real child processes and a synthetic signed viewer. It covers slow startup, duplicate selection, interrupted relaunch and recovery across restarts without a listener. CI enables this test.
+
+Live use still needs a signed build with Keychain access, exclusive host ownership before pairing, local network permission and the integrated hardware check. The window layout and VoiceOver remain unverified on the Mac.

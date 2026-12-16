@@ -1,12 +1,16 @@
 import AppKit
-import HafaTVOperator
 import SwiftUI
 
-struct OperatorView: View {
+public struct OperatorView: View {
+    private let stop: () -> Void
+    public init(session: OperatorSession, onStop: (() -> Void)? = nil) {
+        self.session = session
+        self.stop = onStop ?? { session.perform(.stop) }
+    }
     @ObservedObject var session: OperatorSession
     @State private var confirmingAcknowledge = false
 
-    var body: some View {
+    public var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let now = ContinuousClock.now
             VStack(alignment: .leading, spacing: 20) {
@@ -16,7 +20,7 @@ struct OperatorView: View {
                     ComparisonPanel(comparison: comparison,
                                     canMatch: session.allows(.match),
                                     match: { session.perform(.match) },
-                                    mismatch: { session.perform(.stop) })
+                                    mismatch: { stop() })
                 }
                 if let remaining = session.machine.remaining(at: now) {
                     Countdown(remaining: remaining)
@@ -51,7 +55,7 @@ struct OperatorView: View {
         HStack(spacing: 12) {
             Button("Start") { session.perform(.start) }
                 .disabled(!session.allows(.start))
-                .help("Starts a fresh host and one launcher session. Open the launcher on the TV right after.")
+                .help("Starts a fresh host and one launcher session. Wait for “Waiting for the TV screen” before opening the launcher.")
             Button("Relaunch") { session.perform(.relaunch) }
                 .disabled(!session.allows(.relaunch))
                 .help("Ends the old screen's authority and opens a fresh session.")
@@ -60,7 +64,7 @@ struct OperatorView: View {
                     .disabled(!session.allows(.acknowledge))
             }
             Spacer()
-            Button(role: .destructive) { session.perform(.stop) } label: {
+            Button(role: .destructive) { stop() } label: {
                 Label("Stop", systemImage: "stop.fill")
             }
             .keyboardShortcut(.cancelAction)

@@ -1,0 +1,268 @@
+import AppKit
+import SwiftUI
+
+/// Native pairing section for the operator window. Nothing starts until the operator presses Search.
+/// Leaving the window or the foreground ends unverified work; closing the panel stops everything.
+public struct PairingPanel: View {
+    @ObservedObject var model: PairingModel
+
+    public init(model: PairingModel) { self.model = model }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("TV pairing", systemImage: "link")
+                .font(.headline)
+            PairingStatus(copy: PairingCopy(model: model))
+            switch model.step {
+            case .choosing:
+                CandidateList(model: model)
+            case .confirming, .checkingSaved, .notPaired, .verified, .needsForget:
+                if let tv = model.inspected { InspectedRow(tv: tv) }
+            case .enteringPIN, .verifying:
+                PINEntry(model: model)
+            default:
+                EmptyView()
+            }
+            if let notice = model.notice {
+                Label(PairingCopy.text(notice), systemImage: "info.circle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .onDisappear { Task { await model.stop() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            Task { await model.deactivate() }
+        }
+        .onChange(of: model.step) { _ in announce(PairingCopy(model: model).headline) }
+        .confirmationDialog("Forget this TV on this Mac?", isPresented: Binding(
+            get: { model.confirmingForget },
+            set: { if !$0 { model.dismissForget() } })) {
+            Button("Forget", role: .destructive) { model.forget(confirmed: true) }
+            Button("Cancel", role: .cancel) { model.dismissForget() }
+        } message: {
+            Text("This removes the saved pairing from this Mac only. The TV may still list Hafa TV. Using this TV again needs a new PIN.")
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        HStack(spacing: 12) {
+            switch model.step {
+            case .idle, .choosing:
+                Button("Search for TVs") { model.search() }
+                    .disabled(!model.canSearch)
+                    .help("Looks for TVs on this network for a few seconds. Nothing is sent to a TV.")
+                if model.step == .choosing {
+                    Button("Check this TV") { model.inspect() }
+                        .disabled(!model.canInspect)
+                }
+            case .confirming:
+                Button("This is the TV") { model.confirm() }
+                    .buttonStyle(.borderedProminent)
+                    .help("Uses a saved pairing if this Mac has one. Otherwise asks before pairing.")
+            case .notPaired:
+                Button("Pair with PIN") { model.pair() }
+                    .buttonStyle(.borderedProminent)
+                    .help("The TV shows a 4-digit PIN. Type it here.")
+            default:
+                EmptyView()
+            }
+            Spacer()
+            if model.canForget {
+                Button("Forget…", role: .destructive) { model.requestForget() }
+            }
+            if model.canCancel {
+                Button("Cancel") { Task { await model.cancel() } }
+            }
+            if model.step == .verified {
+                Button(role: .destructive) { Task { await model.stop() } } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+                .help("Closes the connection to the TV. The saved pairing stays on this Mac.")
+            }
+        }
+        .controlSize(.large)
+    }
+
+    private func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text,
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+}
+
+private struct PairingStatus: View {
+    let copy: PairingCopy
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            if copy.busy {
+                ProgressView().controlSize(.small).frame(width: 28)
+            } else {
+                Image(systemName: copy.symbol)
+                    .font(.title2)
+                    .foregroundStyle(copy.tint)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(copy.headline).font(.title3.weight(.semibold))
+                Text(copy.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct CandidateList: View {
+    @ObservedObject var model: PairingModel
+
+    var body: some View {
+        List(selection: Binding(get: { model.selection }, set: { model.select($0) })) {
+            ForEach(Array(model.candidates.enumerated()), id: \.element.id) { index, tv in
+                Text("TV \(index + 1) · \(tv.address)")
+                    .privacySensitive()
+                    .tag(tv.id)
+            }
+        }
+        .frame(minHeight: 72, maxHeight: 160)
+        .accessibilityLabel("TVs found")
+    }
+}
+
+private struct InspectedRow: View {
+    let tv: InspectedTV
+
+    var body: some View {
+        Label("Vizio \(tv.model) at \(tv.tv.address)", systemImage: "tv")
+            .privacySensitive()
+            .textSelection(.disabled)
+    }
+}
+
+/// The digits live only in this view's state and leave it once, on Pair.
+private struct PINEntry: View {
+    @ObservedObject var model: PairingModel
+    @State private var digits = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SecureField("4-digit PIN", text: $digits)
+                .textContentType(.oneTimeCode)
+                .privacySensitive()
+                .frame(width: 140)
+                .focused($focused)
+                .disabled(model.step != .enteringPIN)
+                .onChange(of: digits) { value in
+                    let clean = String(value.filter(\.isASCII).filter(\.isNumber).prefix(4))
+                    if clean != value { digits = clean }
+                }
+                .onSubmit(submit)
+            Button("Pair", action: submit)
+                .buttonStyle(.borderedProminent)
+                .disabled(model.step != .enteringPIN || digits.count != 4)
+        }
+        .onAppear { focused = true }
+        .onDisappear { digits = "" }
+    }
+
+    private func submit() {
+        let entered = digits
+        digits = ""
+        model.submitPIN(entered)
+    }
+}
+
+/// Fixed wording for every step. Nothing from the TV or the operator is interpolated here.
+struct PairingCopy {
+    let symbol: String
+    let tint: Color
+    let headline: String
+    let detail: String
+    let busy: Bool
+
+    @MainActor
+    init(model: PairingModel) {
+        var busy = false
+        switch model.step {
+        case .off:
+            (symbol, tint, headline, detail) = ("lock", .secondary, "Pairing is off",
+                "This build cannot pair with a TV. The rehearsal works without it.")
+        case .idle:
+            (symbol, tint, headline, detail) = ("tv", .secondary, "No TV selected",
+                "Turn on the TV, then press Search for TVs.")
+        case .searching:
+            busy = true
+            (symbol, tint, headline, detail) = ("magnifyingglass", .secondary, "Searching…",
+                "Looking for TVs on this network.")
+        case .choosing:
+            (symbol, tint, headline, detail) = ("list.bullet", .accentColor, "Choose your TV",
+                "Select the TV in front of you, then press Check this TV.")
+        case .inspecting:
+            busy = true
+            (symbol, tint, headline, detail) = ("checkmark.shield", .secondary, "Checking the TV…",
+                "Checking the TV model and certificate without a saved credential.")
+        case .confirming:
+            (symbol, tint, headline, detail) = ("questionmark.circle", .accentColor, "Is this your TV?",
+                "Press This is the TV only if this is the set in front of you.")
+        case .checkingSaved:
+            busy = true
+            (symbol, tint, headline, detail) = ("key", .secondary, "Checking for a saved pairing…",
+                "Checking identity and the saved pairing on this Mac.")
+        case .notPaired:
+            (symbol, tint, headline, detail) = ("link.badge.plus", .accentColor, "Not paired yet",
+                "Press Pair with PIN. The TV will show a 4-digit PIN.")
+        case .requestingPIN:
+            busy = true
+            (symbol, tint, headline, detail) = ("tv", .secondary, "Asking the TV for a PIN…",
+                "A PIN should appear on the TV in a moment.")
+        case .enteringPIN:
+            (symbol, tint, headline, detail) = ("number", .accentColor, "Type the PIN from the TV",
+                "Enter the 4 digits shown on the TV and press Pair. Cancel stops pairing.")
+        case .verifying:
+            busy = true
+            (symbol, tint, headline, detail) = ("hourglass", .secondary, "Pairing…",
+                "Waiting for the TV to accept the PIN.")
+        case .verified:
+            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "TV identity checked",
+                "This rehearsal cannot launch apps. Stop ends the rehearsal and closes the TV connection.")
+        case .needsForget:
+            (symbol, tint, headline, detail) = ("exclamationmark.triangle.fill", .orange, "Pairing blocked",
+                "Use Forget, then pair again with a new PIN.")
+        case .forgetting:
+            busy = true
+            (symbol, tint, headline, detail) = ("trash", .secondary, "Forgetting…",
+                "Removing the saved pairing from this Mac.")
+        case .stopping:
+            busy = true
+            (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
+                "Closing the connection to the TV.")
+        }
+        self.busy = busy
+    }
+
+    static func text(_ notice: PairingNotice) -> String {
+        switch notice {
+        case .noneFound: "No TVs found. Check the TV is on and on this network, then search again."
+        case .searchFailed: "Search failed. Check that this Mac may use the local network, then search again."
+        case .unreachable: "Couldn't reach the TV. Nothing was saved. Search again when it's on."
+        case .busy: "Another pairing step was still running. Try again."
+        case .unverified: "Couldn't verify this TV's identity or model. No pairing was attempted."
+        case .changedIdentity: "This TV's identity or certificate changed. The saved pairing wasn't used. Forget it, then pair again."
+        case .pinRejected: "The TV didn't accept that PIN. Nothing was saved. Press Pair with PIN for a new one."
+        case .wrongPIN: "Enter exactly 4 digits."
+        case .noLongerAccepted: "The saved pairing was rejected or its check was interrupted. Forget it, then pair again."
+        case .storageUnavailable: "This Mac couldn't read or save the pairing. Check the saved pairing before continuing."
+        case .cancelled: "Pairing cancelled. Nothing was saved."
+        case .stopped: "Pairing stopped. The connection to the TV is closed."
+        case .deactivated: "Pairing stopped because this window left the foreground. Search again to continue."
+        case .forgotten: "Forgotten on this Mac. The TV may still list Hafa TV."
+        case .deletionFailed: "Couldn't remove the saved pairing from this Mac. Removal could not be confirmed. Try Forget again."
+        }
+    }
+}

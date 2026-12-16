@@ -1,0 +1,114 @@
+import Foundation
+import HafaTVPairing
+
+/// One discovery result shown to the operator. Lives in memory only.
+public struct DiscoveredTV: Identifiable, Hashable, Sendable, PrivateValue {
+    public let id: Int
+    public let address: String
+    public let port: Int
+
+    public init(id: Int, address: String, port: Int) {
+        self.id = id
+        self.address = address
+        self.port = port
+    }
+}
+
+/// A discovery result whose identity the adapter has read over a pinned connection.
+/// The Target and certificate pin stay inside the adapter. Only the model name is shown.
+public struct InspectedTV: Hashable, Sendable, PrivateValue {
+    public let id: UUID
+    public let tv: DiscoveredTV
+    public let model: String
+
+    public init(id: UUID = UUID(), tv: DiscoveredTV, model: String) {
+        self.id = id
+        self.tv = tv
+        self.model = model
+    }
+}
+
+/// The model talks to discovery and pairing only through this seam.
+/// Every method runs on deliberate operator input. Nothing here sends a TV command.
+@MainActor
+public protocol PairingAdapter: AnyObject {
+    func search() async throws -> [DiscoveredTV]
+    func inspect(_ tv: DiscoveredTV) async throws -> InspectedTV
+    /// Reuse a saved pairing. Throws missingPairing when this Mac has none for the TV.
+    func resume(_ tv: InspectedTV) async throws
+    func pair(_ tv: InspectedTV, confirmed: Bool, pin: @escaping @Sendable () async throws -> PIN) async throws
+    /// Idempotent. Ends discovery, closes the peer and drops every candidate.
+    func stop() async
+    /// Local removal only. Closes the peer first.
+    func forget(_ tv: InspectedTV) async throws
+}
+
+/// Production adapter over the existing discovery, candidate and coordinator.
+@MainActor
+public final class VizioPairingAdapter: PairingAdapter {
+    private let discovery: VizioDiscovery
+    private let coordinator: PairingCoordinator
+    private var found: [DiscoveredTV] = []
+    private var inspected: (id: UUID, candidate: PairingCandidate)?
+
+    /// Use one coordinator for the lifetime of the exclusive supervisor lock.
+    public init(discovery: VizioDiscovery = VizioDiscovery(), coordinator: PairingCoordinator) {
+        self.discovery = discovery
+        self.coordinator = coordinator
+    }
+
+    public func search() async throws -> [DiscoveredTV] {
+        inspected = nil
+        found = []
+        let results = try await discovery.search()
+        found = results.enumerated().map {
+            DiscoveredTV(id: $0.offset, address: $0.element.address, port: Int($0.element.port))
+        }
+        return found
+    }
+
+    /// Only an address this adapter just discovered can be inspected.
+    public func inspect(_ tv: DiscoveredTV) async throws -> InspectedTV {
+        guard found.contains(tv) else { throw PairingFailure.reconfirmDevice }
+        inspected = nil
+        let candidate = try await PairingCandidate.inspect(address: tv.address, port: tv.port)
+        try Task.checkCancellation()
+        guard found.contains(tv) else { throw PairingFailure.cancelled }
+        let result = InspectedTV(tv: tv, model: candidate.target.model)
+        inspected = (result.id, candidate)
+        return result
+    }
+
+    public func resume(_ tv: InspectedTV) async throws {
+        let candidate = try current(tv)
+        try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel())
+    }
+
+    public func pair(_ tv: InspectedTV, confirmed: Bool,
+                     pin: @escaping @Sendable () async throws -> PIN) async throws {
+        let candidate = try current(tv)
+        try await coordinator.pair(selected: candidate.target, confirmed: confirmed,
+                                   peer: candidate.openChannel(), pin: pin)
+    }
+
+    public func stop() async {
+        discovery.stop()
+        found = []
+        inspected = nil
+        await coordinator.stop()
+    }
+
+    public func forget(_ tv: InspectedTV) async throws {
+        let candidate = try current(tv)
+        discovery.stop()
+        found = []
+        // Keep the inspected TV after a deletion failure so the operator can retry Forget.
+        try await coordinator.forget(selected: candidate.target)
+        inspected = nil
+    }
+
+    private func current(_ tv: InspectedTV) throws -> PairingCandidate {
+        guard let inspected, inspected.id == tv.id else { throw PairingFailure.reconfirmDevice }
+        return inspected.candidate
+    }
+}
