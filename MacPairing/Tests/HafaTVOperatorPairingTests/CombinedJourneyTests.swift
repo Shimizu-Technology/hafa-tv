@@ -4,11 +4,11 @@ import HafaTVPairing
 import Testing
 @testable import HafaTVOperatorPairing
 
-private let journeyNode = ProcessInfo.processInfo.environment["HAFATV_E2E_NODE"]
+let journeyNode = ProcessInfo.processInfo.environment["HAFATV_E2E_NODE"]
 
 // Documentation-range addresses and a synthetic PIN only.
 private let journeyTV = DiscoveredTV(id: 0, address: "192.0.2.20", port: 7345)
-private let journeyPIN = "0000"
+let journeyPIN = "0000"
 
 /// Opt in with HAFATV_E2E_NODE set to an absolute path to Node 22.13 or later.
 /// The real PairingModel hands a verified endpoint to a real OperatorSession whose
@@ -160,9 +160,32 @@ struct CombinedJourneyTests {
 
 // MARK: Fixtures
 
+typealias JourneyLaunch = @MainActor @Sendable () async -> LauncherReply
+
+/// The journey's pairing seam. A rehearsal session calls `launcher` once per launchPending.
+@MainActor
+protocol JourneyPairing: PairingAdapter {
+    var calls: [String] { get set }
+    var saved: Bool { get }
+    func launcher(probe: JourneyProbe) -> JourneyLaunch
+}
+
+extension JourneyPairing {
+    func launcher(probe: JourneyProbe) -> JourneyLaunch { { await probe.open() } }
+}
+
+/// How the host reports one coordinator dispatch to the session. Only notSent proves nothing left the Mac.
+func journeyReply(_ dispatch: LauncherDispatch) -> LauncherReply {
+    switch dispatch {
+    case .acceptedByTV: .accepted
+    case .notSent: .notSent
+    case .uncertain, .pairingRejected: .uncertain
+    }
+}
+
 /// Discovery and pairing without a network. A saved pairing lives in memory only.
 @MainActor
-private final class JourneyAdapter: PairingAdapter {
+private final class JourneyAdapter: JourneyPairing {
     var calls: [String] = []
     private(set) var saved = true
 
@@ -197,28 +220,41 @@ private final class JourneyAdapter: PairingAdapter {
 }
 
 @MainActor
-private final class JourneyClock {
+final class JourneyClock {
     private(set) var now = ContinuousClock.now
     func advance(_ duration: Duration) { now += duration }
 }
 
-/// One answer per launchPending. A cancelled call returns uncertain, which the session must drop.
+/// One answer per launchPending. A cancelled call returns `late`, which the session must drop.
 @MainActor
-private final class JourneyProbe {
+final class JourneyProbe {
     private(set) var calls = 0
-    private var pending: [Int: CheckedContinuation<LauncherReply, Never>] = [:]
+    var late = LauncherDispatch.uncertain
+    private var pending: [Int: CheckedContinuation<LauncherDispatch, Never>] = [:]
 
-    func open() async -> LauncherReply {
+    func open() async -> LauncherReply { journeyReply(await dispatch()) }
+
+    /// The TV side of one launch. The coordinator journey reaches it through a fake channel.
+    func dispatch() async -> LauncherDispatch {
         calls += 1
         let call = calls
         return await withTaskCancellationHandler {
             await withCheckedContinuation { pending[call] = $0 }
         } onCancel: {
-            Task { @MainActor in self.pending.removeValue(forKey: call)?.resume(returning: .uncertain) }
+            Task { @MainActor in self.pending.removeValue(forKey: call)?.resume(returning: self.late) }
         }
     }
 
     func reply(_ result: LauncherReply, to call: Int) throws {
+        let dispatch: LauncherDispatch = switch result {
+        case .accepted: .acceptedByTV
+        case .notSent: .notSent(.unavailable)
+        case .uncertain: .uncertain
+        }
+        try answer(dispatch, to: call)
+    }
+
+    func answer(_ result: LauncherDispatch, to call: Int) throws {
         let saved = pending.removeValue(forKey: call)
         try #require(saved).resume(returning: result)
     }
@@ -229,13 +265,13 @@ private final class JourneyProbe {
     }
 }
 
-private struct JourneyWrite: Decodable, Equatable {
+struct JourneyWrite: Decodable, Equatable {
     let action: String
     let revision: Int
 }
 
 /// Records both sides of the production HostProcess without replacing its framing or child.
-private final class JourneyRecorder: HostChannel, @unchecked Sendable {
+final class JourneyRecorder: HostChannel, @unchecked Sendable {
     private let receipt: URL?
     private let process: HostProcess
     private let lock = NSLock()
@@ -313,7 +349,7 @@ private final class JourneyRecorder: HostChannel, @unchecked Sendable {
 }
 
 @MainActor
-private final class JourneyChildren {
+final class JourneyChildren {
     private(set) var all: [JourneyRecorder] = []
     var latest: JourneyRecorder? { all.last }
 
@@ -325,30 +361,33 @@ private final class JourneyChildren {
 }
 
 @MainActor
-private final class Journey {
+final class Journey {
     let home: URL
-    let adapter = JourneyAdapter()
+    let adapter: any JourneyPairing
     let clock = JourneyClock()
-    let probe = JourneyProbe()
+    let probe: JourneyProbe
     let children = JourneyChildren()
     private(set) var endpoints: [PairedEndpoint] = []
     private(set) var model: PairingModel!
 
-    init(home: URL, node: String) throws {
+    init(home: URL, node: String, adapter: @MainActor (JourneyProbe) throws -> any JourneyPairing) throws {
         self.home = home
+        let probe = JourneyProbe()
+        self.probe = probe
+        self.adapter = try adapter(probe)
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Fixtures/combined-journey/operator.mjs").standardizedFileURL.path
-        model = PairingModel(adapter: adapter, locallyAuthorized: true) { [unowned self] endpoint in
+        model = PairingModel(adapter: self.adapter, locallyAuthorized: true) { [unowned self] endpoint in
             endpoints.append(endpoint)
             // The verified endpoint selects the TV. Every other value is synthetic.
             guard let configuration = try? HostConfiguration(node: node, script: script, from: [
                 "LOCAL": "192.0.2.10", "TV": endpoint.address, "NAME": "launcher.example.test",
                 "CERT": "/synthetic/cert.pem", "KEY": "/synthetic/key.pem", "HOME": home.path
             ]) else { return nil }
-            let children = children, clock = clock, probe = probe
+            let children = children, clock = clock
             return OperatorSession(configuration: configuration, open: { children.open($0) },
-                                   now: { clock.now }, launch: { await probe.open() })
+                                   now: { clock.now }, launch: self.adapter.launcher(probe: probe))
         }
     }
 
@@ -522,7 +561,7 @@ private final class Journey {
 }
 
 @MainActor
-private func journeyUntil(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+func journeyUntil(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
     let end = ContinuousClock.now + limit
     while !condition() {
         guard !Task.isCancelled, ContinuousClock.now < end else { return false }
@@ -532,12 +571,13 @@ private func journeyUntil(_ limit: Duration = .seconds(5), _ condition: () -> Bo
 }
 
 @MainActor
-private func withJourney(_ body: (Journey) async throws -> Void) async throws {
+func withJourney(adapter: @MainActor (JourneyProbe) throws -> any JourneyPairing = { _ in JourneyAdapter() },
+                 _ body: (Journey) async throws -> Void) async throws {
     let home = FileManager.default.temporaryDirectory
         .appendingPathComponent("hafatv-combined-journey-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: home) }
-    let journey = try Journey(home: home, node: try #require(journeyNode))
+    let journey = try Journey(home: home, node: try #require(journeyNode), adapter: adapter)
     do {
         try await body(journey)
     } catch {

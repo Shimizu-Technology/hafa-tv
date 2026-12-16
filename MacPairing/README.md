@@ -41,6 +41,8 @@ Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path Mac
 
 `CombinedJourneyTests` connects the pairing model to the supervised Node child over private pipes. It repeats the signed Jellyfin handoff three times with separate local Match, confirmation and Relaunch actions. It also checks warning recovery after Stop or Forget during opening and while Jellyfin awaits confirmation. The fixture replays a previous synthetic choice while its replacement page is active, both within one process and after restart. Each child reports a clean exit only after closing the frontend and journal. The tests use an in-memory pairing adapter, an injected launcher, a simulated frontend and a disposable journal. They do not exercise TV navigation, sign-in, playback or the Keychain.
 
+`CoordinatorJourneyTests` runs the same pipe through `PairingCoordinator.openLauncher` with two synthetic TVs, distinct in-memory records and a fake TV channel. A TV acceptance still requires Match. The test adapter treats rejection as uncertain for recovery and verifies that reuse stays blocked until Forget and fresh pairing. This mapping exists only in the fixture. The packaged app has no launch callback. Before live integration, the pairing panel must leave its verified state when the coordinator disconnects after an uncertain or rejected launch.
+
 Live use still needs a signed build with Keychain access, local network permission and the integrated hardware check. The window layout and VoiceOver remain unverified on the Mac.
 
 ## Exclusive pairing ownership
