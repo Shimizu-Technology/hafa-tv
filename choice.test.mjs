@@ -1,8 +1,13 @@
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { webcrypto } from 'node:crypto'
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { choiceTrial } from './choice.mjs'
-import { handler } from './proof.mjs'
+import { handler, supervise } from './proof.mjs'
 
 const tv = '192.0.2.1'
 const host = 'trial.invalid:8754'
@@ -38,6 +43,7 @@ function setup() {
 
 test('one matching screen, local approval, one simulated choice', () => {
   const {trial,viewer} = setup()
+  assert.equal(viewer.send('move'),undefined)
   assert.equal(viewer.send('Jellyfin'),undefined)
   assert.equal(viewer.send('focus'),undefined)
   assert.equal(trial.confirm(viewer.match),true)
@@ -121,4 +127,81 @@ test('HTTPS boundary allows only the fixed page, enrollment and signed events',a
   assert.equal(JSON.parse(await call('/event',focus)).state,'comparing')
   assert.equal(reports.length,1)
   assert.equal(trial.comparison(),viewer.match)
+})
+
+function operator() {
+  const terminal = new EventEmitter()
+  terminal.close = () => terminal.emit('close')
+  let stops=0, time=0, poll
+  const session = supervise(terminal, origin, () => stops++, () => time, (fn, ms) => {
+    assert.equal(ms, 200)
+    poll=fn
+  })
+  return {session, line: value => terminal.emit('line',value),
+    tick: t => { time=t; poll() }, stops: () => stops}
+}
+
+test('terminal only arms once and expiry shuts down once', () => {
+  for (const input of ['match','start','invalid',null]) {
+    const op=operator()
+    assert.equal(op.session.begin(),undefined)
+    op.line('start')
+    assert(op.session.begin())
+    if (input) op.line(input)
+    else { op.tick(9999); assert.equal(op.stops(),0); op.tick(10000) }
+    op.line('start')
+    op.session.stop()
+    assert.equal(op.stops(),1)
+    assert.equal(op.session.begin(),null)
+  }
+})
+
+test('browser signs key-only arrow activity and the handler reports a single held OK', async () => {
+  const op=operator()
+  const events=[], reports=[], timers=[], handlers={}
+  const button={setAttribute(){},addEventListener(){}}
+  const status={}
+  const serve=handler(host,tv,op.session,line=>reports.push(line))
+  async function fetch(url,{body}) {
+    const packet=JSON.parse(body)
+    if (url==='/event') events.push(packet[0])
+    let ok=true, reply
+    await serve({method:'POST',url,headers:{origin,host,'content-type':'application/json'},
+      socket:{remoteAddress:tv,encrypted:true},
+      async *[Symbol.asyncIterator](){yield Buffer.from(body)}},
+      {setHeader(){},writeHead(){ok=false},end(b){reply=b}})
+    return {ok,json:()=>JSON.parse(reply)}
+  }
+  assert.equal((await fetch('/begin',{body:'null'})).ok,false)
+  op.line('start')
+  assert.equal((await fetch('/begin',{body:'{}'})).ok,false)
+  runInNewContext(readFileSync(new URL('./proof.cjs',import.meta.url),'utf8'),{
+    fetch, btoa, TextEncoder, location:{origin},
+    window:{isSecureContext:true,crypto:webcrypto,addEventListener(){}},
+    document:{activeElement:button,querySelectorAll:()=>[button],
+      getElementById:id=>id==='status'?status:{},addEventListener:(k,f)=>{handlers[k]=f}},
+    setTimeout(fn,ms){if(ms<9000) timers.push(fn)}, clearTimeout(){}
+  })
+  async function until(done) {
+    const deadline=Date.now()+3000
+    while(!done() && Date.now()<deadline) await new Promise(resolve=>setImmediate(resolve))
+    assert(done())
+  }
+  await until(()=>timers.length===1)
+  assert(reports[0].includes(status.textContent.split(': ')[1]))
+  op.line('match')
+  timers.shift()()
+  await until(()=>timers.length===1)
+  handlers.keydown({key:'ArrowRight',keyCode:0})
+  timers.shift()()
+  await until(()=>timers.length===1)
+  const enter={key:'Enter',preventDefault(){},stopImmediatePropagation(){}}
+  handlers.keydown(enter)
+  handlers.keydown({...enter,repeat:true})
+  await until(()=>status.textContent.includes('choice verified'))
+  assert.deepEqual(events,['focus','pulse','move','Jellyfin'])
+  assert.equal(reports.length,2)
+  assert.match(reports[1],/Choice verified/)
+  op.tick(200)
+  assert.equal(op.stops(),1)
 })

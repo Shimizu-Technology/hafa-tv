@@ -43,26 +43,22 @@ export function handler(host, tv, trial, report) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const {LOCAL, TV, NAME, CERT, KEY} = process.env
-  if (!process.stdin.isTTY || !process.stdout.isTTY || LOCAL === TV ||
-      ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
-      !/^[a-z][a-z0-9.-]+\.[a-z]+$/.test(NAME ?? '')) throw Error('Check trial settings')
-  const host = NAME + ':8754'
-  const terminal = createInterface({input:process.stdin, output:process.stdout})
-  let server, trial, interval
+export function supervise(terminal, origin, shutdown, now, schedule = setInterval) {
+  let trial, interval, stopped = false
   function stop() {
+    if (stopped) return
+    stopped = true
     trial?.stop()
     clearInterval(interval)
-    server?.close()
-    server?.closeAllConnections()
+    shutdown()
     terminal.close()
   }
   // The operator arms the ten-second check only once the TV is ready.
   terminal.on('line', line => {
+    if (stopped) return
     if (!trial && line === 'start') {
-      trial = choiceTrial('https://' + host)
-      interval = setInterval(() => { if (!trial.live()) stop() }, 200)
+      trial = choiceTrial(origin, now)
+      interval = schedule(() => { if (!trial.live()) stop() }, 200)
       return
     }
     if (line === 'match' && trial?.confirm(trial.comparison())) return
@@ -70,14 +66,31 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   })
   terminal.once('close', stop)
   terminal.on('SIGINT', stop)
+  return {
+    begin: () => trial?.begin(),
+    submit: packet => trial?.submit(packet),
+    comparison: () => trial?.comparison(),
+    stop
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const {LOCAL, TV, NAME, CERT, KEY} = process.env
+  if (!process.stdin.isTTY || !process.stdout.isTTY || LOCAL === TV ||
+      ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
+      !/^[a-z][a-z0-9.-]+\.[a-z]+$/.test(NAME ?? '')) throw Error('Check trial settings')
+  const host = NAME + ':8754'
+  const terminal = createInterface({input:process.stdin, output:process.stdout})
+  let server
+  const session = supervise(terminal, 'https://' + host, () => {
+    server?.close()
+    server?.closeAllConnections()
+  })
+  const stop = session.stop
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   try {
-    const serve = handler(host, TV, {
-      begin: () => trial?.begin(),
-      submit: packet => trial?.submit(packet),
-      comparison: () => trial.comparison()
-    }, console.log)
+    const serve = handler(host, TV, session, console.log)
     server = createServer({cert:readFileSync(CERT), key:readFileSync(KEY), minVersion:'TLSv1.2'}, serve)
     server.on('error', () => { console.error('Trial unavailable'); stop() })
     server.listen(8754, LOCAL, () => console.log('Type start just before opening the page. Any other input stops.'))
