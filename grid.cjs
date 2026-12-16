@@ -1,0 +1,178 @@
+// Simulation only. Load after home.cjs on the isolated proof-trial page.
+(function () {
+  'use strict'
+  var names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
+  var buttons = document.querySelectorAll('nav button')
+  var status = document.getElementById('status')
+  var check = document.getElementById('check')
+  var origin = location.origin
+  var session, pair, api, encoder, watchdog, pulse
+  var ended = false, active = false, sending = false, moved = false, held = false
+  var selected = null
+  var started = performance.now(), contact = started, input = started
+
+  function end(message) {
+    if (ended) return
+    ended = true
+    pair = session = null
+    clearTimeout(watchdog)
+    clearTimeout(pulse)
+    for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-disabled', 'true')
+    check.textContent = 'Test ended'
+    status.textContent = message + ' Press Home and ask the operator for a fresh test.'
+  }
+  function failed() {
+    end(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
+  }
+  function deadline() {
+    return Math.min(contact + 9000, input + 300000, started + (active ? 900000 : 10000))
+  }
+  function live() {
+    if (ended) return false
+    if (document.hidden || performance.now() >= deadline()) {
+      end(selected ? selected + ' choice unconfirmed.' : 'Test expired or host unreachable.')
+      return false
+    }
+    return true
+  }
+  function arm() {
+    clearTimeout(watchdog)
+    watchdog = setTimeout(function () {
+      if (live()) arm()
+    }, Math.max(1, deadline() - performance.now()))
+  }
+  function bytes(parts) { return encoder.encode(JSON.stringify(parts)) }
+  function base64(buffer) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buffer))) }
+  function request(path, body) {
+    return fetch(path, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body), credentials: 'omit', redirect: 'error', cache: 'no-store'
+    }).then(function (response) {
+      if (!response.ok || !live()) throw Error()
+      return response.json()
+    })
+  }
+  function describe(index) {
+    var tile = session.tiles[index]
+    status.textContent = tile.enabled ? 'Press OK to test ' + tile.name + '.' :
+      (tile.reason || tile.name + ' is unavailable. Choose another tile or press Home.')
+  }
+  function send(event, publicKey) {
+    if (!live() || sending) return
+    sending = true
+    var data = bytes([origin, session.id, session.challenge, event])
+    return api.sign({name: 'ECDSA', hash: 'SHA-256'}, pair.privateKey, data).then(function (signature) {
+      if (!live()) return
+      return request('/event', [event, publicKey || null, base64(signature)])
+    }).then(function (reply) {
+      if (!live()) return
+      sending = false
+      if (event === selected) {
+        if (reply.state !== 'simulated') return failed()
+        return end(selected + ' choice verified. No app opened.')
+      }
+      if (typeof reply.challenge !== 'string' || !reply.challenge ||
+          (reply.state !== 'active' && (active || reply.state !== 'comparing'))) throw Error()
+      session.challenge = reply.challenge
+      contact = performance.now()
+      if (!active && reply.state === 'active') {
+        if (document.activeElement !== buttons[0]) return failed()
+        active = true
+        for (var i = 0; i < names.length; i++) {
+          buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
+        }
+        check.textContent = 'Test only · No apps open'
+        describe(0)
+      }
+      arm()
+      if (selected) return send(selected)
+      pulse = setTimeout(function () {
+        if (!live() || selected) return
+        var next = moved ? 'move' : 'pulse'
+        moved = false
+        send(next)
+      }, active ? 2000 : 500)
+    }).catch(failed)
+  }
+  function choose() {
+    if (!live() || !active || selected) return
+    var index = Array.prototype.indexOf.call(buttons, document.activeElement)
+    if (index < 0) return
+    input = performance.now()
+    if (!session.tiles[index].enabled) return describe(index)
+    selected = names[index]
+    clearTimeout(pulse)
+    status.textContent = 'Checking ' + selected + '…'
+    // A pending heartbeat owns the current challenge. Its reply sends the frozen choice.
+    send(selected)
+  }
+  document.addEventListener('keydown', function (e) {
+    var enter = e.keyCode === 13 || e.key === 'Enter'
+    var arrow = (e.keyCode >= 37 && e.keyCode <= 40) || /^Arrow(Left|Up|Right|Down)$/.test(e.key)
+    if (!enter && !arrow) return
+    if (arrow && live() && active && !selected) {
+      moved = true
+      input = performance.now()
+      return // home.cjs handles grid movement locally
+    }
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (enter && !held && !e.repeat) {
+      held = true
+      choose()
+    }
+  }, true)
+  document.addEventListener('keyup', function (e) {
+    if (e.keyCode === 13 || e.key === 'Enter') held = false
+  })
+  window.addEventListener('blur', function () { held = false })
+  window.addEventListener('pagehide', failed)
+  document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
+  function bind(button, index) {
+    button.onclick = function () {
+      if (!live() || !active || selected || held) return
+      button.focus()
+      choose()
+    }
+    button.addEventListener('focus', function () {
+      if (live() && active && !selected) describe(index)
+    })
+  }
+  for (var i = 0; i < buttons.length; i++) bind(buttons[i], i)
+  status.textContent = 'Checking the TV connection…'
+  check.textContent = 'No apps will open'
+  arm()
+  try {
+    if (!window.isSecureContext || !document.getElementById('proof-trial') ||
+        document.getElementById('jellyfin-trial') || buttons.length !== names.length ||
+        document.activeElement !== buttons[0] || !live()) return failed()
+    api = window.crypto.subtle
+    encoder = new TextEncoder()
+    request('/begin', null).then(function (start) {
+      if (!live() || !start.id || !start.challenge || !Array.isArray(start.tiles) ||
+          start.tiles.length !== names.length) throw Error()
+      for (var i = 0; i < names.length; i++) {
+        var tile = start.tiles[i]
+        if (buttons[i].textContent !== names[i] || tile.name !== names[i] ||
+            typeof tile.enabled !== 'boolean' || typeof tile.reason !== 'string' ||
+            Object.keys(tile).length !== 3) throw Error()
+      }
+      session = start
+      return api.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign', 'verify'])
+    }).then(function (keys) {
+      if (!live() || keys.privateKey.extractable !== false) throw Error()
+      pair = keys
+      return api.exportKey('spki', pair.publicKey)
+    }).then(function (buffer) {
+      var pub = base64(buffer)
+      return api.digest('SHA-256', bytes([origin, session.id, pub])).then(function (digest) {
+        if (!live() || document.activeElement !== buttons[0]) return failed()
+        var comparison = Array.prototype.map.call(new Uint8Array(digest, 0, 6), function (n) {
+          return ('0' + n.toString(16)).slice(-2)
+        }).join('')
+        status.textContent = 'Match on Mac: ' + comparison.match(/..../g).join(' ')
+        return send('focus', pub)
+      })
+    }).catch(failed)
+  } catch (_) { failed() }
+})()
