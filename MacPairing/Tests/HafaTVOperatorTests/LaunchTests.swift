@@ -30,12 +30,15 @@ private final class FakeHost: HostChannel, @unchecked Sendable {
 /// so Stop must join it rather than abandon it.
 @MainActor private final class FakeLauncher {
     private(set) var calls = 0
+    private(set) var cancelled = false
     private var waiter: CheckedContinuation<LauncherReply, Never>?
     var waiting: Bool { waiter != nil }
 
     func launch() async -> LauncherReply {
         calls += 1
-        return await withCheckedContinuation { waiter = $0 }
+        let value = await withCheckedContinuation { waiter = $0 }
+        cancelled = Task.isCancelled
+        return value
     }
     func reply(_ reply: LauncherReply) {
         waiter?.resume(returning: reply)
@@ -426,4 +429,33 @@ func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throw
     launcher.reply(.uncertain)
     await session.stop()
     #expect(session.notice == .launchUnresolved)
+}
+
+@MainActor @Test func timelyNonDispatchCanSettleAfterCutoff() async throws {
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    clock.value += .milliseconds(9999)
+    launcher.reply(.notSent)
+    try await settle { host.sent.count == 2 }
+    clock.value += .milliseconds(1)
+    session.tick()
+    #expect(!session.allows(.relaunch) && !session.allows(.match))
+    #expect(session.machine.remaining(at: clock.value) == nil)
+    #expect(Copy(session: session).headline == "Saving the launch result")
+    session.handle(.line(Data(#"{"revision":2,"state":"ended"}"#.utf8)))
+    #expect(session.machine.launch == .notSent && session.allows(.relaunch))
+    await session.stop()
+    #expect(session.notice == .stopped)
+}
+
+@MainActor @Test(arguments: ["warning", "failed"])
+func invalidatedHostCancelsPendingLauncher(_ state: String) async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    session.handle(.line(Data("{\"revision\":2,\"state\":\"\(state)\"}".utf8)))
+    launcher.reply(.accepted)
+    try await drain()
+    #expect(launcher.cancelled)
+    #expect(host.sent.count == 1)
+    await session.stop()
 }

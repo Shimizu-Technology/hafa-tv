@@ -136,8 +136,8 @@ Tests replace browser navigation and the frontend listener. They cannot establis
 
 ### Supervised opening in offline tests
 
-The `supervisedHandoffTrial` fixture adds a private exchange between the Mac and Node. After Start or Relaunch, Node saves the pending attempt before sending `launchPending`. The page can report focus while the Mac fixture is working. Node withholds the comparison and refuses Match until it receives `launchAccepted` for that revision. The operator must still compare the screens and press Match within the original ten seconds.
+The `supervisedHandoffTrial` fixture adds a private exchange between the Mac and Node. After Start or Relaunch, Node saves the pending attempt before sending `launchPending`. Node marks dispatch when it writes the grant to the pipe. Expiry before that step leaves no warning. The page can report focus while the Mac fixture is working. Node withholds the comparison and refuses Match until it receives `launchAccepted` for that revision. The operator must still compare the screens and press Match within the original ten seconds.
 
-If the fixture proves nothing was sent, `launchNotSent` retires the page immediately. Node waits for the journal to clear before offering a manual Relaunch. If delivery is uncertain, the Mac stops the child without sending a result. Stop, a lost pipe or an expired deadline while the result is pending leaves a warning. Acknowledging it never starts a new attempt.
+If the fixture proves nothing was sent, `launchNotSent` retires the page immediately. Node waits for the journal to clear before offering a manual Relaunch. A timely non-dispatch report can finish saving after the deadline without extending the time to launch or Match. If delivery is uncertain, the Mac stops the child without sending a result. Stop, a lost pipe or an expired deadline while the result is pending leaves a warning. Acknowledging it never starts a new attempt.
 
 The packaged rehearsal uses no launcher callback. These tests use synthetic replies and give no evidence of a TV launch.

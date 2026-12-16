@@ -716,6 +716,7 @@ if (abrupt) {
   assert(await f.trial.line('start'))
   if (abrupt === 'launchPending') {
     assert.equal(f.trial.snapshot().state, 'launchPending')
+    assert(f.trial.grantLaunch())
     process.kill(process.pid, 'SIGKILL')
   }
   const v = viewer(f.trial.page)
@@ -889,5 +890,32 @@ for (const stale of [null, { attempt: 'older', kind: 'start', target: 'launcher'
     assert.equal((await last.send('acknowledge')).state, 'acknowledged')
     await last.send('stop')
     await last.session.done
+  })
+}
+
+for (const boundary of ['after opening', 'after snapshot']) {
+  it('expiry before grant ' + boundary + ' never requires acknowledgment', async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const trial = f.trial
+    f.trial = {
+      ...trial,
+      async line(action) {
+        const result = await trial.line(action)
+        if (boundary === 'after opening') f.elapse(10000)
+        return result
+      },
+      snapshot() {
+        const snap = trial.snapshot()
+        if (boundary === 'after snapshot' && snap.state === 'launchPending') f.elapse(10000)
+        return snap
+      }
+    }
+    const c = connect(f)
+    const reply = await c.send('start')
+    await c.send('stop')
+    assert.equal(reply.state, 'ended')
+    assert(!c.lines.some(line => ['launchPending', 'warning'].includes(line.state)))
+    assert.equal(await saved(dir), null)
   })
 }

@@ -125,6 +125,7 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now },
   const operator = Object.freeze({
     prepare, start: () => open('start'), relaunch: () => open('relaunch'),
     stop, exit: stop, forget,
+    grantLaunch: id => !!(valid() && sim?.operator.grantLaunch(id)),
     launchResult: (id, accepted) => !!(valid() && sim?.operator.launchResult(id, accepted)),
     match: (id, code) => !!(valid() && sim?.operator.match(id, code)),
     confirmJellyfin: id => valid() && sim && jelly.destination() ? sim.operator.confirmJellyfin(id) : null,

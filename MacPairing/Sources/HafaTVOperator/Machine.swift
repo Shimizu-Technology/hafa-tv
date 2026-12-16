@@ -51,6 +51,8 @@ public struct OperatorMachine: Sendable {
     /// A launch that may have reached the TV without a Match or a proven non-dispatch.
     public var unresolvedLaunch: Bool { launch == .pending || launch == .accepted }
 
+    var clearingNonDispatch: Bool { reported == .launchNotSent }
+
     /// A violation leaves the machine unchanged. The caller must stop the host.
     public mutating func receive(_ line: Data, at now: Instant) throws(ProtocolViolation) {
         let next = try HostEvent(line: line)
@@ -195,9 +197,10 @@ public struct OperatorMachine: Sendable {
 
     // An opening journal write can still commit until the original deadline.
     // Keep the action locked until a reply or a complete host shutdown.
-    // A pending launch has the same strict cutoff, with or without its reply written.
+    // A timely non-dispatch report leaves only journal cleanup. No launch
+    // or Match can occur while we wait for ended, warning or failed.
     func openingTimedOut(at now: Instant) -> Bool {
-        guard windowKind == .opening, let deadline,
+        guard windowKind == .opening, reported != .launchNotSent, let deadline,
               sent?.action == .start || sent?.action == .relaunch || state == .launchPending else { return false }
         return now >= deadline
     }
@@ -210,7 +213,7 @@ public struct OperatorMachine: Sendable {
     }
 
     public func remaining(at now: Instant) -> Duration? {
-        guard let deadline,
+        guard !clearingNonDispatch, let deadline,
               state == .launchPending || state == .waiting || state == .comparing || state == .confirmingJellyfin
                 || sent != nil else {
             return nil

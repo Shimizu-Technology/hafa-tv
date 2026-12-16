@@ -174,5 +174,13 @@ async function createTrial(options, mode) {
     })()
   }
 
-  return Object.freeze({ page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close })
+  function grantLaunch() {
+    if (closed || broken || settling || !shown) return false
+    const status = operator.status()
+    return status.launchPending && status.jellyfin.state === 'ready' && operator.grantLaunch(shown)
+  }
+
+  const trial = { page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close }
+  if (mode?.supervisedLaunch) trial.grantLaunch = grantLaunch
+  return Object.freeze(trial)
 }

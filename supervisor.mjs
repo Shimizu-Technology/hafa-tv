@@ -36,12 +36,16 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     tick()
     const result = await pending
     if (!result.ok) return result
-    // Once granted, the Mac may have invoked the injected launcher. Keep the
-    // opening unresolved until explicit proof or a timely definite non-dispatch.
-    if (!state.dispatch(result.attempt)) return { ok: false, reason: 'ended' }
     if (supervisedLaunch) pendingLaunch = result.attempt
-    current = { id: result.attempt, proof: choiceTrial(origin, now, enabled) }
+    else if (!dispatchOpening(result.attempt)) return { ok: false, reason: 'ended' }
     return result
+  }
+
+  function dispatchOpening(id) {
+    const proof = choiceTrial(origin, now, enabled)
+    if (!state.dispatch(id)) return false
+    current = { id, proof }
+    return true
   }
 
   // Give the HTTP handler only this object. No operator command can come from a page.
@@ -75,9 +79,12 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   const operator = Object.freeze({
     start: () => open('start'),
     relaunch: () => open('relaunch'),
+    grantLaunch(id) {
+      return !!pendingLaunch && pendingLaunch === id && dispatchOpening(id)
+    },
     launchResult(id, accepted) {
       tick()
-      if (!pendingLaunch || id !== pendingLaunch || typeof accepted !== 'boolean') return false
+      if (!pendingLaunch || id !== pendingLaunch || !state.status().attempt?.sent || typeof accepted !== 'boolean') return false
       pendingLaunch = null
       if (accepted) return true
       const result = state.notSent(id)

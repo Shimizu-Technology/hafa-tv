@@ -126,6 +126,9 @@ public final class OperatorSession: ObservableObject {
             catch { beginStop(notice: .violation); return }
             // An exact echo is never a second grant, even after we reported the result.
             guard machine.event?.revision != previousRevision else { return }
+            // Revoking a grant also cancels work that has not reached the driver.
+            // Keep the task until it returns so a new launch cannot overlap it.
+            if machine.state != .launchPending { launching?.cancel() }
             if machine.state != .warning { notice = nil }
             if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
                 beginLaunch(revision: revision)

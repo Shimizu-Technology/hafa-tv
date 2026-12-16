@@ -56,6 +56,18 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     if (key !== last || (relaunch && snap.state === 'ended')) {
       const line = wire(revision + 1, snap)
       if (!line) return close(1)
+      if (snap.state === 'launchPending') {
+        // Only the first publication grants the callback. Check expiry and mark
+        // dispatch in the same turn as the pipe write, never on a refusal echo.
+        if (!output.writable || output.destroyed || output.writableEnded || !trial.grantLaunch) return close(1)
+        if (!trial.grantLaunch()) {
+          if (trial.snapshot().state === 'launchPending') return close(1)
+          return publish(true, relaunch)
+        }
+        revision++
+        last = key
+        return output.write(line)
+      }
       revision++
       last = key
       return write(line)

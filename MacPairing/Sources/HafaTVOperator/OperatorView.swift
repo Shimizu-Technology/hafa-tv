@@ -315,6 +315,9 @@ struct Copy {
         case (_, .idle?):
             (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
                 "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
+        case (_, .launchPending?) where session.machine.clearingNonDispatch:
+            (symbol, tint, headline, detail) = ("clock", .secondary, "Saving the launch result",
+                "The simulated request was never sent. Wait for the host to finish saving before relaunching.")
         case (_, .launchPending?):
             (symbol, tint, headline, detail) = ("paperplane", .accentColor, "Simulating a launcher request",
                 "Waiting for the simulated reply. Match and Relaunch stay off until it answers. Stop is always available.")

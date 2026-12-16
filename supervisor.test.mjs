@@ -23,6 +23,7 @@ async function setup(observedFirmware = firmware, supervisedLaunch = false) {
 async function viewer({ page, operator }, action = 'start') {
   const start = await operator[action]()
   assert(start.ok)
+  if (operator.status().launchPending) assert(operator.grantLaunch(start.attempt))
   const { id, tiles, challenge } = page.begin()
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
