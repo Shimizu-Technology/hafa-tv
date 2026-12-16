@@ -14,6 +14,11 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
   assert(main, 'served grid needs the proof root')
   assert.doesNotMatch(html, /id="jellyfin-trial"/)
   const [, attributes, content] = main
+  // This VM cannot render hidden or inert subtrees or model disabled fieldsets.
+  // Reject those templates before any script can report focus. ARIA state
+  // alone does not prevent keyboard focus on an unavailable favorite.
+  assert.doesNotMatch(html, /<[a-z][^>]*\s(?:disabled|hidden|inert)(?=[\s=/>])/i,
+    'served grid requires visible, focusable controls')
   const nav = content.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)
   assert(nav, 'served grid needs navigation')
   const labels = [...nav[1].matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(match => match[1])
@@ -41,8 +46,16 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
   const document = { hidden: false, addEventListener: listen, getElementById: name => elements[name],
     querySelectorAll: selector => selector === 'nav button' ? buttons : [] }
   const buttons = labels.map((textContent, i) => ({ textContent, offsetTop: i < 4 ? 0 : 1,
-    setAttribute() {}, addEventListener(name, fn) { this[name + 'Listener'] = fn },
-    focus() { document.activeElement = this; this.onfocus(); this.focusListener?.() } }))
+    setAttribute(name) {
+      assert(!['disabled', 'hidden', 'inert'].includes(name.toLowerCase()), 'served grid lost a focusable button')
+    },
+    addEventListener(name, fn) { this[name + 'Listener'] = fn },
+    focus() {
+      if (this.disabled || this.hidden || this.inert) return
+      document.activeElement = this
+      this.onfocus()
+      this.focusListener?.()
+    } }))
   function emit(name, data = {}) {
     let stopped = false
     const event = { ...data, preventDefault() {}, stopImmediatePropagation() { stopped = true } }
