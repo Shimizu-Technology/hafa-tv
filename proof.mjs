@@ -1,0 +1,86 @@
+import { createServer } from 'node:https'
+import { readFileSync } from 'node:fs'
+import { isIPv4 } from 'node:net'
+import { pathToFileURL } from 'node:url'
+import { createInterface } from 'node:readline'
+import { choiceTrial } from './choice.mjs'
+
+const asset = name => readFileSync(new URL(name, import.meta.url), 'utf8')
+const files = new Map([
+  ['/', asset('home.html').replace('<main>', '<main id="proof-trial">')
+    .replace('</body>', '<script src="proof.cjs"></script></body>')],
+  ['/home.cjs', asset('home.cjs')], ['/proof.cjs', asset('proof.cjs')]
+])
+
+export function handler(host, tv, trial, report) {
+  return async (req, res) => {
+    const deny = () => { res.writeHead(404, {Connection: 'close'}); res.end() }
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
+    if (req.method === 'GET' && files.has(req.url)) {
+      res.setHeader('Content-Type', (req.url === '/' ? 'text/html' : 'text/javascript') + '; charset=utf-8')
+      return res.end(files.get(req.url))
+    }
+    if (req.method !== 'POST' || !['/begin','/event'].includes(req.url) ||
+        req.headers.origin !== 'https://' + host || req.headers['content-type'] !== 'application/json') return deny()
+    let data = ''
+    try {
+      for await (const chunk of req) {
+        if (data.length + chunk.length > 512) return deny()
+        data += chunk.toString('latin1')
+      }
+      const packet = JSON.parse(data)
+      const result = req.url === '/begin' ? packet === null && trial.begin() : trial.submit(packet)
+      if (!result) return deny()
+      if (result.state === 'simulated') report('Choice verified. No app launched.')
+      if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify(result))
+    } catch { deny() }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const {LOCAL, TV, NAME, CERT, KEY} = process.env
+  if (!process.stdin.isTTY || !process.stdout.isTTY || LOCAL === TV ||
+      ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
+      !/^[a-z][a-z0-9.-]+\.[a-z]+$/.test(NAME ?? '')) throw Error('Check trial settings')
+  const host = NAME + ':8754'
+  const terminal = createInterface({input:process.stdin, output:process.stdout})
+  let server, trial, interval
+  function stop() {
+    trial?.stop()
+    clearInterval(interval)
+    server?.close()
+    server?.closeAllConnections()
+    terminal.close()
+  }
+  // The operator arms the ten-second check only once the TV is ready.
+  terminal.on('line', line => {
+    if (!trial && line === 'start') {
+      trial = choiceTrial('https://' + host)
+      interval = setInterval(() => { if (!trial.live()) stop() }, 200)
+      return
+    }
+    if (line === 'match' && trial?.confirm(trial.comparison())) return
+    stop()
+  })
+  terminal.once('close', stop)
+  terminal.on('SIGINT', stop)
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+  try {
+    const serve = handler(host, TV, {
+      begin: () => trial?.begin(),
+      submit: packet => trial?.submit(packet),
+      comparison: () => trial.comparison()
+    }, console.log)
+    server = createServer({cert:readFileSync(CERT), key:readFileSync(KEY), minVersion:'TLSv1.2'}, serve)
+    server.on('error', () => { console.error('Trial unavailable'); stop() })
+    server.listen(8754, LOCAL, () => console.log('Type start just before opening the page. Any other input stops.'))
+    setTimeout(stop, 900000).unref()
+  } catch { console.error('Check trial certificate and key'); stop() }
+}
