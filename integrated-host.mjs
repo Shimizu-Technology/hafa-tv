@@ -35,7 +35,7 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }) 
     try {
       const check = await jelly.start()
       if (!valid()) return refused('ended')
-      if (!check.ok || !jelly.destination()) {
+      if ((!check.ok || !jelly.destination()) && config?.services && typeof config.services === 'object') {
         config.services.Jellyfin = { unavailable: 'Local Jellyfin check failed.' }
       }
       loading = simulation({ origin, store, mappings: config, observedFirmware: firmware, now })
@@ -102,11 +102,11 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }) 
     prepare, start: () => open('start'), relaunch: () => open('relaunch'),
     stop, exit: stop, forget,
     match: (id, code) => !!(valid() && sim?.operator.match(id, code)),
-    confirmJellyfin: id => valid() && jelly.destination() ? sim?.operator.confirmJellyfin(id) : null,
-    readback: (id, reading) => valid() ? sim?.operator.readback(id, reading) : null,
+    confirmJellyfin: id => valid() && sim && jelly.destination() ? sim.operator.confirmJellyfin(id) : null,
+    readback: (id, reading) => valid() && sim ? sim.operator.readback(id, reading) : null,
     disconnect: id => sim?.operator.disconnect(id),
     tick: () => { if (valid()) sim?.operator.tick() },
-    acknowledge: id => sim?.operator.acknowledge(id) ?? false,
+    acknowledge: async id => valid() && sim ? sim.operator.acknowledge(id) : false,
     outcomes: () => sim?.operator.outcomes() ?? [],
     status: () => ({ active: valid() && !!sim, ...sim?.operator.status(), jellyfin: jelly.status() }),
     flush: () => sim?.operator.flush()

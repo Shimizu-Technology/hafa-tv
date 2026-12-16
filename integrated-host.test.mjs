@@ -34,7 +34,7 @@ async function viewer({ page, operator }, action = 'start') {
   return { tiles, packet, id: start.attempt, approve: () => operator.match(start.attempt, match) }
 }
 
-function fixture({ enabled = () => true, current = () => reading(0), store, forgotten = true } = {}) {
+function fixture({ enabled = () => true, current = () => reading(0), store, config = mappings, forgotten = true } = {}) {
   let time = 0, record = null
   const session = { generation: 1, authenticated: true, firmware }
   const calls = []
@@ -51,7 +51,7 @@ function fixture({ enabled = () => true, current = () => reading(0), store, forg
   const mac = { snapshot: () => session, current,
     stop() { calls.push('stop') }, forget() { calls.push('forget'); return forgotten } }
   const disk = store ?? { load: async () => record, save: async value => { record = value } }
-  const host = integratedHost({ origin, store: disk, mappings, mac, frontend, now: () => time })
+  const host = integratedHost({ origin, store: disk, mappings: config, mac, frontend, now: () => time })
   return { ...host, disk, session, server, calls, advance(ms) { time += ms; host.operator.tick() } }
 }
 
@@ -162,6 +162,8 @@ test('no enrollment on failed authentication, no late preflight after Forget', a
   assert.equal((await h.operator.start()).ok, false)
   h.session.authenticated = true
   const prepare = h.operator.prepare()
+  assert.equal(h.operator.confirmJellyfin('early'), null)
+  assert.equal(h.operator.readback('early', reading(0)), null)
   assert.equal((await h.operator.forget()).reason, 'forget')
   assert.equal((await prepare).ok, false)
   assert.deepEqual(h.calls, ['stop', 'forget'])
@@ -209,4 +211,36 @@ test('losing the Mac session closes the frontend and invalidates the grid', asyn
   assert.equal((await h.operator.relaunch()).ok, false)
   await h.operator.stop()
   assert.equal(h.calls.filter(c => c === 'stop').length, 1)
+})
+
+for (const end of ['stop', 'forget', 'lost', 'firmware']) {
+  test(end + ' prevents warning acknowledgment during and after shutdown', async () => {
+    const h = await ready()
+    const op = h.operator
+    const { attempt } = await op.start()
+    h.advance(10000)
+    await op.flush()
+    const warning = await h.disk.load()
+    assert.equal(warning.unresolved.attempt, attempt)
+    const closing = end === 'lost' || end === 'firmware' ? null : op[end]()
+    if (end === 'lost') h.session.authenticated = false
+    if (end === 'firmware') h.session.firmware = 'changed'
+    assert.equal(await op.acknowledge(attempt), false)
+    assert.equal(op.status().active, false)
+    await (closing ?? op.stop())
+    assert.equal(await op.acknowledge(attempt), false)
+    assert.equal(await h.disk.load(), warning)
+    const fresh = await ready({ store: h.disk })
+    assert.equal((await fresh.operator.start()).reason, 'warning')
+    assert(await fresh.operator.acknowledge(attempt))
+    await fresh.operator.stop()
+  })
+}
+
+test('missing services and blocked Jellyfin leave every tile disabled', async () => {
+  const h = await ready({ enabled: () => false, config: { firmware, runtime: [app(0)] } })
+  const v = await viewer(h)
+  assert.equal(v.tiles.length, 7)
+  assert(v.tiles.every(tile => !tile.enabled))
+  await h.operator.stop()
 })
