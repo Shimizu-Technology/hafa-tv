@@ -113,7 +113,7 @@ public actor PairingCoordinator {
     /// connected TV once. Concurrent calls are refused, never queued, and nothing retries.
     /// An uncertain or rejected result ends the session. Stop or Forget during the request
     /// still reports that it may have reached the TV.
-    public func openLauncher(on selected: Target) async -> LauncherDispatch {
+    package func openLauncher(on selected: Target, window: LaunchWindow) async -> LauncherDispatch {
         guard let launcher else { return .notSent(.unavailable) }
         guard !closing, !working else { return .notSent(.busy) }
         guard connected, let peer = channel, let bound = self.selected else { return .notSent(.unconfirmed) }
@@ -140,7 +140,7 @@ public actor PairingCoordinator {
         }
         validatingAccount = bound.account
         defer { validatingAccount = nil }
-        let reply = await launch.openLauncher(launcher, boundTo: bound)
+        let reply = await launch.openLauncher(launcher, boundTo: bound, window: window)
         // An explicit refusal still blocks reuse even when Stop won the race.
         let interrupted = channel !== peer || Task.isCancelled
         let result: LauncherDispatch = interrupted && reply == .acceptedByTV ? .uncertain : reply

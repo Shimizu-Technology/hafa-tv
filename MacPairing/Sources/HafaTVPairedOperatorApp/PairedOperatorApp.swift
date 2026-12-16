@@ -9,7 +9,7 @@ struct PairedOperatorApp: App {
     @NSApplicationDelegateAdaptor(PairedLifecycle.self) private var lifecycle
 
     var body: some Scene {
-        Window("Hafa TV · Pairing rehearsal", id: "paired-operator") {
+        Window(PairedLifecycle.title, id: "paired-operator") {
             PairedWindow(model: lifecycle.model)
         }
         .windowResizability(.contentMinSize)
@@ -24,7 +24,7 @@ private struct PairedWindow: View {
             VStack(spacing: 12) {
                 PairingPanel(model: model)
                 if let session = model.rehearsal {
-                    OperatorView(session: session) { model.beginStop() }
+                    OperatorView(session: session, fixedPage: model.presentation == .fixedRehearsal) { model.beginStop() }
                 }
             }
             .padding(20)
@@ -35,6 +35,13 @@ private struct PairedWindow: View {
 
 @MainActor
 private final class PairedLifecycle: NSObject, NSApplicationDelegate {
+#if HAFATV_FIXED_REHEARSAL
+    // Stage A only. Also needs the signed bundle's HafaTVFixedRehearsal boolean.
+    // No page, IPC or environment value can enable it.
+    static let title = "Hafa TV · Fixed launcher rehearsal"
+    let model = FixedRehearsal.model()
+#else
+    static let title = "Hafa TV · Pairing rehearsal"
     // Keep the hardware gate closed in this build. No page, IPC or environment override.
     let model = PairingModel(adapter: VizioPairingAdapter(coordinator: PairingCoordinator()),
                              locallyAuthorized: false) { endpoint in
@@ -42,6 +49,7 @@ private final class PairedLifecycle: NSObject, NSApplicationDelegate {
         settings["TV"] = endpoint.address
         return OperatorSession(configuration: try? .packaged(environment: settings))
     }
+#endif
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 

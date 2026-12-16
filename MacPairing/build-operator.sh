@@ -6,8 +6,10 @@ product=HafaTVOperatorApp
 name='Hafa TV Operator'
 identifier=com.shimizutechnology.hafatv.rehearsal
 signing_identity=-
+fixed=false
+build=(swift build --package-path MacPairing -c release)
 usage() {
-    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1]' >&2
+    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1 | --fixed-rehearsal CERTIFICATE_SHA1]' >&2
     exit 2
 }
 case "$#:${1:-}" in
@@ -17,12 +19,18 @@ case "$#:${1:-}" in
         name='Hafa TV Pairing Preview'
         identifier=com.shimizutechnology.hafatv.pairingpreview
         ;;
-    2:--paired-release)
+    2:--paired-release|2:--fixed-rehearsal)
         [[ $2 =~ ^[0-9a-fA-F]{40}$ ]] || usage
         signing_identity=$2
         product=HafaTVPairedOperatorApp
         name='Hafa TV Paired Operator'
         identifier=com.shimizutechnology.hafatv.pairedoperator
+        if [[ $1 == --fixed-rehearsal ]]; then
+            fixed=true
+            name='Hafa TV Fixed Rehearsal'
+            identifier=com.shimizutechnology.hafatv.fixedrehearsal
+            build+=(--scratch-path "$PWD/MacPairing/.build/fixed" -Xswiftc -DHAFATV_FIXED_REHEARSAL)
+        fi
         ;;
     *) usage ;;
 esac
@@ -42,12 +50,15 @@ else
     ')
     [[ $node_path == /opt/homebrew/bin/node || $node_path == /usr/local/bin/node ]] || exit 1
 fi
-swift build --package-path MacPairing -c release --product "$product"
-bin=$(swift build --package-path MacPairing -c release --show-bin-path)
+"${build[@]}" --product "$product"
+bin=$("${build[@]}" --show-bin-path)
 resources=(
     operator.mjs rehearsal.mjs supervisor.mjs recovery.mjs journal.mjs
     destination.mjs choice.mjs proof.mjs home.html home.cjs proof.cjs grid.cjs
 )
+if [[ $fixed == true ]]; then
+    resources+=(fixed-rehearsal.mjs)
+fi
 for input in "$bin/$product" "${resources[@]}"; do
     if [[ ! -f $input || -L $input ]]; then
         echo 'Operator packaging requires regular build inputs without symlinks.' >&2
@@ -76,6 +87,10 @@ plutil -insert NSLocalNetworkUsageDescription -string 'Serve the rehearsal scree
 if [[ $product == HafaTVPairedOperatorApp ]]; then
     plutil -insert NSBonjourServices -json '["_viziocast._tcp"]' "$plist"
     plutil -replace NSLocalNetworkUsageDescription -string 'Find the TV you select for pairing and serve the local rehearsal screen.' "$plist"
+fi
+if [[ $fixed == true ]]; then
+    plutil -insert HafaTVFixedRehearsal -json true "$plist"
+    plutil -replace NSLocalNetworkUsageDescription -string 'Pair with the selected TV and open the fixed launcher page. Tile choices are simulated.' "$plist"
 fi
 plutil -insert HafaTVNodePath -string "$node_path" "$plist"
 if [[ $signing_identity == - ]]; then

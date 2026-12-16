@@ -10,6 +10,11 @@ appendFileSync(env.TEST_LOG, JSON.stringify([command, ...args]) + '\n')
 switch (command) {
   case 'swift': {
     assert.deepEqual(args.slice(0, 5), ['build', '--package-path', 'MacPairing', '-c', 'release'])
+    if (args[5] === '--scratch-path') {
+      assert.deepEqual(args.splice(5, 4), [
+        '--scratch-path', join(env.PWD, 'MacPairing/.build/fixed'), '-Xswiftc', '-DHAFATV_FIXED_REHEARSAL'
+      ])
+    }
     if (args[5] === '--show-bin-path') {
       assert.equal(args.length, 6)
       console.log(env.TEST_BIN)

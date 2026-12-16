@@ -17,6 +17,16 @@ public enum PairingNotice: Equatable, Sendable {
     case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
 
+/// What this build's window says. Copy only: it grants nothing and never reaches the adapter.
+public enum PairingPresentation: Equatable, Sendable {
+    /// The pairing preview. No launch exists.
+    case preview
+    /// Stage A: Start and Relaunch open the fixed launcher page. Tile choices stay simulated.
+    case fixedRehearsal
+    /// A Stage A build whose signature, bundle flag or settings failed. Pairing stays off.
+    case fixedRehearsalUnavailable
+}
+
 /// The host configuration may read this while the pairing is verified. Address and port only.
 public struct PairedEndpoint: Equatable, Sendable, PrivateValue {
     public let address: String
@@ -37,6 +47,7 @@ public final class PairingModel: ObservableObject {
     @Published public private(set) var rehearsal: OperatorSession?
     private let makeSession: (PairedEndpoint) -> OperatorSession?
     public let isAuthorized: Bool
+    public let presentation: PairingPresentation
     private let adapter: any PairingAdapter
     private var operation: Task<Void, Never>?
     private var generation = 0
@@ -45,9 +56,11 @@ public final class PairingModel: ObservableObject {
 
     /// `locallyAuthorized` must come from a deliberate local build or operator setting, never a page.
     public init(adapter: any PairingAdapter, locallyAuthorized: Bool = false,
+                presentation: PairingPresentation = .preview,
                 makeSession: @escaping (PairedEndpoint) -> OperatorSession? = { _ in nil }) {
         self.makeSession = makeSession
         self.adapter = adapter
+        self.presentation = presentation
         isAuthorized = locallyAuthorized
         step = locallyAuthorized ? .idle : .off
     }

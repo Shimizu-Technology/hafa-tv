@@ -5,6 +5,13 @@ public enum ConfigurationError: Error, Equatable, Sendable {
     case missing, invalidPath, missingEnvironment
 }
 
+/// The packaged child's entry file. Each build names exactly one. Only the Stage A
+/// fixed rehearsal selects fixed-rehearsal.mjs. Every other host runs operator.mjs.
+public enum HostEntry: String, Sendable {
+    case rehearsal = "operator.mjs"
+    case fixedRehearsal = "fixed-rehearsal.mjs"
+}
+
 /// Trusted paths come from packaging, never from the operator or the page.
 public struct HostConfiguration: Equatable, Sendable {
     public static let inherited = ["LOCAL", "TV", "NAME", "CERT", "KEY", "HOME"]
@@ -14,10 +21,11 @@ public struct HostConfiguration: Equatable, Sendable {
     public let script: URL
     public let environment: [String: String]
 
-    public init(node: String, script: String, from environment: [String: String]) throws(ConfigurationError) {
+    public init(node: String, script: String, from environment: [String: String],
+                entry: HostEntry = .rehearsal) throws(ConfigurationError) {
         let node = try Self.file(node)
         let script = try Self.file(script)
-        guard script.lastPathComponent == "operator.mjs",
+        guard script.lastPathComponent == entry.rawValue,
               FileManager.default.isExecutableFile(atPath: node.path) else { throw .invalidPath }
         var selected: [String: String] = [:]
         for key in Self.inherited {

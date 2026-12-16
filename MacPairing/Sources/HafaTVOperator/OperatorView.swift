@@ -3,8 +3,11 @@ import SwiftUI
 
 public struct OperatorView: View {
     private let stop: () -> Void
-    public init(session: OperatorSession, onStop: (() -> Void)? = nil) {
+    /// Copy only. True when Start and Relaunch open the fixed launcher page on the TV.
+    private let fixedPage: Bool
+    public init(session: OperatorSession, fixedPage: Bool = false, onStop: (() -> Void)? = nil) {
         self.session = session
+        self.fixedPage = fixedPage
         self.stop = onStop ?? { session.perform(.stop) }
     }
     @ObservedObject var session: OperatorSession
@@ -14,8 +17,8 @@ public struct OperatorView: View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let now = ContinuousClock.now
             VStack(alignment: .leading, spacing: 20) {
-                RehearsalBanner()
-                StatusCard(copy: Copy(session: session))
+                RehearsalBanner(fixedPage: fixedPage)
+                StatusCard(copy: Copy(session: session, fixedPage: fixedPage))
                 if session.machine.state == .comparing, let comparison = session.machine.event?.comparison {
                     ComparisonPanel(comparison: comparison,
                                     canMatch: session.allows(.match),
@@ -29,7 +32,7 @@ public struct OperatorView: View {
                                               stop: { stop() })
                 }
                 if let remaining = session.machine.remaining(at: now) {
-                    Countdown(remaining: remaining, kind: Countdown.kind(session.machine.state))
+                    Countdown(remaining: remaining, kind: Countdown.kind(session.machine.state), fixedPage: fixedPage)
                 }
                 if let notice = session.notice {
                     NoticeRow(notice: notice)
@@ -47,7 +50,7 @@ public struct OperatorView: View {
             .padding(24)
         }
         .onChange(of: session.machine.state) { _ in
-            announce(Copy(session: session).headline)
+            announce(Copy(session: session, fixedPage: fixedPage).headline)
         }
         .onChange(of: session.notice) { notice in
             if let notice { announce(NoticeRow.text(notice)) }
@@ -56,7 +59,7 @@ public struct OperatorView: View {
             Button("I checked the TV · Acknowledge") { session.perform(.acknowledge) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Check the TV first. Acknowledging clears the warning without starting another rehearsal.")
+            Text(Copy.acknowledgment)
         }
     }
 
@@ -64,10 +67,14 @@ public struct OperatorView: View {
         HStack(spacing: 12) {
             Button("Start") { session.perform(.start) }
                 .disabled(!session.allows(.start))
-                .help("Starts a fresh host and one launcher session. Wait for “Waiting for the TV screen” before opening the launcher.")
+                .help(fixedPage
+                    ? "Starts a fresh host and asks the selected TV to open the fixed launcher page once."
+                    : "Starts a fresh host and one launcher session. Wait for “Waiting for the TV screen” before opening the launcher.")
             Button("Relaunch") { session.perform(.relaunch) }
                 .disabled(!session.allows(.relaunch))
-                .help("Ends the old screen's authority and opens a fresh session.")
+                .help(fixedPage
+                    ? "Ends the old screen's authority and asks the TV to open the fixed launcher page once more."
+                    : "Ends the old screen's authority and opens a fresh session.")
             if session.machine.state == .warning {
                 Button("Acknowledge…") { confirmingAcknowledge = true }
                     .disabled(!session.allows(.acknowledge))
@@ -91,14 +98,18 @@ public struct OperatorView: View {
 }
 
 private struct RehearsalBanner: View {
+    let fixedPage: Bool
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.shield.fill")
                 .font(.title2)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Rehearsal only · No TV control")
+                Text(fixedPage ? "Fixed launcher rehearsal · Tiles simulated" : "Rehearsal only · No TV control")
                     .font(.headline)
-                Text("Signed grid rehearsal. Choosing a tile launches nothing and is not playback evidence.")
+                Text(fixedPage
+                    ? "Start and Relaunch open only the fixed launcher page on the selected TV. Choosing a tile launches nothing and is not playback evidence."
+                    : "Signed grid rehearsal. Choosing a tile launches nothing and is not playback evidence.")
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -240,11 +251,16 @@ struct Countdown: View {
 
     let remaining: Duration
     let kind: Kind
+    var fixedPage = false
 
-    static func text(remaining: Duration, kind: Kind) -> String {
+    static func text(remaining: Duration, kind: Kind, fixedPage: Bool = false) -> String {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
         switch kind {
+        case .launch where fixedPage:
+            return whole > 0
+                ? "\(whole) s left to open the launcher and match"
+                : "Time is up. The host stops and warns if the request may have been sent."
         case .launch:
             return whole > 0
                 ? "\(whole) s left to finish the simulated launch and match"
@@ -265,7 +281,7 @@ struct Countdown: View {
             ProgressView(value: min(max(seconds, 0), 10), total: 10)
                 .tint(whole <= 3 ? .red : .accentColor)
                 .accessibilityHidden(true)
-            Text(Self.text(remaining: remaining, kind: kind))
+            Text(Self.text(remaining: remaining, kind: kind, fixedPage: fixedPage))
                 .font(.callout.monospacedDigit())
         }
         .accessibilityElement(children: .combine)
@@ -305,13 +321,20 @@ private struct NoticeRow: View {
 
 /// Fixed wording for every state. Only the canonical tile name is ever interpolated.
 struct Copy {
+    static let acknowledgment = "Check the TV first. The earlier request may still arrive. Acknowledging clears the warning and sends no new request."
+    static let acknowledged = "The earlier request may still arrive. Acknowledging sent no new request. Press Start or Relaunch separately when the TV is ready."
+
     let symbol: String
     let tint: Color
     let headline: String
     let detail: String
 
     @MainActor
-    init(session: OperatorSession) {
+    init(session: OperatorSession, fixedPage: Bool = false) {
+        if fixedPage, let copy = Self.fixedPage(session) {
+            (symbol, tint, headline, detail) = copy
+            return
+        }
         switch (session.phase, session.machine.state) {
         case (.launching, _):
             (symbol, tint, headline, detail) = ("hourglass", .secondary, "Starting the host…",
@@ -383,6 +406,53 @@ struct Copy {
         case (_, .failed?):
             (symbol, tint, headline, detail) = ("xmark.octagon", .red, "The host reported a failure",
                 "Press Home on the remote and press Stop. Start again with a fresh host.")
+        }
+    }
+
+    /// Stage A wording where it differs: the launch is a real request to open the fixed
+    /// launcher page, and every tile choice is still simulated. Nil keeps the shared copy.
+    @MainActor
+    private static func fixedPage(_ session: OperatorSession) -> (String, Color, String, String)? {
+        switch (session.phase, session.machine.state) {
+        case (.launching, _), (.stopping, _):
+            return nil
+        case (.stopped, _) where session.notice == .launcherUnavailable:
+            return ("xmark.circle", .orange, "Launcher not opened",
+                    "The opening window expired before the request was sent. Nothing changed on the TV.")
+        case (.stopped, _) where session.notice == .launcherStuck:
+            return nil
+        case (_, nil):
+            return ("power", .secondary, "Host stopped",
+                    "Press Home on the remote and confirm Vizio Home is showing. Press Start. This Mac then asks the selected TV to open the launcher page once.")
+        case (.running, _) where session.machine.awaitingGrant:
+            return ("clock", .secondary, "Waiting for the host",
+                    "The host is preparing the request to open the launcher or saving its result. Stop is available.")
+        case (_, .idle?):
+            return ("circle", .secondary, "Ready",
+                    "Wait for this Mac to finish preparing. It opens the launcher on the TV itself.")
+        case (_, .launchPending?) where session.machine.clearingNonDispatch:
+            return ("clock", .secondary, "Saving the launch result",
+                    "The request to open the launcher was never sent. Wait for the host to finish saving before relaunching.")
+        case (_, .launchPending?):
+            return ("paperplane", .accentColor, "Opening the launcher on the TV",
+                    "This Mac is sending one request to open the launcher page. Match and Relaunch stay off until the TV answers. Stop is always available.")
+        case (_, .waiting?):
+            return ("tv", .accentColor, "Waiting for the TV screen",
+                    "The TV accepted the request. That does not prove the page opened. Wait for the comparison before pressing Match.")
+        case (_, .active?):
+            return ("checkmark.seal", .green, "Screen accepted",
+                    "The viewer can choose one tile with the remote. Choices are simulated. Nothing will launch.")
+        case (_, .warning?):
+            return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
+                    "The request to open the launcher may have reached the TV without a timely match. Check the TV before clearing this warning.")
+        case (_, .acknowledged?):
+            return ("checkmark.circle", .secondary, "Acknowledged",
+                    Self.acknowledged)
+        case (_, .ended?) where session.machine.launch == .notSent:
+            return ("xmark.circle", .orange, "Launcher not opened",
+                    "The request to open the launcher was never sent, so nothing changed on the TV. Check the setup, then press Relaunch.")
+        default:
+            return nil
         }
     }
 }

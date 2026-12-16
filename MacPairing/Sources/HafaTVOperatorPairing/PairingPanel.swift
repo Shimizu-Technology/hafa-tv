@@ -242,6 +242,9 @@ struct PairingCopy {
     init(model: PairingModel) {
         var busy = false
         switch model.step {
+        case .off where model.presentation == .fixedRehearsalUnavailable:
+            (symbol, tint, headline, detail) = ("lock", .orange, "Fixed rehearsal unavailable",
+                "This build could not confirm its signature, launcher name or host files. Pairing stays off and nothing is sent to a TV. Quit, then check the installation.")
         case .off:
             (symbol, tint, headline, detail) = ("lock", .secondary, "Pairing is off",
                 "Open the separate Hafa TV Operator app to rehearse without pairing.")
@@ -280,6 +283,9 @@ struct PairingCopy {
             busy = true
             (symbol, tint, headline, detail) = ("hourglass", .secondary, "Pairing…",
                 "Waiting for the TV to accept the PIN.")
+        case .verified where model.presentation == .fixedRehearsal:
+            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "TV identity checked",
+                "Start and Relaunch open only the fixed launcher page on this TV. Tile choices are simulated and never open apps. Stop ends the rehearsal and closes the TV connection.")
         case .verified:
             (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "TV identity checked",
                 "This rehearsal cannot launch apps. Stop ends the rehearsal and closes the TV connection.")
@@ -314,7 +320,7 @@ struct PairingCopy {
         case .storageUnavailable: "This Mac couldn't read or save the pairing. Check the saved pairing before continuing."
         case .cancelled: "Pairing cancelled. No session is active."
         case .interruptedVerification: "Verification interrupted. No session is active. This Mac may have saved the pairing. Select the TV again to check or forget it."
-        case .launchUnconfirmed: "The TV may have received the launch request. Check the TV, then verify it again. Review the saved warning on the next Start."
+        case .launchUnconfirmed: "The TV may have received the request to open the launcher. Check the TV, then select and verify it again. Review the saved warning on the next Start."
         case .stopped: "Pairing stopped. The connection to the TV is closed."
         case .deactivated: "Pairing stopped because this window left the foreground. Search again to continue."
         case .cleanupFailed: "Pairing stopped. Host cleanup failed. Check for a saved warning on the next Start."

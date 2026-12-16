@@ -126,7 +126,7 @@ actor VizioChannel: LauncherChannel {
 
     /// Sends nothing but the configured launcher. Acceptance or a definite pre-write failure
     /// keeps the session for a later operator attempt. Any other result or a changed pin spends it.
-    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target) async -> LauncherDispatch {
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
         let token: PairingToken
         let body: Data
         do {
@@ -144,7 +144,7 @@ actor VizioChannel: LauncherChannel {
         defer { exchanging = false }
         let data: Data
         do {
-            data = try await transport.dispatch(.init(path: FixedLauncher.path, body: body, token: token))
+            data = try await transport.dispatch(.init(path: FixedLauncher.path, body: body, token: token), window: window)
         } catch let failure as PairingFailure {
             if failure == .reconfirmDevice, case .authorized = state { state = .spent }
             return .notSent(failure)

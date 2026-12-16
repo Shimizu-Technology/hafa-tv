@@ -30,7 +30,7 @@ struct CoordinatorJourneyTests {
             // One owner: a second dispatch is refused while the first is unanswered.
             var overlap: LauncherDispatch?
             let duplicate = Task { @MainActor in
-                overlap = await tv.coordinator.openLauncher(on: alpha)
+                overlap = await tv.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10)))
             }
             // Never await an erroneously queued call while holding its predecessor.
             guard await journeyUntil(.seconds(2), { overlap != nil }) else {
@@ -71,7 +71,7 @@ struct CoordinatorJourneyTests {
             #expect(try journey.hasUnresolvedLaunch())
             // The coordinator ended its session. Nothing reaches the TV without fresh verification.
             #expect(await !tv.coordinator.isConnected)
-            #expect(await tv.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+            #expect(await tv.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
             #expect(journey.probe.calls == 1)
 
             // The model left its verified selection and retired the stopped child for good.
@@ -136,7 +136,7 @@ struct CoordinatorJourneyTests {
             #expect(journey.model.rehearsal == nil && journey.model.pairedEndpoint == nil)
             #expect(!session.allows(.start) && journey.children.all.count == 1)
             #expect(await !tv.coordinator.isConnected)
-            #expect(await tv.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+            #expect(await tv.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
             // A definite refusal restores the reserved record. Only a TV rejection keeps it blocked.
             #expect(tv.stored(alpha) == .credential && tv.dispatches == [outcome] && journey.probe.calls == 1)
 
@@ -312,7 +312,7 @@ struct CoordinatorJourneyTests {
             #expect(tv.log.contains("requestPIN") && !tv.log.contains("pair"))
             #expect(tv.stored(alpha) == nil && journey.endpoints.isEmpty && journey.children.all.isEmpty)
             #expect(await !tv.coordinator.isConnected)
-            #expect(await tv.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+            #expect(await tv.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
 
             // The independent pairing still verifies and opens only on its own TV.
             tv.reported = beta
@@ -430,7 +430,8 @@ private final class CoordinatorAdapter: JourneyPairing {
         let coordinator = coordinator
         guard let target = selected else { return { .notSent } }
         return { [weak self] in
-            let result = await coordinator.openLauncher(on: target)
+            guard let deadline = session.session?.machine.deadline else { return .notSent }
+            let result = await coordinator.openLauncher(on: target, window: LaunchWindow(deadline: deadline))
             self?.dispatches.append(result)
             if let model = self?.model, let session = session.session {
                 model.launcherReturned(result, from: session)
@@ -486,7 +487,8 @@ private final class JourneyChannel: LauncherChannel, @unchecked Sendable {
 
     func close() async { await adapter?.note("close") }
 
-    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target) async -> LauncherDispatch {
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        guard window.claim() else { return .notSent(.unavailable) }
         #expect(target == reported)
         guard let adapter else { return .notSent(.unavailable) }
         return await adapter.open(launcher, on: target)

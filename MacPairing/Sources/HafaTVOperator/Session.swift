@@ -39,9 +39,25 @@ public final class OperatorSession: ObservableObject {
     private var shutdown: Task<Void, Never>?
     private let launcher: (@MainActor @Sendable () async -> LauncherReply)?
     private var launching: Task<Void, Never>?
+    // A still-running callback temporarily masks the settled shutdown result.
+    private var noticeAfterDrain: Notice?
     private var cancellationGrace: Task<Void, Never>?
     private var retired = false
     private var uninvokedRequest: Int?
+    private var invokingRequest: Int?
+    private var cancelPreflight: (() -> Bool)?
+
+    /// Registered synchronously by the fixed launcher before its first actor hop.
+    package func trackPreflight(_ cancel: @escaping () -> Bool) {
+        cancelPreflight = cancel
+    }
+
+    private func closePreflight() {
+        if cancelPreflight?() == true { uninvokedRequest = invokingRequest }
+        cancelPreflight = nil
+        invokingRequest = nil
+    }
+
     private var awaitingClear = false
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
@@ -139,6 +155,7 @@ public final class OperatorSession: ObservableObject {
             // Revoking a grant also cancels work that has not reached the driver.
             // Keep the task until it returns so a new launch cannot overlap it.
             if machine.state != .launchPending {
+                closePreflight()
                 launching?.cancel()
                 // A failure or warning can cross Stop. Only a settled result
                 // or explicit acknowledgment discharges the cleanup check.
@@ -183,10 +200,14 @@ public final class OperatorSession: ObservableObject {
             defer {
                 self?.launching = nil
                 self?.cancellationGrace?.cancel()
-                if self?.notice == .launcherStuck { self?.notice = .launchUnresolved }
+                if let outcome = self?.noticeAfterDrain {
+                    self?.noticeAfterDrain = nil
+                    self?.notice = outcome
+                }
                 self?.objectWillChange.send()
             }
             guard self?.canInvoke(generation: mine, revision: revision) == true else { return }
+            self?.invokingRequest = self?.uninvokedRequest
             self?.uninvokedRequest = nil
             let reply = await launcher()
             self?.finishLaunch(reply, generation: mine, revision: revision)
@@ -209,7 +230,11 @@ public final class OperatorSession: ObservableObject {
         guard phase == .running, machine.state == .launchPending, machine.launch == .pending,
               machine.event?.revision == revision, let channel else { return }
         let at = now()
-        if machine.openingTimedOut(at: at) { beginStop(notice: .launchUnresolved); return }
+        if machine.openingTimedOut(at: at) {
+            closePreflight()
+            beginStop(notice: uninvokedRequest == nil ? .launchUnresolved : .launcherUnavailable)
+            return
+        }
         let report: LaunchReport
         switch reply {
         case .accepted: report = .launchAccepted
@@ -220,6 +245,9 @@ public final class OperatorSession: ObservableObject {
             return
         }
         guard let line = machine.report(report, at: at) else { return }
+        // The ordinary result now owns settlement. Never also send a cancellation.
+        cancelPreflight = nil
+        invokingRequest = nil
         awaitingClear = report == .launchNotSent
         if !channel.send(line) { beginStop(notice: .hostExited) }
     }
@@ -228,6 +256,7 @@ public final class OperatorSession: ObservableObject {
         if machine.cleanupTimedOut(at: now) {
             beginStop(notice: machine.savingMatch ? .launchUnresolved : .cleanupTimeout)
         } else if machine.openingTimedOut(at: now) {
+            closePreflight()
             beginStop(notice: uninvokedRequest == nil ? .refused : .launcherUnavailable)
         } else {
             return false
@@ -271,8 +300,9 @@ public final class OperatorSession: ObservableObject {
     private func beginStop(notice: Notice) {
         guard phase != .stopped, phase != .stopping, let host = channel else { return }
         phase = .stopping
+        closePreflight()
         // An unread grant has no local grant revision. Use the initiating
-        // request until the instant the callback starts, even at the cutoff.
+        // request until the transport claims dispatch, even at the cutoff.
         let cleanup = uninvokedRequest != nil || awaitingClear
         awaitingClear = false
         let sent: Bool
@@ -306,6 +336,7 @@ public final class OperatorSession: ObservableObject {
             if cleanup && cleanupFailed {
                 self.notice = .cleanupFailed
             } else {
+                noticeAfterDrain = launching == nil ? nil : notice
                 self.notice = launching == nil ? notice : .launcherStuck
             }
             shutdown = nil

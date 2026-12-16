@@ -568,6 +568,25 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(launcher.calls == 1 && host.sent.count == 2)
 }
 
+@MainActor @Test func slowPreflightKeepsTheCleanUnsentResultAfterShutdown() async throws {
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    defer { launcher.reply(.notSent) }
+    // The preflight is still awaiting storage. Revocation wins before dispatch.
+    session.trackPreflight { true }
+    clock.value += .seconds(10)
+    session.tick()
+    await session.stop()
+    #expect(session.notice == .launcherStuck && !session.allows(.start))
+    #expect(host.sent.last == "{\"action\":\"stopBeforeLaunch\",\"revision\":0}\n")
+    #expect(!session.cleanupFailed && host.closed == 1)
+    launcher.reply(.notSent)
+    try await settle { session.allows(.start) }
+    #expect(session.notice == .launcherUnavailable && launcher.cancelled)
+    #expect(host.sent.count == 2)
+    #expect(Countdown.text(remaining: .zero, kind: .launch, fixedPage: true).contains("may have been sent"))
+}
+
 @MainActor @Test func stalledMatchKeepsOriginalCleanupLimit() async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)

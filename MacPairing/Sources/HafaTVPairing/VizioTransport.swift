@@ -181,7 +181,7 @@ actor PinnedTransport: LaunchTransport {
 
     /// Use a fresh session for each deliberate operator action.
     /// Its own handshake checks the same pin before the request is written.
-    func dispatch(_ input: VizioRequest) async throws -> Data {
+    func dispatch(_ input: VizioRequest, window: LaunchWindow) async throws -> Data {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
@@ -197,8 +197,12 @@ actor PinnedTransport: LaunchTransport {
             launch = nil
             once.invalidateAndCancel()
         }
+        // No suspension or storage work between the final check and starting I/O.
+        guard window.claim() else { throw PairingFailure.unavailable }
         do {
-            let data = try await read(request, from: once)
+            let (stream, response) = try await once.bytes(for: request)
+            defer { stream.task.cancel() }
+            let data = try await collect(stream, response: response, request: request)
             guard !launchPeer.pinFailure else { throw DispatchUncertain() }
             return data
         } catch {
