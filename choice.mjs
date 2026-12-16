@@ -1,5 +1,7 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto'
 
+import { ORDER } from './destination.mjs'
+
 const nonce = () => randomBytes(32).toString('base64url')
 const decode = (value, size) => {
   if (typeof value !== 'string' || value.length > 128) return null
@@ -8,7 +10,8 @@ const decode = (value, size) => {
 }
 
 // Single attempt. Nothing here can connect to a TV or execute a command.
-export function choiceTrial(origin, now = () => performance.now()) {
+export function choiceTrial(origin, now = () => performance.now(), enabled = ['Jellyfin']) {
+  const choices = new Set(ORDER.filter(name => enabled.includes(name)))
   const id = nonce()
   let challenge = nonce()
   const start = now()
@@ -46,7 +49,7 @@ export function choiceTrial(origin, now = () => performance.now()) {
           candidate.asymmetricKeyDetails.namedCurve !== 'prime256v1' ||
           !candidate.export({format: 'der', type: 'spki'}).equals(der)) return null
     } else if (publicKey !== null || !(event === 'pulse' ||
-        (state === 'active' && ['move', 'Jellyfin'].includes(event)))) return null
+        (state === 'active' && (event === 'move' || choices.has(event))))) return null
 
     const message = Buffer.from(JSON.stringify([origin, id, challenge, event]))
     if (!verify('sha256', message, {key: candidate, dsaEncoding: 'ieee-p1363'}, sig) || !live()) return null
@@ -56,7 +59,7 @@ export function choiceTrial(origin, now = () => performance.now()) {
       match = createHash('sha256').update(JSON.stringify([origin, id, publicKey])).digest('hex').slice(0, 12)
       state = 'comparing'
     }
-    if (event === 'Jellyfin') {
+    if (choices.has(event)) {
       stop()
       return { state: 'simulated' }
     }

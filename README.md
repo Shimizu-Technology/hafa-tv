@@ -72,3 +72,18 @@ can therefore require acknowledgment even if the host stopped before sending.
 Check the TV before acknowledging. Acknowledging never retries. A new launch
 always takes a separate action. Stop and Forget here only end session authority.
 Listener shutdown, pairing and credential removal belong to the future host.
+
+## Supervised seven-tile simulation
+
+Run `node --test` for the offline suite. It uses synthetic IDs and does not need a TV.
+For a separately authorized screen test, use the same HTTPS settings as the signed
+rehearsal and run `node rehearsal.mjs` in a local Mac terminal. Start at Vizio Home.
+Type `start` just before the separate display launch. Within ten seconds, compare the
+three groups and the focused Jellyfin tile. Type `match` only if they agree.
+Select one tile with OK. All seven tiles use simulated mappings. A signed selection
+does not launch an app or count as physical verification.
+
+Press Home, then type `relaunch` before opening a fresh screen. If the result is
+uncertain, check the TV before typing `acknowledge`. Acknowledging never launches
+anything. Type `stop` to close the listener. The simulator exits after 15 minutes.
+It uses its own private recovery journal under Application Support/Hafa TV/Simulation.

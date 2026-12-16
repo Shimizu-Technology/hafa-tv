@@ -13,6 +13,17 @@ const files = new Map([
 ])
 
 export function handler(host, tv, trial, report) {
+  return serveProof(host, tv, trial, report, files)
+}
+
+// Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
+export function gridHandler(host, tv, page, report) {
+  const grid = new Map(files)
+  grid.set('/proof.cjs', asset('grid.cjs'))
+  return serveProof(host, tv, page, report, grid)
+}
+
+function serveProof(host, tv, trial, report, assets) {
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -27,11 +38,11 @@ export function handler(host, tv, trial, report) {
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
-    if (req.method === 'GET' && files.has(req.url)) {
+    if (req.method === 'GET' && assets.has(req.url)) {
       if (req.url === '/') milestone('Rehearsal page requested')
       if (req.url === '/proof.cjs') milestone('Signing script requested')
       res.setHeader('Content-Type', (req.url === '/' ? 'text/html' : 'text/javascript') + '; charset=utf-8')
-      return res.end(files.get(req.url))
+      return res.end(assets.get(req.url))
     }
     if (req.method !== 'POST' || !['/begin','/event'].includes(req.url) ||
         req.headers.origin !== 'https://' + host || req.headers['content-type'] !== 'application/json') return deny()
@@ -42,7 +53,7 @@ export function handler(host, tv, trial, report) {
         data += chunk.toString('latin1')
       }
       const packet = JSON.parse(data)
-      const result = req.url === '/begin' ? packet === null && trial.begin() : trial.submit(packet)
+      const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet)
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
