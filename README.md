@@ -4,13 +4,13 @@ This temporary Mac host lets the Vizio load the existing household Jellyfin Web 
 
 ## What was verified
 
-On December 16, 2026 the temporary prototype loaded the Jellyfin 10.11.6 sign-in screen on a V655-G9. The physical remote moved focus to Quick Connect. The saved version adds validation, limits and shutdown handling. The host smoke test fetched the index, configuration and all 29 initial JavaScript bundles. Leon confirmed Quick Connect, library navigation and episode playback on the original trial. Sign-in took about 10–15 seconds around a host restart. He noticed navigation lag and repeated Quick Connect errors after playback. Sign-out, pause and resume, and reliable return remain unverified.
+On December 16, 2026 the temporary prototype loaded the Jellyfin 10.11.6 sign-in screen on a V655-G9. The physical remote moved focus to Quick Connect. The saved version adds validation, limits and shutdown handling. The host smoke test fetched the index, configuration and all 29 initial JavaScript bundles. Leon confirmed Quick Connect, library navigation and episode playback on the original trial. Sign-in took about 10–15 seconds around a host restart. He noticed navigation lag and repeated Quick Connect errors after playback. Pressing Home stopped those dialogs.
 
 ## Follow-up trial
 
 Use a freshly opened page. The updated page allows one Quick Connect request per document. After five seconds, the same button offers a reload for a retry. Reload before asking for another code. Discard any old code. This prevents overlapping attempts started through that button. It does not cancel pending server requests or hide a genuine error. A single failed request can still show an alert.
 
-The TV page replaces the card zoom transition with an immediate white outline on animated cards. Compare Right and Left on a fully loaded row, then open an episode. Check focus visibility, pause, resume, Back, and whether any alerts return after playback. Sign out and reopen to verify fresh authorization. These changes have only been tested locally.
+The TV page replaces the card zoom transition with an immediate white outline on animated cards. Compare Right and Left on a fully loaded row, then open an episode. Check focus visibility, pause, resume, Back, and whether any alerts return after playback. Sign out and reopen to verify fresh authorization. On the same Vizio, Leon confirmed that reopening the updated trial returned to the signed-in library, navigation felt faster and an episode played properly. This was a warm launch. It did not exercise a fresh Quick Connect attempt. Home exits the page and can leave the account signed in. A separate fresh sign-in test is needed before calling the repeated-alert issue resolved.
 
 ## Run locally
 
