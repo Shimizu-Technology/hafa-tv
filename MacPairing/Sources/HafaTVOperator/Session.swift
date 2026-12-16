@@ -39,6 +39,7 @@ public final class OperatorSession: ObservableObject {
     private var cancellationGrace: Task<Void, Never>?
     private var retired = false
     private var uninvokedRequest: Int?
+    private var awaitingClear = false
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
@@ -134,7 +135,12 @@ public final class OperatorSession: ObservableObject {
             // Keep the task until it returns so a new launch cannot overlap it.
             if machine.state != .launchPending {
                 launching?.cancel()
-                if !machine.awaitingGrant && machine.state != .warning { uninvokedRequest = nil }
+                // A failure or warning can cross Stop. Only a settled result
+                // or explicit acknowledgment discharges the cleanup check.
+                if !machine.awaitingGrant && machine.state != .warning && machine.state != .failed {
+                    uninvokedRequest = nil
+                    awaitingClear = false
+                }
             }
             if machine.state != .warning { notice = nil }
             if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
@@ -209,6 +215,7 @@ public final class OperatorSession: ObservableObject {
             return
         }
         guard let line = machine.report(report, at: at) else { return }
+        awaitingClear = report == .launchNotSent
         if !channel.send(line) { beginStop(notice: .hostExited) }
     }
 
@@ -252,7 +259,8 @@ public final class OperatorSession: ObservableObject {
         phase = .stopping
         // An unread grant has no local grant revision. Use the initiating
         // request until the instant the callback starts, even at the cutoff.
-        let cleanup = uninvokedRequest != nil || machine.clearingNonDispatch
+        let cleanup = uninvokedRequest != nil || awaitingClear
+        awaitingClear = false
         let sent: Bool
         if let request = uninvokedRequest {
             sent = host.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":\(request)}\n".utf8))

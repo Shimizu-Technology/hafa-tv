@@ -11,7 +11,7 @@ import { channel } from '../../../../operator.mjs'
 
 const { HOME, NAME } = process.env
 const fixture = HOME && isAbsolute(HOME) &&
-  /^hafatv-launch-pipe-(focused|home|lost|waiting|node-cutoff|stalled|fault|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
+  /^hafatv-launch-pipe-(focused|home|lost|waiting|node-cutoff|stalled|pregrantfault|fault|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
 assert(fixture && NAME === 'launcher.example.test')
 const mode = fixture[1]
 const factory = mode === 'legacy' ? trials.integratedHandoffTrial : trials.supervisedHandoffTrial
@@ -33,13 +33,13 @@ const store = {
   close: () => disk.close(),
   get closed() { return disk.closed },
   async save(value) {
-    if (mode === 'fault' && committed?.unresolved && !value.unresolved) throw Error('Synthetic clear failure')
+    if (['fault', 'pregrantfault'].includes(mode) && committed?.unresolved && !value.unresolved) throw Error('Synthetic clear failure')
     if (mode === 'stalled' && committed?.unresolved && !value.unresolved) await cleanup.promise
     if (mode === 'lost' && now === 9999 && !value.unresolved) now = 10001
     await disk.save(value)
     committed = structuredClone(value)
     // Expire only the first opening, once its reservation is on disk.
-    if (['pregrant', 'stalled'].includes(mode) && value.unresolved?.reason === 'pending' && now === 0) now = 10_000
+    if (['pregrant', 'stalled', 'pregrantfault'].includes(mode) && value.unresolved?.reason === 'pending' && now === 0) now = 10_000
   }
 }
 

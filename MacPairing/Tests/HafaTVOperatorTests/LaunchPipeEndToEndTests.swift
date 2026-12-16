@@ -142,6 +142,31 @@ struct LaunchPipeEndToEndTests {
         }
     }
 
+    @Test(arguments: [LaunchFixture.pregrantfault, .nodeCutoff]) @MainActor
+    func retirementReportsUnsettledClear(mode: LaunchFixture) async throws {
+        try await withLaunchHome(mode) { home in
+            try await withLaunchPipe(home) { pipe in
+                if mode == .pregrantfault {
+                    _ = try await pipe.waitFor("failed")
+                    #expect(pipe.launch.calls == 0)
+                } else {
+                    _ = try await pipe.launchPending(call: 1)
+                    try pipe.launch.reply(.notSent, to: 1)
+                    _ = try await pipe.waitFor("warning")
+                }
+                pipe.session.retire()
+                await pipe.session.stop()
+                #expect(!pipe.host.exitedCleanly)
+                #expect(pipe.session.notice == .cleanupFailed)
+                #expect(try hasUnresolvedLaunch(home))
+            }
+            try await withLaunchPipe(home) { next in
+                _ = try await next.waitFor("warning")
+                #expect(next.host.writes.isEmpty && next.launch.calls == 0)
+            }
+        }
+    }
+
     @Test @MainActor func stalledOpeningCleanupStopsWithoutGrant() async throws {
         try await withLaunchHome(.stalled) { home in
             try await withLaunchPipe(home) { pipe in
@@ -314,7 +339,7 @@ struct LaunchPipeEndToEndTests {
 }
 
 enum LaunchFixture: String {
-    case focused, home, lost, waiting, legacy, pregrant, stalled, fault
+    case focused, home, lost, waiting, legacy, pregrant, stalled, fault, pregrantfault
     case nodeCutoff = "node-cutoff"
 }
 

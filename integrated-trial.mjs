@@ -165,13 +165,18 @@ async function createTrial(options, mode) {
 
   // Stop closes the frontend and Mac session, flushes the journal, then releases it.
   // A pending attempt keeps its warning for the next process.
-  function close() {
+  function close({ requireClear = false } = {}) {
     closed = true
     return closing ??= (async () => {
       const result = await operator.stop().catch(() => null)
       await operator.flush()
+      // Pairing invalidation can finish stop() before the cancellation
+      // arrives. Check the final write after the last flush in either order.
+      const status = operator.status()
       store.close()
-      if (!result?.ok) throw Error('Shutdown incomplete')
+      if (!result?.ok || status.storage === 'failed' || (requireClear && status.warning)) {
+        throw Error('Shutdown incomplete')
+      }
     })()
   }
 

@@ -37,7 +37,7 @@ function wire(revision, snap) {
 
 export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
   let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
-  let grantRequest = null
+  let grant = null, requireClear = false
   let homeRevision = null, lastLine = null
   let finish
   const done = new Promise(resolve => { finish = resolve })
@@ -67,6 +67,10 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
       if (!line) return close(1)
       // Only act() can grant a launch, never a timer or refusal echo.
       if (snap.state === 'launchPending') return close(1)
+      if (snap.state === 'ended' || snap.state === 'acknowledged') {
+        grant = null
+        requireClear = false
+      }
       revision++
       last = key
       lastLine = line
@@ -89,7 +93,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
           if (!line || !output.writable || output.destroyed || output.writableEnded) return close(1)
           // Final expiry check, dispatch and publication share one synchronous turn.
           if (trial.grantLaunch()) {
-            grantRequest = request
+            grant = { request, revision: revision + 1 }
             homeRevision = null
             revision++
             last = JSON.stringify(snap)
@@ -114,10 +118,18 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // the initiating press, including a Relaunch that crossed Home in flight.
     if (message.action === 'stopBeforeLaunch') {
       if (!trial.cancelGrant) return close(1)
-      if (grantRequest !== null && (grantRequest !== message.revision || !trial.cancelGrant())) return close(1)
+      if (grant && (grant.request !== message.revision || !trial.cancelGrant())) return close(1)
+      requireClear = true
       return close(0)
     }
     if (message.action === 'stop') return close(0)
+    // Even if expiry already won, the Mac may have written this result and
+    // stopped before reading our warning. Never signal a clean clear then.
+    if (message.revision === grant?.revision &&
+        (message.action === 'launchAccepted' || message.action === 'launchNotSent')) {
+      requireClear = message.action === 'launchNotSent'
+      grant = null
+    }
     // One action at a time and only for the state the Mac last saw. Nothing is queued.
     // Focus and expiry can arrive between timer ticks. Publish the change
     // instead of applying the previous screen's action to an unseen state.
@@ -131,7 +143,6 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     const home = trial.grantLaunch && message.action === 'relaunch' &&
       last === '{"state":"active"}' && current.state === 'ended'
     if (!home && JSON.stringify(current) !== last) return publish(true)
-    if (['launchAccepted', 'launchNotSent', 'acknowledge'].includes(message.action)) grantRequest = null
     act(message.action, message.revision)
   }
 
@@ -156,7 +167,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
       input.off('data', data)
       buffer = Buffer.alloc(0)
       try { shutdown() } catch { code = 1 }
-      try { await trial.close() } catch { code = 1 }
+      try { await trial.close(requireClear ? { requireClear } : undefined) } catch { code = 1 }
       write(JSON.stringify({ revision: revision + 1, state: 'ended' }) + '\n')
       revision++
       if (!output.destroyed) output.end()

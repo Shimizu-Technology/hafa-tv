@@ -197,6 +197,7 @@ func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
     let rig = try await Rig()
     rig.host.exitedCleanly = false
     try await rig.started()
+    rig.session.handle(.line(Data(#"{"revision":1,"state":"failed"}"#.utf8)))
     rig.end(forget: forget)
     try await waitUntil { rig.model.step == .idle }
     #expect(rig.session.notice == .cleanupFailed)

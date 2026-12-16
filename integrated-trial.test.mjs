@@ -1060,10 +1060,52 @@ for (const scenario of ['unread', 'deadline', 'stale', 'accepted', 'failed clear
     const revision = scenario === 'stale' ? grant.revision : request
     const line = JSON.stringify({ action: 'stopBeforeLaunch', revision }) + '\n'
     c.input.write(line + line)
-    assert.equal(await c.session.done, ['failed clear', 'stale'].includes(scenario) ? 1 : 0)
+    assert.equal(await c.session.done, ['failed clear', 'stale', 'accepted'].includes(scenario) ? 1 : 0)
     assert.equal(c.shut, 1)
     const restart = await fixture(dir, { supervised: true })
     assert.equal(restart.trial.snapshot().state, ['unread', 'deadline'].includes(scenario) ? 'idle' : 'warning')
     await restart.trial.close()
+  })
+}
+
+for (const timing of ['during shutdown', 'after shutdown', 'failed correction']) {
+  it('uninvoked grant after pairing invalidation: ' + timing, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const request = c.last().revision
+    await c.send('start')
+    if (timing === 'during shutdown') f.store.hold()
+    f.session.generation++
+    c.advance(1)
+    assert.equal(c.last().state, 'failed')
+    assert.equal(f.trial.page.begin(), null)
+    if (timing !== 'during shutdown') {
+      await f.store.drain()
+      assert.equal((await saved(dir)).reason, 'interrupted')
+    }
+    const fault = timing === 'failed correction'
+    if (fault) f.store.failNext()
+    const stop = c.send('stopBeforeLaunch', request)
+    f.store.release()
+    await stop
+    assert.equal(await c.session.done, fault ? 1 : 0)
+    const next = await fixture(dir, { supervised: true })
+    assert.equal(next.trial.snapshot().state, fault ? 'warning' : 'idle')
+    await next.trial.close()
+  })
+}
+
+for (const published of [false, true]) {
+  it('Stop cannot report a clean non-dispatch after expiry, warning published: ' + published, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const { revision } = await c.send('start')
+    if (published) c.advance(10000)
+    else f.elapse(10000)
+    c.input.write(['launchNotSent', 'stop'].map(action => JSON.stringify({ action, revision }) + '\n').join(''))
+    assert.equal(await c.session.done, 1)
+    assert.equal((await saved(dir)).reason, 'deadline')
   })
 }
