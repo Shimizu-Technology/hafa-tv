@@ -47,6 +47,9 @@ struct CoordinatorJourneyTests {
                 // Definite non-dispatch: no warning, the connection stays, Relaunch is a new operator action.
                 _ = try await journey.waitFor(.ended, in: session)
                 #expect(session.notice == nil && !session.allows(.acknowledge))
+                // The connection stayed, so the verified selection and its session stay too.
+                #expect(journey.model.step == .verified && journey.model.rehearsal === session)
+                #expect(journey.model.pairedEndpoint != nil && journey.model.notice == nil)
                 #expect(try !journey.hasUnresolvedLaunch() && journey.probe.calls == 1)
                 for call in 2...3 {
                     try #require(session.allows(.relaunch))
@@ -70,17 +73,21 @@ struct CoordinatorJourneyTests {
             #expect(await !tv.coordinator.isConnected)
             #expect(await tv.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
             #expect(journey.probe.calls == 1)
-            await journey.model.stop()
 
-            if outcome == .pairingRejected {
+            // The model left its verified selection and retired the stopped child for good.
+            let rejected = outcome == .pairingRejected
+            try #require(await journeyUntil { journey.model.step == (rejected ? .needsForget : .idle) })
+            #expect(journey.model.notice == (rejected ? .noLongerAccepted : .launchUnconfirmed))
+            #expect(journey.model.rehearsal == nil && journey.model.pairedEndpoint == nil)
+            #expect(!session.allows(.start))
+            session.perform(.start)
+            #expect(journey.children.all.count == 1 && session.notice == .launchUnresolved)
+            #expect(journey.endpoints.count == 1 && tv.log.filter { $0 == "validate" }.count == 1)
+
+            if rejected {
                 #expect(tv.stored(alpha) == .blocked)
-                let validations = tv.log.filter { $0 == "validate" }.count
-                try await journey.confirmDevice()
-                journey.model.confirm()
-                try #require(await journeyUntil { journey.model.step == .needsForget })
-                #expect(journey.model.notice == .noLongerAccepted && journey.model.rehearsal == nil)
-                // The blocked record is never sent again.
-                #expect(tv.log.filter { $0 == "validate" }.count == validations)
+                // Forget is offered directly. The blocked record is never sent again.
+                #expect(journey.model.canForget)
                 journey.model.requestForget()
                 journey.model.forget(confirmed: true)
                 try #require(await journeyUntil { journey.model.step == .idle })
@@ -88,11 +95,133 @@ struct CoordinatorJourneyTests {
                 #expect(tv.stored(beta) == .credential)
                 try await journey.pairAgain()
             } else {
-                #expect(tv.saved)
+                #expect(tv.saved && !journey.model.canForget)
                 try await journey.verify(expecting: ["search", "inspect", "resume"])
             }
             try await journey.recover(from: journey.model.rehearsal, after: host, calls: 1)
             #expect(tv.opened == [alpha, alpha] && tv.dispatches == [outcome, .acceptedByTV])
+        }
+    }
+
+    /// A refusal that ended the coordinator's session before anything left the Mac.
+    @Test(.timeLimit(.minutes(1)), arguments: [LauncherDispatch.notSent(.storageUnavailable), .notSent(.forgetRequired),
+                                               .notSent(.reconfirmDevice), .notSent(.unconfirmed)])
+    @MainActor
+    func terminalNonDispatchNeedsFreshVerificationWithoutAWarning(_ outcome: LauncherDispatch) async throws {
+        try await withCoordinatorJourney { journey, tv in
+            try await journey.verify(expecting: ["search", "inspect", "resume"])
+            let session = try #require(journey.model.rehearsal)
+            try journey.start(session)
+            let host = try #require(journey.children.latest)
+            _ = try await journey.launchPending(session, call: 1)
+            try journey.probe.answer(outcome, to: 1)
+
+            // The session reports the non-dispatch before it is stopped, so nothing needs acknowledgment.
+            try #require(await journeyUntil(JourneyRecorder.closeLimit) { session.phase == .stopped && host.closed })
+            #expect(session.notice == .stopped && !session.cleanupFailed)
+            #expect(host.resultWrites.map(\.action) == ["launchNotSent"])
+            #expect(host.writes.first?.action == "start" && host.writes.last?.action == "stop")
+            try host.expectWire()
+            #expect(try !journey.hasUnresolvedLaunch())
+
+            let forget = outcome == .notSent(.forgetRequired)
+            try #require(await journeyUntil { journey.model.step == (forget ? .needsForget : .idle) })
+            let expected: PairingNotice = switch outcome {
+            case .notSent(.forgetRequired): .noLongerAccepted
+            case .notSent(.storageUnavailable): .storageUnavailable
+            case .notSent(.reconfirmDevice): .changedIdentity
+            default: .stopped
+            }
+            #expect(journey.model.notice == expected)
+            #expect(journey.model.rehearsal == nil && journey.model.pairedEndpoint == nil)
+            #expect(!session.allows(.start) && journey.children.all.count == 1)
+            #expect(await !tv.coordinator.isConnected)
+            #expect(await tv.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+            // A definite refusal restores the reserved record. Only a TV rejection keeps it blocked.
+            #expect(tv.stored(alpha) == .credential && tv.dispatches == [outcome] && journey.probe.calls == 1)
+
+            if forget {
+                journey.model.requestForget()
+                journey.model.forget(confirmed: true)
+                try #require(await journeyUntil { journey.model.step == .idle })
+                #expect(journey.model.notice == .forgotten && tv.stored(alpha) == nil && tv.stored(beta) == .credential)
+                try await journey.pairAgain()
+            } else {
+                try await journey.verify(expecting: ["search", "inspect", "resume"])
+            }
+            // A fresh session starts without a recovered warning.
+            let fresh = try #require(journey.model.rehearsal)
+            try journey.start(fresh)
+            let next = try #require(journey.children.latest)
+            #expect(next !== host)
+            try await journey.verifiedCycle(fresh, host: next, call: 2)
+            #expect(tv.dispatches == [outcome, .acceptedByTV] && tv.opened == [alpha, alpha])
+            await journey.model.stop()
+            try #require(await journeyUntil(JourneyRecorder.closeLimit) { next.closed })
+            try next.expectWire()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func staleResultsCannotEndAReplacementSelection() async throws {
+        try await withCoordinatorJourney { journey, tv in
+            try await journey.verify(expecting: ["search", "inspect", "resume"])
+            let first = try #require(journey.model.rehearsal)
+            await journey.model.stop()
+            try await journey.verify(expecting: ["search", "inspect", "resume"])
+            let second = try #require(journey.model.rehearsal)
+            #expect(second !== first)
+
+            // A replaced session, or a result that kept the connection, changes nothing.
+            let ignored: [(LauncherDispatch, OperatorSession)] = [
+                (.uncertain, first), (.pairingRejected, first),
+                (.notSent(.unavailable), second), (.notSent(.busy), second), (.acceptedByTV, second)
+            ]
+            for (result, session) in ignored {
+                journey.model.launcherReturned(result, from: session)
+                #expect(journey.model.step == .verified && journey.model.rehearsal === second)
+            }
+            #expect(journey.model.pairedEndpoint != nil)
+            #expect(await tv.coordinator.isConnected)
+
+            // Stop during a dispatch. The same session's late refusal arrives after teardown.
+            journey.probe.cancellationReply = nil
+            try journey.start(second)
+            let host = try #require(journey.children.latest)
+            _ = try await journey.launchPending(second, call: 1)
+            journey.model.beginStop()
+            try #require(await journeyUntil(JourneyRecorder.closeLimit + .seconds(2)) { journey.model.step == .idle })
+            try #require(await journeyUntil(JourneyRecorder.closeLimit) { host.closed })
+            try journey.probe.answer(.pairingRejected, to: 1)
+            try #require(await journeyUntil { second.notice == .launchUnresolved })
+            #expect(tv.dispatches == [.pairingRejected])
+            #expect(journey.model.step == .idle && journey.model.notice == .stopped && journey.model.rehearsal == nil)
+            try host.expectWire()
+            #expect(try journey.hasUnresolvedLaunch())
+
+            // The refusal still blocks reuse. Fresh verification leads to Forget, never to the TV.
+            #expect(tv.stored(alpha) == .blocked)
+            let validations = tv.log.filter { $0 == "validate" }.count
+            try await journey.confirmDevice()
+            journey.model.confirm()
+            try #require(await journeyUntil { journey.model.step == .needsForget })
+            #expect(journey.model.notice == .noLongerAccepted)
+            #expect(tv.log.filter { $0 == "validate" }.count == validations)
+            journey.model.requestForget()
+            journey.model.forget(confirmed: true)
+            try #require(await journeyUntil { journey.model.step == .idle })
+            #expect(journey.model.notice == .forgotten && tv.stored(beta) == .credential)
+
+            // Fresh pairing, then the saved warning gates the next opening.
+            try await journey.confirmDevice()
+            journey.model.confirm()
+            try #require(await journeyUntil { journey.model.step == .notPaired })
+            journey.model.pair()
+            try #require(await journeyUntil { journey.model.step == .enteringPIN })
+            journey.model.submitPIN(journeyPIN)
+            try #require(await journeyUntil { journey.model.step == .verified })
+            try await journey.recover(from: journey.model.rehearsal, after: host, calls: 1)
+            #expect(tv.opened == [alpha, alpha] && tv.dispatches == [.pairingRejected, .acceptedByTV])
         }
     }
 
@@ -126,6 +255,7 @@ struct CoordinatorJourneyTests {
                 if !forget { #expect(tv.stored(alpha) == .blocked) }
                 try journey.probe.answer(.acceptedByTV, to: 1)
                 try #require(await journeyUntil { session.notice == .launchUnresolved })
+                #expect(journey.model.step == .idle && journey.model.notice == (forget ? .forgotten : .stopped))
             }
             #expect(tv.stored(alpha) == (forget ? nil : .credential))
             #expect(tv.stored(beta) == .credential)
@@ -235,6 +365,7 @@ private final class CoordinatorAdapter: JourneyPairing {
     var reported = alpha
     var connects: Target?
     let coordinator: PairingCoordinator
+    weak var model: PairingModel?
     private let store = JourneyStore()
     private let probe: JourneyProbe
     private var selected: Target?
@@ -293,13 +424,17 @@ private final class CoordinatorAdapter: JourneyPairing {
         try await coordinator.forget(selected: try #require(selected))
     }
 
-    /// Bound to the target verified when the session was made. Records what the coordinator returned.
-    func launcher(probe: JourneyProbe) -> JourneyLaunch {
+    /// Bound to the target verified when the session was made. Records what the coordinator returned
+    /// and reports it to the model for that session before the session sees the reply.
+    func launcher(probe: JourneyProbe, session: JourneySessionRef) -> JourneyLaunch {
         let coordinator = coordinator
         guard let target = selected else { return { .notSent } }
         return { [weak self] in
             let result = await coordinator.openLauncher(on: target)
             self?.dispatches.append(result)
+            if let model = self?.model, let session = session.session {
+                model.launcherReturned(result, from: session)
+            }
             return journeyReply(result)
         }
     }
@@ -366,6 +501,8 @@ private func withCoordinatorJourney(_ body: (Journey, CoordinatorAdapter) async 
         made = adapter
         return adapter
     }) { journey in
-        try await body(journey, try #require(made))
+        let adapter = try #require(made)
+        adapter.model = journey.model
+        try await body(journey, adapter)
     }
 }
