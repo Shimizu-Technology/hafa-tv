@@ -108,10 +108,10 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }, 
       // handoff mode, releasing the response is the possibly sent boundary.
       if (!valid()) return null
       if (handoff && (signal?.aborted || typeof release !== 'function')) { disconnect(); return null }
-      if (!op.simulate(choice.id, baseline)) return null
-      if (!handoff) return reply
-      // Do not yield or report between marking sent and writing the response.
-      release({ state: 'jellyfinHandoff', destination: target })
+      const dispatch = () => op.simulate(choice.id, baseline)
+      if (!handoff) return dispatch() ? reply : null
+      // The writer checks the socket, marks sent and writes in one turn.
+      if (!release({ state: 'jellyfinHandoff', destination: target }, dispatch)) disconnect()
       return null
     }
   })

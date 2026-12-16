@@ -74,8 +74,10 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
   const reports = []
   const serve = gridHandler(host, tv, trial.page, line => { reports.push(line); onReport(line, mac) },
     factory === integratedHandoffTrial ? { jellyfinLocal: local } : {})
+  let choiceResponse
   async function http(path, { method = 'POST', body = null, signal, headers = {}, from = tv } = {}) {
     const res = new EventEmitter()
+    if (body?.[0] === 'Jellyfin') choiceResponse = res
     let code = 200, data
     const responseHeaders = {}
     res.setHeader = (key, value) => { responseHeaders[key.toLowerCase()] = value }
@@ -98,6 +100,7 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
   }
   return {
     http, frontend, writes, reports, mac,
+    destroyBeforeClose() { choiceResponse.destroyed = true },
     get state() { mac.tick(); return last.state },
     now: () => time,
     elapse(ms) { time += ms; mac.tick() },
@@ -414,4 +417,22 @@ test('report-triggered Stop cannot run between dispatch and the response write',
   await f.mac.done
   assert.deepEqual(f.reports.slice(-2), ['Response sent', 'Jellyfin handoff authorized. Awaiting local confirmation.'])
   assert.equal((await f.saved()).reason, 'interrupted')
+})
+
+test('response destroyed before close during a pending save leaves no dispatch warning', async t => {
+  const f = await fixture(await scratch(t))
+  const b = await active(f)
+  const gate = f.holdJournal()
+  const received = b.choiceReply()
+  b.press()
+  await gate.started
+  f.destroyBeforeClose()
+  gate.release()
+  assert.equal((await received).data, undefined)
+  assert(!f.reports.includes('Response sent'))
+  assert.notEqual(f.state, 'confirmingJellyfin')
+  f.elapse(10000)
+  await f.mac.stop()
+  assert.equal(await f.saved(), null)
+  assert.deepEqual(b.navigation, [])
 })

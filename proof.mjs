@@ -56,6 +56,8 @@ function serveProof(host, tv, trial, report, assets) {
     let released = false
     const response = new AbortController()
     const disconnected = () => response.abort()
+    const writable = () => !released && !response.signal.aborted && !res.destroyed &&
+      !res.writableEnded && res.writable !== false && !res.socket?.destroyed
     res.once?.('close', disconnected)
     try {
       for await (const chunk of req) {
@@ -63,23 +65,25 @@ function serveProof(host, tv, trial, report, assets) {
         data += chunk.toString('latin1')
       }
       const packet = JSON.parse(data)
-      if (response.signal.aborted) return
+      if (!writable()) return
       res.setHeader('Content-Type', 'application/json')
-      const release = value => {
-        if (released || response.signal.aborted || res.destroyed) return
+      const release = (value, dispatch) => {
+        if (!writable()) { disconnected(); return false }
+        if (!dispatch()) return false
         released = true
         res.end(JSON.stringify(value))
         report('Jellyfin handoff authorized. Awaiting local confirmation.')
+        return true
       }
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
-      if (released || response.signal.aborted) return
+      if (!writable()) return
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
       res.end(JSON.stringify(result))
     } catch {
-      if (!released && !response.signal.aborted) deny()
+      if (writable()) deny()
     } finally {
       res.off?.('close', disconnected)
     }
