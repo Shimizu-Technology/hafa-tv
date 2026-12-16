@@ -176,7 +176,12 @@ test('Jellyfin listener loss prevents simulated dispatch and leaves no warning',
   assert.equal(await h.page.submit(v.packet('Jellyfin')), null)
   assert.equal(h.operator.status().warning, null)
   assert.equal(h.operator.outcomes().at(-1).outcome, 'not-sent')
+  assert.equal(h.operator.status().active, false)
+  assert.equal(h.page.begin(), null)
+  assert.equal((await h.operator.start()).ok, false)
+  assert.equal((await h.operator.relaunch()).ok, false)
   await h.operator.stop()
+  assert.equal(h.calls.filter(c => c === 'stop').length, 1)
 })
 
 test('an intervening native app cannot be overwritten by late success', async () => {

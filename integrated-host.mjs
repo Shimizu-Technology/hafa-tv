@@ -80,7 +80,7 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }) 
       let baseline = null
       if (choice.target === 'Jellyfin') {
         if (!jelly.destination()) {
-          op.stop()
+          await stop()
           return null
         }
       } else {
