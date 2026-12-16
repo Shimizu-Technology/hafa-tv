@@ -1,0 +1,120 @@
+import Foundation
+
+/// One instance per exclusive local supervisor. No web or launch interface.
+public actor PairingCoordinator {
+    private let store: any PairingStore
+    private var channel: (any PairingChannel)?
+    private var connected = false
+    private var closing = false
+    private var working = false
+    private var validatingAccount: String?
+    public var isConnected: Bool { connected }
+
+    public init() { store = MacKeychain() }
+    init(store: any PairingStore) { self.store = store }
+
+    private func check() throws {
+        guard channel != nil, !Task.isCancelled else { throw PairingFailure.cancelled }
+    }
+
+    private func stored(_ target: Target) throws -> Entry? {
+        do { return try store.read(target.account) }
+        catch { throw PairingFailure.storageUnavailable }
+    }
+
+    private func replace(_ target: Target, with entry: Entry) throws {
+        do { try store.replace(target.account, with: entry) }
+        catch { throw PairingFailure.storageUnavailable }
+    }
+
+    // Keep the operation slot until every late callback has returned, even after Stop.
+    private func perform(_ target: Target, peer: any PairingChannel,
+                         body: () async throws -> Void) async throws {
+        guard !closing, !working, channel == nil else { throw PairingFailure.busy }
+        working = true
+        channel = peer
+        defer { working = false }
+        do {
+            try check()
+            let observed = try await peer.identity()
+            try check()
+            guard target == observed else { throw PairingFailure.reconfirmDevice }
+            try await body()
+            try check()
+            connected = true
+        } catch {
+            let cancelled = channel == nil || Task.isCancelled || error is CancellationError
+            if channel != nil { await stop() }
+            if cancelled { throw PairingFailure.cancelled }
+            throw error as? PairingFailure ?? .unavailable
+        }
+    }
+
+    /// Confirmation must come from the operator's visible selection on this Mac.
+    public func pair(selected: Target, confirmed: Bool, peer: any PairingChannel,
+                     pin: @Sendable () async throws -> PIN) async throws {
+        guard confirmed else { throw PairingFailure.unconfirmed }
+        try await perform(selected, peer: peer) {
+            guard try stored(selected) == nil else { throw PairingFailure.forgetRequired }
+            let clientID = UUID()
+            try await peer.requestPIN(clientID: clientID, name: "Hafa TV", boundTo: selected)
+            try check()
+            let digits = try await pin()
+            try check()
+            let token = try await peer.pair(pin: digits, boundTo: selected)
+            try check()
+            let result = try await peer.validate(token: token, boundTo: selected)
+            try check()
+            guard result == .accepted else { throw PairingFailure.pairingRejected }
+            let record = Record(account: selected.account, model: selected.model,
+                                leafSHA256: selected.leafSHA256, clientID: clientID, token: token.bytes)
+            do { try store.insert(record) }
+            catch { throw PairingFailure.storageUnavailable }
+        }
+    }
+
+    /// A rejected pairing cannot be retried, even after restarting the supervisor.
+    public func resume(selected: Target, peer: any PairingChannel) async throws {
+        try await perform(selected, peer: peer) {
+            guard let saved = try stored(selected) else { throw PairingFailure.missingPairing }
+            guard case .credential(let record) = saved else { throw PairingFailure.forgetRequired }
+            guard record.account == selected.account, record.model == selected.model,
+                  record.leafSHA256 == selected.leafSHA256 else { throw PairingFailure.reconfirmDevice }
+            guard let token = try? PairingToken(bytes: record.token) else {
+                throw PairingFailure.forgetRequired
+            }
+            // Fail closed across an interrupted validation. Restore on definite transport
+            // failure or acceptance. Forget during validation must never resurrect a key.
+            try check()
+            try replace(selected, with: .blocked)
+            validatingAccount = selected.account
+            defer { validatingAccount = nil }
+            let result: Validation
+            do { result = try await peer.validate(token: token, boundTo: selected) }
+            catch {
+                if validatingAccount == selected.account { try replace(selected, with: saved) }
+                throw error
+            }
+            guard result == .accepted else { throw PairingFailure.forgetRequired }
+            if validatingAccount == selected.account { try replace(selected, with: saved) }
+            try check()
+        }
+    }
+
+    public func stop() async {
+        guard let peer = channel else { return }
+        closing = true
+        channel = nil
+        connected = false
+        await peer.close()
+        closing = false
+    }
+
+    /// Local-only removal. The TV may still show its pairing entry.
+    public func forget(selected: Target) async throws {
+        if validatingAccount == selected.account { validatingAccount = nil }
+        await stop()
+        do { try store.delete(selected.account) }
+        catch { throw PairingFailure.deletionFailed }
+    }
+}

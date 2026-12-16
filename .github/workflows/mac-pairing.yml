@@ -1,0 +1,18 @@
+name: Mac pairing
+on:
+  pull_request:
+    paths: ['MacPairing/**', '.github/workflows/mac-pairing.yml']
+  push:
+    branches: [main]
+    paths: ['MacPairing/**', '.github/workflows/mac-pairing.yml']
+permissions:
+  contents: read
+jobs:
+  pairing:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: swift test --package-path MacPairing
