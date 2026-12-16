@@ -495,3 +495,27 @@ func grantAtCutoffCannotLaunch(tickFirst: Bool) async throws {
     await session.stop()
     #expect(session.notice == .violation)
 }
+
+@MainActor @Test(arguments: [false, true], [false, true])
+func cleanupCutoffWinsOverLateTerminalLine(reported: Bool, tickFirst: Bool) async throws {
+    let (session, host, launcher, clock) = make()
+    if reported {
+        try await pending(session, host, launcher)
+        launcher.reply(.notSent)
+        try await settle { host.sent.count == 2 }
+    } else {
+        session.perform(.start)
+        host.emit(#"{"revision":0,"state":"idle"}"#)
+        try await settle { host.sent.count == 1 }
+    }
+    clock.value += .milliseconds(12999)
+    session.tick()
+    #expect(session.phase == .running && !session.allows(.relaunch))
+    clock.value += .milliseconds(1)
+    if tickFirst { session.tick() }
+    session.handle(.line(Data(#"{"revision":2,"state":"ended"}"#.utf8)))
+    #expect(session.phase == .stopping)
+    await session.stop()
+    #expect(session.notice == .cleanupTimeout)
+    #expect(launcher.calls == (reported ? 1 : 0))
+}

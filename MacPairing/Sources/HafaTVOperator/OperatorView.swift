@@ -281,6 +281,8 @@ private struct NoticeRow: View {
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
         case .stopped: "Rehearsal stopped."
+        case .cleanupTimeout:
+            "The host took too long to confirm the journal update. The rehearsal stopped. Check for a saved warning on the next Start."
         case .launchUnresolved:
             "The rehearsal stopped before the launch was confirmed. Press Start to check for a saved warning. If one appears, acknowledge it before starting again."
         }

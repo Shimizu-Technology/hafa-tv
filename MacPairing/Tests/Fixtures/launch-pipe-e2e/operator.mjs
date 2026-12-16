@@ -11,7 +11,7 @@ import { channel } from '../../../../operator.mjs'
 
 const { HOME, NAME } = process.env
 const fixture = HOME && isAbsolute(HOME) &&
-  /^hafatv-launch-pipe-(focused|waiting|node-cutoff|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
+  /^hafatv-launch-pipe-(focused|waiting|node-cutoff|stalled|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
 assert(fixture && NAME === 'launcher.example.test')
 const mode = fixture[1]
 const factory = mode === 'legacy' ? trials.integratedHandoffTrial : trials.supervisedHandoffTrial
@@ -25,6 +25,7 @@ frontend.listen = (_port, _address, done) => { frontend.listening = true; done()
 frontend.close = done => { frontend.listening = false; done() }
 frontend.closeAllConnections = () => {}
 
+const cleanup = Promise.withResolvers()
 const disk = journal(HOME)
 let committed
 const store = {
@@ -32,10 +33,11 @@ const store = {
   close: () => disk.close(),
   get closed() { return disk.closed },
   async save(value) {
+    if (mode === 'stalled' && committed?.unresolved && !value.unresolved) await cleanup.promise
     await disk.save(value)
     committed = structuredClone(value)
     // Expire only the first opening, once its reservation is on disk.
-    if (mode === 'pregrant' && value.unresolved?.reason === 'pending' && now === 0) now = 10_000
+    if (['pregrant', 'stalled'].includes(mode) && value.unresolved?.reason === 'pending' && now === 0) now = 10_000
   }
 }
 
@@ -127,7 +129,7 @@ output.on('data', chunk => {
     void session.stop()
   })
 })
-const session = channel({ trial, input: process.stdin, output, shutdown: () => { closing = true } })
+const session = channel({ trial, input: process.stdin, output, shutdown: () => { closing = true; cleanup.resolve() } })
 session.done.then(async code => {
   await forward
   process.exitCode = failed ? 1 : code

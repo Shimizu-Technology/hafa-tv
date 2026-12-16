@@ -61,6 +61,26 @@ struct LaunchPipeEndToEndTests {
         }
     }
 
+    @Test @MainActor func stalledOpeningCleanupStopsWithoutGrant() async throws {
+        try await withLaunchHome(.stalled) { home in
+            try await withLaunchPipe(home) { pipe in
+                try #require(await launchUntil { (try? hasUnresolvedLaunch(home)) == true })
+                pipe.clock.advance(.milliseconds(12999))
+                pipe.session.tick()
+                #expect(pipe.session.phase == .running && pipe.session.allows(.stop))
+                #expect(!pipe.session.allows(.relaunch) && !pipe.session.allows(.match))
+                pipe.clock.advance(.milliseconds(1))
+                pipe.session.tick()
+                #expect(pipe.session.phase == .stopping)
+                await pipe.session.stop()
+                #expect(pipe.session.notice == .cleanupTimeout)
+                #expect(pipe.host.writes.map(\.action) == ["start", "stop"])
+                #expect(pipe.launch.calls == 0 && pipe.host.resultWrites.isEmpty)
+                #expect(try !hasUnresolvedLaunch(home))
+            }
+        }
+    }
+
     @Test @MainActor func definitelyUnsentRequiresASeparateRelaunch() async throws {
         try await withLaunchHome(.focused) { home in
             try await withLaunchPipe(home) { pipe in
@@ -117,7 +137,7 @@ struct LaunchPipeEndToEndTests {
                 if interruption == .stop || interruption == .eof {
                     // Shutdown must close the child and join the outstanding callback
                     // before allowing another child to start.
-                    try #require(await launchUntil { first.host.closed && first.session.phase == .stopping })
+                    try #require(await launchUntil(LaunchPipeRecorder.closeLimit) { first.host.closed && first.session.phase == .stopping })
                     #expect(!first.session.allows(.start))
                     first.session.perform(.start)
                     #expect(first.launch.calls == 1)
@@ -210,7 +230,7 @@ struct LaunchPipeEndToEndTests {
 }
 
 enum LaunchFixture: String {
-    case focused, waiting, legacy, pregrant
+    case focused, waiting, legacy, pregrant, stalled
     case nodeCutoff = "node-cutoff"
 }
 
@@ -289,6 +309,8 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
 
     private var output: [HostOutput] { lock.withLock { received } }
     private var input: [Data] { lock.withLock { sent } }
+    // HostProcess may use three grace intervals to close, terminate and reap.
+    static let closeLimit = HostProcess.grace * 3 + .seconds(1)
     var closed: Bool { output.last == .closed }
     var writes: [LaunchWrite] { input.compactMap { try? JSONDecoder().decode(LaunchWrite.self, from: $0) } }
     var resultWrites: [LaunchWrite] { writes.filter { $0.action == "launchAccepted" || $0.action == "launchNotSent" } }
@@ -456,6 +478,6 @@ private func runLaunchChild(_ session: OperatorSession, clock: LaunchClock, laun
     session.perform(.stop)
     launch.drain()
     await session.stop()
-    try #require(await launchUntil { host.closed })
+    try #require(await launchUntil(LaunchPipeRecorder.closeLimit) { host.closed })
     try host.expectWire()
 }

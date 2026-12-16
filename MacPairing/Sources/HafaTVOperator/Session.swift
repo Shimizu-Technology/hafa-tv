@@ -4,7 +4,7 @@ import Foundation
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
     /// The host stopped while a launch may have reached the TV. Node kept the warning.
-    case launchUnresolved
+    case launchUnresolved, cleanupTimeout
 }
 
 /// The injected launcher's single answer. Never retried.
@@ -120,7 +120,7 @@ public final class OperatorSession: ObservableObject {
         switch output {
         case .line(let line):
             let receivedAt = now()
-            if machine.openingTimedOut(at: receivedAt) { beginStop(notice: .refused); return }
+            if stopIfExpired(at: receivedAt) { return }
             let previousRevision = machine.event?.revision
             do { try machine.receive(line, at: receivedAt) }
             catch { beginStop(notice: .violation); return }
@@ -201,13 +201,24 @@ public final class OperatorSession: ObservableObject {
         if !channel.send(line) { beginStop(notice: .hostExited) }
     }
 
+    private func stopIfExpired(at now: Instant) -> Bool {
+        if machine.cleanupTimedOut(at: now) {
+            beginStop(notice: .cleanupTimeout)
+        } else if machine.openingTimedOut(at: now) {
+            beginStop(notice: .refused)
+        } else {
+            return false
+        }
+        return true
+    }
+
     func tick() {
         let at = now()
         if phase == .launching, let pressed, at >= pressed + Self.bootLimit {
             beginStop(notice: .unavailable)
             return
         }
-        if machine.openingTimedOut(at: at) { beginStop(notice: .refused); return }
+        if stopIfExpired(at: at) { return }
         if machine.expire(at: at) { notice = .refused }
         objectWillChange.send()
     }
@@ -222,7 +233,7 @@ public final class OperatorSession: ObservableObject {
         guard phase != .stopped, phase != .stopping, let host = channel else { return }
         phase = .stopping
         // Whatever stopped the child, a possibly sent launch keeps its warning.
-        let notice = machine.unresolvedLaunch ? .launchUnresolved : notice
+        let notice = machine.unresolvedLaunch && notice != .cleanupTimeout ? .launchUnresolved : notice
         if let line = machine.command(.stop, at: now()) { _ = host.send(line) }
         // Invalidate synchronously. A late launcher reply sees a newer generation and is dropped.
         generation += 1

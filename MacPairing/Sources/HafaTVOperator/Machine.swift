@@ -199,6 +199,15 @@ public struct OperatorMachine: Sendable {
         return reply.line(revision: revision)
     }
 
+    // Cleanup gets a fixed grace period from the original cutoff. It never
+    // authorizes a grant or Match, and echoes cannot restart the clock.
+    static let cleanupGrace = Duration.seconds(3)
+
+    func cleanupTimedOut(at now: Instant) -> Bool {
+        guard awaitingGrant || clearingNonDispatch, let deadline else { return false }
+        return now >= deadline + Self.cleanupGrace
+    }
+
     // An opening journal write can still commit until the original deadline.
     // Keep the action locked until a reply or a complete host shutdown.
     // A timely non-dispatch report leaves only journal cleanup. No launch
