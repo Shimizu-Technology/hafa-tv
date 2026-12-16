@@ -75,16 +75,43 @@ public enum LauncherDispatch: Equatable, Sendable {
     }
 }
 
+/// One original operator deadline, shared across actor hops and storage work.
+/// Stop and the final transport claim compete under the same lock. Once claimed,
+/// a cancellation cannot be used as evidence that the request was never sent.
+package final class LaunchWindow: @unchecked Sendable {
+    private let lock = NSLock()
+    private let deadline: ContinuousClock.Instant
+    private var claimed = false
+    private var cancelled = false
+
+    package init(deadline: ContinuousClock.Instant) { self.deadline = deadline }
+
+    package func cancelBeforeSend() -> Bool {
+        lock.withLock {
+            cancelled = true
+            return !claimed
+        }
+    }
+
+    func claim() -> Bool {
+        lock.withLock {
+            guard !cancelled, !claimed, !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+            claimed = true
+            return true
+        }
+    }
+}
+
 /// Thrown by a launch transport once request bytes may have left the Mac.
 struct DispatchUncertain: Error {}
 
 /// A transport that can send the single fixed launch on a fresh pinned connection.
 /// Throw a PairingFailure only when nothing can have been written. Never retry.
 protocol LaunchTransport: VizioTransport {
-    func dispatch(_ request: VizioRequest) async throws -> Data
+    func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data
 }
 
 /// A channel whose validated session can open the fixed launcher.
 protocol LauncherChannel: PairingChannel {
-    func openLauncher(_ launcher: FixedLauncher, boundTo: Target) async -> LauncherDispatch
+    func openLauncher(_ launcher: FixedLauncher, boundTo: Target, window: LaunchWindow) async -> LauncherDispatch
 }

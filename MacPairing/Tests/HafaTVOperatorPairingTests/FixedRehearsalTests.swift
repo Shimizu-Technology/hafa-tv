@@ -171,7 +171,7 @@ private func drain() async throws {
     #expect(Countdown.text(remaining: .seconds(4), kind: .launch, fixedPage: true) == "4 s left to open the launcher and match")
 
     // One owner: an overlapping request is refused, never queued, and the operator is locked out.
-    #expect(await rig.adapter.coordinator.openLauncher(on: alpha) == .notSent(.busy))
+    #expect(await rig.adapter.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
     for action in [OperatorAction.start, .relaunch, .match, .confirmJellyfin, .acknowledge] {
         #expect(!session.allows(action))
     }
@@ -220,7 +220,7 @@ func terminalOutcomesRetireTheSelectionWithoutRetry(_ outcome: LauncherDispatch)
     try await waitUntil { rig.model.step == expected.0 }
     #expect(rig.model.notice == expected.1 && rig.model.rehearsal == nil && rig.model.pairedEndpoint == nil)
     #expect(await !rig.adapter.coordinator.isConnected)
-    #expect(await rig.adapter.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+    #expect(await rig.adapter.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
 
     // The retired session can never start again.
     #expect(!session.allows(.start))
@@ -324,7 +324,7 @@ func stopOrForgetDuringDispatchStaysUncertain(forget: Bool) async throws {
     #expect(rig.model.notice == .cancelled && rig.model.rehearsal == nil)
     #expect(rig.tv.log.contains("requestPIN") && !rig.tv.log.contains("pair"))
     #expect(rig.adapter.stored(alpha) == nil && rig.hosts.all.isEmpty && rig.tv.targets.isEmpty)
-    #expect(await rig.adapter.coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+    #expect(await rig.adapter.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
 
     // The independent TV verifies from its own record and opens only on itself.
     let session = try await rig.verify(betaTV.id)
@@ -441,6 +441,18 @@ private final class FakeTV {
     private(set) var launchers: [FixedLauncher] = []
     private var pending: CheckedContinuation<LauncherDispatch, Never>?
     var waiting: Bool { pending != nil }
+    var holdBeforeClaim = false
+    var inPreflight = false
+
+    func prepare() async {
+        guard holdBeforeClaim else { return }
+        inPreflight = true
+        defer { inPreflight = false }
+        let end = ContinuousClock.now + .seconds(5)
+        while !Task.isCancelled && holdBeforeClaim && ContinuousClock.now < end {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
 
     func note(_ call: String) { log.append(call) }
 
@@ -499,7 +511,9 @@ private final class FakeChannel: LauncherChannel, @unchecked Sendable {
         await tv.closed()
     }
 
-    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target) async -> LauncherDispatch {
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        await tv.prepare()
+        guard window.claim() else { return .notSent(.unavailable) }
         #expect(target == reported)
         return await tv.open(launcher, on: target)
     }
@@ -571,7 +585,7 @@ private final class FixedAdapter: FixedLaunchAdapter {
     func fixedLaunch(for selected: InspectedTV) -> FixedLaunch? {
         guard let target = try? current(selected) else { return nil }
         let coordinator = coordinator
-        return { await coordinator.openLauncher(on: target) }
+        return { window in await coordinator.openLauncher(on: target, window: window) }
     }
 
     private func current(_ selected: InspectedTV) throws -> Target {
@@ -734,4 +748,45 @@ func fixedPagePipeRequiresMatchAndEndsWithOnlyASimulation() async throws {
         await model.stop()
         throw error
     }
+}
+
+
+@Test @MainActor func fixedJournalIgnoresLaunchEnvironmentHome() throws {
+    let settings = try #require(FixedRehearsal.accountSettings(fixedSettings))
+    let account = try PairingOwnership.accountHome()
+    let matches = settings["HOME"] == account.path
+    #expect(matches)
+    #expect(settings["HOME"] != fixedSettings["HOME"])
+}
+
+@Test func acknowledgmentWarnsAboutDelayedDelivery() {
+    for text in [Copy.acknowledgment, Copy.acknowledged] {
+        #expect(text.contains("earlier request may still arrive"))
+        #expect(text.contains("no new request"))
+    }
+}
+
+@Test(arguments: [true, false]) @MainActor
+func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    rig.tv.holdBeforeClaim = true
+    session.perform(.start)
+    let host = try #require(rig.hosts.all.last)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await waitUntil { host.sent == ["start"] }
+    host.emit(#"{"revision":1,"state":"launchPending"}"#)
+    try await waitUntil { rig.tv.inPreflight }
+    if atDeadline {
+        rig.clock.advance(.seconds(10))
+        session.tick()
+    } else {
+        await rig.model.stop()
+    }
+    try await waitUntil { session.phase == .stopped }
+    #expect(session.notice == (atDeadline ? .launcherUnavailable : .stopped))
+    #expect(host.sent == ["start", "stopBeforeLaunch"])
+    #expect(rig.tv.targets.isEmpty && rig.adapter.stored(alpha) == .credential)
+    await rig.model.stop()
 }

@@ -559,6 +559,14 @@ test('HTTPS: unrelated callers, wrong origins, replays and operator words get no
 test('journal: a stable private Supervised directory, separate from Simulation and exclusively owned', async t => {
   const home = await scratch(t)
   const directory = supervisedDirectory(home)
+  // The packaged entry uses the account directory regardless of the launch environment.
+  const check = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { supervisedDirectory } from '${new URL('./fixed-rehearsal.mjs', import.meta.url).href}'
+    import { userInfo } from 'node:os'
+    if (supervisedDirectory() !== supervisedDirectory(userInfo().homedir) ||
+        supervisedDirectory() === supervisedDirectory(process.env.HOME)) process.exit(1)
+  `], { env: { HOME: home }, timeout: 10000 })
+  assert.equal(check.status, 0)
   assert.equal(directory, join(home, 'Library', 'Application Support', 'Hafa TV', 'Supervised'))
   assert.notEqual(directory, join(home, 'Library', 'Application Support', 'Hafa TV', 'Simulation'))
   const owner = supervisedJournal(home)

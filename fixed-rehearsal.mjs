@@ -5,7 +5,7 @@
 // The Mac owns stdin and stdout with the same vocabulary as operator.mjs.
 import { createServer } from 'node:https'
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ORDER } from './destination.mjs'
@@ -182,7 +182,7 @@ export async function fixedRehearsal({ origin, store, now }) {
 }
 
 // Every future real page launch uses this directory, separate from Simulation.
-export function supervisedDirectory(home = homedir()) {
+export function supervisedDirectory(home = userInfo().homedir) {
   return join(home, 'Library', 'Application Support', 'Hafa TV', 'Supervised')
 }
 

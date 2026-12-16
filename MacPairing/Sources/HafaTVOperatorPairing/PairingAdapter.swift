@@ -127,7 +127,7 @@ public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter {
     func fixedLaunch(for tv: InspectedTV) -> FixedLaunch? {
         guard let target = try? current(tv).target else { return nil }
         let coordinator = coordinator
-        return { await coordinator.openLauncher(on: target) }
+        return { window in await coordinator.openLauncher(on: target, window: window) }
     }
 
     private func current(_ tv: InspectedTV) throws -> PairingCandidate {

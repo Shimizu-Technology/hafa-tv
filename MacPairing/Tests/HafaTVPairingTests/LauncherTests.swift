@@ -44,7 +44,8 @@ private actor Pad: LaunchTransport {
         guard !replies.isEmpty else { throw URLError(.timedOut) }
         return Data(replies.removeFirst().utf8)
     }
-    func dispatch(_ request: VizioRequest) async throws -> Data {
+    func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard window.claim() else { throw PairingFailure.unavailable }
         dispatched.append(request)
         guard !steps.isEmpty else { throw URLError(.timedOut) }
         switch steps.removeFirst() {
@@ -115,7 +116,8 @@ private actor LaunchPeer: LauncherChannel {
     func validate(token: PairingToken, boundTo: Target) -> Validation { .accepted }
     func close() { closed = true }
     func release() { hold = false }
-    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target) async -> LauncherDispatch {
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        guard window.claim() else { return .notSent(.unavailable) }
         launchers.append(launcher)
         targets.append(target)
         if hold {
@@ -246,13 +248,13 @@ struct FixedLauncherTests {
         let launch = VizioRequest(path: "/app/launch", body: try fixed.body(), token: token)
         await #expect(throws: PairingFailure.unavailable) { try await transport.exchange(launch) }
         await #expect(throws: PairingFailure.unavailable) {
-            try await transport.dispatch(.init(path: "/state/device/deviceinfo", body: nil, token: token))
+            try await transport.dispatch(.init(path: "/state/device/deviceinfo", body: nil, token: token), window: LaunchWindow(deadline: .now + .seconds(10)))
         }
         await #expect(throws: PairingFailure.unavailable) {
-            try await transport.dispatch(.init(path: "/app/launch", body: Data("{}".utf8), token: token))
+            try await transport.dispatch(.init(path: "/app/launch", body: Data("{}".utf8), token: token), window: LaunchWindow(deadline: .now + .seconds(10)))
         }
         await transport.close()
-        await #expect(throws: PairingFailure.cancelled) { try await transport.dispatch(launch) }
+        await #expect(throws: PairingFailure.cancelled) { try await transport.dispatch(launch, window: LaunchWindow(deadline: .now + .seconds(10))) }
     }
 
 
@@ -262,22 +264,22 @@ struct LauncherChannelTests {
     @Test func launchNeedsAcceptedValidationForTheSameTarget() async throws {
         let pad = Pad([.reply(success)], replies: [deviceInfo, denied])
         let channel = VizioChannel(transport: pad)
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .notSent(.unconfirmed))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         let target = try await channel.identity()
-        #expect(await channel.openLauncher(fixed, boundTo: target) == .notSent(.unconfirmed))
+        #expect(await channel.openLauncher(fixed, boundTo: target, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         #expect(try await channel.validate(token: token, boundTo: target) == .explicitlyRejected)
-        #expect(await channel.openLauncher(fixed, boundTo: target) == .notSent(.unconfirmed))
+        #expect(await channel.openLauncher(fixed, boundTo: target, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         let (ready, other) = try await authorized([.reply(success)])
-        #expect(await ready.openLauncher(fixed, boundTo: beta) == .notSent(.reconfirmDevice))
-        #expect(await ready.openLauncher(fixed, boundTo: alpha) == .notSent(.unconfirmed))
+        #expect(await ready.openLauncher(fixed, boundTo: beta, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.reconfirmDevice))
+        #expect(await ready.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         #expect(await pad.dispatched.isEmpty)
         #expect(await other.dispatched.isEmpty)
     }
 
     @Test func acceptedLaunchCarriesOnlyTheFixedPageAndValidatedToken() async throws {
         let (channel, pad) = try await authorized([.reply(success), .reply(success)])
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .acceptedByTV)
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .acceptedByTV)
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
         let sent = await pad.dispatched
         try #require(sent.count == 2)
         for request in sent {
@@ -292,9 +294,9 @@ struct LauncherChannelTests {
 
     @Test func definiteNonDispatchKeepsTheSessionWithoutRetrying() async throws {
         let (channel, pad) = try await authorized([.fail(PairingFailure.unavailable), .reply(success)])
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .notSent(.unavailable))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
         #expect(await pad.dispatched.count == 1)
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .acceptedByTV)
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
         #expect(await pad.dispatched.count == 2)
     }
 
@@ -306,17 +308,17 @@ struct LauncherChannelTests {
         ]
         for (step, expected) in cases {
             let (channel, pad) = try await authorized([step, .reply(success)])
-            #expect(await channel.openLauncher(fixed, boundTo: alpha) == expected)
-            #expect(await channel.openLauncher(fixed, boundTo: alpha) == .notSent(.unconfirmed))
+            #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == expected)
+            #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
             #expect(await pad.dispatched.count == 1)
         }
     }
 
     @Test func overlappingLaunchIsRefusedNotQueued() async throws {
         let (channel, pad) = try await authorized([.hold(success), .reply(success)])
-        let first = Task { await channel.openLauncher(fixed, boundTo: alpha) }
+        let first = Task { await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await pad.holding }
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .notSent(.busy))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
         await #expect(throws: PairingFailure.busy) { try await channel.validate(token: token, boundTo: alpha) }
         await pad.release()
         #expect(await first.value == .acceptedByTV)
@@ -325,17 +327,17 @@ struct LauncherChannelTests {
 
     @Test func closeDuringLaunchIsUncertainAndCloseBeforeSendsNothing() async throws {
         let (channel, pad) = try await authorized([.hold(success)])
-        let work = Task { await channel.openLauncher(fixed, boundTo: alpha) }
+        let work = Task { await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await pad.holding }
         await channel.close()
         #expect(await work.value == .uncertain)
         #expect(await pad.closes == 1)
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .notSent(.cancelled))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.cancelled))
         #expect(await pad.dispatched.count == 1)
 
         let (idle, quiet) = try await authorized([.reply(success)])
         await idle.close()
-        #expect(await idle.openLauncher(fixed, boundTo: alpha) == .notSent(.cancelled))
+        #expect(await idle.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.cancelled))
         #expect(await quiet.dispatched.isEmpty)
     }
 
@@ -343,15 +345,15 @@ struct LauncherChannelTests {
         let (channel, pad) = try await authorized([.hold(success)])
         let early = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await channel.openLauncher(fixed, boundTo: alpha)
+            return await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10)))
         }
         #expect(await early.value == .notSent(.cancelled))
         #expect(await pad.dispatched.isEmpty)
-        let late = Task { await channel.openLauncher(fixed, boundTo: alpha) }
+        let late = Task { await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await pad.holding }
         late.cancel()
         #expect(await late.value == .uncertain)
-        #expect(await channel.openLauncher(fixed, boundTo: alpha) == .notSent(.unconfirmed))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         #expect(await pad.dispatched.count == 1)
     }
 
@@ -359,23 +361,47 @@ struct LauncherChannelTests {
         let channel = VizioChannel(transport: Plain())
         let target = try await channel.identity()
         #expect(try await channel.validate(token: token, boundTo: target) == .accepted)
-        #expect(await channel.openLauncher(fixed, boundTo: target) == .notSent(.unavailable))
+        #expect(await channel.openLauncher(fixed, boundTo: target, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
     }
 }
 
 struct LauncherCoordinatorTests {
+    @Test func dispatchClaimRequiresTimeAndSurvivesNoReplay() async throws {
+        let store = Memory()
+        let peer = LaunchPeer()
+        let coordinator = try await connected(peer, store: store)
+        let expired = LaunchWindow(deadline: .now)
+        let stopped = LaunchWindow(deadline: .now + .seconds(10))
+        #expect(stopped.cancelBeforeSend())
+        for window in [expired, stopped] {
+            #expect(await coordinator.openLauncher(on: alpha, window: window) == .notSent(.unavailable))
+            #expect(window.cancelBeforeSend())
+            guard case .credential? = try store.read(alpha.account) else {
+                Issue.record("Refusal lost the saved pairing")
+                return
+            }
+        }
+        #expect(await peer.launchers.isEmpty)
+        let current = LaunchWindow(deadline: .now + .seconds(10))
+        #expect(await coordinator.openLauncher(on: alpha, window: current) == .acceptedByTV)
+        #expect(!current.cancelBeforeSend())
+        #expect(!current.claim())
+        #expect(await peer.launchers == [fixed])
+        await coordinator.stop()
+    }
+
     @Test func requiresConfiguredLauncherSessionAndSelectedTV() async throws {
         let unconfigured = LaunchPeer()
         let plain = try await connected(unconfigured, launcher: nil)
-        #expect(await plain.openLauncher(on: alpha) == .notSent(.unavailable))
-        #expect(await PairingCoordinator(store: Memory(), launcher: fixed).openLauncher(on: alpha) == .notSent(.unconfirmed))
+        #expect(await plain.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await PairingCoordinator(store: Memory(), launcher: fixed).openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         let peer = LaunchPeer()
         let coordinator = try await connected(peer)
-        #expect(await coordinator.openLauncher(on: beta) == .notSent(.reconfirmDevice))
+        #expect(await coordinator.openLauncher(on: beta, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.reconfirmDevice))
         #expect(await coordinator.isConnected)
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return await coordinator.openLauncher(on: alpha)
+            return await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10)))
         }
         #expect(await cancelled.value == .notSent(.cancelled))
         #expect(await unconfigured.launchers.isEmpty)
@@ -385,13 +411,13 @@ struct LauncherCoordinatorTests {
     @Test func opensOnlyTheConfiguredLauncherOnTheBoundTV() async throws {
         let peer = LaunchPeer([.acceptedByTV, .notSent(.unavailable), .acceptedByTV])
         let coordinator = try await connected(peer)
-        #expect(await coordinator.openLauncher(on: alpha) == .acceptedByTV)
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
         #expect(await coordinator.isConnected)
         // A definite failure keeps the session. Only a new operator call sends again.
-        #expect(await coordinator.openLauncher(on: alpha) == .notSent(.unavailable))
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
         #expect(await coordinator.isConnected)
         #expect(await peer.launchers.count == 2)
-        #expect(await coordinator.openLauncher(on: alpha) == .acceptedByTV)
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
         #expect(await peer.launchers == [fixed, fixed, fixed])
         #expect(await peer.targets == [alpha, alpha, alpha])
     }
@@ -399,14 +425,14 @@ struct LauncherCoordinatorTests {
     @Test func overlapIsRefusedAndStopKeepsTheUncertainResult() async throws {
         let peer = LaunchPeer(hold: true)
         let coordinator = try await connected(peer)
-        let first = Task { await coordinator.openLauncher(on: alpha) }
+        let first = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await peer.holding }
-        #expect(await coordinator.openLauncher(on: alpha) == .notSent(.busy))
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
         await #expect(throws: PairingFailure.busy) { try await coordinator.resume(selected: alpha, peer: LaunchPeer()) }
         await coordinator.stop()
         #expect(await first.value == .uncertain)
         #expect(await !coordinator.isConnected)
-        #expect(await coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
         #expect(await peer.launchers.count == 1)
     }
 
@@ -414,10 +440,10 @@ struct LauncherCoordinatorTests {
         for result in [LauncherDispatch.uncertain, .notSent(.reconfirmDevice)] {
             let peer = LaunchPeer([result])
             let coordinator = try await connected(peer)
-            #expect(await coordinator.openLauncher(on: alpha) == result)
+            #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == result)
             #expect(await !coordinator.isConnected)
             #expect(await peer.closed)
-            #expect(await coordinator.openLauncher(on: alpha) == .notSent(.unconfirmed))
+            #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
             #expect(await peer.launchers.count == 1)
         }
     }
@@ -427,7 +453,7 @@ struct LauncherCoordinatorTests {
         let peer = LaunchPeer()
         let coordinator = try await connected(peer, store: store)
         store.fail("replace")
-        #expect(await coordinator.openLauncher(on: alpha) == .notSent(.storageUnavailable))
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.storageUnavailable))
         #expect(await peer.launchers.isEmpty)
         #expect(await !coordinator.isConnected)
     }
@@ -436,7 +462,7 @@ struct LauncherCoordinatorTests {
         let store = Memory()
         let peer = LaunchPeer(hold: true)
         let coordinator = try await connected(peer, store: store)
-        let work = Task { await coordinator.openLauncher(on: alpha) }
+        let work = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await peer.holding }
         store.fail("replace")
         await peer.release()
@@ -452,7 +478,7 @@ struct LauncherCoordinatorTests {
         let store = Memory()
         let peer = LaunchPeer(hold: true, onClose: .acceptedByTV)
         let coordinator = try await connected(peer, store: store)
-        let work = Task { await coordinator.openLauncher(on: alpha) }
+        let work = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await peer.holding }
         if forget { try await coordinator.forget(selected: alpha) }
         else { await coordinator.stop() }
@@ -484,7 +510,7 @@ struct LauncherCoordinatorTests {
         let coordinator = PairingCoordinator(store: store, launcher: fixed)
         let pad = Pad([.completedAtStop(reply, code, cancelled, length)])
         try await coordinator.resume(selected: alpha, peer: VizioChannel(transport: pad))
-        let work = Task { await coordinator.openLauncher(on: alpha) }
+        let work = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await pad.holding }
         await coordinator.stop()
         let result = await work.value
@@ -506,7 +532,7 @@ struct LauncherCoordinatorTests {
         let store = Memory()
         let peer = LaunchPeer([.pairingRejected])
         let coordinator = try await connected(peer, store: store)
-        #expect(await coordinator.openLauncher(on: alpha) == .pairingRejected)
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .pairingRejected)
         #expect(await !coordinator.isConnected)
         guard case .blocked? = try store.read(alpha.account) else {
             Issue.record("rejection did not block the saved pairing"); return
@@ -520,7 +546,7 @@ struct LauncherCoordinatorTests {
         let store = Memory()
         let peer = LaunchPeer(hold: true, onClose: .pairingRejected)
         let coordinator = try await connected(peer, store: store)
-        let work = Task { await coordinator.openLauncher(on: alpha) }
+        let work = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
         try await eventually { await peer.holding }
         try await coordinator.forget(selected: alpha)
         #expect(await work.value == .pairingRejected)

@@ -4,7 +4,7 @@ import HafaTVPairing
 import Security
 
 /// One fixed launcher request for the TV the operator verified. Never retried.
-typealias FixedLaunch = @Sendable () async -> LauncherDispatch
+typealias FixedLaunch = @Sendable (LaunchWindow) async -> LauncherDispatch
 
 /// An adapter that can bind the fixed launch to its current verified TV.
 @MainActor
@@ -61,16 +61,25 @@ public enum FixedRehearsal {
     /// Otherwise pairing stays off and the window says why.
     public static func model(bundle: Bundle = .main,
                              environment: [String: String] = ProcessInfo.processInfo.environment) -> PairingModel {
+        guard let settings = accountSettings(environment) else { return unavailable() }
         let setup = FixedRehearsalSetup(flag: bundle.object(forInfoDictionaryKey: flagKey),
                                         signed: { signatureValid(bundle) },
                                         node: bundle.object(forInfoDictionaryKey: HostConfiguration.nodeKey),
                                         script: bundle.url(forResource: "fixed-rehearsal", withExtension: "mjs"),
-                                        environment: environment)
+                                        environment: settings)
         guard let setup else { return unavailable() }
         guard ["/opt/homebrew/bin/node", "/usr/local/bin/node"].contains(setup.node),
               FileManager.default.isExecutableFile(atPath: setup.node) else { return unavailable() }
         let coordinator = PairingCoordinator(launcher: setup.launcher)
         return model(setup: setup, adapter: VizioPairingAdapter(coordinator: coordinator))
+    }
+
+    // Pairing ownership and launch recovery must follow the same effective account.
+    static func accountSettings(_ environment: [String: String]) -> [String: String]? {
+        guard let home = try? PairingOwnership.accountHome() else { return nil }
+        var settings = environment
+        settings["HOME"] = home.path
+        return settings
     }
 
     static func unavailable() -> PairingModel {
@@ -128,7 +137,10 @@ public enum FixedRehearsal {
         // Record the result with the model before the session sees the reply. The model
         // ignores results for a session that Stop, Forget or a new verification replaced.
         let session = OperatorSession(configuration: configuration, open: open, now: now) { [link, owner] in
-            let result = await launch()
+            guard let deadline = owner.session?.machine.deadline else { return .notSent }
+            let window = LaunchWindow(deadline: deadline)
+            owner.session?.trackPreflight { window.cancelBeforeSend() }
+            let result = await launch(window)
             if let session = owner.session { link.model?.launcherReturned(result, from: session) }
             return result.reply
         }

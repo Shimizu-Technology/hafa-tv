@@ -59,7 +59,7 @@ public struct OperatorView: View {
             Button("I checked the TV · Acknowledge") { session.perform(.acknowledge) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Check the TV first. Acknowledging sends nothing to the TV and clears the warning without starting another rehearsal.")
+            Text(Copy.acknowledgment)
         }
     }
 
@@ -321,6 +321,9 @@ private struct NoticeRow: View {
 
 /// Fixed wording for every state. Only the canonical tile name is ever interpolated.
 struct Copy {
+    static let acknowledgment = "Check the TV first. The earlier request may still arrive. Acknowledging clears the warning and sends no new request."
+    static let acknowledged = "The earlier request may still arrive. Acknowledging sent no new request. Press Start or Relaunch separately when the TV is ready."
+
     let symbol: String
     let tint: Color
     let headline: String
@@ -444,7 +447,7 @@ struct Copy {
                     "The request to open the launcher may have reached the TV without a timely match. Check the TV before clearing this warning.")
         case (_, .acknowledged?):
             return ("checkmark.circle", .secondary, "Acknowledged",
-                    "Nothing was sent. Press Start or Relaunch separately when the TV is ready.")
+                    Self.acknowledged)
         case (_, .ended?) where session.machine.launch == .notSent:
             return ("xmark.circle", .orange, "Launcher not opened",
                     "The request to open the launcher was never sent, so nothing changed on the TV. Check the setup, then press Relaunch.")
