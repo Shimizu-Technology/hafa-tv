@@ -49,3 +49,24 @@ Use Node 22 and an interactive Mac terminal. Set LOCAL and TV to the selected pr
 The browser generates a new nonextractable signing key. The comparison binds its public key to the origin and random attempt. The Mac checks each signature against the current one-use challenge and fixed action list. The page has nine seconds to restore contact between accepted events, five minutes without viewer input and a fifteen-minute maximum. Press OK once on Jellyfin. Expect a single verified simulation on the Mac and TV. Home remains available. On any uncertain result, exit to Home and stop the host. A fresh attempt requires a new process. Remove any temporary DNS record and verify removal.
 
 The Vizio passed an independent HTTPS key-generation, signing, verification and remote OK test. The combined comparison and signed choice still need hardware validation. A successful rehearsal cannot enable control. Operator approval, a reviewed command lifecycle and independent hardware testing are required before live dispatch.
+
+## Offline launch recovery
+
+The rehearsal does not import the launch modules. No TV commands are enabled.
+The future Mac supervisor must exclusively own a private journal directory,
+load recovery before Start, use a monotonic clock and call tick at least once
+per second. Pass only authenticated page events and local operator decisions.
+Use recoveryTiles(favorites(mappings, observedFirmware)) with a fresh firmware
+reading from the selected TV. Missing or changed firmware disables all tiles.
+Use Node 22.13+ with built-in node:sqlite for exclusive journal ownership.
+Keep the private directory on local disk. Never remove owner.sqlite. A second
+supervisor must exit on lock failure. Await Stop and flush before closing the
+journal. Process exit releases the lock without clearing pending attempts. No household
+mappings ship here. Use currentKey on a fresh response just before native
+dispatch and send only in the same turn as a successful dispatch decision.
+
+The journal records a pending attempt before dispatch. An interrupted attempt
+can therefore require acknowledgment even if the host stopped before sending.
+Check the TV before acknowledging. Acknowledging never retries. A new launch
+always takes a separate action. Stop and Forget here only end session authority.
+Listener shutdown, pairing and credential removal belong to the future host.
