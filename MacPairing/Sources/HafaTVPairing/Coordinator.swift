@@ -140,7 +140,10 @@ public actor PairingCoordinator {
         }
         validatingAccount = bound.account
         defer { validatingAccount = nil }
-        let result = await launch.openLauncher(launcher, boundTo: bound)
+        let reply = await launch.openLauncher(launcher, boundTo: bound)
+        // An explicit refusal still blocks reuse even when Stop won the race.
+        let interrupted = channel !== peer || Task.isCancelled
+        let result: LauncherDispatch = interrupted && reply == .acceptedByTV ? .uncertain : reply
         if result != .pairingRejected, validatingAccount == bound.account {
             do { try replace(bound, with: saved) }
             catch {

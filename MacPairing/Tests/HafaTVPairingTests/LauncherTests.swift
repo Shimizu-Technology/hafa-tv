@@ -184,6 +184,20 @@ struct FixedLauncherTests {
         }
     }
 
+    @Test func onlyInitialPinRejectionProvesNoDispatch() throws {
+        let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
+        let changed = Data(repeating: 8, count: 32)
+        let initial = PinnedPeer(endpoint)
+        #expect(initial.launchFailure is DispatchUncertain)
+        #expect(!initial.evaluatePin(host: address, port: 7345, digest: changed))
+        #expect(initial.launchFailure as? PairingFailure == .reconfirmDevice)
+        #expect(!initial.evaluatePin(host: address, port: 7345, digest: alpha.leafSHA256))
+        let later = PinnedPeer(endpoint)
+        #expect(later.evaluatePin(host: address, port: 7345, digest: alpha.leafSHA256))
+        #expect(!later.evaluatePin(host: address, port: 7345, digest: changed))
+        #expect(later.launchFailure is DispatchUncertain)
+    }
+
     @Test func pinnedTransportSeparatesLaunchAndRefusesBeforeIO() async throws {
         let transport = PinnedTransport(try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256))
         let launch = VizioRequest(path: "/app/launch", body: try fixed.body(), token: token)
@@ -388,6 +402,20 @@ struct LauncherCoordinatorTests {
         guard case .blocked? = try store.read(alpha.account) else {
             Issue.record("missing reservation"); return
         }
+    }
+
+    @Test(arguments: [false, true])
+    func lateAcceptanceAfterStopOrForgetIsUncertain(forget: Bool) async throws {
+        let store = Memory()
+        let peer = LaunchPeer(hold: true, onClose: .acceptedByTV)
+        let coordinator = try await connected(peer, store: store)
+        let work = Task { await coordinator.openLauncher(on: alpha) }
+        try await eventually { await peer.holding }
+        if forget { try await coordinator.forget(selected: alpha) }
+        else { await coordinator.stop() }
+        #expect(await work.value == .uncertain)
+        #expect(await !coordinator.isConnected)
+        if forget { #expect(try store.read(alpha.account) == nil) }
     }
 
     @Test func explicitRejectionBlocksTheSavedPairing() async throws {

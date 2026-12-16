@@ -84,10 +84,29 @@ struct PairingEndpoint: Sendable, PrivateValue {
     }
 }
 
-private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
+final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
     let endpoint: PairingEndpoint
-    private let rejected = OSAllocatedUnfairLock(initialState: false)
-    var pinFailure: Bool { rejected.withLock { $0 } }
+    private let trustState = OSAllocatedUnfairLock(initialState: (accepted: false, rejected: false))
+    var pinFailure: Bool { trustState.withLock { $0.rejected } }
+
+    func evaluatePin(host: String, port: Int, digest: Data) -> Bool {
+        trustState.withLock { state in
+            guard !state.rejected, endpoint.accepts(host: host, port: port, digest: digest) else {
+                state.rejected = true
+                return false
+            }
+            state.accepted = true
+            return true
+        }
+    }
+
+    var launchFailure: any Error {
+        if trustState.withLock({ $0.rejected && !$0.accepted }) {
+            return PairingFailure.reconfirmDevice
+        }
+        return DispatchUncertain()
+    }
+
     init(_ endpoint: PairingEndpoint) { self.endpoint = endpoint }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -96,9 +115,9 @@ private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
         guard !space.isProxy(), space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = space.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
-              endpoint.accepts(host: space.host, port: space.port,
+              evaluatePin(host: space.host, port: space.port,
                                digest: Data(SHA256.hash(data: SecCertificateCopyData(leaf) as Data))) else {
-            rejected.withLock { $0 = true }
+            trustState.withLock { $0.rejected = true }
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
@@ -168,7 +187,9 @@ actor PinnedTransport: LaunchTransport {
         guard input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
         let request = try peer.endpoint.build(input)
         busy = true
-        let once = URLSession(configuration: Self.configuration(), delegate: peer, delegateQueue: nil)
+        // Earlier pairing handshakes must not affect evidence for this launch.
+        let launchPeer = PinnedPeer(peer.endpoint)
+        let once = URLSession(configuration: Self.configuration(), delegate: launchPeer, delegateQueue: nil)
         launch = once
         defer {
             busy = false
@@ -177,11 +198,12 @@ actor PinnedTransport: LaunchTransport {
         }
         do {
             let data = try await read(request, from: once)
-            guard !closed, !Task.isCancelled else { throw DispatchUncertain() }
+            guard !closed, !Task.isCancelled, !launchPeer.pinFailure else { throw DispatchUncertain() }
             return data
         } catch {
-            // A terminal URLSession error cannot rule out earlier transmission.
-            throw DispatchUncertain()
+            // Only rejection before any trust grant proves the PUT could not leave.
+            if launchPeer.pinFailure { closed = true; session.invalidateAndCancel() }
+            throw launchPeer.launchFailure
         }
     }
 

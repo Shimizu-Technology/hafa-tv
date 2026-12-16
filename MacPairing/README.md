@@ -17,7 +17,7 @@ macOS library for issue 4. It includes foreground Bonjour discovery and a pairin
 
 The result is one of `notSent` (no launch was issued, and a temporary failure can allow a fresh attempt), `acceptedByTV` (not proof that the page opened or has focus), `uncertain` (may have reached the TV; the session ends) or `pairingRejected` (the saved pairing is blocked until Forget). Overlapping calls get `notSent(.busy)` and are never queued. The coordinator never retries. Stop, Forget or task cancellation during the request still reports `uncertain`. The supervisor owns the ten-second readiness proof, the durable unresolved warning and acknowledgment.
 
-Before dispatch, the coordinator temporarily blocks the saved pairing until it receives a result other than rejection. A crash or failed restoration may require Forget and fresh pairing. Once URLSession takes the request, network failures count as uncertain.
+Before dispatch, the coordinator temporarily blocks the saved pairing until it receives a result other than rejection. A crash or failed restoration may require Forget and fresh pairing. A rejected certificate before the first trust grant on the fresh launch connection requires reconfirmation without a dispatch warning. Later connection failures and a late acceptance after Stop or Forget count as uncertain.
 
 The Conjure web runtime identifiers (`APP_ID` 17, `NAME_SPACE` 4) come from public SmartCast precedents and are unverified on the V655-G9. The tests use synthetic transports only and open no sockets.
 
