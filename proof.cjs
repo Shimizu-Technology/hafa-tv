@@ -80,7 +80,8 @@
       e.preventDefault()
       e.stopImmediatePropagation()
       if (!e.repeat) choose()
-    } else if (active && e.keyCode >= 37 && e.keyCode <= 40) moved = true
+    } else if (active && ((e.keyCode >= 37 && e.keyCode <= 40) ||
+        /^Arrow(Left|Up|Right|Down)$/.test(e.key))) moved = true
   }, true)
   for (var i = 0; i < buttons.length; i++) {
     buttons[i].onclick = function () { this.focus(); choose() }
