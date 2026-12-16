@@ -103,7 +103,9 @@ public final class OperatorSession: ObservableObject {
     func handle(_ output: HostOutput) {
         switch output {
         case .line(let line):
-            do { try machine.receive(line, at: now()) }
+            let receivedAt = now()
+            if machine.openingTimedOut(at: receivedAt) { beginStop(notice: .refused); return }
+            do { try machine.receive(line, at: receivedAt) }
             catch { beginStop(notice: .violation); return }
             if machine.state != .warning { notice = nil }
             guard phase == .launching else { return }
@@ -134,6 +136,7 @@ public final class OperatorSession: ObservableObject {
             beginStop(notice: .unavailable)
             return
         }
+        if machine.openingTimedOut(at: at) { beginStop(notice: .refused); return }
         if machine.expire(at: at) { notice = .refused }
         objectWillChange.send()
     }

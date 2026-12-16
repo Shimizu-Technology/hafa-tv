@@ -8,7 +8,7 @@ public struct OperatorMachine: Sendable {
     public static let window = Duration.seconds(10)
     /// Match stays disabled briefly after a comparison appears so a stray click cannot confirm it.
     public static let arming = Duration.milliseconds(750)
-    /// A sent action that produces no new revision in this time was refused by the host.
+    /// Only non-opening actions use this shorter response timeout.
     public static let acceptance = Duration.seconds(3)
 
     public private(set) var event: HostEvent?
@@ -77,12 +77,16 @@ public struct OperatorMachine: Sendable {
         return action.line(revision: revision)
     }
 
-    /// True once when the host ignored the last action. The operator may act again.
+    // An opening journal write can still commit until the original deadline.
+    // Keep the action locked until a reply or a complete host shutdown.
+    func openingTimedOut(at now: Instant) -> Bool {
+        guard let deadline, sent?.action == .start || sent?.action == .relaunch else { return false }
+        return now >= deadline
+    }
+
     public mutating func expire(at now: Instant) -> Bool {
-        guard let sent, now >= sent.at + Self.acceptance else { return false }
-        if sent.action == .start || sent.action == .relaunch {
-            deadline = nil
-        }
+        guard let sent, sent.action != .start, sent.action != .relaunch,
+              now >= sent.at + Self.acceptance else { return false }
         self.sent = nil
         return true
     }

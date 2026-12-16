@@ -137,7 +137,7 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     #expect(session.notice == .unavailable && host.sent.isEmpty)
 }
 
-@MainActor @Test func ignoredActionReportsRefusal() async throws {
+@MainActor @Test func pendingOpenStopsAtDeadlineWithoutRetry() async throws {
     let clock = Box(ContinuousClock.now)
     let host = FakeHost()
     let session = OperatorSession(configuration: configuration, open: { _ in host }, now: { clock.value })
@@ -146,7 +146,13 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     try await settle { host.sent.count == 1 }
     clock.value += .seconds(3)
     session.tick()
-    #expect(session.notice == .refused && session.allows(.start))
+    #expect(session.notice == nil && !session.allows(.start))
+    clock.value += .seconds(7)
+    session.tick()
+    #expect(session.phase == .stopping && !session.allows(.start))
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .refused && host.closed == 1)
+    #expect(host.sent.count == 2 && host.sent.last?.contains("stop") == true)
     await session.stop()
 }
 
@@ -182,4 +188,18 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     clock.value = start + .seconds(10)
     #expect(!session.allows(.match))
     await session.stop()
+}
+
+@MainActor @Test func delayedReplyAtCutoffCannotBeatNextTick() async throws {
+    let clock = Box(ContinuousClock.now)
+    let host = FakeHost()
+    let session = OperatorSession(configuration: configuration, open: { _ in host }, now: { clock.value })
+    session.perform(.start)
+    host.emit(#"{"revision":1,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    clock.value += .seconds(10)
+    session.handle(.line(Data(#"{"revision":2,"state":"waiting"}"#.utf8)))
+    #expect(session.phase == .stopping)
+    await session.stop()
+    #expect(host.closed == 1 && session.notice == .refused)
 }

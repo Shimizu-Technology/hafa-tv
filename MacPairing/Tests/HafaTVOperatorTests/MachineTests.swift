@@ -81,14 +81,22 @@ private func text(_ data: Data?) -> String? { data.map { String(decoding: $0, as
     #expect(m.allows(.start, at: at(200)) && !m.allows(.relaunch, at: at(200)))
 }
 
-@Test func ignoredActionsExpireWithoutRetry() throws {
+@Test func delayedJournalReplyKeepsOriginalWindowForStartAndRelaunch() throws {
     var m = OperatorMachine()
     try m.receive(line(0, .idle), at: at(0))
-    _ = m.command(.start, at: at(0))
-    let early = m.expire(at: at(2999)), due = m.expire(at: at(3000)), again = m.expire(at: at(3001))
-    #expect(!early && due && !again)
-    #expect(m.deadline == nil && m.allows(.start, at: at(3001)))
-    #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(1, .waiting), at: at(3500)) }
+    for (action, offset, revision) in [(OperatorAction.start, 0, 1), (.relaunch, 11000, 5)] {
+        let sent = m.command(action, at: at(offset))
+        #expect(sent != nil)
+        let expired = m.expire(at: at(offset + 3000))
+        #expect(!expired && !m.allows(action, at: at(offset + 3000)))
+        try m.receive(line(revision, .waiting), at: at(offset + 3500))
+        try m.receive(line(revision + 1, .comparing, compare), at: at(offset + 4000))
+        #expect(m.allows(.match, at: at(offset + 5000)))
+        #expect(!m.allows(.match, at: at(offset + 10000)))
+        try m.receive(line(revision + 2, .warning), at: at(offset + 10000))
+        _ = m.command(.acknowledge, at: at(offset + 10100))
+        try m.receive(line(revision + 3, .acknowledged), at: at(offset + 10200))
+    }
 }
 
 @Test func stopAlwaysWorksOnceTheRevisionIsKnown() throws {
