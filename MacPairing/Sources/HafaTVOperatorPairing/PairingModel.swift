@@ -1,0 +1,326 @@
+import Foundation
+import HafaTVPairing
+import HafaTVOperator
+
+public enum PairingStep: Equatable, Sendable {
+    /// The local authorization gate is closed. Nothing reaches the adapter.
+    case off
+    case idle, searching, choosing, inspecting, confirming, checkingSaved, notPaired
+    case requestingPIN, enteringPIN, verifying, verified, needsForget, forgetting, stopping
+}
+
+/// Fixed operator messages. Nothing here repeats an address, identity, code or entered text.
+public enum PairingNotice: Equatable, Sendable {
+    case noneFound, searchFailed, unreachable, busy, unverified, changedIdentity, pinRejected, wrongPIN
+    case noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
+    case forgotten, deletionFailed, interruptedVerification
+}
+
+/// The host configuration may read this while the pairing is verified. Address and port only.
+public struct PairedEndpoint: Equatable, Sendable, PrivateValue {
+    public let address: String
+    public let port: Int
+}
+
+/// One owner for the operator's pairing flow. Every step needs a separate local action.
+/// No discovery on appear, no retries and no TV commands.
+@MainActor
+public final class PairingModel: ObservableObject {
+    @Published public private(set) var step: PairingStep
+    @Published public private(set) var notice: PairingNotice?
+    @Published public private(set) var candidates: [DiscoveredTV] = []
+    @Published public private(set) var selection: DiscoveredTV.ID?
+    @Published public private(set) var inspected: InspectedTV?
+    @Published public private(set) var confirmingForget = false
+
+    @Published public private(set) var rehearsal: OperatorSession?
+    private let makeSession: (PairedEndpoint) -> OperatorSession?
+    public let isAuthorized: Bool
+    private let adapter: any PairingAdapter
+    private var operation: Task<Void, Never>?
+    private var generation = 0
+    private var pinRequest: CheckedContinuation<PIN, any Error>?
+    private var teardown: Task<Void, Never>?
+
+    /// `locallyAuthorized` must come from a deliberate local build or operator setting, never a page.
+    public init(adapter: any PairingAdapter, locallyAuthorized: Bool = false,
+                makeSession: @escaping (PairedEndpoint) -> OperatorSession? = { _ in nil }) {
+        self.makeSession = makeSession
+        self.adapter = adapter
+        isAuthorized = locallyAuthorized
+        step = locallyAuthorized ? .idle : .off
+    }
+
+    public var isVerified: Bool { step == .verified }
+
+    /// In memory only, and only while verified. Never pass it through a page or a log.
+    public var pairedEndpoint: PairedEndpoint? {
+        guard step == .verified, let tv = inspected?.tv else { return nil }
+        return PairedEndpoint(address: tv.address, port: tv.port)
+    }
+
+    public var canSearch: Bool { [.idle, .choosing].contains(step) }
+    public var canInspect: Bool { step == .choosing && selection != nil }
+    public var canForget: Bool { inspected != nil && [.notPaired, .verified, .needsForget].contains(step) }
+    public var canCancel: Bool {
+        [.searching, .choosing, .inspecting, .confirming, .checkingSaved, .notPaired,
+         .requestingPIN, .enteringPIN, .verifying, .needsForget].contains(step)
+    }
+    public var canStop: Bool { ![.off, .idle, .stopping].contains(step) }
+
+    // MARK: Operator actions
+
+    public func search() {
+        guard canSearch else { return }
+        candidates = []
+        selection = nil
+        notice = nil
+        step = .searching
+        run { model, adapter in
+            let found = try await adapter.search()
+            return { model.found(found) }
+        }
+    }
+
+    public func select(_ id: DiscoveredTV.ID?) {
+        guard step == .choosing, id == nil || candidates.contains(where: { $0.id == id }) else { return }
+        selection = id
+    }
+
+    public func inspect() {
+        guard canInspect, let tv = candidates.first(where: { $0.id == selection }) else { return }
+        notice = nil
+        step = .inspecting
+        run { model, adapter in
+            let result = try await adapter.inspect(tv)
+            return { model.inspected = result; model.step = .confirming }
+        }
+    }
+
+    /// The operator confirms the TV in front of them. A saved pairing is reused,
+    /// otherwise the model waits for a separate Pair action.
+    public func confirm() {
+        guard step == .confirming, let tv = inspected else { return }
+        step = .checkingSaved
+        run { model, adapter in
+            do {
+                try await adapter.resume(tv)
+                return { model.verified() }
+            } catch PairingFailure.missingPairing {
+                return { model.step = .notPaired }
+            }
+        }
+    }
+
+    public func pair() {
+        guard step == .notPaired, !confirmingForget, let tv = inspected else { return }
+        notice = nil
+        step = .requestingPIN
+        let mine = generation + 1  // run() advances the generation before the body starts.
+        run { model, adapter in
+            try await adapter.pair(tv, confirmed: true) { [weak model] in
+                guard let model else { throw CancellationError() }
+                return try await model.awaitPIN(mine)
+            }
+            return { model.verified() }
+        }
+    }
+
+    /// Validates locally first. A malformed entry is never sent and the prompt stays open.
+    public func submitPIN(_ digits: String) {
+        guard step == .enteringPIN, let request = pinRequest else { return }
+        guard let pin = try? PIN(digits) else { notice = .wrongPIN; return }
+        pinRequest = nil
+        notice = nil
+        step = .verifying
+        request.resume(returning: pin)
+    }
+
+    private func verified() {
+        step = .verified
+        if let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
+    }
+
+    public func requestForget() {
+        guard canForget else { return }
+        confirmingForget = true
+    }
+
+    public func dismissForget() { confirmingForget = false }
+
+    /// Requires the operator's explicit inline confirmation.
+    public func forget(confirmed: Bool) {
+        let wasConfirming = confirmingForget
+        confirmingForget = false
+        guard confirmed, wasConfirming, canForget, let tv = inspected else { return }
+        notice = nil
+        let child = rehearsal
+        rehearsal = nil
+        step = .forgetting
+        let adapter = adapter
+        begin()
+        let mine = generation
+        operation = Task { [weak self] in
+            await child?.stop()
+            let removed: Bool
+            do { try await adapter.forget(tv); removed = true }
+            catch { removed = false }
+            guard let self, self.generation == mine else { return }
+            self.operation = nil
+            if removed {
+                self.reset(step: .idle, notice: .forgotten)
+            } else {
+                self.step = .needsForget
+                self.notice = .deletionFailed
+            }
+        }
+    }
+
+    /// Cancels the in-progress step. Use Stop to end a verified pairing.
+    @discardableResult
+    public func cancel() -> Task<Void, Never>? {
+        guard canCancel else { return nil }
+        return end(notice: .cancelled)
+    }
+
+    /// Always available while anything is open. The parent awaits this before tearing down.
+    public func stop() async {
+        await beginStop()?.value
+    }
+
+    /// Invalidate immediately in synchronous window callbacks. Quit joins this same teardown.
+    @discardableResult
+    public func beginStop() -> Task<Void, Never>? {
+        end(notice: .stopped)
+    }
+
+    /// The window left the foreground. Unverified work ends; a verified pairing stays until Stop.
+    @discardableResult
+    public func deactivate() -> Task<Void, Never>? {
+        if confirmingForget { dismissForget() }
+        guard step != .verified, step != .forgetting, canStop else { return nil }
+        return end(notice: .deactivated)
+    }
+
+    // MARK: Internals
+
+    private func found(_ list: [DiscoveredTV]) {
+        candidates = list
+        selection = nil
+        if list.isEmpty {
+            step = .idle
+            notice = .noneFound
+        } else {
+            step = .choosing
+        }
+    }
+
+    private func awaitPIN(_ mine: Int) async throws -> PIN {
+        guard generation == mine, step == .requestingPIN, pinRequest == nil else { throw CancellationError() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                pinRequest = continuation
+                step = .enteringPIN
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if self?.generation == mine { self?.cancelPIN() }
+            }
+        }
+    }
+
+    private func cancelPIN() {
+        pinRequest?.resume(throwing: CancellationError())
+        pinRequest = nil
+    }
+
+    private func begin() {
+        generation += 1
+    }
+
+    /// Runs one adapter call. Results from a superseded generation are dropped.
+    private func run(_ body: @escaping @MainActor (PairingModel, any PairingAdapter) async throws -> @MainActor () -> Void) {
+        begin()
+        let mine = generation
+        let adapter = adapter
+        operation = Task { [weak self] in
+            guard let self, self.generation == mine, !Task.isCancelled else { return }
+            do {
+                let apply = try await body(self, adapter)
+                guard self.generation == mine else { return }
+                self.operation = nil
+                apply()
+            } catch {
+                guard self.generation == mine else { return }
+                self.operation = nil
+                self.fail(error)
+            }
+        }
+    }
+
+    private func fail(_ error: any Error) {
+        cancelPIN()
+        switch error as? PairingFailure {
+        case .reconfirmDevice? where inspected == nil:
+            reset(step: .idle, notice: .unverified)
+        case .reconfirmDevice?:
+            step = .needsForget
+            notice = .changedIdentity
+        case .forgetRequired?:
+            step = .needsForget
+            notice = .noLongerAccepted
+        case .pairingRejected?:
+            step = .notPaired
+            notice = .pinRejected
+        case .storageUnavailable?:
+            reset(step: .idle, notice: .storageUnavailable)
+        case .busy?:
+            reset(step: .idle, notice: .busy)
+        case .cancelled?:
+            reset(step: .idle, notice: .cancelled)
+        case .unavailable? where step == .searching:
+            reset(step: .idle, notice: .searchFailed)
+        default:
+            reset(step: .idle, notice: .unreachable)
+        }
+    }
+
+    // Invalidate synchronously on the UI event, before a queued completion can verify the model.
+    private func end(notice: PairingNotice) -> Task<Void, Never>? {
+        if let teardown { return teardown }
+        // Forget always finishes and reports its own result, including a deletion failure.
+        if step == .forgetting { return operation }
+        guard isAuthorized, step != .idle || operation != nil else { return nil }
+        // A validated pairing may already be committed before its result reaches this actor.
+        // Only explicit Forget may remove it.
+        let result: PairingNotice = step == .verifying ? .interruptedVerification : notice
+        begin()
+        let child = rehearsal
+        rehearsal = nil
+        step = .stopping
+        confirmingForget = false
+        cancelPIN()
+        let running = operation
+        operation = nil
+        running?.cancel()
+        let adapter = adapter
+        let task = Task { @MainActor [weak self] in
+            await child?.stop()
+            await adapter.stop()
+            await running?.value
+            self?.reset(step: .idle, notice: result)
+            self?.teardown = nil
+        }
+        teardown = task
+        return task
+    }
+
+    private func reset(step: PairingStep, notice: PairingNotice?) {
+        candidates = []
+        selection = nil
+        inspected = nil
+        confirmingForget = false
+        self.step = step
+        self.notice = notice
+    }
+}

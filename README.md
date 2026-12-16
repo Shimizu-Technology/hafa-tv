@@ -107,3 +107,7 @@ Open the printed executable from a trusted terminal with the same private runtim
 The Swift window exchanges revisioned messages with `operator.mjs` over private pipes. The child rejects outdated input and can repeat the unchanged state. The Mac ignores exact repeats and stops on conflicting revisions. Neither comparison approval nor acknowledgment is exposed over HTTP. The simulation journal is shared with the terminal rehearsal, so run only one at a time.
 
 Use `swift test --package-path MacPairing` and `node --test` for offline coverage. Physical display, timing, accessibility and remote input still need an integrated test.
+
+### Mac pairing preview
+
+The [separate pairing preview](MacPairing/README.md#pairing-preview) keeps discovery and pairing disabled in the packaged app. Its synthetic tests cover the handoff from verified TV selection to the rehearsal and shutdown before Forget. The default rehearsal remains independent of pairing.

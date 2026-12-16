@@ -1,10 +1,10 @@
 name: Mac pairing
 on:
   pull_request:
-    paths: ['MacPairing/**', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', '*.mjs', '.github/workflows/mac-pairing.yml']
   push:
     branches: [main]
-    paths: ['MacPairing/**', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', '*.mjs', '.github/workflows/mac-pairing.yml']
 permissions:
   contents: read
 jobs:
@@ -15,4 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: swift test --package-path MacPairing
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing

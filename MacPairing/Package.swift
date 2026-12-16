@@ -7,13 +7,19 @@ let package = Package(
     products: [
         .library(name: "HafaTVPairing", targets: ["HafaTVPairing"]),
         .library(name: "HafaTVOperator", targets: ["HafaTVOperator"]),
+        // Optional pairing flow. The rehearsal app below does not link it.
+        .library(name: "HafaTVOperatorPairing", targets: ["HafaTVOperatorPairing"]),
+        .executable(name: "HafaTVPairedOperatorApp", targets: ["HafaTVPairedOperatorApp"]),
         .executable(name: "HafaTVOperatorApp", targets: ["HafaTVOperatorApp"])
     ],
     targets: [
         .target(name: "HafaTVPairing"),
         .target(name: "HafaTVOperator"),
+        .target(name: "HafaTVOperatorPairing", dependencies: ["HafaTVPairing", "HafaTVOperator"]),
+        .executableTarget(name: "HafaTVPairedOperatorApp", dependencies: ["HafaTVOperatorPairing", "HafaTVPairing", "HafaTVOperator"]),
         .executableTarget(name: "HafaTVOperatorApp", dependencies: ["HafaTVOperator"]),
         .testTarget(name: "HafaTVPairingTests", dependencies: ["HafaTVPairing"]),
-        .testTarget(name: "HafaTVOperatorTests", dependencies: ["HafaTVOperator"])
+        .testTarget(name: "HafaTVOperatorTests", dependencies: ["HafaTVOperator"]),
+        .testTarget(name: "HafaTVOperatorPairingTests", dependencies: ["HafaTVOperatorPairing", "HafaTVPairing", "HafaTVOperator"])
     ]
 )
