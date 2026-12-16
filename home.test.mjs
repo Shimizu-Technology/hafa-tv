@@ -23,19 +23,24 @@ test('fixed favorites and all 28 TV direction choices, including edge stops', ()
   }
 })
 
-function render(columns) {
+function render(columns, shortcut = false) {
+  const visits = [], timers = []
   let active, updates = 0
   const elements = { clock:{}, check:{}, status:{set textContent(s){ this.value=s; updates++ }} }
+  if (shortcut) elements['jellyfin-trial'] = {}
   const handlers = {}
   const tiles = names.map((textContent,i) => ({
-    textContent, offsetTop: Math.floor(i/columns), setAttribute(){},
+    textContent, offsetTop: Math.floor(i/columns), setAttribute(k,v){ this[k]=v },
     focus(){ if (active !== i) { active=i; this.onfocus() } }
   }))
-  runInNewContext(js, {window:{}, document:{
+  runInNewContext(js, {window:{
+    location:{ hostname:'192.0.2.1', replace:url=>visits.push(url) },
+    setTimeout(fn,ms){ timers.push({fn,ms}) }
+  }, document:{
     querySelectorAll:()=>tiles, getElementById:id=>elements[id],
     addEventListener:(type,fn)=>{ handlers[type]=fn }
   },setInterval(){} })
-  return { elements, active:()=>active, updates:()=>updates, key(keyCode,type='keydown'){
+  return { visits, timers, tiles, elements, active:()=>active, updates:()=>updates, key(keyCode,type='keydown'){
     let consumed=false
     handlers[type]({keyCode,preventDefault(){consumed=true}})
     return consumed
@@ -81,4 +86,51 @@ test('static screen accepts only two file requests and has no command or account
   assert.equal(request('/','GET','10.0.0.3'),404)
   assert.equal(request('/','GET',tv,'other'),404)
   assert.throws(()=>screen('0.0.0.0',tv))
+})
+
+test('trial offers only Jellyfin and ignores duplicate input during handoff', () => {
+  const ui = render(4,true)
+  assert.equal(ui.tiles[0]['aria-disabled'],'false')
+  for (const tile of ui.tiles.slice(1)) {
+    assert.equal(tile['aria-disabled'],'true')
+    tile.onclick()
+    assert.match(ui.elements.status.value,/unavailable/)
+  }
+  assert.deepEqual(ui.visits,[])
+  ui.tiles[0].focus()
+  ui.key(13)
+  ui.key(13,'keyup')
+  ui.key(13)
+  ui.tiles[0].onclick()
+  ui.key(39)
+  assert.equal(ui.active(),0)
+  assert.equal(ui.key(36),false)
+  assert.equal(ui.key(8),false)
+  assert.deepEqual(ui.visits,['http://192.0.2.1:8753/web/index.html'])
+  assert.equal(ui.timers.length,1)
+  assert.equal(ui.timers[0].ms,10000)
+  ui.timers[0].fn()
+  assert.match(ui.elements.status.value,/unconfirmed/)
+  ui.tiles[0].onclick()
+  assert.equal(ui.visits.length,1)
+})
+
+test('only explicit trial host enables shortcut and a request cannot select another destination', () => {
+  const local='10.0.0.1'
+  const opt=screen(local,local,{shortcut:true})
+  const normal=screen(local,local)
+  function get(handler,url) {
+    let result
+    handler({method:'GET',url,headers:{host:local+':8754'},socket:{remoteAddress:local}},
+      {writeHead(){},end(body){result=body?.toString()}})
+    return result
+  }
+  assert.match(get(opt,'/'),/id="jellyfin-trial"/)
+  assert.doesNotMatch(get(normal,'/'),/id="jellyfin-trial"/)
+  assert.equal(get(opt,'/?url=other'),undefined)
+  assert.equal(get(normal,'/?shortcut=true'),undefined)
+  assert.equal(get(opt,'/web/index.html'),undefined)
+  const ui=render(4)
+  ui.tiles[0].onclick()
+  assert.deepEqual(ui.visits,[])
 })
