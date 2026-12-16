@@ -13,7 +13,7 @@ public enum PairingStep: Equatable, Sendable {
 public enum PairingNotice: Equatable, Sendable {
     case noneFound, searchFailed, unreachable, busy, unverified, changedIdentity, pinRejected, wrongPIN
     case noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
-    case forgotten, deletionFailed, interruptedVerification
+    case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
 
 /// The host configuration may read this while the pairing is verified. Address and port only.
@@ -260,6 +260,10 @@ public final class PairingModel: ObservableObject {
 
     private func fail(_ error: any Error) {
         cancelPIN()
+        if let failure = error as? OwnershipError {
+            reset(step: .idle, notice: failure == .occupied ? .ownerBusy : .ownerUnavailable)
+            return
+        }
         switch error as? PairingFailure {
         case .reconfirmDevice? where inspected == nil:
             reset(step: .idle, notice: .unverified)
