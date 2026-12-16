@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, open as openHandle, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
@@ -609,3 +609,62 @@ it('a recovered opening write permits a new Relaunch but never a replay', async 
   assert.equal((await c.send('relaunch')).state, 'waiting')
   await c.send('stop')
 })
+
+// Fail the real directory sync only after rename has installed a clean record.
+async function failClearSync(t, dir, action) {
+  const handle = await openHandle(dir, 'r')
+  const proto = Object.getPrototypeOf(handle)
+  await handle.close()
+  const sync = proto.sync
+  let injected = false
+  const fault = t.mock.method(proto, 'sync', async function () {
+    if (!injected && (await this.stat()).isDirectory() && await saved(dir) === null) {
+      injected = true
+      throw Object.assign(new Error('Synthetic directory sync failure'), { code: 'EIO' })
+    }
+    return sync.call(this)
+  })
+  try {
+    const reply = await action()
+    assert(injected)
+    assert.equal(await saved(dir), null)
+    return reply.state
+  } finally {
+    fault.mock.restore()
+  }
+}
+
+for (const action of ['match', 'confirmJellyfin']) {
+  it(action + ' retains a warning across post-rename sync failure and failed acknowledgment', async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir)
+    const c = connect(f)
+    if (action === 'match') {
+      await c.send('start')
+      await viewer(f.trial.page).submit('focus')
+      c.advance(0)
+    } else {
+      await choose(c, await open(c, f.trial.page))
+    }
+    assert.equal(await failClearSync(t, dir, () => c.send(action)), 'failed')
+    await c.send('stop')
+    assert.equal(await c.session.done, 1)
+
+    const retry = connect(await fixture(dir))
+    assert.equal(retry.last().state, 'warning')
+    assert.equal((await saved(dir)).reason, 'interrupted')
+    assert.equal((await retry.send('start')).state, 'warning')
+    assert.equal(await failClearSync(t, dir, () => retry.send('acknowledge')), 'warning')
+    await retry.send('stop')
+    await retry.session.done
+
+    const fresh = connect(await fixture(dir))
+    assert.equal((await fresh.send('start')).state, 'warning')
+    assert.equal((await fresh.send('acknowledge')).state, 'acknowledged')
+    await fresh.send('stop')
+    await fresh.session.done
+    const clean = await fixture(dir)
+    assert.equal(clean.trial.snapshot().state, 'idle')
+    await clean.trial.close()
+  })
+}

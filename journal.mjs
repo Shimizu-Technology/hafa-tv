@@ -1,11 +1,12 @@
 // One supervisor owns this journal in its private application data directory.
 import { DatabaseSync } from 'node:sqlite'
-import { open, readFile, rename, unlink } from 'node:fs/promises'
+import { link, open, readFile, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 export function journal(directory) {
   const path = join(directory, 'recovery.json')
+  const previous = join(directory, 'recovery.previous')
   // A transaction on a separate empty file holds the OS lock even as JSON
   // is replaced. Process exit releases it without stale PID recovery.
   const lock = new DatabaseSync(join(directory, 'owner.sqlite'))
@@ -33,16 +34,39 @@ export function journal(directory) {
     save: value => exclusive(() => save(value))
   }
 
-  async function load() {
+  async function read(file) {
     let data
     try {
-      data = await readFile(path, 'utf8')
+      data = await readFile(file, 'utf8')
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
       return null
     }
     // Only a missing file means first use. Corrupt content must trigger recovery.
     try { return JSON.parse(data) ?? {} } catch { return {} }
+  }
+
+  async function load() {
+    const current = await read(path)
+    // A replaced but unsynced clear cannot erase an unresolved dispatch.
+    // Prefer any newer pending/warning record, including corrupt data.
+    if (current !== null && !(current.v === 1 && current.unresolved === null)) return current
+    return await read(previous) ?? current
+  }
+
+  async function syncDirectory() {
+    const dir = await open(directory, 'r')
+    try { await dir.sync() } finally { await dir.close() }
+  }
+
+  async function protectClear() {
+    // Keep the prior inode reachable until the replacement is durable.
+    // A retry after a failed clear must preserve the original backup.
+    try { await link(path, previous) } catch (error) {
+      if (error.code === 'ENOENT') return
+      if (error.code !== 'EEXIST') throw error
+    }
+    await syncDirectory()
   }
 
   async function save(value) {
@@ -55,12 +79,18 @@ export function journal(directory) {
       } finally {
         await file.close()
       }
+      if (value.unresolved === null) await protectClear()
       await rename(tmp, path)
     } catch (error) {
       await unlink(tmp).catch(() => {})
       throw error
     }
-    const dir = await open(directory, 'r')
-    try { await dir.sync() } finally { await dir.close() }
+    await syncDirectory()
+    // No fallible commit step follows removal. A power loss that restores
+    // the link can only require an extra acknowledgment. The next durable
+    // pending record takes precedence over any leftover link.
+    try { await unlink(previous) } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
   }
 }
