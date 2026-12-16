@@ -226,10 +226,10 @@ struct Copy {
                 "Closing the host and every trial listener.")
         case (_, nil):
             (symbol, tint, headline, detail) = ("power", .secondary, "Host stopped",
-                "Press Home on the remote and confirm Vizio Home is showing. Then press Start and open the launcher on the TV right away.")
+                "Press Home on the remote and confirm Vizio Home is showing. Press Start and wait for this window to say “Waiting for the TV screen”.")
         case (_, .idle?):
             (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
-                "Press Start, then open the launcher on the TV.")
+                "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
         case (_, .waiting?):
             (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the TV screen",
                 "Open the launcher on the TV now. The comparison appears here once the page is ready.")

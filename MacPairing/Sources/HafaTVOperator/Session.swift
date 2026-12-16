@@ -66,6 +66,7 @@ public final class OperatorSession: ObservableObject {
 
     private func launch() {
         guard let configuration else { return }
+        let startedAt = now()
         generation += 1
         let mine = generation
         let host = open(configuration)
@@ -75,7 +76,7 @@ public final class OperatorSession: ObservableObject {
         channel = host
         machine = OperatorMachine()
         notice = nil
-        pressed = now()
+        pressed = startedAt
         phase = .launching
         reader = Task { [weak self] in
             for await output in stream {
@@ -106,6 +107,10 @@ public final class OperatorSession: ObservableObject {
             catch { beginStop(notice: .violation); return }
             if machine.state != .warning { notice = nil }
             guard phase == .launching else { return }
+            guard let pressedAt = pressed, now() < pressedAt + Self.bootLimit else {
+                beginStop(notice: .unavailable)
+                return
+            }
             phase = .running
             let start = pressed
             pressed = nil

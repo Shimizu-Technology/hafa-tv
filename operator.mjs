@@ -43,7 +43,9 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
 
   // A transition gets the next revision. A refused action repeats the current line unchanged.
   function publish(repeat = false) {
-    if (closing) return
+    // Start and Relaunch install a pending attempt before its journal write.
+    // The page cannot enroll until the action has actually returned.
+    if (closing || busy) return
     const snap = trial.snapshot()
     const key = JSON.stringify(snap)
     if (key !== last) {
@@ -70,7 +72,8 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // One action at a time and only for the state the Mac last saw. Nothing is queued.
     // Focus and expiry can arrive between timer ticks. Publish the change
     // instead of applying the previous screen's action to an unseen state.
-    if (busy || message.revision !== revision || JSON.stringify(trial.snapshot()) !== last) {
+    if (busy) return
+    if (message.revision !== revision || JSON.stringify(trial.snapshot()) !== last) {
       return publish(true)
     }
     act(message.action)
@@ -119,25 +122,42 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   return { done, stop: () => close(0), tick: () => publish() }
 }
 
+// HTTP tracking begins after TLS. Own the raw sockets from acceptance so even
+// an unfinished handshake is torn down before the child reports shutdown.
+export function trackConnections(server) {
+  const sockets = new Set()
+  let stopped = false
+  server.on('connection', socket => {
+    if (stopped) return socket.destroy()
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+  return () => {
+    if (stopped) return
+    stopped = true
+    server.close()
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+  }
+}
+
 async function main() {
   const { local, tv, host, origin, tls } = settings(process.env)
   const store = privateJournal()
   const trial = await rehearsal({ origin, store, report: quiet })
   // The handler's reports can include the comparison. Nothing from it reaches stdout or stderr.
   const server = createServer(tls, gridHandler(host, tv, trial.page, quiet))
+  const shutdown = trackConnections(server)
   let session
   const unavailable = () => {
     process.exitCode = 1
     if (session) return session.stop()
-    server.close()
+    shutdown()
     trial.close().catch(quiet)
   }
   server.once('error', unavailable)
   server.listen(8754, local, () => {
-    session = channel({ trial, input: process.stdin, output: process.stdout, shutdown() {
-      server.close()
-      server.closeAllConnections()
-    } })
+    session = channel({ trial, input: process.stdin, output: process.stdout, shutdown })
     session.done.then(code => { if (code) process.exitCode = 1 })
     process.once('SIGINT', session.stop)
     process.once('SIGTERM', session.stop)

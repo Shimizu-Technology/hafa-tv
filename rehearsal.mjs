@@ -59,7 +59,7 @@ export async function rehearsal({ origin, store, now, report }) {
   })
 
   async function line(input) {
-    if (closed) return false
+    if (closed || outcome === 'failed') return false
     refresh()
     if (input === 'acknowledge' && warning) {
       if (!await operator.acknowledge(warning)) return false
@@ -91,7 +91,7 @@ export async function rehearsal({ origin, store, now, report }) {
     refresh()
     const status = operator.status()
     if (status.warning) return { state: 'warning' }
-    if (status.storage === 'failed') return { state: 'failed' }
+    if (outcome === 'failed' || status.storage === 'failed') return { state: 'failed' }
     const attempt = status.attempt
     if (attempt && attempt.kind !== 'tile') {
       const comparison = signed.comparison()

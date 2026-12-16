@@ -163,3 +163,23 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     await session.stop()
     #expect(session.phase == .stopped && host.closed == 1)
 }
+
+@MainActor @Test func synchronousChildSetupCountsAgainstMatchDeadline() async throws {
+    let start = ContinuousClock.now
+    let clock = Box(start)
+    let host = FakeHost()
+    let session = OperatorSession(configuration: configuration, open: { _ in
+        clock.value += .seconds(2)
+        return host
+    }, now: { clock.value })
+    session.perform(.start)
+    host.emit(#"{"revision":1,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    host.emit(#"{"revision":2,"state":"comparing","comparison":"abcdefabcdef"}"#)
+    try await settle { session.machine.state == .comparing }
+    clock.value = start + .seconds(9)
+    #expect(session.allows(.match))
+    clock.value = start + .seconds(10)
+    #expect(!session.allows(.match))
+    await session.stop()
+}

@@ -4,7 +4,8 @@ import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
-import { channel, parse, LINE } from './operator.mjs'
+import { EventEmitter } from 'node:events'
+import { channel, parse, LINE, trackConnections } from './operator.mjs'
 import { rehearsal } from './rehearsal.mjs'
 import { ORDER } from './destination.mjs'
 
@@ -179,8 +180,9 @@ test('overlapping actions are refused without queuing, and Stop preempts a pendi
   const revision = t.last().revision
   t.raw(JSON.stringify({ action: 'start', revision }) + '\n' + JSON.stringify({ action: 'start', revision }) + '\n')
   await new Promise(setImmediate)
-  // The second Start was refused while the first waited on the journal. Its echo reports the new state.
-  assert.deepEqual(t.lines, [{ revision: 1, state: 'idle' }, { revision: 2, state: 'waiting' }])
+  t.advance(200)
+  assert.equal(t.trial.page.begin(), null)
+  assert.deepEqual(t.lines, [{ revision: 1, state: 'idle' }])
   assert.equal(writes.length, 1)
   t.raw(JSON.stringify({ action: 'stop', revision: 0 }) + '\n')
   await new Promise(setImmediate)
@@ -189,7 +191,7 @@ test('overlapping actions are refused without queuing, and Stop preempts a pendi
   // Stop's own write and the trailing pending record settle before the journal closes.
   while (!t.closed) { release(); await new Promise(setImmediate) }
   assert.equal(await t.session.done, 0)
-  assert.deepEqual(t.lines.slice(2), [{ revision: 3, state: 'ended' }])
+  assert.deepEqual(t.lines.slice(1), [{ revision: 2, state: 'ended' }])
   // The launcher never dispatched, so no warning remains.
   assert.equal(writes.at(-1).unresolved, null)
 })
@@ -260,4 +262,62 @@ test('a revision cannot approve a comparison or warning the Mac has not seen', a
   t.elapse(10000)
   assert.equal((await t.send('acknowledge')).state, 'warning')
   await t.send('stop')
+})
+
+test('waiting is published only after the journal makes enrollment possible', async () => {
+  const gate = Promise.withResolvers()
+  const t = await setup({ save: () => gate.promise })
+  const opened = t.send('start')
+  t.advance(200)
+  assert.equal(t.last().state, 'idle')
+  assert.equal(t.trial.page.begin(), null)
+  gate.resolve()
+  assert.equal((await opened).state, 'waiting')
+  assert(t.trial.page.begin())
+  await t.send('stop')
+})
+
+test('a failed relaunch supersedes the old selection and cannot be repeated', async () => {
+  let fail = false
+  const t = await setup({ save: async () => {
+    if (fail) { fail = false; throw Error('write failed') }
+  } })
+  await t.send('start')
+  const v = viewer(t.trial)
+  await v.submit('focus')
+  t.advance(200)
+  await t.send('match')
+  await v.submit('Netflix')
+  await new Promise(setImmediate)
+  t.advance(200)
+  const prior = t.last()
+  assert.equal(prior.state, 'selected')
+  fail = true
+  const failed = await t.send('relaunch')
+  assert.equal(failed.state, 'failed')
+  assert(failed.revision > prior.revision)
+  assert.deepEqual(await t.send('relaunch', prior.revision), failed)
+  assert.deepEqual(await t.send('relaunch'), failed)
+  assert.equal(t.trial.page.begin(), null)
+  await t.send('stop')
+})
+
+test('shutdown destroys unfinished TLS connections and refuses late arrivals', () => {
+  const server = new EventEmitter()
+  const calls = []
+  server.close = () => calls.push('stop')
+  const shutdown = trackConnections(server)
+  function connect(name) {
+    const socket = new EventEmitter()
+    socket.destroy = () => { calls.push(name); socket.emit('close') }
+    server.emit('connection', socket)
+    return socket
+  }
+  connect('already closed').emit('close')
+  connect('handshake')
+  connect('established')
+  shutdown()
+  shutdown()
+  connect('late')
+  assert.deepEqual(calls, ['stop', 'handshake', 'established', 'late'])
 })

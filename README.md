@@ -100,7 +100,7 @@ Build locally on macOS 13 or later with Swift 6 and Node 22.13 or later. Run `Ma
 
 Open the printed executable from a trusted terminal with the same private runtime settings as the HTTPS rehearsal (`LOCAL`, `TV`, `NAME`, `CERT`, `KEY` and `HOME`). CERT and KEY are file paths. Keep their values outside the repo. The bundle contains the rehearsal scripts and records the Node executable path. It includes no household settings or certificates. Opening the app alone starts no listener.
 
-1. Return to Vizio Home first. Have the separately authorized display launch ready. Start begins the ten-second window and opens the local rehearsal listener. The operator app cannot load a page on the TV by itself.
+1. Return to Vizio Home first. Have the separately authorized display launch ready. Start begins the ten-second window and opens the local rehearsal listener. Open the launcher only once the Mac says “Waiting for the TV screen”. The operator app cannot load a page on the TV by itself.
 2. Compare all three groups on the Mac and the TV while Jellyfin is focused. Click Match only if they agree. A mismatch, timeout or missing screen means Stop and Home. An unresolved warning requires a separate acknowledgment after checking the screen.
 3. Choose a tile once. The window shows a simulated selection. Use Home and Relaunch for a new comparison. Stop or quit to close the child and listener.
 
