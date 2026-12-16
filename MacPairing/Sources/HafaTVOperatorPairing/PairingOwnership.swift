@@ -9,11 +9,24 @@ final class PairingOwnership {
     private let descriptor: Int32
 
     static func acquire() throws -> PairingOwnership {
-        // Resolve the signed-in account independently of the child's HOME setting.
-        guard let home = FileManager.default.homeDirectory(forUser: NSUserName()) else {
-            throw OwnershipError.unavailable
-        }
+        let home = try accountHome()
         return try PairingOwnership(parent: home.appendingPathComponent("Library/Application Support"))
+    }
+
+    // Foundation home paths can be redirected per launch. Keychain scope follows the account.
+    static func accountHome() throws -> URL {
+        let uid = geteuid()
+        var record = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: 65536)
+        return try buffer.withUnsafeMutableBufferPointer { bytes in
+            guard getpwuid_r(uid, &record, bytes.baseAddress, bytes.count, &result) == 0,
+                  result != nil, record.pw_uid == uid, let directory = record.pw_dir,
+                  let path = String(validatingCString: directory), path.hasPrefix("/"), path != "/" else {
+                throw OwnershipError.unavailable
+            }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
     }
 
     init(parent: URL) throws {

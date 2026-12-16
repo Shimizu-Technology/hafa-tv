@@ -1,5 +1,5 @@
 import Foundation
-import HafaTVPairing
+@testable import HafaTVPairing
 import Testing
 @testable import HafaTVOperatorPairing
 
@@ -70,4 +70,38 @@ func ownershipFailurePrecedesDiscovery(_ error: OwnershipError) async throws {
     #expect(calls == 1 && model.step == .idle)
     #expect(model.notice == (error == .occupied ? .ownerBusy : .ownerUnavailable))
     #expect(model.candidates.isEmpty && model.pairedEndpoint == nil)
+}
+
+@MainActor
+private final class EmptyBrowser: CandidateBrowser {
+    let results: Set<VizioCandidate> = []
+    var starts = 0
+    func start(failed: @escaping @MainActor () -> Void) { starts += 1 }
+    func stop() {}
+}
+
+@Test @MainActor func successfulSearchKeepsOwnershipThroughDiscoveryTeardown() async throws {
+    let parent = try temporaryParent()
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let browser = EmptyBrowser()
+    let discovery = VizioDiscovery(duration: .milliseconds(1)) { browser }
+    var acquisitions = 0
+    var adapter: VizioPairingAdapter? = VizioPairingAdapter(discovery: discovery, coordinator: PairingCoordinator()) {
+        acquisitions += 1
+        return try PairingOwnership(parent: parent)
+    }
+    for _ in 0..<2 {
+        let results = try await adapter?.search()
+        #expect(results?.isEmpty == true)
+        await adapter?.stop()
+        #expect(throws: OwnershipError.occupied) { try PairingOwnership(parent: parent) }
+    }
+    #expect(browser.starts == 2 && acquisitions == 1)
+    adapter = nil
+    _ = try PairingOwnership(parent: parent)
+}
+
+@Test func accountHomeResolvesWithoutCreatingAReservation() throws {
+    let home = try PairingOwnership.accountHome()
+    #expect(home.isFileURL && home.path.hasPrefix("/") && home.path != "/")
 }

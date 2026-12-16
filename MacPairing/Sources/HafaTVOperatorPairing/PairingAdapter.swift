@@ -101,17 +101,21 @@ public final class VizioPairingAdapter: PairingAdapter {
                                    peer: candidate.openChannel(), pin: pin)
     }
 
-    public func stop() async {
+    // Stop and Forget end discovery without releasing the app's reservation.
+    private func endDiscovery() {
         discovery.stop()
         found = []
+    }
+
+    public func stop() async {
+        endDiscovery()
         inspected = nil
         await coordinator.stop()
     }
 
     public func forget(_ tv: InspectedTV) async throws {
         let candidate = try current(tv)
-        discovery.stop()
-        found = []
+        endDiscovery()
         // Keep the inspected TV after a deletion failure so the operator can retry Forget.
         try await coordinator.forget(selected: candidate.target)
         inspected = nil
