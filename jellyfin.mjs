@@ -1,3 +1,4 @@
+import { trialHead } from './trial-ui.mjs'
 import { createServer, get } from 'node:http'
 import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
@@ -26,7 +27,7 @@ export function prepare(path, source, origin) {
     return JSON.stringify({ ...config, servers: [origin], multiserver: false })
   }
   if (path !== '/web/index.html' || !source.includes('<head>')) throw Error('Unexpected web client')
-  return source.replace('<head>', "<head><script>localStorage.setItem('layout','tv');</script>")
+  return source.replace('<head>', '<head>' + trialHead)
 }
 
 // Only the selected TV and local host may fetch static UI files.

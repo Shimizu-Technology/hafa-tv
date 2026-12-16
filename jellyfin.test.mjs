@@ -30,3 +30,54 @@ test('missing or nonlocal configuration cannot start a listener', () => {
   assert.throws(() => trial({}))
   assert.throws(() => trial({local:'192.0.2.1',tv:'192.0.2.2',jellyfin:'192.0.2.3'}))
 })
+
+import { runInNewContext } from 'node:vm'
+
+function openTrial() {
+  const html = prepare('/web/index.html', '<head></head>')
+  const script = html.match(/<script>(.*?)<\/script>/s)[1]
+  let click, expire
+  const state = { attempts: 0, reloads: 0 }
+  const button = { textContent: 'Use Quick Connect' }
+  runInNewContext(script, {
+    localStorage: { setItem() {} },
+    location: { reload() { state.reloads++ } },
+    window: { setTimeout(fn, ms) { assert.equal(ms, 5000); expire = fn } },
+    document: { addEventListener(type, fn, capture) {
+      assert.equal(type, 'click')
+      assert.equal(capture, true)
+      click = fn
+    } }
+  })
+  return { state, button, expire: () => expire(), press(quick = true) {
+    let stopped = false
+    click({
+      target: { closest: selector => quick && selector === '.btnQuick' ? button : null },
+      preventDefault() {}, stopImmediatePropagation() { stopped = true }
+    })
+    if (!stopped && quick) state.attempts++
+    return stopped
+  } }
+}
+
+test('one attempt per document, repeat OK cannot stack polls or reload twice', () => {
+  const page = openTrial()
+  assert.equal(page.press(), false)
+  assert.equal(page.press(), true)
+  assert.equal(page.press(false), false)
+  assert.deepEqual(page.state, { attempts: 1, reloads: 0 })
+  page.expire()
+  assert.match(page.button.textContent, /Reload/)
+  assert.equal(page.press(false), false)
+  page.press()
+  page.press()
+  assert.deepEqual(page.state, { attempts: 1, reloads: 1 })
+  assert.equal(openTrial().press(), false)
+})
+
+test('card motion changes leave focus visible and player styles alone', () => {
+  const page = prepare('/web/index.html', '<head></head>')
+  assert.match(page, /transition: none/)
+  assert.match(page, /:focus > .cardBox[^}]*outline: 0.2em solid white/)
+  assert.doesNotMatch(page, /video|player|keydown|setInterval/)
+})
