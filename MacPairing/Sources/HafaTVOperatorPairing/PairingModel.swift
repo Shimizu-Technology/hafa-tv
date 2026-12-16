@@ -13,7 +13,7 @@ public enum PairingStep: Equatable, Sendable {
 public enum PairingNotice: Equatable, Sendable {
     case noneFound, searchFailed, unreachable, busy, unverified, changedIdentity, pinRejected, wrongPIN
     case noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
-    case forgotten, deletionFailed
+    case forgotten, deletionFailed, interruptedVerification
 }
 
 /// The host configuration may read this while the pairing is verified. Address and port only.
@@ -177,20 +177,22 @@ public final class PairingModel: ObservableObject {
     }
 
     /// Cancels the in-progress step. Use Stop to end a verified pairing.
-    public func cancel() async {
-        guard canCancel else { return }
-        await end(notice: .cancelled)
+    @discardableResult
+    public func cancel() -> Task<Void, Never>? {
+        guard canCancel else { return nil }
+        return end(notice: .cancelled)
     }
 
     /// Always available while anything is open. The parent awaits this before tearing down.
     public func stop() async {
-        await end(notice: .stopped)
+        await end(notice: .stopped)?.value
     }
 
     /// The window left the foreground. Unverified work ends; a verified pairing stays until Stop.
-    public func deactivate() async {
-        guard step != .verified, step != .forgetting, canStop else { return }
-        await end(notice: .deactivated)
+    @discardableResult
+    public func deactivate() -> Task<Void, Never>? {
+        guard step != .verified, step != .forgetting, canStop else { return nil }
+        return end(notice: .deactivated)
     }
 
     // MARK: Internals
@@ -276,11 +278,15 @@ public final class PairingModel: ObservableObject {
         }
     }
 
-    private func end(notice: PairingNotice) async {
-        if let teardown { await teardown.value; return }
+    // Invalidate synchronously on the UI event, before a queued completion can verify the model.
+    private func end(notice: PairingNotice) -> Task<Void, Never>? {
+        if let teardown { return teardown }
         // Forget always finishes and reports its own result, including a deletion failure.
-        if step == .forgetting { await operation?.value; return }
-        guard isAuthorized, step != .idle || operation != nil else { return }
+        if step == .forgetting { return operation }
+        guard isAuthorized, step != .idle || operation != nil else { return nil }
+        // A validated pairing may already be committed before its result reaches this actor.
+        // Only explicit Forget may remove it.
+        let result: PairingNotice = step == .verifying ? .interruptedVerification : notice
         begin()
         let child = rehearsal
         rehearsal = nil
@@ -295,11 +301,11 @@ public final class PairingModel: ObservableObject {
             await child?.stop()
             await adapter.stop()
             await running?.value
-            self?.reset(step: .idle, notice: notice)
+            self?.reset(step: .idle, notice: result)
             self?.teardown = nil
         }
         teardown = task
-        await task.value
+        return task
     }
 
     private func reset(step: PairingStep, notice: PairingNotice?) {

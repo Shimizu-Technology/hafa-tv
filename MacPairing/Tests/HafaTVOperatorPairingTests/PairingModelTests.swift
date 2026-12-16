@@ -1,3 +1,4 @@
+import AppKit
 @testable import HafaTVOperator
 import Foundation
 import HafaTVPairing
@@ -123,8 +124,8 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     model.submitPIN(syntheticPIN)
     model.requestForget()
     model.forget(confirmed: true)
-    await model.cancel()
-    await model.deactivate()
+    await model.cancel()?.value
+    await model.deactivate()?.value
     await model.stop()
     #expect(model.step == .off)
     #expect(fake.calls.isEmpty)
@@ -134,7 +135,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
 @Test @MainActor func nothingStartsWithoutSearch() async {
     let fake = FakeAdapter()
     let model = PairingModel(adapter: fake, locallyAuthorized: true)
-    await model.deactivate()
+    await model.deactivate()?.value
     await model.stop()
     model.inspect()
     model.confirm()
@@ -202,7 +203,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     try await reach(.notPaired, model)
     model.pair()
     try await reach(.enteringPIN, model)
-    await model.cancel()
+    await model.cancel()?.value
     #expect(model.step == .idle && model.notice == .cancelled)
     #expect(fake.receivedPIN == nil && !fake.calls.contains("sent"))
     #expect(fake.calls.last == "stop")
@@ -236,17 +237,17 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     let model = PairingModel(adapter: fake, locallyAuthorized: true)
     model.search()
     try await until { fake.isHeld("search") }
-    await model.deactivate()
+    await model.deactivate()?.value
     #expect(model.step == .idle && model.notice == .deactivated && model.candidates.isEmpty)
     #expect(fake.calls == ["search", "stop"])
 
     let chosen = PairingModel(adapter: FakeAdapter(), locallyAuthorized: true)
     try await confirmed(chosen)
-    await chosen.deactivate()
+    await chosen.deactivate()?.value
     #expect(chosen.step == .idle && chosen.inspected == nil)
 
     let verified = try await paired(FakeAdapter())
-    await verified.deactivate()
+    await verified.deactivate()?.value
     #expect(verified.isVerified && verified.pairedEndpoint != nil)
 }
 
@@ -358,7 +359,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     }
     let notices: [PairingNotice] = [.noneFound, .searchFailed, .unreachable, .busy, .unverified, .changedIdentity,
                                     .pinRejected, .wrongPIN, .noLongerAccepted, .storageUnavailable, .cancelled,
-                                    .stopped, .deactivated, .forgotten, .deletionFailed]
+                                    .stopped, .deactivated, .interruptedVerification, .forgotten, .deletionFailed]
     for notice in notices {
         let text = PairingCopy.text(notice)
         #expect(!text.contains("192.0.2") && !text.contains(syntheticPIN))
@@ -422,4 +423,58 @@ func rehearsalFollowsVerifiedSelectionAndClosesFirst(forget: Bool) async throws 
         await model.stop()
     }
     #expect(model.rehearsal == nil && child.phase == .stopped && model.pairedEndpoint == nil)
+}
+
+@Test(arguments: [true, false]) @MainActor
+func interruptedVerificationCannotOpenARehearsal(cancel: Bool) async throws {
+    let fake = FakeAdapter()
+    fake.errors["resume"] = PairingFailure.missingPairing
+    fake.hold = ["validate"]
+    fake.ignoresCancel = true
+    var created = false
+    let model = PairingModel(adapter: fake, locallyAuthorized: true) { _ in
+        created = true
+        return nil
+    }
+    try await confirmed(model)
+    model.confirm()
+    try await reach(.notPaired, model)
+    model.pair()
+    try await reach(.enteringPIN, model)
+    model.submitPIN(syntheticPIN)
+    try await until { fake.isHeld("validate") }
+    // The peer can finish saving before the model receives the result.
+    fake.release("validate")
+    let cleanup = cancel ? model.cancel() : model.deactivate()
+    #expect(model.step == .stopping)
+    await cleanup?.value
+    #expect(!created && model.pairedEndpoint == nil && model.step == .idle)
+    #expect(model.notice == .interruptedVerification)
+    #expect(PairingCopy.text(.interruptedVerification).contains("may have saved"))
+    #expect(!fake.calls.contains("forget"))
+}
+
+@Test(arguments: [NSWindow.didResignKeyNotification, NSWindow.willMiniaturizeNotification])
+@MainActor func onlyThePanelWindowCancelsPIN(_ notification: Notification.Name) async throws {
+    let fake = FakeAdapter()
+    fake.errors["resume"] = PairingFailure.missingPairing
+    let model = PairingModel(adapter: fake, locallyAuthorized: true)
+    let focus = PairingFocus()
+    focus.model = model
+    let old = NSObject(), current = NSObject()
+    focus.observe(old)
+    focus.observe(current)
+    try await confirmed(model)
+    model.confirm()
+    try await reach(.notPaired, model)
+    model.pair()
+    try await reach(.enteringPIN, model)
+    NotificationCenter.default.post(name: notification, object: old)
+    #expect(model.step == .enteringPIN)
+    NotificationCenter.default.post(name: notification, object: current)
+    #expect(model.step == .stopping)
+    model.submitPIN(syntheticPIN)
+    try await reach(.idle, model)
+    #expect(fake.receivedPIN == nil && model.notice == .deactivated)
+    focus.observe(nil)
 }

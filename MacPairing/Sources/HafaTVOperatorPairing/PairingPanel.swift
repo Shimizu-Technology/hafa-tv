@@ -32,9 +32,10 @@ public struct PairingPanel: View {
         }
         .padding(16)
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .background(PairingWindowObserver(model: model))
         .onDisappear { Task { await model.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            Task { await model.deactivate() }
+            model.deactivate()
         }
         .onChange(of: model.step) { _ in announce(PairingCopy(model: model).headline) }
         .confirmationDialog("Forget this TV on this Mac?", isPresented: Binding(
@@ -74,7 +75,7 @@ public struct PairingPanel: View {
                 Button("Forget…", role: .destructive) { model.requestForget() }
             }
             if model.canCancel {
-                Button("Cancel") { Task { await model.cancel() } }
+                Button("Cancel") { model.cancel() }
             }
             if model.step == .verified {
                 Button(role: .destructive) { Task { await model.stop() } } label: {
@@ -90,6 +91,46 @@ public struct PairingPanel: View {
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: text,
                                         .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+}
+
+// Observe only the window that actually contains this panel, including when the app stays active.
+private struct PairingWindowObserver: NSViewRepresentable {
+    let model: PairingModel
+    func makeNSView(context: Context) -> Probe {
+        let view = Probe()
+        view.focus.model = model
+        return view
+    }
+    func updateNSView(_ view: Probe, context: Context) { view.focus.model = model }
+
+    final class Probe: NSView {
+        let focus = PairingFocus()
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focus.observe(window)
+        }
+    }
+}
+
+@MainActor
+final class PairingFocus: NSObject {
+    weak var model: PairingModel?
+
+    func observe(_ window: NSObject?) {
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.willMiniaturizeNotification, object: nil)
+        guard let window else { return }
+        for name in [NSWindow.didResignKeyNotification, NSWindow.willMiniaturizeNotification] {
+            center.addObserver(self, selector: #selector(lostFocus(_:)), name: name, object: window)
+        }
+    }
+    @objc private func lostFocus(_ event: Notification) {
+        // The local Forget sheet takes key status from its parent. It cannot open during PIN work.
+        if event.name == NSWindow.didResignKeyNotification, model?.confirmingForget == true { return }
+        model?.deactivate()
     }
 }
 
@@ -258,7 +299,8 @@ struct PairingCopy {
         case .wrongPIN: "Enter exactly 4 digits."
         case .noLongerAccepted: "The saved pairing was rejected or its check was interrupted. Forget it, then pair again."
         case .storageUnavailable: "This Mac couldn't read or save the pairing. Check the saved pairing before continuing."
-        case .cancelled: "Pairing cancelled. Nothing was saved."
+        case .cancelled: "Pairing cancelled. No session is active."
+        case .interruptedVerification: "Verification interrupted. No session is active. This Mac may have saved the pairing. Select the TV again to check or forget it."
         case .stopped: "Pairing stopped. The connection to the TV is closed."
         case .deactivated: "Pairing stopped because this window left the foreground. Search again to continue."
         case .forgotten: "Forgotten on this Mac. The TV may still list Hafa TV."
