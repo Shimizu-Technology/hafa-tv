@@ -218,15 +218,29 @@ actor PinnedTransport: LaunchTransport {
     func collect<Bytes: AsyncSequence>(_ stream: Bytes, response: URLResponse,
                                        request: URLRequest) async throws -> Data where Bytes.Element == UInt8 {
         guard let http = response as? HTTPURLResponse, http.url == request.url,
-              (200..<300).contains(http.statusCode), http.expectedContentLength <= 1_048_576 else {
+              http.expectedContentLength <= 1_048_576 else { throw PairingFailure.unavailable }
+        let ok = (200..<300).contains(http.statusCode)
+        let authenticated = request.value(forHTTPHeaderField: "AUTH") != nil
+        guard ok || (authenticated && [401, 403].contains(http.statusCode)) else {
             throw PairingFailure.unavailable
         }
         var data = Data()
-        for try await byte in stream {
-            guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
-            data.append(byte)
+        var cancelled = false
+        do {
+            for try await byte in stream {
+                guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
+                data.append(byte)
+            }
+        } catch {
+            guard error is CancellationError || (error as? URLError)?.code == .cancelled else { throw error }
+            cancelled = true
         }
         guard !peer.pinFailure else { throw PairingFailure.unavailable }
+        // A status code alone never revokes pairing. Only a complete denial
+        // on an authenticated request can survive a cancelled stream or 401/403.
+        if !ok || cancelled {
+            guard authenticated, VizioChannel.isExplicitDenial(data) else { throw PairingFailure.unavailable }
+        }
         return data
     }
 

@@ -204,6 +204,10 @@ actor VizioChannel: LauncherChannel {
         return value
     }
 
+    static func isExplicitDenial(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(Envelope.self, from: data).STATUS.RESULT.uppercased()) == "PAIRING_DENIED"
+    }
+
     private func status(_ data: Data) throws -> String {
         try decode(Envelope.self, data).STATUS.RESULT.uppercased()
     }

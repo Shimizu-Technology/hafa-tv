@@ -22,7 +22,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async throws {
     }
 }
 
-private enum Step: Sendable { case reply(String), fail(any Error), hold(String), completedAtStop(String) }
+private enum Step: Sendable { case reply(String), fail(any Error), hold(String), completedAtStop(String, Int, Bool) }
 
 private actor Pad: LaunchTransport {
     nonisolated let leafSHA256 = alpha.leafSHA256
@@ -50,19 +50,20 @@ private actor Pad: LaunchTransport {
         switch steps.removeFirst() {
         case .reply(let reply): return Data(reply.utf8)
         case .fail(let error): throw error
-        case .completedAtStop(let reply):
+        case .completedAtStop(let reply, let code, let cancelled):
             let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
             let transport = PinnedTransport(endpoint)
             let urlRequest = try endpoint.build(request)
-            let response = HTTPURLResponse(url: urlRequest.url!, statusCode: 200,
+            let response = HTTPURLResponse(url: urlRequest.url!, statusCode: code,
                                            httpVersion: nil, headerFields: nil)!
-            let (bytes, writer) = AsyncStream<UInt8>.makeStream()
+            let (bytes, writer) = AsyncThrowingStream<UInt8, Error>.makeStream()
             for byte in reply.utf8 { writer.yield(byte) }
             holding = true
-            while !closed { await Task.yield() }
+            try await eventually { await self.closed }
             await transport.close()
-            writer.finish()
-            return try await transport.collect(bytes, response: response, request: urlRequest)
+            writer.finish(throwing: cancelled ? URLError(.cancelled) : nil)
+            do { return try await transport.collect(bytes, response: response, request: urlRequest) }
+            catch { throw DispatchUncertain() }
         case .hold(let reply):
             // Bytes are on the wire. Close or cancellation interrupts the reply only.
             holding = true
@@ -137,6 +138,16 @@ private func connected(_ peer: LaunchPeer, store: Memory = Memory(),
 }
 
 struct FixedLauncherTests {
+    @Test func matchesNodeLauncherNames() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/launcher-hosts.json")
+        let cases = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: file))
+        for host in try #require(cases["valid"]) { _ = try FixedLauncher(host: host) }
+        for host in try #require(cases["invalid"]) {
+            #expect(throws: PairingFailure.unavailable) { try FixedLauncher(host: host) }
+        }
+    }
+
     @Test func onlyALowercaseNameBecomesTheFixedHTTPSPage() throws {
         for host in ["launcher.example.invalid", "a-1.b2.invalid"] {
             #expect(try FixedLauncher(host: host).message == "https://\(host):8754/")
@@ -431,13 +442,19 @@ struct LauncherCoordinatorTests {
         if forget { #expect(try store.read(alpha.account) == nil) }
     }
 
-    @Test(arguments: [denied, success])
-    func completeReplyAtStopPreservesOnlyDenial(_ reply: String) async throws {
+    @Test(arguments: [denied, success, String(denied.dropLast())], [200, 401, 403])
+    func completeReplyAtStopPreservesOnlyDenial(_ reply: String, code: Int) async throws {
+        for cancelled in [false, true] {
+            try await checkReplyAtStop(reply, code: code, cancelled: cancelled)
+        }
+    }
+
+    private func checkReplyAtStop(_ reply: String, code: Int, cancelled: Bool) async throws {
         let store = Memory()
         try store.insert(Record(account: alpha.account, model: alpha.model,
                                 leafSHA256: alpha.leafSHA256, clientID: UUID(), token: token.bytes))
         let coordinator = PairingCoordinator(store: store, launcher: fixed)
-        let pad = Pad([.completedAtStop(reply)])
+        let pad = Pad([.completedAtStop(reply, code, cancelled)])
         try await coordinator.resume(selected: alpha, peer: VizioChannel(transport: pad))
         let work = Task { await coordinator.openLauncher(on: alpha) }
         try await eventually { await pad.holding }
@@ -451,7 +468,7 @@ struct LauncherCoordinatorTests {
         } else {
             #expect(result == .uncertain)
             guard case .credential? = try store.read(alpha.account) else {
-                Issue.record("late acceptance was treated as rejection"); return
+                Issue.record("an inconclusive response was treated as rejection"); return
             }
         }
     }

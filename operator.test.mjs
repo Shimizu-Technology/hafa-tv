@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { launcherName } from './proof.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
@@ -353,4 +355,12 @@ test('the default rehearsal refuses confirmJellyfin without a new state or journ
   assert.equal(writes, before)
   assert.equal((await t.send('stop')).state, 'ended')
   assert.equal(await t.session.done, 0)
+})
+
+test('launcher names follow the same contract as the Mac', () => {
+  const cases = JSON.parse(readFileSync(new URL('./MacPairing/Tests/Fixtures/launcher-hosts.json', import.meta.url)))
+  for (const name of cases.valid) assert(launcherName(name))
+  for (const name of cases.invalid) assert(!launcherName(name))
+  assert(!launcherName('a'.repeat(64) + '.test'))
+  assert(!launcherName(Array(4).fill('a'.repeat(63)).join('.')))
 })

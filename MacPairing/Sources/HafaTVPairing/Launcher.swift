@@ -14,12 +14,12 @@ public struct FixedLauncher: Equatable, Sendable, PrivateValue {
     public init(host: String) throws {
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         guard (1...253).contains(host.utf8.count), labels.count >= 2,
+              let first = host.utf8.first, (97...122).contains(first),
               labels.allSatisfy({ label in
                   (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
                       label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
               }),
-              let last = labels.last, last != "localhost", last.utf8.contains(where: { (97...122).contains($0) }),
-              !(last.hasPrefix("0x") && last.dropFirst(2).allSatisfy(\.isHexDigit)) else {
+              let last = labels.last, last != "localhost", last.utf8.allSatisfy({ (97...122).contains($0) }) else {
             throw PairingFailure.unavailable
         }
         self.host = host
