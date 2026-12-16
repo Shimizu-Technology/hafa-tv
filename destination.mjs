@@ -15,7 +15,7 @@ const tile = (name, state, reason, extra = {}) =>
 
 // mappings: { firmware, runtime: [app], services: { [name]: native | {manual: true} | {unavailable: text} } }
 // native: { firmware, launch: app, readback: [app, ...] }. Launch and readback identifiers are recorded separately.
-export function favorites(mappings) {
+export function favorites(mappings, observedFirmware) {
   const ok = only(mappings, ['firmware', 'runtime', 'services']) && id(mappings.firmware) &&
     Array.isArray(mappings.runtime) && mappings.runtime.length > 0 && mappings.runtime.length <= 4 && mappings.runtime.every(app) &&
     only(mappings.services, ORDER)
@@ -23,6 +23,9 @@ export function favorites(mappings) {
   const runtime = new Set(ok ? mappings.runtime.map(key) : [])
   const services = ok ? mappings.services : {}
   const draft = ORDER.map(name => {
+    if (ok && observedFirmware !== firmware) {
+      return tile(name, 'disabled', name + ' needs a current TV firmware check. ' + HELP)
+    }
     const m = services[name]
     if (m === undefined) return tile(name, 'disabled', name + ' is not set up on this TV yet. ' + HELP)
     if (only(m, ['unavailable']) && typeof m.unavailable === 'string' && m.unavailable.length <= 120) {
@@ -38,8 +41,8 @@ export function favorites(mappings) {
         m.readback.length < 1 || m.readback.length > 4 || !m.readback.every(app)) {
       return tile(name, 'disabled', name + ' mapping is invalid. ' + HELP)
     }
-    if (m.firmware !== firmware) return tile(name, 'disabled', name + ' needs checking after a TV update. ' + HELP)
-    return { name, launch: Object.freeze({ ...m.launch }), readback: new Set(m.readback.map(key)) }
+    // Stale mappings still reserve their identifiers to prevent false credit.
+    return { name, stale: m.firmware !== firmware, launch: Object.freeze({ ...m.launch }), readback: new Set(m.readback.map(key)) }
   })
   // A readback shared with the launcher runtime or another service cannot prove which app opened.
   const claims = new Map()
@@ -49,6 +52,7 @@ export function favorites(mappings) {
   }
   const tiles = draft.map(t => {
     if (!t.readback) return t
+    if (t.stale) return tile(t.name, 'disabled', t.name + ' needs checking after a TV update. ' + HELP)
     const all = [...t.readback]
     if (runtime.has(key(t.launch)) || all.some(k => runtime.has(k) || claims.get(k) > 1) || claims.get(key(t.launch)) > 1) {
       return tile(t.name, 'ambiguous', t.name + ' cannot be confirmed on this TV. ' + HELP)

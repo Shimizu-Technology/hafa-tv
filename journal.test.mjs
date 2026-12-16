@@ -10,8 +10,12 @@ test('a new supervisor recovers pending dispatch and rejects corrupt files', asy
   const dir = await mkdtemp(join(tmpdir(), 'htv-test-'))
   t.after(() => rm(dir, { recursive: true }))
   const path = join(dir, 'recovery.json')
+  let store
+  t.after(() => store?.close())
   async function restart() {
-    const host = recovery({ store: journal(dir), now: () => 0, tiles: {} })
+    store?.close()
+    store = journal(dir)
+    const host = recovery({ store, now: () => 0, tiles: {} })
     await host.load()
     return host
   }
@@ -28,4 +32,31 @@ test('a new supervisor recovers pending dispatch and rejects corrupt files', asy
     await writeFile(path, data)
     assert.equal((await restart()).status().warning.reason, 'unreadable')
   }
+})
+
+test('a competing process cannot take ownership until the first supervisor closes', async t => {
+  const { spawnSync } = await import('node:child_process')
+  const dir = await mkdtemp(join(tmpdir(), 'htv-lock-'))
+  const store = journal(dir)
+  t.after(async () => { store.close(); await rm(dir, { recursive: true }) })
+  const host = recovery({ store, now: () => 0, tiles: {} })
+  await host.load()
+  const id = (await host.start()).attempt
+  const check = () => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { journal } from '${new URL('./journal.mjs', import.meta.url)}'
+    const store = journal(process.argv[1])
+    if ((await store.load()).unresolved.reason !== 'pending') process.exitCode = 2
+  `, dir], { encoding: 'utf8', timeout: 5000 })
+  assert.throws(() => journal(dir), /exclusive journal ownership/)
+  assert.match(check().stderr, /exclusive journal ownership/)
+  const saving = store.save(await store.load())
+  assert.throws(() => store.close(), /busy/)
+  await saving
+  store.close()
+  assert.equal(host.dispatch(id), null)
+  await assert.rejects(store.save(null), /unavailable/)
+  assert.equal(check().status, 0)
+  // The child exited without closing. Ownership must be available again.
+  const next = journal(dir)
+  try { assert.equal((await next.load()).unresolved.attempt, id) } finally { next.close() }
 })

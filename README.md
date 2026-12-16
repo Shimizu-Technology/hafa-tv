@@ -56,7 +56,12 @@ The rehearsal does not import the launch modules. No TV commands are enabled.
 The future Mac supervisor must exclusively own a private journal directory,
 load recovery before Start, use a monotonic clock and call tick at least once
 per second. Pass only authenticated page events and local operator decisions.
-Use recoveryTiles(favorites(mappings)) for the selected firmware. No household
+Use recoveryTiles(favorites(mappings, observedFirmware)) with a fresh firmware
+reading from the selected TV. Missing or changed firmware disables all tiles.
+Use Node 22.13+ with built-in node:sqlite for exclusive journal ownership.
+Keep the private directory on local disk. Never remove owner.sqlite. A second
+supervisor must exit on lock failure. Await Stop and flush before closing the
+journal. Process exit releases the lock without clearing pending attempts. No household
 mappings ship here. Use currentKey on a fresh response just before native
 dispatch and send only in the same turn as a successful dispatch decision.
 

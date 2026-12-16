@@ -1,40 +1,66 @@
 // One supervisor owns this journal in its private application data directory.
+import { DatabaseSync } from 'node:sqlite'
 import { open, readFile, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 export function journal(directory) {
   const path = join(directory, 'recovery.json')
+  // A transaction on a separate empty file holds the OS lock even as JSON
+  // is replaced. Process exit releases it without stale PID recovery.
+  const lock = new DatabaseSync(join(directory, 'owner.sqlite'))
+  try {
+    lock.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
+  } catch (cause) {
+    lock.close()
+    throw new Error('Cannot acquire exclusive journal ownership', { cause })
+  }
+  let closed = false
+  let busy = false
+  async function exclusive(operation) {
+    if (closed || busy) throw new Error('Journal unavailable')
+    busy = true
+    try { return await operation() } finally { busy = false }
+  }
   return {
-    async load() {
-      let data
-      try {
-        data = await readFile(path, 'utf8')
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error
-        return null
-      }
-      // Only a missing file means first use. Corrupt content must trigger recovery.
-      try { return JSON.parse(data) ?? {} } catch { return {} }
+    get closed() { return closed },
+    close() {
+      if (busy) throw new Error('Journal busy')
+      if (!closed) lock.close()
+      closed = true
     },
+    load: () => exclusive(load),
+    save: value => exclusive(() => save(value))
+  }
 
-    async save(value) {
-      const tmp = join(directory, randomUUID() + '.tmp')
-      const file = await open(tmp, 'wx', 0o600)
-      try {
-        try {
-          await file.writeFile(JSON.stringify(value))
-          await file.sync()
-        } finally {
-          await file.close()
-        }
-        await rename(tmp, path)
-      } catch (error) {
-        await unlink(tmp).catch(() => {})
-        throw error
-      }
-      const dir = await open(directory, 'r')
-      try { await dir.sync() } finally { await dir.close() }
+  async function load() {
+    let data
+    try {
+      data = await readFile(path, 'utf8')
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      return null
     }
+    // Only a missing file means first use. Corrupt content must trigger recovery.
+    try { return JSON.parse(data) ?? {} } catch { return {} }
+  }
+
+  async function save(value) {
+    const tmp = join(directory, randomUUID() + '.tmp')
+    const file = await open(tmp, 'wx', 0o600)
+    try {
+      try {
+        await file.writeFile(JSON.stringify(value))
+        await file.sync()
+      } finally {
+        await file.close()
+      }
+      await rename(tmp, path)
+    } catch (error) {
+      await unlink(tmp).catch(() => {})
+      throw error
+    }
+    const dir = await open(directory, 'r')
+    try { await dir.sync() } finally { await dir.close() }
   }
 }

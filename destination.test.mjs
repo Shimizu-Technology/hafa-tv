@@ -5,17 +5,18 @@ import assert from 'node:assert/strict'
 import { ORDER, favorites, observe, currentKey, recoveryTiles } from './destination.mjs'
 
 const fw = 'synthetic-fw-1'
+const mapped = mappings => favorites(mappings, fw)
 const web = { appId: 'synthetic-web', namespace: 4 }
 const native = (n, extra = {}) => ({ firmware: fw, launch: { appId: 'launch-' + n, namespace: 2 },
   readback: [{ appId: 'read-' + n, namespace: 3 }], ...extra })
-const full = () => favorites({ firmware: fw, runtime: [web], services: {
+const full = () => mapped({ firmware: fw, runtime: [web], services: {
   Jellyfin: { manual: true }, YouTube: native('a'), 'Disney+': native('b'), Netflix: native('c'),
   Hulu: native('d'), Spotify: native('e'), Peacock: native('f') } })
 const reading = (appId, namespace = 3, extra = {}) =>
   JSON.stringify({ STATUS: { RESULT: 'SUCCESS' }, ITEM: { VALUE: { APP_ID: appId, NAME_SPACE: namespace, MESSAGE: null, ...extra } } })
 test('fixed order and every tile disabled until mapped', () => {
   for (const input of [undefined, {}, { firmware: fw, runtime: [web], services: {} }]) {
-    const r = favorites(input)
+    const r = mapped(input)
     assert.deepEqual(r.tiles.map(t => t.name), ORDER)
     assert(r.tiles.every(t => t.state === 'disabled' && !t.enabled && !t.launch))
   }
@@ -30,17 +31,17 @@ test('invalid, unknown, payload-bearing or stale-firmware mappings stay disabled
     native('a', { launch: { appId: 'a', namespace: 2.5 } }), native('a', { firmware: 'synthetic-fw-0' }), 'YouTube'
   ]
   for (const YouTube of bad) {
-    const t = favorites({ firmware: fw, runtime: [web], services: { YouTube } }).tiles[1]
+    const t = mapped({ firmware: fw, runtime: [web], services: { YouTube } }).tiles[1]
     assert.equal(t.state, 'disabled')
   }
-  assert(favorites({ firmware: fw, runtime: [web], services: { Other: native('z') } }).tiles.every(t => !t.enabled))
+  assert(mapped({ firmware: fw, runtime: [web], services: { Other: native('z') } }).tiles.every(t => !t.enabled))
   for (const Jellyfin of [{ manual: true, ...native('j') }, native('j'), { manual: 'yes' }]) {
-    assert.equal(favorites({ firmware: fw, runtime: [web], services: { Jellyfin } }).tiles[0].state, 'disabled')
+    assert.equal(mapped({ firmware: fw, runtime: [web], services: { Jellyfin } }).tiles[0].state, 'disabled')
   }
 })
 
 test('unavailable and ambiguous mappings explain themselves and refuse without a warning', () => {
-  const r = favorites({ firmware: fw, runtime: [web], services: {
+  const r = mapped({ firmware: fw, runtime: [web], services: {
     Hulu: { unavailable: 'not offered on this set.' },
     Netflix: native('c'), Spotify: native('e', { readback: [{ appId: 'read-c', namespace: 3 }] }),
     Peacock: native('f', { readback: [web] }) } })
@@ -48,7 +49,7 @@ test('unavailable and ambiguous mappings explain themselves and refuse without a
   assert.equal(by.Hulu.state, 'unavailable')
   assert.match(by.Hulu.reason, /not offered.*Choose another app/)
   for (const n of ['Netflix', 'Spotify', 'Peacock']) assert.equal(by[n].state, 'ambiguous')
-  const twin = favorites({ firmware: fw, runtime: [web], services: { YouTube: native('a'), Hulu: native('d', { launch: { appId: 'launch-a', namespace: 2 } }) } })
+  const twin = mapped({ firmware: fw, runtime: [web], services: { YouTube: native('a'), Hulu: native('d', { launch: { appId: 'launch-a', namespace: 2 } }) } })
   assert.deepEqual(twin.tiles.filter(t => t.state === 'ambiguous').map(t => t.name), ['YouTube', 'Hulu'])
 })
 
@@ -69,7 +70,7 @@ test('reject runtime launch IDs, missing runtime evidence and cross-service alia
   const services = { YouTube: native('a'), Hulu: native('d', { launch: native('a').readback[0] }),
     Netflix: native('c', { launch: web }) }
   for (const runtime of [[], [web]]) {
-    assert(favorites({ firmware: fw, runtime, services }).tiles.every(t => !t.enabled))
+    assert(mapped({ firmware: fw, runtime, services }).tiles.every(t => !t.enabled))
   }
 })
 
@@ -84,4 +85,20 @@ test('only a known transition verifies an enabled native favorite', async () => 
   assert.equal(m.dispatch(choice, currentKey(reading(web.appId, web.namespace))).target, 'YouTube')
   assert.equal(m.observe(choice, currentKey('invalid')), null)
   assert.equal(m.observe(choice, currentKey(reading('read-a'))).outcome, 'verified')
+})
+
+test('missing or changed observed firmware disables even internally consistent mappings', () => {
+  const mappings = { firmware: fw, runtime: [web], services: { Jellyfin: { manual: true }, Netflix: native('c') } }
+  assert.equal(favorites(mappings, fw).tiles.filter(t => t.enabled).length, 2)
+  for (const observed of [undefined, null, '', 'synthetic-fw-2']) {
+    assert(favorites(mappings, observed).tiles.every(t => !t.enabled && !t.launch))
+  }
+})
+
+test('a stale service sharing a readback prevents credit for the current service', () => {
+  const registry = mapped({ firmware: fw, runtime: [web], services: {
+    Netflix: native('c'), Hulu: native('d', { firmware: 'old', readback: native('c').readback })
+  } })
+  assert.equal(registry.tiles[3].state, 'ambiguous')
+  assert.equal(registry.tiles[4].state, 'disabled')
 })

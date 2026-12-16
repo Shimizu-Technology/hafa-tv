@@ -197,7 +197,7 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
     dispatch(id, reading) {
       tick()
       const a = attempt
-      if (!a || a.id !== id || !a.durable || a.sent) return null
+      if (store.closed || !a || a.id !== id || !a.durable || a.sent) return null
       if (a.kind === 'tile') {
         const t = config.get(a.target)
         if (!t.manual) {
