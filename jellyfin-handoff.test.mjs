@@ -380,3 +380,22 @@ test('an ended socket cannot dispatch before the response closes', async t => {
   await f.mac.stop()
   assert.equal(await f.saved(), null)
 })
+
+for (const [defect, change] of [
+  ['missing tile', html => html.replace(/<button[^>]*>Jellyfin<\/button>/, '')],
+  ['reordered tiles', html => html.replace(/(<button[^>]*>Jellyfin<\/button>)(\s*)(<button[^>]*>YouTube<\/button>)/, '$3$2$1')],
+  ['missing status', html => html.replace('id="status"', '')],
+  ['missing check', html => html.replace('id="check"', '')],
+  ['missing clock', html => html.replace('id="clock"', '')]
+]) {
+  test('served grid rejects ' + defect, async t => {
+    const f = await fixture(await scratch(t))
+    const http = f.http
+    f.http = async (path, options) => {
+      const response = await http(path, options)
+      if (path === '/') response.data = change(response.data)
+      return response
+    }
+    await assert.rejects(vmGrid(f), /served grid/)
+  })
+}

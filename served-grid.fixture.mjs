@@ -8,15 +8,29 @@ import { ORDER } from './destination.mjs'
 export async function vmGrid(f, transform = (_, reply) => reply, cancellation = AbortController) {
   const page = await f.http('/', { method: 'GET' })
   assert.equal(page.code, 200)
-  assert.match(page.data, /id="proof-trial"/)
-  assert.doesNotMatch(page.data, /id="jellyfin-trial"/)
+  // Match the fixed home.html template. Only the layout and event APIs are simulated.
+  const html = page.data.replace(/<!--[\s\S]*?-->/g, '')
+  const main = html.match(/<main id="proof-trial"([^>]*)>([\s\S]*?)<\/main>/)
+  assert(main, 'served grid needs the proof root')
+  assert.doesNotMatch(html, /id="jellyfin-trial"/)
+  const [, attributes, content] = main
+  const nav = content.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)
+  assert(nav, 'served grid needs navigation')
+  const labels = [...nav[1].matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(match => match[1])
+  assert.deepEqual(labels, ORDER, 'served grid must contain the ordered favorites')
+  assert.equal((content.match(/<button\b/g) ?? []).length, labels.length, 'served grid has unexpected buttons')
+  const elements = { 'proof-trial': { getAttribute: name =>
+    name === 'data-jellyfin-local' ? attributes.match(/data-jellyfin-local="([^"]+)"/)?.[1] : null } }
+  for (const [tag, id] of [['p', 'status'], ['span', 'check'], ['time', 'clock']]) {
+    const matches = [...content.matchAll(new RegExp(`<${tag} id="${id}"[^>]*>([^<]*)</${tag}>`, 'g'))]
+    assert.equal(matches.length, 1, 'served grid needs one ' + id)
+    elements[id] = { textContent: matches[0][1] }
+  }
   const csp = page.headers['content-security-policy']
   assert.match(csp, /default-src 'none'; connect-src 'self'; script-src 'self'/)
   assert.doesNotMatch(csp, /navigate-to|upgrade-insecure-requests/)
   assert.equal(page.headers['referrer-policy'], 'no-referrer')
 
-  const elements = { 'proof-trial': { getAttribute: name =>
-    name === 'data-jellyfin-local' ? page.data.match(/data-jellyfin-local="([^"]+)"/)?.[1] : null }, status: {}, check: {}, clock: {} }
   const events = new EventEmitter()
   const handlers = {}, timers = new Map(), navigation = [], packets = [], replies = []
   let nextTimer = 0
@@ -25,8 +39,8 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     capture ? list.unshift(fn) : list.push(fn)
   }
   const document = { hidden: false, addEventListener: listen, getElementById: name => elements[name],
-    querySelectorAll: () => buttons }
-  const buttons = ORDER.map((textContent, i) => ({ textContent, offsetTop: i < 4 ? 0 : 1,
+    querySelectorAll: selector => selector === 'nav button' ? buttons : [] }
+  const buttons = labels.map((textContent, i) => ({ textContent, offsetTop: i < 4 ? 0 : 1,
     setAttribute() {}, addEventListener(name, fn) { this[name + 'Listener'] = fn },
     focus() { document.activeElement = this; this.onfocus(); this.focusListener?.() } }))
   function emit(name, data = {}) {
@@ -58,7 +72,7 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
       return { ok: reply.code === 200, json: () => transform(kind, JSON.parse(reply.data)) }
     }
   }
-  const scripts = [...page.data.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1])
+  const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1])
   assert.deepEqual(scripts, ['home.cjs', 'proof.cjs'])
   // Load the real assets as served. The proof URL must resolve to grid.cjs.
   for (const script of scripts) {
