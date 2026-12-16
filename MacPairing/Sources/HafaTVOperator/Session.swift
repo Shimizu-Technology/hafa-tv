@@ -3,6 +3,13 @@ import Foundation
 /// Fixed operator messages. Nothing here repeats text from the child process.
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
+    /// The host stopped while a launch may have reached the TV. Node kept the warning.
+    case launchUnresolved
+}
+
+/// The injected launcher's single answer. Never retried.
+public enum LauncherReply: Sendable {
+    case accepted, notSent, uncertain
 }
 
 public enum Phase: Equatable, Sendable {
@@ -27,13 +34,19 @@ public final class OperatorSession: ObservableObject {
     private var pressed: Instant?
     private var generation = 0
     private var shutdown: Task<Void, Never>?
+    private let launcher: (@MainActor @Sendable () async -> LauncherReply)?
+    private var launching: Task<Void, Never>?
 
+    /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
                 open: @escaping (HostConfiguration) -> any HostChannel = { HostProcess($0) },
-                now: @escaping () -> Instant = { ContinuousClock.now }) {
+                now: @escaping () -> Instant = { ContinuousClock.now },
+                launch: (@MainActor @Sendable () async -> LauncherReply)? = nil) {
         self.configuration = configuration
         self.open = open
         self.now = now
+        self.launcher = launch
+        machine = OperatorMachine(supervised: launch != nil)
         if configuration == nil { notice = .notConfigured }
     }
 
@@ -44,9 +57,12 @@ public final class OperatorSession: ObservableObject {
         switch action {
         case .start:
             guard isConfigured else { return false }
-            return phase == .stopped || (phase == .running && machine.allows(.start, at: at))
+            return phase == .stopped || (phase == .running && launching == nil && machine.allows(.start, at: at))
         case .stop:
             return phase == .launching || phase == .running
+        // One launcher call at a time, even after Node gave up on it.
+        case .relaunch:
+            return phase == .running && launching == nil && machine.allows(.relaunch, at: at)
         default:
             return phase == .running && machine.allows(action, at: at)
         }
@@ -74,7 +90,7 @@ public final class OperatorSession: ObservableObject {
         do { stream = try host.launch() }
         catch { notice = .unavailable; return }
         channel = host
-        machine = OperatorMachine()
+        machine = OperatorMachine(supervised: launcher != nil)
         notice = nil
         pressed = startedAt
         phase = .launching
@@ -105,9 +121,15 @@ public final class OperatorSession: ObservableObject {
         case .line(let line):
             let receivedAt = now()
             if machine.openingTimedOut(at: receivedAt) { beginStop(notice: .refused); return }
+            let previousRevision = machine.event?.revision
             do { try machine.receive(line, at: receivedAt) }
             catch { beginStop(notice: .violation); return }
+            // An exact echo is never a second grant, even after we reported the result.
+            guard machine.event?.revision != previousRevision else { return }
             if machine.state != .warning { notice = nil }
+            if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
+                beginLaunch(revision: revision)
+            }
             guard phase == .launching else { return }
             guard let pressedAt = pressed, now() < pressedAt + Self.bootLimit else {
                 beginStop(notice: .unavailable)
@@ -130,6 +152,47 @@ public final class OperatorSession: ObservableObject {
         }
     }
 
+    /// Calls the injected launcher once for this launchPending revision.
+    private func beginLaunch(revision: Int) {
+        guard let launcher, launching == nil, phase == .running else { return }
+        let mine = generation
+        launching = Task { [weak self] in
+            // Stop or another host event can win before this task gets the actor.
+            guard let self, mine == generation, !Task.isCancelled else { return }
+            guard phase == .running, machine.state == .launchPending, machine.event?.revision == revision else {
+                launching = nil
+                return
+            }
+            if machine.openingTimedOut(at: now()) {
+                beginStop(notice: .launchUnresolved)
+                return
+            }
+            let reply = await launcher()
+            finishLaunch(reply, generation: mine, revision: revision)
+        }
+    }
+
+    /// A reply counts only for the same child, the same pending revision and before the cutoff.
+    private func finishLaunch(_ reply: LauncherReply, generation mine: Int, revision: Int) {
+        guard mine == generation else { return }
+        launching = nil
+        guard phase == .running, machine.state == .launchPending, machine.launch == .pending,
+              machine.event?.revision == revision, let channel else { return }
+        let at = now()
+        if machine.openingTimedOut(at: at) { beginStop(notice: .launchUnresolved); return }
+        let report: LaunchReport
+        switch reply {
+        case .accepted: report = .launchAccepted
+        case .notSent: report = .launchNotSent
+        case .uncertain:
+            // Node already holds the opening durably. Closing the child leaves its warning.
+            beginStop(notice: .launchUnresolved)
+            return
+        }
+        guard let line = machine.report(report, at: at) else { return }
+        if !channel.send(line) { beginStop(notice: .hostExited) }
+    }
+
     func tick() {
         let at = now()
         if phase == .launching, let pressed, at >= pressed + Self.bootLimit {
@@ -150,17 +213,25 @@ public final class OperatorSession: ObservableObject {
     private func beginStop(notice: Notice) {
         guard phase != .stopped, phase != .stopping, let host = channel else { return }
         phase = .stopping
+        // Whatever stopped the child, a possibly sent launch keeps its warning.
+        let notice = machine.unresolvedLaunch ? .launchUnresolved : notice
         if let line = machine.command(.stop, at: now()) { _ = host.send(line) }
+        // Invalidate synchronously. A late launcher reply sees a newer generation and is dropped.
         generation += 1
+        let outstanding = launching
+        launching = nil
+        outstanding?.cancel()
         reader?.cancel()
         ticker?.cancel()
         reader = nil
         ticker = nil
         shutdown = Task {
             await host.close()
+            // Stay in stopping until the launcher returns, so no new launch can overlap it.
+            await outstanding?.value
             channel = nil
             pressed = nil
-            machine = OperatorMachine()
+            machine = OperatorMachine(supervised: launcher != nil)
             phase = .stopped
             self.notice = notice
             shutdown = nil

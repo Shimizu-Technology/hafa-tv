@@ -2,12 +2,18 @@ import Foundation
 
 /// Private stdin/stdout JSON lines between this Mac app and operator.mjs. Nothing else crosses.
 public enum HostState: String, Sendable, CaseIterable {
-    case idle, waiting, comparing, active, selected, confirmingJellyfin, confirmedJellyfin
+    /// Supervised mode only: the opening is durable and Node waits for this Mac's single launch reply.
+    case idle, launchPending, waiting, comparing, active, selected, confirmingJellyfin, confirmedJellyfin
     case warning, acknowledged, ended, failed
 }
 
 public enum OperatorAction: String, Sendable, CaseIterable {
     case start, relaunch, match, confirmJellyfin, acknowledge, stop
+}
+
+/// Private replies to `launchPending`. Sent only by OperatorSession, never offered as operator buttons.
+enum LaunchReport: String, Sendable, CaseIterable {
+    case launchAccepted, launchNotSent
 }
 
 public enum Tile: String, Sendable, CaseIterable {
@@ -91,7 +97,13 @@ public struct HostEvent: Equatable, Sendable {
 
 extension OperatorAction {
     /// Fixed key order and no free text. The newline terminates the record.
-    public func line(revision: Int) -> Data {
-        Data("{\"action\":\"\(rawValue)\",\"revision\":\(revision)}\n".utf8)
-    }
+    public func line(revision: Int) -> Data { actionLine(rawValue, revision) }
+}
+
+extension LaunchReport {
+    func line(revision: Int) -> Data { actionLine(rawValue, revision) }
+}
+
+private func actionLine(_ action: String, _ revision: Int) -> Data {
+    Data("{\"action\":\"\(action)\",\"revision\":\(revision)}\n".utf8)
 }

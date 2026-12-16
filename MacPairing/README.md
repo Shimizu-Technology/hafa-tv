@@ -71,3 +71,9 @@ The local release packages `Hafa TV Paired Operator.app` with bundle ID `com.shi
 5. Before any separately authorized live pairing, verify the signed app's access to the macOS Data Protection Keychain. The store uses the app's default access group. Confirm the effective application identifier and group for the chosen signing route, and add any required Apple-authorized entitlements and provisioning profile before signing an authorized validation build. The current script adds neither. Verify add, read, update and deletion with an isolated test record, including access after reinstall or update with the same app identity. Complete the approved caller-trust and control-free TV checks before any live commands.
 
 Run `node --test MacPairing/build-operator.test.mjs` to verify the packaging paths using command stubs. This covers bundle contents, plist inputs and failure handling. Real signing, installation and Keychain access require the authorized checks above.
+
+## Offline launcher callback
+
+Only tests inject a launch callback into `OperatorSession`. The callback runs once per new `launchPending` revision after a local Start or Relaunch. The session checks the original ten-second deadline before invoking the callback and again before reporting its result. An accepted request still needs an explicit Match.
+
+Stop invalidates the session, cancels the callback and closes the child. The session waits for the callback to return before allowing another Start. Any future transport must bound its own work and respond to cancellation, since a callback that never returns would also prevent Quit from finishing.

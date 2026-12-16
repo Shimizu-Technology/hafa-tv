@@ -1,0 +1,429 @@
+import Foundation
+import Testing
+@testable import HafaTVOperator
+
+private final class FakeHost: HostChannel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<HostOutput>.Continuation?
+    private var lines: [String] = []
+    private var closes = 0
+    var sent: [String] { lock.withLock { lines } }
+    var closed: Int { lock.withLock { closes } }
+
+    func launch() throws -> AsyncStream<HostOutput> {
+        let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
+        lock.withLock { self.continuation = continuation }
+        return stream
+    }
+    func send(_ line: Data) -> Bool {
+        lock.withLock { lines.append(String(decoding: line, as: UTF8.self)) }
+        return true
+    }
+    func close() async {
+        lock.withLock { closes += 1; continuation?.yield(.closed); continuation?.finish() }
+    }
+    func emit(_ text: String) { lock.withLock { _ = continuation?.yield(.line(Data(text.utf8))) } }
+    func end() { lock.withLock { _ = continuation?.yield(.closed) } }
+}
+
+/// Synthetic launcher. Each call waits for the test to answer and ignores cancellation,
+/// so Stop must join it rather than abandon it.
+@MainActor private final class FakeLauncher {
+    private(set) var calls = 0
+    private var waiter: CheckedContinuation<LauncherReply, Never>?
+    var waiting: Bool { waiter != nil }
+
+    func launch() async -> LauncherReply {
+        calls += 1
+        return await withCheckedContinuation { waiter = $0 }
+    }
+    func reply(_ reply: LauncherReply) {
+        waiter?.resume(returning: reply)
+        waiter = nil
+    }
+}
+
+@MainActor private final class Box { var value: Instant; init(_ value: Instant) { self.value = value } }
+
+private let configuration = HostConfiguration(node: URL(fileURLWithPath: "/synthetic/node"),
+                                              script: URL(fileURLWithPath: "/synthetic/operator.mjs"),
+                                              environment: [:])
+private let reports = ["launchAccepted", "launchNotSent"]
+
+@MainActor
+private func settle(_ until: () -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(2)
+    while !until() {
+        guard ContinuousClock.now < end else { throw CancellationError() }
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+/// Lets queued main-actor work run without expecting any particular change.
+@MainActor
+private func drain() async throws {
+    for _ in 0..<10 {
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@MainActor
+private func make() -> (OperatorSession, FakeHost, FakeLauncher, Box) {
+    let clock = Box(ContinuousClock.now)
+    let host = FakeHost()
+    let launcher = FakeLauncher()
+    let session = OperatorSession(configuration: configuration, open: { _ in host },
+                                  now: { clock.value }, launch: { await launcher.launch() })
+    return (session, host, launcher, clock)
+}
+
+/// Start, then Node's launchPending at revision 1. The launcher is called and waiting.
+@MainActor
+private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: FakeLauncher) async throws {
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    host.emit(#"{"revision":1,"state":"launchPending"}"#)
+    try await settle { launcher.waiting }
+    #expect(session.machine.state == .launchPending && launcher.calls == 1)
+}
+
+// MARK: Protocol and machine
+
+@Test func launchReportsCarryOnlyActionAndRevision() throws {
+    for report in LaunchReport.allCases {
+        let line = report.line(revision: 7)
+        #expect(String(decoding: line, as: UTF8.self) == "{\"action\":\"\(report.rawValue)\",\"revision\":7}\n")
+        let object = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+        #expect(Set(object.keys) == ["action", "revision"])
+    }
+    // Private replies are never operator actions.
+    #expect(OperatorAction.allCases.allSatisfy { !reports.contains($0.rawValue) })
+    #expect(throws: ProtocolViolation.unexpectedField) {
+        try HostEvent(line: Data(#"{"revision":1,"state":"launchPending","tile":"Jellyfin"}"#.utf8))
+    }
+}
+
+@Test func unsupervisedMachineRefusesLaunchPending() throws {
+    let origin = ContinuousClock.now
+    var m = OperatorMachine()
+    try m.receive(Data(#"{"revision":0,"state":"idle"}"#.utf8), at: origin)
+    _ = m.command(.start, at: origin)
+    #expect(throws: ProtocolViolation.unsolicited) {
+        try m.receive(Data(#"{"revision":1,"state":"launchPending"}"#.utf8), at: origin)
+    }
+    let report = m.report(.launchAccepted, at: origin)
+    #expect(report == nil)
+}
+
+@Test func supervisedMachineReportsOnceBeforeTheCutoff() throws {
+    let origin = ContinuousClock.now
+    func at(_ ms: Int) -> Instant { origin + .milliseconds(ms) }
+    func line(_ text: String) -> Data { Data(text.utf8) }
+
+    var fresh = OperatorMachine(supervised: true)
+    #expect(throws: ProtocolViolation.unsolicited) { try fresh.receive(line(#"{"revision":0,"state":"launchPending"}"#), at: at(0)) }
+    try fresh.receive(line(#"{"revision":0,"state":"idle"}"#), at: at(0))
+    // Without a local Start, launchPending is unsolicited.
+    #expect(throws: ProtocolViolation.unsolicited) { try fresh.receive(line(#"{"revision":1,"state":"launchPending"}"#), at: at(0)) }
+    // A supervised page cannot skip the launch.
+    var skip = fresh
+    _ = skip.command(.start, at: at(0))
+    #expect(throws: ProtocolViolation.unsolicited) { try skip.receive(line(#"{"revision":1,"state":"waiting"}"#), at: at(100)) }
+
+    var m = fresh
+    _ = m.command(.start, at: at(500), pressed: at(0))
+    try m.receive(line(#"{"revision":1,"state":"launchPending"}"#), at: at(600))
+    #expect(m.launch == .pending && m.unresolvedLaunch && m.remaining(at: at(600)) == .milliseconds(9400))
+    for action in OperatorAction.allCases where action != .stop {
+        #expect(!m.allows(action, at: at(600)), "\(action)")
+    }
+    var late = m
+    let tooLate = late.report(.launchAccepted, at: at(10000))
+    #expect(tooLate == nil && late.openingTimedOut(at: at(10000)))
+    let first = m.report(.launchAccepted, at: at(9999))
+    let again = m.report(.launchAccepted, at: at(9999))
+    let other = m.report(.launchNotSent, at: at(9999))
+    #expect(first.map { String(decoding: $0, as: UTF8.self) } == "{\"action\":\"launchAccepted\",\"revision\":1}\n")
+    #expect(again == nil && other == nil)
+    #expect(m.openingTimedOut(at: at(10000)))
+    // A second launchPending for the same action is never answered again.
+    #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(#"{"revision":2,"state":"launchPending"}"#), at: at(9999)) }
+    try m.receive(line(#"{"revision":2,"state":"comparing","comparison":"a1b2c3d4e5f6"}"#), at: at(9999))
+    #expect(m.launch == .accepted && m.unresolvedLaunch && !m.openingTimedOut(at: at(10000)))
+    let afterPage = m.report(.launchAccepted, at: at(9999))
+    #expect(!m.allows(.match, at: at(9999)) && afterPage == nil)
+}
+
+@Test func notSentEndsQuietlyAndAllowsOnlyRelaunch() throws {
+    let origin = ContinuousClock.now
+    func line(_ text: String) -> Data { Data(text.utf8) }
+    var m = OperatorMachine(supervised: true)
+    try m.receive(line(#"{"revision":0,"state":"idle"}"#), at: origin)
+    _ = m.command(.start, at: origin)
+    try m.receive(line(#"{"revision":1,"state":"launchPending"}"#), at: origin)
+    var silent = m
+    #expect(throws: ProtocolViolation.unsolicited) { try silent.receive(line(#"{"revision":2,"state":"ended"}"#), at: origin) }
+    var accepted = m
+    _ = accepted.report(.launchAccepted, at: origin)
+    #expect(throws: ProtocolViolation.unsolicited) { try accepted.receive(line(#"{"revision":2,"state":"ended"}"#), at: origin) }
+    _ = m.report(.launchNotSent, at: origin)
+    #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(#"{"revision":2,"state":"waiting"}"#), at: origin) }
+    try m.receive(line(#"{"revision":2,"state":"ended"}"#), at: origin)
+    #expect(m.launch == .notSent && !m.unresolvedLaunch)
+    #expect(m.allows(.relaunch, at: origin) && !m.allows(.start, at: origin) && !m.allows(.match, at: origin))
+    _ = m.command(.relaunch, at: origin)
+    #expect(m.launch == nil)
+}
+
+// MARK: Session
+
+@MainActor @Test func rehearsalWithoutInjectionTreatsLaunchPendingAsViolation() async throws {
+    let host = FakeHost()
+    let session = OperatorSession(configuration: configuration, open: { _ in host })
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    host.emit(#"{"revision":1,"state":"launchPending"}"#)
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .violation && host.closed == 1)
+    #expect(!host.sent.contains { $0.contains("launch") })
+}
+
+@MainActor @Test func acceptedLaunchStillNeedsAnExplicitMatch() async throws {
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    let copy = Copy(session: session)
+    #expect(copy.headline == "Simulating a launcher request" && copy.detail.contains("Stop is always available"))
+    #expect(Countdown.kind(.launchPending) == .launch)
+    #expect(!session.allows(.start) && !session.allows(.relaunch) && !session.allows(.match)
+            && !session.allows(.acknowledge) && session.allows(.stop))
+    session.perform(.relaunch)
+    session.perform(.start)
+    // An exact echo neither calls the launcher again nor writes anything.
+    host.emit(#"{"revision":1,"state":"launchPending"}"#)
+    try await drain()
+    #expect(host.sent.count == 1 && launcher.calls == 1)
+
+    launcher.reply(.accepted)
+    try await settle { host.sent.count == 2 }
+    #expect(host.sent.last == "{\"action\":\"launchAccepted\",\"revision\":1}\n")
+    host.emit(#"{"revision":2,"state":"waiting"}"#)
+    host.emit(#"{"revision":3,"state":"comparing","comparison":"abcdefabcdef"}"#)
+    try await settle { session.machine.state == .comparing }
+    try await drain()
+    #expect(host.sent.count == 2 && !session.allows(.match))
+    clock.value += .milliseconds(800)
+    session.perform(.match)
+    #expect(host.sent.last == "{\"action\":\"match\",\"revision\":3}\n")
+    host.emit(#"{"revision":4,"state":"active"}"#)
+    try await settle { session.machine.state == .active }
+    #expect(!session.machine.unresolvedLaunch && launcher.calls == 1)
+    await session.stop()
+    #expect(session.notice == .stopped && host.closed == 1)
+}
+
+@MainActor @Test func provenNotSentShowsUnavailableAndOnlyRelaunchCallsAgain() async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    launcher.reply(.notSent)
+    try await settle { host.sent.count == 2 }
+    #expect(host.sent.last == "{\"action\":\"launchNotSent\",\"revision\":1}\n")
+    host.emit(#"{"revision":2,"state":"ended"}"#)
+    try await settle { session.machine.state == .ended }
+    let copy = Copy(session: session)
+    #expect(copy.headline == "Launcher unavailable" && copy.detail.contains("nothing opened"))
+    #expect(session.allows(.relaunch) && !session.allows(.start) && session.notice == nil)
+    try await drain()
+    #expect(launcher.calls == 1 && host.sent.count == 2)
+
+    session.perform(.relaunch)
+    #expect(host.sent.last == "{\"action\":\"relaunch\",\"revision\":2}\n")
+    host.emit(#"{"revision":3,"state":"launchPending"}"#)
+    try await settle { launcher.waiting }
+    #expect(launcher.calls == 2)
+    session.perform(.stop)
+    launcher.reply(.notSent)
+    await session.stop()
+    #expect(session.notice == .launchUnresolved && host.sent.last == "{\"action\":\"stop\",\"revision\":3}\n")
+    #expect(host.sent.filter { $0.contains("launchNotSent") }.count == 1)
+}
+
+@MainActor @Test func uncertainReplyStopsTheChildAndRecoveryNeedsTwoActions() async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    launcher.reply(.uncertain)
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .launchUnresolved && host.closed == 1)
+    #expect(host.sent == ["{\"action\":\"start\",\"revision\":0}\n", "{\"action\":\"stop\",\"revision\":1}\n"])
+
+    // The next child surfaces the journal's warning. Acknowledging sends nothing else.
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"warning"}"#)
+    try await settle { session.phase == .running }
+    #expect(session.notice == .recoveredWarning && !session.allows(.start) && !session.allows(.relaunch))
+    session.perform(.acknowledge)
+    host.emit(#"{"revision":1,"state":"acknowledged"}"#)
+    try await settle { session.machine.state == .acknowledged }
+    try await drain()
+    #expect(host.sent.count == 3 && launcher.calls == 1)
+    session.perform(.start)
+    host.emit(#"{"revision":2,"state":"launchPending"}"#)
+    try await settle { launcher.waiting }
+    #expect(host.sent.last == "{\"action\":\"start\",\"revision\":1}\n" && launcher.calls == 2)
+    session.perform(.stop)
+    launcher.reply(.accepted)
+    await session.stop()
+}
+
+@MainActor @Test func stopInvalidatesSynchronouslyAndJoinsTheLauncher() async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    session.perform(.stop)
+    #expect(session.phase == .stopping && host.sent.last == "{\"action\":\"stop\",\"revision\":1}\n")
+    #expect(!session.allows(.start) && !session.allows(.stop))
+    try await settle { host.closed == 1 }
+    try await drain()
+    // The child is closed but the launcher has not returned. No new launch can start yet.
+    #expect(session.phase == .stopping)
+    session.perform(.start)
+    #expect(session.phase == .stopping)
+    launcher.reply(.accepted)
+    await session.stop()
+    #expect(session.phase == .stopped && session.notice == .launchUnresolved)
+    #expect(!host.sent.contains { reports.contains(where: $0.contains) } && launcher.calls == 1)
+}
+
+@MainActor @Test func eofBeforeTheReplyKeepsTheWarningAndDropsTheResult() async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    host.end()
+    try await settle { session.phase == .stopping }
+    launcher.reply(.notSent)
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .launchUnresolved && host.closed == 1)
+    #expect(!host.sent.contains { reports.contains(where: $0.contains) })
+}
+
+@MainActor @Test func cutoffWinsAgainstAReplyArrivingAtTheDeadline() async throws {
+    // Reply first, at exactly ten seconds from the press, before any tick.
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    clock.value += .seconds(10)
+    launcher.reply(.accepted)
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .launchUnresolved && !host.sent.contains { reports.contains(where: $0.contains) })
+
+    // Tick first, then the reply.
+    let (other, otherHost, otherLauncher, otherClock) = make()
+    try await pending(other, otherHost, otherLauncher)
+    otherClock.value += .seconds(10)
+    other.tick()
+    #expect(other.phase == .stopping)
+    otherLauncher.reply(.notSent)
+    await other.stop()
+    #expect(other.notice == .launchUnresolved && !otherHost.sent.contains { reports.contains(where: $0.contains) })
+}
+
+@MainActor @Test func replyJustBeforeCutoffIsSentButNodeMustStillAnswerInTime() async throws {
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    clock.value += .milliseconds(9999)
+    session.tick()
+    launcher.reply(.accepted)
+    try await settle { host.sent.count == 2 }
+    #expect(host.sent.last == "{\"action\":\"launchAccepted\",\"revision\":1}\n")
+    clock.value += .milliseconds(1)
+    session.tick()
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .launchUnresolved)
+    // A late page after the cutoff cannot arrive on a stopped session.
+    host.emit(#"{"revision":2,"state":"waiting"}"#)
+    try await drain()
+    #expect(session.machine.state == nil && host.sent.count == 3)
+}
+
+@MainActor @Test func nodeWarningBeforeTheReplyRejectsTheStaleCompletion() async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    host.emit(#"{"revision":2,"state":"warning"}"#)
+    try await settle { session.machine.state == .warning }
+    session.perform(.acknowledge)
+    host.emit(#"{"revision":3,"state":"acknowledged"}"#)
+    try await settle { session.machine.state == .acknowledged }
+    // Node gave up on the launch, but the launcher has not returned. Nothing may overlap it.
+    #expect(!session.allows(.start) && !session.allows(.relaunch))
+    launcher.reply(.accepted)
+    try await drain()
+    #expect(host.sent == ["{\"action\":\"start\",\"revision\":0}\n", "{\"action\":\"acknowledge\",\"revision\":2}\n"])
+    #expect(session.phase == .running && session.allows(.relaunch) && launcher.calls == 1)
+    await session.stop()
+}
+
+@MainActor @Test func offContractLaunchTransitionsStopTheHost() async throws {
+    let cases: [(reply: LauncherReply?, lines: [String])] = [
+        (nil, [#"{"revision":2,"state":"comparing","comparison":"abcdefabcdef"}"#]),
+        (nil, [#"{"revision":2,"state":"ended"}"#]),
+        (nil, [#"{"revision":2,"state":"launchPending"}"#]),
+        (nil, [#"{"revision":2,"state":"active"}"#]),
+        (.accepted, [#"{"revision":2,"state":"ended"}"#]),
+        (.accepted, [#"{"revision":2,"state":"waiting"}"#, #"{"revision":3,"state":"ended"}"#]),
+        (.notSent, [#"{"revision":2,"state":"waiting"}"#])
+    ]
+    for (reply, lines) in cases {
+        let (session, host, launcher, _) = make()
+        try await pending(session, host, launcher)
+        if let reply {
+            launcher.reply(reply)
+            try await settle { host.sent.count == 2 }
+        }
+        for line in lines { host.emit(line) }
+        try await settle { session.phase == .stopping || session.phase == .stopped }
+        launcher.reply(.accepted)
+        try await settle { session.phase == .stopped }
+        #expect(session.notice == .launchUnresolved, "\(lines)")
+        // Only the violation's stop line follows. No report and no second launcher call.
+        #expect(host.sent.last?.hasPrefix("{\"action\":\"stop\"") == true, "\(lines)")
+        #expect(launcher.calls == 1 && host.sent.count == (reply == nil ? 2 : 3), "\(lines)")
+    }
+}
+
+@MainActor @Test func launchCopyIsFixed() {
+    #expect(Countdown.text(remaining: .seconds(4), kind: .launch) == "4 s left to finish the simulated launch and match")
+    #expect(Countdown.text(remaining: .zero, kind: .launch) == "Time is up. The host stops and keeps the warning.")
+    #expect(Countdown.kind(.comparing) == .match && Countdown.kind(.confirmingJellyfin) == .confirmJellyfin)
+}
+
+@MainActor
+@Test(arguments: [LauncherReply.accepted, .notSent])
+func pendingEchoAfterReportCannotInvokeLauncherAgain(_ reply: LauncherReply) async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    launcher.reply(reply)
+    try await settle { host.sent.count == 2 }
+    session.handle(.line(Data(#"{"revision":1,"state":"launchPending"}"#.utf8)))
+    try await drain()
+    #expect(launcher.calls == 1)
+    launcher.reply(.uncertain)
+    await session.stop()
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throws {
+    let (session, host, launcher, clock) = make()
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    session.handle(.line(Data(#"{"revision":1,"state":"launchPending"}"#.utf8)))
+    // The launch task cannot run until this actor yields.
+    if stop { session.perform(.stop) }
+    else { clock.value += .seconds(10) }
+    try await drain()
+    #expect(launcher.calls == 0)
+    launcher.reply(.uncertain)
+    await session.stop()
+    #expect(session.notice == .launchUnresolved)
+}

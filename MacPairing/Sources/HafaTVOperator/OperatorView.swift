@@ -29,8 +29,7 @@ public struct OperatorView: View {
                                               stop: { stop() })
                 }
                 if let remaining = session.machine.remaining(at: now) {
-                    Countdown(remaining: remaining,
-                              kind: session.machine.state == .confirmingJellyfin ? .confirmJellyfin : .match)
+                    Countdown(remaining: remaining, kind: Countdown.kind(session.machine.state))
                 }
                 if let notice = session.notice {
                     NoticeRow(notice: notice)
@@ -225,7 +224,15 @@ private struct JellyfinConfirmationPanel: View {
 
 struct Countdown: View {
     enum Kind: Equatable, Sendable {
-        case match, confirmJellyfin
+        case launch, match, confirmJellyfin
+    }
+
+    static func kind(_ state: HostState?) -> Kind {
+        switch state {
+        case .launchPending?: .launch
+        case .confirmingJellyfin?: .confirmJellyfin
+        default: .match
+        }
     }
 
     let remaining: Duration
@@ -235,6 +242,10 @@ struct Countdown: View {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
         switch kind {
+        case .launch:
+            return whole > 0
+                ? "\(whole) s left to finish the simulated launch and match"
+                : "Time is up. The host stops and keeps the warning."
         case .match:
             return whole > 0 ? "\(whole) s left to match" : "Time is up. Match is closed; waiting for the host."
         case .confirmJellyfin:
@@ -270,6 +281,8 @@ private struct NoticeRow: View {
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
         case .stopped: "Rehearsal stopped."
+        case .launchUnresolved:
+            "The rehearsal stopped before the launch was confirmed. Press Start to check for a saved warning. If one appears, acknowledge it before starting again."
         }
     }
 
@@ -302,6 +315,12 @@ struct Copy {
         case (_, .idle?):
             (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
                 "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
+        case (_, .launchPending?):
+            (symbol, tint, headline, detail) = ("paperplane", .accentColor, "Simulating a launcher request",
+                "Waiting for the simulated reply. Match and Relaunch stay off until it answers. Stop is always available.")
+        case (_, .waiting?) where session.machine.supervised:
+            (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the simulated screen",
+                "The launcher accepted the request. Wait for the comparison before pressing Match.")
         case (_, .waiting?):
             (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the TV screen",
                 "Open the launcher on the TV now. The comparison appears here once the page is ready.")
@@ -327,6 +346,9 @@ struct Copy {
         case (_, .acknowledged?):
             (symbol, tint, headline, detail) = ("checkmark.circle", .secondary, "Acknowledged",
                 "Nothing was sent. Start or Relaunch separately when the TV is ready.")
+        case (_, .ended?) where session.machine.launch == .notSent:
+            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
+                "The simulated request was never sent, so nothing opened. Check the setup, then press Relaunch.")
         case (_, .ended?):
             (symbol, tint, headline, detail) = ("moon", .secondary, "Session ended",
                 "The old screen can no longer submit choices. Press Home on the remote, then Relaunch for a fresh screen.")
