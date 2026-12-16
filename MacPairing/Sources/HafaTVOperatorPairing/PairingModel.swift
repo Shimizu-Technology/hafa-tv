@@ -154,8 +154,7 @@ public final class PairingModel: ObservableObject {
         confirmingForget = false
         guard confirmed, wasConfirming, canForget, let tv = inspected else { return }
         notice = nil
-        let child = rehearsal
-        rehearsal = nil
+        let child = retireRehearsal()
         step = .forgetting
         let adapter = adapter
         begin()
@@ -289,6 +288,14 @@ public final class PairingModel: ObservableObject {
         }
     }
 
+    // Revoke the session before publishing its removal. Teardown awaits the same shutdown.
+    private func retireRehearsal() -> OperatorSession? {
+        let child = rehearsal
+        child?.retire()
+        rehearsal = nil
+        return child
+    }
+
     // Invalidate synchronously on the UI event, before a queued completion can verify the model.
     private func end(notice: PairingNotice) -> Task<Void, Never>? {
         if let teardown { return teardown }
@@ -299,8 +306,7 @@ public final class PairingModel: ObservableObject {
         // Only explicit Forget may remove it.
         let result: PairingNotice = step == .verifying ? .interruptedVerification : notice
         begin()
-        let child = rehearsal
-        rehearsal = nil
+        let child = retireRehearsal()
         step = .stopping
         confirmingForget = false
         cancelPIN()

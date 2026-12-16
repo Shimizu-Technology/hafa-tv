@@ -37,6 +37,7 @@ public final class OperatorSession: ObservableObject {
     private let launcher: (@MainActor @Sendable () async -> LauncherReply)?
     private var launching: Task<Void, Never>?
     private var cancellationGrace: Task<Void, Never>?
+    private var retired = false
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
@@ -57,7 +58,7 @@ public final class OperatorSession: ObservableObject {
         let at = now()
         switch action {
         case .start:
-            guard isConfigured, launching == nil else { return false }
+            guard isConfigured, !retired, launching == nil else { return false }
             return phase == .stopped || (phase == .running && machine.allows(.start, at: at))
         case .stop:
             return phase == .launching || phase == .running
@@ -225,6 +226,13 @@ public final class OperatorSession: ObservableObject {
         if stopIfExpired(at: at) { return }
         if machine.expire(at: at) { notice = .refused }
         objectWillChange.send()
+    }
+
+    /// The owner ended this session for good, in its own synchronous UI event. Invalidates now,
+    /// before queued launches or replies run. Await stop() to join the child's closure.
+    package func retire() {
+        retired = true
+        beginStop(notice: .stopped)
     }
 
     /// Stop always works. It writes stop when the host can hear it, then closes the child.
