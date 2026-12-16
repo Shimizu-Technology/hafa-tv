@@ -3,8 +3,9 @@ import Foundation
 /// Fixed operator messages. Nothing here repeats text from the child process.
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
-    /// The host stopped while a launch may have reached the TV. Node kept the warning.
-    case launchUnresolved, cleanupTimeout, launcherStuck
+    case launcherUnavailable, cleanupTimeout, cleanupFailed, launcherStuck
+    /// The host stopped while a launch may have reached the TV.
+    case launchUnresolved
 }
 
 /// The injected launcher's single answer. Never retried.
@@ -24,6 +25,8 @@ public final class OperatorSession: ObservableObject {
     @Published public private(set) var machine = OperatorMachine()
     @Published public private(set) var phase = Phase.stopped
     @Published public private(set) var notice: Notice?
+    // A failed shutdown can coexist with an unresolved or stuck launch.
+    @Published package private(set) var cleanupFailed = false
 
     private let configuration: HostConfiguration?
     private let open: (HostConfiguration) -> any HostChannel
@@ -37,6 +40,9 @@ public final class OperatorSession: ObservableObject {
     private let launcher: (@MainActor @Sendable () async -> LauncherReply)?
     private var launching: Task<Void, Never>?
     private var cancellationGrace: Task<Void, Never>?
+    private var retired = false
+    private var uninvokedRequest: Int?
+    private var awaitingClear = false
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
@@ -57,7 +63,7 @@ public final class OperatorSession: ObservableObject {
         let at = now()
         switch action {
         case .start:
-            guard isConfigured, launching == nil else { return false }
+            guard isConfigured, !retired, launching == nil else { return false }
             return phase == .stopped || (phase == .running && machine.allows(.start, at: at))
         case .stop:
             return phase == .launching || phase == .running
@@ -90,6 +96,7 @@ public final class OperatorSession: ObservableObject {
         let stream: AsyncStream<HostOutput>
         do { stream = try host.launch() }
         catch { notice = .unavailable; return }
+        cleanupFailed = false
         channel = host
         machine = OperatorMachine(supervised: launcher != nil)
         notice = nil
@@ -112,6 +119,7 @@ public final class OperatorSession: ObservableObject {
 
     private func write(_ action: OperatorAction, pressedAt: Instant? = nil) {
         guard let channel, let line = machine.command(action, at: now(), pressed: pressedAt) else { return }
+        if machine.awaitingGrant { uninvokedRequest = machine.event?.revision }
         if !channel.send(line) {
             beginStop(notice: .hostExited)
         }
@@ -124,12 +132,21 @@ public final class OperatorSession: ObservableObject {
             if stopIfExpired(at: receivedAt) { return }
             let previousRevision = machine.event?.revision
             do { try machine.receive(line, at: receivedAt) }
+            catch ProtocolViolation.expiredGrant { beginStop(notice: .launcherUnavailable); return }
             catch { beginStop(notice: .violation); return }
             // An exact echo is never a second grant, even after we reported the result.
             guard machine.event?.revision != previousRevision else { return }
             // Revoking a grant also cancels work that has not reached the driver.
             // Keep the task until it returns so a new launch cannot overlap it.
-            if machine.state != .launchPending { launching?.cancel() }
+            if machine.state != .launchPending {
+                launching?.cancel()
+                // A failure or warning can cross Stop. Only a settled result
+                // or explicit acknowledgment discharges the cleanup check.
+                if !machine.awaitingGrant && machine.state != .warning && machine.state != .failed {
+                    uninvokedRequest = nil
+                    awaitingClear = false
+                }
+            }
             if machine.state != .warning { notice = nil }
             if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
                 beginLaunch(revision: revision)
@@ -170,6 +187,7 @@ public final class OperatorSession: ObservableObject {
                 self?.objectWillChange.send()
             }
             guard self?.canInvoke(generation: mine, revision: revision) == true else { return }
+            self?.uninvokedRequest = nil
             let reply = await launcher()
             self?.finishLaunch(reply, generation: mine, revision: revision)
         }
@@ -179,7 +197,7 @@ public final class OperatorSession: ObservableObject {
         guard mine == generation, !Task.isCancelled, phase == .running,
               machine.state == .launchPending, machine.event?.revision == revision else { return false }
         if machine.openingTimedOut(at: now()) {
-            beginStop(notice: .launchUnresolved)
+            beginStop(notice: .launcherUnavailable)
             return false
         }
         return true
@@ -202,6 +220,7 @@ public final class OperatorSession: ObservableObject {
             return
         }
         guard let line = machine.report(report, at: at) else { return }
+        awaitingClear = report == .launchNotSent
         if !channel.send(line) { beginStop(notice: .hostExited) }
     }
 
@@ -209,7 +228,7 @@ public final class OperatorSession: ObservableObject {
         if machine.cleanupTimedOut(at: now) {
             beginStop(notice: machine.savingMatch ? .launchUnresolved : .cleanupTimeout)
         } else if machine.openingTimedOut(at: now) {
-            beginStop(notice: .refused)
+            beginStop(notice: uninvokedRequest == nil ? .refused : .launcherUnavailable)
         } else {
             return false
         }
@@ -227,6 +246,13 @@ public final class OperatorSession: ObservableObject {
         objectWillChange.send()
     }
 
+    /// The owner ended this session for good, in its own synchronous UI event. Invalidates now,
+    /// before queued launches or replies run. Await stop() to join the child's closure.
+    package func retire() {
+        retired = true
+        beginStop(notice: .stopped)
+    }
+
     /// Stop always works. It writes stop when the host can hear it, then closes the child.
     public func stop(notice: Notice = .stopped) async {
         beginStop(notice: notice)
@@ -236,9 +262,18 @@ public final class OperatorSession: ObservableObject {
     private func beginStop(notice: Notice) {
         guard phase != .stopped, phase != .stopping, let host = channel else { return }
         phase = .stopping
-        // Whatever stopped the child, a possibly sent launch keeps its warning.
-        let notice = machine.unresolvedLaunch && notice != .cleanupTimeout ? .launchUnresolved : notice
-        if let line = machine.command(.stop, at: now()) { _ = host.send(line) }
+        // An unread grant has no local grant revision. Use the initiating
+        // request until the instant the callback starts, even at the cutoff.
+        let cleanup = uninvokedRequest != nil || awaitingClear
+        awaitingClear = false
+        let sent: Bool
+        if let request = uninvokedRequest {
+            sent = host.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":\(request)}\n".utf8))
+            uninvokedRequest = nil
+        } else {
+            sent = machine.command(.stop, at: now()).map(host.send) ?? false
+        }
+        let notice = machine.unresolvedLaunch && (!cleanup || notice == .violation) ? Notice.launchUnresolved : notice
         // Invalidate synchronously. A late launcher reply sees a newer generation and is dropped.
         generation += 1
         launching?.cancel()
@@ -258,7 +293,12 @@ public final class OperatorSession: ObservableObject {
             pressed = nil
             machine = OperatorMachine(supervised: launcher != nil)
             phase = .stopped
-            self.notice = launching == nil ? notice : .launcherStuck
+            cleanupFailed = !host.exitedCleanly || (cleanup && !sent)
+            if cleanup && cleanupFailed {
+                self.notice = .cleanupFailed
+            } else {
+                self.notice = launching == nil ? notice : .launcherStuck
+            }
             shutdown = nil
         }
     }

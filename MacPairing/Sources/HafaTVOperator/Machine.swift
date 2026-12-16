@@ -74,7 +74,8 @@ public struct OperatorMachine: Sendable {
         case .launchPending:
             // Once, as the direct reply to this Mac's Start or Relaunch, and only with an injected launcher.
             guard awaitingGrant, event != nil, windowKind == .opening,
-                  let deadline, now < deadline else { throw .unsolicited }
+                  let deadline else { throw .unsolicited }
+            guard now < deadline else { throw .expiredGrant }
         case .waiting, .comparing:
             // No automatic start. A screen session needs a Start or Relaunch from this Mac.
             guard event != nil, windowKind == .opening, deadline != nil else { throw .unsolicited }

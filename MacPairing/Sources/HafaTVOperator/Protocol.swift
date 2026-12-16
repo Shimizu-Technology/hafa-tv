@@ -23,7 +23,7 @@ public enum Tile: String, Sendable, CaseIterable {
 
 /// Only fixed text derived from these cases reaches the operator. Child output is never shown.
 public enum ProtocolViolation: Error, Equatable, Sendable {
-    case malformed, unexpectedField, revision, unsolicited, overflow
+    case malformed, unexpectedField, revision, unsolicited, expiredGrant, overflow
 }
 
 /// Twelve lowercase hex characters, shown as three groups of four.

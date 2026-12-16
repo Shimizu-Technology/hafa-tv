@@ -13,6 +13,7 @@ public enum PairingStep: Equatable, Sendable {
 public enum PairingNotice: Equatable, Sendable {
     case noneFound, searchFailed, unreachable, busy, unverified, changedIdentity, pinRejected, wrongPIN
     case noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
+    case cleanupFailed, forgottenCleanupFailed, deletionAndCleanupFailed
     case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
 
@@ -153,9 +154,9 @@ public final class PairingModel: ObservableObject {
         let wasConfirming = confirmingForget
         confirmingForget = false
         guard confirmed, wasConfirming, canForget, let tv = inspected else { return }
+        let priorCleanupFailure = notice == .deletionAndCleanupFailed
         notice = nil
-        let child = rehearsal
-        rehearsal = nil
+        let child = retireRehearsal()
         step = .forgetting
         let adapter = adapter
         begin()
@@ -167,11 +168,12 @@ public final class PairingModel: ObservableObject {
             catch { removed = false }
             guard let self, self.generation == mine else { return }
             self.operation = nil
+            let cleanupFailed = priorCleanupFailure || child?.cleanupFailed == true
             if removed {
-                self.reset(step: .idle, notice: .forgotten)
+                self.reset(step: .idle, notice: cleanupFailed ? .forgottenCleanupFailed : .forgotten)
             } else {
                 self.step = .needsForget
-                self.notice = .deletionFailed
+                self.notice = cleanupFailed ? .deletionAndCleanupFailed : .deletionFailed
             }
         }
     }
@@ -289,6 +291,14 @@ public final class PairingModel: ObservableObject {
         }
     }
 
+    // Revoke the session before publishing its removal. Teardown awaits the same shutdown.
+    private func retireRehearsal() -> OperatorSession? {
+        let child = rehearsal
+        child?.retire()
+        rehearsal = nil
+        return child
+    }
+
     // Invalidate synchronously on the UI event, before a queued completion can verify the model.
     private func end(notice: PairingNotice) -> Task<Void, Never>? {
         if let teardown { return teardown }
@@ -299,8 +309,7 @@ public final class PairingModel: ObservableObject {
         // Only explicit Forget may remove it.
         let result: PairingNotice = step == .verifying ? .interruptedVerification : notice
         begin()
-        let child = rehearsal
-        rehearsal = nil
+        let child = retireRehearsal()
         step = .stopping
         confirmingForget = false
         cancelPIN()
@@ -312,7 +321,7 @@ public final class PairingModel: ObservableObject {
             await child?.stop()
             await adapter.stop()
             await running?.value
-            self?.reset(step: .idle, notice: result)
+            self?.reset(step: .idle, notice: child?.cleanupFailed == true ? .cleanupFailed : result)
             self?.teardown = nil
         }
         teardown = task

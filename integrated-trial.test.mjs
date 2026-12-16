@@ -1022,3 +1022,167 @@ it('a durable Match survives page loss during its clear without restoring page a
   assert.equal(restart.trial.snapshot().state, 'idle')
   await restart.trial.close()
 })
+
+it('a queued grant cancelled before invocation clears durably before Stop completes', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  const { revision } = await c.send('start')
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  f.store.hold()
+  c.input.write(['launchNotSent', 'stop'].map(action => JSON.stringify({ action, revision }) + '\n').join(''))
+  await settle()
+  assert.equal((await saved(dir)).reason, 'pending')
+  assert.equal(await v.submit('pulse'), null)
+  f.store.release()
+  assert.equal(await c.session.done, 0)
+  assert.equal(await saved(dir), null)
+  const restart = await fixture(dir, { supervised: true })
+  assert.equal(restart.trial.snapshot().state, 'idle')
+  await restart.trial.close()
+})
+
+for (const scenario of ['unread', 'deadline', 'stale', 'accepted', 'failed clear']) {
+  it('terminal cancellation of an uninvoked opening: ' + scenario, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const request = c.last().revision
+    const grant = await c.send('start')
+    assert.equal(grant.state, 'launchPending')
+    if (scenario === 'deadline') {
+      c.advance(10000)
+      assert.equal(c.last().state, 'warning')
+    }
+    if (scenario === 'accepted') await c.send('launchAccepted')
+    if (scenario === 'failed clear') f.store.failNext()
+    const revision = scenario === 'stale' ? grant.revision : request
+    const line = JSON.stringify({ action: 'stopBeforeLaunch', revision }) + '\n'
+    c.input.write(line + line)
+    if (scenario === 'stale' || scenario === 'accepted') {
+      assert.equal(c.shut, 0)
+      await c.send('stop')
+    }
+    assert.equal(await c.session.done, scenario === 'failed clear' ? 1 : 0)
+    assert.equal(c.shut, 1)
+    const restart = await fixture(dir, { supervised: true })
+    assert.equal(restart.trial.snapshot().state, ['unread', 'deadline'].includes(scenario) ? 'idle' : 'warning')
+    await restart.trial.close()
+  })
+}
+
+for (const timing of ['during shutdown', 'after shutdown', 'failed correction']) {
+  it('uninvoked grant after pairing invalidation: ' + timing, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const request = c.last().revision
+    await c.send('start')
+    if (timing === 'during shutdown') f.store.hold()
+    f.session.generation++
+    c.advance(1)
+    assert.equal(c.last().state, 'failed')
+    assert.equal(f.trial.page.begin(), null)
+    if (timing !== 'during shutdown') {
+      await f.store.drain()
+      assert.equal((await saved(dir)).reason, 'interrupted')
+    }
+    const fault = timing === 'failed correction'
+    if (fault) f.store.failNext()
+    const stop = c.send('stopBeforeLaunch', request)
+    f.store.release()
+    await stop
+    assert.equal(await c.session.done, fault ? 1 : 0)
+    const next = await fixture(dir, { supervised: true })
+    assert.equal(next.trial.snapshot().state, fault ? 'warning' : 'idle')
+    await next.trial.close()
+  })
+}
+
+for (const published of [false, true]) {
+  it('Stop cannot report a clean non-dispatch after expiry, warning published: ' + published, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const { revision } = await c.send('start')
+    if (published) c.advance(10000)
+    else f.elapse(10000)
+    c.input.write(['launchNotSent', 'stop'].map(action => JSON.stringify({ action, revision }) + '\n').join(''))
+    assert.equal(await c.session.done, 1)
+    assert.equal((await saved(dir)).reason, 'deadline')
+  })
+}
+
+for (const current of [false, true]) {
+  it('cancellation during the Relaunch reservation checks the initiating revision: ' + current, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const old = c.last().revision
+    await c.send('start')
+    const request = (await c.send('launchNotSent')).revision
+    f.store.hold()
+    const opening = c.send('relaunch')
+    await settle()
+    c.input.write(JSON.stringify({ action: 'stopBeforeLaunch', revision: current ? request : old }) + '\n')
+    const shutdowns = c.shut
+    f.store.release()
+    const reply = await opening
+    assert.equal(shutdowns, current ? 1 : 0)
+    if (!current) {
+      assert.equal(reply.state, 'launchPending')
+      assert.equal((await saved(dir)).reason, 'pending')
+      await c.send('stopBeforeLaunch', request)
+    }
+    assert.equal(await c.session.done, 0)
+    assert.equal(await saved(dir), null)
+  })
+}
+
+it('a refused Start leaves no reservation for a replayed cancellation', async t => {
+  const f = await fixture(await scratch(t), { supervised: true })
+  const c = connect(f)
+  await c.send('start')
+  const ended = await c.send('launchNotSent')
+  assert.deepEqual(await c.send('start'), ended)
+  c.input.write(JSON.stringify({ action: 'stopBeforeLaunch', revision: ended.revision }) + '\n')
+  assert.equal(c.shut, 0)
+  assert.equal((await c.send('relaunch')).state, 'launchPending')
+  await c.send('stopBeforeLaunch', ended.revision)
+  assert.equal(await c.session.done, 0)
+})
+
+it('a refused Start and cancellation in one chunk leave the active viewer alone', async t => {
+  const f = await fixture(await scratch(t), { supervised: true })
+  const c = connect(f)
+  await c.send('start')
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  await c.send('launchAccepted')
+  const active = await c.send('match')
+  assert.equal(active.state, 'active')
+  c.input.write(['start', 'stopBeforeLaunch'].map(action =>
+    JSON.stringify({ action, revision: active.revision }) + '\n').join(''))
+  await settle()
+  assert.equal(c.shut, 0)
+  assert.deepEqual(c.last(), active)
+  assert.equal(f.server.listening, true)
+  assert.equal((await v.submit('pulse')).state, 'active')
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+})
+
+it('an interrupted invoked launch reports a failed shutdown write and warns on restart', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  await c.send('start')
+  await c.send('launchAccepted')
+  f.store.failNext()
+  await c.send('stop')
+  assert.equal(await c.session.done, 1)
+  const next = await fixture(dir, { supervised: true })
+  assert.equal(next.trial.snapshot().state, 'warning')
+  await next.trial.close()
+})

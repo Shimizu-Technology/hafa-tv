@@ -266,6 +266,7 @@ private final class JourneyRecorder: HostChannel, @unchecked Sendable {
         return true
     }
 
+    var exitedCleanly: Bool { process.exitedCleanly }
     func close() async { await process.close() }
 
     private var output: [HostOutput] { lock.withLock { received } }

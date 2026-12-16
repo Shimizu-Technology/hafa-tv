@@ -212,6 +212,23 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
       return { attempt: a.id, target: a.target }
     },
 
+    // Terminal proof from the Mac that this process's grant never ran.
+    // Expiry or pairing loss can queue a warning first. Order its correction
+    // behind that write. A warning loaded from disk has no matching outcome.
+    cancelGrant(id) {
+      if (attempt?.id === id && attempt.sent && attempt.target === 'launcher') {
+        return finish('not-sent', 'stopped')
+      }
+      const last = outcomes.at(-1)
+      if (record?.attempt !== id || record.target !== 'launcher' || !['deadline', 'interrupted'].includes(record.reason) ||
+          last?.attempt !== id || last.outcome !== 'unconfirmed') return false
+      last.outcome = 'not-sent'
+      last.detail = 'stopped'
+      record = null
+      write().catch(() => {})
+      return true
+    },
+
     // The driver proved the command never left the host.
     notSent(id) {
       tick()

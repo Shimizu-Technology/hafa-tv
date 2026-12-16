@@ -10,7 +10,7 @@ export const LINE = 128
 // The integrated trials own the injected launch and Jellyfin actions and states.
 // The default rehearsal refuses those actions and never reports those states.
 const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match', 'confirmJellyfin',
-  'acknowledge', 'stop'])
+  'acknowledge', 'stop', 'stopBeforeLaunch'])
 const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
   'confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
 const quiet = () => {}
@@ -37,6 +37,7 @@ function wire(revision, snap) {
 
 export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
   let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
+  let grant = null, requireClear = false
   let homeRevision = null, lastLine = null
   let finish
   const done = new Promise(resolve => { finish = resolve })
@@ -66,6 +67,10 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
       if (!line) return close(1)
       // Only act() can grant a launch, never a timer or refusal echo.
       if (snap.state === 'launchPending') return close(1)
+      if (snap.state === 'ended' || snap.state === 'acknowledged') {
+        grant = null
+        requireClear = false
+      }
       revision++
       last = key
       lastLine = line
@@ -74,20 +79,25 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     if (repeat) write(lastLine)
   }
 
-  async function act(action) {
+  async function act(action, request) {
     busy = true
+    // Bind the request before trial.line begins its asynchronous reservation.
+    // A stale cancellation must not close a newer opening, even before grant.
+    const opening = trial.grantLaunch && (action === 'start' || action === 'relaunch')
+    if (opening && !grant) grant = { request, action, revision: null }
     let matched = false
     try {
       const accepted = await trial.line(action)
       matched = action === 'match' && accepted
       if (closing) return
-      if (accepted && trial.grantLaunch && (action === 'start' || action === 'relaunch')) {
+      if (accepted && opening) {
         const snap = trial.snapshot()
         if (snap.state === 'launchPending') {
           const line = wire(revision + 1, snap)
           if (!line || !output.writable || output.destroyed || output.writableEnded) return close(1)
           // Final expiry check, dispatch and publication share one synchronous turn.
           if (trial.grantLaunch()) {
+            grant = { request, revision: revision + 1 }
             homeRevision = null
             revision++
             last = JSON.stringify(snap)
@@ -100,7 +110,11 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
         // Keep input and timer publication locked until the journal settles.
         await trial.flushOpening()
       }
-    } catch { return close(1) } finally { busy = false }
+    } catch { return close(1) } finally {
+      // A refused action must never leave a cancellable reservation behind.
+      if (grant?.revision === null) grant = null
+      busy = false
+    }
     publish(true, { relaunch: action === 'relaunch', matched })
   }
 
@@ -108,7 +122,27 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     if (closing) return
     const message = parse(text)
     if (!message) return close(1)
+    // The Mac may stop before reading the grant. Bind its terminal proof to
+    // the initiating press, including a Relaunch that crossed Home in flight.
+    if (message.action === 'stopBeforeLaunch') {
+      if (!trial.cancelGrant) return close(1)
+      if (!grant || grant.request !== message.revision) return
+      // A refusal and its cancellation may share one input chunk. The
+      // provisional revision alone cannot prove the trial reserved anything.
+      if (grant.revision === null) {
+        if (!trial.reserving(grant.action)) return
+      } else if (!trial.cancelGrant()) return close(1)
+      requireClear = true
+      return close(0)
+    }
     if (message.action === 'stop') return close(0)
+    // Even if expiry already won, the Mac may have written this result and
+    // stopped before reading our warning. Never signal a clean clear then.
+    if (message.revision === grant?.revision &&
+        (message.action === 'launchAccepted' || message.action === 'launchNotSent')) {
+      requireClear = message.action === 'launchNotSent'
+      grant = null
+    }
     // One action at a time and only for the state the Mac last saw. Nothing is queued.
     // Focus and expiry can arrive between timer ticks. Publish the change
     // instead of applying the previous screen's action to an unseen state.
@@ -122,7 +156,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     const home = trial.grantLaunch && message.action === 'relaunch' &&
       last === '{"state":"active"}' && current.state === 'ended'
     if (!home && JSON.stringify(current) !== last) return publish(true)
-    act(message.action)
+    act(message.action, message.revision)
   }
 
   function data(chunk) {
@@ -146,7 +180,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
       input.off('data', data)
       buffer = Buffer.alloc(0)
       try { shutdown() } catch { code = 1 }
-      try { await trial.close() } catch { code = 1 }
+      try { await trial.close(requireClear ? { requireClear } : undefined) } catch { code = 1 }
       write(JSON.stringify({ revision: revision + 1, state: 'ended' }) + '\n')
       revision++
       if (!output.destroyed) output.end()

@@ -34,6 +34,9 @@ public struct OperatorView: View {
                 if let notice = session.notice {
                     NoticeRow(notice: notice)
                 }
+                if session.cleanupFailed && session.notice != .cleanupFailed {
+                    NoticeRow(notice: .cleanupFailed)
+                }
                 Spacer(minLength: 0)
                 actions
                 Text("Stop closes the rehearsal on this Mac. Press Home on the remote to return to Vizio Home.")
@@ -281,8 +284,11 @@ private struct NoticeRow: View {
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
         case .stopped: "Rehearsal stopped."
+        case .launcherUnavailable: "Launcher unavailable. No launch was sent. Press Start to try again."
         case .launcherStuck:
             "The launcher has not stopped. Quit and reopen the app to check for a saved warning."
+        case .cleanupFailed:
+            "The host could not confirm cleanup. Check for a saved warning on the next Start."
         case .cleanupTimeout:
             "The host took too long to confirm the journal update. The rehearsal stopped. Check for a saved warning on the next Start."
         case .launchUnresolved:
@@ -313,6 +319,9 @@ struct Copy {
         case (.stopping, _):
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
                 "Closing the host and every trial listener.")
+        case (.stopped, _) where session.notice == .launcherUnavailable:
+            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
+                "The launch window expired before the request could be sent.")
         case (.stopped, _) where session.notice == .launcherStuck:
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Host stopped",
                 "Start is locked while the previous launcher is still running.")

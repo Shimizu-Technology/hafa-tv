@@ -69,6 +69,12 @@ public protocol HostChannel: AnyObject, Sendable {
     func send(_ line: Data) -> Bool
     /// Idempotent. Closes stdin, then terminates the child if it outlives the grace period.
     func close() async
+    /// True only after a normal zero-status exit.
+    var exitedCleanly: Bool { get }
+}
+
+public extension HostChannel {
+    var exitedCleanly: Bool { false }
 }
 
 public final class HostProcess: HostChannel, @unchecked Sendable {
@@ -79,6 +85,8 @@ public final class HostProcess: HostChannel, @unchecked Sendable {
     private var process: Process?
     private var input: FileHandle?
     private var launched = false
+    private var cleanExit = false
+    public var exitedCleanly: Bool { lock.withLock { cleanExit } }
 
     public init(_ configuration: HostConfiguration) {
         self.configuration = configuration
@@ -134,7 +142,11 @@ public final class HostProcess: HostChannel, @unchecked Sendable {
             return process
         }
         guard let child else { return }
-        if await exited(child, within: Self.grace) { return }
+        if await exited(child, within: Self.grace) {
+            let success = child.terminationReason == .exit && child.terminationStatus == 0
+            lock.withLock { cleanExit = success }
+            return
+        }
         child.terminate()
         if await exited(child, within: Self.grace) { return }
         kill(child.processIdentifier, SIGKILL)

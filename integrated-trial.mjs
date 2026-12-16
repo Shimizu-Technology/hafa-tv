@@ -126,6 +126,7 @@ async function createTrial(options, mode) {
     if (status.warning || status.storage !== 'ok' || status.jellyfin.state !== 'ready') return false
     if (status.launchPending) {
       if (attempt.id !== shown || (input !== 'launchAccepted' && input !== 'launchNotSent')) return false
+      granted = null
       if (!operator.launchResult(attempt.id, input === 'launchAccepted')) return false
       if (input === 'launchAccepted') return true
       // The page is already retired. Keep Relaunch locked until the clear is durable.
@@ -164,25 +165,40 @@ async function createTrial(options, mode) {
 
   // Stop closes the frontend and Mac session, flushes the journal, then releases it.
   // A pending attempt keeps its warning for the next process.
-  function close() {
+  function close({ requireClear = false } = {}) {
     closed = true
     return closing ??= (async () => {
       const result = await operator.stop().catch(() => null)
       await operator.flush()
+      // Pairing invalidation can finish stop() before the cancellation
+      // arrives. Check the final write after the last flush in either order.
+      const status = operator.status()
       store.close()
-      if (!result?.ok) throw Error('Shutdown incomplete')
+      if (!result?.ok || status.storage === 'failed' || (requireClear && status.warning)) {
+        throw Error('Shutdown incomplete')
+      }
     })()
   }
 
+  let granted = null
   function grantLaunch() {
     if (closed || broken || settling || !shown) return false
     const status = operator.status()
-    return status.launchPending && status.jellyfin.state === 'ready' && operator.grantLaunch(shown)
+    if (!status.launchPending || status.jellyfin.state !== 'ready' || !operator.grantLaunch(shown)) return false
+    granted = shown
+    return true
   }
 
   const trial = { page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close }
   if (mode?.supervisedLaunch) {
+    // Recovery reserves synchronously before its first journal write.
+    // A refused action never owns an unsent opening.
+    trial.reserving = action => {
+      const attempt = operator.status().attempt
+      return attempt?.kind === action && !attempt.sent
+    }
     trial.grantLaunch = grantLaunch
+    trial.cancelGrant = () => !closed && granted && operator.cancelGrant(granted)
     trial.flushOpening = operator.flush
   }
   return Object.freeze(trial)

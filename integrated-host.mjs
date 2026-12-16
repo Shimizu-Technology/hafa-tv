@@ -126,6 +126,9 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now },
     prepare, start: () => open('start'), relaunch: () => open('relaunch'),
     stop, exit: stop, forget,
     grantLaunch: id => !!(valid() && sim?.operator.grantLaunch(id)),
+    // Losing the pairing closes access immediately. The private child still
+    // owns the journal until trial.close() and can settle an uninvoked grant.
+    cancelGrant: id => sim?.operator.cancelGrant(id),
     launchResult: (id, accepted) => !!(valid() && sim?.operator.launchResult(id, accepted)),
     match: (id, code) => !!(valid() && sim?.operator.match(id, code)),
     confirmJellyfin: id => valid() && sim && jelly.destination() ? sim.operator.confirmJellyfin(id) : null,
