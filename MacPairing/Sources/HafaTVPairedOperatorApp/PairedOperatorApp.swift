@@ -46,8 +46,9 @@ private final class PairedLifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let stopping = model.beginStop()
         Task {
-            await model.stop()
+            await stopping?.value
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

@@ -25,4 +25,12 @@ The pairing flow requires an explicit search, selection, inspection and confirma
 
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing` with Node 22.13 or later. The optional pipe test uses a temporary home directory, real child processes and a synthetic signed viewer. It covers slow startup, duplicate selection, interrupted relaunch and recovery across restarts without a listener. CI enables this test.
 
-Live use still needs a signed build with Keychain access, exclusive host ownership before pairing, local network permission and the integrated hardware check. The window layout and VoiceOver remain unverified on the Mac.
+Live use still needs a signed build with Keychain access, local network permission and the integrated hardware check. The window layout and VoiceOver remain unverified on the Mac.
+
+## Exclusive pairing ownership
+
+The paired app keeps one adapter for its whole lifetime. In an authorized build its first explicit Search reserves the current Mac account's pairing directory before Bonjour starts. A second copy reports contention immediately. A missing or inaccessible parent, unexpected ownership, shared permissions or a symlink at the lock directory prevents discovery. The disabled preview never tries to acquire the lock.
+
+The advisory lock is on the empty private directory `~/Library/Application Support/Hafa TV Pairing Owner`. Leave that directory in place. Stop and Forget close the connection while the app retains ownership. Quit invalidates the session synchronously and waits for teardown. Process exit releases the descriptor even after a crash. The descriptor is closed on exec. Node separately locks its simulation journal. This guard covers cooperating copies on the same Mac account only.
+
+The Mac test suite uses the system Perl executable for a second process that tries the same lock in a temporary directory. The app has no Perl dependency.

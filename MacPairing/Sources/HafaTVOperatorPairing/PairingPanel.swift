@@ -300,6 +300,8 @@ struct PairingCopy {
 
     static func text(_ notice: PairingNotice) -> String {
         switch notice {
+        case .ownerBusy: "Another copy of Hafa TV owns pairing. Quit that copy before searching again."
+        case .ownerUnavailable: "This Mac could not reserve pairing. Check access to Application Support before searching again."
         case .noneFound: "No TVs found. Check the TV is on and on this network, then search again."
         case .searchFailed: "Search failed. Check that this Mac may use the local network, then search again."
         case .unreachable: "Couldn't reach the TV. Nothing was saved. Search again when it's on."

@@ -46,18 +46,28 @@ public protocol PairingAdapter: AnyObject {
 /// Production adapter over the existing discovery, candidate and coordinator.
 @MainActor
 public final class VizioPairingAdapter: PairingAdapter {
+    private let acquire: () throws -> PairingOwnership
+    private var owner: PairingOwnership?
     private let discovery: VizioDiscovery
     private let coordinator: PairingCoordinator
     private var found: [DiscoveredTV] = []
     private var inspected: (id: UUID, candidate: PairingCandidate)?
 
-    /// Use one coordinator for the lifetime of the exclusive supervisor lock.
-    public init(discovery: VizioDiscovery = VizioDiscovery(), coordinator: PairingCoordinator) {
+    public convenience init(coordinator: PairingCoordinator) {
+        self.init(coordinator: coordinator, acquire: PairingOwnership.acquire)
+    }
+
+    init(discovery: VizioDiscovery = VizioDiscovery(), coordinator: PairingCoordinator,
+         acquire: @escaping () throws -> PairingOwnership) {
+        self.acquire = acquire
         self.discovery = discovery
         self.coordinator = coordinator
     }
 
     public func search() async throws -> [DiscoveredTV] {
+        try Task.checkCancellation()
+        // The app retains this adapter across Stop and Forget. Quit releases the lock.
+        if owner == nil { owner = try acquire() }
         inspected = nil
         found = []
         let results = try await discovery.search()

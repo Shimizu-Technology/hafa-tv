@@ -1,0 +1,73 @@
+import Foundation
+import HafaTVPairing
+import Testing
+@testable import HafaTVOperatorPairing
+
+private func temporaryParent() throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    return url
+}
+
+// A separate process attempts exactly one nonblocking lock, then exits without unlocking.
+private func otherProcess(_ directory: URL) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+    process.environment = [:]
+    process.arguments = ["-e", """
+        use Fcntl qw(:flock);
+        use Errno qw(EWOULDBLOCK);
+        open(my $dir, '<', $ARGV[0]) or exit 2;
+        exit 0 if flock($dir, LOCK_EX | LOCK_NB);
+        exit 1 if $! == EWOULDBLOCK;
+        exit 3;
+        """, directory.path]
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
+}
+
+@Test func oneOwnerUntilReleaseOrProcessExit() throws {
+    let parent = try temporaryParent()
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let directory = parent.appendingPathComponent("Hafa TV Pairing Owner")
+    try withExtendedLifetime(PairingOwnership(parent: parent)) { () throws -> Void in
+        #expect(throws: OwnershipError.occupied) { try PairingOwnership(parent: parent) }
+        #expect(try otherProcess(directory) == 1)
+    }
+    #expect(try otherProcess(directory) == 0)
+    _ = try PairingOwnership(parent: parent)
+}
+
+@Test func refuseSharedDirectoryOrRedirectedOwner() throws {
+    let parent = try temporaryParent()
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let path = parent.appendingPathComponent("Hafa TV Pairing Owner")
+    let files = FileManager.default
+    try files.createSymbolicLink(at: path, withDestinationURL: parent)
+    #expect(throws: OwnershipError.unavailable) { try PairingOwnership(parent: parent) }
+    try files.removeItem(at: path)
+    try files.createDirectory(at: path, withIntermediateDirectories: false)
+    try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
+    #expect(throws: OwnershipError.unavailable) { try PairingOwnership(parent: parent) }
+}
+
+@Test(arguments: [OwnershipError.occupied, .unavailable]) @MainActor
+func ownershipFailurePrecedesDiscovery(_ error: OwnershipError) async throws {
+    var calls = 0
+    let adapter = VizioPairingAdapter(coordinator: PairingCoordinator()) {
+        calls += 1
+        throw error
+    }
+    let preview = PairingModel(adapter: adapter)
+    preview.search()
+    #expect(calls == 0 && preview.step == .off)
+    let model = PairingModel(adapter: adapter, locallyAuthorized: true)
+    model.search()
+    model.search()
+    let deadline = ContinuousClock.now + .seconds(2)
+    while model.step == .searching && ContinuousClock.now < deadline { await Task.yield() }
+    #expect(calls == 1 && model.step == .idle)
+    #expect(model.notice == (error == .occupied ? .ownerBusy : .ownerUnavailable))
+    #expect(model.candidates.isEmpty && model.pairedEndpoint == nil)
+}
