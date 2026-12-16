@@ -8,13 +8,18 @@ const files = new Map([
   ['/home.cjs', ['text/javascript', readFileSync(new URL('./home.cjs', import.meta.url))]]
 ])
 
-export function screen(local, tv) {
+export function screen(local, tv, { shortcut = false } = {}) {
   // These checks only limit exposure of public static files. They grant no authority.
   if (![local,tv].every(ip => isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip))) {
     throw Error('Use private LAN addresses')
   }
+  const assets = new Map(files)
+  if (shortcut === true) {
+    const [type, html] = files.get('/')
+    assets.set('/', [type, html.toString().replace('<main>', '<main id="jellyfin-trial">')])
+  }
   return (req, res) => {
-    const file = files.get(req.url)
+    const file = assets.get(req.url)
     if (req.method !== 'GET' || !file || req.headers.host !== local + ':8754' ||
         ![tv, local].includes(req.socket.remoteAddress)) {
       res.writeHead(404)

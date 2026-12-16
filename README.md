@@ -31,3 +31,11 @@ Run `node --test` with Node 22. For a temporary, read-only screen, supply the Ma
 The physical remote moves through two rows. Start at Jellyfin, move right to Netflix, down to Peacock and up to Disney+. OK explains why an app is unavailable. Pressing OK again must never launch an app. Verify Home and record what Back does. On a narrow portrait screen the tiles wrap into two columns and direction keys follow the visible layout.
 
 The browser footer reports only whether the current page has a secure context and whether a browser key API is visible. An HTTP page cannot establish what a trusted HTTPS page would support. No key is generated and no result is sent anywhere. The screen has no TV control, pairing, sign-in, storage or reporting interface. A device address is only a static file filter. It cannot authorize a command.
+
+## Opt-in Jellyfin shortcut
+
+Run `node shortcut.mjs` with LOCAL, TV and JF set as described above. Use this command by itself. It starts both temporary listeners and exits if either port is busy. The navigation-only command stays unchanged.
+
+On a trusted home network, open the launcher at the Mac's port 8754. OK on Jellyfin replaces the page with the TV-layout client at the same host on port 8753. The other six tiles remain unavailable. This is ordinary browser navigation. It grants no TV command access and never accepts a destination from the viewer. A ten-second warning applies only while the launcher remains on screen. If the browser replaces it with an error, use Home. Confirm success by looking for the actual Jellyfin sign-in screen or library.
+
+Use a regular viewer profile. Both pages use unencrypted local HTTP. Jellyfin may keep the profile signed in. Sign out in Jellyfin before leaving. Home exits to Vizio and does not sign out. The 15-minute timer starts when the Mac process launches. Ctrl-C or timeout closes both listeners and may interrupt playback.
