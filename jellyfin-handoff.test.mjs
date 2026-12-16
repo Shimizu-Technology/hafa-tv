@@ -33,7 +33,7 @@ async function scratch(t) {
   return { dir, cleanup }
 }
 
-async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, enabled = true } = {}) {
+async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, enabled = true, onReport = () => {} } = {}) {
   const disk = journal(dir)
   const writes = []
   let hold
@@ -72,7 +72,7 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
   const mac = channel({ trial, input, output, schedule: () => 1, cancel() {} })
   cleanup.push(() => { hold?.release.resolve(); return mac.stop() })
   const reports = []
-  const serve = gridHandler(host, tv, trial.page, line => reports.push(line),
+  const serve = gridHandler(host, tv, trial.page, line => { reports.push(line); onReport(line, mac) },
     factory === integratedHandoffTrial ? { jellyfinLocal: local } : {})
   async function http(path, { method = 'POST', body = null, signal, headers = {}, from = tv } = {}) {
     const res = new EventEmitter()
@@ -80,7 +80,10 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
     const responseHeaders = {}
     res.setHeader = (key, value) => { responseHeaders[key.toLowerCase()] = value }
     res.writeHead = value => { code = value }
-    res.end = value => { data = value }
+    res.end = value => {
+      if (method === 'POST' && value && JSON.parse(value).state === 'jellyfinHandoff') reports.push('Response sent')
+      data = value
+    }
     const close = () => res.emit('close')
     signal?.addEventListener('abort', close, { once: true })
     try {
@@ -115,7 +118,7 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
   }
 }
 
-async function vmGrid(f, transform = (_, reply) => reply) {
+async function vmGrid(f, transform = (_, reply) => reply, cancellation = AbortController) {
   const page = await f.http('/', { method: 'GET' })
   assert.equal(page.code, 200)
   assert.match(page.data, /id="proof-trial"/)
@@ -150,7 +153,7 @@ async function vmGrid(f, transform = (_, reply) => reply) {
   const context = {
     document, window: { isSecureContext: true, crypto: webcrypto, addEventListener: listen },
     location: { origin, replace: url => navigation.push(url) },
-    AbortController, URL, btoa, TextEncoder, performance: { now: f.now },
+    AbortController: cancellation, URL, btoa, TextEncoder, performance: { now: f.now },
     setTimeout(fn, ms) { timers.set(++nextTimer, { fn, at: f.now() + ms }); return nextTimer },
     clearTimeout(id) { timers.delete(id) }, setInterval() {},
     async fetch(path, options) {
@@ -390,3 +393,25 @@ for (const factory of [integratedTrial, integratedHandoffTrial]) {
     assert.deepEqual(b.navigation, [])
   })
 }
+
+test('handoff without cancellation support stops before signing', async t => {
+  const f = await fixture(await scratch(t))
+  await f.action('start')
+  const b = await vmGrid(f, undefined, null)
+  await until(() => /unconfirmed/.test(b.status))
+  assert.deepEqual(b.packets, [])
+  assert.deepEqual(b.navigation, [])
+})
+
+test('report-triggered Stop cannot run between dispatch and the response write', async t => {
+  const f = await fixture(await scratch(t), {
+    onReport(line, mac) { if (line.startsWith('Jellyfin handoff')) void mac.stop() }
+  })
+  const b = await active(f)
+  const received = b.choiceReply()
+  b.press()
+  await received
+  await f.mac.done
+  assert.deepEqual(f.reports.slice(-2), ['Response sent', 'Jellyfin handoff authorized. Awaiting local confirmation.'])
+  assert.equal((await f.saved()).reason, 'interrupted')
+})

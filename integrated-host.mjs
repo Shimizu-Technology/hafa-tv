@@ -76,7 +76,7 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }, 
       return start ? { ...start, jellyfinDestination } : null
     },
     comparison: () => valid() && sim ? sim.page.comparison() : null,
-    async submit(packet, signal) {
+    async submit(packet, signal, release) {
       if (!sim || !valid() || (jellyfinHandoff && signal?.aborted)) return null
       const op = sim.operator
       const source = jellyfinHandoff ? op.status().session : null
@@ -107,9 +107,12 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }, 
       // Recovery rechecks the ID, deadline and durable journal state. In
       // handoff mode, releasing the response is the possibly sent boundary.
       if (!valid()) return null
-      if (handoff && signal?.aborted) { disconnect(); return null }
+      if (handoff && (signal?.aborted || typeof release !== 'function')) { disconnect(); return null }
       if (!op.simulate(choice.id, baseline)) return null
-      return handoff ? { state: 'jellyfinHandoff', destination: target } : reply
+      if (!handoff) return reply
+      // Do not yield or report between marking sent and writing the response.
+      release({ state: 'jellyfinHandoff', destination: target })
+      return null
     }
   })
 

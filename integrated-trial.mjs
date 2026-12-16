@@ -46,10 +46,10 @@ async function createTrial(options, mode) {
   const page = Object.freeze({
     begin: () => closed || broken || settling ? null : signed.begin(),
     comparison: () => closed || broken ? null : signed.comparison(),
-    async submit(packet, signal) {
+    async submit(packet, signal, release) {
       if (closed || broken || (settling && packet?.[0] !== 'pulse')) return null
       const pendingMatch = settling?.state === 'comparing'
-      const reply = await signed.submit(packet, signal)
+      const reply = await signed.submit(packet, signal, release)
       if (closed || broken) return null
       return pendingMatch && reply?.state === 'active' ? { ...reply, state: 'comparing' } : reply
     }

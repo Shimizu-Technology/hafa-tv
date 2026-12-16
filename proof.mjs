@@ -53,6 +53,7 @@ function serveProof(host, tv, trial, report, assets) {
     if (req.method !== 'POST' || !['/begin','/event'].includes(req.url) ||
         req.headers.origin !== 'https://' + host || req.headers['content-type'] !== 'application/json') return deny()
     let data = ''
+    let released = false
     const response = new AbortController()
     const disconnected = () => response.abort()
     res.once?.('close', disconnected)
@@ -63,17 +64,22 @@ function serveProof(host, tv, trial, report, assets) {
       }
       const packet = JSON.parse(data)
       if (response.signal.aborted) return
-      const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal)
-      if (response.signal.aborted) return
+      res.setHeader('Content-Type', 'application/json')
+      const release = value => {
+        if (released || response.signal.aborted || res.destroyed) return
+        released = true
+        res.end(JSON.stringify(value))
+        report('Jellyfin handoff authorized. Awaiting local confirmation.')
+      }
+      const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
+      if (released || response.signal.aborted) return
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
-      if (result.state === 'jellyfinHandoff') report('Jellyfin handoff authorized. Awaiting local confirmation.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
-      res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(result))
     } catch {
-      if (!response.signal.aborted) deny()
+      if (!released && !response.signal.aborted) deny()
     } finally {
       res.off?.('close', disconnected)
     }

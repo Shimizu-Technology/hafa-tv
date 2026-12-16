@@ -115,7 +115,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
-    if (jellyfinDestination && typeof AbortController === 'function') choiceRequest = new AbortController()
+    if (jellyfinDestination) choiceRequest = new AbortController()
     clearTimeout(pulse)
     status.textContent = 'Checking ' + selected + '…'
     // A pending heartbeat owns the current challenge. Its reply sends the frozen choice.
@@ -176,7 +176,7 @@
       }
       if (local) {
         var fixed = 'http://' + local + ':8753/web/index.html'
-        if (start.jellyfinDestination !== fixed || !start.tiles[0].enabled ||
+        if (typeof AbortController !== 'function' || start.jellyfinDestination !== fixed || !start.tiles[0].enabled ||
             start.tiles.slice(1).some(function (tile) { return tile.enabled })) throw Error()
         jellyfinDestination = fixed
       } else if (Object.prototype.hasOwnProperty.call(start, 'jellyfinDestination')) throw Error()
