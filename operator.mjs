@@ -7,9 +7,11 @@ import { gridHandler } from './proof.mjs'
 import { rehearsal, settings, privateJournal } from './rehearsal.mjs'
 
 export const LINE = 128
-const ACTIONS = new Set(['start', 'relaunch', 'match', 'acknowledge', 'stop'])
-const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'warning',
-  'acknowledged', 'ended', 'failed'])
+// confirmJellyfin and the two Jellyfin states belong to integrated-trial.mjs.
+// The default rehearsal refuses that action and never reports those states.
+const ACTIONS = new Set(['start', 'relaunch', 'match', 'confirmJellyfin', 'acknowledge', 'stop'])
+const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
+  'confirmedJellyfin', 'warning', 'acknowledged', 'ended', 'failed'])
 const quiet = () => {}
 
 // Mac input: exactly {"action":..., "revision":n}. Anything else is malformed.
@@ -42,13 +44,15 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   }
 
   // A transition gets the next revision. A refused action repeats the current line unchanged.
-  function publish(repeat = false) {
+  function publish(repeat = false, relaunch = false) {
     // Start and Relaunch install a pending attempt before its journal write.
     // The page cannot enroll until the action has actually returned.
     if (closing || busy) return
     const snap = trial.snapshot()
     const key = JSON.stringify(snap)
-    if (key !== last) {
+    // A failed Relaunch can end on the same screen. Consume its revision
+    // so an earlier input cannot silently start another round.
+    if (key !== last || (relaunch && snap.state === 'ended')) {
       const line = wire(revision + 1, snap)
       if (!line) return close(1)
       revision++
@@ -61,7 +65,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   async function act(action) {
     busy = true
     try { await trial.line(action) } catch { return close(1) } finally { busy = false }
-    publish(true)
+    publish(true, action === 'relaunch')
   }
 
   function receive(text) {

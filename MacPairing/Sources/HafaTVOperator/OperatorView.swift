@@ -22,8 +22,15 @@ public struct OperatorView: View {
                                     match: { session.perform(.match) },
                                     mismatch: { stop() })
                 }
+                if session.machine.state == .confirmingJellyfin {
+                    JellyfinConfirmationPanel(canConfirm: session.allows(.confirmJellyfin),
+                                              canStop: session.allows(.stop),
+                                              confirm: { session.perform(.confirmJellyfin) },
+                                              stop: { stop() })
+                }
                 if let remaining = session.machine.remaining(at: now) {
-                    Countdown(remaining: remaining)
+                    Countdown(remaining: remaining,
+                              kind: session.machine.state == .confirmingJellyfin ? .confirmJellyfin : .match)
                 }
                 if let notice = session.notice {
                     NoticeRow(notice: notice)
@@ -173,17 +180,78 @@ private struct ComparisonPanel: View {
     }
 }
 
-private struct Countdown: View {
+/// Explicit local confirmation for a simulated Jellyfin attempt. Never has a default action shortcut.
+private struct JellyfinConfirmationPanel: View {
+    let canConfirm: Bool
+    let canStop: Bool
+    let confirm: () -> Void
+    let stop: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Simulation only · Confirm Jellyfin locally", systemImage: "tv")
+                .font(.headline)
+            Text("No command was sent to the TV and this is not playback evidence. Confirm only this simulated Jellyfin attempt within 10 seconds, or let it expire to an unconfirmed warning.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Button(action: confirm) {
+                    Label("Confirm Jellyfin", systemImage: "checkmark.circle.fill")
+                        .font(.title3.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .disabled(!canConfirm)
+                .accessibilityLabel("Confirm Jellyfin in simulation")
+                .accessibilityHint("Explicitly confirms this simulated Jellyfin attempt on this Mac. Sends no TV command and is not playback evidence.")
+                Button(action: stop) {
+                    Label("Don't confirm · Stop", systemImage: "xmark.octagon.fill")
+                        .font(.title3)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .disabled(!canStop)
+                .accessibilityHint("Stops the host without confirming. Press Home on the remote.")
+            }
+            .controlSize(.large)
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct Countdown: View {
+    enum Kind: Equatable, Sendable {
+        case match, confirmJellyfin
+    }
+
     let remaining: Duration
+    let kind: Kind
+
+    static func text(remaining: Duration, kind: Kind) -> String {
+        let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
+        let whole = Int(seconds.rounded(.up))
+        switch kind {
+        case .match:
+            return whole > 0 ? "\(whole) s left to match" : "Time is up. Match is closed; waiting for the host."
+        case .confirmJellyfin:
+            return whole > 0
+                ? "\(whole) s left to confirm Jellyfin (simulation)"
+                : "Time is up. Confirmation is closed; waiting for the host."
+        }
+    }
 
     var body: some View {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
         VStack(alignment: .leading, spacing: 6) {
-            ProgressView(value: seconds, total: 10)
+            ProgressView(value: min(max(seconds, 0), 10), total: 10)
                 .tint(whole <= 3 ? .red : .accentColor)
                 .accessibilityHidden(true)
-            Text(whole > 0 ? "\(whole) s left to match" : "Time is up. Match is closed; waiting for the host.")
+            Text(Self.text(remaining: remaining, kind: kind))
                 .font(.callout.monospacedDigit())
         }
         .accessibilityElement(children: .combine)
@@ -197,7 +265,7 @@ private struct NoticeRow: View {
         switch notice {
         case .notConfigured: "This build has no host configured, so Start is unavailable."
         case .unavailable: "The host did not become ready. Nothing was started on the TV."
-        case .refused: "The host did not accept that action. Check the TV before trying again."
+        case .refused: "No reply yet. Check the TV before taking another action."
         case .violation: "The host sent an unexpected message and was stopped. Press Home on the remote."
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
@@ -247,6 +315,12 @@ struct Copy {
             let name = session.machine.event?.tile?.rawValue ?? "A tile"
             (symbol, tint, headline, detail) = ("hand.tap", .green, "\(name) selected in simulation",
                 "Nothing was launched. Press Home on the remote, then Relaunch for another round.")
+        case (_, .confirmingJellyfin?):
+            (symbol, tint, headline, detail) = ("clock", .accentColor, "Confirm Jellyfin in simulation",
+                "Jellyfin was chosen in simulation. Nothing was sent to the TV. Press Confirm Jellyfin on this Mac within 10 seconds, or wait for the unconfirmed warning.")
+        case (_, .confirmedJellyfin?):
+            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "Jellyfin confirmed in simulation",
+                "Confirmed locally for this simulated attempt only. Nothing was launched and this is not playback evidence. Press Home on the remote, then Relaunch for another round.")
         case (_, .warning?):
             (symbol, tint, headline, detail) = ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
                 "The previous rehearsal could not be confirmed. Check the TV before clearing this warning.")

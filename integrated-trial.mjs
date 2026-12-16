@@ -1,0 +1,155 @@
+// Offline Jellyfin-only trial for the Mac operator channel. Simulation only:
+// no TV transport, launch command, pairing or listener of its own. The caller
+// supplies integratedHost's Mac and frontend fixtures and an exclusively owned
+// journal. A confirmed opening is a simulated operator observation, never
+// physical evidence. Not wired to the operator CLI.
+import { ORDER } from './destination.mjs'
+import { integratedHost } from './integrated-host.mjs'
+
+// Keep the caller's firmware, runtime and Jellyfin mapping. Every native tile stays unavailable.
+function jellyfinOnly(mappings) {
+  const services = Object.fromEntries(ORDER.map(name => [name, { unavailable: 'This trial opens Jellyfin only.' }]))
+  services.Jellyfin = mappings?.services?.Jellyfin
+  return { firmware: mappings?.firmware, runtime: mappings?.runtime, services }
+}
+
+// Returns the channel's trial shape. Initial state is idle, warning (journal) or failed.
+export async function integratedTrial(options) {
+  const { store } = options
+  let host
+  try {
+    host = integratedHost({ ...options, mappings: jellyfinOnly(options.mappings) })
+  } catch (error) {
+    store.close()
+    throw error
+  }
+  const { page: signed, operator } = host
+  // The channel checks revision and snapshot equality. Also require the exact attempt in that snapshot.
+  let settling = null
+  let broken = false, closed = false, closing, shown = null, confirmed = false, outcome = null
+  try {
+    const ready = await operator.prepare()
+    // A Jellyfin-only trial has nothing to open without a ready local frontend.
+    broken = !ready.ok || ready.jellyfin?.state !== 'ready'
+  } catch { broken = true }
+  if (broken) await operator.stop()
+
+  // During Match the signature verifier has switched to active, but its journal
+  // clear is pending. Keep heartbeats going without accepting or queuing choices.
+  const page = Object.freeze({
+    begin: () => closed || broken || settling ? null : signed.begin(),
+    comparison: () => closed || broken ? null : signed.comparison(),
+    async submit(packet) {
+      if (closed || broken || (settling && packet?.[0] !== 'pulse')) return null
+      const pendingMatch = settling?.state === 'comparing'
+      const reply = await signed.submit(packet)
+      if (closed || broken) return null
+      return pendingMatch && reply?.state === 'active' ? { ...reply, state: 'comparing' } : reply
+    }
+  })
+
+  // Check the deadline at operator input. Publish success only after the
+  // associated journal clear has finished, even if that takes longer.
+  async function commit(previous) {
+    settling = previous
+    try {
+      await operator.flush()
+      if (closed) return false
+      const status = operator.status()
+      if (!status.active || status.storage !== 'ok' || status.jellyfin.state !== 'ready') {
+        broken = true
+        await operator.stop()
+        return false
+      }
+      return true
+    } finally {
+      settling = null
+    }
+  }
+
+  // Operator-facing state only. No identifiers, addresses, deadlines or diagnostics.
+  function snapshot() {
+    if (closed) return { state: 'ended' }
+    if (broken) return { state: 'failed' }
+    if (settling) return settling
+    const status = operator.status()
+    // A changed Mac session or firmware ended the host. Only Stop remains.
+    if (!status.active) return { state: 'failed' }
+    if (status.warning) return { state: 'warning' }
+    if (status.storage === 'failed' || status.jellyfin.state !== 'ready') {
+      return { state: 'failed' }
+    }
+    const attempt = status.attempt
+    if (attempt && attempt.kind !== 'tile') {
+      const comparison = page.comparison()
+      return comparison ? { state: 'comparing', comparison } : { state: 'waiting' }
+    }
+    // Recovery owns the ten seconds from simulated dispatch. Expiry becomes a warning.
+    if (attempt?.target === 'Jellyfin' && attempt.sent) {
+      shown = attempt.id
+      return { state: 'confirmingJellyfin' }
+    }
+    if (status.session || attempt) return { state: 'active' }
+    if (confirmed) return { state: 'confirmedJellyfin' }
+    if (outcome) return { state: outcome }
+    return { state: status.host === 'stopped' ? 'idle' : 'ended' }
+  }
+
+  async function line(input) {
+    if (closed || broken || settling) return false
+    const status = operator.status()
+    if (!status.active) return false
+    const attempt = status.attempt
+    if (input === 'acknowledge') {
+      // Clears the warning only. The recorded outcome stays unconfirmed and nothing starts.
+      if (!status.warning || !await operator.acknowledge(status.warning.attempt)) return false
+      confirmed = false
+      outcome = 'acknowledged'
+      return true
+    }
+    if (status.warning || status.storage !== 'ok' || status.jellyfin.state !== 'ready') return false
+    if (input === 'match') {
+      const comparison = attempt && attempt.kind !== 'tile' ? page.comparison() : null
+      if (!comparison || !operator.match(attempt.id, comparison)) return false
+      return commit({ state: 'comparing', comparison })
+    }
+    if (input === 'confirmJellyfin') {
+      if (attempt?.target !== 'Jellyfin' || !attempt.sent || attempt.id !== shown) return false
+      if (operator.confirmJellyfin(attempt.id)?.outcome !== 'verified') return false
+      if (!await commit({ state: 'confirmingJellyfin' })) return false
+      confirmed = true
+      outcome = null
+      return true
+    }
+    if (input !== 'start' && input !== 'relaunch') return false
+    const result = await operator[input]()
+    if (closed) return false
+    if (result.ok) {
+      confirmed = false
+      outcome = null
+    }
+    // A failed opening before dispatch consumes the old page. After the
+    // cleanup write, a fresh local Relaunch may try again without a warning.
+    else if (result.reason === 'storage' || result.reason === 'ended') {
+      confirmed = false
+      outcome = 'ended'
+      await operator.flush()
+      return false
+    }
+    return result.ok
+  }
+
+  // Stop closes the frontend and Mac session, flushes the journal, then releases it.
+  // A pending attempt keeps its warning for the next process.
+  function close() {
+    closed = true
+    return closing ??= (async () => {
+      const result = await operator.stop().catch(() => null)
+      await operator.flush()
+      store.close()
+      if (!result?.ok) throw Error('Shutdown incomplete')
+    })()
+  }
+
+  return Object.freeze({ page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close })
+}

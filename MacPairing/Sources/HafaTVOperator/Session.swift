@@ -119,7 +119,7 @@ public final class OperatorSession: ObservableObject {
             if machine.state == .warning {
                 // The journal kept an unresolved dispatch. Never start past it.
                 notice = .recoveredWarning
-            } else {
+            } else if machine.state == .idle {
                 write(.start, pressedAt: start)
             }
         case .overflow:

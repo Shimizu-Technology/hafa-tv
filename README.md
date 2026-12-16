@@ -111,3 +111,17 @@ Use `swift test --package-path MacPairing` and `node --test` for offline coverag
 ### Mac pairing preview
 
 The [separate pairing preview](MacPairing/README.md#pairing-preview) keeps discovery and pairing disabled in the packaged app. Its synthetic tests cover the handoff from verified TV selection to the rehearsal and shutdown before Forget. The default rehearsal remains independent of pairing.
+
+### Jellyfin confirmation rehearsal
+
+The integrated test runs the Swift operator session and Node child over private pipes with a simulated viewer and frontend. Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter ConfirmEndToEndTests` on macOS with Node 22.13 or later. Run `node --test` for the host tests, including abrupt child exit and recovery.
+
+`integratedTrial` accepts the same injected fixtures as `integratedHost` and owns the supplied journal through close. It enables only Jellyfin. A blocked preflight reports failure before Start. A recovered warning stays in the journal if preflight fails. Reopen with a ready frontend to acknowledge it.
+
+After a signed choice, the host sends `confirmingJellyfin`. The local operator must explicitly send `confirmJellyfin` for that revision. The host accepts it only for the pending attempt and strictly before ten seconds from simulated dispatch. The Mac countdown starts on receipt and may lag the host. A late response leaves a warning. Acknowledgment clears the warning and requires a separate action to open another screen.
+
+Only the test fixture selects this integrated path. The packaged operator continues to use the standalone rehearsal. A simulated confirmation gives no credit for a physical launch, sign-in or playback.
+
+Match and Confirm wait for the journal write before publishing success. During that delay, the viewer can keep the session alive but cannot submit a tile. A failed final write ends the session and leaves the previous pending record for recovery. If an opening fails before dispatch and cleanup succeeds, use Relaunch to make a new attempt. Even when the screen still says Session ended, each attempt consumes its own revision.
+
+Keep the journal on a local filesystem that supports hard links. Leave `recovery.previous` in place if present. Before clearing an attempt or warning, the journal links the current unresolved record there and syncs the directory. A current warning supersedes any older link. If only the link holds the warning, a retry keeps it intact. It removes the link only after syncing the replacement. If that sync fails, restart recovers the warning even when `recovery.json` already looks clear. A power loss just after link removal can bring back an extra warning requiring acknowledgment.

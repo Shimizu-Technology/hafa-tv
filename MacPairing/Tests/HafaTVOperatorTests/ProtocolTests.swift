@@ -24,6 +24,7 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
         #"{"revision":1e2,"state":"idle"}"#, #"{"revision":-1,"state":"idle"}"#,
         #"{"revision":"1","state":"idle"}"#, #"{"revision":9007199254740993,"state":"idle"}"#,
         #"{"revision":1,"state":"Idle"}"#, #"{"revision":1,"state":"launching"}"#,
+        #"{"revision":1,"state":"ConfirmingJellyfin"}"#, #"{"revision":1,"state":"ConfirmedJellyfin"}"#,
         #"{"revision":1,"state":"comparing"}"#, #"{"revision":1,"state":"selected"}"#,
         #"{"revision":1,"state":"comparing","comparison":"0123456789AB"}"#,
         #"{"revision":1,"state":"comparing","comparison":"0123456789a"}"#,
@@ -39,6 +40,13 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
         #"{"revision":1,"state":"idle","message":"hello"}"#,
         #"{"revision":1,"state":"active","comparison":"0123456789ab"}"#,
         #"{"revision":1,"state":"active","tile":"Jellyfin"}"#,
+        #"{"revision":1,"state":"confirmingJellyfin","tile":"Jellyfin"}"#,
+        #"{"revision":1,"state":"confirmingJellyfin","comparison":"0123456789ab"}"#,
+        #"{"revision":1,"state":"confirmingJellyfin","attempt":"a-1"}"#,
+        #"{"revision":1,"state":"confirmingJellyfin","deadline":10000}"#,
+        #"{"revision":1,"state":"confirmedJellyfin","tile":"Jellyfin"}"#,
+        #"{"revision":1,"state":"confirmedJellyfin","comparison":"0123456789ab"}"#,
+        #"{"revision":1,"state":"confirmedJellyfin","id":"j-1"}"#,
         #"{"revision":1,"state":"selected","tile":"jellyfin"}"#,
         #"{"revision":1,"state":"selected","tile":"Example"}"#,
         #"{"revision":1,"state":"selected","tile":7}"#,
@@ -56,4 +64,6 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
         let object = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
         #expect(Set(object.keys) == ["action", "revision"])
     }
+    #expect(String(decoding: OperatorAction.confirmJellyfin.line(revision: 4), as: UTF8.self)
+            == "{\"action\":\"confirmJellyfin\",\"revision\":4}\n")
 }
