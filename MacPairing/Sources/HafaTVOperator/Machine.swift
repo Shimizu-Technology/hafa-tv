@@ -105,7 +105,9 @@ public struct OperatorMachine: Sendable {
                 throw .unsolicited
             }
         case .pageEnded:
-            guard supervised, state == .active else { throw .unsolicited }
+            // A durable Match can outlive the page without granting tile access.
+            guard supervised, state == .active || (state == .comparing && savingMatch &&
+                matchedRevision == event?.revision) else { throw .unsolicited }
             // Passive Home detection can arrive while our Relaunch is in flight.
             // Keep its original deadline and wait for the actual opening reply.
             if awaitingGrant {

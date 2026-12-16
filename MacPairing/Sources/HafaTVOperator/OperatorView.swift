@@ -365,7 +365,10 @@ struct Copy {
         case (_, .ended?) where session.machine.launch == .notSent:
             (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
                 "The simulated request was never sent, so nothing opened. Check the setup, then press Relaunch.")
-        case (_, .pageEnded?), (_, .ended?):
+        case (_, .pageEnded?):
+            (symbol, tint, headline, detail) = ("checkmark.circle", .secondary, "Screen matched, session ended",
+                "The old screen can no longer submit choices. Press Home, then Relaunch for a fresh screen.")
+        case (_, .ended?):
             (symbol, tint, headline, detail) = ("moon", .secondary, "Session ended",
                 "The old screen can no longer submit choices. Press Home on the remote, then Relaunch for a fresh screen.")
         case (_, .failed?):

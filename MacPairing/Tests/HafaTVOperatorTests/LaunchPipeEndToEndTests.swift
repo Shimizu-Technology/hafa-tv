@@ -26,8 +26,9 @@ struct LaunchPipeEndToEndTests {
         }
     }
 
-    @Test @MainActor func timelyMatchSettlesAfterCutoff() async throws {
-        try await withLaunchHome(.focused) { home in
+    @Test(arguments: [LaunchFixture.focused, .lost])
+    @MainActor func timelyMatchSettlesAfterCutoff(_ mode: LaunchFixture) async throws {
+        try await withLaunchHome(mode) { home in
             try await withLaunchPipe(home) { pipe in
                 _ = try await pipe.launchPending(call: 1)
                 try pipe.launch.reply(.accepted, to: 1)
@@ -37,8 +38,16 @@ struct LaunchPipeEndToEndTests {
                 pipe.clock.advance(.milliseconds(51))
                 pipe.session.tick()
                 #expect(!pipe.session.allows(.match) && !pipe.session.allows(.relaunch))
-                _ = try await pipe.waitFor("active")
+                _ = try await pipe.waitFor(mode == .lost ? "pageEnded" : "active")
                 #expect(try !hasUnresolvedLaunch(home))
+                if mode == .lost {
+                    #expect(!pipe.host.events.contains { $0.state == .active || $0.state == .warning })
+                    #expect(pipe.session.notice == nil && pipe.session.allows(.relaunch))
+                    #expect(pipe.launch.calls == 1)
+                    pipe.session.perform(.relaunch)
+                    let second = try await pipe.launchPending(call: 2)
+                    try await pipe.acceptAndMatch(second, call: 2)
+                }
             }
         }
     }
@@ -270,7 +279,7 @@ struct LaunchPipeEndToEndTests {
 }
 
 enum LaunchFixture: String {
-    case focused, home, waiting, legacy, pregrant, stalled
+    case focused, home, lost, waiting, legacy, pregrant, stalled
     case nodeCutoff = "node-cutoff"
 }
 

@@ -156,6 +156,10 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(#"{"revision":2,"state":"launchPending"}"#), at: at(9999)) }
     try m.receive(line(#"{"revision":2,"state":"comparing","comparison":"a1b2c3d4e5f6"}"#), at: at(9999))
     #expect(m.launch == .accepted && m.unresolvedLaunch && m.openingTimedOut(at: at(10000)))
+    // Losing a page cannot stand in for an explicit Match.
+    #expect(throws: ProtocolViolation.unsolicited) {
+        try m.receive(line(#"{"revision":3,"state":"pageEnded"}"#), at: at(9999))
+    }
     let afterPage = m.report(.launchAccepted, at: at(9999))
     #expect(!m.allows(.match, at: at(9999)) && afterPage == nil)
 }

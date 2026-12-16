@@ -37,7 +37,7 @@ function wire(revision, snap) {
 
 export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
   let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
-  let homeRevision = null
+  let homeRevision = null, lastLine = null
   let finish
   const done = new Promise(resolve => { finish = resolve })
 
@@ -46,7 +46,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   }
 
   // A transition gets the next revision. A refused action repeats the current line unchanged.
-  function publish(repeat = false, relaunch = false) {
+  function publish(repeat = false, { relaunch = false, matched = false } = {}) {
     // Start and Relaunch install a pending attempt before its journal write.
     // The page cannot enroll until the action has actually returned.
     if (closing || busy) return
@@ -59,23 +59,29 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
       // Distinguish it from the terminal result of a new opening.
       homeRevision = trial.grantLaunch && !relaunch && last === '{"state":"active"}' &&
         key === '{"state":"ended"}' ? revision : null
-      const line = wire(revision + 1, homeRevision === null ? snap : { state: 'pageEnded' })
+      // Match committed while the page expired. Report both facts without
+      // accepting a Relaunch at the old comparison revision.
+      const lostAfterMatch = trial.grantLaunch && matched && key === '{"state":"ended"}'
+      const line = wire(revision + 1, homeRevision !== null || lostAfterMatch ? { state: 'pageEnded' } : snap)
       if (!line) return close(1)
       // Only act() can grant a launch, never a timer or refusal echo.
       if (snap.state === 'launchPending') return close(1)
       revision++
       last = key
+      lastLine = line
       return write(line)
     }
-    if (repeat) write(wire(revision, homeRevision === null ? snap : { state: 'pageEnded' }))
+    if (repeat) write(lastLine)
   }
 
   async function act(action) {
     busy = true
+    let matched = false
     try {
-      const opened = await trial.line(action)
+      const accepted = await trial.line(action)
+      matched = action === 'match' && accepted
       if (closing) return
-      if (opened && trial.grantLaunch && (action === 'start' || action === 'relaunch')) {
+      if (accepted && trial.grantLaunch && (action === 'start' || action === 'relaunch')) {
         const snap = trial.snapshot()
         if (snap.state === 'launchPending') {
           const line = wire(revision + 1, snap)
@@ -85,6 +91,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
             homeRevision = null
             revision++
             last = JSON.stringify(snap)
+            lastLine = line
             output.write(line)
             return
           }
@@ -94,7 +101,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
         await trial.flushOpening()
       }
     } catch { return close(1) } finally { busy = false }
-    publish(true, action === 'relaunch')
+    publish(true, { relaunch: action === 'relaunch', matched })
   }
 
   function receive(text) {

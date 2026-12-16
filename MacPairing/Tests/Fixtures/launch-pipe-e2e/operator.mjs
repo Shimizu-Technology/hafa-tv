@@ -11,7 +11,7 @@ import { channel } from '../../../../operator.mjs'
 
 const { HOME, NAME } = process.env
 const fixture = HOME && isAbsolute(HOME) &&
-  /^hafatv-launch-pipe-(focused|home|waiting|node-cutoff|stalled|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
+  /^hafatv-launch-pipe-(focused|home|lost|waiting|node-cutoff|stalled|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
 assert(fixture && NAME === 'launcher.example.test')
 const mode = fixture[1]
 const factory = mode === 'legacy' ? trials.integratedHandoffTrial : trials.supervisedHandoffTrial
@@ -34,6 +34,7 @@ const store = {
   get closed() { return disk.closed },
   async save(value) {
     if (mode === 'stalled' && committed?.unresolved && !value.unresolved) await cleanup.promise
+    if (mode === 'lost' && now === 9999 && !value.unresolved) now = 10001
     await disk.save(value)
     committed = structuredClone(value)
     // Expire only the first opening, once its reservation is on disk.
@@ -89,7 +90,9 @@ async function observe({ state, revision }) {
     assert.equal(committed?.unresolved?.reason, 'pending')
     assert.equal(committed.unresolved.target, 'launcher')
     if (mode !== 'waiting') {
+      if (mode === 'lost' && now === 0) now = 1001
       await focus()
+      if (mode === 'lost' && now === 1001) now = 9999
       assert.deepEqual(trial.snapshot(), { state: 'launchPending' })
     }
   } else if (state === 'waiting' && (mode === 'waiting' || mode === 'legacy')) {
@@ -97,7 +100,7 @@ async function observe({ state, revision }) {
   } else if (state === 'active' && mode === 'home' && now === 0) {
     now = 9000
     session.tick()
-  } else if (state === 'ended') {
+  } else if (state === 'ended' || state === 'pageEnded') {
     assert.equal(committed?.unresolved, null)
     assert.equal(trial.page.begin(), null)
     if (page) assert.equal(await trial.page.submit(page.packet('pulse')), null)
