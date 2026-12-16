@@ -1,0 +1,103 @@
+import Foundation
+import Testing
+@testable import HafaTVOperator
+
+private let synthetic = ["LOCAL": "192.0.2.10", "TV": "192.0.2.20", "NAME": "launcher.example.test",
+                         "CERT": "/synthetic/cert.pem", "KEY": "/synthetic/key.pem", "HOME": "/synthetic/home"]
+
+/// A disposable folder with a shell script standing in for node and operator.mjs.
+private func fixture(_ body: String) throws -> (URL, HostConfiguration) {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hafatv-op-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let script = folder.appendingPathComponent("operator.mjs")
+    try Data(body.utf8).write(to: script)
+    var environment = synthetic
+    environment["PATH"] = "/usr/bin:/bin"
+    environment["SECRET_SHOULD_NOT_PASS"] = "x"
+    return (folder, try HostConfiguration(node: "/bin/sh", script: script.path, from: environment))
+}
+
+private func collect(_ stream: AsyncStream<HostOutput>) async -> [HostOutput] {
+    var all: [HostOutput] = []
+    for await output in stream { all.append(output) }
+    return all
+}
+
+@Test func configurationIsStrict() throws {
+    let (folder, good) = try fixture("")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    #expect(good.environment == synthetic)
+    let script = good.script.path
+    for (node, path) in [("sh", script), ("/bin/sh", "operator.mjs"), ("/bin/../bin/sh", script),
+                         ("/bin/sh", folder.path + "/./operator.mjs"), ("/bin/sh/", script),
+                         ("/bin", script), ("/etc/hosts", script), ("/bin/sh", folder.path),
+                         ("/bin/sh", folder.appendingPathComponent("other.mjs").path)] {
+        #expect(throws: ConfigurationError.invalidPath, "\(node) \(path)") {
+            try HostConfiguration(node: node, script: path, from: synthetic)
+        }
+    }
+    for key in HostConfiguration.inherited {
+        var missing = synthetic
+        missing[key] = ""
+        #expect(throws: ConfigurationError.missingEnvironment) {
+            try HostConfiguration(node: "/bin/sh", script: script, from: missing)
+        }
+    }
+    #expect(throws: ConfigurationError.missing) {
+        try HostConfiguration.packaged(bundle: Bundle(for: BundleMarker.self), environment: synthetic)
+    }
+}
+
+private final class BundleMarker {}
+
+@Test func childGetsOnlyTheInheritedEnvironmentAndLineIO() async throws {
+    let (folder, configuration) = try fixture("""
+    /usr/bin/env | /usr/bin/sort
+    echo "cwd=$(pwd -P)"
+    while read -r line; do echo "got $line"; done
+    """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let host = HostProcess(configuration)
+    let stream = try host.launch()
+    #expect(throws: (any Error).self) { try host.launch() }
+    #expect(host.send(OperatorAction.start.line(revision: 0)))
+    await host.close()
+    let lines = await collect(stream).compactMap { output -> String? in
+        if case .line(let data) = output { return String(decoding: data, as: UTF8.self) }
+        return nil
+    }
+    let environment = lines.filter { $0.contains("=") && !$0.hasPrefix("cwd=") && !$0.hasPrefix("got ") }
+    let keys = Set(environment.map { String($0.prefix { $0 != "=" }) })
+    // /bin/sh adds PWD, SHLVL and _ itself. Nothing from this process leaks through.
+    #expect(keys.subtracting(["PWD", "SHLVL", "_"]) == Set(HostConfiguration.inherited))
+    #expect(!lines.contains { $0.contains("SECRET_SHOULD_NOT_PASS") || $0.hasPrefix("PATH=") })
+    #expect(lines.contains { $0.hasPrefix("cwd=/") && $0.hasSuffix("/" + folder.lastPathComponent) })
+    #expect(lines.contains("got {\"action\":\"start\",\"revision\":0}"))
+    #expect(!host.send(OperatorAction.stop.line(revision: 0)))
+}
+
+@Test func closeTerminatesAChildThatIgnoresEOFAndTERM() async throws {
+    let (folder, configuration) = try fixture("trap '' TERM; echo ready; while :; do /bin/sleep 0.1; done")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let host = HostProcess(configuration)
+    let stream = try host.launch()
+    let started = ContinuousClock.now
+    var iterator = stream.makeAsyncIterator()
+    #expect(await iterator.next() == .line(Data("ready".utf8)))
+    await host.close()
+    #expect(ContinuousClock.now - started < .seconds(8))
+    var rest: [HostOutput] = []
+    while let next = await iterator.next() { rest.append(next) }
+    #expect(rest.last == .closed)
+    await host.close()
+}
+
+@Test func lineReaderBoundsInput() async {
+    let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
+    let reader = LineReader(continuation)
+    #expect(reader.consume(Data("{\"a\":".utf8)))
+    #expect(reader.consume(Data("1}\n{\"b\"".utf8)))
+    #expect(!reader.consume(Data(repeating: 0x41, count: HostEvent.lineLimit)))
+    #expect(!reader.consume(Data("\n".utf8)))
+    #expect(await collect(stream) == [.line(Data("{\"a\":1}".utf8)), .overflow])
+}

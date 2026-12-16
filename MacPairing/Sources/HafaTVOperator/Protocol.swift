@@ -1,0 +1,96 @@
+import Foundation
+
+/// Private stdin/stdout JSON lines between this Mac app and operator.mjs. Nothing else crosses.
+public enum HostState: String, Sendable, CaseIterable {
+    case idle, waiting, comparing, active, selected, warning, acknowledged, ended, failed
+}
+
+public enum OperatorAction: String, Sendable, CaseIterable {
+    case start, relaunch, match, acknowledge, stop
+}
+
+public enum Tile: String, Sendable, CaseIterable {
+    case jellyfin = "Jellyfin", youTube = "YouTube", disney = "Disney+", netflix = "Netflix"
+    case hulu = "Hulu", spotify = "Spotify", peacock = "Peacock"
+}
+
+/// Only fixed text derived from these cases reaches the operator. Child output is never shown.
+public enum ProtocolViolation: Error, Equatable, Sendable {
+    case malformed, unexpectedField, revision, unsolicited, overflow
+}
+
+/// Twelve lowercase hex characters, shown as three groups of four.
+public struct Comparison: Equatable, Sendable {
+    public let value: String
+
+    init(_ value: String) throws(ProtocolViolation) {
+        guard value.utf8.count == 12,
+              value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw .malformed
+        }
+        self.value = value
+    }
+
+    public var groups: [String] {
+        stride(from: 0, to: 12, by: 4).map { start in
+            let chars = Array(value)
+            return String(chars[start..<start + 4])
+        }
+    }
+}
+
+public struct HostEvent: Equatable, Sendable {
+    public let revision: Int
+    public let state: HostState
+    public let comparison: Comparison?
+    public let tile: Tile?
+
+    public static let lineLimit = 160
+    static let maxRevision = 1 << 53
+
+    /// Strict parse. Any unknown key, type, value or extra field is a violation.
+    public init(line: Data) throws(ProtocolViolation) {
+        guard !line.isEmpty, line.count <= Self.lineLimit,
+              line.allSatisfy({ (0x20...0x7e).contains($0) }) else { throw .malformed }
+        let object: Any
+        do { object = try JSONSerialization.jsonObject(with: line) }
+        catch { throw .malformed }
+        guard let fields = object as? [String: Any] else { throw .malformed }
+        guard Set(fields.keys).isSubset(of: ["revision", "state", "comparison", "tile"]) else {
+            throw .unexpectedField
+        }
+        guard let number = fields["revision"] as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(), !CFNumberIsFloatType(number),
+              number.int64Value >= 0, number.int64Value <= Self.maxRevision else { throw .malformed }
+        guard let name = fields["state"] as? String, let state = HostState(rawValue: name) else {
+            throw .malformed
+        }
+        var comparison: Comparison?
+        if let raw = fields["comparison"] {
+            guard state == .comparing, let text = raw as? String else { throw .unexpectedField }
+            comparison = try Comparison(text)
+        } else if state == .comparing {
+            throw .malformed
+        }
+        var tile: Tile?
+        if let raw = fields["tile"] {
+            guard state == .selected, let text = raw as? String, let named = Tile(rawValue: text) else {
+                throw .unexpectedField
+            }
+            tile = named
+        } else if state == .selected {
+            throw .malformed
+        }
+        self.revision = Int(number.int64Value)
+        self.state = state
+        self.comparison = comparison
+        self.tile = tile
+    }
+}
+
+extension OperatorAction {
+    /// Fixed key order and no free text. The newline terminates the record.
+    public func line(revision: Int) -> Data {
+        Data("{\"action\":\"\(rawValue)\",\"revision\":\(revision)}\n".utf8)
+    }
+}

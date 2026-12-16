@@ -1,0 +1,189 @@
+import Darwin
+import Foundation
+
+public enum ConfigurationError: Error, Equatable, Sendable {
+    case missing, invalidPath, missingEnvironment
+}
+
+/// Trusted paths come from packaging, never from the operator or the page.
+public struct HostConfiguration: Equatable, Sendable {
+    public static let inherited = ["LOCAL", "TV", "NAME", "CERT", "KEY", "HOME"]
+    public static let nodeKey = "HafaTVNodePath"
+
+    public let node: URL
+    public let script: URL
+    public let environment: [String: String]
+
+    public init(node: String, script: String, from environment: [String: String]) throws(ConfigurationError) {
+        let node = try Self.file(node)
+        let script = try Self.file(script)
+        guard script.lastPathComponent == "operator.mjs",
+              FileManager.default.isExecutableFile(atPath: node.path) else { throw .invalidPath }
+        var selected: [String: String] = [:]
+        for key in Self.inherited {
+            guard let value = environment[key], !value.isEmpty, value.utf8.count <= 4096,
+                  !value.utf8.contains(0) else { throw .missingEnvironment }
+            selected[key] = value
+        }
+        self.node = node
+        self.script = script
+        self.environment = selected
+    }
+
+    init(node: URL, script: URL, environment: [String: String]) {
+        self.node = node
+        self.script = script
+        self.environment = environment
+    }
+
+    public static func packaged(bundle: Bundle = .main,
+                                environment: [String: String] = ProcessInfo.processInfo.environment)
+        throws(ConfigurationError) -> HostConfiguration {
+        guard let node = bundle.object(forInfoDictionaryKey: nodeKey) as? String,
+              let script = bundle.url(forResource: "operator", withExtension: "mjs")?.path else { throw .missing }
+        return try HostConfiguration(node: node, script: script, from: environment)
+    }
+
+    /// Absolute, already normalized and a regular file after resolving symlinks.
+    private static func file(_ path: String) throws(ConfigurationError) -> URL {
+        guard path.hasPrefix("/"), !path.hasSuffix("/"),
+              URL(fileURLWithPath: path).standardizedFileURL.path == path else { throw .invalidPath }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &directory),
+              !directory.boolValue else { throw .invalidPath }
+        return resolved
+    }
+}
+
+public enum HostOutput: Equatable, Sendable {
+    case line(Data)
+    case overflow
+    case closed
+}
+
+/// The session talks to operator.mjs only through this seam.
+public protocol HostChannel: AnyObject, Sendable {
+    func launch() throws -> AsyncStream<HostOutput>
+    /// False when the host can no longer receive. Never retried.
+    func send(_ line: Data) -> Bool
+    /// Idempotent. Closes stdin, then terminates the child if it outlives the grace period.
+    func close() async
+}
+
+public final class HostProcess: HostChannel, @unchecked Sendable {
+    public static let grace = Duration.seconds(2)
+
+    private let configuration: HostConfiguration
+    private let lock = NSLock()
+    private var process: Process?
+    private var input: FileHandle?
+    private var launched = false
+
+    public init(_ configuration: HostConfiguration) {
+        self.configuration = configuration
+    }
+
+    public func launch() throws -> AsyncStream<HostOutput> {
+        try lock.withLock {
+            guard !launched else { throw ConfigurationError.invalidPath }
+            launched = true
+            // A write after the child exits must fail, not end this app.
+            signal(SIGPIPE, SIG_IGN)
+            let child = Process()
+            child.executableURL = configuration.node
+            child.arguments = [configuration.script.path]
+            child.environment = configuration.environment
+            child.currentDirectoryURL = configuration.script.deletingLastPathComponent()
+            let stdin = Pipe(), stdout = Pipe()
+            child.standardInput = stdin
+            child.standardOutput = stdout
+            // Diagnostics never reach the operator window or a log.
+            child.standardError = FileHandle.nullDevice
+            let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
+            let reader = LineReader(continuation)
+            stdout.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if !reader.consume(chunk) { handle.readabilityHandler = nil }
+            }
+            do { try child.run() }
+            catch {
+                stdout.fileHandleForReading.readabilityHandler = nil
+                continuation.finish()
+                throw error
+            }
+            process = child
+            input = stdin.fileHandleForWriting
+            return stream
+        }
+    }
+
+    public func send(_ line: Data) -> Bool {
+        lock.withLock {
+            guard let input, process?.isRunning == true else { return false }
+            do { try input.write(contentsOf: line); return true }
+            catch { return false }
+        }
+    }
+
+    public func close() async {
+        let child: Process? = lock.withLock {
+            try? input?.close()
+            input = nil
+            defer { process = nil }
+            return process
+        }
+        guard let child else { return }
+        if await exited(child, within: Self.grace) { return }
+        child.terminate()
+        if await exited(child, within: Self.grace) { return }
+        kill(child.processIdentifier, SIGKILL)
+        _ = await exited(child, within: Self.grace)
+    }
+
+    private func exited(_ child: Process, within limit: Duration) async -> Bool {
+        let end = ContinuousClock.now + limit
+        while child.isRunning {
+            guard ContinuousClock.now < end else { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return true
+    }
+}
+
+/// Splits stdout into bounded lines. An overlong line ends the stream.
+final class LineReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var done = false
+    private let continuation: AsyncStream<HostOutput>.Continuation
+
+    init(_ continuation: AsyncStream<HostOutput>.Continuation) {
+        self.continuation = continuation
+    }
+
+    /// Returns false once the stream has finished.
+    func consume(_ chunk: Data) -> Bool {
+        lock.withLock {
+            guard !done else { return false }
+            guard !chunk.isEmpty else { return finish(.closed) }
+            buffer.append(chunk)
+            while let end = buffer.firstIndex(of: 0x0a) {
+                let line = Data(buffer[buffer.startIndex..<end])
+                buffer = Data(buffer[buffer.index(after: end)...])
+                guard line.count <= HostEvent.lineLimit else { return finish(.overflow) }
+                continuation.yield(.line(line))
+            }
+            guard buffer.count <= HostEvent.lineLimit else { return finish(.overflow) }
+            return true
+        }
+    }
+
+    private func finish(_ last: HostOutput) -> Bool {
+        done = true
+        buffer = Data()
+        continuation.yield(last)
+        continuation.finish()
+        return false
+    }
+}

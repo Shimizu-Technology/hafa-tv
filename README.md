@@ -93,3 +93,17 @@ It uses its own private recovery journal under Application Support/Hafa TV/Simul
 `integratedHost` in `integrated-host.mjs` joins the signed grid, recovery journal and Jellyfin lifecycle with injected Mac and frontend fixtures. Run `node --test integrated-host.test.mjs` for three simulated Home and Relaunch cycles, native readbacks and interrupted choices.
 
 Call `operator.prepare()` before Start. Pass only `page` to the grid handler. Drive `operator.tick()` from the simulator and keep match, confirmation and recovery local. A changed Mac session or firmware ends the host. Await Stop, exit or Forget before releasing the journal. A new session needs a fresh host. This simulation sends no TV commands and cannot count as physical playback evidence.
+
+### Mac operator window for the signed rehearsal
+
+Build locally on macOS 13 or later with Swift 6 and Node 22.13 or later. Run `MacPairing/build-operator.sh` from the repository root. The last line gives the executable path inside a new ad hoc signed app bundle. Keep the local Node installation in place. This build has no distribution signature, pairing access or TV launch commands.
+
+Open the printed executable from a trusted terminal with the same private runtime settings as the HTTPS rehearsal (`LOCAL`, `TV`, `NAME`, `CERT`, `KEY` and `HOME`). CERT and KEY are file paths. Keep their values outside the repo. The bundle contains the rehearsal scripts and records the Node executable path. It includes no household settings or certificates. Opening the app alone starts no listener.
+
+1. Return to Vizio Home first. Have the separately authorized display launch ready. Start begins the ten-second window and opens the local rehearsal listener. Open the launcher only once the Mac says “Waiting for the TV screen”. The operator app cannot load a page on the TV by itself.
+2. Compare all three groups on the Mac and the TV while Jellyfin is focused. Click Match only if they agree. A mismatch, timeout or missing screen means Stop and Home. An unresolved warning requires a separate acknowledgment after checking the screen.
+3. Choose a tile once. The window shows a simulated selection. Use Home and Relaunch for a new comparison. Stop or quit to close the child and listener.
+
+The Swift window exchanges revisioned messages with `operator.mjs` over private pipes. The child rejects outdated input and can repeat the unchanged state. The Mac ignores exact repeats and stops on conflicting revisions. Neither comparison approval nor acknowledgment is exposed over HTTP. The simulation journal is shared with the terminal rehearsal, so run only one at a time.
+
+Use `swift test --package-path MacPairing` and `node --test` for offline coverage. Physical display, timing, accessibility and remote input still need an integrated test.

@@ -1,0 +1,170 @@
+// Private child adapter for the Mac operator app. Simulation only: no TV transport or launch commands.
+// The Mac owns stdin and stdout. Operator actions never arrive over HTTP.
+import { createServer } from 'node:https'
+import { pathToFileURL } from 'node:url'
+import { ORDER } from './destination.mjs'
+import { gridHandler } from './proof.mjs'
+import { rehearsal, settings, privateJournal } from './rehearsal.mjs'
+
+export const LINE = 128
+const ACTIONS = new Set(['start', 'relaunch', 'match', 'acknowledge', 'stop'])
+const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'warning',
+  'acknowledged', 'ended', 'failed'])
+const quiet = () => {}
+
+// Mac input: exactly {"action":..., "revision":n}. Anything else is malformed.
+export function parse(text) {
+  if (!/^[\x20-\x7e]+$/.test(text)) return null
+  let value
+  try { value = JSON.parse(text) } catch { return null }
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).sort().join() !== 'action,revision' ||
+      !ACTIONS.has(value.action) || !Number.isSafeInteger(value.revision) || value.revision < 0) return null
+  return { action: value.action, revision: value.revision }
+}
+
+// Only the fixed vocabulary leaves this process. An unexpected snapshot ends the channel.
+function wire(revision, snap) {
+  const keys = Object.keys(snap).sort().join()
+  if (!STATES.has(snap.state)) return null
+  if (snap.state === 'comparing' ? keys !== 'comparison,state' || !/^[0-9a-f]{12}$/.test(snap.comparison) :
+      snap.state === 'selected' ? keys !== 'state,tile' || !ORDER.includes(snap.tile) : keys !== 'state') return null
+  return JSON.stringify({ revision, ...snap }) + '\n'
+}
+
+export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
+  let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
+  let finish
+  const done = new Promise(resolve => { finish = resolve })
+
+  function write(line) {
+    if (output.writable && !output.destroyed) output.write(line)
+  }
+
+  // A transition gets the next revision. A refused action repeats the current line unchanged.
+  function publish(repeat = false) {
+    // Start and Relaunch install a pending attempt before its journal write.
+    // The page cannot enroll until the action has actually returned.
+    if (closing || busy) return
+    const snap = trial.snapshot()
+    const key = JSON.stringify(snap)
+    if (key !== last) {
+      const line = wire(revision + 1, snap)
+      if (!line) return close(1)
+      revision++
+      last = key
+      return write(line)
+    }
+    if (repeat) write(wire(revision, snap))
+  }
+
+  async function act(action) {
+    busy = true
+    try { await trial.line(action) } catch { return close(1) } finally { busy = false }
+    publish(true)
+  }
+
+  function receive(text) {
+    if (closing) return
+    const message = parse(text)
+    if (!message) return close(1)
+    if (message.action === 'stop') return close(0)
+    // One action at a time and only for the state the Mac last saw. Nothing is queued.
+    // Focus and expiry can arrive between timer ticks. Publish the change
+    // instead of applying the previous screen's action to an unseen state.
+    if (busy) return
+    if (message.revision !== revision || JSON.stringify(trial.snapshot()) !== last) {
+      return publish(true)
+    }
+    act(message.action)
+  }
+
+  function data(chunk) {
+    if (closing) return
+    buffer = Buffer.concat([buffer, chunk])
+    let end
+    while (!closing && (end = buffer.indexOf(0x0a)) !== -1) {
+      if (end > LINE) return close(1)
+      const text = buffer.subarray(0, end).toString('latin1')
+      buffer = buffer.subarray(end + 1)
+      receive(text)
+    }
+    if (!closing && buffer.length > LINE) close(1)
+  }
+
+  // Stop, EOF and errors all end the session, close listeners and release the journal.
+  function close(code) {
+    if (closing) return closing
+    closing = (async () => {
+      cancel(timer)
+      input.off('data', data)
+      buffer = Buffer.alloc(0)
+      try { shutdown() } catch { code = 1 }
+      try { await trial.close() } catch { code = 1 }
+      write(JSON.stringify({ revision: revision + 1, state: 'ended' }) + '\n')
+      revision++
+      if (!output.destroyed) output.end()
+      input.destroy()
+      finish(code)
+      return code
+    })()
+    return closing
+  }
+
+  const fail = () => close(1)
+  input.on('data', data)
+  input.once('end', () => close(0))
+  input.once('error', fail)
+  output.once('error', fail)
+  // Node owns expiry. The Mac countdown is display only.
+  const timer = schedule(() => publish(), 200)
+  publish()
+  return { done, stop: () => close(0), tick: () => publish() }
+}
+
+// HTTP tracking begins after TLS. Own the raw sockets from acceptance so even
+// an unfinished handshake is torn down before the child reports shutdown.
+export function trackConnections(server) {
+  const sockets = new Set()
+  let stopped = false
+  server.on('connection', socket => {
+    if (stopped) return socket.destroy()
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+  })
+  return () => {
+    if (stopped) return
+    stopped = true
+    server.close()
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+  }
+}
+
+async function main() {
+  const { local, tv, host, origin, tls } = settings(process.env)
+  const store = privateJournal()
+  const trial = await rehearsal({ origin, store, report: quiet })
+  // The handler's reports can include the comparison. Nothing from it reaches stdout or stderr.
+  const server = createServer(tls, gridHandler(host, tv, trial.page, quiet))
+  const shutdown = trackConnections(server)
+  let session
+  const unavailable = () => {
+    process.exitCode = 1
+    if (session) return session.stop()
+    shutdown()
+    trial.close().catch(quiet)
+  }
+  server.once('error', unavailable)
+  server.listen(8754, local, () => {
+    session = channel({ trial, input: process.stdin, output: process.stdout, shutdown })
+    session.done.then(code => { if (code) process.exitCode = 1 })
+    process.once('SIGINT', session.stop)
+    process.once('SIGTERM', session.stop)
+    setTimeout(session.stop, 900000).unref()
+  })
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => { console.error('Check simulation settings and journal ownership.'); process.exitCode = 1 })
+}
