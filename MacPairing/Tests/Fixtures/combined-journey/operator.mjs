@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { basename, isAbsolute } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, isAbsolute, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { supervisedHandoffTrial } from '../../../../integrated-trial.mjs'
 import { journal } from '../../../../journal.mjs'
@@ -21,9 +22,13 @@ frontend.listen = (_port, _address, done) => { frontend.listening = true; done()
 frontend.close = done => { frontend.listening = false; done() }
 frontend.closeAllConnections = () => {}
 
+const store = journal(HOME)
+const replayFile = join(HOME, 'synthetic-choice.json')
+const priorChild = existsSync(replayFile) ? JSON.parse(readFileSync(replayFile, 'utf8')) : null
+let sameChildReplays = 0, restartReplays = 0
 let now = 0
 const trial = await supervisedHandoffTrial({
-  origin, store: journal(HOME), now: () => now,
+  origin, store, now: () => now,
   mappings: { firmware, runtime: [{ namespace: 1, appId: 'synthetic-runtime' }],
     services: { Jellyfin: { manual: true } } },
   mac: {
@@ -77,6 +82,28 @@ async function focus() {
 
 // The viewer presses OK on Jellyfin once, then again. Only the first releases the fixed handoff.
 async function choose() {
+  // Exercise old signed choices while a fresh page can actually dispatch.
+  // Only the synthetic packet survives restart. Never persist a signing key.
+  assert(frontend.listening)
+  async function replay(packet) {
+    assert.deepEqual(trial.snapshot(), { state: 'active' })
+    let releases = 0
+    const reply = await trial.page.submit(packet, new AbortController().signal, () => {
+      releases++
+      return false
+    })
+    assert.equal(reply, null)
+    assert.equal(releases, 0)
+    assert.deepEqual(trial.snapshot(), { state: 'active' })
+  }
+  if (previous?.choice) {
+    await replay(previous.choice)
+    sameChildReplays++
+  }
+  if (priorChild) {
+    await replay(priorChild)
+    restartReplays++
+  }
   const choice = page.packet('Jellyfin')
   page.choice = choice
   let released = null
@@ -87,6 +114,7 @@ async function choose() {
     return true
   })
   assert.deepEqual(released, { state: 'jellyfinHandoff', destination: fixed })
+  writeFileSync(replayFile, JSON.stringify(choice), { mode: 0o600 })
   let duplicate = false
   assert.equal(await trial.page.submit(choice, new AbortController().signal, () => { duplicate = true; return false }), null)
   assert.equal(duplicate, false)
@@ -125,6 +153,14 @@ output.on('data', chunk => {
 const session = channel({ trial, input: process.stdin, output, shutdown: () => { closing = true } })
 session.done.then(async code => {
   await forward
+  assert.equal(frontend.listening, false)
+  assert(store.closed)
   process.exitCode = failed ? 1 : code
+  // Swift consumes this receipt after each child. EOF alone also occurs on failure.
+  process.once('exit', status => {
+    if (status === 0 && !failed && code === 0) {
+      writeFileSync(join(HOME, 'clean-exit'), JSON.stringify({ sameChildReplays, restartReplays }), { flag: 'wx' })
+    }
+  })
 })
 setTimeout(session.stop, 60_000).unref()

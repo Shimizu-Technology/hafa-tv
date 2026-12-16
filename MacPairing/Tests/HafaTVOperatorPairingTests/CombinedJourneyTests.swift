@@ -44,7 +44,7 @@ struct CombinedJourneyTests {
             #expect(journey.model.step == .idle && journey.model.notice == .stopped)
             #expect(session.phase == .stopped && session.notice == .stopped)
             try #require(await journeyUntil(JourneyRecorder.closeLimit) { host.closed })
-            try host.expectWire()
+            try host.expectWire(sameChildReplays: 2)
             #expect(try !journey.hasUnresolvedLaunch())
 
             // A fresh verified session after verified completions starts without a stale warning.
@@ -153,7 +153,7 @@ struct CombinedJourneyTests {
             #expect(warning["target"] == "Jellyfin" && warning["reason"] == "interrupted")
             if forget { try await journey.pairAgain() }
             else { try await journey.verify(expecting: ["search", "inspect", "resume"]) }
-            try await journey.recover(from: journey.model.rehearsal, after: host, calls: 1)
+            try await journey.recover(from: journey.model.rehearsal, after: host, calls: 1, restartReplays: 1)
         }
     }
 }
@@ -236,12 +236,16 @@ private struct JourneyWrite: Decodable, Equatable {
 
 /// Records both sides of the production HostProcess without replacing its framing or child.
 private final class JourneyRecorder: HostChannel, @unchecked Sendable {
+    private let receipt: URL?
     private let process: HostProcess
     private let lock = NSLock()
     private var sent: [Data] = []
     private var received: [HostOutput] = []
 
-    init(_ configuration: HostConfiguration) { process = HostProcess(configuration) }
+    init(_ configuration: HostConfiguration) {
+        receipt = configuration.environment["HOME"].map { URL(fileURLWithPath: $0).appendingPathComponent("clean-exit") }
+        process = HostProcess(configuration)
+    }
 
     func launch() throws -> AsyncStream<HostOutput> {
         let inner = try process.launch()
@@ -278,7 +282,14 @@ private final class JourneyRecorder: HostChannel, @unchecked Sendable {
     }
 
     /// Fixed keys both ways. Nothing from the pairing, endpoint or viewer crosses the pipe.
-    func expectWire() throws {
+    func expectWire(sameChildReplays: Int = 0, restartReplays: Int = 0) throws {
+        let receipt = try #require(self.receipt)
+        let data = try #require(try? Data(contentsOf: receipt), "Child did not confirm a clean exit after closing the frontend and journal")
+        try FileManager.default.removeItem(at: receipt)
+        let counts = try JSONDecoder().decode([String: Int].self, from: data)
+        #expect(counts == ["sameChildReplays": sameChildReplays, "restartReplays": restartReplays])
+        #expect(events.last?.state == .ended)
+
         for line in input {
             let fields = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
             #expect(Set(fields.keys) == ["action", "revision"])
@@ -454,7 +465,8 @@ private final class Journey {
 
     /// The recovered warning blocks every opening. Acknowledge alone sends nothing.
     /// Only a separate Start after acknowledgment receives a launch grant.
-    func recover(from session: OperatorSession?, after previous: JourneyRecorder, calls: Int) async throws {
+    func recover(from session: OperatorSession?, after previous: JourneyRecorder, calls: Int,
+                 restartReplays: Int = 0) async throws {
         let session = try #require(session)
         try start(session)
         let host = try #require(children.latest)
@@ -493,7 +505,7 @@ private final class Journey {
         await model.stop()
         #expect(session.phase == .stopped && session.notice == .stopped)
         try #require(await journeyUntil(JourneyRecorder.closeLimit) { host.closed })
-        try host.expectWire()
+        try host.expectWire(restartReplays: restartReplays)
         #expect(try !hasUnresolvedLaunch())
     }
 
