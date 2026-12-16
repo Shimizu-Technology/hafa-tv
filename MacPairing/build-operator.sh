@@ -99,7 +99,7 @@ if [[ $signing_identity == - ]]; then
 else
     codesign --sign "$signing_identity" --options runtime --timestamp=none "$app"
     requirement="identifier \"$identifier\" and anchor apple generic and certificate leaf = H\"$signing_identity\""
-    codesign --verify --strict -R "$requirement" "$app"
+    codesign --verify --strict -R "=$requirement" "$app"
 fi
 trap - EXIT INT TERM
 printf '%s\n' "$contents/MacOS/$product"

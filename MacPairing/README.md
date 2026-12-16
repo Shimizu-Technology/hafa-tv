@@ -79,7 +79,7 @@ The local release packages `Hafa TV Paired Operator.app` with bundle ID `com.shi
    ```sh
    app='/Applications/Hafa TV Paired Operator.app'
    plutil -lint "$app/Contents/Info.plist"
-   codesign --verify --strict -R "identifier \"com.shimizutechnology.hafatv.pairedoperator\" and anchor apple generic and certificate leaf = H\"$HAFATV_RELEASE_CERT_SHA1\"" "$app"
+   codesign --verify --strict -R "=identifier \"com.shimizutechnology.hafatv.pairedoperator\" and anchor apple generic and certificate leaf = H\"$HAFATV_RELEASE_CERT_SHA1\"" "$app"
    ```
 
    Opening the current build should show **Pairing is off** and require no live settings.

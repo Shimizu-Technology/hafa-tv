@@ -105,7 +105,17 @@ function verifyBundle(output, { product, name, identifier, node, paired, fixed =
 }
 
 function signingCalls(output) {
-  return output.calls.filter(([command]) => command === 'codesign').map(([, ...args]) => args)
+  const calls = output.calls.filter(([command]) => command === 'codesign').map(([, ...args]) => args)
+  // Apple's parser treats an unprefixed requirement as a file path.
+  if (process.platform === 'darwin') {
+    for (const args of calls) {
+      if (!args.includes('-R')) continue
+      const spec = args[args.indexOf('-R') + 1]
+      const parsed = spawnSync('/usr/bin/csreq', ['-r', spec, '-t'], { encoding: 'utf8' })
+      assert.equal(parsed.status, 0, parsed.stderr)
+    }
+  }
+  return calls
 }
 
 for (const { args, product, name, identifier, paired } of [
@@ -133,7 +143,7 @@ test('signed release selects the exact identity and verifies its distinct paired
   const requirement = 'identifier "' + releaseIdentifier + '" and anchor apple generic and certificate leaf = H"' + identity + '"'
   assert.deepEqual(signingCalls(output), [
     ['--sign', identity, '--options', 'runtime', '--timestamp=none', app],
-    ['--verify', '--strict', '-R', requirement, app]
+    ['--verify', '--strict', '-R', '=' + requirement, app]
   ])
   assert.equal(output.calls[0][0], 'node')
 })
@@ -148,7 +158,7 @@ test('only a separate signed fixed rehearsal ships the supervised entry and buil
   })
   assert.deepEqual(signingCalls(output), [
     ['--sign', identity, '--options', 'runtime', '--timestamp=none', app],
-    ['--verify', '--strict', '-R', 'identifier "' + identifier + '" and anchor apple generic and certificate leaf = H"' + identity + '"', app]
+    ['--verify', '--strict', '-R', '=identifier "' + identifier + '" and anchor apple generic and certificate leaf = H"' + identity + '"', app]
   ])
 })
 
