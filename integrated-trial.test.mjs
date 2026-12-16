@@ -959,3 +959,26 @@ it('failed expiry cleanup blocks Relaunch and the pending record survives restar
   assert.equal(next.last().state, 'warning')
   await next.send('stop')
 })
+
+it('one current Relaunch survives Home detection between channel ticks', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  await c.send('start')
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  const comparing = await c.send('launchAccepted')
+  const active = await c.send('match')
+  assert.equal(active.state, 'active')
+  assert.deepEqual(await c.send('relaunch', comparing.revision), active)
+  const writes = f.store.saves.length
+  f.elapse(9000) // The page stops sending pulses, but the Mac still sees active.
+  const next = await c.send('relaunch', active.revision)
+  assert.deepEqual(next, { revision: active.revision + 1, state: 'launchPending' })
+  assert.equal((await saved(dir)).kind, 'relaunch')
+  assert.equal(await v.submit('pulse'), null)
+  assert.deepEqual(await c.send('relaunch', active.revision), next)
+  assert.equal(f.store.saves.length, writes + 1)
+  await c.send('launchNotSent')
+  await c.send('stop')
+})

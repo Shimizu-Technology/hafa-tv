@@ -199,7 +199,10 @@ struct LaunchPipeEndToEndTests {
                 #expect(!pipe.session.allows(.match))
                 pipe.session.perform(.match)
                 #expect(!pipe.host.writes.contains { $0.action == "match" })
-                await pipe.session.stop()
+                // Node's clock is frozen. The Mac must end the unresolved opening itself.
+                pipe.session.tick()
+                try #require(await launchUntil { pipe.session.phase == .stopped })
+                #expect(pipe.session.notice == .launchUnresolved)
                 #expect(try hasUnresolvedLaunch(home))
             }
         }

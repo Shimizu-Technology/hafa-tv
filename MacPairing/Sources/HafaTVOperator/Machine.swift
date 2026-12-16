@@ -216,7 +216,7 @@ public struct OperatorMachine: Sendable {
         // Before a supervised grant, the host may still be clearing an unsent
         // attempt. Keep the pipe open for that outcome. receive rejects late grants.
         guard !awaitingGrant, windowKind == .opening, !clearingNonDispatch, let deadline,
-              sent?.action == .start || sent?.action == .relaunch || state == .launchPending else { return false }
+              sent?.action == .start || sent?.action == .relaunch || unresolvedLaunch else { return false }
         return now >= deadline
     }
 

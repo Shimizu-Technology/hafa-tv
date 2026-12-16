@@ -155,7 +155,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     // A second launchPending for the same action is never answered again.
     #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(#"{"revision":2,"state":"launchPending"}"#), at: at(9999)) }
     try m.receive(line(#"{"revision":2,"state":"comparing","comparison":"a1b2c3d4e5f6"}"#), at: at(9999))
-    #expect(m.launch == .accepted && m.unresolvedLaunch && !m.openingTimedOut(at: at(10000)))
+    #expect(m.launch == .accepted && m.unresolvedLaunch && m.openingTimedOut(at: at(10000)))
     let afterPage = m.report(.launchAccepted, at: at(9999))
     #expect(!m.allows(.match, at: at(9999)) && afterPage == nil)
 }
@@ -518,4 +518,28 @@ func cleanupCutoffWinsOverLateTerminalLine(reported: Bool, tickFirst: Bool) asyn
     await session.stop()
     #expect(session.notice == .cleanupTimeout)
     #expect(launcher.calls == (reported ? 1 : 0))
+}
+
+@MainActor @Test(arguments: [false, true], [false, true])
+func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throws {
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    launcher.reply(.accepted)
+    try await settle { host.sent.count == 2 }
+    let waiting = #"{"revision":2,"state":"waiting"}"#
+    let comparison = #"{"revision":2,"state":"comparing","comparison":"abcdefabcdef"}"#
+    session.handle(.line(Data((comparing ? comparison : waiting).utf8)))
+    clock.value += .milliseconds(9999)
+    session.tick()
+    #expect(session.phase == .running && session.allows(.match) == comparing)
+    clock.value += .milliseconds(1)
+    if tickFirst { session.tick() }
+    else {
+        clock.value += .seconds(4)
+        session.handle(.line(Data(#"{"revision":3,"state":"comparing","comparison":"abcdefabcdef"}"#.utf8)))
+    }
+    #expect(session.phase == .stopping && !session.allows(.match))
+    await session.stop()
+    #expect(session.notice == .launchUnresolved && launcher.calls == 1)
+    #expect(host.sent.last == "{\"action\":\"stop\",\"revision\":2}\n")
 }

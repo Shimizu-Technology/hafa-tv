@@ -284,7 +284,7 @@ private struct NoticeRow: View {
         case .cleanupTimeout:
             "The host took too long to confirm the journal update. The rehearsal stopped. Check for a saved warning on the next Start."
         case .launchUnresolved:
-            "The rehearsal stopped before the launch was confirmed. Press Start to check for a saved warning. If one appears, acknowledge it before starting again."
+            "Launch unconfirmed. The rehearsal stopped. Press Start to check for a saved warning. If one appears, acknowledge it before starting again."
         }
     }
 

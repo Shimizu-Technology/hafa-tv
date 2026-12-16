@@ -100,9 +100,14 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // Focus and expiry can arrive between timer ticks. Publish the change
     // instead of applying the previous screen's action to an unseen state.
     if (busy) return
-    if (message.revision !== revision || JSON.stringify(trial.snapshot()) !== last) {
-      return publish(true)
-    }
+    if (message.revision !== revision) return publish(true)
+    const current = trial.snapshot()
+    // Relaunch is valid on either side of Home detection. Only the current
+    // active revision can cross this unpublished transition. The trial still
+    // checks the session, warning, storage and in-flight attempt synchronously.
+    const home = trial.grantLaunch && message.action === 'relaunch' &&
+      last === '{"state":"active"}' && current.state === 'ended'
+    if (!home && JSON.stringify(current) !== last) return publish(true)
     act(message.action)
   }
 
