@@ -247,7 +247,10 @@ actor PinnedTransport: LaunchTransport {
             guard error is CancellationError || (error as? URLError)?.code == .cancelled else { throw error }
             cancelled = true
         }
-        guard !peer.pinFailure, expected < 0 || expected == Int64(data.count) else {
+        // Without a declared byte count only a clean stream end proves completeness.
+        // A cancelled stream can contain a parseable prefix of a longer reply.
+        guard !peer.pinFailure, expected < 0 || expected == Int64(data.count),
+              !cancelled || http.value(forHTTPHeaderField: "Content-Length") != nil else {
             throw PairingFailure.unavailable
         }
         // A status code alone never revokes pairing. Only a complete denial

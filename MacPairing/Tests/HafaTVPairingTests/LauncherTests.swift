@@ -488,7 +488,8 @@ struct LauncherCoordinatorTests {
         try await eventually { await pad.holding }
         await coordinator.stop()
         let result = await work.value
-        if reply == denied && (length == nil || length == reply.utf8.count) {
+        let complete = length.map { $0 == reply.utf8.count } ?? !cancelled
+        if reply == denied && complete {
             #expect(result == .pairingRejected)
             guard case .blocked? = try store.read(alpha.account) else {
                 Issue.record("Stop masked the complete pairing denial"); return
