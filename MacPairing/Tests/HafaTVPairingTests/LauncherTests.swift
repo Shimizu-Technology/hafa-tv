@@ -22,7 +22,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async throws {
     }
 }
 
-private enum Step: Sendable { case reply(String), fail(any Error), hold(String) }
+private enum Step: Sendable { case reply(String), fail(any Error), hold(String), completedAtStop(String) }
 
 private actor Pad: LaunchTransport {
     nonisolated let leafSHA256 = alpha.leafSHA256
@@ -50,6 +50,19 @@ private actor Pad: LaunchTransport {
         switch steps.removeFirst() {
         case .reply(let reply): return Data(reply.utf8)
         case .fail(let error): throw error
+        case .completedAtStop(let reply):
+            let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
+            let transport = PinnedTransport(endpoint)
+            let urlRequest = try endpoint.build(request)
+            let response = HTTPURLResponse(url: urlRequest.url!, statusCode: 200,
+                                           httpVersion: nil, headerFields: nil)!
+            let (bytes, writer) = AsyncStream<UInt8>.makeStream()
+            for byte in reply.utf8 { writer.yield(byte) }
+            holding = true
+            while !closed { await Task.yield() }
+            await transport.close()
+            writer.finish()
+            return try await transport.collect(bytes, response: response, request: urlRequest)
         case .hold(let reply):
             // Bytes are on the wire. Close or cancellation interrupts the reply only.
             holding = true
@@ -416,6 +429,31 @@ struct LauncherCoordinatorTests {
         #expect(await work.value == .uncertain)
         #expect(await !coordinator.isConnected)
         if forget { #expect(try store.read(alpha.account) == nil) }
+    }
+
+    @Test(arguments: [denied, success])
+    func completeReplyAtStopPreservesOnlyDenial(_ reply: String) async throws {
+        let store = Memory()
+        try store.insert(Record(account: alpha.account, model: alpha.model,
+                                leafSHA256: alpha.leafSHA256, clientID: UUID(), token: token.bytes))
+        let coordinator = PairingCoordinator(store: store, launcher: fixed)
+        let pad = Pad([.completedAtStop(reply)])
+        try await coordinator.resume(selected: alpha, peer: VizioChannel(transport: pad))
+        let work = Task { await coordinator.openLauncher(on: alpha) }
+        try await eventually { await pad.holding }
+        await coordinator.stop()
+        let result = await work.value
+        if reply == denied {
+            #expect(result == .pairingRejected)
+            guard case .blocked? = try store.read(alpha.account) else {
+                Issue.record("Stop masked the complete pairing denial"); return
+            }
+        } else {
+            #expect(result == .uncertain)
+            guard case .credential? = try store.read(alpha.account) else {
+                Issue.record("late acceptance was treated as rejection"); return
+            }
+        }
     }
 
     @Test func explicitRejectionBlocksTheSavedPairing() async throws {

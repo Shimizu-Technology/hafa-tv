@@ -198,7 +198,7 @@ actor PinnedTransport: LaunchTransport {
         }
         do {
             let data = try await read(request, from: once)
-            guard !closed, !Task.isCancelled, !launchPeer.pinFailure else { throw DispatchUncertain() }
+            guard !launchPeer.pinFailure else { throw DispatchUncertain() }
             return data
         } catch {
             // Only rejection before any trust grant proves the PUT could not leave.
@@ -210,6 +210,13 @@ actor PinnedTransport: LaunchTransport {
     private func read(_ request: URLRequest, from session: URLSession) async throws -> Data {
         let (stream, response) = try await session.bytes(for: request)
         defer { stream.task.cancel() }
+        return try await collect(stream, response: response, request: request)
+    }
+
+    // Preserve a complete reply for the channel to check for explicit rejection.
+    // Cancellation can invalidate a success, but cannot undo a received denial.
+    func collect<Bytes: AsyncSequence>(_ stream: Bytes, response: URLResponse,
+                                       request: URLRequest) async throws -> Data where Bytes.Element == UInt8 {
         guard let http = response as? HTTPURLResponse, http.url == request.url,
               (200..<300).contains(http.statusCode), http.expectedContentLength <= 1_048_576 else {
             throw PairingFailure.unavailable
@@ -219,7 +226,7 @@ actor PinnedTransport: LaunchTransport {
             guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
             data.append(byte)
         }
-        guard !closed, !Task.isCancelled, !peer.pinFailure else { throw PairingFailure.unavailable }
+        guard !peer.pinFailure else { throw PairingFailure.unavailable }
         return data
     }
 

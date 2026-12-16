@@ -154,6 +154,10 @@ actor VizioChannel: LauncherChannel {
         }
         switch try? status(data) {
         case "SUCCESS":
+            guard case .authorized = state, !Task.isCancelled else {
+                if case .authorized = state { state = .spent }
+                return .uncertain
+            }
             return .acceptedByTV
         case "PAIRING_DENIED":
             if case .authorized = state { state = .spent }
