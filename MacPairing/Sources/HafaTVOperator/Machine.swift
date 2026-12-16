@@ -2,8 +2,8 @@ import Foundation
 
 public typealias Instant = ContinuousClock.Instant
 
-/// Pure operator state. The caller supplies monotonic instants. Node owns the real expiry;
-/// this local window only closes Match and Jellyfin confirmation early and never extends anything.
+/// Pure operator state. The caller supplies monotonic instants. Node enforces expiry.
+/// The local Jellyfin countdown starts on receipt and may lag simulated dispatch.
 public struct OperatorMachine: Sendable {
     public static let window = Duration.seconds(10)
     /// Match and Jellyfin confirmation stay disabled briefly after appearing so a stray click cannot confirm them.
@@ -69,6 +69,8 @@ public struct OperatorMachine: Sendable {
             }
         case .ended:
             guard event != nil else { throw .unsolicited }
+            // Even an unsent first opening leaves the host running for Relaunch.
+            if windowKind == .opening { started = true }
         case .failed:
             // A blocked preflight can be the first response. Only Stop is offered.
             break
@@ -110,10 +112,10 @@ public struct OperatorMachine: Sendable {
             return started && [.active, .selected, .confirmedJellyfin, .ended, .acknowledged].contains(state)
         case .acknowledge: return state == .warning
         case .match:
-            guard state == .comparing, let deadline, let comparisonSince else { return false }
+            guard state == .comparing, matchedRevision != event?.revision, let deadline, let comparisonSince else { return false }
             return now < deadline && now >= comparisonSince + Self.arming
         case .confirmJellyfin:
-            guard state == .confirmingJellyfin, let deadline, let confirmingSince else { return false }
+            guard state == .confirmingJellyfin, confirmedRevision != event?.revision, let deadline, let confirmingSince else { return false }
             return now < deadline && now >= confirmingSince + Self.arming
         case .stop: return true
         }

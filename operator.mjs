@@ -44,13 +44,15 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   }
 
   // A transition gets the next revision. A refused action repeats the current line unchanged.
-  function publish(repeat = false) {
+  function publish(repeat = false, relaunch = false) {
     // Start and Relaunch install a pending attempt before its journal write.
     // The page cannot enroll until the action has actually returned.
     if (closing || busy) return
     const snap = trial.snapshot()
     const key = JSON.stringify(snap)
-    if (key !== last) {
+    // A failed Relaunch can end on the same screen. Consume its revision
+    // so an earlier input cannot silently start another round.
+    if (key !== last || (relaunch && snap.state === 'ended')) {
       const line = wire(revision + 1, snap)
       if (!line) return close(1)
       revision++
@@ -63,7 +65,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   async function act(action) {
     busy = true
     try { await trial.line(action) } catch { return close(1) } finally { busy = false }
-    publish(true)
+    publish(true, action === 'relaunch')
   }
 
   function receive(text) {

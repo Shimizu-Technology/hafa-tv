@@ -306,7 +306,9 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     clock.value += .seconds(3)
     session.tick()
     #expect(session.notice == .refused && session.phase == .running)
-    // No implicit retry was sent.
+    // A journal clear may still be pending. A second click cannot resend it.
+    #expect(!session.allows(.confirmJellyfin))
+    session.perform(.confirmJellyfin)
     #expect(host.sent.count == 3)
     await session.stop()
 }

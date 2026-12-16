@@ -121,3 +121,5 @@ The integrated test runs the Swift operator session and Node child over private 
 After a signed choice, the host sends `confirmingJellyfin`. The local operator must explicitly send `confirmJellyfin` for that revision. The host accepts it only for the pending attempt and strictly before ten seconds from simulated dispatch. The Mac countdown starts on receipt and may lag the host. A late response leaves a warning. Acknowledgment clears the warning and requires a separate action to open another screen.
 
 Only the test fixture selects this integrated path. The packaged operator continues to use the standalone rehearsal. A simulated confirmation gives no credit for a physical launch, sign-in or playback.
+
+Match and Confirm wait for the journal write before publishing success. During that delay, the viewer can keep the session alive but cannot submit a tile. A failed final write ends the session and leaves the previous pending record for recovery. If an opening fails before dispatch and cleanup succeeds, use Relaunch to make a new attempt. Even when the screen still says Session ended, each attempt consumes its own revision.

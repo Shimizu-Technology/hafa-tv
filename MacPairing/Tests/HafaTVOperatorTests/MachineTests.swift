@@ -282,3 +282,16 @@ private func activeMachine() throws -> OperatorMachine {
     try m.receive(line(5, .confirmedJellyfin), at: at(6500))
     #expect(m.state == .confirmedJellyfin)
 }
+
+@Test func recoveredOpeningNeedsAnotherExplicitRelaunch() throws {
+    var machine = OperatorMachine()
+    try machine.receive(line(1, .idle), at: at(0))
+    #expect(machine.command(.start, at: at(0)) != nil)
+    for revision in 2...3 {
+        try machine.receive(line(revision, .ended), at: at(100 * revision))
+        #expect(!machine.allows(.start, at: at(100 * revision)))
+        #expect(machine.command(.relaunch, at: at(100 * revision)) != nil)
+    }
+    try machine.receive(line(4, .waiting), at: at(500))
+    #expect(machine.state == .waiting)
+}

@@ -265,7 +265,7 @@ private struct NoticeRow: View {
         switch notice {
         case .notConfigured: "This build has no host configured, so Start is unavailable."
         case .unavailable: "The host did not become ready. Nothing was started on the TV."
-        case .refused: "The host did not accept that action. Check the TV before trying again."
+        case .refused: "No reply yet. Check the TV before taking another action."
         case .violation: "The host sent an unexpected message and was stopped. Press Home on the remote."
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."

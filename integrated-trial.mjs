@@ -23,8 +23,9 @@ export async function integratedTrial(options) {
     store.close()
     throw error
   }
-  const { page, operator } = host
-  // shown: the dispatched Jellyfin attempt last reported to the Mac. Confirmation binds to it.
+  const { page: signed, operator } = host
+  // The channel checks revision and snapshot equality. Also require the exact attempt in that snapshot.
+  let settling = null
   let broken = false, closed = false, closing, shown = null, confirmed = false, outcome = null
   try {
     const ready = await operator.prepare()
@@ -33,15 +34,49 @@ export async function integratedTrial(options) {
   } catch { broken = true }
   if (broken) await operator.stop()
 
+  // During Match the signature verifier has switched to active, but its journal
+  // clear is pending. Keep heartbeats going without accepting or queuing choices.
+  const page = Object.freeze({
+    begin: () => closed || broken || settling ? null : signed.begin(),
+    comparison: () => closed || broken ? null : signed.comparison(),
+    async submit(packet) {
+      if (closed || broken || (settling && packet?.[0] !== 'pulse')) return null
+      const pendingMatch = settling?.state === 'comparing'
+      const reply = await signed.submit(packet)
+      if (closed || broken) return null
+      return pendingMatch && reply?.state === 'active' ? { ...reply, state: 'comparing' } : reply
+    }
+  })
+
+  // Check the deadline at operator input. Publish success only after the
+  // associated journal clear has finished, even if that takes longer.
+  async function commit(previous) {
+    settling = previous
+    try {
+      await operator.flush()
+      if (closed) return false
+      const status = operator.status()
+      if (!status.active || status.storage !== 'ok' || status.jellyfin.state !== 'ready') {
+        broken = true
+        await operator.stop()
+        return false
+      }
+      return true
+    } finally {
+      settling = null
+    }
+  }
+
   // Operator-facing state only. No identifiers, addresses, deadlines or diagnostics.
   function snapshot() {
     if (closed) return { state: 'ended' }
     if (broken) return { state: 'failed' }
+    if (settling) return settling
     const status = operator.status()
     // A changed Mac session or firmware ended the host. Only Stop remains.
     if (!status.active) return { state: 'failed' }
     if (status.warning) return { state: 'warning' }
-    if (outcome === 'failed' || status.storage === 'failed' || status.jellyfin.state !== 'ready') {
+    if (status.storage === 'failed' || status.jellyfin.state !== 'ready') {
       return { state: 'failed' }
     }
     const attempt = status.attempt
@@ -61,7 +96,7 @@ export async function integratedTrial(options) {
   }
 
   async function line(input) {
-    if (closed || broken || outcome === 'failed') return false
+    if (closed || broken || settling) return false
     const status = operator.status()
     if (!status.active) return false
     const attempt = status.attempt
@@ -72,14 +107,16 @@ export async function integratedTrial(options) {
       outcome = 'acknowledged'
       return true
     }
-    if (status.warning || status.jellyfin.state !== 'ready') return false
+    if (status.warning || status.storage !== 'ok' || status.jellyfin.state !== 'ready') return false
     if (input === 'match') {
       const comparison = attempt && attempt.kind !== 'tile' ? page.comparison() : null
-      return !!comparison && operator.match(attempt.id, comparison)
+      if (!comparison || !operator.match(attempt.id, comparison)) return false
+      return commit({ state: 'comparing', comparison })
     }
     if (input === 'confirmJellyfin') {
       if (attempt?.target !== 'Jellyfin' || !attempt.sent || attempt.id !== shown) return false
       if (operator.confirmJellyfin(attempt.id)?.outcome !== 'verified') return false
+      if (!await commit({ state: 'confirmingJellyfin' })) return false
       confirmed = true
       outcome = null
       return true
@@ -91,8 +128,14 @@ export async function integratedTrial(options) {
       confirmed = false
       outcome = null
     }
-    // Storage loss or an attempt ended mid-write never left the host. Refusals keep the prior result.
-    else if (result.reason === 'storage' || result.reason === 'ended') outcome = 'failed'
+    // A failed opening before dispatch consumes the old page. After the
+    // cleanup write, a fresh local Relaunch may try again without a warning.
+    else if (result.reason === 'storage' || result.reason === 'ended') {
+      confirmed = false
+      outcome = 'ended'
+      await operator.flush()
+      return false
+    }
     return result.ok
   }
 
