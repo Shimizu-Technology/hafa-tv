@@ -13,6 +13,7 @@ const source = fileURLToPath(new URL('..', import.meta.url))
 const stub = fileURLToPath(new URL('Tests/Fixtures/package-operator/command.mjs', import.meta.url))
 const identity = '0123456789abcdef0123456789abcdef01234567'
 const releaseArgs = ['--paired-release', identity]
+const fixedArgs = ['--fixed-rehearsal', identity]
 const pairedProduct = 'HafaTVPairedOperatorApp'
 const releaseIdentifier = 'com.shimizutechnology.hafatv.pairedoperator'
 const resources = [
@@ -32,7 +33,7 @@ function fixture(t) {
   mkdirSync(path)
   const script = join(mac, 'build-operator.sh')
   copyFileSync(join(source, 'MacPairing', 'build-operator.sh'), script)
-  for (const resource of resources) copyFileSync(join(source, resource), join(root, resource))
+  for (const resource of [...resources, 'fixed-rehearsal.mjs']) copyFileSync(join(source, resource), join(root, resource))
   for (const name of ['.env', 'settings.json', 'trial-cert.pem', 'trial-key.pem']) {
     writeFileSync(join(root, name), 'synthetic private settings')
   }
@@ -54,7 +55,7 @@ function fixture(t) {
         TEST_NODE: process.execPath, TEST_FAILURE: failure,
         LOCAL: '192.0.2.1', TV: '192.0.2.2', NAME: 'tv.example.test',
         CERT: join(root, 'trial-cert.pem'), KEY: join(root, 'trial-key.pem'), HOME: root,
-        HAFATV_PAIRING_ENABLED: '1', HAFATV_RELEASE_CERT_SHA1: identity
+        HAFATV_FIXED_REHEARSAL: '1', HAFATV_PAIRING_ENABLED: '1', HAFATV_RELEASE_CERT_SHA1: identity
       },
       encoding: 'utf8'
     })
@@ -69,7 +70,11 @@ function fixture(t) {
   }
 }
 
-function verifyBundle(output, { product, name, identifier, node, paired }) {
+function verifyBundle(output, { product, name, identifier, node, paired, fixed = false }) {
+  const assets = fixed ? [...resources, 'fixed-rehearsal.mjs'].sort() : resources
+  const builds = output.calls.filter(([command]) => command === 'swift')
+  assert.equal(builds.length, 2)
+  for (const args of builds) assert.equal(args.includes('-DHAFATV_FIXED_REHEARSAL'), fixed)
   assert.equal(output.status, 0, output.stderr)
   const executable = output.stdout.trim()
   const contents = dirname(dirname(executable))
@@ -80,15 +85,18 @@ function verifyBundle(output, { product, name, identifier, node, paired }) {
   assert.deepEqual(readdirSync(app), ['Contents'])
   assert.deepEqual(readdirSync(contents).sort(), ['Info.plist', 'MacOS', 'Resources'])
   assert.deepEqual(readdirSync(join(contents, 'MacOS')), [product])
-  assert.deepEqual(readdirSync(join(contents, 'Resources')).sort(), resources)
-  for (const resource of resources) {
+  assert.deepEqual(readdirSync(join(contents, 'Resources')).sort(), assets)
+  for (const resource of assets) {
     assert.deepEqual(readFileSync(join(contents, 'Resources', resource)), readFileSync(join(source, resource)))
   }
   assert.deepEqual(JSON.parse(readFileSync(join(contents, 'Info.plist'), 'utf8')), {
     CFBundleIdentifier: identifier, CFBundleName: name, CFBundleExecutable: product,
     CFBundlePackageType: 'APPL', CFBundleVersion: '1', LSMinimumSystemVersion: '13.0',
     HafaTVNodePath: node,
-    NSLocalNetworkUsageDescription: paired
+    ...(fixed ? { HafaTVFixedRehearsal: true } : {}),
+    NSLocalNetworkUsageDescription: fixed
+      ? 'Pair with the selected TV and open the fixed launcher page. Tile choices are simulated.'
+      : paired
       ? 'Find the TV you select for pairing and serve the local rehearsal screen.'
       : 'Serve the rehearsal screen to the selected TV on your local network.',
     ...(paired ? { NSBonjourServices: ['_viziocast._tcp'] } : {})
@@ -130,9 +138,24 @@ test('signed release selects the exact identity and verifies its distinct paired
   assert.equal(output.calls[0][0], 'node')
 })
 
+test('only a separate signed fixed rehearsal ships the supervised entry and build marker', t => {
+  const project = fixture(t)
+  const output = project.run(fixedArgs)
+  const identifier = 'com.shimizutechnology.hafatv.fixedrehearsal'
+  const app = verifyBundle(output, {
+    product: pairedProduct, name: 'Hafa TV Fixed Rehearsal', identifier,
+    node: '/opt/homebrew/bin/node', paired: true, fixed: true
+  })
+  assert.deepEqual(signingCalls(output), [
+    ['--sign', identity, '--options', 'runtime', '--timestamp=none', app],
+    ['--verify', '--strict', '-R', 'identifier "' + identifier + '" and anchor apple generic and certificate leaf = H"' + identity + '"', app]
+  ])
+})
+
 test('invalid arguments fail before building or signing, including ad hoc and environment-only release identities', t => {
   const project = fixture(t)
   for (const args of [
+    ['--fixed-rehearsal'], ['--fixed-rehearsal', '-'], ['--fixed-rehearsal', 'z'.repeat(40)], [...fixedArgs, '--paired'],
     ['--paired-release'], ['--paired-release', ''], ['--paired-release', '-'],
     ['--paired-release', 'Developer ID Application'], ['--paired-release', 'a'.repeat(39)],
     ['--paired-release', 'a'.repeat(41)], ['--paired-release', 'z'.repeat(40)],
@@ -147,10 +170,10 @@ test('invalid arguments fail before building or signing, including ad hoc and en
   assert.deepEqual(project.stages(), [])
 })
 
-for (const [failure, actions] of [['--sign', ['--sign']], ['--verify', ['--sign', '--verify']]]) {
-  test('release ' + failure + ' failure leaves no bundle and never falls back', t => {
+for (const args of [releaseArgs, fixedArgs]) for (const [failure, actions] of [['--sign', ['--sign']], ['--verify', ['--sign', '--verify']]]) {
+  test(args[0] + ' ' + failure + ' failure leaves no bundle and never falls back', t => {
     const project = fixture(t)
-    const output = project.run(releaseArgs, failure)
+    const output = project.run(args, failure)
     assert.equal(output.status, 1)
     assert.equal(output.stdout, '')
     const signing = signingCalls(output)
@@ -160,18 +183,20 @@ for (const [failure, actions] of [['--sign', ['--sign']], ['--verify', ['--sign'
   })
 }
 
-test('a symlink cannot substitute private data for a packaged asset', t => {
-  const project = fixture(t)
-  const asset = join(project.root, 'home.html')
-  rmSync(asset)
-  symlinkSync(join(project.root, '.env'), asset)
-  const output = project.run(releaseArgs)
-  assert.equal(output.status, 1)
-  assert.match(output.stderr, /without symlinks/)
-  assert.equal(output.stdout, '')
-  assert.deepEqual(signingCalls(output), [])
-  assert.deepEqual(project.stages(), [])
-})
+for (const [args, file] of [[releaseArgs, 'home.html'], [fixedArgs, 'fixed-rehearsal.mjs']]) {
+  test('a symlink cannot substitute private data for ' + file, t => {
+    const project = fixture(t)
+    const asset = join(project.root, file)
+    rmSync(asset)
+    symlinkSync(join(project.root, '.env'), asset)
+    const output = project.run(args)
+    assert.equal(output.status, 1)
+    assert.match(output.stderr, /without symlinks/)
+    assert.equal(output.stdout, '')
+    assert.deepEqual(signingCalls(output), [])
+    assert.deepEqual(project.stages(), [])
+  })
+}
 
 test('preview still stops when its Node version check fails', t => {
   const project = fixture(t)

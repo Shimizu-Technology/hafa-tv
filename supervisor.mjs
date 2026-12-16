@@ -5,7 +5,7 @@ import { favorites, recoveryTiles, currentKey } from './destination.mjs'
 import { recovery } from './recovery.mjs'
 
 export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
-  supervisedLaunch = false }) {
+  supervisedLaunch = false, onSimulatedSelection = null }) {
   const registry = favorites(mappings, observedFirmware)
   const tiles = Object.freeze(registry.tiles.map(({ name, enabled, reason }) =>
     Object.freeze({ name, enabled, reason })))
@@ -69,6 +69,14 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
       if (reply.state !== 'simulated') return reply
       // Retire before yielding. Duplicate OK and stale pages can never enqueue another choice.
       current = null
+      // The fixed rehearsal has no tile transport. Never journal a mock
+      // choice as a possibly dispatched command, even across a crash.
+      if (onSimulatedSelection) {
+        if (state.status().session !== source.id) return null
+        state.pageLost(source.id)
+        onSimulatedSelection(event)
+        return reply
+      }
       const result = await state.choose(source.id, event)
       if (!result.ok || state.status().attempt?.id !== result.attempt) return null
       // A verified signature is not evidence of playback or of a native transition.
