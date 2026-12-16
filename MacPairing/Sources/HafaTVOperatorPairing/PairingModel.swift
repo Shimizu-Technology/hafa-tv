@@ -12,7 +12,7 @@ public enum PairingStep: Equatable, Sendable {
 /// Fixed operator messages. Nothing here repeats an address, identity, code or entered text.
 public enum PairingNotice: Equatable, Sendable {
     case noneFound, searchFailed, unreachable, busy, unverified, changedIdentity, pinRejected, wrongPIN
-    case noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
+    case launchUnconfirmed, noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
     case cleanupFailed, forgottenCleanupFailed, deletionAndCleanupFailed
     case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
@@ -154,7 +154,7 @@ public final class PairingModel: ObservableObject {
         let wasConfirming = confirmingForget
         confirmingForget = false
         guard confirmed, wasConfirming, canForget, let tv = inspected else { return }
-        let priorCleanupFailure = notice == .deletionAndCleanupFailed
+        let priorCleanupFailure = notice == .deletionAndCleanupFailed || notice == .cleanupFailed
         notice = nil
         let child = retireRehearsal()
         step = .forgetting
@@ -202,6 +202,39 @@ public final class PairingModel: ObservableObject {
         if confirmingForget { dismissForget() }
         guard step != .verified, step != .forgetting, canStop else { return nil }
         return end(notice: .deactivated)
+    }
+
+    /// The host's launch callback reports each coordinator result for the session it belongs to.
+    /// A result that ended the coordinator's session leaves the verified state at once and
+    /// retires that session. Results from a retired or replaced session are ignored.
+    /// Synchronous: the callback must never wait for its own session to stop.
+    package func launcherReturned(_ result: LauncherDispatch, from session: OperatorSession) {
+        guard result.endsSession, step == .verified, let child = rehearsal, child === session else { return }
+        begin()
+        child.retireAfterLaunch(mayHaveReachedTV: result.mayHaveReachedTV)
+        rehearsal = nil
+        confirmingForget = false
+        step = .stopping
+        let mine = generation
+        let adapter = adapter
+        teardown = Task { @MainActor [weak self] in
+            await child.stop()
+            let next: (PairingStep, PairingNotice) = switch result {
+            case .pairingRejected, .notSent(.forgetRequired): (.needsForget, .noLongerAccepted)
+            case .notSent(.storageUnavailable): (.idle, .storageUnavailable)
+            case .notSent(.reconfirmDevice): (.idle, .changedIdentity)
+            case .uncertain: (.idle, .launchUnconfirmed)
+            default: (.idle, .stopped)
+            }
+            // Forget stays available for a refused pairing. Anything else needs a fresh selection.
+            if next.0 == .idle { await adapter.stop() }
+            guard let self else { return }
+            self.teardown = nil
+            guard self.generation == mine else { return }
+            let notice = child.cleanupFailed ? .cleanupFailed : next.1
+            if next.0 == .idle { self.reset(step: .idle, notice: notice) }
+            else { self.step = next.0; self.notice = notice }
+        }
     }
 
     // MARK: Internals

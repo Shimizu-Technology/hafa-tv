@@ -211,6 +211,30 @@ func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
     #expect(rig.launcher.calls == 0)
 }
 
+/// The model learns the terminal result while the launch callback is still suspended.
+@Test(arguments: [false, true]) @MainActor
+func terminalReplyPrecedesRetirement(rejected: Bool) async throws {
+    let rig = try await Rig()
+    rig.host.exitedCleanly = !rejected
+    try await rig.started()
+    rig.host.emit(#"{"revision":1,"state":"launchPending"}"#)
+    try await waitUntil { rig.launcher.waiting }
+    rig.model.launcherReturned(rejected ? .pairingRejected : .notSent(.storageUnavailable), from: rig.session)
+    let writes = rejected ? ["start", "stop"] : ["start", "launchNotSent", "stop"]
+    #expect(rig.host.sent == writes)
+    #expect(rig.model.pairedEndpoint == nil && rig.model.rehearsal == nil)
+    #expect(rig.session.phase == .stopping && !rig.session.allows(.start))
+    rig.launcher.reply(.accepted)
+    try await waitUntil { rig.model.step == (rejected ? .needsForget : .idle) }
+    #expect(rig.host.sent == writes)
+    #expect(rig.model.notice == (rejected ? .cleanupFailed : .storageUnavailable))
+    if rejected {
+        rig.end(forget: true)
+        try await waitUntil { rig.model.step == .idle }
+        #expect(rig.model.notice == .forgottenCleanupFailed)
+    }
+}
+
 @Test(arguments: [false, true]) @MainActor
 func deletionRetryPreservesCleanupGuidance(invoked: Bool) async throws {
     let rig = try await Rig()

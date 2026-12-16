@@ -253,6 +253,15 @@ public final class OperatorSession: ObservableObject {
         beginStop(notice: .stopped)
     }
 
+    /// The pairing owner already knows the terminal result. Report it before
+    /// Stop invalidates the callback, whose eventual return is then ignored.
+    package func retireAfterLaunch(mayHaveReachedTV: Bool) {
+        if launching != nil, uninvokedRequest == nil, let revision = machine.event?.revision {
+            finishLaunch(mayHaveReachedTV ? .uncertain : .notSent, generation: generation, revision: revision)
+        }
+        retire()
+    }
+
     /// Stop always works. It writes stop when the host can hear it, then closes the child.
     public func stop(notice: Notice = .stopped) async {
         beginStop(notice: notice)

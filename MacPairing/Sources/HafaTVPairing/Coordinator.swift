@@ -151,13 +151,7 @@ public actor PairingCoordinator {
                 return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
             }
         }
-        let current = channel === peer
-        switch result {
-        case .acceptedByTV, .notSent(.unavailable), .notSent(.busy), .notSent(.cancelled):
-            break
-        default:
-            if current { await stop() }
-        }
+        if result.endsSession, channel === peer { await stop() }
         return result
     }
 

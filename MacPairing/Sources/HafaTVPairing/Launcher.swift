@@ -64,6 +64,15 @@ public enum LauncherDispatch: Equatable, Sendable {
         if case .notSent = self { return false }
         return true
     }
+
+    /// A terminal result invalidates the operator's selection even when a
+    /// preflight check refused the request before opening a channel.
+    package var endsSession: Bool {
+        switch self {
+        case .acceptedByTV, .notSent(.unavailable), .notSent(.busy), .notSent(.cancelled): false
+        default: true
+        }
+    }
 }
 
 /// Thrown by a launch transport once request bytes may have left the Mac.

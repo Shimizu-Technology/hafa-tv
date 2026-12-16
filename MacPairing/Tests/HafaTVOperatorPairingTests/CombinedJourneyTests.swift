@@ -167,11 +167,17 @@ typealias JourneyLaunch = @MainActor @Sendable () async -> LauncherReply
 protocol JourneyPairing: PairingAdapter {
     var calls: [String] { get set }
     var saved: Bool { get }
-    func launcher(probe: JourneyProbe) -> JourneyLaunch
+    func launcher(probe: JourneyProbe, session: JourneySessionRef) -> JourneyLaunch
 }
 
 extension JourneyPairing {
-    func launcher(probe: JourneyProbe) -> JourneyLaunch { { await probe.open() } }
+    func launcher(probe: JourneyProbe, session: JourneySessionRef) -> JourneyLaunch { { await probe.open() } }
+}
+
+/// The session a launch callback was made for. Weak, so a retired session is not kept alive.
+@MainActor
+final class JourneySessionRef {
+    weak var session: OperatorSession?
 }
 
 /// How the host reports one coordinator dispatch to the session. Only notSent proves nothing left the Mac.
@@ -390,9 +396,11 @@ final class Journey {
                 "LOCAL": "192.0.2.10", "TV": endpoint.address, "NAME": "launcher.example.test",
                 "CERT": "/synthetic/cert.pem", "KEY": "/synthetic/key.pem", "HOME": home.path
             ]) else { return nil }
-            let children = children, clock = clock
-            return OperatorSession(configuration: configuration, open: { children.open($0) },
-                                   now: { clock.now }, launch: self.adapter.launcher(probe: probe))
+            let children = children, clock = clock, owner = JourneySessionRef()
+            let session = OperatorSession(configuration: configuration, open: { children.open($0) },
+                                          now: { clock.now }, launch: self.adapter.launcher(probe: probe, session: owner))
+            owner.session = session
+            return session
         }
     }
 

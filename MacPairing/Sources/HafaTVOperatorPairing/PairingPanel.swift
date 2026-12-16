@@ -314,6 +314,7 @@ struct PairingCopy {
         case .storageUnavailable: "This Mac couldn't read or save the pairing. Check the saved pairing before continuing."
         case .cancelled: "Pairing cancelled. No session is active."
         case .interruptedVerification: "Verification interrupted. No session is active. This Mac may have saved the pairing. Select the TV again to check or forget it."
+        case .launchUnconfirmed: "The TV may have received the launch request. Check the TV, then verify it again. Review the saved warning on the next Start."
         case .stopped: "Pairing stopped. The connection to the TV is closed."
         case .deactivated: "Pairing stopped because this window left the foreground. Search again to continue."
         case .cleanupFailed: "Pairing stopped. Host cleanup failed. Check for a saved warning on the next Start."
