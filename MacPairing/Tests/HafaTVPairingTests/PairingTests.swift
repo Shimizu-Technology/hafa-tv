@@ -10,7 +10,7 @@ private let syntheticPIN = try! PIN("0000")
 private let sample = try! PairingToken(bytes: Data("synthetic-token".utf8))
 private enum Failure: Error { case offline }
 
-private final class Memory: PairingStore, @unchecked Sendable {
+final class Memory: PairingStore, @unchecked Sendable {
     private let lock = NSLock()
     private var data: [String:Entry] = [:]
     private var fault: String?

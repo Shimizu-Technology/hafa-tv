@@ -21,6 +21,7 @@ private actor Script: VizioTransport {
         self.delay = delay
     }
     func exchange(_ request: VizioRequest) async throws -> Data {
+        try Task.checkCancellation()
         requests.append(request)
         guard !replies.isEmpty else { throw URLError(.timedOut) }
         let reply = replies.removeFirst()
@@ -47,6 +48,26 @@ struct VizioChannelTests {
     private let id = UUID()
     private func start(_ peer: VizioChannel, _ target: Target) async throws {
         try await peer.requestPIN(clientID: id, name: "Hafa TV", boundTo: target)
+    }
+
+    @Test func cancelledPINPromptStillCancelsTVChallenge() async throws {
+        let script = Script([info, challenge, "{}"])
+        let peer = VizioChannel(transport: script)
+        let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: script.leafSHA256)
+        let store = Memory()
+        let coordinator = PairingCoordinator(store: store)
+        let pairing = Task {
+            try await coordinator.pair(selected: target, confirmed: true, peer: peer) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try Task.checkCancellation()
+                return try PIN("0000")
+            }
+        }
+        await #expect(throws: PairingFailure.cancelled) { try await pairing.value }
+        await peer.close()
+        #expect(await script.requests.map(\.path) == [infoPath, "/pairing/start", "/pairing/cancel"])
+        #expect(await script.closes == 1)
+        #expect(try store.read(target.account) == nil)
     }
 
     @Test func oneExchangeAndIdentityRecheck() async throws {

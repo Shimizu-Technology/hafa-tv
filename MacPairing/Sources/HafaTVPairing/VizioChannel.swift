@@ -127,7 +127,12 @@ actor VizioChannel: PairingChannel {
         let body = pendingCancel
         pendingCancel = nil
         if let body, !exchanging, leaf == transport.leafSHA256 {
-            _ = try? await transport.exchange(.init(path: "/pairing/cancel", body: body, token: nil))
+            // The prompt task may already be cancelled. Only this bounded cleanup
+            // runs independently, and close waits for it before invalidating TLS.
+            let cancel = VizioRequest(path: "/pairing/cancel", body: body, token: nil)
+            await Task.detached { [transport] in
+                _ = try? await transport.exchange(cancel)
+            }.value
         }
         await transport.close()
     }
