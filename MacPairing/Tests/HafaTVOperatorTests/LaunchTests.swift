@@ -432,7 +432,8 @@ func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throw
     #expect(launcher.calls == 0)
     launcher.reply(.uncertain)
     await session.stop()
-    #expect(session.notice == .launchUnresolved)
+    #expect(session.notice == (stop ? .stopped : .launchUnresolved))
+    #expect(host.sent.count == (stop ? 3 : 2))
 }
 
 @MainActor @Test func timelyNonDispatchCanSettleAfterCutoff() async throws {

@@ -38,6 +38,7 @@ public final class OperatorSession: ObservableObject {
     private var launching: Task<Void, Never>?
     private var cancellationGrace: Task<Void, Never>?
     private var retired = false
+    private var queuedGrant: Int?
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
@@ -161,16 +162,19 @@ public final class OperatorSession: ObservableObject {
     private func beginLaunch(revision: Int) {
         guard let launcher, launching == nil, phase == .running else { return }
         let mine = generation
+        queuedGrant = revision
         launching = Task { [weak self] in
             // Start and Relaunch stay locked until this exact task exits, even
             // when shutdown has already stopped waiting for it.
             defer {
+                self?.queuedGrant = nil
                 self?.launching = nil
                 self?.cancellationGrace?.cancel()
                 if self?.notice == .launcherStuck { self?.notice = .launchUnresolved }
                 self?.objectWillChange.send()
             }
             guard self?.canInvoke(generation: mine, revision: revision) == true else { return }
+            self?.queuedGrant = nil
             let reply = await launcher()
             self?.finishLaunch(reply, generation: mine, revision: revision)
         }
@@ -244,8 +248,15 @@ public final class OperatorSession: ObservableObject {
     private func beginStop(notice: Notice) {
         guard phase != .stopped, phase != .stopping, let host = channel else { return }
         phase = .stopping
-        // Whatever stopped the child, a possibly sent launch keeps its warning.
-        let notice = machine.unresolvedLaunch && notice != .cleanupTimeout ? .launchUnresolved : notice
+        // A graceful Stop can prove this exact grant never entered the launcher.
+        // Report it before Stop on the same pipe. An invoked callback, lost
+        // channel or expired grant must keep the conservative recovery path.
+        var unsent = notice == .stopped && machine.clearingNonDispatch
+        if notice == .stopped, let queuedGrant, queuedGrant == machine.event?.revision,
+           let line = machine.report(.launchNotSent, at: now()) {
+            unsent = host.send(line)
+        }
+        let notice = machine.unresolvedLaunch && !unsent && notice != .cleanupTimeout ? .launchUnresolved : notice
         if let line = machine.command(.stop, at: now()) { _ = host.send(line) }
         // Invalidate synchronously. A late launcher reply sees a newer generation and is dropped.
         generation += 1

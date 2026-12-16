@@ -28,6 +28,12 @@ private final class StopHost: HostChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncStream<HostOutput>.Continuation?
     private var lines: [String] = []
+    private var gate: AsyncStream<Void>?
+    func holdClose() -> AsyncStream<Void>.Continuation {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
+        lock.withLock { gate = stream }
+        return continuation
+    }
     let trail: Trail
     init(_ trail: Trail) { self.trail = trail }
     var sent: [String] { lock.withLock { lines } }
@@ -43,8 +49,12 @@ private final class StopHost: HostChannel, @unchecked Sendable {
         return true
     }
     func close() async {
-        await MainActor.run { trail.events.append("host.close") }
+        await MainActor.run { trail.events.append("host.closing") }
+        if let gate = lock.withLock({ gate }) {
+            for await _ in gate {}
+        }
         lock.withLock { continuation?.yield(.closed); continuation?.finish() }
+        await MainActor.run { trail.events.append("host.close") }
     }
     func emit(_ text: String) { lock.withLock { _ = continuation?.yield(.line(Data(text.utf8))) } }
 }
@@ -166,7 +176,7 @@ private func drainQueue() async throws {
     }
 }
 
-/// A host line already queued for the reader is handled after Stop or Forget.
+/// Stop or Forget retires a launching child with an idle line queued for its reader.
 /// It must not write the automatic start to the child.
 @Test(arguments: [false, true]) @MainActor
 func queuedHostLineAfterEndWritesNothing(forget: Bool) async throws {
@@ -195,9 +205,8 @@ func queuedLaunchAfterEndNeverCallsTheLauncher(forget: Bool) async throws {
     try await rig.join(forget: forget)
     #expect(rig.launcher.calls == 0)
     #expect(!rig.trail.events.contains("launcher"))
-    #expect(rig.host.sent == ["start", "stop"])
-    // Node made the opening durable, so the warning stays.
-    #expect(rig.session.notice == .launchUnresolved)
+    #expect(rig.host.sent == ["start", "launchNotSent", "stop"])
+    #expect(rig.session.notice == .stopped)
     try await rig.expectStaleRefuses()
 }
 
@@ -261,4 +270,19 @@ func unstartedChildCannotStartAfterEnd(forget: Bool) async throws {
     session.perform(.start)
     #expect(session.phase == .launching && hosts.count == 2)
     await session.stop()
+}
+
+@Test(arguments: [false, true]) @MainActor
+func pairedTeardownWaitsForCloseCompletion(forget: Bool) async throws {
+    let rig = try await Rig()
+    try await rig.started()
+    let gate = rig.host.holdClose()
+    defer { gate.finish() }
+    rig.end(forget: forget)
+    try await waitUntil { rig.trail.events.contains("host.closing") }
+    try await drainQueue()
+    #expect(rig.trail.events == ["host.closing"])
+    #expect(rig.session.phase == .stopping)
+    gate.finish()
+    try await rig.join(forget: forget)
 }
