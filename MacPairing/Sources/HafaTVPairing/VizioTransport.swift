@@ -76,6 +76,7 @@ struct PairingEndpoint: Sendable, PrivateValue {
         request.httpMethod = input.body == nil ? "GET" : "PUT"
         request.httpBody = input.body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if input.body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         if let token = input.token {
             request.setValue(String(decoding: token.bytes, as: UTF8.self), forHTTPHeaderField: "AUTH")
@@ -219,6 +220,17 @@ actor PinnedTransport: LaunchTransport {
                                        request: URLRequest) async throws -> Data where Bytes.Element == UInt8 {
         guard let http = response as? HTTPURLResponse, http.url == request.url,
               http.expectedContentLength <= 1_048_576 else { throw PairingFailure.unavailable }
+        // URLSession can decode compressed data. Only compare wire lengths to
+        // identity bytes, and refuse ambiguous framing before reading the body.
+        let encoding = http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity"
+        guard encoding.lowercased() == "identity" else { throw PairingFailure.unavailable }
+        var expected = http.expectedContentLength
+        if let length = http.value(forHTTPHeaderField: "Content-Length") {
+            guard http.value(forHTTPHeaderField: "Transfer-Encoding") == nil,
+                  length.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let count = Int64(length), count <= 1_048_576 else { throw PairingFailure.unavailable }
+            expected = count
+        }
         let ok = (200..<300).contains(http.statusCode)
         let authenticated = request.value(forHTTPHeaderField: "AUTH") != nil
         guard ok || (authenticated && [401, 403].contains(http.statusCode)) else {
@@ -235,7 +247,9 @@ actor PinnedTransport: LaunchTransport {
             guard error is CancellationError || (error as? URLError)?.code == .cancelled else { throw error }
             cancelled = true
         }
-        guard !peer.pinFailure else { throw PairingFailure.unavailable }
+        guard !peer.pinFailure, expected < 0 || expected == Int64(data.count) else {
+            throw PairingFailure.unavailable
+        }
         // A status code alone never revokes pairing. Only a complete denial
         // on an authenticated request can survive a cancelled stream or 401/403.
         if !ok || cancelled {

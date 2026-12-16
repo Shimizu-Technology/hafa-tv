@@ -17,7 +17,7 @@ macOS library for issue 4. It includes foreground Bonjour discovery and a pairin
 
 The result is one of `notSent` (no launch was issued, and a temporary failure can allow a fresh attempt), `acceptedByTV` (not proof that the page opened or has focus), `uncertain` (may have reached the TV; the session ends) or `pairingRejected` (the saved pairing is blocked until Forget). Overlapping calls get `notSent(.busy)` and are never queued. The coordinator never retries. Stop, Forget or task cancellation during the request still reports `uncertain`. The supervisor owns the ten-second readiness proof, the durable unresolved warning and acknowledgment.
 
-A complete authenticated PAIRING_DENIED response on HTTP 200, 401 or 403 blocks reuse even when cancellation follows the final bytes. A status code alone cannot establish rejection.
+A complete authenticated PAIRING_DENIED response on HTTP 200, 401 or 403 blocks reuse even when cancellation follows the final bytes. A status code alone cannot establish rejection. Requests ask for uncompressed responses. The host refuses compressed bodies, ambiguous framing and any mismatch with a declared byte count before interpreting the result.
 
 Before dispatch, the coordinator temporarily blocks the saved pairing until it receives a result other than rejection. A crash or failed restoration may require Forget and fresh pairing. A rejected certificate before the first trust grant on the fresh launch connection requires reconfirmation without a dispatch warning. Later connection failures and a late acceptance after Stop or Forget count as uncertain.
 

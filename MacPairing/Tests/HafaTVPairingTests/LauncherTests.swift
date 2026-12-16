@@ -22,7 +22,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async throws {
     }
 }
 
-private enum Step: Sendable { case reply(String), fail(any Error), hold(String), completedAtStop(String, Int, Bool) }
+private enum Step: Sendable { case reply(String), fail(any Error), hold(String), completedAtStop(String, Int, Bool, Int?) }
 
 private actor Pad: LaunchTransport {
     nonisolated let leafSHA256 = alpha.leafSHA256
@@ -50,12 +50,12 @@ private actor Pad: LaunchTransport {
         switch steps.removeFirst() {
         case .reply(let reply): return Data(reply.utf8)
         case .fail(let error): throw error
-        case .completedAtStop(let reply, let code, let cancelled):
+        case .completedAtStop(let reply, let code, let cancelled, let length):
             let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
             let transport = PinnedTransport(endpoint)
             let urlRequest = try endpoint.build(request)
             let response = HTTPURLResponse(url: urlRequest.url!, statusCode: code,
-                                           httpVersion: nil, headerFields: nil)!
+                                           httpVersion: nil, headerFields: length.map { ["Content-Length": String($0)] })!
             let (bytes, writer) = AsyncThrowingStream<UInt8, Error>.makeStream()
             for byte in reply.utf8 { writer.yield(byte) }
             holding = true
@@ -220,6 +220,25 @@ struct FixedLauncherTests {
         #expect(later.evaluatePin(host: address, port: 7345, digest: alpha.leafSHA256))
         #expect(!later.evaluatePin(host: address, port: 7345, digest: changed))
         #expect(later.launchFailure is DispatchUncertain)
+    }
+
+    @Test func ambiguousOrEncodedDenialCannotRevokePairing() async throws {
+        let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
+        let transport = PinnedTransport(endpoint)
+        let request = try endpoint.build(.init(path: FixedLauncher.path, body: fixed.body(), token: token))
+        #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
+        for headers in [["Content-Encoding": "gzip"], ["Content-Length": "invalid"],
+                        ["Content-Length": String(denied.utf8.count), "Transfer-Encoding": "chunked"]] {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 403,
+                                           httpVersion: nil, headerFields: headers)!
+            let (bytes, writer) = AsyncStream<UInt8>.makeStream()
+            for byte in denied.utf8 { writer.yield(byte) }
+            writer.finish()
+            await #expect(throws: PairingFailure.unavailable) {
+                _ = try await transport.collect(bytes, response: response, request: request)
+            }
+        }
+        await transport.close()
     }
 
     @Test func pinnedTransportSeparatesLaunchAndRefusesBeforeIO() async throws {
@@ -449,18 +468,27 @@ struct LauncherCoordinatorTests {
         }
     }
 
-    private func checkReplyAtStop(_ reply: String, code: Int, cancelled: Bool) async throws {
+    @Test(arguments: [200, 401, 403], [false, true])
+    func denialMustMatchDeclaredByteCount(code: Int, cancelled: Bool) async throws {
+        // Even a syntactically complete object can be a prefix of a longer response.
+        for delta in [1, 0, -1] {
+            try await checkReplyAtStop(denied, code: code, cancelled: cancelled,
+                                       length: denied.utf8.count + delta)
+        }
+    }
+
+    private func checkReplyAtStop(_ reply: String, code: Int, cancelled: Bool, length: Int? = nil) async throws {
         let store = Memory()
         try store.insert(Record(account: alpha.account, model: alpha.model,
                                 leafSHA256: alpha.leafSHA256, clientID: UUID(), token: token.bytes))
         let coordinator = PairingCoordinator(store: store, launcher: fixed)
-        let pad = Pad([.completedAtStop(reply, code, cancelled)])
+        let pad = Pad([.completedAtStop(reply, code, cancelled, length)])
         try await coordinator.resume(selected: alpha, peer: VizioChannel(transport: pad))
         let work = Task { await coordinator.openLauncher(on: alpha) }
         try await eventually { await pad.holding }
         await coordinator.stop()
         let result = await work.value
-        if reply == denied {
+        if reply == denied && (length == nil || length == reply.utf8.count) {
             #expect(result == .pairingRejected)
             guard case .blocked? = try store.read(alpha.account) else {
                 Issue.record("Stop masked the complete pairing denial"); return
