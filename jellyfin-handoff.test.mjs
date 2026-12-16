@@ -1,7 +1,8 @@
 import test from 'node:test'
+import { ServerResponse } from 'node:http'
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { PassThrough } from 'node:stream'
+import { Duplex, PassThrough } from 'node:stream'
 import { webcrypto } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -74,15 +75,16 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
   const reports = []
   const serve = gridHandler(host, tv, trial.page, line => { reports.push(line); onReport(line, mac) },
     factory === integratedHandoffTrial ? { jellyfinLocal: local } : {})
-  let choiceResponse
+  let choiceResponse, socket
   async function http(path, { method = 'POST', body = null, signal, headers = {}, from = tv } = {}) {
-    const res = new EventEmitter()
+    const res = socket && body?.[0] === 'Jellyfin' ? new ServerResponse({ method }) : new EventEmitter()
+    if (res instanceof ServerResponse) res.assignSocket(socket)
     if (body?.[0] === 'Jellyfin') choiceResponse = res
     let code = 200, data
     const responseHeaders = {}
-    res.setHeader = (key, value) => { responseHeaders[key.toLowerCase()] = value }
-    res.writeHead = value => { code = value }
-    res.end = value => {
+    if (!(res instanceof ServerResponse)) res.setHeader = (key, value) => { responseHeaders[key.toLowerCase()] = value }
+    if (!(res instanceof ServerResponse)) res.writeHead = value => { code = value }
+    if (!(res instanceof ServerResponse)) res.end = value => {
       if (method === 'POST' && value && JSON.parse(value).state === 'jellyfinHandoff') reports.push('Response sent')
       data = value
     }
@@ -100,6 +102,7 @@ async function fixture({ dir, cleanup }, { factory = integratedHandoffTrial, ena
   }
   return {
     http, frontend, writes, reports, mac,
+    useSocket(value) { socket = value },
     destroyBeforeClose() { choiceResponse.destroyed = true },
     get state() { mac.tick(); return last.state },
     now: () => time,
@@ -435,4 +438,29 @@ test('response destroyed before close during a pending save leaves no dispatch w
   await f.mac.stop()
   assert.equal(await f.saved(), null)
   assert.deepEqual(b.navigation, [])
+})
+
+test('an ended socket cannot dispatch before the response closes', async t => {
+  const f = await fixture(await scratch(t))
+  const b = await active(f)
+  let bytes = 0
+  const socket = new Duplex({
+    read() {},
+    write(chunk, _, done) { bytes += chunk.length; done() }
+  })
+  t.after(() => socket.destroy())
+  f.useSocket(socket)
+  const gate = f.holdJournal()
+  const received = b.choiceReply()
+  b.press()
+  await gate.started
+  socket.end()
+  assert.equal(socket.writable, false)
+  assert.equal(socket.destroyed, false)
+  gate.release()
+  await received
+  assert.equal(bytes, 0)
+  assert.notEqual(f.state, 'confirmingJellyfin')
+  await f.mac.stop()
+  assert.equal(await f.saved(), null)
 })

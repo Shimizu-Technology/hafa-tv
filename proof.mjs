@@ -57,7 +57,8 @@ function serveProof(host, tv, trial, report, assets) {
     const response = new AbortController()
     const disconnected = () => response.abort()
     const writable = () => !released && !response.signal.aborted && !res.destroyed &&
-      !res.writableEnded && res.writable !== false && !res.socket?.destroyed
+      !res.writableEnded && res.writable !== false && !res.socket?.destroyed &&
+      res.socket?.writable !== false && !res.socket?.writableEnded
     res.once?.('close', disconnected)
     try {
       for await (const chunk of req) {
