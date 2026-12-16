@@ -381,14 +381,15 @@ final class Journey {
     private(set) var endpoints: [PairedEndpoint] = []
     private(set) var model: PairingModel!
 
-    init(home: URL, node: String, adapter: @MainActor (JourneyProbe) throws -> any JourneyPairing) throws {
+    init(home: URL, node: String, fixture: String = "combined-journey",
+         adapter: @MainActor (JourneyProbe) throws -> any JourneyPairing) throws {
         self.home = home
         let probe = JourneyProbe()
         self.probe = probe
         self.adapter = try adapter(probe)
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/combined-journey/operator.mjs").standardizedFileURL.path
+            .appendingPathComponent("Fixtures/\(fixture)/operator.mjs").standardizedFileURL.path
         model = PairingModel(adapter: self.adapter, locallyAuthorized: true) { [unowned self] endpoint in
             endpoints.append(endpoint)
             // The verified endpoint selects the TV. Every other value is synthetic.
@@ -584,13 +585,14 @@ func journeyUntil(_ limit: Duration = .seconds(5), _ condition: () -> Bool) asyn
 }
 
 @MainActor
-func withJourney(adapter: @MainActor (JourneyProbe) throws -> any JourneyPairing = { _ in JourneyAdapter() },
+func withJourney(fixture: String = "combined-journey",
+                 adapter: @MainActor (JourneyProbe) throws -> any JourneyPairing = { _ in JourneyAdapter() },
                  _ body: (Journey) async throws -> Void) async throws {
     let home = FileManager.default.temporaryDirectory
         .appendingPathComponent("hafatv-combined-journey-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: home) }
-    let journey = try Journey(home: home, node: try #require(journeyNode), adapter: adapter)
+    let journey = try Journey(home: home, node: try #require(journeyNode), fixture: fixture, adapter: adapter)
     do {
         try await body(journey)
     } catch {
