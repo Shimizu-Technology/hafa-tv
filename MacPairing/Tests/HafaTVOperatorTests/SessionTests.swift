@@ -49,6 +49,29 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     return (session, host, { opened })
 }
 
+@MainActor
+private func makeControlled() -> (OperatorSession, FakeHost, Box) {
+    let clock = Box(ContinuousClock.now)
+    let host = FakeHost()
+    let session = OperatorSession(configuration: configuration, open: { _ in host }, now: { clock.value })
+    return (session, host, clock)
+}
+
+@MainActor
+private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clock: Box) async throws {
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    host.emit(#"{"revision":1,"state":"waiting"}"#)
+    host.emit(#"{"revision":2,"state":"comparing","comparison":"abcdefabcdef"}"#)
+    try await settle { session.machine.state == .comparing }
+    clock.value += .milliseconds(800)
+    session.perform(.match)
+    try await settle { host.sent.count == 2 }
+    host.emit(#"{"revision":3,"state":"active"}"#)
+    try await settle { session.machine.state == .active }
+}
+
 @MainActor @Test func unconfiguredBuildCannotStart() {
     let session = OperatorSession(configuration: nil, open: { _ in FakeHost() })
     #expect(session.notice == .notConfigured && !session.allows(.start))
@@ -58,7 +81,8 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
 
 @MainActor @Test func startLaunchesThenSendsOneStart() async throws {
     let (session, host, opened) = make()
-    #expect(!session.allows(.match) && !session.allows(.relaunch) && !session.allows(.stop))
+    #expect(!session.allows(.match) && !session.allows(.confirmJellyfin)
+            && !session.allows(.relaunch) && !session.allows(.stop))
     session.perform(.start)
     #expect(session.phase == .launching && opened() == 1)
     session.perform(.start)
@@ -88,7 +112,8 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     host.emit(#"{"revision":9,"state":"warning"}"#)
     try await settle { session.phase == .running }
     #expect(host.sent.isEmpty && session.notice == .recoveredWarning)
-    #expect(!session.allows(.start) && !session.allows(.relaunch) && session.allows(.acknowledge))
+    #expect(!session.allows(.start) && !session.allows(.relaunch)
+            && !session.allows(.confirmJellyfin) && session.allows(.acknowledge))
     session.perform(.acknowledge)
     host.emit(#"{"revision":10,"state":"acknowledged"}"#)
     try await settle { session.machine.state == .acknowledged }
@@ -99,7 +124,8 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
 }
 
 @MainActor @Test func violationsAndEOFStopTheHost() async throws {
-    for bad in [#"{"revision":0,"state":"idle","text":"x"}"#, #"{"revision":0,"state":"waiting"}"#] {
+    for bad in [#"{"revision":0,"state":"idle","text":"x"}"#, #"{"revision":0,"state":"waiting"}"#,
+                #"{"revision":0,"state":"confirmingJellyfin"}"#, #"{"revision":0,"state":"confirmedJellyfin"}"#] {
         let (session, host, _) = make()
         session.perform(.start)
         host.emit(bad)
@@ -127,9 +153,7 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
 }
 
 @MainActor @Test func missingIdleTimesOut() async throws {
-    let clock = Box(ContinuousClock.now)
-    let host = FakeHost()
-    let session = OperatorSession(configuration: configuration, open: { _ in host }, now: { clock.value })
+    let (session, host, clock) = makeControlled()
     session.perform(.start)
     clock.value += .seconds(5)
     session.tick()
@@ -138,9 +162,7 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
 }
 
 @MainActor @Test func pendingOpenStopsAtDeadlineWithoutRetry() async throws {
-    let clock = Box(ContinuousClock.now)
-    let host = FakeHost()
-    let session = OperatorSession(configuration: configuration, open: { _ in host }, now: { clock.value })
+    let (session, host, clock) = makeControlled()
     session.perform(.start)
     host.emit(#"{"revision":0,"state":"idle"}"#)
     try await settle { host.sent.count == 1 }
@@ -165,7 +187,7 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     try await settle { host.sent.count == 1 }
     session.perform(.stop)
     #expect(session.phase == .stopping)
-    #expect(!session.allows(.match) && !session.allows(.start))
+    #expect(!session.allows(.match) && !session.allows(.confirmJellyfin) && !session.allows(.start))
     await session.stop()
     #expect(session.phase == .stopped && host.closed == 1)
 }
@@ -191,9 +213,7 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
 }
 
 @MainActor @Test func delayedReplyAtCutoffCannotBeatNextTick() async throws {
-    let clock = Box(ContinuousClock.now)
-    let host = FakeHost()
-    let session = OperatorSession(configuration: configuration, open: { _ in host }, now: { clock.value })
+    let (session, host, clock) = makeControlled()
     session.perform(.start)
     host.emit(#"{"revision":1,"state":"idle"}"#)
     try await settle { host.sent.count == 1 }
@@ -202,4 +222,141 @@ private func make() -> (OperatorSession, FakeHost, () -> Int) {
     #expect(session.phase == .stopping)
     await session.stop()
     #expect(host.closed == 1 && session.notice == .refused)
+}
+
+@MainActor @Test func jellyfinConfirmBlocksDoublePressAndAllowsRelaunch() async throws {
+    let (session, host, clock) = makeControlled()
+    try await advanceToActive(session, host, clock)
+
+    host.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { session.machine.state == .confirmingJellyfin }
+    #expect(!session.allows(.confirmJellyfin) && !session.allows(.relaunch) && session.allows(.stop))
+    // Before arming, perform writes nothing.
+    session.perform(.confirmJellyfin)
+    #expect(host.sent.count == 2)
+
+    clock.value += .milliseconds(750)
+    #expect(session.allows(.confirmJellyfin))
+    // Double press sends exactly one action bound to revision 4.
+    session.perform(.confirmJellyfin)
+    session.perform(.confirmJellyfin)
+    #expect(host.sent.count == 3)
+    #expect(host.sent.last == "{\"action\":\"confirmJellyfin\",\"revision\":4}\n")
+    #expect(!session.allows(.confirmJellyfin) && !session.allows(.relaunch) && session.allows(.stop))
+
+    host.emit(#"{"revision":5,"state":"confirmedJellyfin"}"#)
+    try await settle { session.machine.state == .confirmedJellyfin }
+    #expect(!session.allows(.confirmJellyfin) && session.allows(.relaunch) && session.allows(.stop))
+
+    // Relaunch is allowed immediately after confirmedJellyfin.
+    session.perform(.relaunch)
+    #expect(host.sent.last == "{\"action\":\"relaunch\",\"revision\":5}\n")
+    host.emit(#"{"revision":6,"state":"waiting"}"#)
+    try await settle { session.machine.state == .waiting }
+    await session.stop()
+    #expect(host.sent.last == "{\"action\":\"stop\",\"revision\":6}\n")
+}
+
+@MainActor @Test func jellyfinExpiryTransitionsToWarningWithoutKillingHost() async throws {
+    let (session, host, clock) = makeControlled()
+    try await advanceToActive(session, host, clock)
+
+    host.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { session.machine.state == .confirmingJellyfin }
+    clock.value += .seconds(10)
+    session.tick()
+    // Node owns the authoritative 10s deadline: local expiry closes Confirm without stopping the host.
+    #expect(session.phase == .running && !session.allows(.confirmJellyfin) && session.allows(.stop))
+    session.perform(.confirmJellyfin)
+    #expect(host.sent.count == 2)
+
+    host.emit(#"{"revision":5,"state":"warning"}"#)
+    try await settle { session.machine.state == .warning }
+    #expect(session.allows(.acknowledge) && !session.allows(.relaunch) && !session.allows(.confirmJellyfin))
+    session.perform(.acknowledge)
+    host.emit(#"{"revision":6,"state":"acknowledged"}"#)
+    try await settle { session.machine.state == .acknowledged }
+    #expect(session.allows(.relaunch) && !session.allows(.start))
+    await session.stop()
+}
+
+@MainActor @Test func unsolicitedConfirmedJellyfinStopsHostWithViolation() async throws {
+    let (session, host, clock) = makeControlled()
+    try await advanceToActive(session, host, clock)
+
+    host.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { session.machine.state == .confirmingJellyfin }
+    // Host tries to auto-confirm without explicit local confirmation.
+    host.emit(#"{"revision":5,"state":"confirmedJellyfin"}"#)
+    try await settle { session.phase == .stopped }
+    #expect(session.notice == .violation && host.closed == 1)
+    #expect(!host.sent.contains { $0.contains("confirmJellyfin") })
+}
+
+@MainActor @Test func unansweredConfirmJellyfinReportsRefusedWithoutImplicitRetry() async throws {
+    let (session, host, clock) = makeControlled()
+    try await advanceToActive(session, host, clock)
+
+    host.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { session.machine.state == .confirmingJellyfin }
+    clock.value += .milliseconds(800)
+    session.perform(.confirmJellyfin)
+    #expect(host.sent.count == 3)
+
+    clock.value += .seconds(3)
+    session.tick()
+    #expect(session.notice == .refused && session.phase == .running)
+    // No implicit retry was sent.
+    #expect(host.sent.count == 3)
+    await session.stop()
+}
+
+@MainActor @Test func stopWorksDuringConfirmingAndConfirmedJellyfin() async throws {
+    let (first, firstHost, firstClock) = makeControlled()
+    try await advanceToActive(first, firstHost, firstClock)
+    firstHost.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { first.machine.state == .confirmingJellyfin }
+    await first.stop()
+    #expect(firstHost.sent.last == "{\"action\":\"stop\",\"revision\":4}\n")
+    #expect(first.phase == .stopped && first.notice == .stopped)
+
+    let (second, secondHost, secondClock) = makeControlled()
+    try await advanceToActive(second, secondHost, secondClock)
+    secondHost.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { second.machine.state == .confirmingJellyfin }
+    secondClock.value += .milliseconds(800)
+    second.perform(.confirmJellyfin)
+    secondHost.emit(#"{"revision":5,"state":"confirmedJellyfin"}"#)
+    try await settle { second.machine.state == .confirmedJellyfin }
+    await second.stop()
+    #expect(secondHost.sent.last == "{\"action\":\"stop\",\"revision\":5}\n")
+    #expect(second.phase == .stopped && second.notice == .stopped)
+}
+
+@MainActor @Test func fixedSimulationCopyForJellyfinStates() async throws {
+    let (session, host, clock) = makeControlled()
+    try await advanceToActive(session, host, clock)
+
+    host.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
+    try await settle { session.machine.state == .confirmingJellyfin }
+    let confirming = Copy(session: session)
+    #expect(confirming.headline == "Confirm Jellyfin in simulation")
+    #expect(confirming.detail.contains("simulation"))
+    #expect(confirming.detail.contains("Nothing was sent to the TV"))
+    #expect(Countdown.text(remaining: .seconds(7), kind: .confirmJellyfin)
+            == "7 s left to confirm Jellyfin (simulation)")
+    #expect(Countdown.text(remaining: .zero, kind: .confirmJellyfin)
+            == "Time is up. Confirmation is closed; waiting for the host.")
+
+    clock.value += .milliseconds(800)
+    session.perform(.confirmJellyfin)
+    host.emit(#"{"revision":5,"state":"confirmedJellyfin"}"#)
+    try await settle { session.machine.state == .confirmedJellyfin }
+    let confirmed = Copy(session: session)
+    #expect(confirmed.headline == "Jellyfin confirmed in simulation")
+    #expect(confirmed.detail.contains("simulated"))
+    #expect(confirmed.detail.contains("Nothing was launched"))
+    #expect(confirmed.detail.contains("not playback evidence"))
+    #expect(confirmed.detail.contains("Relaunch"))
+    await session.stop()
 }

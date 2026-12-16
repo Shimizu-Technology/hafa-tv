@@ -1,0 +1,535 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { PassThrough } from 'node:stream'
+import { EventEmitter } from 'node:events'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { generateKeyPairSync, sign, createHash } from 'node:crypto'
+import { integratedTrial } from './integrated-trial.mjs'
+import { channel } from './operator.mjs'
+import { journal } from './journal.mjs'
+import { ORDER } from './destination.mjs'
+
+// Synthetic values only. 192.0.2.0/24 is documentation space and .invalid never resolves.
+const origin = 'https://trial.invalid:8754'
+const firmware = 'test-fw'
+const app = n => ({ namespace: 1, appId: 'fixture-' + n })
+// Native mappings are supplied on purpose. The trial must still disable them.
+const mappings = { firmware, runtime: [app(0)], services: Object.fromEntries(ORDER.map((name, i) =>
+  [name, i ? { firmware, launch: app(i + 10), readback: [app(i)] } : { manual: true }])) }
+const shape = /^\{"revision":\d+,"state":"(idle|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
+// Set only when this file runs itself as a child that exits abruptly.
+const abrupt = process.env.HAFATV_ABRUPT
+const it = abrupt ? () => {} : test
+
+const settle = () => new Promise(setImmediate)
+
+// Real journal in a disposable directory. hold() delays the next save until release().
+async function scratch(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'htv-trial-'))
+  t.after(() => rm(dir, { recursive: true }))
+  return dir
+}
+
+function slow(disk) {
+  let gate = null, fail = false
+  const saves = [], writing = new Set()
+  return {
+    saves,
+    // Settle every write the recovery chain has started, including ones queued behind it.
+    async drain() {
+      do {
+        await settle()
+        await Promise.allSettled([...writing])
+      } while (writing.size)
+      // Let the awaiting recovery and channel continuations run.
+      await settle()
+    },
+    hold() { gate = Promise.withResolvers() },
+    release() { gate?.resolve(); gate = null },
+    failNext() { fail = true },
+    load: () => disk.load(),
+    save(value) {
+      const write = (async () => {
+        if (gate) await gate.promise
+        if (fail) { fail = false; throw Error('synthetic write failure') }
+        await disk.save(value)
+        saves.push(value)
+      })()
+      writing.add(write)
+      write.finally(() => writing.delete(write)).catch(() => {})
+      return write
+    },
+    close: () => disk.close(),
+    get closed() { return disk.closed }
+  }
+}
+
+// Fake frontend and Mac. The Mac fixture has no command path. current() must never run for Jellyfin.
+async function fixture(dir, { enabled = () => true, authenticated = true } = {}) {
+  let time = 0
+  const calls = []
+  const session = { generation: 1, authenticated, firmware }
+  const server = new EventEmitter()
+  server.listening = false
+  server.listen = (_, __, done) => { calls.push('bind'); server.listening = true; done() }
+  server.close = done => { server.listening = false; calls.push('close'); done() }
+  server.closeAllConnections = () => calls.push('drain')
+  const frontend = { local: '192.0.2.1', tv: '192.0.2.2', jellyfin: '192.0.2.3',
+    review: { operatorApproved: true, trustedLan: true, storageReviewed: true,
+      provenanceVerified: true, licenseCompatible: true, browserCompatible: true, tvLayoutVerified: true,
+      approvedVersion: 'synthetic', observedVersion: 'synthetic' },
+    createFrontend: () => server,
+    quickConnectEnabled: () => { calls.push('quick connect'); return enabled() } }
+  const mac = { snapshot: () => session,
+    current() { calls.push('current'); throw Error('no TV') },
+    stop() { calls.push('stop') }, forget() { calls.push('forget'); return true } }
+  const store = slow(journal(dir))
+  const trial = await integratedTrial({ origin, store, mappings, mac, frontend, now: () => time })
+  return { trial, store, session, server, calls, elapse(ms) { time += ms } }
+}
+
+// Signed viewer for the current launcher attempt, as in integrated-host.test.mjs.
+function viewer(page) {
+  const start = page.begin()
+  assert(start)
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+  let next = start.challenge
+  return {
+    tiles: start.tiles,
+    comparison: createHash('sha256').update(JSON.stringify([origin, start.id, pub])).digest('hex').slice(0, 12),
+    packet(event) {
+      const data = Buffer.from(JSON.stringify([origin, start.id, next, event]))
+      const sig = sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64')
+      return [event, event === 'focus' ? pub : null, sig]
+    },
+    async submit(event) {
+      const reply = await page.submit(this.packet(event))
+      if (reply?.challenge) next = reply.challenge
+      return reply
+    }
+  }
+}
+
+// Pipes stand in for the Mac app. The schedule hook replaces the 200 ms timer.
+function connect(f) {
+  let tick, shut = 0
+  const input = new PassThrough(), output = new PassThrough()
+  const lines = []
+  let waiters = []
+  output.on('data', chunk => {
+    for (const text of chunk.toString().split('\n').filter(Boolean)) {
+      assert.match(text, shape)
+      lines.push(JSON.parse(text))
+    }
+    waiters = waiters.filter(w => !w())
+  })
+  const session = channel({ trial: f.trial, input, output, shutdown() { shut++ },
+    schedule(fn) { tick = fn; return 1 }, cancel() { tick = null } })
+  const last = () => lines.at(-1)
+  return {
+    lines, session, last, input,
+    get shut() { return shut },
+    advance(ms) { f.elapse(ms); tick?.() },
+    send(action, revision = last().revision) {
+      const count = lines.length
+      const reply = new Promise(resolve => waiters.push(() => lines.length > count && (resolve(last()), true)))
+      input.write(JSON.stringify({ action, revision }) + '\n')
+      return reply
+    }
+  }
+}
+
+// Start or relaunch, verify focus, publish the comparison and match it.
+async function open(c, page, action = 'start') {
+  assert.equal((await c.send(action)).state, 'waiting')
+  const v = viewer(page)
+  assert(v.tiles[0].enabled && v.tiles.slice(1).every(tile => !tile.enabled))
+  assert.equal((await v.submit('focus')).state, 'comparing')
+  c.advance(0)
+  assert.deepEqual(c.last(), { revision: c.last().revision, state: 'comparing', comparison: v.comparison })
+  assert.equal((await c.send('match')).state, 'active')
+  return v
+}
+
+async function choose(c, v) {
+  assert.equal((await v.submit('Jellyfin')).state, 'simulated')
+  c.advance(0)
+  assert.equal(c.last().state, 'confirmingJellyfin')
+}
+
+const saved = async dir => JSON.parse(await readFile(join(dir, 'recovery.json'), 'utf8')).unresolved
+
+it('initial states: idle, saved warning, blocked Jellyfin and missing pairing', async t => {
+  const dir = await scratch(t)
+  const fresh = await fixture(dir)
+  assert.deepEqual(fresh.trial.snapshot(), { state: 'idle' })
+  assert.deepEqual(Object.keys(fresh.trial).sort(), ['close', 'line', 'page', 'snapshot', 'tick'])
+  assert.deepEqual(Object.keys(fresh.trial.page).sort(), ['begin', 'comparison', 'submit'])
+  assert(fresh.server.listening)
+  await fresh.trial.close()
+  assert(fresh.store.closed)
+
+  // A pending record from an earlier process is an interrupted warning.
+  const disk = journal(dir)
+  await disk.save({ v: 1, unresolved: { attempt: 'earlier', kind: 'tile', target: 'Jellyfin', reason: 'pending' } })
+  disk.close()
+  const warned = await fixture(dir)
+  assert.deepEqual(warned.trial.snapshot(), { state: 'warning' })
+  assert.equal(await warned.trial.line('start'), false)
+  assert.equal(await warned.trial.line('confirmJellyfin'), false)
+  assert.equal(warned.trial.page.begin(), null)
+  await warned.trial.close()
+
+  // Quick Connect disabled: visible failure, no frontend listener, no sign-in path, nothing to start.
+  const blocked = await fixture(await scratch(t), { enabled: () => false })
+  assert.deepEqual(blocked.trial.snapshot(), { state: 'failed' })
+  assert.equal(await blocked.trial.line('start'), false)
+  assert.deepEqual(blocked.calls, ['quick connect', 'stop'])
+  await blocked.trial.close()
+  assert(blocked.store.closed)
+
+  // Missing fixtures: the trial refuses and still releases the journal it was given.
+  const owned = journal(await scratch(t))
+  await assert.rejects(integratedTrial({ origin, store: owned, mappings, mac: {}, frontend: {} }))
+  assert(owned.closed)
+
+  const unpaired = await fixture(await scratch(t), { authenticated: false })
+  assert.deepEqual(unpaired.trial.snapshot(), { state: 'failed' })
+  assert.equal(await unpaired.trial.line('start'), false)
+  assert(!unpaired.calls.includes('bind'))
+  await unpaired.trial.close()
+  assert(unpaired.store.closed)
+})
+
+it('three signed Jellyfin selections, local confirmations and relaunches over the channel', async t => {
+  const logs = []
+  const quiet = [console.log, console.error, console.warn]
+  console.log = console.error = console.warn = (...a) => logs.push(a)
+  try {
+    const dir = await scratch(t)
+    const f = await fixture(dir)
+    const c = connect(f)
+    assert.deepEqual(c.lines, [{ revision: 1, state: 'idle' }])
+    let v = await open(c, f.trial.page)
+    let old = null
+    for (let cycle = 0; cycle < 3; cycle++) {
+      // Other tiles are disabled and a second OK has no authority left.
+      assert.equal(await v.submit('Netflix'), null)
+      const ok = v.packet('Jellyfin')
+      const accepted = f.trial.page.submit(ok)
+      assert.equal(await f.trial.page.submit(ok), null)
+      assert.equal((await accepted).state, 'simulated')
+      c.advance(0)
+      assert.equal(c.last().state, 'confirmingJellyfin')
+      // Unsolicited page reports, a fresh enrollment and the previous page cannot confirm.
+      assert.equal(await v.submit('pulse'), null)
+      assert.equal(f.trial.page.begin(), null)
+      if (old) assert.equal(await old.submit('Jellyfin'), null)
+      c.advance(9999)
+      assert.equal(c.last().state, 'confirmingJellyfin')
+      const confirmed = await c.send('confirmJellyfin')
+      assert.equal(confirmed.state, 'confirmedJellyfin')
+      // A repeat at the new revision has nothing to confirm.
+      assert.deepEqual(await c.send('confirmJellyfin'), confirmed)
+      c.advance(20000)
+      assert.deepEqual(c.last(), confirmed)
+      old = v
+      v = await open(c, f.trial.page, 'relaunch')
+    }
+    const final = c.last().revision + 1
+    assert.deepEqual(await c.send('stop'), { revision: final, state: 'ended' })
+    assert.equal(await c.session.done, 0)
+    assert.equal(c.shut, 1)
+    assert(f.store.closed && !f.server.listening)
+    assert(!f.calls.includes('current'))
+    assert.equal(f.trial.page.begin(), null)
+    assert.equal(await f.trial.line('confirmJellyfin'), false)
+    // Each confirmation cleared its record. Stop left nothing unresolved.
+    assert.equal(await saved(dir), null)
+    assert.equal(f.store.saves.filter(s => s.unresolved?.target === 'Jellyfin' && s.unresolved.reason !== 'pending').length, 0)
+  } finally {
+    [console.log, console.error, console.warn] = quiet
+  }
+  assert.deepEqual(logs, [])
+})
+
+it('Node owns the ten seconds after dispatch: late confirmation leaves a warning', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  const v = await open(c, f.trial.page)
+  await choose(c, v)
+  const confirming = c.last()
+  c.advance(10000)
+  assert.equal(c.last().state, 'warning')
+  await f.store.drain()
+  assert.equal((await saved(dir)).reason, 'deadline')
+  // The Mac's revision is stale. Neither confirmation nor a fresh launch can proceed.
+  assert.equal((await c.send('confirmJellyfin', confirming.revision)).state, 'warning')
+  assert.equal((await c.send('confirmJellyfin')).state, 'warning')
+  assert.equal((await c.send('relaunch')).state, 'warning')
+  assert.equal(await v.submit('Jellyfin'), null)
+  const quiet = f.store.saves.length
+  assert.equal((await c.send('acknowledge')).state, 'acknowledged')
+  // Acknowledgment writes the cleared record only. Nothing was started or confirmed.
+  assert.equal(f.store.saves.length, quiet + 1)
+  assert.equal(await saved(dir), null)
+  assert.equal(f.trial.page.begin(), null)
+  assert.equal((await c.send('confirmJellyfin')).state, 'acknowledged')
+  c.advance(60000)
+  assert.equal(c.last().state, 'acknowledged')
+  assert.equal((await c.send('relaunch')).state, 'waiting')
+  await c.send('stop')
+})
+
+it('a deadline between ticks wins over a confirmation the Mac sent for the old screen', async t => {
+  const f = await fixture(await scratch(t))
+  const c = connect(f)
+  await choose(c, await open(c, f.trial.page))
+  f.elapse(10000)
+  // No tick yet. The channel sees the changed state and republishes instead of confirming.
+  assert.equal((await c.send('confirmJellyfin')).state, 'warning')
+  await c.send('stop')
+})
+
+it('a confirmation revision from an earlier attempt cannot confirm the next one', async t => {
+  const f = await fixture(await scratch(t))
+  const c = connect(f)
+  await choose(c, await open(c, f.trial.page))
+  const first = c.last().revision
+  c.advance(10000)
+  await c.send('acknowledge')
+  await choose(c, await open(c, f.trial.page, 'relaunch'))
+  const second = c.last()
+  assert(second.revision > first)
+  assert.deepEqual(await c.send('confirmJellyfin', first), second)
+  assert.deepEqual(await c.send('confirmJellyfin', second.revision - 1), second)
+  assert.equal((await c.send('confirmJellyfin')).state, 'confirmedJellyfin')
+  await c.send('stop')
+})
+
+it('direct line calls cannot confirm an attempt the operator has not been shown', async t => {
+  const f = await fixture(await scratch(t))
+  assert(await f.trial.line('start'))
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  assert(await f.trial.line('match'))
+  assert.equal((await v.submit('Jellyfin')).state, 'simulated')
+  assert.equal(await f.trial.line('confirmJellyfin'), false)
+  assert.equal(f.trial.snapshot().state, 'confirmingJellyfin')
+  assert(await f.trial.line('confirmJellyfin'))
+  assert.equal(f.trial.snapshot().state, 'confirmedJellyfin')
+  await f.trial.close()
+})
+
+it('slow journal writes: deadline counts from dispatch, a write past it never dispatches', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  let v = await open(c, f.trial.page)
+  f.store.hold()
+  const pending = v.submit('Jellyfin')
+  await settle()
+  c.advance(3000)
+  // Chosen but not yet dispatched. There is nothing to confirm.
+  assert.equal(c.last().state, 'active')
+  assert.equal((await c.send('confirmJellyfin')).state, 'active')
+  assert.equal((await c.send('relaunch')).state, 'active')
+  f.store.release()
+  assert.equal((await pending).state, 'simulated')
+  c.advance(9999)
+  assert.equal(c.last().state, 'confirmingJellyfin')
+  assert.equal((await c.send('confirmJellyfin')).state, 'confirmedJellyfin')
+
+  // A write that outlasts the attempt deadline is recorded as not sent, without a warning.
+  v = await open(c, f.trial.page, 'relaunch')
+  f.store.hold()
+  const late = v.submit('Jellyfin')
+  await settle()
+  c.advance(10000)
+  f.store.release()
+  assert.equal(await late, null)
+  c.advance(0)
+  assert.equal(c.last().state, 'ended')
+  await f.store.drain()
+  assert.equal(await saved(dir), null)
+  assert.equal((await c.send('relaunch')).state, 'waiting')
+  await c.send('stop')
+})
+
+it('Stop during a slow choice write releases the journal without a warning', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  const v = await open(c, f.trial.page)
+  f.store.hold()
+  const pending = v.submit('Jellyfin')
+  await settle()
+  const stopped = c.send('stop', 0)
+  await settle()
+  f.store.release()
+  assert.equal((await stopped).state, 'ended')
+  assert.equal(await pending, null)
+  assert.equal(await c.session.done, 0)
+  assert(f.store.closed && !f.server.listening)
+  assert.equal(await saved(dir), null)
+})
+
+it('overlapping acknowledgment during a slow write is refused, not queued', async t => {
+  const f = await fixture(await scratch(t))
+  const c = connect(f)
+  await choose(c, await open(c, f.trial.page))
+  c.advance(10000)
+  await f.store.drain()
+  f.store.hold()
+  const revision = c.last().revision
+  c.input.write(JSON.stringify({ action: 'acknowledge', revision }) + '\n' +
+    JSON.stringify({ action: 'relaunch', revision }) + '\n')
+  await settle()
+  f.store.release()
+  await f.store.drain()
+  c.advance(0)
+  assert.equal(c.last().state, 'acknowledged')
+  // The relaunch was dropped. Nothing started.
+  assert.equal(f.trial.page.begin(), null)
+  await c.send('stop')
+})
+
+it('a failed choice write never dispatches and needs only a fresh Relaunch', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  const v = await open(c, f.trial.page)
+  f.store.failNext()
+  assert.equal(await v.submit('Jellyfin'), null)
+  c.advance(0)
+  assert.equal(c.last().state, 'failed')
+  assert.equal((await c.send('confirmJellyfin')).state, 'failed')
+  // Recovery records the definite non-dispatch. Its next successful write clears storage failure.
+  await f.store.drain()
+  c.advance(0)
+  assert.equal(c.last().state, 'ended')
+  assert.equal(await saved(dir), null)
+  assert.equal(await v.submit('Jellyfin'), null)
+  assert.equal((await c.send('relaunch')).state, 'waiting')
+  await c.send('stop')
+})
+
+it('Stop while confirming keeps the warning through restart; acknowledgment sends nothing', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  const v = await open(c, f.trial.page)
+  await choose(c, v)
+  await c.send('stop')
+  assert(f.store.closed && !f.server.listening)
+  assert.equal((await saved(dir)).reason, 'interrupted')
+  // The closed trial and its page are inert.
+  assert.equal(await f.trial.line('confirmJellyfin'), false)
+  assert.equal(await f.trial.page.submit(v.packet('Jellyfin')), null)
+
+  const next = await fixture(dir)
+  const d = connect(next)
+  assert.equal(d.last().state, 'warning')
+  assert.equal(await v.submit('Jellyfin'), null)
+  assert.equal(next.trial.page.begin(), null)
+  assert.equal((await d.send('start')).state, 'warning')
+  assert.equal((await d.send('confirmJellyfin')).state, 'warning')
+  assert.equal((await d.send('acknowledge')).state, 'acknowledged')
+  assert.equal(next.trial.page.begin(), null)
+  assert.equal(await saved(dir), null)
+  assert.equal((await d.send('start')).state, 'waiting')
+  await d.send('stop')
+})
+
+it('restart after a verified confirmation shows no stale warning', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  await choose(c, await open(c, f.trial.page))
+  await c.send('confirmJellyfin')
+  await c.send('stop')
+  assert.equal(await saved(dir), null)
+  const next = await fixture(dir)
+  assert.deepEqual(next.trial.snapshot(), { state: 'idle' })
+  await next.trial.close()
+})
+
+it('a changed Mac session while confirming fails closed and records an interrupted warning', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  await choose(c, await open(c, f.trial.page))
+  f.session.generation++
+  c.advance(200)
+  assert.equal(c.last().state, 'failed')
+  assert.equal((await c.send('confirmJellyfin')).state, 'failed')
+  assert.equal((await c.send('acknowledge')).state, 'failed')
+  await f.store.drain()
+  assert(!f.server.listening)
+  assert.equal((await saved(dir)).reason, 'interrupted')
+  await c.send('stop')
+  assert(f.store.closed)
+})
+
+it('losing the Jellyfin listener prevents confirmation and blocks relaunch', async t => {
+  const f = await fixture(await scratch(t))
+  const c = connect(f)
+  await choose(c, await open(c, f.trial.page))
+  f.server.listening = false
+  f.server.emit('close')
+  c.advance(0)
+  assert.equal(c.last().state, 'failed')
+  assert.equal((await c.send('confirmJellyfin')).state, 'failed')
+  c.advance(10000)
+  assert.equal(c.last().state, 'warning')
+  assert.equal((await c.send('acknowledge')).state, 'failed')
+  assert.equal((await c.send('relaunch')).state, 'failed')
+  await c.send('stop')
+})
+
+for (const mode of ['dispatched', 'verified']) {
+  it('abrupt exit after ' + mode + ' Jellyfin: restart ' + (mode === 'verified' ? 'is clean' : 'requires acknowledgment'), async t => {
+    const dir = await scratch(t)
+    const run = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)],
+      { env: { HAFATV_ABRUPT: mode, HAFATV_DIR: dir }, encoding: 'utf8', timeout: 10000 })
+    assert.equal(run.signal, 'SIGKILL', run.stderr)
+    assert.equal(run.stdout + run.stderr, '')
+    const next = await fixture(dir)
+    if (mode === 'verified') {
+      assert.deepEqual(next.trial.snapshot(), { state: 'idle' })
+      return next.trial.close()
+    }
+    assert.equal((await saved(dir)).reason, 'interrupted')
+    const c = connect(next)
+    assert.equal(c.last().state, 'warning')
+    assert.equal((await c.send('relaunch')).state, 'warning')
+    const writes = next.store.saves.length
+    assert.equal((await c.send('acknowledge')).state, 'acknowledged')
+    assert.equal(next.trial.page.begin(), null)
+    assert.deepEqual(next.store.saves.slice(writes), [{ v: 1, unresolved: null }])
+    assert.equal((await c.send('start')).state, 'waiting')
+    await c.send('stop')
+  })
+}
+
+// Child: dispatch one Jellyfin choice on a real journal, then exit without any shutdown.
+if (abrupt) {
+  const f = await fixture(process.env.HAFATV_DIR)
+  assert(await f.trial.line('start'))
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  assert(await f.trial.line('match'))
+  assert.equal((await v.submit('Jellyfin')).state, 'simulated')
+  if (abrupt === 'verified') {
+    assert.equal(f.trial.snapshot().state, 'confirmingJellyfin')
+    assert(await f.trial.line('confirmJellyfin'))
+    while (f.store.saves.at(-1)?.unresolved !== null) await settle()
+  }
+  process.kill(process.pid, 'SIGKILL')
+}

@@ -2,11 +2,12 @@ import Foundation
 
 /// Private stdin/stdout JSON lines between this Mac app and operator.mjs. Nothing else crosses.
 public enum HostState: String, Sendable, CaseIterable {
-    case idle, waiting, comparing, active, selected, warning, acknowledged, ended, failed
+    case idle, waiting, comparing, active, selected, confirmingJellyfin, confirmedJellyfin
+    case warning, acknowledged, ended, failed
 }
 
 public enum OperatorAction: String, Sendable, CaseIterable {
-    case start, relaunch, match, acknowledge, stop
+    case start, relaunch, match, confirmJellyfin, acknowledge, stop
 }
 
 public enum Tile: String, Sendable, CaseIterable {

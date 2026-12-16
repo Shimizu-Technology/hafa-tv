@@ -111,3 +111,13 @@ Use `swift test --package-path MacPairing` and `node --test` for offline coverag
 ### Mac pairing preview
 
 The [separate pairing preview](MacPairing/README.md#pairing-preview) keeps discovery and pairing disabled in the packaged app. Its synthetic tests cover the handoff from verified TV selection to the rehearsal and shutdown before Forget. The default rehearsal remains independent of pairing.
+
+### Jellyfin confirmation rehearsal
+
+The integrated test runs the Swift operator session and Node child over private pipes with a simulated viewer and frontend. Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter ConfirmEndToEndTests` on macOS with Node 22.13 or later. Run `node --test` for the host tests, including abrupt child exit and recovery.
+
+`integratedTrial` accepts the same injected fixtures as `integratedHost` and owns the supplied journal through close. It enables only Jellyfin. A blocked preflight reports failure before Start. A recovered warning stays in the journal if preflight fails. Reopen with a ready frontend to acknowledge it.
+
+After a signed choice, the host sends `confirmingJellyfin`. The local operator must explicitly send `confirmJellyfin` for that revision. The host accepts it only for the pending attempt and strictly before ten seconds from simulated dispatch. The Mac countdown starts on receipt and may lag the host. A late response leaves a warning. Acknowledgment clears the warning and requires a separate action to open another screen.
+
+Only the test fixture selects this integrated path. The packaged operator continues to use the standalone rehearsal. A simulated confirmation gives no credit for a physical launch, sign-in or playback.

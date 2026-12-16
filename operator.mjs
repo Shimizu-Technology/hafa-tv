@@ -7,9 +7,11 @@ import { gridHandler } from './proof.mjs'
 import { rehearsal, settings, privateJournal } from './rehearsal.mjs'
 
 export const LINE = 128
-const ACTIONS = new Set(['start', 'relaunch', 'match', 'acknowledge', 'stop'])
-const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'warning',
-  'acknowledged', 'ended', 'failed'])
+// confirmJellyfin and the two Jellyfin states belong to integrated-trial.mjs.
+// The default rehearsal refuses that action and never reports those states.
+const ACTIONS = new Set(['start', 'relaunch', 'match', 'confirmJellyfin', 'acknowledge', 'stop'])
+const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
+  'confirmedJellyfin', 'warning', 'acknowledged', 'ended', 'failed'])
 const quiet = () => {}
 
 // Mac input: exactly {"action":..., "revision":n}. Anything else is malformed.

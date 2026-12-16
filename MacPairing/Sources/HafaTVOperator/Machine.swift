@@ -3,18 +3,27 @@ import Foundation
 public typealias Instant = ContinuousClock.Instant
 
 /// Pure operator state. The caller supplies monotonic instants. Node owns the real expiry;
-/// this local window only closes Match early and never extends anything.
+/// this local window only closes Match and Jellyfin confirmation early and never extends anything.
 public struct OperatorMachine: Sendable {
     public static let window = Duration.seconds(10)
-    /// Match stays disabled briefly after a comparison appears so a stray click cannot confirm it.
+    /// Match and Jellyfin confirmation stay disabled briefly after appearing so a stray click cannot confirm them.
     public static let arming = Duration.milliseconds(750)
     /// Only non-opening actions use this shorter response timeout.
     public static let acceptance = Duration.seconds(3)
 
+    private enum WindowKind: Sendable {
+        case opening, confirmingJellyfin
+    }
+
     public private(set) var event: HostEvent?
     public private(set) var deadline: Instant?
     public private(set) var comparisonSince: Instant?
+    public private(set) var confirmingSince: Instant?
+    private var windowKind: WindowKind?
     private var sent: (action: OperatorAction, at: Instant)?
+    private var matchedRevision: Int?
+    private var confirmedRevision: Int?
+    private var acknowledgedRevision: Int?
 
     private var started = false
 
@@ -28,25 +37,65 @@ public struct OperatorMachine: Sendable {
         let next = try HostEvent(line: line)
         if let event {
             // A refused or overlapping action echoes the current snapshot.
-            // Ignore an exact echo without resetting the timer or arming Match.
+            // Ignore an exact echo without resetting the timer or arming Match / Confirm.
             if next == event { return }
             guard next.revision > event.revision else { throw .revision }
-        } else {
+        }
+        switch next.state {
+        case .idle:
+            guard event == nil else { throw .unsolicited }
+        case .waiting, .comparing:
+            // No automatic start. A screen session needs a Start or Relaunch from this Mac.
+            guard event != nil, windowKind == .opening, deadline != nil else { throw .unsolicited }
+        case .active:
+            guard event?.state == .comparing, matchedRevision == event?.revision else { throw .unsolicited }
+        case .selected, .confirmingJellyfin:
+            guard event?.state == .active else { throw .unsolicited }
+        case .confirmedJellyfin:
+            // Confirmed follows explicit local confirmation for this exact confirming revision only.
+            guard event?.state == .confirmingJellyfin, confirmedRevision == event?.revision else {
+                throw .unsolicited
+            }
+        case .warning:
             // Recovery may surface a saved warning before anything else.
-            guard next.state == .idle || next.state == .warning else { throw .unsolicited }
+            if let current = event?.state {
+                guard windowKind == .opening || current == .active || current == .confirmingJellyfin || current == .failed else {
+                    throw .unsolicited
+                }
+            }
+        case .acknowledged:
+            guard event?.state == .warning, acknowledgedRevision == event?.revision else {
+                throw .unsolicited
+            }
+        case .ended:
+            guard event != nil else { throw .unsolicited }
+        case .failed:
+            // A blocked preflight can be the first response. Only Stop is offered.
+            break
         }
+
         let opening = next.state == .waiting || next.state == .comparing
-        // No automatic start. A screen session needs a Start or Relaunch from this Mac.
-        if opening && deadline == nil { throw .unsolicited }
-        if opening { started = true }
-        if next.state == .comparing && (event?.state != .comparing || event?.comparison != next.comparison) {
-            comparisonSince = now
-        }
-        if !opening {
-            deadline = nil
+        if opening {
+            started = true
+            if next.state == .comparing && (event?.state != .comparing || event?.comparison != next.comparison) {
+                comparisonSince = now
+            }
+            if next.state != .comparing { comparisonSince = nil }
+            confirmingSince = nil
+        } else if next.state == .confirmingJellyfin {
+            deadline = now + Self.window
+            windowKind = .confirmingJellyfin
+            confirmingSince = now
             comparisonSince = nil
+        } else {
+            deadline = nil
+            windowKind = nil
+            comparisonSince = nil
+            confirmingSince = nil
         }
-        if next.state != .comparing { comparisonSince = nil }
+        matchedRevision = nil
+        confirmedRevision = nil
+        acknowledgedRevision = nil
         event = next
         sent = nil
     }
@@ -57,11 +106,15 @@ public struct OperatorMachine: Sendable {
         guard sent == nil else { return false }
         switch action {
         case .start: return state == .idle || (state == .acknowledged && !started)
-        case .relaunch: return started && [.active, .selected, .ended, .acknowledged].contains(state)
+        case .relaunch:
+            return started && [.active, .selected, .confirmedJellyfin, .ended, .acknowledged].contains(state)
         case .acknowledge: return state == .warning
         case .match:
             guard state == .comparing, let deadline, let comparisonSince else { return false }
             return now < deadline && now >= comparisonSince + Self.arming
+        case .confirmJellyfin:
+            guard state == .confirmingJellyfin, let deadline, let confirmingSince else { return false }
+            return now < deadline && now >= confirmingSince + Self.arming
         case .stop: return true
         }
     }
@@ -70,8 +123,18 @@ public struct OperatorMachine: Sendable {
     /// which can precede the write while a fresh host process starts.
     public mutating func command(_ action: OperatorAction, at now: Instant, pressed: Instant? = nil) -> Data? {
         guard allows(action, at: now), let revision = event?.revision else { return nil }
-        if action == .start || action == .relaunch {
+        switch action {
+        case .start, .relaunch:
             deadline = (pressed ?? now) + Self.window
+            windowKind = .opening
+        case .match:
+            matchedRevision = revision
+        case .confirmJellyfin:
+            confirmedRevision = revision
+        case .acknowledge:
+            acknowledgedRevision = revision
+        case .stop:
+            break
         }
         if action != .stop { sent = (action, now) }
         return action.line(revision: revision)
@@ -80,7 +143,8 @@ public struct OperatorMachine: Sendable {
     // An opening journal write can still commit until the original deadline.
     // Keep the action locked until a reply or a complete host shutdown.
     func openingTimedOut(at now: Instant) -> Bool {
-        guard let deadline, sent?.action == .start || sent?.action == .relaunch else { return false }
+        guard windowKind == .opening, let deadline,
+              sent?.action == .start || sent?.action == .relaunch else { return false }
         return now >= deadline
     }
 
@@ -92,7 +156,10 @@ public struct OperatorMachine: Sendable {
     }
 
     public func remaining(at now: Instant) -> Duration? {
-        guard let deadline, state == .waiting || state == .comparing || sent != nil else { return nil }
+        guard let deadline,
+              state == .waiting || state == .comparing || state == .confirmingJellyfin || sent != nil else {
+            return nil
+        }
         return max(.zero, deadline - now)
     }
 }
