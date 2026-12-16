@@ -898,10 +898,13 @@ for (const boundary of ['after opening', 'after snapshot']) {
     const dir = await scratch(t)
     const f = await fixture(dir, { supervised: true })
     const trial = f.trial
+    const opened = Promise.withResolvers()
     f.trial = {
       ...trial,
       async line(action) {
         const result = await trial.line(action)
+        f.store.hold()
+        opened.resolve()
         if (boundary === 'after opening') f.elapse(10000)
         return result
       },
@@ -912,10 +915,47 @@ for (const boundary of ['after opening', 'after snapshot']) {
       }
     }
     const c = connect(f)
-    const reply = await c.send('start')
+    const opening = c.send('start')
+    await opened.promise
+    await settle()
+    c.advance(1)
+    const beforeClear = c.lines.map(line => line.state)
+    const pending = await saved(dir)
+    f.store.release()
+    const reply = await opening
+    assert.deepEqual(beforeClear, ['idle'])
+    assert.equal(pending.reason, 'pending')
+    assert.equal(await saved(dir), null)
     await c.send('stop')
     assert.equal(reply.state, 'ended')
     assert(!c.lines.some(line => ['launchPending', 'warning'].includes(line.state)))
     assert.equal(await saved(dir), null)
   })
 }
+
+it('failed expiry cleanup blocks Relaunch and the pending record survives restart', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const trial = f.trial
+  f.trial = {
+    ...trial,
+    async line(action) {
+      const result = await trial.line(action)
+      if (action === 'start') {
+        f.store.failNext()
+        f.elapse(10000)
+      }
+      return result
+    }
+  }
+  const c = connect(f)
+  assert.equal((await c.send('start')).state, 'failed')
+  assert.equal((await c.send('relaunch')).state, 'failed')
+  assert.deepEqual(c.lines.map(line => line.state), ['idle', 'failed', 'failed'])
+  assert.equal((await saved(dir)).reason, 'pending')
+  await c.send('stop')
+  await c.session.done
+  const next = connect(await fixture(dir, { supervised: true }))
+  assert.equal(next.last().state, 'warning')
+  await next.send('stop')
+})

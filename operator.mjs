@@ -56,18 +56,8 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     if (key !== last || (relaunch && snap.state === 'ended')) {
       const line = wire(revision + 1, snap)
       if (!line) return close(1)
-      if (snap.state === 'launchPending') {
-        // Only the first publication grants the callback. Check expiry and mark
-        // dispatch in the same turn as the pipe write, never on a refusal echo.
-        if (!output.writable || output.destroyed || output.writableEnded || !trial.grantLaunch) return close(1)
-        if (!trial.grantLaunch()) {
-          if (trial.snapshot().state === 'launchPending') return close(1)
-          return publish(true, relaunch)
-        }
-        revision++
-        last = key
-        return output.write(line)
-      }
+      // Only act() can grant a launch, never a timer or refusal echo.
+      if (snap.state === 'launchPending') return close(1)
       revision++
       last = key
       return write(line)
@@ -77,7 +67,27 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
 
   async function act(action) {
     busy = true
-    try { await trial.line(action) } catch { return close(1) } finally { busy = false }
+    try {
+      const opened = await trial.line(action)
+      if (closing) return
+      if (opened && trial.grantLaunch && (action === 'start' || action === 'relaunch')) {
+        const snap = trial.snapshot()
+        if (snap.state === 'launchPending') {
+          const line = wire(revision + 1, snap)
+          if (!line || !output.writable || output.destroyed || output.writableEnded) return close(1)
+          // Final expiry check, dispatch and publication share one synchronous turn.
+          if (trial.grantLaunch()) {
+            revision++
+            last = JSON.stringify(snap)
+            output.write(line)
+            return
+          }
+        }
+        // Expiry can win before the snapshot or during the grant itself.
+        // Keep input and timer publication locked until the journal settles.
+        await trial.flushOpening()
+      }
+    } catch { return close(1) } finally { busy = false }
     publish(true, action === 'relaunch')
   }
 

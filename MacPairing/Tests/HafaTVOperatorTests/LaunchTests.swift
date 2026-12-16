@@ -459,3 +459,21 @@ func invalidatedHostCancelsPendingLauncher(_ state: String) async throws {
     #expect(host.sent.count == 1)
     await session.stop()
 }
+
+@MainActor @Test func warningBeforeQueuedLaunchDoesNotLockRelaunch() async throws {
+    let (session, host, launcher, _) = make()
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"idle"}"#)
+    try await settle { host.sent.count == 1 }
+    // No actor yield between the grant, its cancellation and acknowledgment.
+    session.handle(.line(Data(#"{"revision":1,"state":"launchPending"}"#.utf8)))
+    session.handle(.line(Data(#"{"revision":2,"state":"warning"}"#.utf8)))
+    session.perform(.acknowledge)
+    session.handle(.line(Data(#"{"revision":3,"state":"acknowledged"}"#.utf8)))
+    try await drain()
+    #expect(launcher.calls == 0)
+    #expect(session.allows(.relaunch))
+    session.perform(.relaunch)
+    #expect(host.sent.last == "{\"action\":\"relaunch\",\"revision\":3}\n")
+    await session.stop()
+}

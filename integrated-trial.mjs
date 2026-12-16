@@ -181,6 +181,9 @@ async function createTrial(options, mode) {
   }
 
   const trial = { page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close }
-  if (mode?.supervisedLaunch) trial.grantLaunch = grantLaunch
+  if (mode?.supervisedLaunch) {
+    trial.grantLaunch = grantLaunch
+    trial.flushOpening = operator.flush
+  }
   return Object.freeze(trial)
 }

@@ -161,11 +161,17 @@ public final class OperatorSession: ObservableObject {
         let mine = generation
         launching = Task { [weak self] in
             // Stop or another host event can win before this task gets the actor.
-            guard let self, mine == generation, !Task.isCancelled else { return }
-            guard phase == .running, machine.state == .launchPending, machine.event?.revision == revision else {
-                launching = nil
-                return
+            guard let self, mine == generation else { return }
+            // Warning or failure can cancel the queued task before invocation.
+            // Stop owns the handle once the generation changes.
+            defer {
+                if mine == generation {
+                    launching = nil
+                    objectWillChange.send()
+                }
             }
+            guard !Task.isCancelled, phase == .running, machine.state == .launchPending,
+                  machine.event?.revision == revision else { return }
             if machine.openingTimedOut(at: now()) {
                 beginStop(notice: .launchUnresolved)
                 return
@@ -178,7 +184,6 @@ public final class OperatorSession: ObservableObject {
     /// A reply counts only for the same child, the same pending revision and before the cutoff.
     private func finishLaunch(_ reply: LauncherReply, generation mine: Int, revision: Int) {
         guard mine == generation else { return }
-        launching = nil
         guard phase == .running, machine.state == .launchPending, machine.launch == .pending,
               machine.event?.revision == revision, let channel else { return }
         let at = now()
