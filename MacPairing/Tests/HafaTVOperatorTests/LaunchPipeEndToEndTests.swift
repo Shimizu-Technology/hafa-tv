@@ -107,6 +107,41 @@ struct LaunchPipeEndToEndTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true]) @MainActor
+    func retireBeforeInvocation(atCutoff: Bool, failedClear: Bool) async throws {
+        try await withLaunchHome(failedClear ? .fault : .focused) { home in
+            try await withLaunchPipe(home) { pipe in
+                pipe.host.beforeGrant = { [weak session = pipe.session, clock = pipe.clock] data in
+                    if atCutoff {
+                        session?.handle(.line(data))
+                        clock.advance(.seconds(10))
+                    }
+                    // Otherwise the grant is still unread by the session.
+                    session?.retire()
+                }
+                try #require(await launchUntil { pipe.session.phase == .stopped })
+                #expect(pipe.launch.calls == 0)
+                let request = try #require(pipe.host.events.first?.revision)
+                #expect(pipe.host.writes == [.init(action: "start", revision: request),
+                                             .init(action: "stopBeforeLaunch", revision: request)])
+                #expect(pipe.host.exitedCleanly == !failedClear)
+                #expect(pipe.session.notice == (failedClear ? .cleanupFailed : .stopped))
+                #expect(try hasUnresolvedLaunch(home) == failedClear)
+            }
+            try await withLaunchPipe(home) { fresh in
+                if failedClear {
+                    _ = try await fresh.waitFor("warning")
+                    #expect(fresh.host.writes.isEmpty && fresh.launch.calls == 0)
+                } else {
+                    _ = try await fresh.launchPending(call: 1)
+                    #expect(fresh.host.events.first?.state == .idle)
+                    try fresh.launch.reply(.notSent, to: 1)
+                    _ = try await fresh.waitFor("ended")
+                }
+            }
+        }
+    }
+
     @Test @MainActor func stalledOpeningCleanupStopsWithoutGrant() async throws {
         try await withLaunchHome(.stalled) { home in
             try await withLaunchPipe(home) { pipe in
@@ -120,7 +155,7 @@ struct LaunchPipeEndToEndTests {
                 #expect(pipe.session.phase == .stopping)
                 await pipe.session.stop()
                 #expect(pipe.session.notice == .cleanupTimeout)
-                #expect(pipe.host.writes.map(\.action) == ["start", "stop"])
+                #expect(pipe.host.writes.map(\.action) == ["start", "stopBeforeLaunch"])
                 #expect(pipe.launch.calls == 0 && pipe.host.resultWrites.isEmpty)
                 #expect(try !hasUnresolvedLaunch(home))
             }
@@ -279,7 +314,7 @@ struct LaunchPipeEndToEndTests {
 }
 
 enum LaunchFixture: String {
-    case focused, home, lost, waiting, legacy, pregrant, stalled
+    case focused, home, lost, waiting, legacy, pregrant, stalled, fault
     case nodeCutoff = "node-cutoff"
 }
 
@@ -328,6 +363,8 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
     private var sent: [Data] = []
     private var received: [HostOutput] = []
     @MainActor var beforeHome: (() async -> Void)?
+    var exitedCleanly: Bool { process.exitedCleanly }
+    @MainActor var beforeGrant: ((Data) -> Void)?
     @MainActor var beforeEnded: (() -> Void)?
 
     init(_ configuration: HostConfiguration) { process = HostProcess(configuration) }
@@ -337,6 +374,10 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
         Task { @MainActor in
             for await output in inner {
+                if case .line(let data) = output, (try? HostEvent(line: data))?.state == .launchPending {
+                    beforeGrant?(data)
+                    beforeGrant = nil
+                }
                 if case .line(let data) = output, (try? HostEvent(line: data))?.state == .ended {
                     beforeEnded?()
                     beforeEnded = nil

@@ -126,6 +126,7 @@ async function createTrial(options, mode) {
     if (status.warning || status.storage !== 'ok' || status.jellyfin.state !== 'ready') return false
     if (status.launchPending) {
       if (attempt.id !== shown || (input !== 'launchAccepted' && input !== 'launchNotSent')) return false
+      granted = null
       if (!operator.launchResult(attempt.id, input === 'launchAccepted')) return false
       if (input === 'launchAccepted') return true
       // The page is already retired. Keep Relaunch locked until the clear is durable.
@@ -174,15 +175,19 @@ async function createTrial(options, mode) {
     })()
   }
 
+  let granted = null
   function grantLaunch() {
     if (closed || broken || settling || !shown) return false
     const status = operator.status()
-    return status.launchPending && status.jellyfin.state === 'ready' && operator.grantLaunch(shown)
+    if (!status.launchPending || status.jellyfin.state !== 'ready' || !operator.grantLaunch(shown)) return false
+    granted = shown
+    return true
   }
 
   const trial = { page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close }
   if (mode?.supervisedLaunch) {
     trial.grantLaunch = grantLaunch
+    trial.cancelGrant = () => !closed && granted && operator.cancelGrant(granted)
     trial.flushOpening = operator.flush
   }
   return Object.freeze(trial)

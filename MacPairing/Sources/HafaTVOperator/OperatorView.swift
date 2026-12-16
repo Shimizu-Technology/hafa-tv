@@ -283,6 +283,8 @@ private struct NoticeRow: View {
         case .stopped: "Rehearsal stopped."
         case .launcherStuck:
             "The launcher has not stopped. Quit and reopen the app to check for a saved warning."
+        case .cleanupFailed:
+            "The host could not confirm cleanup. Check for a saved warning on the next Start."
         case .cleanupTimeout:
             "The host took too long to confirm the journal update. The rehearsal stopped. Check for a saved warning on the next Start."
         case .launchUnresolved:

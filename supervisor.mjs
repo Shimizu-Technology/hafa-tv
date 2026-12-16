@@ -82,6 +82,7 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     grantLaunch(id) {
       return !!pendingLaunch && pendingLaunch === id && dispatchOpening(id)
     },
+    cancelGrant: id => supervisedLaunch && state.cancelGrant(id),
     launchResult(id, accepted) {
       tick()
       if (!pendingLaunch || id !== pendingLaunch || !state.status().attempt?.sent || typeof accepted !== 'boolean') return false

@@ -4,7 +4,7 @@ import Foundation
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
     /// The host stopped while a launch may have reached the TV. Node kept the warning.
-    case launchUnresolved, cleanupTimeout, launcherStuck
+    case launchUnresolved, cleanupTimeout, cleanupFailed, launcherStuck
 }
 
 /// The injected launcher's single answer. Never retried.
@@ -38,7 +38,7 @@ public final class OperatorSession: ObservableObject {
     private var launching: Task<Void, Never>?
     private var cancellationGrace: Task<Void, Never>?
     private var retired = false
-    private var queuedGrant: Int?
+    private var uninvokedRequest: Int?
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
@@ -114,6 +114,7 @@ public final class OperatorSession: ObservableObject {
 
     private func write(_ action: OperatorAction, pressedAt: Instant? = nil) {
         guard let channel, let line = machine.command(action, at: now(), pressed: pressedAt) else { return }
+        if machine.awaitingGrant { uninvokedRequest = machine.event?.revision }
         if !channel.send(line) {
             beginStop(notice: .hostExited)
         }
@@ -131,7 +132,10 @@ public final class OperatorSession: ObservableObject {
             guard machine.event?.revision != previousRevision else { return }
             // Revoking a grant also cancels work that has not reached the driver.
             // Keep the task until it returns so a new launch cannot overlap it.
-            if machine.state != .launchPending { launching?.cancel() }
+            if machine.state != .launchPending {
+                launching?.cancel()
+                if !machine.awaitingGrant && machine.state != .warning { uninvokedRequest = nil }
+            }
             if machine.state != .warning { notice = nil }
             if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
                 beginLaunch(revision: revision)
@@ -162,19 +166,17 @@ public final class OperatorSession: ObservableObject {
     private func beginLaunch(revision: Int) {
         guard let launcher, launching == nil, phase == .running else { return }
         let mine = generation
-        queuedGrant = revision
         launching = Task { [weak self] in
             // Start and Relaunch stay locked until this exact task exits, even
             // when shutdown has already stopped waiting for it.
             defer {
-                self?.queuedGrant = nil
                 self?.launching = nil
                 self?.cancellationGrace?.cancel()
                 if self?.notice == .launcherStuck { self?.notice = .launchUnresolved }
                 self?.objectWillChange.send()
             }
             guard self?.canInvoke(generation: mine, revision: revision) == true else { return }
-            self?.queuedGrant = nil
+            self?.uninvokedRequest = nil
             let reply = await launcher()
             self?.finishLaunch(reply, generation: mine, revision: revision)
         }
@@ -184,7 +186,7 @@ public final class OperatorSession: ObservableObject {
         guard mine == generation, !Task.isCancelled, phase == .running,
               machine.state == .launchPending, machine.event?.revision == revision else { return false }
         if machine.openingTimedOut(at: now()) {
-            beginStop(notice: .launchUnresolved)
+            beginStop(notice: .refused)
             return false
         }
         return true
@@ -248,16 +250,17 @@ public final class OperatorSession: ObservableObject {
     private func beginStop(notice: Notice) {
         guard phase != .stopped, phase != .stopping, let host = channel else { return }
         phase = .stopping
-        // A graceful Stop can prove this exact grant never entered the launcher.
-        // Report it before Stop on the same pipe. An invoked callback, lost
-        // channel or expired grant must keep the conservative recovery path.
-        var unsent = notice == .stopped && machine.clearingNonDispatch
-        if notice == .stopped, let queuedGrant, queuedGrant == machine.event?.revision,
-           let line = machine.report(.launchNotSent, at: now()) {
-            unsent = host.send(line)
+        // An unread grant has no local grant revision. Use the initiating
+        // request until the instant the callback starts, even at the cutoff.
+        let cleanup = uninvokedRequest != nil || machine.clearingNonDispatch
+        let sent: Bool
+        if let request = uninvokedRequest {
+            sent = host.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":\(request)}\n".utf8))
+            uninvokedRequest = nil
+        } else {
+            sent = machine.command(.stop, at: now()).map(host.send) ?? false
         }
-        let notice = machine.unresolvedLaunch && !unsent && notice != .cleanupTimeout ? .launchUnresolved : notice
-        if let line = machine.command(.stop, at: now()) { _ = host.send(line) }
+        let notice = machine.unresolvedLaunch && (!cleanup || notice == .violation) ? Notice.launchUnresolved : notice
         // Invalidate synchronously. A late launcher reply sees a newer generation and is dropped.
         generation += 1
         launching?.cancel()
@@ -277,7 +280,11 @@ public final class OperatorSession: ObservableObject {
             pressed = nil
             machine = OperatorMachine(supervised: launcher != nil)
             phase = .stopped
-            self.notice = launching == nil ? notice : .launcherStuck
+            if cleanup && (!sent || !host.exitedCleanly) {
+                self.notice = .cleanupFailed
+            } else {
+                self.notice = launching == nil ? notice : .launcherStuck
+            }
             shutdown = nil
         }
     }

@@ -1042,3 +1042,28 @@ it('a queued grant cancelled before invocation clears durably before Stop comple
   assert.equal(restart.trial.snapshot().state, 'idle')
   await restart.trial.close()
 })
+
+for (const scenario of ['unread', 'deadline', 'stale', 'accepted', 'failed clear']) {
+  it('terminal cancellation of an uninvoked opening: ' + scenario, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const request = c.last().revision
+    const grant = await c.send('start')
+    assert.equal(grant.state, 'launchPending')
+    if (scenario === 'deadline') {
+      c.advance(10000)
+      assert.equal(c.last().state, 'warning')
+    }
+    if (scenario === 'accepted') await c.send('launchAccepted')
+    if (scenario === 'failed clear') f.store.failNext()
+    const revision = scenario === 'stale' ? grant.revision : request
+    const line = JSON.stringify({ action: 'stopBeforeLaunch', revision }) + '\n'
+    c.input.write(line + line)
+    assert.equal(await c.session.done, ['failed clear', 'stale'].includes(scenario) ? 1 : 0)
+    assert.equal(c.shut, 1)
+    const restart = await fixture(dir, { supervised: true })
+    assert.equal(restart.trial.snapshot().state, ['unread', 'deadline'].includes(scenario) ? 'idle' : 'warning')
+    await restart.trial.close()
+  })
+}

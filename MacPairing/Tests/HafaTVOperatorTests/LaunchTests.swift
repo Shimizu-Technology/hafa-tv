@@ -6,6 +6,7 @@ private final class FakeHost: HostChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncStream<HostOutput>.Continuation?
     private var lines: [String] = []
+    let exitedCleanly = true
     private var closes = 0
     var sent: [String] { lock.withLock { lines } }
     var closed: Int { lock.withLock { closes } }
@@ -432,8 +433,8 @@ func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throw
     #expect(launcher.calls == 0)
     launcher.reply(.uncertain)
     await session.stop()
-    #expect(session.notice == (stop ? .stopped : .launchUnresolved))
-    #expect(host.sent.count == (stop ? 3 : 2))
+    #expect(session.notice == (stop ? .stopped : .refused))
+    #expect(host.sent.count == 2 && host.sent.last?.contains("stopBeforeLaunch") == true)
 }
 
 @MainActor @Test func timelyNonDispatchCanSettleAfterCutoff() async throws {

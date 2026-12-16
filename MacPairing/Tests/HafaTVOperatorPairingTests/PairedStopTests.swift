@@ -28,6 +28,7 @@ private final class StopHost: HostChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncStream<HostOutput>.Continuation?
     private var lines: [String] = []
+    var exitedCleanly = true
     private var gate: AsyncStream<Void>?
     func holdClose() -> AsyncStream<Void>.Continuation {
         let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
@@ -191,6 +192,18 @@ func queuedHostLineAfterEndWritesNothing(forget: Bool) async throws {
     try await rig.expectStaleRefuses()
 }
 
+@Test(arguments: [false, true]) @MainActor
+func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
+    let rig = try await Rig()
+    rig.host.exitedCleanly = false
+    try await rig.started()
+    rig.end(forget: forget)
+    try await waitUntil { rig.model.step == .idle }
+    #expect(rig.session.notice == .cleanupFailed)
+    #expect(rig.model.notice == (forget ? .forgottenCleanupFailed : .cleanupFailed))
+    #expect(rig.launcher.calls == 0)
+}
+
 /// beginLaunch queued its task before the operator acted. The launcher must never run.
 @Test(arguments: [false, true]) @MainActor
 func queuedLaunchAfterEndNeverCallsTheLauncher(forget: Bool) async throws {
@@ -205,7 +218,7 @@ func queuedLaunchAfterEndNeverCallsTheLauncher(forget: Bool) async throws {
     try await rig.join(forget: forget)
     #expect(rig.launcher.calls == 0)
     #expect(!rig.trail.events.contains("launcher"))
-    #expect(rig.host.sent == ["start", "launchNotSent", "stop"])
+    #expect(rig.host.sent == ["start", "stopBeforeLaunch"])
     #expect(rig.session.notice == .stopped)
     try await rig.expectStaleRefuses()
 }
