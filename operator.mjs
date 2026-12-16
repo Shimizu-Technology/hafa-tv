@@ -12,7 +12,7 @@ export const LINE = 128
 const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match', 'confirmJellyfin',
   'acknowledge', 'stop'])
 const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
-  'confirmedJellyfin', 'warning', 'acknowledged', 'ended', 'failed'])
+  'confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
 const quiet = () => {}
 
 // Mac input: exactly {"action":..., "revision":n}. Anything else is malformed.
@@ -37,6 +37,7 @@ function wire(revision, snap) {
 
 export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
   let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
+  let homeRevision = null
   let finish
   const done = new Promise(resolve => { finish = resolve })
 
@@ -54,7 +55,11 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // A failed Relaunch can end on the same screen. Consume its revision
     // so an earlier input cannot silently start another round.
     if (key !== last || (relaunch && snap.state === 'ended')) {
-      const line = wire(revision + 1, snap)
+      // Passive page loss may cross a Relaunch already travelling up the pipe.
+      // Distinguish it from the terminal result of a new opening.
+      homeRevision = trial.grantLaunch && !relaunch && last === '{"state":"active"}' &&
+        key === '{"state":"ended"}' ? revision : null
+      const line = wire(revision + 1, homeRevision === null ? snap : { state: 'pageEnded' })
       if (!line) return close(1)
       // Only act() can grant a launch, never a timer or refusal echo.
       if (snap.state === 'launchPending') return close(1)
@@ -62,7 +67,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
       last = key
       return write(line)
     }
-    if (repeat) write(wire(revision, snap))
+    if (repeat) write(wire(revision, homeRevision === null ? snap : { state: 'pageEnded' }))
   }
 
   async function act(action) {
@@ -77,6 +82,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
           if (!line || !output.writable || output.destroyed || output.writableEnded) return close(1)
           // Final expiry check, dispatch and publication share one synchronous turn.
           if (trial.grantLaunch()) {
+            homeRevision = null
             revision++
             last = JSON.stringify(snap)
             output.write(line)
@@ -100,7 +106,8 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // Focus and expiry can arrive between timer ticks. Publish the change
     // instead of applying the previous screen's action to an unseen state.
     if (busy) return
-    if (message.revision !== revision) return publish(true)
+    const crossingHome = message.action === 'relaunch' && message.revision === homeRevision
+    if (message.revision !== revision && !crossingHome) return publish(true)
     const current = trial.snapshot()
     // Relaunch is valid on either side of Home detection. Only the current
     // active revision can cross this unpublished transition. The trial still

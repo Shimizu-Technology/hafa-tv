@@ -11,7 +11,7 @@ import { channel } from '../../../../operator.mjs'
 
 const { HOME, NAME } = process.env
 const fixture = HOME && isAbsolute(HOME) &&
-  /^hafatv-launch-pipe-(focused|waiting|node-cutoff|stalled|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
+  /^hafatv-launch-pipe-(focused|home|waiting|node-cutoff|stalled|pregrant|legacy)-[0-9a-f-]{36}$/i.exec(basename(HOME))
 assert(fixture && NAME === 'launcher.example.test')
 const mode = fixture[1]
 const factory = mode === 'legacy' ? trials.integratedHandoffTrial : trials.supervisedHandoffTrial
@@ -94,6 +94,9 @@ async function observe({ state, revision }) {
     }
   } else if (state === 'waiting' && (mode === 'waiting' || mode === 'legacy')) {
     await focus()
+  } else if (state === 'active' && mode === 'home' && now === 0) {
+    now = 9000
+    session.tick()
   } else if (state === 'ended') {
     assert.equal(committed?.unresolved, null)
     assert.equal(trial.page.begin(), null)

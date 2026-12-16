@@ -55,6 +55,8 @@ public struct OperatorMachine: Sendable {
         supervised && (sent?.action == .start || sent?.action == .relaunch)
     }
 
+    var savingMatch: Bool { launch == .accepted && sent?.action == .match }
+
     var clearingNonDispatch: Bool { reported == .launchNotSent }
 
     /// A violation leaves the machine unchanged. The caller must stop the host.
@@ -101,6 +103,14 @@ public struct OperatorMachine: Sendable {
         case .acknowledged:
             guard event?.state == .warning, acknowledgedRevision == event?.revision else {
                 throw .unsolicited
+            }
+        case .pageEnded:
+            guard supervised, state == .active else { throw .unsolicited }
+            // Passive Home detection can arrive while our Relaunch is in flight.
+            // Keep its original deadline and wait for the actual opening reply.
+            if awaitingGrant {
+                event = next
+                return
             }
         case .ended:
             guard event != nil else { throw .unsolicited }
@@ -157,7 +167,7 @@ public struct OperatorMachine: Sendable {
         switch action {
         case .start: return state == .idle || (state == .acknowledged && !started)
         case .relaunch:
-            return started && [.active, .selected, .confirmedJellyfin, .ended, .acknowledged].contains(state)
+            return started && [.active, .selected, .confirmedJellyfin, .pageEnded, .ended, .acknowledged].contains(state)
         case .acknowledge: return state == .warning
         case .match:
             guard state == .comparing, matchedRevision != event?.revision, let deadline, let comparisonSince else { return false }
@@ -204,7 +214,7 @@ public struct OperatorMachine: Sendable {
     static let cleanupGrace = Duration.seconds(3)
 
     func cleanupTimedOut(at now: Instant) -> Bool {
-        guard awaitingGrant || clearingNonDispatch, let deadline else { return false }
+        guard awaitingGrant || clearingNonDispatch || savingMatch, let deadline else { return false }
         return now >= deadline + Self.cleanupGrace
     }
 
@@ -215,20 +225,20 @@ public struct OperatorMachine: Sendable {
     func openingTimedOut(at now: Instant) -> Bool {
         // Before a supervised grant, the host may still be clearing an unsent
         // attempt. Keep the pipe open for that outcome. receive rejects late grants.
-        guard !awaitingGrant, windowKind == .opening, !clearingNonDispatch, let deadline,
+        guard !savingMatch, !awaitingGrant, windowKind == .opening, !clearingNonDispatch, let deadline,
               sent?.action == .start || sent?.action == .relaunch || unresolvedLaunch else { return false }
         return now >= deadline
     }
 
     public mutating func expire(at now: Instant) -> Bool {
-        guard let sent, sent.action != .start, sent.action != .relaunch,
+        guard !savingMatch, let sent, sent.action != .start, sent.action != .relaunch,
               now >= sent.at + Self.acceptance else { return false }
         self.sent = nil
         return true
     }
 
     public func remaining(at now: Instant) -> Duration? {
-        guard !clearingNonDispatch, let deadline,
+        guard !savingMatch, !clearingNonDispatch, let deadline,
               state == .launchPending || state == .waiting || state == .comparing || state == .confirmingJellyfin
                 || sent != nil else {
             return nil

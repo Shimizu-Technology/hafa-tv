@@ -4,7 +4,7 @@ import Foundation
 public enum HostState: String, Sendable, CaseIterable {
     /// Supervised mode only: the opening is durable and Node waits for this Mac's single launch reply.
     case idle, launchPending, waiting, comparing, active, selected, confirmingJellyfin, confirmedJellyfin
-    case warning, acknowledged, ended, failed
+    case warning, acknowledged, pageEnded, ended, failed
 }
 
 public enum OperatorAction: String, Sendable, CaseIterable {

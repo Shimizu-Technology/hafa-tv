@@ -20,7 +20,7 @@ const app = n => ({ namespace: 1, appId: 'fixture-' + n })
 // Native mappings are supplied on purpose. The trial must still disable them.
 const mappings = { firmware, runtime: [app(0)], services: Object.fromEntries(ORDER.map((name, i) =>
   [name, i ? { firmware, launch: app(i + 10), readback: [app(i)] } : { manual: true }])) }
-const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
+const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
 // Set only when this file runs itself as a child that exits abruptly.
 const abrupt = process.env.HAFATV_ABRUPT
 const it = abrupt ? () => {} : test
@@ -960,25 +960,34 @@ it('failed expiry cleanup blocks Relaunch and the pending record survives restar
   await next.send('stop')
 })
 
-it('one current Relaunch survives Home detection between channel ticks', async t => {
-  const dir = await scratch(t)
-  const f = await fixture(dir, { supervised: true })
-  const c = connect(f)
-  await c.send('start')
-  const v = viewer(f.trial.page)
-  await v.submit('focus')
-  const comparing = await c.send('launchAccepted')
-  const active = await c.send('match')
-  assert.equal(active.state, 'active')
-  assert.deepEqual(await c.send('relaunch', comparing.revision), active)
-  const writes = f.store.saves.length
-  f.elapse(9000) // The page stops sending pulses, but the Mac still sees active.
-  const next = await c.send('relaunch', active.revision)
-  assert.deepEqual(next, { revision: active.revision + 1, state: 'launchPending' })
-  assert.equal((await saved(dir)).kind, 'relaunch')
-  assert.equal(await v.submit('pulse'), null)
-  assert.deepEqual(await c.send('relaunch', active.revision), next)
-  assert.equal(f.store.saves.length, writes + 1)
-  await c.send('launchNotSent')
-  await c.send('stop')
-})
+for (const published of [false, true]) {
+  it(`one current Relaunch survives Home detection (published: ${published})`, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    await c.send('start')
+    const v = viewer(f.trial.page)
+    await v.submit('focus')
+    const comparing = await c.send('launchAccepted')
+    const active = await c.send('match')
+    assert.equal(active.state, 'active')
+    assert.deepEqual(await c.send('relaunch', comparing.revision), active)
+    const writes = f.store.saves.length
+    f.elapse(9000) // The page stops sending pulses, but the Mac still sees active.
+    if (published) {
+      c.advance(0)
+      const pageEnded = { revision: active.revision + 1, state: 'pageEnded' }
+      assert.deepEqual(c.last(), pageEnded)
+      assert.deepEqual(await c.send('relaunch', comparing.revision), pageEnded)
+      assert.deepEqual(await c.send('match', active.revision), pageEnded)
+    }
+    const next = await c.send('relaunch', active.revision)
+    assert.deepEqual(next, { revision: active.revision + (published ? 2 : 1), state: 'launchPending' })
+    assert.equal((await saved(dir)).kind, 'relaunch')
+    assert.equal(await v.submit('pulse'), null)
+    assert.deepEqual(await c.send('relaunch', active.revision), next)
+    assert.equal(f.store.saves.length, writes + 1)
+    await c.send('launchNotSent')
+    await c.send('stop')
+  })
+}

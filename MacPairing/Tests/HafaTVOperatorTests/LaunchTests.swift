@@ -27,7 +27,7 @@ private final class FakeHost: HostChannel, @unchecked Sendable {
 }
 
 /// Synthetic launcher. Each call waits for the test to answer and ignores cancellation,
-/// so Stop must join it rather than abandon it.
+/// so Stop must bound its wait and prevent overlap.
 @MainActor private final class FakeLauncher {
     private(set) var calls = 0
     private(set) var cancelled = false
@@ -542,4 +542,38 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     await session.stop()
     #expect(session.notice == .launchUnresolved && launcher.calls == 1)
     #expect(host.sent.last == "{\"action\":\"stop\",\"revision\":2}\n")
+}
+
+@MainActor @Test func stuckLauncherCannotHoldQuitOrOverlapAnotherStart() async throws {
+    let (session, host, launcher, _) = make()
+    try await pending(session, host, launcher)
+    defer { launcher.reply(.uncertain) }
+    session.perform(.stop)
+    try await settle { session.phase == .stopped }
+    await session.stop()
+    #expect(host.closed == 1 && session.notice == .launcherStuck)
+    #expect(!session.allows(.start) && !session.allows(.relaunch))
+    session.perform(.start)
+    launcher.reply(.accepted)
+    try await settle { session.allows(.start) }
+    #expect(session.notice == .launchUnresolved && launcher.cancelled)
+    #expect(launcher.calls == 1 && host.sent.count == 2)
+}
+
+@MainActor @Test func stalledMatchKeepsOriginalCleanupLimit() async throws {
+    let (session, host, launcher, clock) = make()
+    try await pending(session, host, launcher)
+    launcher.reply(.accepted)
+    try await settle { host.sent.count == 2 }
+    session.handle(.line(Data(#"{"revision":2,"state":"comparing","comparison":"abcdefabcdef"}"#.utf8)))
+    clock.value += .seconds(1)
+    session.perform(.match)
+    clock.value += .milliseconds(11999)
+    session.tick()
+    #expect(session.machine.savingMatch && !session.allows(.match))
+    clock.value += .milliseconds(1)
+    session.handle(.line(Data(#"{"revision":3,"state":"active"}"#.utf8)))
+    #expect(session.phase == .stopping)
+    await session.stop()
+    #expect(session.notice == .launchUnresolved)
 }

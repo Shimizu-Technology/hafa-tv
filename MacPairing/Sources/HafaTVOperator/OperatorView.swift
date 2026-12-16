@@ -281,6 +281,8 @@ private struct NoticeRow: View {
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
         case .stopped: "Rehearsal stopped."
+        case .launcherStuck:
+            "The launcher has not stopped. Quit and reopen the app to check for a saved warning."
         case .cleanupTimeout:
             "The host took too long to confirm the journal update. The rehearsal stopped. Check for a saved warning on the next Start."
         case .launchUnresolved:
@@ -311,6 +313,9 @@ struct Copy {
         case (.stopping, _):
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
                 "Closing the host and every trial listener.")
+        case (.stopped, _) where session.notice == .launcherStuck:
+            (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Host stopped",
+                "Start is locked while the previous launcher is still running.")
         case (_, nil):
             (symbol, tint, headline, detail) = ("power", .secondary, "Host stopped",
                 "Press Home on the remote and confirm Vizio Home is showing. Press Start and wait for this window to say “Waiting for the TV screen”.")
@@ -332,6 +337,9 @@ struct Copy {
         case (_, .waiting?):
             (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the TV screen",
                 "Open the launcher on the TV now. The comparison appears here once the page is ready.")
+        case (_, .comparing?) where session.machine.savingMatch:
+            (symbol, tint, headline, detail) = ("clock", .secondary, "Saving the match",
+                "Wait for the host to confirm the match. Stop is available.")
         case (_, .comparing?):
             (symbol, tint, headline, detail) = ("eye", .accentColor, "Compare with the TV",
                 "Press Match only if Jellyfin is highlighted and every group is identical. Otherwise press Doesn't match.")
@@ -357,7 +365,7 @@ struct Copy {
         case (_, .ended?) where session.machine.launch == .notSent:
             (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
                 "The simulated request was never sent, so nothing opened. Check the setup, then press Relaunch.")
-        case (_, .ended?):
+        case (_, .pageEnded?), (_, .ended?):
             (symbol, tint, headline, detail) = ("moon", .secondary, "Session ended",
                 "The old screen can no longer submit choices. Press Home on the remote, then Relaunch for a fresh screen.")
         case (_, .failed?):

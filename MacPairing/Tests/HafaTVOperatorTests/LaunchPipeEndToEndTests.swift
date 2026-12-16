@@ -6,6 +6,43 @@ private let launchNode = ProcessInfo.processInfo.environment["HAFATV_E2E_NODE"]
 
 @Suite(.enabled(if: launchNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 struct LaunchPipeEndToEndTests {
+    @Test @MainActor func relaunchCrossesHomeAlreadyInPipe() async throws {
+        try await withLaunchHome(.home) { home in
+            try await withLaunchPipe(home) { pipe in
+                let pending = try await pipe.launchPending(call: 1)
+                pipe.host.beforeHome = { [weak session = pipe.session] in
+                    guard await launchUntil(.seconds(5), { session?.machine.state == .active }) else { return }
+                    session?.perform(.relaunch)
+                }
+                try pipe.launch.reply(.accepted, to: 1)
+                _ = try await pipe.waitFor("comparing")
+                pipe.clock.advance(.seconds(1))
+                pipe.session.perform(.match)
+                let second = try await pipe.launchPending(call: 2)
+                #expect(second.revision == pending.revision + 4)
+                #expect(pipe.host.writes.filter { $0.action == "relaunch" }.count == 1)
+                try await pipe.acceptAndMatch(second, call: 2)
+            }
+        }
+    }
+
+    @Test @MainActor func timelyMatchSettlesAfterCutoff() async throws {
+        try await withLaunchHome(.focused) { home in
+            try await withLaunchPipe(home) { pipe in
+                _ = try await pipe.launchPending(call: 1)
+                try pipe.launch.reply(.accepted, to: 1)
+                _ = try await pipe.waitFor("comparing")
+                pipe.clock.advance(.milliseconds(9999))
+                pipe.session.perform(.match)
+                pipe.clock.advance(.milliseconds(51))
+                pipe.session.tick()
+                #expect(!pipe.session.allows(.match) && !pipe.session.allows(.relaunch))
+                _ = try await pipe.waitFor("active")
+                #expect(try !hasUnresolvedLaunch(home))
+            }
+        }
+    }
+
     @Test(arguments: [LaunchFixture.focused, .waiting])
     @MainActor func acceptedStillNeedsLocalMatch(_ mode: LaunchFixture) async throws {
         try await withLaunchHome(mode) { home in
@@ -233,7 +270,7 @@ struct LaunchPipeEndToEndTests {
 }
 
 enum LaunchFixture: String {
-    case focused, waiting, legacy, pregrant, stalled
+    case focused, home, waiting, legacy, pregrant, stalled
     case nodeCutoff = "node-cutoff"
 }
 
@@ -281,6 +318,7 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var sent: [Data] = []
     private var received: [HostOutput] = []
+    @MainActor var beforeHome: (() async -> Void)?
     @MainActor var beforeEnded: (() -> Void)?
 
     init(_ configuration: HostConfiguration) { process = HostProcess(configuration) }
@@ -293,6 +331,10 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
                 if case .line(let data) = output, (try? HostEvent(line: data))?.state == .ended {
                     beforeEnded?()
                     beforeEnded = nil
+                }
+                if case .line(let data) = output, (try? HostEvent(line: data))?.state == .pageEnded {
+                    await beforeHome?()
+                    beforeHome = nil
                 }
                 lock.withLock { received.append(output) }
                 continuation.yield(output)

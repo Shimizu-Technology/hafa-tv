@@ -4,7 +4,7 @@ import Foundation
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
     /// The host stopped while a launch may have reached the TV. Node kept the warning.
-    case launchUnresolved, cleanupTimeout
+    case launchUnresolved, cleanupTimeout, launcherStuck
 }
 
 /// The injected launcher's single answer. Never retried.
@@ -36,6 +36,7 @@ public final class OperatorSession: ObservableObject {
     private var shutdown: Task<Void, Never>?
     private let launcher: (@MainActor @Sendable () async -> LauncherReply)?
     private var launching: Task<Void, Never>?
+    private var cancellationGrace: Task<Void, Never>?
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
     public init(configuration: HostConfiguration?,
@@ -56,8 +57,8 @@ public final class OperatorSession: ObservableObject {
         let at = now()
         switch action {
         case .start:
-            guard isConfigured else { return false }
-            return phase == .stopped || (phase == .running && launching == nil && machine.allows(.start, at: at))
+            guard isConfigured, launching == nil else { return false }
+            return phase == .stopped || (phase == .running && machine.allows(.start, at: at))
         case .stop:
             return phase == .launching || phase == .running
         // One launcher call at a time, even after Node gave up on it.
@@ -160,25 +161,28 @@ public final class OperatorSession: ObservableObject {
         guard let launcher, launching == nil, phase == .running else { return }
         let mine = generation
         launching = Task { [weak self] in
-            // Stop or another host event can win before this task gets the actor.
-            guard let self, mine == generation else { return }
-            // Warning or failure can cancel the queued task before invocation.
-            // Stop owns the handle once the generation changes.
+            // Start and Relaunch stay locked until this exact task exits, even
+            // when shutdown has already stopped waiting for it.
             defer {
-                if mine == generation {
-                    launching = nil
-                    objectWillChange.send()
-                }
+                self?.launching = nil
+                self?.cancellationGrace?.cancel()
+                if self?.notice == .launcherStuck { self?.notice = .launchUnresolved }
+                self?.objectWillChange.send()
             }
-            guard !Task.isCancelled, phase == .running, machine.state == .launchPending,
-                  machine.event?.revision == revision else { return }
-            if machine.openingTimedOut(at: now()) {
-                beginStop(notice: .launchUnresolved)
-                return
-            }
+            guard self?.canInvoke(generation: mine, revision: revision) == true else { return }
             let reply = await launcher()
-            finishLaunch(reply, generation: mine, revision: revision)
+            self?.finishLaunch(reply, generation: mine, revision: revision)
         }
+    }
+
+    private func canInvoke(generation mine: Int, revision: Int) -> Bool {
+        guard mine == generation, !Task.isCancelled, phase == .running,
+              machine.state == .launchPending, machine.event?.revision == revision else { return false }
+        if machine.openingTimedOut(at: now()) {
+            beginStop(notice: .launchUnresolved)
+            return false
+        }
+        return true
     }
 
     /// A reply counts only for the same child, the same pending revision and before the cutoff.
@@ -203,7 +207,7 @@ public final class OperatorSession: ObservableObject {
 
     private func stopIfExpired(at now: Instant) -> Bool {
         if machine.cleanupTimedOut(at: now) {
-            beginStop(notice: .cleanupTimeout)
+            beginStop(notice: machine.savingMatch ? .launchUnresolved : .cleanupTimeout)
         } else if machine.openingTimedOut(at: now) {
             beginStop(notice: .refused)
         } else {
@@ -237,22 +241,24 @@ public final class OperatorSession: ObservableObject {
         if let line = machine.command(.stop, at: now()) { _ = host.send(line) }
         // Invalidate synchronously. A late launcher reply sees a newer generation and is dropped.
         generation += 1
-        let outstanding = launching
-        launching = nil
-        outstanding?.cancel()
+        launching?.cancel()
         reader?.cancel()
         ticker?.cancel()
         reader = nil
         ticker = nil
         shutdown = Task {
             await host.close()
-            // Stay in stopping until the launcher returns, so no new launch can overlap it.
-            await outstanding?.value
+            // A callback that ignores cancellation cannot hold Quit indefinitely.
+            if launching != nil {
+                cancellationGrace = Task { try? await Task.sleep(for: .seconds(1)) }
+                await cancellationGrace?.value
+                cancellationGrace = nil
+            }
             channel = nil
             pressed = nil
             machine = OperatorMachine(supervised: launcher != nil)
             phase = .stopped
-            self.notice = notice
+            self.notice = launching == nil ? notice : .launcherStuck
             shutdown = nil
         }
     }
