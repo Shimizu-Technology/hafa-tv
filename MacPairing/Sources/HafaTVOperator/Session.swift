@@ -39,6 +39,8 @@ public final class OperatorSession: ObservableObject {
     private var shutdown: Task<Void, Never>?
     private let launcher: (@MainActor @Sendable () async -> LauncherReply)?
     private var launching: Task<Void, Never>?
+    // A still-running callback temporarily masks the settled shutdown result.
+    private var noticeAfterDrain: Notice?
     private var cancellationGrace: Task<Void, Never>?
     private var retired = false
     private var uninvokedRequest: Int?
@@ -198,7 +200,10 @@ public final class OperatorSession: ObservableObject {
             defer {
                 self?.launching = nil
                 self?.cancellationGrace?.cancel()
-                if self?.notice == .launcherStuck { self?.notice = .launchUnresolved }
+                if let outcome = self?.noticeAfterDrain {
+                    self?.noticeAfterDrain = nil
+                    self?.notice = outcome
+                }
                 self?.objectWillChange.send()
             }
             guard self?.canInvoke(generation: mine, revision: revision) == true else { return }
@@ -331,6 +336,7 @@ public final class OperatorSession: ObservableObject {
             if cleanup && cleanupFailed {
                 self.notice = .cleanupFailed
             } else {
+                noticeAfterDrain = launching == nil ? nil : notice
                 self.notice = launching == nil ? notice : .launcherStuck
             }
             shutdown = nil

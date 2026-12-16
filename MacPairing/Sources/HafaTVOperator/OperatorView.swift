@@ -260,7 +260,7 @@ struct Countdown: View {
         case .launch where fixedPage:
             return whole > 0
                 ? "\(whole) s left to open the launcher and match"
-                : "Time is up. The host stops and keeps the warning."
+                : "Time is up. The host stops and warns if the request may have been sent."
         case .launch:
             return whole > 0
                 ? "\(whole) s left to finish the simulated launch and match"
