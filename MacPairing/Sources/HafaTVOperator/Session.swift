@@ -4,7 +4,7 @@ import Foundation
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
     /// The host stopped while a launch may have reached the TV. Node kept the warning.
-    case launchUnresolved, cleanupTimeout, cleanupFailed, launcherStuck
+    case launcherUnavailable, launchUnresolved, cleanupTimeout, cleanupFailed, launcherStuck
 }
 
 /// The injected launcher's single answer. Never retried.
@@ -128,6 +128,7 @@ public final class OperatorSession: ObservableObject {
             if stopIfExpired(at: receivedAt) { return }
             let previousRevision = machine.event?.revision
             do { try machine.receive(line, at: receivedAt) }
+            catch ProtocolViolation.expiredGrant { beginStop(notice: .launcherUnavailable); return }
             catch { beginStop(notice: .violation); return }
             // An exact echo is never a second grant, even after we reported the result.
             guard machine.event?.revision != previousRevision else { return }
@@ -192,7 +193,7 @@ public final class OperatorSession: ObservableObject {
         guard mine == generation, !Task.isCancelled, phase == .running,
               machine.state == .launchPending, machine.event?.revision == revision else { return false }
         if machine.openingTimedOut(at: now()) {
-            beginStop(notice: .refused)
+            beginStop(notice: .launcherUnavailable)
             return false
         }
         return true
@@ -223,7 +224,7 @@ public final class OperatorSession: ObservableObject {
         if machine.cleanupTimedOut(at: now) {
             beginStop(notice: machine.savingMatch ? .launchUnresolved : .cleanupTimeout)
         } else if machine.openingTimedOut(at: now) {
-            beginStop(notice: .refused)
+            beginStop(notice: uninvokedRequest == nil ? .refused : .launcherUnavailable)
         } else {
             return false
         }

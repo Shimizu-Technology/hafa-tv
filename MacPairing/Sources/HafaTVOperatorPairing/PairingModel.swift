@@ -13,7 +13,7 @@ public enum PairingStep: Equatable, Sendable {
 public enum PairingNotice: Equatable, Sendable {
     case noneFound, searchFailed, unreachable, busy, unverified, changedIdentity, pinRejected, wrongPIN
     case noLongerAccepted, storageUnavailable, cancelled, stopped, deactivated
-    case cleanupFailed, forgottenCleanupFailed
+    case cleanupFailed, forgottenCleanupFailed, deletionAndCleanupFailed
     case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
 
@@ -154,6 +154,7 @@ public final class PairingModel: ObservableObject {
         let wasConfirming = confirmingForget
         confirmingForget = false
         guard confirmed, wasConfirming, canForget, let tv = inspected else { return }
+        let priorCleanupFailure = notice == .deletionAndCleanupFailed
         notice = nil
         let child = retireRehearsal()
         step = .forgetting
@@ -167,11 +168,12 @@ public final class PairingModel: ObservableObject {
             catch { removed = false }
             guard let self, self.generation == mine else { return }
             self.operation = nil
+            let cleanupFailed = priorCleanupFailure || child?.notice == .cleanupFailed
             if removed {
-                self.reset(step: .idle, notice: child?.notice == .cleanupFailed ? .forgottenCleanupFailed : .forgotten)
+                self.reset(step: .idle, notice: cleanupFailed ? .forgottenCleanupFailed : .forgotten)
             } else {
                 self.step = .needsForget
-                self.notice = .deletionFailed
+                self.notice = cleanupFailed ? .deletionAndCleanupFailed : .deletionFailed
             }
         }
     }

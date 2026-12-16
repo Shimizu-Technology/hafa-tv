@@ -1060,7 +1060,11 @@ for (const scenario of ['unread', 'deadline', 'stale', 'accepted', 'failed clear
     const revision = scenario === 'stale' ? grant.revision : request
     const line = JSON.stringify({ action: 'stopBeforeLaunch', revision }) + '\n'
     c.input.write(line + line)
-    assert.equal(await c.session.done, ['failed clear', 'stale', 'accepted'].includes(scenario) ? 1 : 0)
+    if (scenario === 'stale' || scenario === 'accepted') {
+      assert.equal(c.shut, 0)
+      await c.send('stop')
+    }
+    assert.equal(await c.session.done, scenario === 'failed clear' ? 1 : 0)
     assert.equal(c.shut, 1)
     const restart = await fixture(dir, { supervised: true })
     assert.equal(restart.trial.snapshot().state, ['unread', 'deadline'].includes(scenario) ? 'idle' : 'warning')
@@ -1109,3 +1113,42 @@ for (const published of [false, true]) {
     assert.equal((await saved(dir)).reason, 'deadline')
   })
 }
+
+for (const current of [false, true]) {
+  it('cancellation during the Relaunch reservation checks the initiating revision: ' + current, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const old = c.last().revision
+    await c.send('start')
+    const request = (await c.send('launchNotSent')).revision
+    f.store.hold()
+    const opening = c.send('relaunch')
+    await settle()
+    c.input.write(JSON.stringify({ action: 'stopBeforeLaunch', revision: current ? request : old }) + '\n')
+    const shutdowns = c.shut
+    f.store.release()
+    const reply = await opening
+    assert.equal(shutdowns, current ? 1 : 0)
+    if (!current) {
+      assert.equal(reply.state, 'launchPending')
+      assert.equal((await saved(dir)).reason, 'pending')
+      await c.send('stopBeforeLaunch', request)
+    }
+    assert.equal(await c.session.done, 0)
+    assert.equal(await saved(dir), null)
+  })
+}
+
+it('a refused Start leaves no reservation for a replayed cancellation', async t => {
+  const f = await fixture(await scratch(t), { supervised: true })
+  const c = connect(f)
+  await c.send('start')
+  const ended = await c.send('launchNotSent')
+  assert.deepEqual(await c.send('start'), ended)
+  c.input.write(JSON.stringify({ action: 'stopBeforeLaunch', revision: ended.revision }) + '\n')
+  assert.equal(c.shut, 0)
+  assert.equal((await c.send('relaunch')).state, 'launchPending')
+  await c.send('stopBeforeLaunch', ended.revision)
+  assert.equal(await c.session.done, 0)
+})

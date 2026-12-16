@@ -319,6 +319,8 @@ struct PairingCopy {
         case .cleanupFailed: "Pairing stopped. Host cleanup failed. Check for a saved warning on the next Start."
         case .forgottenCleanupFailed: "Forgotten on this Mac. Host cleanup failed. Check for a saved warning on the next Start."
         case .forgotten: "Forgotten on this Mac. The TV may still list Hafa TV."
+        case .deletionAndCleanupFailed:
+            "Pairing removal and host cleanup failed. Try Forget again. Check for a saved warning on the next Start."
         case .deletionFailed: "Couldn't remove the saved pairing from this Mac. Removal could not be confirmed. Try Forget again."
         }
     }

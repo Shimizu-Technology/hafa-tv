@@ -9,7 +9,10 @@ private let stopTV = DiscoveredTV(id: 0, address: "192.0.2.30", port: 7345)
 private enum StopTimeout: Error { case timeout }
 
 /// One ordered record shared by the adapter, the host and the launcher.
-@MainActor private final class Trail { var events: [String] = [] }
+@MainActor private final class Trail {
+    var events: [String] = []
+    var failDeletion = false
+}
 
 @MainActor
 private final class StopAdapter: PairingAdapter {
@@ -20,7 +23,10 @@ private final class StopAdapter: PairingAdapter {
     func resume(_ tv: InspectedTV) async throws {}
     func pair(_ tv: InspectedTV, confirmed: Bool, pin: @escaping @Sendable () async throws -> PIN) async throws {}
     func stop() async { trail.events.append("adapter.stop") }
-    func forget(_ tv: InspectedTV) async throws { trail.events.append("adapter.forget") }
+    func forget(_ tv: InspectedTV) async throws {
+        trail.events.append("adapter.forget")
+        if trail.failDeletion { throw StopTimeout.timeout }
+    }
 }
 
 /// Records writes in order. Close is observed on the main actor so it orders against the adapter.
@@ -203,6 +209,22 @@ func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
     #expect(rig.session.notice == .cleanupFailed)
     #expect(rig.model.notice == (forget ? .forgottenCleanupFailed : .cleanupFailed))
     #expect(rig.launcher.calls == 0)
+}
+
+@Test @MainActor
+func deletionRetryPreservesCleanupGuidance() async throws {
+    let rig = try await Rig()
+    rig.host.exitedCleanly = false
+    rig.trail.failDeletion = true
+    try await rig.started()
+    rig.end(forget: true)
+    try await waitUntil { rig.model.step == .needsForget }
+    #expect(rig.model.notice == .deletionAndCleanupFailed)
+    rig.trail.failDeletion = false
+    rig.end(forget: true)
+    try await waitUntil { rig.model.step == .idle }
+    #expect(rig.model.notice == .forgottenCleanupFailed)
+    #expect(rig.trail.events.filter { $0 == "host.close" }.count == 1)
 }
 
 /// beginLaunch queued its task before the operator acted. The launcher must never run.

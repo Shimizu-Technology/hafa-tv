@@ -81,12 +81,16 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
 
   async function act(action, request) {
     busy = true
+    // Bind the request before trial.line begins its asynchronous reservation.
+    // A stale cancellation must not close a newer opening, even before grant.
+    const opening = trial.grantLaunch && (action === 'start' || action === 'relaunch')
+    if (opening && !grant) grant = { request, revision: null }
     let matched = false
     try {
       const accepted = await trial.line(action)
       matched = action === 'match' && accepted
       if (closing) return
-      if (accepted && trial.grantLaunch && (action === 'start' || action === 'relaunch')) {
+      if (accepted && opening) {
         const snap = trial.snapshot()
         if (snap.state === 'launchPending') {
           const line = wire(revision + 1, snap)
@@ -106,7 +110,11 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
         // Keep input and timer publication locked until the journal settles.
         await trial.flushOpening()
       }
-    } catch { return close(1) } finally { busy = false }
+    } catch { return close(1) } finally {
+      // A refused action must never leave a cancellable reservation behind.
+      if (grant?.revision === null) grant = null
+      busy = false
+    }
     publish(true, { relaunch: action === 'relaunch', matched })
   }
 
@@ -118,7 +126,8 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // the initiating press, including a Relaunch that crossed Home in flight.
     if (message.action === 'stopBeforeLaunch') {
       if (!trial.cancelGrant) return close(1)
-      if (grant && (grant.request !== message.revision || !trial.cancelGrant())) return close(1)
+      if (!grant || grant.request !== message.revision) return
+      if (grant.revision !== null && !trial.cancelGrant()) return close(1)
       requireClear = true
       return close(0)
     }

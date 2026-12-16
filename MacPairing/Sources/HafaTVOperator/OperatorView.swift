@@ -281,6 +281,7 @@ private struct NoticeRow: View {
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
         case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
         case .stopped: "Rehearsal stopped."
+        case .launcherUnavailable: "Launcher unavailable. No launch was sent. Press Start to try again."
         case .launcherStuck:
             "The launcher has not stopped. Quit and reopen the app to check for a saved warning."
         case .cleanupFailed:
@@ -315,6 +316,9 @@ struct Copy {
         case (.stopping, _):
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
                 "Closing the host and every trial listener.")
+        case (.stopped, _) where session.notice == .launcherUnavailable:
+            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
+                "The launch window expired before the request could be sent.")
         case (.stopped, _) where session.notice == .launcherStuck:
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Host stopped",
                 "Start is locked while the previous launcher is still running.")

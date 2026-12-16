@@ -433,7 +433,7 @@ func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throw
     #expect(launcher.calls == 0)
     launcher.reply(.uncertain)
     await session.stop()
-    #expect(session.notice == (stop ? .stopped : .refused))
+    #expect(session.notice == (stop ? .stopped : .launcherUnavailable))
     #expect(host.sent.count == 2 && host.sent.last?.contains("stopBeforeLaunch") == true)
 }
 
@@ -499,7 +499,9 @@ func grantAtCutoffCannotLaunch(tickFirst: Bool) async throws {
     #expect(launcher.calls == 0)
     launcher.reply(.uncertain)
     await session.stop()
-    #expect(session.notice == .violation)
+    #expect(session.notice == .launcherUnavailable)
+    #expect(Copy(session: session).headline == "Launcher unavailable")
+    #expect(session.allows(.start))
 }
 
 @MainActor @Test(arguments: [false, true], [false, true])
