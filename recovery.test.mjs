@@ -517,3 +517,18 @@ test('pending and failed acknowledgment both keep the warning in force', async (
   assert.equal(h.store.landed.unresolved, null)
   assert.equal(h.m.status().host, 'stopped')
 })
+
+test('a pending choice cannot outlive the original launcher deadline', async () => {
+  const h = await host()
+  const id = await open(h)
+  for (const t of [250000, 500000, 750000]) { h.at(t); h.m.input(id) }
+  h.at(899999)
+  h.store.hold()
+  const pending = h.m.choose(id, 'Jellyfin')
+  h.at(900000)
+  await h.store.release()
+  assert.equal((await pending).ok, false)
+  assert.equal(h.m.status().attempt, null)
+  assert.equal(h.m.status().warning, null)
+  assert.equal(h.sent.length, 1)
+})
