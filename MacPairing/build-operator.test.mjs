@@ -214,3 +214,10 @@ test('release requires a compatible system runtime before building', t => {
   assert.deepEqual(output.calls.map(([command]) => command), ['node'])
   assert.deepEqual(project.stages(), [])
 })
+
+test('only the paired entry point reads the fixed rehearsal compile flag', () => {
+  const root = join(source, 'MacPairing', 'Sources')
+  const readers = readdirSync(root, { recursive: true }).filter(file =>
+    file.endsWith('.swift') && readFileSync(join(root, file), 'utf8').includes('HAFATV_FIXED_REHEARSAL'))
+  assert.deepEqual(readers, [join('HafaTVPairedOperatorApp', 'PairedOperatorApp.swift')])
+})

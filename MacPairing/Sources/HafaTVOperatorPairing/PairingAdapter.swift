@@ -45,7 +45,7 @@ public protocol PairingAdapter: AnyObject {
 
 /// Production adapter over the existing discovery, candidate and coordinator.
 @MainActor
-public final class VizioPairingAdapter: PairingAdapter {
+public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter {
     private let acquire: () throws -> PairingOwnership
     private var owner: PairingOwnership?
     private let discovery: VizioDiscovery
@@ -119,6 +119,15 @@ public final class VizioPairingAdapter: PairingAdapter {
         // Keep the inspected TV after a deletion failure so the operator can retry Forget.
         try await coordinator.forget(selected: candidate.target)
         inspected = nil
+    }
+
+    /// Binds the fixed launch to the identity of the TV the operator just verified.
+    /// The coordinator still refuses it unless that exact TV holds the current connection.
+    /// Without a launcher on the coordinator every call reports notSent(.unavailable).
+    func fixedLaunch(for tv: InspectedTV) -> FixedLaunch? {
+        guard let target = try? current(tv).target else { return nil }
+        let coordinator = coordinator
+        return { await coordinator.openLauncher(on: target) }
     }
 
     private func current(_ tv: InspectedTV) throws -> PairingCandidate {
