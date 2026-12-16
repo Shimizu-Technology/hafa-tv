@@ -84,7 +84,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // Bind the request before trial.line begins its asynchronous reservation.
     // A stale cancellation must not close a newer opening, even before grant.
     const opening = trial.grantLaunch && (action === 'start' || action === 'relaunch')
-    if (opening && !grant) grant = { request, revision: null }
+    if (opening && !grant) grant = { request, action, revision: null }
     let matched = false
     try {
       const accepted = await trial.line(action)
@@ -127,7 +127,11 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     if (message.action === 'stopBeforeLaunch') {
       if (!trial.cancelGrant) return close(1)
       if (!grant || grant.request !== message.revision) return
-      if (grant.revision !== null && !trial.cancelGrant()) return close(1)
+      // A refusal and its cancellation may share one input chunk. The
+      // provisional revision alone cannot prove the trial reserved anything.
+      if (grant.revision === null) {
+        if (!trial.reserving(grant.action)) return
+      } else if (!trial.cancelGrant()) return close(1)
       requireClear = true
       return close(0)
     }

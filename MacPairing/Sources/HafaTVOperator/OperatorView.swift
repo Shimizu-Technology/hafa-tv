@@ -34,6 +34,9 @@ public struct OperatorView: View {
                 if let notice = session.notice {
                     NoticeRow(notice: notice)
                 }
+                if session.cleanupFailed && session.notice != .cleanupFailed {
+                    NoticeRow(notice: .cleanupFailed)
+                }
                 Spacer(minLength: 0)
                 actions
                 Text("Stop closes the rehearsal on this Mac. Press Home on the remote to return to Vizio Home.")

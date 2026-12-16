@@ -191,6 +191,12 @@ async function createTrial(options, mode) {
 
   const trial = { page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close }
   if (mode?.supervisedLaunch) {
+    // Recovery reserves synchronously before its first journal write.
+    // A refused action never owns an unsent opening.
+    trial.reserving = action => {
+      const attempt = operator.status().attempt
+      return attempt?.kind === action && !attempt.sent
+    }
     trial.grantLaunch = grantLaunch
     trial.cancelGrant = () => !closed && granted && operator.cancelGrant(granted)
     trial.flushOpening = operator.flush

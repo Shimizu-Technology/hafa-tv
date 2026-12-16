@@ -168,7 +168,7 @@ public final class PairingModel: ObservableObject {
             catch { removed = false }
             guard let self, self.generation == mine else { return }
             self.operation = nil
-            let cleanupFailed = priorCleanupFailure || child?.notice == .cleanupFailed
+            let cleanupFailed = priorCleanupFailure || child?.cleanupFailed == true
             if removed {
                 self.reset(step: .idle, notice: cleanupFailed ? .forgottenCleanupFailed : .forgotten)
             } else {
@@ -321,7 +321,7 @@ public final class PairingModel: ObservableObject {
             await child?.stop()
             await adapter.stop()
             await running?.value
-            self?.reset(step: .idle, notice: child?.notice == .cleanupFailed ? .cleanupFailed : result)
+            self?.reset(step: .idle, notice: child?.cleanupFailed == true ? .cleanupFailed : result)
             self?.teardown = nil
         }
         teardown = task

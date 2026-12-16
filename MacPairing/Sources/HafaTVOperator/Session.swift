@@ -3,8 +3,9 @@ import Foundation
 /// Fixed operator messages. Nothing here repeats text from the child process.
 public enum Notice: Equatable, Sendable {
     case notConfigured, unavailable, refused, violation, hostExited, recoveredWarning, stopped
-    /// The host stopped while a launch may have reached the TV. Node kept the warning.
-    case launcherUnavailable, launchUnresolved, cleanupTimeout, cleanupFailed, launcherStuck
+    case launcherUnavailable, cleanupTimeout, cleanupFailed, launcherStuck
+    /// The host stopped while a launch may have reached the TV.
+    case launchUnresolved
 }
 
 /// The injected launcher's single answer. Never retried.
@@ -24,6 +25,8 @@ public final class OperatorSession: ObservableObject {
     @Published public private(set) var machine = OperatorMachine()
     @Published public private(set) var phase = Phase.stopped
     @Published public private(set) var notice: Notice?
+    // A failed shutdown can coexist with an unresolved or stuck launch.
+    @Published package private(set) var cleanupFailed = false
 
     private let configuration: HostConfiguration?
     private let open: (HostConfiguration) -> any HostChannel
@@ -93,6 +96,7 @@ public final class OperatorSession: ObservableObject {
         let stream: AsyncStream<HostOutput>
         do { stream = try host.launch() }
         catch { notice = .unavailable; return }
+        cleanupFailed = false
         channel = host
         machine = OperatorMachine(supervised: launcher != nil)
         notice = nil
@@ -289,7 +293,8 @@ public final class OperatorSession: ObservableObject {
             pressed = nil
             machine = OperatorMachine(supervised: launcher != nil)
             phase = .stopped
-            if cleanup && (!sent || !host.exitedCleanly) {
+            cleanupFailed = !host.exitedCleanly || (cleanup && !sent)
+            if cleanup && cleanupFailed {
                 self.notice = .cleanupFailed
             } else {
                 self.notice = launching == nil ? notice : .launcherStuck

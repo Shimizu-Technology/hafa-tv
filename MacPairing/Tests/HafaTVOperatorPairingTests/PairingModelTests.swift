@@ -380,6 +380,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
 }
 
 private final class WaitingHost: HostChannel {
+    let exitedCleanly = true
     func launch() throws -> AsyncStream<HostOutput> { AsyncStream { _ in } }
     func send(_ line: Data) -> Bool { true }
     func close() async {}

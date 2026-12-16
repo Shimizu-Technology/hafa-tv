@@ -211,15 +211,21 @@ func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
     #expect(rig.launcher.calls == 0)
 }
 
-@Test @MainActor
-func deletionRetryPreservesCleanupGuidance() async throws {
+@Test(arguments: [false, true]) @MainActor
+func deletionRetryPreservesCleanupGuidance(invoked: Bool) async throws {
     let rig = try await Rig()
     rig.host.exitedCleanly = false
     rig.trail.failDeletion = true
     try await rig.started()
+    if invoked {
+        rig.host.emit(#"{"revision":1,"state":"launchPending"}"#)
+        try await waitUntil { rig.launcher.waiting }
+    }
     rig.end(forget: true)
+    if invoked { rig.launcher.reply(.uncertain) }
     try await waitUntil { rig.model.step == .needsForget }
     #expect(rig.model.notice == .deletionAndCleanupFailed)
+    if invoked { #expect(rig.session.notice == .launchUnresolved) }
     rig.trail.failDeletion = false
     rig.end(forget: true)
     try await waitUntil { rig.model.step == .idle }
