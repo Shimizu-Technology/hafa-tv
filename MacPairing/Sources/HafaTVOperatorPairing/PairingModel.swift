@@ -113,7 +113,7 @@ public final class PairingModel: ObservableObject {
     }
 
     public func pair() {
-        guard step == .notPaired, let tv = inspected else { return }
+        guard step == .notPaired, !confirmingForget, let tv = inspected else { return }
         notice = nil
         step = .requestingPIN
         let mine = generation + 1  // run() advances the generation before the body starts.
@@ -148,7 +148,7 @@ public final class PairingModel: ObservableObject {
 
     public func dismissForget() { confirmingForget = false }
 
-    /// Requires the operator's answer to the confirmation dialog.
+    /// Requires the operator's explicit inline confirmation.
     public func forget(confirmed: Bool) {
         let wasConfirming = confirmingForget
         confirmingForget = false
@@ -185,12 +185,19 @@ public final class PairingModel: ObservableObject {
 
     /// Always available while anything is open. The parent awaits this before tearing down.
     public func stop() async {
-        await end(notice: .stopped)?.value
+        await beginStop()?.value
+    }
+
+    /// Invalidate immediately in synchronous window callbacks. Quit joins this same teardown.
+    @discardableResult
+    public func beginStop() -> Task<Void, Never>? {
+        end(notice: .stopped)
     }
 
     /// The window left the foreground. Unverified work ends; a verified pairing stays until Stop.
     @discardableResult
     public func deactivate() -> Task<Void, Never>? {
+        if confirmingForget { dismissForget() }
         guard step != .verified, step != .forgetting, canStop else { return nil }
         return end(notice: .deactivated)
     }

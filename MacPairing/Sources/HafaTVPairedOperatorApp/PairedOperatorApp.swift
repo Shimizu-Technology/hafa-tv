@@ -24,7 +24,7 @@ private struct PairedWindow: View {
             VStack(spacing: 12) {
                 PairingPanel(model: model)
                 if let session = model.rehearsal {
-                    OperatorView(session: session) { Task { await model.stop() } }
+                    OperatorView(session: session) { model.beginStop() }
                 }
             }
             .padding(20)

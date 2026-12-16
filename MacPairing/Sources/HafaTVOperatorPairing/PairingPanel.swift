@@ -28,23 +28,30 @@ public struct PairingPanel: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if model.confirmingForget {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Forget this TV on this Mac?").font(.headline)
+                    Text("This removes the saved pairing from this Mac. The TV may still list Hafa TV. Pairing again needs a new PIN.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Forget on this Mac", role: .destructive) { model.forget(confirmed: true) }
+                        Button("Keep pairing") { model.dismissForget() }
+                    }
+                }
+                .controlSize(.large)
+            }
             actions
         }
         .padding(16)
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
         .background(PairingWindowObserver(model: model))
-        .onDisappear { Task { await model.stop() } }
+        .onDisappear { model.beginStop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             model.deactivate()
         }
         .onChange(of: model.step) { _ in announce(PairingCopy(model: model).headline) }
-        .confirmationDialog("Forget this TV on this Mac?", isPresented: Binding(
-            get: { model.confirmingForget },
-            set: { if !$0 { model.dismissForget() } })) {
-            Button("Forget", role: .destructive) { model.forget(confirmed: true) }
-            Button("Cancel", role: .cancel) { model.dismissForget() }
-        } message: {
-            Text("This removes the saved pairing from this Mac only. The TV may still list Hafa TV. Using this TV again needs a new PIN.")
+        .onChange(of: model.notice) { notice in
+            if let notice { announce(PairingCopy.text(notice)) }
         }
     }
 
@@ -65,21 +72,22 @@ public struct PairingPanel: View {
                     .help("Uses a saved pairing if this Mac has one. Otherwise asks before pairing.")
             case .notPaired:
                 Button("Pair with PIN") { model.pair() }
+                    .disabled(model.confirmingForget)
                     .buttonStyle(.borderedProminent)
                     .help("The TV shows a 4-digit PIN. Type it here.")
             default:
                 EmptyView()
             }
             Spacer()
-            if model.canForget {
+            if model.canForget && !model.confirmingForget {
                 Button("Forget…", role: .destructive) { model.requestForget() }
             }
             if model.canCancel {
                 Button("Cancel") { model.cancel() }
             }
             if model.step == .verified {
-                Button(role: .destructive) { Task { await model.stop() } } label: {
-                    Label("Stop", systemImage: "stop.fill")
+                Button(role: .destructive) { model.beginStop() } label: {
+                    Label("Stop and disconnect", systemImage: "stop.fill")
                 }
                 .help("Closes the connection to the TV. The saved pairing stays on this Mac.")
             }
@@ -122,15 +130,18 @@ final class PairingFocus: NSObject {
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         center.removeObserver(self, name: NSWindow.willMiniaturizeNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
         guard let window else { return }
-        for name in [NSWindow.didResignKeyNotification, NSWindow.willMiniaturizeNotification] {
+        for name in [NSWindow.didResignKeyNotification, NSWindow.willMiniaturizeNotification, NSWindow.willCloseNotification] {
             center.addObserver(self, selector: #selector(lostFocus(_:)), name: name, object: window)
         }
     }
     @objc private func lostFocus(_ event: Notification) {
-        // The local Forget sheet takes key status from its parent. It cannot open during PIN work.
-        if event.name == NSWindow.didResignKeyNotification, model?.confirmingForget == true { return }
-        model?.deactivate()
+        if event.name == NSWindow.willCloseNotification {
+            model?.beginStop()
+        } else {
+            model?.deactivate()
+        }
     }
 }
 
@@ -233,7 +244,7 @@ struct PairingCopy {
         switch model.step {
         case .off:
             (symbol, tint, headline, detail) = ("lock", .secondary, "Pairing is off",
-                "This build cannot pair with a TV. The rehearsal works without it.")
+                "Open the separate Hafa TV Operator app to rehearse without pairing.")
         case .idle:
             (symbol, tint, headline, detail) = ("tv", .secondary, "No TV selected",
                 "Turn on the TV, then press Search for TVs.")
@@ -294,7 +305,7 @@ struct PairingCopy {
         case .unreachable: "Couldn't reach the TV. Nothing was saved. Search again when it's on."
         case .busy: "Another pairing step was still running. Try again."
         case .unverified: "Couldn't verify this TV's identity or model. No pairing was attempted."
-        case .changedIdentity: "This TV's identity or certificate changed. The saved pairing wasn't used. Forget it, then pair again."
+        case .changedIdentity: "This TV's identity or certificate changed. Check the selected TV. Forget any previous pairing before pairing again."
         case .pinRejected: "The TV didn't accept that PIN. Nothing was saved. Press Pair with PIN for a new one."
         case .wrongPIN: "Enter exactly 4 digits."
         case .noLongerAccepted: "The saved pairing was rejected or its check was interrupted. Forget it, then pair again."

@@ -478,3 +478,39 @@ func interruptedVerificationCannotOpenARehearsal(cancel: Bool) async throws {
     #expect(fake.receivedPIN == nil && model.notice == .deactivated)
     focus.observe(nil)
 }
+
+@Test @MainActor func forgetConfirmationExcludesPINAndCannotSurviveFocusLoss() async throws {
+    let fake = FakeAdapter()
+    fake.errors["resume"] = PairingFailure.missingPairing
+    let model = PairingModel(adapter: fake, locallyAuthorized: true)
+    try await confirmed(model)
+    model.confirm()
+    try await reach(.notPaired, model)
+    model.requestForget()
+    model.pair()
+    #expect(model.step == .notPaired && model.confirmingForget)
+    await model.deactivate()?.value
+    model.forget(confirmed: true)
+    #expect(!model.confirmingForget && model.step == .idle)
+    #expect(!fake.calls.contains("pair") && !fake.calls.contains("forget"))
+}
+
+@Test @MainActor func closingPanelImmediatelyEndsVerifiedSessionAndQuitJoins() async throws {
+    let fake = FakeAdapter()
+    let model = try await paired(fake)
+    let focus = PairingFocus()
+    focus.model = model
+    let window = NSObject()
+    focus.observe(window)
+    model.requestForget()
+    NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    #expect(model.isVerified && !model.confirmingForget)
+    model.forget(confirmed: true)
+    NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+    #expect(model.step == .stopping && model.pairedEndpoint == nil)
+    model.beginStop()
+    await model.stop()
+    #expect(model.step == .idle && !fake.calls.contains("forget"))
+    #expect(fake.calls.filter { $0 == "stop" }.count == 1)
+    focus.observe(nil)
+}
