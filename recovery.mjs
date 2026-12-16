@@ -188,8 +188,9 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
         return { ok: false, reason: 'unavailable', message: t.disabled }
       }
       if (attempt || warning()) return refuse('busy')
+      const deadline = Math.min(session.absolute, now() + LIMIT)
       session = null
-      return begin({ kind: 'tile', target: name, session: id, deadline: now() + LIMIT })
+      return begin({ kind: 'tile', target: name, session: id, deadline })
     },
 
     // The host calls this immediately before sending, with a fresh reading for native apps,

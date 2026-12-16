@@ -5,11 +5,13 @@
 import { simulation } from './supervisor.mjs'
 import { jellyfinSession } from './jellyfin-session.mjs'
 
-export function integratedHost({ origin, store, mappings, mac, frontend, now }) {
+export function integratedHost({ origin, store, mappings, mac, frontend, now }, { jellyfinHandoff = false } = {}) {
   if (typeof frontend?.createFrontend !== 'function' ||
       typeof frontend.quickConnectEnabled !== 'function') throw Error('Explicit fixtures required')
   const jelly = jellyfinSession({ ...frontend, launcherOrigin: origin })
   const config = structuredClone(mappings)
+  let fixedDestination
+  const destination = () => jelly.destination() === fixedDestination ? fixedDestination : null
   const refused = reason => ({ ok: false, reason })
   let loading, sim, generation, firmware, preparing = false, closing, forgetting, invalid = false
   const snapshot = () => {
@@ -35,7 +37,8 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }) 
     try {
       const check = await jelly.start()
       if (!valid()) return refused('ended')
-      if ((!check.ok || !jelly.destination()) && config?.services && typeof config.services === 'object') {
+      fixedDestination = check.ok ? jelly.destination() : null
+      if (!fixedDestination && config?.services && typeof config.services === 'object') {
         config.services.Jellyfin = { unavailable: 'Local Jellyfin check failed.' }
       }
       loading = simulation({ origin, store, mappings: config, observedFirmware: firmware, now })
@@ -64,32 +67,52 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }) 
   }
 
   const page = Object.freeze({
-    begin: () => valid() && sim ? sim.page.begin() : null,
-    comparison: () => valid() && sim ? sim.page.comparison() : null,
-    async submit(packet) {
+    begin() {
       if (!sim || !valid()) return null
+      if (!jellyfinHandoff) return sim.page.begin()
+      const jellyfinDestination = destination()
+      if (!jellyfinDestination) return null
+      const start = sim.page.begin()
+      return start ? { ...start, jellyfinDestination } : null
+    },
+    comparison: () => valid() && sim ? sim.page.comparison() : null,
+    async submit(packet, signal, release) {
+      if (!sim || !valid() || (jellyfinHandoff && signal?.aborted)) return null
       const op = sim.operator
-      // submit consumes signed authority and installs the pending attempt
-      // synchronously before waiting for its journal write.
+      const source = jellyfinHandoff ? op.status().session : null
+      // Only an authenticated choice installs a pending attempt in this turn.
+      // A rejected request or replay cannot cancel another page's authority.
       const pending = sim.page.submit(packet)
       const choice = op.status().attempt
-      const reply = await pending
+      const handoff = source && choice?.kind === 'tile' && choice.target === 'Jellyfin'
+      const disconnect = () => op.disconnect(source)
+      if (handoff) signal?.addEventListener('abort', disconnect, { once: true })
+      let reply
+      try { reply = await pending }
+      finally { if (handoff) signal?.removeEventListener('abort', disconnect) }
       if (!valid()) return null
       if (reply?.state !== 'simulated') return reply
       if (choice?.kind !== 'tile' || choice.sent || op.status().attempt?.id !== choice.id) return null
       let baseline = null
+      let target = null
       if (choice.target === 'Jellyfin') {
-        if (!jelly.destination()) {
+        target = destination()
+        if (!target) {
           await stop()
           return null
         }
       } else {
         try { baseline = await mac.current(choice.id) } catch {}
       }
-      // The existing recovery owner rechecks ID, deadline, storage and page
-      // loss, then advances the simulation without any real command.
-      if (!valid() || !op.simulate(choice.id, baseline)) return null
-      return reply
+      // Recovery rechecks the ID, deadline and durable journal state. In
+      // handoff mode, releasing the response is the possibly sent boundary.
+      if (!valid()) return null
+      if (handoff && (signal?.aborted || typeof release !== 'function')) { disconnect(); return null }
+      const dispatch = () => op.simulate(choice.id, baseline)
+      if (!handoff) return dispatch() ? reply : null
+      // The writer checks the socket, marks sent and writes in one turn.
+      if (!release({ state: 'jellyfinHandoff', destination: target }, dispatch)) disconnect()
+      return null
     }
   })
 
