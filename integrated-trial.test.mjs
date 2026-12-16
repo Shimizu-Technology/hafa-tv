@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, open as openHandle, readFile, rm } from 'node:fs/promises'
+import { writeFile, mkdtemp, open as openHandle, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
@@ -666,5 +666,32 @@ for (const action of ['match', 'confirmJellyfin']) {
     const clean = await fixture(dir)
     assert.equal(clean.trial.snapshot().state, 'idle')
     await clean.trial.close()
+  })
+}
+
+for (const stale of [null, { attempt: 'older', kind: 'start', target: 'launcher', reason: 'interrupted' }]) {
+  it('failed acknowledgment protects the current warning over a stale ' + (stale ? 'warning' : 'clear'), async t => {
+    const dir = await scratch(t)
+    const first = connect(await fixture(dir))
+    await first.send('start')
+    await first.send('stop')
+    await first.session.done
+    const warning = await saved(dir)
+    assert.equal(warning.reason, 'interrupted')
+    // Model a power loss restoring a previously removed directory entry.
+    await writeFile(join(dir, 'recovery.previous'), JSON.stringify({ v: 1, unresolved: stale }))
+    for (let i = 0; i < 2; i++) {
+      const c = connect(await fixture(dir))
+      assert.equal((await c.send('start')).state, 'warning')
+      assert.equal(await failClearSync(t, dir, () => c.send('acknowledge')), 'warning')
+      await c.send('stop')
+      await c.session.done
+      const store = journal(dir)
+      try { assert.deepEqual((await store.load()).unresolved, warning) } finally { store.close() }
+    }
+    const last = connect(await fixture(dir))
+    assert.equal((await last.send('acknowledge')).state, 'acknowledged')
+    await last.send('stop')
+    await last.session.done
   })
 }

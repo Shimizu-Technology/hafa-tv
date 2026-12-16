@@ -46,11 +46,15 @@ export function journal(directory) {
     try { return JSON.parse(data) ?? {} } catch { return {} }
   }
 
+  function needsRecovery(current) {
+    return current !== null && !(current.v === 1 && current.unresolved === null)
+  }
+
   async function load() {
     const current = await read(path)
     // A replaced but unsynced clear cannot erase an unresolved dispatch.
     // Prefer any newer pending/warning record, including corrupt data.
-    if (current !== null && !(current.v === 1 && current.unresolved === null)) return current
+    if (needsRecovery(current)) return current
     return await read(previous) ?? current
   }
 
@@ -60,11 +64,16 @@ export function journal(directory) {
   }
 
   async function protectClear() {
-    // Keep the prior inode reachable until the replacement is durable.
-    // A retry after a failed clear must preserve the original backup.
+    // Follow the same precedence as load(). On a retry the backup may
+    // already be the only unresolved record. Never replace it with a clear.
+    if (!needsRecovery(await read(path))) return
     try { await link(path, previous) } catch (error) {
-      if (error.code === 'ENOENT') return
       if (error.code !== 'EEXIST') throw error
+      // A crash may restore an older link. Make the authoritative primary
+      // durable before dropping that link, then protect the current inode.
+      await syncDirectory()
+      await unlink(previous)
+      await link(path, previous)
     }
     await syncDirectory()
   }
