@@ -1,0 +1,171 @@
+import os
+import CryptoKit
+import Foundation
+import Network
+import Security
+
+struct VizioRequest: Sendable, PrivateValue {
+    let path: String
+    let body: Data?
+    let token: PairingToken?
+}
+
+protocol VizioTransport: Sendable {
+    var leafSHA256: Data { get }
+    func exchange(_ request: VizioRequest) async throws -> Data
+    func close() async
+}
+
+struct SelectedAddress: Sendable, PrivateValue {
+    let address: String
+    let port: Int
+
+    init(address: String, port: Int) throws {
+        guard let ip = IPv4Address(address), [7345, 9000].contains(port) else {
+            throw PairingFailure.reconfirmDevice
+        }
+        let bytes = Array(ip.rawValue)
+        guard bytes.map({ String($0) }).joined(separator: ".") == address,
+              bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
+                (bytes[0] == 192 && bytes[1] == 168) else { throw PairingFailure.reconfirmDevice }
+        self.address = address
+        self.port = port
+    }
+
+    func url(path: String) throws -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = address
+        components.port = port
+        components.path = path
+        guard let url = components.url else { throw PairingFailure.unavailable }
+        return url
+    }
+}
+
+struct PairingEndpoint: Sendable, PrivateValue {
+    let selected: SelectedAddress
+    let pin: Data
+
+    init(address: String, port: Int, pin: Data) throws {
+        guard pin.count == 32 else { throw PairingFailure.reconfirmDevice }
+        selected = try SelectedAddress(address: address, port: port)
+        self.pin = pin
+    }
+
+    func accepts(host: String, port: Int, digest: Data) -> Bool {
+        host == selected.address && port == selected.port && digest == pin
+    }
+
+    func build(_ input: VizioRequest) throws -> URLRequest {
+        switch input.path {
+        case "/state/device/deviceinfo":
+            guard input.body == nil else { throw PairingFailure.unavailable }
+        case "/pairing/start", "/pairing/pair", "/pairing/cancel":
+            guard let body = input.body, (1...8192).contains(body.count), input.token == nil else {
+                throw PairingFailure.unavailable
+            }
+        default:
+            throw PairingFailure.unavailable
+        }
+        var request = URLRequest(url: try selected.url(path: input.path))
+        request.httpMethod = input.body == nil ? "GET" : "PUT"
+        request.httpBody = input.body
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if input.body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let token = input.token {
+            request.setValue(String(decoding: token.bytes, as: UTF8.self), forHTTPHeaderField: "AUTH")
+        }
+        return request
+    }
+}
+
+private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
+    let endpoint: PairingEndpoint
+    private let rejected = OSAllocatedUnfairLock(initialState: false)
+    var pinFailure: Bool { rejected.withLock { $0 } }
+    init(_ endpoint: PairingEndpoint) { self.endpoint = endpoint }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard !space.isProxy(), space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = space.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
+              endpoint.accepts(host: space.host, port: space.port,
+                               digest: Data(SHA256.hash(data: SecCertificateCopyData(leaf) as Data))) else {
+            rejected.withLock { $0 = true }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+actor PinnedTransport: VizioTransport {
+    nonisolated let leafSHA256: Data
+    private let peer: PinnedPeer
+    private let session: URLSession
+    private var closed = false
+    private var busy = false
+
+    init(_ endpoint: PairingEndpoint) {
+        leafSHA256 = endpoint.pin
+        peer = PinnedPeer(endpoint)
+        session = URLSession(configuration: Self.configuration(), delegate: peer, delegateQueue: nil)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    static func configuration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.connectionProxyDictionary = [:]
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.httpMaximumConnectionsPerHost = 1
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 8
+        return config
+    }
+
+    func exchange(_ input: VizioRequest) async throws -> Data {
+        guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
+        guard !busy else { throw PairingFailure.busy }
+        guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
+        busy = true
+        defer { busy = false }
+        let request = try peer.endpoint.build(input)
+        do {
+            let (stream, response) = try await session.bytes(for: request)
+            defer { stream.task.cancel() }
+            guard let http = response as? HTTPURLResponse, http.url == request.url,
+                  (200..<300).contains(http.statusCode), http.expectedContentLength <= 1_048_576 else {
+                throw PairingFailure.unavailable
+            }
+            var data = Data()
+            for try await byte in stream {
+                guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
+                data.append(byte)
+            }
+            guard !closed, !Task.isCancelled, !peer.pinFailure else { throw PairingFailure.unavailable }
+            return data
+        } catch {
+            if closed || Task.isCancelled { throw PairingFailure.cancelled }
+            throw peer.pinFailure ? PairingFailure.reconfirmDevice : PairingFailure.unavailable
+        }
+    }
+
+    func close() {
+        closed = true
+        session.invalidateAndCancel()
+    }
+}
