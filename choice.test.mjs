@@ -110,7 +110,14 @@ test('HTTPS boundary allows only the fixed page, enrollment and signed events',a
     await serve(req,{setHeader(){},writeHead(n){code=n},end(msg){result=msg}})
     return code===200 ? result : null
   }
-  assert.match(await call('/',null,{method:'GET'}),/proof\.cjs/)
+  assert.equal(await call('/',null,{method:'GET',headers:{host:'other.invalid'}}),null)
+  assert.equal(await call('/proof.cjs',null,{method:'GET',socket:{remoteAddress:'192.0.2.2'}}),null)
+  assert.deepEqual(reports,[])
+  for (let i=0;i<2;i++) {
+    assert.match(await call('/',null,{method:'GET'}),/proof\.cjs/)
+    await call('/proof.cjs',null,{method:'GET'})
+  }
+  assert.equal(trial.comparison(),null)
   for (const url of ['/start','/forget','/confirm','/stop','/relaunch','/acknowledge','/event?tile=Jellyfin','/pair']) {
     assert.equal(await call(url),null)
   }
@@ -122,10 +129,11 @@ test('HTTPS boundary allows only the fixed page, enrollment and signed events',a
     assert.equal(await call('/event',focus,options),null)
   }
   assert.equal(await call('/event','x'.repeat(513)),null)
-  assert.equal(reports.length,0)
+  assert.deepEqual(reports,['Rehearsal page requested','Signing script requested'])
   assert.equal(JSON.parse(await call('/begin')).id.length,43)
   assert.equal(JSON.parse(await call('/event',focus)).state,'comparing')
-  assert.equal(reports.length,1)
+  assert.equal(reports[2],'Enrollment started')
+  assert.equal(reports.length,4)
   assert.equal(trial.comparison(),viewer.match)
 })
 
@@ -188,7 +196,8 @@ test('browser signs key-only arrow activity and the handler reports a single hel
     assert(done())
   }
   await until(()=>timers.length===1)
-  assert(reports[0].includes(status.textContent.split(': ')[1]))
+  assert.deepEqual(reports.slice(0,1),['Enrollment started'])
+  assert(reports[1].includes(status.textContent.split(': ')[1]))
   op.line('match')
   timers.shift()()
   await until(()=>timers.length===1)
@@ -200,8 +209,8 @@ test('browser signs key-only arrow activity and the handler reports a single hel
   handlers.keydown({...enter,repeat:true})
   await until(()=>status.textContent.includes('choice verified'))
   assert.deepEqual(events,['focus','pulse','move','Jellyfin'])
-  assert.equal(reports.length,2)
-  assert.match(reports[1],/Choice verified/)
+  assert.equal(reports.length,3)
+  assert.match(reports[2],/Choice verified/)
   op.tick(200)
   assert.equal(op.stops(),1)
 })

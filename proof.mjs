@@ -13,6 +13,13 @@ const files = new Map([
 ])
 
 export function handler(host, tv, trial, report) {
+  // Diagnostic milestones only. Never infer readiness from an asset request.
+  const seen = new Set()
+  function milestone(label) {
+    if (seen.has(label)) return
+    seen.add(label)
+    report(label)
+  }
   return async (req, res) => {
     const deny = () => { res.writeHead(404, {Connection: 'close'}); res.end() }
     res.setHeader('Cache-Control', 'no-store')
@@ -21,6 +28,8 @@ export function handler(host, tv, trial, report) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
     if (req.method === 'GET' && files.has(req.url)) {
+      if (req.url === '/') milestone('Rehearsal page requested')
+      if (req.url === '/proof.cjs') milestone('Signing script requested')
       res.setHeader('Content-Type', (req.url === '/' ? 'text/html' : 'text/javascript') + '; charset=utf-8')
       return res.end(files.get(req.url))
     }
@@ -35,6 +44,7 @@ export function handler(host, tv, trial, report) {
       const packet = JSON.parse(data)
       const result = req.url === '/begin' ? packet === null && trial.begin() : trial.submit(packet)
       if (!result) return deny()
+      if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
       res.setHeader('Content-Type', 'application/json')
