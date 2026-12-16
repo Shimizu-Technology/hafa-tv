@@ -28,7 +28,18 @@ struct CoordinatorJourneyTests {
             let host = try #require(journey.children.latest)
             _ = try await journey.launchPending(session, call: 1)
             // One owner: a second dispatch is refused while the first is unanswered.
-            #expect(await tv.coordinator.openLauncher(on: alpha) == .notSent(.busy))
+            var overlap: LauncherDispatch?
+            let duplicate = Task { @MainActor in
+                overlap = await tv.coordinator.openLauncher(on: alpha)
+            }
+            // Never await an erroneously queued call while holding its predecessor.
+            guard await journeyUntil(.seconds(2), { overlap != nil }) else {
+                duplicate.cancel()
+                journey.probe.drain()
+                Issue.record("The overlapping launch did not return while the first was pending")
+                return
+            }
+            try #require(overlap == .notSent(.busy) && journey.probe.calls == 1)
             try journey.probe.answer(outcome, to: 1)
             #expect(tv.opened == [alpha] && tv.launchers == [fixedLauncher])
 
@@ -85,9 +96,10 @@ struct CoordinatorJourneyTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
-    func stopOrForgetDuringCoordinatorDispatchKeepsTheWarning(forget: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true]) @MainActor
+    func stopOrForgetDuringCoordinatorDispatchKeepsTheWarning(forget: Bool, afterTeardown: Bool) async throws {
         try await withCoordinatorJourney { journey, tv in
+            journey.probe.cancellationReply = afterTeardown ? nil : .acceptedByTV
             try await journey.verify(expecting: ["search", "inspect", "resume"])
             let session = try #require(journey.model.rehearsal)
             try journey.start(session)
@@ -95,18 +107,28 @@ struct CoordinatorJourneyTests {
             _ = try await journey.launchPending(session, call: 1)
             #expect(tv.stored(alpha) == .blocked)
 
-            // The TV accepts after the operator ended the session. That late answer is never success.
+            // Exercise both cancellation-time acceptance and acceptance after disconnect.
             if forget {
                 journey.model.requestForget()
                 journey.model.forget(confirmed: true)
-                try #require(await journeyUntil(JourneyRecorder.closeLimit) { journey.model.step == .idle })
-                #expect(journey.model.notice == .forgotten && tv.stored(alpha) == nil)
-                #expect(tv.stored(beta) == .credential)
             } else {
-                await journey.model.stop()
-                #expect(journey.model.notice == .stopped && tv.stored(alpha) == .credential)
+                journey.model.beginStop()
             }
+            try #require(await journeyUntil(JourneyRecorder.closeLimit + .seconds(2)) { journey.model.step == .idle })
+            try #require(await !tv.coordinator.isConnected)
+            try #require(tv.log.contains("close"))
             try #require(await journeyUntil(JourneyRecorder.closeLimit) { host.closed })
+            try #require(host.exitedCleanly && host.resultWrites.isEmpty)
+            #expect(journey.model.notice == (forget ? .forgotten : .stopped))
+            if forget { try #require(tv.stored(alpha) == nil) }
+            if afterTeardown {
+                try #require(tv.dispatches.isEmpty && session.notice == .launcherStuck)
+                if !forget { #expect(tv.stored(alpha) == .blocked) }
+                try journey.probe.answer(.acceptedByTV, to: 1)
+                try #require(await journeyUntil { session.notice == .launchUnresolved })
+            }
+            #expect(tv.stored(alpha) == (forget ? nil : .credential))
+            #expect(tv.stored(beta) == .credential)
             #expect(tv.dispatches == [.uncertain] && journey.probe.calls == 1)
             #expect(session.phase == .stopped && session.notice == .launchUnresolved)
             #expect(host.writes.map(\.action) == ["start", "stop"] && host.resultWrites.isEmpty)
@@ -223,7 +245,6 @@ private final class CoordinatorAdapter: JourneyPairing {
 
     init(probe: JourneyProbe) throws {
         self.probe = probe
-        probe.late = .acceptedByTV
         coordinator = PairingCoordinator(store: store, launcher: fixedLauncher)
         for target in [alpha, beta] {
             try store.insert(Record(account: target.account, model: target.model, leafSHA256: target.leafSHA256,

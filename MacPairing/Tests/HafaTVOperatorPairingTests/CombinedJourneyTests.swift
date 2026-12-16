@@ -225,23 +225,27 @@ final class JourneyClock {
     func advance(_ duration: Duration) { now += duration }
 }
 
-/// One answer per launchPending. A cancelled call returns `late`, which the session must drop.
+/// A nil cancellation reply holds the call until the test answers it after teardown.
 @MainActor
 final class JourneyProbe {
     private(set) var calls = 0
-    var late = LauncherDispatch.uncertain
+    var cancellationReply: LauncherDispatch? = .uncertain
+    private var drained = false
     private var pending: [Int: CheckedContinuation<LauncherDispatch, Never>] = [:]
 
     func open() async -> LauncherReply { journeyReply(await dispatch()) }
 
     /// The TV side of one launch. The coordinator journey reaches it through a fake channel.
     func dispatch() async -> LauncherDispatch {
+        guard !drained else { return .uncertain }
         calls += 1
         let call = calls
+        let reply = cancellationReply
         return await withTaskCancellationHandler {
             await withCheckedContinuation { pending[call] = $0 }
         } onCancel: {
-            Task { @MainActor in self.pending.removeValue(forKey: call)?.resume(returning: self.late) }
+            guard let reply else { return }
+            Task { @MainActor in self.pending.removeValue(forKey: call)?.resume(returning: reply) }
         }
     }
 
@@ -260,6 +264,7 @@ final class JourneyProbe {
     }
 
     func drain() {
+        drained = true
         for reply in pending.values { reply.resume(returning: .uncertain) }
         pending.removeAll()
     }
