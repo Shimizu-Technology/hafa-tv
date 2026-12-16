@@ -87,3 +87,9 @@ Press Home, then type `relaunch` before opening a fresh screen. If the result is
 uncertain, check the TV before typing `acknowledge`. Acknowledging never launches
 anything. Type `stop` to close the listener. The simulator exits after 15 minutes.
 It uses its own private recovery journal under Application Support/Hafa TV/Simulation.
+
+### Integrated offline rehearsal
+
+`integratedHost` in `integrated-host.mjs` joins the signed grid, recovery journal and Jellyfin lifecycle with injected Mac and frontend fixtures. Run `node --test integrated-host.test.mjs` for three simulated Home and Relaunch cycles, native readbacks and interrupted choices.
+
+Call `operator.prepare()` before Start. Pass only `page` to the grid handler. Drive `operator.tick()` from the simulator and keep match, confirmation and recovery local. A changed Mac session or firmware ends the host. Await Stop, exit or Forget before releasing the journal. A new session needs a fresh host. This simulation sends no TV commands and cannot count as physical playback evidence.
