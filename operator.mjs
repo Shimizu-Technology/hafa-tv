@@ -7,10 +7,11 @@ import { gridHandler } from './proof.mjs'
 import { rehearsal, settings, privateJournal } from './rehearsal.mjs'
 
 export const LINE = 128
-// confirmJellyfin and the two Jellyfin states belong to integrated-trial.mjs.
-// The default rehearsal refuses that action and never reports those states.
-const ACTIONS = new Set(['start', 'relaunch', 'match', 'confirmJellyfin', 'acknowledge', 'stop'])
-const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
+// The integrated trials own the injected launch and Jellyfin actions and states.
+// The default rehearsal refuses those actions and never reports those states.
+const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match', 'confirmJellyfin',
+  'acknowledge', 'stop'])
+const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
   'confirmedJellyfin', 'warning', 'acknowledged', 'ended', 'failed'])
 const quiet = () => {}
 
@@ -120,7 +121,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   input.once('end', () => close(0))
   input.once('error', fail)
   output.once('error', fail)
-  // Node owns expiry. The Mac countdown is display only.
+  // Node independently enforces its attempt deadlines.
   const timer = schedule(() => publish(), 200)
   publish()
   return { done, stop: () => close(0), tick: () => publish() }

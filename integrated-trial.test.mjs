@@ -8,7 +8,7 @@ import { writeFile, mkdtemp, open as openHandle, readFile, rm } from 'node:fs/pr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
-import { integratedTrial } from './integrated-trial.mjs'
+import { integratedTrial, supervisedHandoffTrial } from './integrated-trial.mjs'
 import { channel } from './operator.mjs'
 import { journal } from './journal.mjs'
 import { ORDER } from './destination.mjs'
@@ -20,7 +20,7 @@ const app = n => ({ namespace: 1, appId: 'fixture-' + n })
 // Native mappings are supplied on purpose. The trial must still disable them.
 const mappings = { firmware, runtime: [app(0)], services: Object.fromEntries(ORDER.map((name, i) =>
   [name, i ? { firmware, launch: app(i + 10), readback: [app(i)] } : { manual: true }])) }
-const shape = /^\{"revision":\d+,"state":"(idle|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
+const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
 // Set only when this file runs itself as a child that exits abruptly.
 const abrupt = process.env.HAFATV_ABRUPT
 const it = abrupt ? () => {} : test
@@ -69,7 +69,7 @@ function slow(disk) {
 }
 
 // Fake frontend and Mac. The Mac fixture has no command path. current() must never run for Jellyfin.
-async function fixture(dir, { enabled = () => true, authenticated = true } = {}) {
+async function fixture(dir, { enabled = () => true, authenticated = true, supervised = false } = {}) {
   let time = 0
   const calls = []
   const session = { generation: 1, authenticated, firmware }
@@ -88,7 +88,8 @@ async function fixture(dir, { enabled = () => true, authenticated = true } = {})
     current() { calls.push('current'); throw Error('no TV') },
     stop() { calls.push('stop') }, forget() { calls.push('forget'); return true } }
   const store = slow(journal(dir))
-  const trial = await integratedTrial({ origin, store, mappings, mac, frontend, now: () => time })
+  const create = supervised ? supervisedHandoffTrial : integratedTrial
+  const trial = await create({ origin, store, mappings, mac, frontend, now: () => time })
   return { trial, store, session, server, calls, elapse(ms) { time += ms } }
 }
 
@@ -101,6 +102,7 @@ function viewer(page) {
   let next = start.challenge
   return {
     tiles: start.tiles,
+    destination: start.jellyfinDestination,
     comparison: createHash('sha256').update(JSON.stringify([origin, start.id, pub])).digest('hex').slice(0, 12),
     packet(event) {
       const data = Buffer.from(JSON.stringify([origin, start.id, next, event]))
@@ -163,6 +165,195 @@ async function choose(c, v) {
 }
 
 const saved = async dir => JSON.parse(await readFile(join(dir, 'recovery.json'), 'utf8')).unresolved
+
+it('supervised opening waits for durability and keeps signed focus private until acceptance', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  const idle = c.last()
+  assert.deepEqual(await c.send('launchAccepted'), idle)
+  f.store.hold()
+  const start = c.send('start')
+  await settle()
+  c.advance(4000)
+  assert.deepEqual(c.last(), idle)
+  assert.equal(f.trial.page.begin(), null)
+  f.store.release()
+  const pending = await start
+  assert.deepEqual(pending, { revision: idle.revision + 1, state: 'launchPending' })
+  assert.equal((await saved(dir)).reason, 'pending')
+
+  const v = viewer(f.trial.page)
+  assert.equal((await v.submit('focus')).state, 'comparing')
+  c.advance(5999)
+  assert.deepEqual(c.last(), pending)
+  for (const action of ['match', 'start', 'relaunch', 'confirmJellyfin', 'acknowledge']) {
+    assert.deepEqual(await c.send(action), pending)
+  }
+  assert.equal(await v.submit('Jellyfin'), null)
+  assert.deepEqual(await c.send('launchAccepted', idle.revision), pending)
+  const comparison = await c.send('launchAccepted', pending.revision)
+  assert.deepEqual(comparison, { revision: pending.revision + 1, state: 'comparing', comparison: v.comparison })
+  assert.equal((await saved(dir)).reason, 'pending')
+  assert.deepEqual(await c.send('launchNotSent', pending.revision), comparison)
+  assert.deepEqual(await c.send('launchAccepted'), comparison)
+  assert.equal(await v.submit('Jellyfin'), null)
+  assert.equal((await c.send('match')).state, 'active')
+  assert.equal(await saved(dir), null)
+  let release
+  await f.trial.page.submit(v.packet('Jellyfin'), undefined, (payload, dispatch) => {
+    assert(dispatch())
+    release = payload
+    return true
+  })
+  assert.deepEqual(release, { state: 'jellyfinHandoff', destination: v.destination })
+  c.advance(0)
+  assert.equal(c.last().state, 'confirmingJellyfin')
+  assert.equal((await c.send('confirmJellyfin')).state, 'confirmedJellyfin')
+  await c.send('stop')
+})
+
+it('acceptance before focus leaves only the original opening window for explicit Match', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  await c.send('start')
+  c.advance(9999)
+  assert.equal((await c.send('launchAccepted')).state, 'waiting')
+  const v = viewer(f.trial.page)
+  assert.equal((await v.submit('focus')).state, 'comparing')
+  c.advance(0)
+  const comparison = c.last()
+  assert.equal(comparison.state, 'comparing')
+  f.elapse(1) // No timer tick before the operator input.
+  assert.equal((await c.send('match', comparison.revision)).state, 'warning')
+  assert.equal(await v.submit('Jellyfin'), null)
+  await c.send('stop')
+  assert.equal((await saved(dir)).reason, 'deadline')
+})
+
+it('definite non-dispatch retires the page before clearing and requires a fresh Relaunch', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  const first = await c.send('start')
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  f.store.hold()
+  const result = c.send('launchNotSent', first.revision)
+  await settle()
+  c.input.write(JSON.stringify({ action: 'relaunch', revision: first.revision }) + '\n')
+  c.advance(10000)
+  assert.deepEqual(c.last(), first)
+  assert.deepEqual(f.trial.snapshot(), { state: 'launchPending' })
+  assert.equal((await saved(dir)).reason, 'pending')
+  assert.equal(f.trial.page.begin(), null)
+  assert.equal(f.trial.page.comparison(), null)
+  assert.equal(await v.submit('pulse'), null)
+  assert.equal(await v.submit('Jellyfin'), null)
+
+  f.store.release()
+  const ended = await result
+  assert.deepEqual(ended, { revision: first.revision + 1, state: 'ended' })
+  assert.equal(await saved(dir), null)
+  assert.deepEqual(await c.send('start'), ended)
+  assert.equal(f.trial.page.begin(), null)
+  const fresh = await c.send('relaunch')
+  assert.equal(fresh.state, 'launchPending')
+  assert.deepEqual(await c.send('launchAccepted', first.revision), fresh)
+  assert.deepEqual(await c.send('launchNotSent', first.revision), fresh)
+  assert.equal(await v.submit('pulse'), null)
+  const next = viewer(f.trial.page)
+  assert.equal((await next.submit('focus')).state, 'comparing')
+  assert.equal((await c.send('launchAccepted')).comparison, next.comparison)
+  assert.equal((await c.send('match')).state, 'active')
+  await c.send('stop')
+  assert.equal(await saved(dir), null)
+})
+
+for (const action of ['launchAccepted', 'launchNotSent']) {
+  it('deadline beats ' + action + ' when the last wire state is still pending', async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    const pending = await c.send('start')
+    const v = viewer(f.trial.page)
+    const lateFocus = v.packet('focus')
+    f.elapse(10000)
+    assert.equal(c.last(), pending)
+    assert.equal((await c.send(action, pending.revision)).state, 'warning')
+    assert.equal(await f.trial.page.submit(lateFocus), null)
+    assert.equal((await c.send('relaunch')).state, 'warning')
+    await c.send('stop')
+    assert.equal((await saved(dir)).reason, 'deadline')
+  })
+}
+
+for (const end of ['Stop', 'EOF']) {
+  it(end + ' before a launcher result preserves the warning across restart', async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    await c.send('start')
+    const v = viewer(f.trial.page)
+    if (end === 'Stop') {
+      const revision = c.last().revision
+      c.input.write('{"action":"stop","revision":0}\n' + JSON.stringify({ action: 'launchNotSent', revision }) + '\n')
+    } else c.input.end()
+    assert.equal(await c.session.done, 0)
+    assert.equal(await f.trial.line('launchAccepted'), false)
+    assert.equal(await f.trial.line('launchNotSent'), false)
+    assert.equal(await v.submit('focus'), null)
+    assert.equal((await saved(dir)).reason, 'interrupted')
+
+    const restart = await fixture(dir, { supervised: true })
+    const next = connect(restart)
+    for (const action of ['start', 'relaunch', 'launchNotSent']) {
+      assert.equal((await next.send(action)).state, 'warning')
+    }
+    const writes = restart.store.saves.length
+    assert.equal((await next.send('acknowledge')).state, 'acknowledged')
+    assert.deepEqual(restart.store.saves.slice(writes), [{ v: 1, unresolved: null }])
+    assert.equal(restart.trial.page.begin(), null)
+    assert.equal((await next.send('start')).state, 'launchPending')
+    await next.send('launchNotSent')
+    await next.send('stop')
+  })
+}
+
+it('a changed Mac session beats a pending launcher result and retains the warning', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir, { supervised: true })
+  const c = connect(f)
+  const pending = await c.send('start')
+  const v = viewer(f.trial.page)
+  f.session.generation++
+  assert.equal((await c.send('launchNotSent', pending.revision)).state, 'failed')
+  assert.equal(await v.submit('focus'), null)
+  await c.send('stop')
+  assert.equal((await saved(dir)).reason, 'interrupted')
+})
+
+for (const race of ['deadline', 'stop', 'write failure']) {
+  it(race + ' during the opening write never grants launch or leaves a warning', async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir, { supervised: true })
+    const c = connect(f)
+    f.store.hold()
+    const start = c.send('start')
+    await settle()
+    assert.equal(f.trial.page.begin(), null)
+    if (race === 'deadline') c.advance(10000)
+    if (race === 'stop') c.input.write('{"action":"stop","revision":0}\n')
+    if (race === 'write failure') f.store.failNext()
+    f.store.release()
+    assert.equal((await start).state, 'ended')
+    if (race !== 'stop') await c.send('stop')
+    assert.equal(await c.session.done, 0)
+    assert(!c.lines.some(line => line.state === 'launchPending'))
+    assert.equal(await saved(dir), null)
+  })
+}
 
 it('initial states: idle, saved warning, blocked Jellyfin and missing pairing', async t => {
   const dir = await scratch(t)
@@ -493,14 +684,15 @@ it('losing the Jellyfin listener prevents confirmation and blocks relaunch', asy
   await c.send('stop')
 })
 
-for (const mode of ['dispatched', 'verified']) {
-  it('abrupt exit after ' + mode + ' Jellyfin: restart ' + (mode === 'verified' ? 'is clean' : 'requires acknowledgment'), async t => {
+for (const mode of ['dispatched', 'verified', 'launchPending']) {
+  it('abrupt exit at ' + mode + ': restart ' + (mode === 'verified' ? 'is clean' : 'requires acknowledgment'), async t => {
     const dir = await scratch(t)
     const run = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url)],
       { env: { HAFATV_ABRUPT: mode, HAFATV_DIR: dir }, encoding: 'utf8', timeout: 10000 })
     assert.equal(run.signal, 'SIGKILL', run.stderr)
     assert.equal(run.stdout + run.stderr, '')
-    const next = await fixture(dir)
+    const supervised = mode === 'launchPending'
+    const next = await fixture(dir, { supervised })
     if (mode === 'verified') {
       assert.deepEqual(next.trial.snapshot(), { state: 'idle' })
       return next.trial.close()
@@ -513,15 +705,19 @@ for (const mode of ['dispatched', 'verified']) {
     assert.equal((await c.send('acknowledge')).state, 'acknowledged')
     assert.equal(next.trial.page.begin(), null)
     assert.deepEqual(next.store.saves.slice(writes), [{ v: 1, unresolved: null }])
-    assert.equal((await c.send('start')).state, 'waiting')
+    assert.equal((await c.send('start')).state, supervised ? 'launchPending' : 'waiting')
     await c.send('stop')
   })
 }
 
-// Child: dispatch one Jellyfin choice on a real journal, then exit without any shutdown.
+// Child: leave a launcher or Jellyfin attempt on disk, then exit without shutdown.
 if (abrupt) {
-  const f = await fixture(process.env.HAFATV_DIR)
+  const f = await fixture(process.env.HAFATV_DIR, { supervised: abrupt === 'launchPending' })
   assert(await f.trial.line('start'))
+  if (abrupt === 'launchPending') {
+    assert.equal(f.trial.snapshot().state, 'launchPending')
+    process.kill(process.pid, 'SIGKILL')
+  }
   const v = viewer(f.trial.page)
   await v.submit('focus')
   assert(await f.trial.line('match'))
@@ -634,18 +830,18 @@ async function failClearSync(t, dir, action) {
   }
 }
 
-for (const action of ['match', 'confirmJellyfin']) {
+for (const action of ['match', 'confirmJellyfin', 'launchNotSent']) {
   it(action + ' retains a warning across post-rename sync failure and failed acknowledgment', async t => {
     const dir = await scratch(t)
-    const f = await fixture(dir)
+    const f = await fixture(dir, { supervised: action === 'launchNotSent' })
     const c = connect(f)
     if (action === 'match') {
       await c.send('start')
       await viewer(f.trial.page).submit('focus')
       c.advance(0)
-    } else {
+    } else if (action === 'confirmJellyfin') {
       await choose(c, await open(c, f.trial.page))
-    }
+    } else assert.equal((await c.send('start')).state, 'launchPending')
     assert.equal(await failClearSync(t, dir, () => c.send(action)), 'failed')
     await c.send('stop')
     assert.equal(await c.session.done, 1)

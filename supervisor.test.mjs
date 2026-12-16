@@ -13,10 +13,10 @@ const mappings = { firmware, runtime: [app(0)], services: Object.fromEntries(
 const reading = n => JSON.stringify({ STATUS: { RESULT: 'SUCCESS' },
   ITEM: { VALUE: { APP_ID: app(n).appId, NAME_SPACE: 1 } } })
 
-async function setup(observedFirmware = firmware) {
+async function setup(observedFirmware = firmware, supervisedLaunch = false) {
   let clock = 0, record = null
   const store = { load: async () => record, save: async value => { record = value } }
-  const restart = () => simulation({ origin, store, mappings, observedFirmware, now: () => clock })
+  const restart = () => simulation({ origin, store, mappings, observedFirmware, now: () => clock, supervisedLaunch })
   return { ...await restart(), advance(ms) { clock += ms }, restart }
 }
 
@@ -101,6 +101,30 @@ test('expired comparison requires acknowledgment across restart and stale proofs
   sim.advance(9000)
   assert.equal(await next.page.submit(fresh.packet('Jellyfin')), null)
   assert.equal(next.operator.status().session, null)
+})
+
+test('supervised Forget invalidates the pending result and keeps its warning', async () => {
+  const sim = await setup(firmware, true)
+  const { operator: op } = sim
+  const v = await viewer(sim)
+  assert.equal(op.status().launchPending, true)
+  assert.equal(v.approve(), false)
+  assert.equal(op.launchResult('unrelated-opening', true), false)
+  await op.forget()
+  assert.equal(op.launchResult(v.id, false), false)
+  assert.equal(await sim.page.submit(v.packet('pulse')), null)
+
+  const next = await sim.restart()
+  assert.equal(next.operator.status().warning.reason, 'interrupted')
+  assert.equal((await next.operator.start()).reason, 'warning')
+  assert.equal(await next.operator.acknowledge(v.id), true)
+  assert.equal(next.page.begin(), null)
+  const fresh = await viewer(next)
+  assert.equal(next.operator.launchResult(v.id, true), false)
+  assert.equal(next.operator.launchResult(fresh.id, true), true)
+  assert.equal(next.operator.launchResult(fresh.id, false), false)
+  assert.equal(fresh.approve(), true)
+  await next.operator.stop()
 })
 
 test('Stop preempts the durable write and Home before dispatch invalidates the choice', async () => {

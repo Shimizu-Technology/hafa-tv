@@ -4,7 +4,8 @@ import { choiceTrial } from './choice.mjs'
 import { favorites, recoveryTiles, currentKey } from './destination.mjs'
 import { recovery } from './recovery.mjs'
 
-export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now() }) {
+export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
+  supervisedLaunch = false }) {
   const registry = favorites(mappings, observedFirmware)
   const tiles = Object.freeze(registry.tiles.map(({ name, enabled, reason }) =>
     Object.freeze({ name, enabled, reason })))
@@ -12,6 +13,7 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   const state = recovery({ store, now, tiles: recoveryTiles(registry) })
   await state.load()
   let current = null
+  let pendingLaunch = null
 
   function retire() {
     if (!current) return
@@ -22,6 +24,7 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
 
   function tick() {
     const status = state.status()
+    if (pendingLaunch !== status.attempt?.id) pendingLaunch = null
     if (current && (!current.proof.live() ||
         (status.session !== current.id && status.attempt?.id !== current.id))) retire()
   }
@@ -33,7 +36,10 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     tick()
     const result = await pending
     if (!result.ok) return result
+    // Once granted, the Mac may have invoked the injected launcher. Keep the
+    // opening unresolved until explicit proof or a timely definite non-dispatch.
     if (!state.dispatch(result.attempt)) return { ok: false, reason: 'ended' }
+    if (supervisedLaunch) pendingLaunch = result.attempt
     current = { id: result.attempt, proof: choiceTrial(origin, now, enabled) }
     return result
   }
@@ -69,9 +75,18 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   const operator = Object.freeze({
     start: () => open('start'),
     relaunch: () => open('relaunch'),
+    launchResult(id, accepted) {
+      tick()
+      if (!pendingLaunch || id !== pendingLaunch || typeof accepted !== 'boolean') return false
+      pendingLaunch = null
+      if (accepted) return true
+      const result = state.notSent(id)
+      retire()
+      return !!result
+    },
     match(id, comparison) {
       tick()
-      if (!current || current.id !== id || !current.proof.confirm(comparison)) return false
+      if (!current || current.id !== id || pendingLaunch === id || !current.proof.confirm(comparison)) return false
       if (state.ready(id)) return true
       retire()
       return false
@@ -92,7 +107,11 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     },
     stop() { retire(); return state.stop() },
     forget() { retire(); return state.forget() },
-    status() { tick(); return state.status() },
+    status() {
+      tick()
+      const status = state.status()
+      return pendingLaunch && status.attempt?.id === pendingLaunch ? { ...status, launchPending: true } : status
+    },
     outcomes: state.outcomes,
     flush: state.flush,
     tick
