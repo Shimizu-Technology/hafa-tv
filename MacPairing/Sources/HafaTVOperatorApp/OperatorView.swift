@@ -1,0 +1,260 @@
+import AppKit
+import HafaTVOperator
+import SwiftUI
+
+struct OperatorView: View {
+    @ObservedObject var session: OperatorSession
+    @State private var confirmingAcknowledge = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let now = ContinuousClock.now
+            VStack(alignment: .leading, spacing: 20) {
+                RehearsalBanner()
+                StatusCard(copy: Copy(session: session))
+                if session.machine.state == .comparing, let comparison = session.machine.event?.comparison {
+                    ComparisonPanel(comparison: comparison,
+                                    canMatch: session.allows(.match),
+                                    match: { session.perform(.match) },
+                                    mismatch: { session.perform(.stop) })
+                }
+                if let remaining = session.machine.remaining(at: now) {
+                    Countdown(remaining: remaining)
+                }
+                if let notice = session.notice {
+                    NoticeRow(notice: notice)
+                }
+                Spacer(minLength: 0)
+                actions
+                Text("Stop closes the rehearsal on this Mac. Press Home on the remote to return to Vizio Home.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(24)
+        }
+        .onChange(of: session.machine.state) { _ in
+            announce(Copy(session: session).headline)
+        }
+        .onChange(of: session.notice) { notice in
+            if let notice { announce(NoticeRow.text(notice)) }
+        }
+        .confirmationDialog("Acknowledge the unconfirmed result?", isPresented: $confirmingAcknowledge) {
+            Button("I checked the TV · Acknowledge") { session.perform(.acknowledge) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Check the TV first. Acknowledging clears the warning without starting another rehearsal.")
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button("Start") { session.perform(.start) }
+                .disabled(!session.allows(.start))
+                .help("Starts a fresh host and one launcher session. Open the launcher on the TV right after.")
+            Button("Relaunch") { session.perform(.relaunch) }
+                .disabled(!session.allows(.relaunch))
+                .help("Ends the old screen's authority and opens a fresh session.")
+            if session.machine.state == .warning {
+                Button("Acknowledge…") { confirmingAcknowledge = true }
+                    .disabled(!session.allows(.acknowledge))
+            }
+            Spacer()
+            Button(role: .destructive) { session.perform(.stop) } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .keyboardShortcut(.cancelAction)
+            .disabled(!session.allows(.stop))
+            .help("Always available. Closes the host and all trial listeners.")
+        }
+        .controlSize(.large)
+    }
+
+    private func announce(_ text: String) {
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text,
+                                        .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+}
+
+private struct RehearsalBanner: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.title2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Rehearsal only · No TV control")
+                    .font(.headline)
+                Text("Signed grid rehearsal. Choosing a tile launches nothing and is not playback evidence.")
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.yellow.opacity(0.22), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.yellow.opacity(0.8)))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct StatusCard: View {
+    let copy: Copy
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: copy.symbol)
+                .font(.system(size: 28))
+                .foregroundStyle(copy.tint)
+                .frame(width: 36)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(copy.headline)
+                    .font(.title2.weight(.semibold))
+                Text(copy.detail)
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ComparisonPanel: View {
+    let comparison: Comparison
+    let canMatch: Bool
+    let match: () -> Void
+    let mismatch: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("On the TV: Jellyfin highlighted and the same three groups", systemImage: "tv")
+                .font(.headline)
+            HStack(spacing: 14) {
+                ForEach(Array(comparison.groups.enumerated()), id: \.offset) { index, group in
+                    Text(group)
+                        .font(.system(size: 40, weight: .semibold, design: .monospaced))
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 16)
+                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel("Group \(index + 1): " + group.map(String.init).joined(separator: " "))
+                }
+            }
+            .textSelection(.disabled)
+            HStack(spacing: 12) {
+                Button(action: match) {
+                    Label("Match", systemImage: "checkmark.circle.fill")
+                        .font(.title3.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .disabled(!canMatch)
+                .accessibilityHint("Only if Jellyfin is highlighted and all three groups match the TV exactly.")
+                Button(action: mismatch) {
+                    Label("Doesn't match · Stop", systemImage: "xmark.octagon.fill")
+                        .font(.title3)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .accessibilityHint("Stops the host. Press Home on the remote.")
+            }
+            .controlSize(.large)
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct Countdown: View {
+    let remaining: Duration
+
+    var body: some View {
+        let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
+        let whole = Int(seconds.rounded(.up))
+        VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: seconds, total: 10)
+                .tint(whole <= 3 ? .red : .accentColor)
+                .accessibilityHidden(true)
+            Text(whole > 0 ? "\(whole) s left to match" : "Time is up. Match is closed; waiting for the host.")
+                .font(.callout.monospacedDigit())
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct NoticeRow: View {
+    let notice: Notice
+
+    static func text(_ notice: Notice) -> String {
+        switch notice {
+        case .notConfigured: "This build has no host configured, so Start is unavailable."
+        case .unavailable: "The host did not become ready. Nothing was started on the TV."
+        case .refused: "The host did not accept that action. Check the TV before trying again."
+        case .violation: "The host sent an unexpected message and was stopped. Press Home on the remote."
+        case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
+        case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
+        case .stopped: "Rehearsal stopped."
+        }
+    }
+
+    var body: some View {
+        Label(Self.text(notice), systemImage: "info.circle")
+            .font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Fixed wording for every state. Only the canonical tile name is ever interpolated.
+struct Copy {
+    let symbol: String
+    let tint: Color
+    let headline: String
+    let detail: String
+
+    @MainActor
+    init(session: OperatorSession) {
+        switch (session.phase, session.machine.state) {
+        case (.launching, _):
+            (symbol, tint, headline, detail) = ("hourglass", .secondary, "Starting the host…",
+                "The launcher session begins as soon as the host is ready.")
+        case (.stopping, _):
+            (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
+                "Closing the host and every trial listener.")
+        case (_, nil):
+            (symbol, tint, headline, detail) = ("power", .secondary, "Host stopped",
+                "Press Home on the remote and confirm Vizio Home is showing. Then press Start and open the launcher on the TV right away.")
+        case (_, .idle?):
+            (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
+                "Press Start, then open the launcher on the TV.")
+        case (_, .waiting?):
+            (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the TV screen",
+                "Open the launcher on the TV now. The comparison appears here once the page is ready.")
+        case (_, .comparing?):
+            (symbol, tint, headline, detail) = ("eye", .accentColor, "Compare with the TV",
+                "Press Match only if Jellyfin is highlighted and every group is identical. Otherwise press Doesn't match.")
+        case (_, .active?):
+            (symbol, tint, headline, detail) = ("checkmark.seal", .green, "Screen accepted",
+                "The viewer can choose one tile with the remote. Nothing will launch.")
+        case (_, .selected?):
+            let name = session.machine.event?.tile?.rawValue ?? "A tile"
+            (symbol, tint, headline, detail) = ("hand.tap", .green, "\(name) selected in simulation",
+                "Nothing was launched. Press Home on the remote, then Relaunch for another round.")
+        case (_, .warning?):
+            (symbol, tint, headline, detail) = ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
+                "The previous rehearsal could not be confirmed. Check the TV before clearing this warning.")
+        case (_, .acknowledged?):
+            (symbol, tint, headline, detail) = ("checkmark.circle", .secondary, "Acknowledged",
+                "Nothing was sent. Start or Relaunch separately when the TV is ready.")
+        case (_, .ended?):
+            (symbol, tint, headline, detail) = ("moon", .secondary, "Session ended",
+                "The old screen can no longer submit choices. Press Home on the remote, then Relaunch for a fresh screen.")
+        case (_, .failed?):
+            (symbol, tint, headline, detail) = ("xmark.octagon", .red, "The host reported a failure",
+                "Press Home on the remote and press Stop. Start again with a fresh host.")
+        }
+    }
+}

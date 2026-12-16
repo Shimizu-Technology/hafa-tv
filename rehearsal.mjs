@@ -23,7 +23,8 @@ const baseline = JSON.stringify({ STATUS: { RESULT: 'SUCCESS' },
 
 export async function rehearsal({ origin, store, now, report }) {
   const { operator, page: signed } = await simulation({ origin, store, now, mappings, observedFirmware: firmware })
-  let pendingMatch, warning, closed = false
+  // selected and outcome only describe the latest operator-visible result. Neither grants authority.
+  let pendingMatch, warning, selected, outcome, closed = false
 
   function refresh() {
     if (closed) return
@@ -51,6 +52,7 @@ export async function rehearsal({ origin, store, now, report }) {
       if (!decision) return null
       // No transport exists. Record non-dispatch, never a successful opening.
       operator.cancelSimulation(decision.attempt)
+      selected = decision.target
       report(decision.target + ' selected in simulation. Press Home before relaunch.')
       return result
     }
@@ -62,6 +64,7 @@ export async function rehearsal({ origin, store, now, report }) {
     if (input === 'acknowledge' && warning) {
       if (!await operator.acknowledge(warning)) return false
       warning = null
+      outcome = 'acknowledged'
       report('Acknowledged. Start or relaunch separately.')
       return true
     }
@@ -74,8 +77,30 @@ export async function rehearsal({ origin, store, now, report }) {
     }
     if (input !== 'start' && input !== 'relaunch') return false
     const result = await operator[input]()
+    if (closed) return false
+    if (result.ok) selected = outcome = null
+    // Storage loss or an attempt ended mid-write never left the host. Refusals keep the prior result.
+    else if (result.reason === 'storage' || result.reason === 'ended') outcome = 'failed'
     if (result.ok) report('Waiting for the new screen. Compare all three groups before typing match.')
     return result.ok
+  }
+
+  // Operator-facing state only. No identifiers, addresses, deadlines or diagnostics.
+  function snapshot() {
+    if (closed) return { state: 'ended' }
+    refresh()
+    const status = operator.status()
+    if (status.warning) return { state: 'warning' }
+    if (status.storage === 'failed') return { state: 'failed' }
+    const attempt = status.attempt
+    if (attempt && attempt.kind !== 'tile') {
+      const comparison = signed.comparison()
+      return comparison ? { state: 'comparing', comparison } : { state: 'waiting' }
+    }
+    if (status.session || attempt) return { state: 'active' }
+    if (selected) return { state: 'selected', tile: selected }
+    if (outcome) return { state: outcome }
+    return { state: status.host === 'stopped' ? 'idle' : 'ended' }
   }
 
   async function close() {
@@ -86,21 +111,31 @@ export async function rehearsal({ origin, store, now, report }) {
     store.close()
   }
   refresh()
-  return { page, line, refresh, close }
+  return { page, line, refresh, snapshot, close }
 }
 
-async function main() {
-  const { LOCAL, TV, NAME, CERT, KEY } = process.env
-  if (!process.stdin.isTTY || !process.stdout.isTTY || LOCAL === TV ||
+// Shared by the terminal and Mac operator hosts. Household values arrive only at runtime.
+export function settings({ LOCAL, TV, NAME, CERT, KEY }) {
+  if (LOCAL === TV ||
     ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
     !/^[a-z][a-z0-9.-]+\.[a-z]+$/.test(NAME ?? '')) throw Error()
   const host = NAME + ':8754'
-  const tls = { key: readFileSync(KEY), cert: readFileSync(CERT), minVersion: 'TLSv1.2' }
+  return { local: LOCAL, tv: TV, host, origin: 'https://' + host,
+    tls: { key: readFileSync(KEY), cert: readFileSync(CERT), minVersion: 'TLSv1.2' } }
+}
+
+export function privateJournal() {
   const directory = join(homedir(), 'Library', 'Application Support', 'Hafa TV', 'Simulation')
   mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const store = journal(directory)
-  const trial = await rehearsal({ origin: 'https://' + host, store, report: console.log })
-  const server = createServer(tls, gridHandler(host, TV, trial.page, console.log))
+  return journal(directory)
+}
+
+async function main() {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error()
+  const { local, tv, host, origin, tls } = settings(process.env)
+  const store = privateJournal()
+  const trial = await rehearsal({ origin, store, report: console.log })
+  const server = createServer(tls, gridHandler(host, tv, trial.page, console.log))
   const terminal = createInterface({ input: process.stdin, output: process.stdout })
   const timer = setInterval(trial.refresh, 200)
   let closing = false
@@ -122,7 +157,7 @@ async function main() {
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
   server.once('error', () => { console.error('Simulation unavailable'); process.exitCode = 1; stop() })
-  server.listen(8754, LOCAL, () => console.log('Simulation only. Type start before opening the screen. Type stop to exit.'))
+  server.listen(8754, local, () => console.log('Simulation only. Type start before opening the screen. Type stop to exit.'))
   setTimeout(stop, 900000).unref()
 }
 

@@ -1,6 +1,6 @@
 # Hafa TV pairing
 
-macOS library for issue 4. It includes foreground Bonjour discovery and a pairing client. There is no executable, user interface or app launch path. No runtime dependencies outside the platform.
+macOS library for issue 4. It includes foreground Bonjour discovery and a pairing client. The separate rehearsal executable does not link the pairing library or launch TV apps. No runtime dependencies outside the platform.
 
 ## Host integration
 
