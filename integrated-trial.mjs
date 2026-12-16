@@ -1,8 +1,6 @@
-// Offline Jellyfin-only trial for the Mac operator channel. Simulation only:
-// no TV transport, launch command, pairing or listener of its own. The caller
-// supplies integratedHost's Mac and frontend fixtures and an exclusively owned
-// journal. A confirmed opening is a simulated operator observation, never
-// physical evidence. Not wired to the operator CLI.
+// Offline Jellyfin-only trials for the Mac operator channel. The caller supplies
+// Mac and frontend fixtures and an exclusively owned journal. Neither trial
+// has a TV transport or is selected by the operator CLI.
 import { ORDER } from './destination.mjs'
 import { integratedHost } from './integrated-host.mjs'
 
@@ -14,11 +12,20 @@ function jellyfinOnly(mappings) {
 }
 
 // Returns the channel's trial shape. Initial state is idle, warning (journal) or failed.
-export async function integratedTrial(options) {
+export function integratedTrial(options) {
+  return createTrial(options)
+}
+
+// Explicit fixture-only opt-in to the signed in-browser navigation contract.
+export function integratedHandoffTrial(options) {
+  return createTrial(options, { jellyfinHandoff: true })
+}
+
+async function createTrial(options, mode) {
   const { store } = options
   let host
   try {
-    host = integratedHost({ ...options, mappings: jellyfinOnly(options.mappings) })
+    host = integratedHost({ ...options, mappings: jellyfinOnly(options.mappings) }, mode)
   } catch (error) {
     store.close()
     throw error
@@ -39,10 +46,10 @@ export async function integratedTrial(options) {
   const page = Object.freeze({
     begin: () => closed || broken || settling ? null : signed.begin(),
     comparison: () => closed || broken ? null : signed.comparison(),
-    async submit(packet) {
+    async submit(packet, signal) {
       if (closed || broken || (settling && packet?.[0] !== 'pulse')) return null
       const pendingMatch = settling?.state === 'comparing'
-      const reply = await signed.submit(packet)
+      const reply = await signed.submit(packet, signal)
       if (closed || broken) return null
       return pendingMatch && reply?.state === 'active' ? { ...reply, state: 'comparing' } : reply
     }
@@ -84,7 +91,7 @@ export async function integratedTrial(options) {
       const comparison = page.comparison()
       return comparison ? { state: 'comparing', comparison } : { state: 'waiting' }
     }
-    // Recovery owns the ten seconds from simulated dispatch. Expiry becomes a warning.
+    // Recovery owns the ten seconds from dispatch. Expiry becomes a warning.
     if (attempt?.target === 'Jellyfin' && attempt.sent) {
       shown = attempt.id
       return { state: 'confirmingJellyfin' }

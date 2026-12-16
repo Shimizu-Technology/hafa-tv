@@ -17,8 +17,14 @@ export function handler(host, tv, trial, report) {
 }
 
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
-export function gridHandler(host, tv, page, report) {
+export function gridHandler(host, tv, page, report, { jellyfinLocal } = {}) {
   const grid = new Map(files)
+  // Only explicit local configuration can opt the served page into handoff.
+  if (jellyfinLocal !== undefined) {
+    if (!isIPv4(jellyfinLocal)) throw Error('Expected the local frontend address')
+    grid.set('/', grid.get('/').replace('<main id="proof-trial">',
+      `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}">`))
+  }
   grid.set('/proof.cjs', asset('grid.cjs'))
   return serveProof(host, tv, page, report, grid)
 }
@@ -47,20 +53,30 @@ function serveProof(host, tv, trial, report, assets) {
     if (req.method !== 'POST' || !['/begin','/event'].includes(req.url) ||
         req.headers.origin !== 'https://' + host || req.headers['content-type'] !== 'application/json') return deny()
     let data = ''
+    const response = new AbortController()
+    const disconnected = () => response.abort()
+    res.once?.('close', disconnected)
     try {
       for await (const chunk of req) {
         if (data.length + chunk.length > 512) return deny()
         data += chunk.toString('latin1')
       }
       const packet = JSON.parse(data)
-      const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet)
+      if (response.signal.aborted) return
+      const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal)
+      if (response.signal.aborted) return
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
+      if (result.state === 'jellyfinHandoff') report('Jellyfin handoff authorized. Awaiting local confirmation.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(result))
-    } catch { deny() }
+    } catch {
+      if (!response.signal.aborted) deny()
+    } finally {
+      res.off?.('close', disconnected)
+    }
   }
 }
 

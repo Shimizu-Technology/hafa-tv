@@ -125,3 +125,11 @@ Only the test fixture selects this integrated path. The packaged operator contin
 Match and Confirm wait for the journal write before publishing success. During that delay, the viewer can keep the session alive but cannot submit a tile. A failed final write ends the session and leaves the previous pending record for recovery. If an opening fails before dispatch and cleanup succeeds, use Relaunch to make a new attempt. Even when the screen still says Session ended, each attempt consumes its own revision.
 
 Keep the journal on a local filesystem that supports hard links. Leave `recovery.previous` in place if present. Before clearing an attempt or warning, the journal links the current unresolved record there and syncs the directory. A current warning supersedes any older link. If only the link holds the warning, a retry keeps it intact. It removes the link only after syncing the replacement. If that sync fails, restart recovers the warning even when `recovery.json` already looks clear. A power loss just after link removal can bring back an extra warning requiring acknowledgment.
+
+### Signed Jellyfin navigation in offline tests
+
+The handoff fixture uses `integratedHandoffTrial` with injected Mac and frontend adapters. Pass the approved frontend's local IPv4 address as `{ jellyfinLocal: local }` in the fifth argument of `gridHandler`. The served page, enrollment and signed choice response must agree on the fixed Jellyfin client address. The default operator omits this option and stays in rehearsal mode.
+
+A single signed Jellyfin choice can return a navigation response only after the journal records the pending attempt. Disconnecting before dispatch cancels that choice. Once the host releases the response, only the operator's timely confirmation can verify the opening. Losing the response or closing the page cannot clear the warning. The local frontend stays available during playback until the operator stops the host.
+
+Tests replace browser navigation and the frontend listener. They cannot establish whether the Vizio permits navigation from HTTPS to the local HTTP client. The client connection is unencrypted. Verify the trust and sign-out steps in JELLYFIN.md before any real sign-in.
