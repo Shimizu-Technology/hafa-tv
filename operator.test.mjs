@@ -73,12 +73,16 @@ function viewer(trial) {
 test('parse accepts only the fixed action shape', () => {
   assert.deepEqual(parse('{"action":"start","revision":1}'), { action: 'start', revision: 1 })
   assert.deepEqual(parse('{"action":"confirmJellyfin","revision":7}'), { action: 'confirmJellyfin', revision: 7 })
+  assert.deepEqual(parse('{"action":"launchAccepted","revision":8}'), { action: 'launchAccepted', revision: 8 })
+  assert.deepEqual(parse('{"action":"launchNotSent","revision":8}'), { action: 'launchNotSent', revision: 8 })
   for (const text of ['', 'start', 'null', '[]', '{"action":"start"}', '{"action":"start","revision":1.5}',
     '{"action":"start","revision":-1}', '{"action":"start","revision":"1"}', '{"action":"launch","revision":1}',
     '{"action":"forget","revision":1}', '{"action":"start","revision":1,"tile":"Netflix"}',
     '{"action":"start","revision":1,"__proto__":{}}', '{"action":"stärt","revision":1}',
     '{"action":"start","revision":9007199254740993}', '{"action":"confirmJellyfin"}',
-    '{"action":"confirmJellyfin","revision":1,"attempt":"a"}', '{"action":"confirmjellyfin","revision":1}']) {
+    '{"action":"confirmJellyfin","revision":1,"attempt":"a"}', '{"action":"confirmjellyfin","revision":1}',
+    '{"action":"launchAccepted","revision":8,"result":true}', '{"action":"launchNotSent"}',
+    '{"action":"launchUncertain","revision":8}']) {
     assert.equal(parse(text), null, text)
   }
 })
@@ -337,10 +341,11 @@ test('opening at the ten-second journal deadline never invites enrollment', asyn
   await t.send('stop')
 })
 
-test('the default rehearsal refuses confirmJellyfin without a new state or journal write', async () => {
+test('the default rehearsal refuses injected trial actions without a new state or journal write', async () => {
   let writes = 0
   const t = await setup({ save: async () => { writes++ } })
-  assert.deepEqual(await t.send('confirmJellyfin'), { revision: 1, state: 'idle' })
+  const injected = ['confirmJellyfin', 'launchAccepted', 'launchNotSent']
+  for (const action of injected) assert.deepEqual(await t.send(action), { revision: 1, state: 'idle' })
   await t.send('start')
   const v = viewer(t.trial)
   await v.submit('focus')
@@ -351,7 +356,7 @@ test('the default rehearsal refuses confirmJellyfin without a new state or journ
   const selected = t.last()
   assert.equal(selected.tile, 'Jellyfin')
   const before = writes
-  assert.deepEqual(await t.send('confirmJellyfin'), selected)
+  for (const action of injected) assert.deepEqual(await t.send(action), selected)
   assert.equal(writes, before)
   assert.equal((await t.send('stop')).state, 'ended')
   assert.equal(await t.session.done, 0)

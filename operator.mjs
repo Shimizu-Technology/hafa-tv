@@ -7,11 +7,12 @@ import { gridHandler } from './proof.mjs'
 import { rehearsal, settings, privateJournal } from './rehearsal.mjs'
 
 export const LINE = 128
-// confirmJellyfin and the two Jellyfin states belong to integrated-trial.mjs.
-// The default rehearsal refuses that action and never reports those states.
-const ACTIONS = new Set(['start', 'relaunch', 'match', 'confirmJellyfin', 'acknowledge', 'stop'])
-const STATES = new Set(['idle', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
-  'confirmedJellyfin', 'warning', 'acknowledged', 'ended', 'failed'])
+// The integrated trials own the injected launch and Jellyfin actions and states.
+// The default rehearsal refuses those actions and never reports those states.
+const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match', 'confirmJellyfin',
+  'acknowledge', 'stop'])
+const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
+  'confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
 const quiet = () => {}
 
 // Mac input: exactly {"action":..., "revision":n}. Anything else is malformed.
@@ -36,6 +37,7 @@ function wire(revision, snap) {
 
 export function channel({ trial, input, output, schedule = setInterval, cancel = clearInterval, shutdown = quiet }) {
   let revision = 0, last = null, busy = false, closing = null, buffer = Buffer.alloc(0)
+  let homeRevision = null, lastLine = null
   let finish
   const done = new Promise(resolve => { finish = resolve })
 
@@ -44,7 +46,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   }
 
   // A transition gets the next revision. A refused action repeats the current line unchanged.
-  function publish(repeat = false, relaunch = false) {
+  function publish(repeat = false, { relaunch = false, matched = false } = {}) {
     // Start and Relaunch install a pending attempt before its journal write.
     // The page cannot enroll until the action has actually returned.
     if (closing || busy) return
@@ -53,19 +55,53 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // A failed Relaunch can end on the same screen. Consume its revision
     // so an earlier input cannot silently start another round.
     if (key !== last || (relaunch && snap.state === 'ended')) {
-      const line = wire(revision + 1, snap)
+      // Passive page loss may cross a Relaunch already travelling up the pipe.
+      // Distinguish it from the terminal result of a new opening.
+      homeRevision = trial.grantLaunch && !relaunch && last === '{"state":"active"}' &&
+        key === '{"state":"ended"}' ? revision : null
+      // Match committed while the page expired. Report both facts without
+      // accepting a Relaunch at the old comparison revision.
+      const lostAfterMatch = trial.grantLaunch && matched && key === '{"state":"ended"}'
+      const line = wire(revision + 1, homeRevision !== null || lostAfterMatch ? { state: 'pageEnded' } : snap)
       if (!line) return close(1)
+      // Only act() can grant a launch, never a timer or refusal echo.
+      if (snap.state === 'launchPending') return close(1)
       revision++
       last = key
+      lastLine = line
       return write(line)
     }
-    if (repeat) write(wire(revision, snap))
+    if (repeat) write(lastLine)
   }
 
   async function act(action) {
     busy = true
-    try { await trial.line(action) } catch { return close(1) } finally { busy = false }
-    publish(true, action === 'relaunch')
+    let matched = false
+    try {
+      const accepted = await trial.line(action)
+      matched = action === 'match' && accepted
+      if (closing) return
+      if (accepted && trial.grantLaunch && (action === 'start' || action === 'relaunch')) {
+        const snap = trial.snapshot()
+        if (snap.state === 'launchPending') {
+          const line = wire(revision + 1, snap)
+          if (!line || !output.writable || output.destroyed || output.writableEnded) return close(1)
+          // Final expiry check, dispatch and publication share one synchronous turn.
+          if (trial.grantLaunch()) {
+            homeRevision = null
+            revision++
+            last = JSON.stringify(snap)
+            lastLine = line
+            output.write(line)
+            return
+          }
+        }
+        // Expiry can win before the snapshot or during the grant itself.
+        // Keep input and timer publication locked until the journal settles.
+        await trial.flushOpening()
+      }
+    } catch { return close(1) } finally { busy = false }
+    publish(true, { relaunch: action === 'relaunch', matched })
   }
 
   function receive(text) {
@@ -77,9 +113,15 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
     // Focus and expiry can arrive between timer ticks. Publish the change
     // instead of applying the previous screen's action to an unseen state.
     if (busy) return
-    if (message.revision !== revision || JSON.stringify(trial.snapshot()) !== last) {
-      return publish(true)
-    }
+    const crossingHome = message.action === 'relaunch' && message.revision === homeRevision
+    if (message.revision !== revision && !crossingHome) return publish(true)
+    const current = trial.snapshot()
+    // Relaunch is valid on either side of Home detection. Only the current
+    // active revision can cross this unpublished transition. The trial still
+    // checks the session, warning, storage and in-flight attempt synchronously.
+    const home = trial.grantLaunch && message.action === 'relaunch' &&
+      last === '{"state":"active"}' && current.state === 'ended'
+    if (!home && JSON.stringify(current) !== last) return publish(true)
     act(message.action)
   }
 
@@ -120,7 +162,7 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
   input.once('end', () => close(0))
   input.once('error', fail)
   output.once('error', fail)
-  // Node owns expiry. The Mac countdown is display only.
+  // Node independently enforces its attempt deadlines.
   const timer = schedule(() => publish(), 200)
   publish()
   return { done, stop: () => close(0), tick: () => publish() }

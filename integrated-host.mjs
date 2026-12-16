@@ -5,7 +5,8 @@
 import { simulation } from './supervisor.mjs'
 import { jellyfinSession } from './jellyfin-session.mjs'
 
-export function integratedHost({ origin, store, mappings, mac, frontend, now }, { jellyfinHandoff = false } = {}) {
+export function integratedHost({ origin, store, mappings, mac, frontend, now },
+  { jellyfinHandoff = false, supervisedLaunch = false } = {}) {
   if (typeof frontend?.createFrontend !== 'function' ||
       typeof frontend.quickConnectEnabled !== 'function') throw Error('Explicit fixtures required')
   const jelly = jellyfinSession({ ...frontend, launcherOrigin: origin })
@@ -41,7 +42,7 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }, 
       if (!fixedDestination && config?.services && typeof config.services === 'object') {
         config.services.Jellyfin = { unavailable: 'Local Jellyfin check failed.' }
       }
-      loading = simulation({ origin, store, mappings: config, observedFirmware: firmware, now })
+      loading = simulation({ origin, store, mappings: config, observedFirmware: firmware, now, supervisedLaunch })
       const next = await loading
       if (!valid()) return refused('ended')
       sim = next
@@ -124,6 +125,8 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now }, 
   const operator = Object.freeze({
     prepare, start: () => open('start'), relaunch: () => open('relaunch'),
     stop, exit: stop, forget,
+    grantLaunch: id => !!(valid() && sim?.operator.grantLaunch(id)),
+    launchResult: (id, accepted) => !!(valid() && sim?.operator.launchResult(id, accepted)),
     match: (id, code) => !!(valid() && sim?.operator.match(id, code)),
     confirmJellyfin: id => valid() && sim && jelly.destination() ? sim.operator.confirmJellyfin(id) : null,
     readback: (id, reading) => valid() && sim ? sim.operator.readback(id, reading) : null,

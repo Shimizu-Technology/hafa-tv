@@ -15,6 +15,16 @@ public struct OperatorMachine: Sendable {
         case opening, confirmingJellyfin
     }
 
+    /// Supervised launch progress for the current opening. Always nil in the original rehearsal.
+    public enum Launch: Equatable, Sendable {
+        /// Node made the opening durable. The launch may be in flight or already sent.
+        case pending
+        /// The launcher accepted the launch. Readiness still needs an explicit Match.
+        case accepted
+        /// The launch definitely never left this Mac and Node retired the page.
+        case notSent
+    }
+
     public private(set) var event: HostEvent?
     public private(set) var deadline: Instant?
     public private(set) var comparisonSince: Instant?
@@ -24,13 +34,30 @@ public struct OperatorMachine: Sendable {
     private var matchedRevision: Int?
     private var confirmedRevision: Int?
     private var acknowledgedRevision: Int?
+    private var reported: LaunchReport?
 
     private var started = false
 
-    public init() {}
+    /// True only when OperatorSession has an injected launcher. Otherwise launchPending is a violation.
+    public let supervised: Bool
+    public private(set) var launch: Launch?
+
+    public init(supervised: Bool = false) {
+        self.supervised = supervised
+    }
 
     public var state: HostState? { event?.state }
     public var awaitingHost: Bool { sent != nil }
+    /// A launch that may have reached the TV without a Match or a proven non-dispatch.
+    public var unresolvedLaunch: Bool { launch == .pending || launch == .accepted }
+
+    var awaitingGrant: Bool {
+        supervised && (sent?.action == .start || sent?.action == .relaunch)
+    }
+
+    var savingMatch: Bool { launch == .accepted && sent?.action == .match }
+
+    var clearingNonDispatch: Bool { reported == .launchNotSent }
 
     /// A violation leaves the machine unchanged. The caller must stop the host.
     public mutating func receive(_ line: Data, at now: Instant) throws(ProtocolViolation) {
@@ -44,9 +71,19 @@ public struct OperatorMachine: Sendable {
         switch next.state {
         case .idle:
             guard event == nil else { throw .unsolicited }
+        case .launchPending:
+            // Once, as the direct reply to this Mac's Start or Relaunch, and only with an injected launcher.
+            guard awaitingGrant, event != nil, windowKind == .opening,
+                  let deadline, now < deadline else { throw .unsolicited }
         case .waiting, .comparing:
             // No automatic start. A screen session needs a Start or Relaunch from this Mac.
             guard event != nil, windowKind == .opening, deadline != nil else { throw .unsolicited }
+            // A supervised page appears only after this Mac reported the launch as accepted.
+            if supervised {
+                guard launch == .accepted || (launch == .pending && reported == .launchAccepted) else {
+                    throw .unsolicited
+                }
+            }
         case .active:
             guard event?.state == .comparing, matchedRevision == event?.revision else { throw .unsolicited }
         case .selected, .confirmingJellyfin:
@@ -67,8 +104,22 @@ public struct OperatorMachine: Sendable {
             guard event?.state == .warning, acknowledgedRevision == event?.revision else {
                 throw .unsolicited
             }
+        case .pageEnded:
+            // A durable Match can outlive the page without granting tile access.
+            guard supervised, state == .active || (state == .comparing && savingMatch &&
+                matchedRevision == event?.revision) else { throw .unsolicited }
+            // Passive Home detection can arrive while our Relaunch is in flight.
+            // Keep its original deadline and wait for the actual opening reply.
+            if awaitingGrant {
+                event = next
+                return
+            }
         case .ended:
             guard event != nil else { throw .unsolicited }
+            // Only a reported non-dispatch may end a launch quietly. A possibly sent one must warn.
+            if launch == .accepted || (launch == .pending && reported != .launchNotSent) {
+                throw .unsolicited
+            }
             // Even an unsent first opening leaves the host running for Relaunch.
             if windowKind == .opening { started = true }
         case .failed:
@@ -76,7 +127,15 @@ public struct OperatorMachine: Sendable {
             break
         }
 
-        let opening = next.state == .waiting || next.state == .comparing
+        switch next.state {
+        case .launchPending: launch = .pending
+        case .waiting, .comparing: if launch == .pending { launch = .accepted }
+        case .ended: launch = awaitingGrant || launch == .pending ? .notSent : nil
+        // Stop still reports the unresolved launch. Node keeps its journal entry.
+        case .failed: break
+        default: launch = nil
+        }
+        let opening = next.state == .launchPending || next.state == .waiting || next.state == .comparing
         if opening {
             started = true
             if next.state == .comparing && (event?.state != .comparing || event?.comparison != next.comparison) {
@@ -98,6 +157,7 @@ public struct OperatorMachine: Sendable {
         matchedRevision = nil
         confirmedRevision = nil
         acknowledgedRevision = nil
+        reported = nil
         event = next
         sent = nil
     }
@@ -109,7 +169,7 @@ public struct OperatorMachine: Sendable {
         switch action {
         case .start: return state == .idle || (state == .acknowledged && !started)
         case .relaunch:
-            return started && [.active, .selected, .confirmedJellyfin, .ended, .acknowledged].contains(state)
+            return started && [.active, .selected, .confirmedJellyfin, .pageEnded, .ended, .acknowledged].contains(state)
         case .acknowledge: return state == .warning
         case .match:
             guard state == .comparing, matchedRevision != event?.revision, let deadline, let comparisonSince else { return false }
@@ -129,6 +189,7 @@ public struct OperatorMachine: Sendable {
         case .start, .relaunch:
             deadline = (pressed ?? now) + Self.window
             windowKind = .opening
+            launch = nil
         case .match:
             matchedRevision = revision
         case .confirmJellyfin:
@@ -142,24 +203,46 @@ public struct OperatorMachine: Sendable {
         return action.line(revision: revision)
     }
 
+    /// The single private reply to the current launchPending. Nil when already reported, late or off-contract.
+    mutating func report(_ reply: LaunchReport, at now: Instant) -> Data? {
+        guard state == .launchPending, launch == .pending, reported == nil,
+              let revision = event?.revision, let deadline, now < deadline else { return nil }
+        reported = reply
+        return reply.line(revision: revision)
+    }
+
+    // Cleanup gets a fixed grace period from the original cutoff. It never
+    // authorizes a grant or Match, and echoes cannot restart the clock.
+    static let cleanupGrace = Duration.seconds(3)
+
+    func cleanupTimedOut(at now: Instant) -> Bool {
+        guard awaitingGrant || clearingNonDispatch || savingMatch, let deadline else { return false }
+        return now >= deadline + Self.cleanupGrace
+    }
+
     // An opening journal write can still commit until the original deadline.
     // Keep the action locked until a reply or a complete host shutdown.
+    // A timely non-dispatch report leaves only journal cleanup. No launch
+    // or Match can occur while we wait for ended, warning or failed.
     func openingTimedOut(at now: Instant) -> Bool {
-        guard windowKind == .opening, let deadline,
-              sent?.action == .start || sent?.action == .relaunch else { return false }
+        // Before a supervised grant, the host may still be clearing an unsent
+        // attempt. Keep the pipe open for that outcome. receive rejects late grants.
+        guard !savingMatch, !awaitingGrant, windowKind == .opening, !clearingNonDispatch, let deadline,
+              sent?.action == .start || sent?.action == .relaunch || unresolvedLaunch else { return false }
         return now >= deadline
     }
 
     public mutating func expire(at now: Instant) -> Bool {
-        guard let sent, sent.action != .start, sent.action != .relaunch,
+        guard !savingMatch, let sent, sent.action != .start, sent.action != .relaunch,
               now >= sent.at + Self.acceptance else { return false }
         self.sent = nil
         return true
     }
 
     public func remaining(at now: Instant) -> Duration? {
-        guard let deadline,
-              state == .waiting || state == .comparing || state == .confirmingJellyfin || sent != nil else {
+        guard !savingMatch, !clearingNonDispatch, let deadline,
+              state == .launchPending || state == .waiting || state == .comparing || state == .confirmingJellyfin
+                || sent != nil else {
             return nil
         }
         return max(.zero, deadline - now)

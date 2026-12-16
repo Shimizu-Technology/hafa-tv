@@ -1,5 +1,5 @@
 // Offline Jellyfin-only trials for the Mac operator channel. The caller supplies
-// Mac and frontend fixtures and an exclusively owned journal. Neither trial
+// Mac and frontend fixtures and an exclusively owned journal. No trial
 // has a TV transport or is selected by the operator CLI.
 import { ORDER } from './destination.mjs'
 import { integratedHost } from './integrated-host.mjs'
@@ -19,6 +19,11 @@ export function integratedTrial(options) {
 // Explicit fixture-only opt-in to the signed in-browser navigation contract.
 export function integratedHandoffTrial(options) {
   return createTrial(options, { jellyfinHandoff: true })
+}
+
+// The injected Mac fixture supplies the launcher result over the private channel.
+export function supervisedHandoffTrial(options) {
+  return createTrial(options, { jellyfinHandoff: true, supervisedLaunch: true })
 }
 
 async function createTrial(options, mode) {
@@ -41,8 +46,8 @@ async function createTrial(options, mode) {
   } catch { broken = true }
   if (broken) await operator.stop()
 
-  // During Match the signature verifier has switched to active, but its journal
-  // clear is pending. Keep heartbeats going without accepting or queuing choices.
+  // During Match the verifier has already switched to active. Keep heartbeats
+  // going during the journal clear while blocking enrollment and choices.
   const page = Object.freeze({
     begin: () => closed || broken || settling ? null : signed.begin(),
     comparison: () => closed || broken ? null : signed.comparison(),
@@ -88,6 +93,10 @@ async function createTrial(options, mode) {
     }
     const attempt = status.attempt
     if (attempt && attempt.kind !== 'tile') {
+      if (status.launchPending) {
+        shown = attempt.id
+        return { state: 'launchPending' }
+      }
       const comparison = page.comparison()
       return comparison ? { state: 'comparing', comparison } : { state: 'waiting' }
     }
@@ -115,6 +124,13 @@ async function createTrial(options, mode) {
       return true
     }
     if (status.warning || status.storage !== 'ok' || status.jellyfin.state !== 'ready') return false
+    if (status.launchPending) {
+      if (attempt.id !== shown || (input !== 'launchAccepted' && input !== 'launchNotSent')) return false
+      if (!operator.launchResult(attempt.id, input === 'launchAccepted')) return false
+      if (input === 'launchAccepted') return true
+      // The page is already retired. Keep Relaunch locked until the clear is durable.
+      return commit({ state: 'launchPending' })
+    }
     if (input === 'match') {
       const comparison = attempt && attempt.kind !== 'tile' ? page.comparison() : null
       if (!comparison || !operator.match(attempt.id, comparison)) return false
@@ -158,5 +174,16 @@ async function createTrial(options, mode) {
     })()
   }
 
-  return Object.freeze({ page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close })
+  function grantLaunch() {
+    if (closed || broken || settling || !shown) return false
+    const status = operator.status()
+    return status.launchPending && status.jellyfin.state === 'ready' && operator.grantLaunch(shown)
+  }
+
+  const trial = { page, snapshot, line, tick: () => { if (!closed) operator.tick() }, close }
+  if (mode?.supervisedLaunch) {
+    trial.grantLaunch = grantLaunch
+    trial.flushOpening = operator.flush
+  }
+  return Object.freeze(trial)
 }
