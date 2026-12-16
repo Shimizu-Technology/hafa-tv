@@ -1,13 +1,15 @@
 import Foundation
 
 /// One identity observation, one PIN exchange or resume, one identity recheck.
+/// After acceptance, only the fixed launcher, one request at a time.
 /// The transport must pin the leaf before each write and interrupt I/O on close.
-actor VizioChannel: PairingChannel {
+actor VizioChannel: LauncherChannel {
     private enum State {
         case fresh
         case identified(Target)
         case waiting(Target, String, Challenge)
         case issued(Target, PairingToken)
+        case authorized(Target, PairingToken)
         case spent
         case closed
     }
@@ -118,7 +120,52 @@ actor VizioChannel: PairingChannel {
         try check()
         guard result == "SUCCESS" else { throw PairingFailure.unavailable }
         guard try device(data) == target else { throw PairingFailure.reconfirmDevice }
+        state = .authorized(target, token)
         return .accepted
+    }
+
+    /// Sends nothing but the configured launcher. Acceptance or a definite pre-write failure
+    /// keeps the session for a later operator attempt. Any other result or a changed pin spends it.
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target) async -> LauncherDispatch {
+        let token: PairingToken
+        let body: Data
+        do {
+            try check()
+            guard case .authorized(let observed, let issued) = state else { return .notSent(.unconfirmed) }
+            try check(observed, target)
+            token = issued
+            body = try launcher.body()
+        } catch {
+            if error as? PairingFailure == .reconfirmDevice { state = .spent }
+            return .notSent(error as? PairingFailure ?? .unavailable)
+        }
+        guard let transport = transport as? any LaunchTransport else { return .notSent(.unavailable) }
+        exchanging = true
+        defer { exchanging = false }
+        let data: Data
+        do {
+            data = try await transport.dispatch(.init(path: FixedLauncher.path, body: body, token: token))
+        } catch let failure as PairingFailure {
+            if failure == .reconfirmDevice, case .authorized = state { state = .spent }
+            return .notSent(failure)
+        } catch {
+            if case .authorized = state { state = .spent }
+            return .uncertain
+        }
+        switch try? status(data) {
+        case "SUCCESS":
+            guard case .authorized = state, !Task.isCancelled else {
+                if case .authorized = state { state = .spent }
+                return .uncertain
+            }
+            return .acceptedByTV
+        case "PAIRING_DENIED":
+            if case .authorized = state { state = .spent }
+            return .pairingRejected
+        default:
+            if case .authorized = state { state = .spent }
+            return .uncertain
+        }
     }
 
     func close() async {
@@ -155,6 +202,10 @@ actor VizioChannel: PairingChannel {
             throw PairingFailure.unavailable
         }
         return value
+    }
+
+    static func isExplicitDenial(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(Envelope.self, from: data).STATUS.RESULT.uppercased()) == "PAIRING_DENIED"
     }
 
     private func status(_ data: Data) throws -> String {

@@ -65,6 +65,10 @@ struct PairingEndpoint: Sendable, PrivateValue {
             guard let body = input.body, (1...8192).contains(body.count), input.token == nil else {
                 throw PairingFailure.unavailable
             }
+        case FixedLauncher.path:
+            guard let body = input.body, FixedLauncher.accepts(body), input.token != nil else {
+                throw PairingFailure.unavailable
+            }
         default:
             throw PairingFailure.unavailable
         }
@@ -72,6 +76,7 @@ struct PairingEndpoint: Sendable, PrivateValue {
         request.httpMethod = input.body == nil ? "GET" : "PUT"
         request.httpBody = input.body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if input.body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         if let token = input.token {
             request.setValue(String(decoding: token.bytes, as: UTF8.self), forHTTPHeaderField: "AUTH")
@@ -80,10 +85,29 @@ struct PairingEndpoint: Sendable, PrivateValue {
     }
 }
 
-private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
+final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
     let endpoint: PairingEndpoint
-    private let rejected = OSAllocatedUnfairLock(initialState: false)
-    var pinFailure: Bool { rejected.withLock { $0 } }
+    private let trustState = OSAllocatedUnfairLock(initialState: (accepted: false, rejected: false))
+    var pinFailure: Bool { trustState.withLock { $0.rejected } }
+
+    func evaluatePin(host: String, port: Int, digest: Data) -> Bool {
+        trustState.withLock { state in
+            guard !state.rejected, endpoint.accepts(host: host, port: port, digest: digest) else {
+                state.rejected = true
+                return false
+            }
+            state.accepted = true
+            return true
+        }
+    }
+
+    var launchFailure: any Error {
+        if trustState.withLock({ $0.rejected && !$0.accepted }) {
+            return PairingFailure.reconfirmDevice
+        }
+        return DispatchUncertain()
+    }
+
     init(_ endpoint: PairingEndpoint) { self.endpoint = endpoint }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
@@ -92,9 +116,9 @@ private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
         guard !space.isProxy(), space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = space.serverTrust,
               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
-              endpoint.accepts(host: space.host, port: space.port,
+              evaluatePin(host: space.host, port: space.port,
                                digest: Data(SHA256.hash(data: SecCertificateCopyData(leaf) as Data))) else {
-            rejected.withLock { $0 = true }
+            trustState.withLock { $0.rejected = true }
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
@@ -107,10 +131,11 @@ private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-actor PinnedTransport: VizioTransport {
+actor PinnedTransport: LaunchTransport {
     nonisolated let leafSHA256: Data
     private let peer: PinnedPeer
     private let session: URLSession
+    private var launch: URLSession?
     private var closed = false
     private var busy = false
 
@@ -137,35 +162,108 @@ actor PinnedTransport: VizioTransport {
         return config
     }
 
+    // Launches go only through dispatch.
     func exchange(_ input: VizioRequest) async throws -> Data {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
+        guard input.path != FixedLauncher.path else { throw PairingFailure.unavailable }
         busy = true
         defer { busy = false }
         let request = try peer.endpoint.build(input)
         do {
-            let (stream, response) = try await session.bytes(for: request)
-            defer { stream.task.cancel() }
-            guard let http = response as? HTTPURLResponse, http.url == request.url,
-                  (200..<300).contains(http.statusCode), http.expectedContentLength <= 1_048_576 else {
-                throw PairingFailure.unavailable
-            }
-            var data = Data()
-            for try await byte in stream {
-                guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
-                data.append(byte)
-            }
-            guard !closed, !Task.isCancelled, !peer.pinFailure else { throw PairingFailure.unavailable }
-            return data
+            return try await read(request, from: session)
         } catch {
             if closed || Task.isCancelled { throw PairingFailure.cancelled }
             throw peer.pinFailure ? PairingFailure.reconfirmDevice : PairingFailure.unavailable
         }
     }
 
+    /// Use a fresh session for each deliberate operator action.
+    /// Its own handshake checks the same pin before the request is written.
+    func dispatch(_ input: VizioRequest) async throws -> Data {
+        guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
+        guard !busy else { throw PairingFailure.busy }
+        guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
+        guard input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
+        let request = try peer.endpoint.build(input)
+        busy = true
+        // Earlier pairing handshakes must not affect evidence for this launch.
+        let launchPeer = PinnedPeer(peer.endpoint)
+        let once = URLSession(configuration: Self.configuration(), delegate: launchPeer, delegateQueue: nil)
+        launch = once
+        defer {
+            busy = false
+            launch = nil
+            once.invalidateAndCancel()
+        }
+        do {
+            let data = try await read(request, from: once)
+            guard !launchPeer.pinFailure else { throw DispatchUncertain() }
+            return data
+        } catch {
+            // Only rejection before any trust grant proves the PUT could not leave.
+            if launchPeer.pinFailure { closed = true; session.invalidateAndCancel() }
+            throw launchPeer.launchFailure
+        }
+    }
+
+    private func read(_ request: URLRequest, from session: URLSession) async throws -> Data {
+        let (stream, response) = try await session.bytes(for: request)
+        defer { stream.task.cancel() }
+        return try await collect(stream, response: response, request: request)
+    }
+
+    // Preserve a complete reply for the channel to check for explicit rejection.
+    // Cancellation can invalidate a success, but cannot undo a received denial.
+    func collect<Bytes: AsyncSequence>(_ stream: Bytes, response: URLResponse,
+                                       request: URLRequest) async throws -> Data where Bytes.Element == UInt8 {
+        guard let http = response as? HTTPURLResponse, http.url == request.url,
+              http.expectedContentLength <= 1_048_576 else { throw PairingFailure.unavailable }
+        // URLSession can decode compressed data. Only compare wire lengths to
+        // identity bytes, and refuse ambiguous framing before reading the body.
+        let encoding = http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity"
+        guard encoding.lowercased() == "identity" else { throw PairingFailure.unavailable }
+        var expected = http.expectedContentLength
+        if let length = http.value(forHTTPHeaderField: "Content-Length") {
+            guard http.value(forHTTPHeaderField: "Transfer-Encoding") == nil,
+                  length.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let count = Int64(length), count <= 1_048_576 else { throw PairingFailure.unavailable }
+            expected = count
+        }
+        let ok = (200..<300).contains(http.statusCode)
+        let authenticated = request.value(forHTTPHeaderField: "AUTH") != nil
+        guard ok || (authenticated && [401, 403].contains(http.statusCode)) else {
+            throw PairingFailure.unavailable
+        }
+        var data = Data()
+        var cancelled = false
+        do {
+            for try await byte in stream {
+                guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
+                data.append(byte)
+            }
+        } catch {
+            guard error is CancellationError || (error as? URLError)?.code == .cancelled else { throw error }
+            cancelled = true
+        }
+        // Without a declared byte count only a clean stream end proves completeness.
+        // A cancelled stream can contain a parseable prefix of a longer reply.
+        guard !peer.pinFailure, expected < 0 || expected == Int64(data.count),
+              !cancelled || http.value(forHTTPHeaderField: "Content-Length") != nil else {
+            throw PairingFailure.unavailable
+        }
+        // A status code alone never revokes pairing. Only a complete denial
+        // on an authenticated request can survive a cancelled stream or 401/403.
+        if !ok || cancelled {
+            guard authenticated, VizioChannel.isExplicitDenial(data) else { throw PairingFailure.unavailable }
+        }
+        return data
+    }
+
     func close() {
         closed = true
         session.invalidateAndCancel()
+        launch?.invalidateAndCancel()
     }
 }

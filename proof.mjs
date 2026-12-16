@@ -12,6 +12,14 @@ const files = new Map([
   ['/home.cjs', asset('home.cjs')], ['/proof.cjs', asset('proof.cjs')]
 ])
 
+// Shared with the packaged operator and tested against Swift FixedLauncher.
+export function launcherName(name) {
+  if (typeof name !== 'string' || name.length > 253 || !/^[a-z]/.test(name)) return false
+  const labels = name.split('.')
+  return labels.length >= 2 && labels.at(-1) !== 'localhost' && /^[a-z]+$/.test(labels.at(-1)) &&
+    labels.every(label => /^[a-z0-9-]{1,63}$/.test(label) && !label.startsWith('-') && !label.endsWith('-'))
+}
+
 export function handler(host, tv, trial, report) {
   return serveProof(host, tv, trial, report, files)
 }
@@ -126,7 +134,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const {LOCAL, TV, NAME, CERT, KEY} = process.env
   if (!process.stdin.isTTY || !process.stdout.isTTY || LOCAL === TV ||
       ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
-      !/^[a-z][a-z0-9.-]+\.[a-z]+$/.test(NAME ?? '')) throw Error('Check trial settings')
+      !launcherName(NAME)) throw Error('Check trial settings')
   const host = NAME + ':8754'
   const terminal = createInterface({input:process.stdin, output:process.stdout})
   let server

@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ORDER } from './destination.mjs'
-import { gridHandler } from './proof.mjs'
+import { gridHandler, launcherName } from './proof.mjs'
 import { journal } from './journal.mjs'
 import { simulation } from './supervisor.mjs'
 
@@ -118,7 +118,7 @@ export async function rehearsal({ origin, store, now, report }) {
 export function settings({ LOCAL, TV, NAME, CERT, KEY }) {
   if (LOCAL === TV ||
     ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
-    !/^[a-z][a-z0-9.-]+\.[a-z]+$/.test(NAME ?? '')) throw Error()
+    !launcherName(NAME)) throw Error()
   const host = NAME + ':8754'
   return { local: LOCAL, tv: TV, host, origin: 'https://' + host,
     tls: { key: readFileSync(KEY), cert: readFileSync(CERT), minVersion: 'TLSv1.2' } }

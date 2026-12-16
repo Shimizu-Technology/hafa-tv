@@ -1,0 +1,4 @@
+{
+  "valid": ["room.example.test", "a.test", "a-1.b2.test", "tv.1room.test"],
+  "invalid": ["1room.example.test", "a..test", "tv.localhost", "tv.example.12a", "tv.test.", "localhost", "192.0.2.1", "tv.-example.test", "tv.example-.test", "tv.Example.test", "tv.test:8754", "tv.test/path", "tv.test\n"]
+}

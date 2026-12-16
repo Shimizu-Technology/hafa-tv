@@ -9,7 +9,19 @@ macOS library for issue 4. It includes foreground Bonjour discovery and a pairin
 3. For first pairing, present the selected device for local operator confirmation and call pair(selected:confirmed:peer:pin:). Provide a private, cancellable local PIN prompt. The coordinator asks the injected PairingChannel for fresh evidence first. Pass a fresh `openChannel()` for each operation. The driver must check the binding on every operation before transmitting anything sensitive, cancel outstanding challenges on close, refuse redirects and never silently reconnect to a different peer.
 4. For reuse, call resume(selected:peer:) on a new identity-checked channel. A mismatch requires a visible stop, explicit local Forget for the old selection and fresh pairing. No automatic retries. A successful device information read confirms identity only. It cannot prove that the TV will accept control commands. Only a verified, explicit rejection returns the rejection result from validate. A transport outage throws. The coordinator writes a blocking marker before saved-token validation and restores the credential after acceptance or a transport failure. A process crash or failed restoration during this interval can require Forget and new pairing. A blocked record alone does not prove the TV rejected it.
 5. Stop closes the peer. Cancel any Mac PIN UI as part of Stop. Forget closes the peer and deletes the selected local item. Handle deletionFailed explicitly. The operator must know the TV may retain its entry. Forget cannot remove other apps' pairings. The supervisor separately tears down listeners and keeps unresolved dispatch warnings.
-6. This package does not authorize page requests or enable live control. The signed-choice gate, operator review, live driver, signed-host Keychain tests and physical TV acceptance remain open.
+6. This package does not authorize page requests. The only launch path is the fixed launcher below, and no app calls it yet. The signed-choice gate, operator review, live driver wiring, signed-host Keychain tests and physical TV acceptance remain open.
+
+## Fixed launcher transport
+
+`PairingCoordinator(launcher:)` takes one `FixedLauncher(host:)`, a lowercase DNS name whose certificate the TV already trusts. The name starts with a letter and ends with a letters-only label. The Mac and Node use the same test cases. The page is always `https://<name>:8754/`. Addresses, schemes, ports, paths and queries are refused. After `pair` or `resume` succeeds, `openLauncher(on:)` sends that page to the bound TV once, on deliberate local operator input only. It takes no URL, app or payload. The request carries the saved credential inside the Mac process and goes out on a fresh connection that rechecks the certificate pin. The transport refuses any other launch body and keeps launches off the pairing exchange.
+
+The result is one of `notSent` (no launch was issued, and a temporary failure can allow a fresh attempt), `acceptedByTV` (not proof that the page opened or has focus), `uncertain` (may have reached the TV; the session ends) or `pairingRejected` (the saved pairing is blocked until Forget). Overlapping calls get `notSent(.busy)` and are never queued. The coordinator never retries. Stop, Forget or task cancellation during the request still reports `uncertain`. The supervisor owns the ten-second readiness proof, the durable unresolved warning and acknowledgment.
+
+A complete authenticated PAIRING_DENIED response on HTTP 200, 401 or 403 blocks reuse. If the stream ends in cancellation, the received byte count must match an explicit Content-Length. Without it the result remains uncertain. A status code alone cannot establish rejection. Requests ask for uncompressed responses. The host refuses compressed bodies, ambiguous framing and any mismatch with a declared byte count before interpreting the result.
+
+Before dispatch, the coordinator temporarily blocks the saved pairing until it receives a result other than rejection. A crash or failed restoration may require Forget and fresh pairing. A rejected certificate before the first trust grant on the fresh launch connection requires reconfirmation without a dispatch warning. Later connection failures and a late acceptance after Stop or Forget count as uncertain.
+
+The Conjure web runtime identifiers (`APP_ID` 17, `NAME_SPACE` 4) come from public SmartCast precedents and are unverified on the V655-G9. The tests use synthetic transports only and open no sockets.
 
 ## Verification
 
@@ -34,3 +46,28 @@ The paired app keeps one adapter for its whole lifetime. In an authorized build 
 The advisory lock is on the empty private directory `~/Library/Application Support/Hafa TV Pairing Owner`. Leave that directory in place. Stop and Forget close the connection while the app retains ownership. Quit invalidates the session synchronously and waits for teardown. Process exit releases the descriptor even after a crash. The descriptor is closed on exec. Node separately locks its simulation journal. This guard covers cooperating copies on the same Mac account only.
 
 The Mac test suite uses the system Perl executable for a second process that tries the same lock in a temporary directory. The app has no Perl dependency.
+## Signed paired operator
+
+The local release packages `Hafa TV Paired Operator.app` with bundle ID `com.shimizutechnology.hafatv.pairedoperator`. It uses the same paired executable as the preview and opens with **Pairing is off**. Its plist declares local network use and `_viziocast._tcp`. The default build and `--paired` still produce their existing ad hoc bundles.
+
+1. On an authorized macOS build host with Swift 6 or later, make the approved Apple-issued code-signing certificate and matching private key available to `codesign`. Use the certificate's 40-digit hexadecimal SHA-1 fingerprint. Keep the same bundle ID and signing team across updates and verify continuity before rotating the identity.
+2. From the repository root, pass the fingerprint as a positional argument.
+
+   ```sh
+   MacPairing/build-operator.sh --paired-release "$HAFATV_RELEASE_CERT_SHA1"
+   ```
+
+   The script uses Hardened Runtime and disables the timestamp service for this local artifact. It verifies the signature against the release identifier, Apple trust anchor and exact leaf fingerprint before printing the executable path. A signing or verification failure removes the staging bundle. This route produces a local app bundle. Gatekeeper and all existing host policies still apply. Distribution would require a separately approved timestamping and notarization workflow.
+3. On the authorized trial Mac, use macOS 13 or later and a Node 22.13 or later executable with built-in SQLite at `/opt/homebrew/bin/node` or `/usr/local/bin/node`. With the operator app quit, install the entire signed `.app` in `/Applications`, using the normal replacement flow for updates. Keep the installed path and bundle identity stable. Verify the installed signature and plist before first launch.
+
+   ```sh
+   app='/Applications/Hafa TV Paired Operator.app'
+   plutil -lint "$app/Contents/Info.plist"
+   codesign --verify --strict -R "identifier \"com.shimizutechnology.hafatv.pairedoperator\" and anchor apple generic and certificate leaf = H\"$HAFATV_RELEASE_CERT_SHA1\"" "$app"
+   ```
+
+   Opening the current build should show **Pairing is off** and require no live settings.
+4. Before any authorized LAN rehearsal, provide the private runtime values outside the bundle and repository. The packaged host contract is `LOCAL`, `TV`, `NAME`, `CERT`, `KEY` and `HOME`. The paired code supplies `TV` in memory from the verified selection. Keep the TLS files at external paths and use a trusted local launch environment. Confirm the Mac's Local Network permission for this installed bundle when the OS requests access.
+5. Before any separately authorized live pairing, verify the signed app's access to the macOS Data Protection Keychain. The store uses the app's default access group. Confirm the effective application identifier and group for the chosen signing route, and add any required Apple-authorized entitlements and provisioning profile before signing an authorized validation build. The current script adds neither. Verify add, read, update and deletion with an isolated test record, including access after reinstall or update with the same app identity. Complete the approved caller-trust and control-free TV checks before any live commands.
+
+Run `node --test MacPairing/build-operator.test.mjs` to verify the packaging paths using command stubs. This covers bundle contents, plist inputs and failure handling. Real signing, installation and Keychain access require the authorized checks above.
