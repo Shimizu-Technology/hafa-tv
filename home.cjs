@@ -43,6 +43,7 @@
     tile.onfocus = function () {
       if (opening) return
       current = index
+      if (document.getElementById('proof-trial')) return
       if (shortcut) {
         status.textContent = index === 0 ? 'Press OK to open Jellyfin.' : 'Only Jellyfin is available in this trial.'
         return
