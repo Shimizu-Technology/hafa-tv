@@ -1,0 +1,199 @@
+import Foundation
+
+/// One identity observation, one PIN exchange or resume, one identity recheck.
+/// The transport must pin the leaf before each write and interrupt I/O on close.
+actor VizioChannel: PairingChannel {
+    private enum State {
+        case fresh
+        case identified(Target)
+        case waiting(Target, String, Challenge)
+        case issued(Target, PairingToken)
+        case spent
+        case closed
+    }
+
+    private let transport: any VizioTransport
+    private let leaf: Data
+    private var state: State = .fresh
+    private var pendingCancel: Data?
+    private var exchanging = false
+    private static let info = "/state/device/deviceinfo"
+
+    init(transport: any VizioTransport) {
+        self.transport = transport
+        leaf = transport.leafSHA256
+    }
+
+    private func check(_ expected: Target? = nil, _ supplied: Target? = nil) throws {
+        if case .closed = state { throw PairingFailure.cancelled }
+        guard !Task.isCancelled else { throw PairingFailure.cancelled }
+        guard !exchanging else { throw PairingFailure.busy }
+        guard leaf.count == 32, leaf == transport.leafSHA256, expected == supplied else {
+            throw PairingFailure.reconfirmDevice
+        }
+    }
+
+    private func send(_ path: String, body: Data? = nil, token: PairingToken? = nil) async throws -> Data {
+        // Consume the state before suspending. Failure requires a fresh channel.
+        state = .spent
+        exchanging = true
+        defer { exchanging = false }
+        do {
+            return try await transport.exchange(.init(path: path, body: body, token: token))
+        } catch {
+            if case .closed = state { throw PairingFailure.cancelled }
+            if Task.isCancelled || error is CancellationError { throw PairingFailure.cancelled }
+            if error as? PairingFailure == .reconfirmDevice { throw PairingFailure.reconfirmDevice }
+            throw PairingFailure.unavailable
+        }
+    }
+
+    func identity() async throws -> Target {
+        try check()
+        guard case .fresh = state else { throw PairingFailure.busy }
+        let data = try await send(Self.info)
+        try check()
+        guard try status(data) == "SUCCESS" else { throw PairingFailure.unavailable }
+        let target = try device(data)
+        state = .identified(target)
+        return target
+    }
+
+    func requestPIN(clientID: UUID, name: String, boundTo target: Target) async throws {
+        try check()
+        guard case .identified(let observed) = state else { throw PairingFailure.unconfirmed }
+        try check(observed, target)
+        guard name == "Hafa TV" else { throw PairingFailure.unconfirmed }
+        let id = clientID.uuidString.lowercased()
+        let body = try JSONEncoder().encode(["DEVICE_ID": id, "DEVICE_NAME": name])
+        let data = try await send("/pairing/start", body: body)
+        if case .closed = state { throw PairingFailure.cancelled }
+        try pairingStatus(data)
+        pendingCancel = body
+        try check()
+        let challenge = try decode(Item<Challenge>.self, data).ITEM
+        guard challenge.CHALLENGE_TYPE == 1, challenge.PAIRING_REQ_TOKEN >= 0 else {
+            throw PairingFailure.unavailable
+        }
+        state = .waiting(target, id, challenge)
+    }
+
+    func pair(pin: PIN, boundTo target: Target) async throws -> PairingToken {
+        try check()
+        guard case .waiting(let observed, let id, let challenge) = state else {
+            throw PairingFailure.unconfirmed
+        }
+        try check(observed, target)
+        let response = Response(DEVICE_ID: id, CHALLENGE_TYPE: challenge.CHALLENGE_TYPE,
+                                PAIRING_REQ_TOKEN: challenge.PAIRING_REQ_TOKEN, RESPONSE_VALUE: pin.digits)
+        let data = try await send("/pairing/pair", body: JSONEncoder().encode(response))
+        try check()
+        try pairingStatus(data)
+        let value = try decode(Item<Credential>.self, data).ITEM.AUTH_TOKEN
+        let token = try PairingToken(bytes: Data(value.utf8))
+        pendingCancel = nil
+        state = .issued(target, token)
+        return token
+    }
+
+    /// Success confirms the same identity and no explicit denial. Public device
+    /// info alone cannot establish entitlement to control the TV.
+    func validate(token: PairingToken, boundTo target: Target) async throws -> Validation {
+        try check()
+        switch state {
+        case .identified(let observed):
+            try check(observed, target)
+        case .issued(let observed, let issued):
+            try check(observed, target)
+            guard token.bytes == issued.bytes else { throw PairingFailure.unconfirmed }
+        default:
+            throw PairingFailure.unconfirmed
+        }
+        let data = try await send(Self.info, token: token)
+        // Preserve an explicit denial even if Stop raced the reply. The coordinator
+        // restores a saved credential on transport error, never on explicit denial.
+        guard leaf == transport.leafSHA256 else { throw PairingFailure.reconfirmDevice }
+        let result = try status(data)
+        if result == "PAIRING_DENIED" { return .explicitlyRejected }
+        try check()
+        guard result == "SUCCESS" else { throw PairingFailure.unavailable }
+        guard try device(data) == target else { throw PairingFailure.reconfirmDevice }
+        return .accepted
+    }
+
+    func close() async {
+        if case .closed = state { return }
+        state = .closed
+        let body = pendingCancel
+        pendingCancel = nil
+        if let body, !exchanging, leaf == transport.leafSHA256 {
+            // The prompt task may already be cancelled. Only this bounded cleanup
+            // runs independently, and close waits for it before invalidating TLS.
+            let cancel = VizioRequest(path: "/pairing/cancel", body: body, token: nil)
+            await Task.detached { [transport] in
+                _ = try? await transport.exchange(cancel)
+            }.value
+        }
+        await transport.close()
+    }
+
+    private struct Response: Encodable {
+        let DEVICE_ID: String
+        let CHALLENGE_TYPE, PAIRING_REQ_TOKEN: Int
+        let RESPONSE_VALUE: String
+    }
+    private struct Envelope: Decodable {
+        struct Status: Decodable { let RESULT: String }
+        let STATUS: Status
+    }
+    private struct Item<T: Decodable>: Decodable { let ITEM: T }
+    private struct Challenge: Decodable { let CHALLENGE_TYPE, PAIRING_REQ_TOKEN: Int }
+    private struct Credential: Decodable { let AUTH_TOKEN: String }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+        guard let value = try? JSONDecoder().decode(type, from: data) else {
+            throw PairingFailure.unavailable
+        }
+        return value
+    }
+
+    private func status(_ data: Data) throws -> String {
+        try decode(Envelope.self, data).STATUS.RESULT.uppercased()
+    }
+
+    private func pairingStatus(_ data: Data) throws {
+        switch try status(data) {
+        case "SUCCESS": return
+        case "PAIRING_DENIED": throw PairingFailure.pairingRejected
+        default: throw PairingFailure.unavailable
+        }
+    }
+
+    private struct Info: Decodable {
+        struct System: Decodable { let SERIAL_NUMBER, MODEL_NAME: String? }
+        struct Value: Decodable {
+            let SERIAL_NUMBER, MODEL_NAME: String?
+            let SYSTEM_INFO: System?
+        }
+        struct Record: Decodable {
+            let SERIAL_NUMBER, MODEL_NAME: String?
+            let VALUE: Value?
+        }
+        let ITEM: Record?
+        let ITEMS: [Record]?
+    }
+
+    private func device(_ data: Data) throws -> Target {
+        let info = try decode(Info.self, data)
+        let records = [info.ITEM].compactMap { $0 } + (info.ITEMS ?? [])
+        guard records.count == 1, let record = records.first else { throw PairingFailure.reconfirmDevice }
+        let value = record.VALUE
+        let system = value?.SYSTEM_INFO
+        let ids = Set([record.SERIAL_NUMBER, value?.SERIAL_NUMBER, system?.SERIAL_NUMBER].compactMap { $0 })
+        let models = Set([record.MODEL_NAME, value?.MODEL_NAME, system?.MODEL_NAME].compactMap { $0 })
+        guard ids.count == 1, let id = ids.first, models.count == 1, let model = models.first else {
+            throw PairingFailure.reconfirmDevice
+        }
+        return try Target(stableID: id, model: model, leafSHA256: leaf)
+    }
+}
