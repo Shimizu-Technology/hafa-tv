@@ -23,3 +23,11 @@ Run `node jellyfin.mjs` in the foreground. The page is at `/web/index.html` on p
 Use only on a trusted household LAN. Local HTTP is unencrypted. Address filtering limits routine access and does not authenticate the caller. Do not publish this listener or add remote control routes. Use a regular viewing profile with Quick Connect, keep codes private and sign out from Jellyfin before ending the trial. The TV may retain its session. Playback may affect watch history.
 
 The test uses the household installation’s own [Jellyfin Web](https://github.com/jellyfin/jellyfin-web/tree/v10.11.6) files at runtime. It sets the layout preference in this separate browser origin before initialization and supplies the existing server in the web configuration. No Jellyfin bundle or credentials are included here. Recheck compatibility when upgrading.
+
+## Hafa TV home screen · navigation test
+
+Run `node --test` with Node 22. For a temporary, read-only screen, supply the Mac Wi-Fi address as LOCAL and the selected TV address as TV at runtime, then run `node screen.mjs`. Open the host root on port 8754 in the authorized TV display session. Ctrl-C closes the listener. It also stops automatically after 15 minutes. A loaded page can remain visible after shutdown. Use Home to leave it.
+
+The physical remote moves through two rows. Start at Jellyfin, move right to Netflix, down to Peacock and up to Disney+. OK explains why an app is unavailable. Pressing OK again must never launch an app. Verify Home and record what Back does. On a narrow portrait screen the tiles wrap into two columns and direction keys follow the visible layout.
+
+The browser footer reports only whether the current page has a secure context and whether a browser key API is visible. An HTTP page cannot establish what a trusted HTTPS page would support. No key is generated and no result is sent anywhere. The screen has no TV control, pairing, sign-in, storage or reporting interface. A device address is only a static file filter. It cannot authorize a command.

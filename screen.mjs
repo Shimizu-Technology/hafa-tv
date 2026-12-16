@@ -1,0 +1,43 @@
+import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+import { isIPv4 } from 'node:net'
+
+const files = new Map([
+  ['/', ['text/html', readFileSync(new URL('./home.html', import.meta.url))]],
+  ['/home.cjs', ['text/javascript', readFileSync(new URL('./home.cjs', import.meta.url))]]
+])
+
+export function screen(local, tv) {
+  // These checks only limit exposure of public static files. They grant no authority.
+  if (![local,tv].every(ip => isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip))) {
+    throw Error('Use private LAN addresses')
+  }
+  return (req, res) => {
+    const file = files.get(req.url)
+    if (req.method !== 'GET' || !file || req.headers.host !== local + ':8754' ||
+        ![tv, local].includes(req.socket.remoteAddress)) {
+      res.writeHead(404)
+      return res.end()
+    }
+    res.writeHead(200, {
+      'Content-Type': file[0] + '; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    res.end(file[1])
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { LOCAL, TV } = process.env
+  const server = createServer(screen(LOCAL, TV))
+  server.on('error', () => { console.error('Screen unavailable'); process.exitCode = 1 })
+  server.listen(8754, LOCAL, () => console.log('Navigation test ready for 15 minutes'))
+  function stop() { server.close(); server.closeAllConnections() }
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+  setTimeout(stop, 900000).unref()
+}
