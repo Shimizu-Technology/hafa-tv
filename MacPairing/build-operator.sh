@@ -1,28 +1,69 @@
 #!/bin/bash
-# Local, ad hoc signed rehearsal. No credentials, certificates or settings go in the bundle.
+# Package a local operator. Household settings and TLS files stay outside the bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 product=HafaTVOperatorApp
 name='Hafa TV Operator'
 identifier=com.shimizutechnology.hafatv.rehearsal
-if [[ $# == 1 && ${1:-} == --paired ]]; then
-    product=HafaTVPairedOperatorApp
-    name='Hafa TV Pairing Preview'
-    identifier=com.shimizutechnology.hafatv.pairingpreview
-elif [[ $# != 0 ]]; then
-    echo 'Usage: build-operator.sh [--paired]' >&2
+signing_identity=-
+usage() {
+    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1]' >&2
     exit 2
+}
+case "$#:${1:-}" in
+    0:) ;;
+    1:--paired)
+        product=HafaTVPairedOperatorApp
+        name='Hafa TV Pairing Preview'
+        identifier=com.shimizutechnology.hafatv.pairingpreview
+        ;;
+    2:--paired-release)
+        [[ $2 =~ ^[0-9a-fA-F]{40}$ ]] || usage
+        signing_identity=$2
+        product=HafaTVPairedOperatorApp
+        name='Hafa TV Paired Operator'
+        identifier=com.shimizutechnology.hafatv.pairedoperator
+        ;;
+    *) usage ;;
+esac
+
+if [[ $signing_identity == - ]]; then
+    node_path=$(node -p 'process.execPath')
+    "$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 13)) process.exit(1)'
+else
+    # The installed app uses a system-wide Node, independent of the build account.
+    node_path=$(node -e '
+      const { spawnSync } = require("node:child_process")
+      for (const bin of ["/opt/homebrew/bin/node", "/usr/local/bin/node"]) {
+        const result = spawnSync(bin, ["-e", "require(\"node:sqlite\")"], {env:{}})
+        if (result.status === 0) { console.log(bin); process.exit(0) }
+      }
+      process.exit(1)
+    ')
+    [[ $node_path == /opt/homebrew/bin/node || $node_path == /usr/local/bin/node ]] || exit 1
 fi
-node_path=$(node -p 'process.execPath')
-"$node_path" -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 13)) process.exit(1)'
-swift build --package-path MacPairing -c release --product $product
+swift build --package-path MacPairing -c release --product "$product"
 bin=$(swift build --package-path MacPairing -c release --show-bin-path)
+resources=(
+    operator.mjs rehearsal.mjs supervisor.mjs recovery.mjs journal.mjs
+    destination.mjs choice.mjs proof.mjs home.html home.cjs proof.cjs grid.cjs
+)
+for input in "$bin/$product" "${resources[@]}"; do
+    if [[ ! -f $input || -L $input ]]; then
+        echo 'Operator packaging requires regular build inputs without symlinks.' >&2
+        exit 1
+    fi
+done
+
 stage=$(mktemp -d "$PWD/MacPairing/.build/operator.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 app="$stage/$name.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp "$bin/$product" "$contents/MacOS/"
-cp operator.mjs rehearsal.mjs supervisor.mjs recovery.mjs journal.mjs destination.mjs choice.mjs proof.mjs home.html home.cjs proof.cjs grid.cjs "$contents/Resources/"
+cp "${resources[@]}" "$contents/Resources/"
 plist="$contents/Info.plist"
 plutil -create xml1 "$plist"
 plutil -insert CFBundleIdentifier -string "$identifier" "$plist"
@@ -37,6 +78,13 @@ if [[ $product == HafaTVPairedOperatorApp ]]; then
     plutil -replace NSLocalNetworkUsageDescription -string 'Find the TV you select for pairing and serve the local rehearsal screen.' "$plist"
 fi
 plutil -insert HafaTVNodePath -string "$node_path" "$plist"
-codesign --sign - "$app"
-codesign --verify --strict "$app"
+if [[ $signing_identity == - ]]; then
+    codesign --sign - "$app"
+    codesign --verify --strict "$app"
+else
+    codesign --sign "$signing_identity" --options runtime --timestamp=none "$app"
+    requirement="identifier \"$identifier\" and anchor apple generic and certificate leaf = H\"$signing_identity\""
+    codesign --verify --strict -R "$requirement" "$app"
+fi
+trap - EXIT INT TERM
 printf '%s\n' "$contents/MacOS/$product"

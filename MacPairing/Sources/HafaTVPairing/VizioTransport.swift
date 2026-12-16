@@ -65,6 +65,10 @@ struct PairingEndpoint: Sendable, PrivateValue {
             guard let body = input.body, (1...8192).contains(body.count), input.token == nil else {
                 throw PairingFailure.unavailable
             }
+        case FixedLauncher.path:
+            guard let body = input.body, FixedLauncher.accepts(body), input.token != nil else {
+                throw PairingFailure.unavailable
+            }
         default:
             throw PairingFailure.unavailable
         }
@@ -107,10 +111,11 @@ private final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-actor PinnedTransport: VizioTransport {
+actor PinnedTransport: LaunchTransport {
     nonisolated let leafSHA256: Data
     private let peer: PinnedPeer
     private let session: URLSession
+    private var launch: URLSession?
     private var closed = false
     private var busy = false
 
@@ -137,35 +142,68 @@ actor PinnedTransport: VizioTransport {
         return config
     }
 
+    // Launches go only through dispatch.
     func exchange(_ input: VizioRequest) async throws -> Data {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
+        guard input.path != FixedLauncher.path else { throw PairingFailure.unavailable }
         busy = true
         defer { busy = false }
         let request = try peer.endpoint.build(input)
         do {
-            let (stream, response) = try await session.bytes(for: request)
-            defer { stream.task.cancel() }
-            guard let http = response as? HTTPURLResponse, http.url == request.url,
-                  (200..<300).contains(http.statusCode), http.expectedContentLength <= 1_048_576 else {
-                throw PairingFailure.unavailable
-            }
-            var data = Data()
-            for try await byte in stream {
-                guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
-                data.append(byte)
-            }
-            guard !closed, !Task.isCancelled, !peer.pinFailure else { throw PairingFailure.unavailable }
-            return data
+            return try await read(request, from: session)
         } catch {
             if closed || Task.isCancelled { throw PairingFailure.cancelled }
             throw peer.pinFailure ? PairingFailure.reconfirmDevice : PairingFailure.unavailable
         }
     }
 
+    /// Use a fresh session for each deliberate operator action.
+    /// Its own handshake checks the same pin before the request is written.
+    func dispatch(_ input: VizioRequest) async throws -> Data {
+        guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
+        guard !busy else { throw PairingFailure.busy }
+        guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
+        guard input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
+        let request = try peer.endpoint.build(input)
+        busy = true
+        let once = URLSession(configuration: Self.configuration(), delegate: peer, delegateQueue: nil)
+        launch = once
+        defer {
+            busy = false
+            launch = nil
+            once.invalidateAndCancel()
+        }
+        do {
+            let data = try await read(request, from: once)
+            guard !closed, !Task.isCancelled else { throw DispatchUncertain() }
+            return data
+        } catch {
+            // A terminal URLSession error cannot rule out earlier transmission.
+            throw DispatchUncertain()
+        }
+    }
+
+    private func read(_ request: URLRequest, from session: URLSession) async throws -> Data {
+        let (stream, response) = try await session.bytes(for: request)
+        defer { stream.task.cancel() }
+        guard let http = response as? HTTPURLResponse, http.url == request.url,
+              (200..<300).contains(http.statusCode), http.expectedContentLength <= 1_048_576 else {
+            throw PairingFailure.unavailable
+        }
+        var data = Data()
+        for try await byte in stream {
+            guard data.count < 1_048_576 else { throw PairingFailure.unavailable }
+            data.append(byte)
+        }
+        guard !closed, !Task.isCancelled, !peer.pinFailure else { throw PairingFailure.unavailable }
+        return data
+    }
+
     func close() {
         closed = true
         session.invalidateAndCancel()
+        launch?.invalidateAndCancel()
     }
 }

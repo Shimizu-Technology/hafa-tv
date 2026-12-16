@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  rmSync, symlinkSync, writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const source = fileURLToPath(new URL('..', import.meta.url))
+const stub = fileURLToPath(new URL('Tests/Fixtures/package-operator/command.mjs', import.meta.url))
+const identity = '0123456789abcdef0123456789abcdef01234567'
+const releaseArgs = ['--paired-release', identity]
+const pairedProduct = 'HafaTVPairedOperatorApp'
+const releaseIdentifier = 'com.shimizutechnology.hafatv.pairedoperator'
+const resources = [
+  'choice.mjs', 'destination.mjs', 'grid.cjs', 'home.cjs', 'home.html', 'journal.mjs',
+  'operator.mjs', 'proof.cjs', 'proof.mjs', 'recovery.mjs', 'rehearsal.mjs', 'supervisor.mjs'
+]
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'hafa package test '))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const mac = join(root, 'MacPairing')
+  const build = join(mac, '.build')
+  const bin = join(build, 'fixture-bin')
+  const path = join(root, 'stub tools')
+  const log = join(root, 'calls.jsonl')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(path)
+  const script = join(mac, 'build-operator.sh')
+  copyFileSync(join(source, 'MacPairing', 'build-operator.sh'), script)
+  for (const resource of resources) copyFileSync(join(source, resource), join(root, resource))
+  for (const name of ['.env', 'settings.json', 'trial-cert.pem', 'trial-key.pem']) {
+    writeFileSync(join(root, name), 'synthetic private settings')
+  }
+  // Use an allowlisted PATH with no installed Swift, Node, plutil or codesign.
+  for (const utility of ['cp', 'dirname', 'mkdir', 'mktemp', 'rm']) {
+    const executable = ['/bin', '/usr/bin'].map(dir => join(dir, utility)).find(existsSync)
+    assert.ok(executable, utility)
+    symlinkSync(executable, join(path, utility))
+  }
+  for (const command of ['swift', 'node', 'plutil', 'codesign']) {
+    writeFileSync(join(path, command), '#!/bin/bash\nexec "$TEST_NODE" "$TEST_STUB" "$0" "$@"\n', { mode: 0o755 })
+  }
+  const run = (args, failure = '') => {
+    writeFileSync(log, '')
+    const result = spawnSync('/bin/bash', [script, ...args], {
+      cwd: root,
+      env: {
+        PATH: path, TEST_BIN: bin, TEST_LOG: log, TEST_STUB: stub,
+        TEST_NODE: process.execPath, TEST_FAILURE: failure,
+        LOCAL: '192.0.2.1', TV: '192.0.2.2', NAME: 'tv.example.test',
+        CERT: join(root, 'trial-cert.pem'), KEY: join(root, 'trial-key.pem'), HOME: root,
+        HAFATV_PAIRING_ENABLED: '1', HAFATV_RELEASE_CERT_SHA1: identity
+      },
+      encoding: 'utf8'
+    })
+    assert.ifError(result.error)
+    assert.equal(result.signal, null)
+    const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    return { ...result, calls }
+  }
+  return {
+    root, run, node: join(path, 'node'),
+    stages: () => readdirSync(build).filter(name => name.startsWith('operator.'))
+  }
+}
+
+function verifyBundle(output, { product, name, identifier, node, paired }) {
+  assert.equal(output.status, 0, output.stderr)
+  const executable = output.stdout.trim()
+  const contents = dirname(dirname(executable))
+  const app = dirname(contents)
+  assert.equal(basename(app), name + '.app')
+  assert.equal(executable, join(contents, 'MacOS', product))
+  assert.equal(readFileSync(executable, 'utf8'), product)
+  assert.deepEqual(readdirSync(app), ['Contents'])
+  assert.deepEqual(readdirSync(contents).sort(), ['Info.plist', 'MacOS', 'Resources'])
+  assert.deepEqual(readdirSync(join(contents, 'MacOS')), [product])
+  assert.deepEqual(readdirSync(join(contents, 'Resources')).sort(), resources)
+  for (const resource of resources) {
+    assert.deepEqual(readFileSync(join(contents, 'Resources', resource)), readFileSync(join(source, resource)))
+  }
+  assert.deepEqual(JSON.parse(readFileSync(join(contents, 'Info.plist'), 'utf8')), {
+    CFBundleIdentifier: identifier, CFBundleName: name, CFBundleExecutable: product,
+    CFBundlePackageType: 'APPL', CFBundleVersion: '1', LSMinimumSystemVersion: '13.0',
+    HafaTVNodePath: node,
+    NSLocalNetworkUsageDescription: paired
+      ? 'Find the TV you select for pairing and serve the local rehearsal screen.'
+      : 'Serve the rehearsal screen to the selected TV on your local network.',
+    ...(paired ? { NSBonjourServices: ['_viziocast._tcp'] } : {})
+  })
+  return app
+}
+
+function signingCalls(output) {
+  return output.calls.filter(([command]) => command === 'codesign').map(([, ...args]) => args)
+}
+
+for (const { args, product, name, identifier, paired } of [
+  { args: [], product: 'HafaTVOperatorApp', name: 'Hafa TV Operator',
+    identifier: 'com.shimizutechnology.hafatv.rehearsal', paired: false },
+  { args: ['--paired'], product: pairedProduct, name: 'Hafa TV Pairing Preview',
+    identifier: 'com.shimizutechnology.hafatv.pairingpreview', paired: true }
+]) {
+  test(name + ' keeps its ad hoc bundle and build-time Node', t => {
+    const project = fixture(t)
+    const output = project.run(args)
+    const app = verifyBundle(output, { product, name, identifier, node: project.node, paired })
+    assert.deepEqual(signingCalls(output), [['--sign', '-', app], ['--verify', '--strict', app]])
+    assert.deepEqual(output.calls.filter(([command]) => command === 'node').map(([, flag]) => flag), ['-p', '-e'])
+  })
+}
+
+test('signed release selects the exact identity and verifies its distinct paired bundle', t => {
+  const project = fixture(t)
+  const output = project.run(releaseArgs)
+  const app = verifyBundle(output, {
+    product: pairedProduct, name: 'Hafa TV Paired Operator', identifier: releaseIdentifier,
+    node: '/opt/homebrew/bin/node', paired: true
+  })
+  const requirement = 'identifier "' + releaseIdentifier + '" and anchor apple generic and certificate leaf = H"' + identity + '"'
+  assert.deepEqual(signingCalls(output), [
+    ['--sign', identity, '--options', 'runtime', '--timestamp=none', app],
+    ['--verify', '--strict', '-R', requirement, app]
+  ])
+  assert.equal(output.calls[0][0], 'node')
+})
+
+test('invalid arguments fail before building or signing, including ad hoc and environment-only release identities', t => {
+  const project = fixture(t)
+  for (const args of [
+    ['--paired-release'], ['--paired-release', ''], ['--paired-release', '-'],
+    ['--paired-release', 'Developer ID Application'], ['--paired-release', 'a'.repeat(39)],
+    ['--paired-release', 'a'.repeat(41)], ['--paired-release', 'z'.repeat(40)],
+    [...releaseArgs, '--paired'], ['--paired', identity], [''], ['--unknown']
+  ]) {
+    const output = project.run(args)
+    assert.equal(output.status, 2)
+    assert.match(output.stderr, /Usage: build-operator\.sh/)
+    assert.equal(output.stdout, '')
+    assert.deepEqual(output.calls, [])
+  }
+  assert.deepEqual(project.stages(), [])
+})
+
+for (const [failure, actions] of [['--sign', ['--sign']], ['--verify', ['--sign', '--verify']]]) {
+  test('release ' + failure + ' failure leaves no bundle and never falls back', t => {
+    const project = fixture(t)
+    const output = project.run(releaseArgs, failure)
+    assert.equal(output.status, 1)
+    assert.equal(output.stdout, '')
+    const signing = signingCalls(output)
+    assert.deepEqual(signing.map(([action]) => action), actions)
+    assert.equal(signing[0][1], identity)
+    assert.deepEqual(project.stages(), [])
+  })
+}
+
+test('a symlink cannot substitute private data for a packaged asset', t => {
+  const project = fixture(t)
+  const asset = join(project.root, 'home.html')
+  rmSync(asset)
+  symlinkSync(join(project.root, '.env'), asset)
+  const output = project.run(releaseArgs)
+  assert.equal(output.status, 1)
+  assert.match(output.stderr, /without symlinks/)
+  assert.equal(output.stdout, '')
+  assert.deepEqual(signingCalls(output), [])
+  assert.deepEqual(project.stages(), [])
+})
+
+test('preview still stops when its Node version check fails', t => {
+  const project = fixture(t)
+  const output = project.run(['--paired'], 'node-version')
+  assert.equal(output.status, 1)
+  assert.deepEqual(output.calls.map(([command]) => command), ['node', 'node'])
+  assert.equal(output.stdout, '')
+  assert.deepEqual(project.stages(), [])
+})
+
+test('release requires a compatible system runtime before building', t => {
+  const project = fixture(t)
+  const output = project.run(releaseArgs, 'node-version')
+  assert.equal(output.status, 1)
+  assert.deepEqual(output.calls.map(([command]) => command), ['node'])
+  assert.deepEqual(project.stages(), [])
+})

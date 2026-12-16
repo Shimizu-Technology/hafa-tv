@@ -1,17 +1,24 @@
 import Foundation
 
-/// One instance per exclusive local supervisor. No web or launch interface.
+/// One instance per exclusive local supervisor. No web interface. The only launch is the
+/// fixed launcher configured at construction.
 public actor PairingCoordinator {
     private let store: any PairingStore
+    private let launcher: FixedLauncher?
     private var channel: (any PairingChannel)?
+    private var selected: Target?
     private var connected = false
     private var closing = false
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
 
-    public init() { store = MacKeychain() }
-    init(store: any PairingStore) { self.store = store }
+    public init() { store = MacKeychain(); launcher = nil }
+    public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher }
+    init(store: any PairingStore, launcher: FixedLauncher? = nil) {
+        self.store = store
+        self.launcher = launcher
+    }
 
     private func check() throws {
         guard channel != nil, !Task.isCancelled else { throw PairingFailure.cancelled }
@@ -42,6 +49,7 @@ public actor PairingCoordinator {
             try await body()
             try check()
             connected = true
+            selected = target
         } catch {
             let cancelled = channel == nil || Task.isCancelled || error is CancellationError
             if channel != nil { await stop() }
@@ -101,10 +109,60 @@ public actor PairingCoordinator {
         }
     }
 
+    /// Call only on deliberate local operator input. Opens the configured launcher on the
+    /// connected TV once. Concurrent calls are refused, never queued, and nothing retries.
+    /// An uncertain or rejected result ends the session. Stop or Forget during the request
+    /// still reports that it may have reached the TV.
+    public func openLauncher(on selected: Target) async -> LauncherDispatch {
+        guard let launcher else { return .notSent(.unavailable) }
+        guard !closing, !working else { return .notSent(.busy) }
+        guard connected, let peer = channel, let bound = self.selected else { return .notSent(.unconfirmed) }
+        guard bound == selected else { return .notSent(.reconfirmDevice) }
+        guard !Task.isCancelled else { return .notSent(.cancelled) }
+        guard let launch = peer as? any LauncherChannel else { return .notSent(.unavailable) }
+        working = true
+        defer { working = false }
+        // Reserve the saved record before dispatch, just as for resume. A crash
+        // or storage failure must not turn an explicit denial into a reusable key.
+        let saved: Entry
+        do {
+            guard let entry = try stored(bound), case .credential(let record) = entry,
+                  record.account == bound.account, record.model == bound.model,
+                  record.leafSHA256 == bound.leafSHA256 else {
+                await stop()
+                return .notSent(.forgetRequired)
+            }
+            saved = entry
+            try replace(bound, with: .blocked)
+        } catch {
+            await stop()
+            return .notSent(.storageUnavailable)
+        }
+        validatingAccount = bound.account
+        defer { validatingAccount = nil }
+        let result = await launch.openLauncher(launcher, boundTo: bound)
+        if result != .pairingRejected, validatingAccount == bound.account {
+            do { try replace(bound, with: saved) }
+            catch {
+                await stop()
+                return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
+            }
+        }
+        let current = channel === peer
+        switch result {
+        case .acceptedByTV, .notSent(.unavailable), .notSent(.busy), .notSent(.cancelled):
+            break
+        default:
+            if current { await stop() }
+        }
+        return result
+    }
+
     public func stop() async {
         guard let peer = channel else { return }
         closing = true
         channel = nil
+        selected = nil
         connected = false
         await peer.close()
         closing = false

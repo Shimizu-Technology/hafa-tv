@@ -1,0 +1,81 @@
+import Foundation
+
+/// The only page this host may open on the TV: https://<configured name>:8754/.
+/// Built once from host configuration. No caller supplies a scheme, port, path, query or app.
+public struct FixedLauncher: Equatable, Sendable, PrivateValue {
+    static let path = "/app/launch"
+    // Conjure web runtime from public SmartCast precedents. Unverified on the V655-G9.
+    static let appID = "17"
+    static let namespace = 4
+    static let port = 8754
+    let host: String
+
+    /// A lowercase DNS name with a certificate the TV already trusts. Addresses are refused.
+    public init(host: String) throws {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...253).contains(host.utf8.count), labels.count >= 2,
+              labels.allSatisfy({ label in
+                  (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
+                      label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+              }),
+              let last = labels.last, last != "localhost", last.utf8.contains(where: { (97...122).contains($0) }),
+              !(last.hasPrefix("0x") && last.dropFirst(2).allSatisfy(\.isHexDigit)) else {
+            throw PairingFailure.unavailable
+        }
+        self.host = host
+    }
+
+    var message: String { "https://\(host):\(Self.port)/" }
+
+    private struct Body: Codable {
+        struct Value: Codable { let APP_ID: String; let NAME_SPACE: Int; let MESSAGE: String }
+        let VALUE: Value
+    }
+
+    func body() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(Body(VALUE: .init(APP_ID: Self.appID, NAME_SPACE: Self.namespace, MESSAGE: message)))
+    }
+
+    /// True only for the canonical bytes of some valid fixed launcher.
+    static func accepts(_ data: Data) -> Bool {
+        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return false }
+        let prefix = "https://", suffix = ":\(port)/", message = body.VALUE.MESSAGE
+        guard message.hasPrefix(prefix), message.hasSuffix(suffix), message.count > prefix.count + suffix.count,
+              let launcher = try? FixedLauncher(host: String(message.dropFirst(prefix.count).dropLast(suffix.count)))
+        else { return false }
+        return (try? launcher.body()) == data
+    }
+}
+
+/// What one fixed launcher request did. Only `notSent` proves nothing left this Mac.
+public enum LauncherDispatch: Equatable, Sendable {
+    /// Nothing was written to the TV. No warning applies. The operator may try again after correction.
+    case notSent(PairingFailure)
+    /// The TV answered SUCCESS. This does not prove the launcher opened or has focus.
+    case acceptedByTV
+    /// The request may have reached the TV. Without timely page proof the operator must acknowledge.
+    case uncertain
+    /// The TV explicitly denied the saved pairing. The session ended and Forget is required.
+    case pairingRejected
+
+    public var mayHaveReachedTV: Bool {
+        if case .notSent = self { return false }
+        return true
+    }
+}
+
+/// Thrown by a launch transport once request bytes may have left the Mac.
+struct DispatchUncertain: Error {}
+
+/// A transport that can send the single fixed launch on a fresh pinned connection.
+/// Throw a PairingFailure only when nothing can have been written. Never retry.
+protocol LaunchTransport: VizioTransport {
+    func dispatch(_ request: VizioRequest) async throws -> Data
+}
+
+/// A channel whose validated session can open the fixed launcher.
+protocol LauncherChannel: PairingChannel {
+    func openLauncher(_ launcher: FixedLauncher, boundTo: Target) async -> LauncherDispatch
+}
