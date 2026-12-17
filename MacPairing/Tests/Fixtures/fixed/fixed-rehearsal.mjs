@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { basename, isAbsolute } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { fixedRehearsal, supervisedJournal } from '../../../../fixed-rehearsal.mjs'
+import { fixedRehearsal } from '../../../../fixed-rehearsal.mjs'
+import { supervisedJournal } from '../../../../journal.mjs'
 import { channel } from '../../../../operator.mjs'
 
 const { HOME, TV, NAME } = process.env

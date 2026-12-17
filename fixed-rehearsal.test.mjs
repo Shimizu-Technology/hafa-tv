@@ -7,7 +7,8 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
-import { fixedRehearsal, supervisedDirectory, supervisedJournal } from './fixed-rehearsal.mjs'
+import { fixedRehearsal } from './fixed-rehearsal.mjs'
+import { supervisedDirectory, supervisedJournal } from './journal.mjs'
 import { channel } from './operator.mjs'
 import { vmGrid } from './served-grid.fixture.mjs'
 import { gridHandler } from './proof.mjs'
@@ -631,7 +632,7 @@ test('journal: a stable private Supervised directory, separate from Simulation a
   const directory = supervisedDirectory(home)
   // The packaged entry uses the account directory regardless of the launch environment.
   const check = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { supervisedDirectory } from '${new URL('./fixed-rehearsal.mjs', import.meta.url).href}'
+    import { supervisedDirectory } from '${new URL('./journal.mjs', import.meta.url).href}'
     import { userInfo } from 'node:os'
     if (supervisedDirectory() !== supervisedDirectory(userInfo().homedir) ||
         supervisedDirectory() === supervisedDirectory(process.env.HOME)) process.exit(1)

@@ -401,7 +401,7 @@ struct Countdown: View {
                 : "Time is up. The host stops and warns if the request may have been sent."
         case .confirmJellyfin where page == .jellyfin:
             return whole > 0
-                ? "\(whole) s left to confirm Jellyfin on this Mac"
+                ? "About \(whole) s left to confirm Jellyfin on this Mac"
                 : "Time is up. This opening is unconfirmed; waiting for the host."
         case .launch where fixedPage:
             return whole > 0
@@ -464,7 +464,7 @@ struct NoticeRow: View {
     private static func jellyfin(_ notice: Notice) -> String? {
         switch notice {
         case .notConfigured:
-            "This Mac could not prepare the Jellyfin host for this TV, so Start is unavailable. Press Stop, check the approved settings, then select the TV again."
+            "This Mac could not prepare the Jellyfin host for this TV, so Start is unavailable. Choose Stop and disconnect, check the approved settings, then reopen the app."
         case .unavailable:
             "The host did not become ready. Nothing was sent to the TV. Check that the Jellyfin server is on, then press Start."
         case .stopped:
@@ -504,6 +504,11 @@ struct Copy {
 
     @MainActor
     init(session: OperatorSession, page: OperatorPage) {
+        if session.phase == .stopped && session.notice == .notConfigured {
+            (symbol, tint, headline, detail) = ("exclamationmark.triangle", .orange, "Host unavailable",
+                "This Mac could not prepare the host. No request was sent.")
+            return
+        }
         let specific: (String, Color, String, String)? = switch page {
         case .simulated: nil
         case .fixedPage: Self.fixedPage(session)
@@ -641,6 +646,9 @@ struct Copy {
         switch (session.phase, session.machine.state) {
         case (.launching, _), (.stopping, _):
             return nil
+        case (.stopped, _) where session.notice == .launchUnresolved:
+            return ("exclamationmark.triangle", .orange, "Launch unconfirmed",
+                    "Check the original TV. The earlier request may still arrive.")
         case (.stopped, _) where session.notice == .launcherUnavailable || session.notice == .launcherStuck:
             return fixedPage(session)
         case (_, nil):
@@ -662,8 +670,8 @@ struct Copy {
             return ("hand.tap", .secondary, "\(name) chosen",
                     "Only Jellyfin opens in this trial, so nothing was opened for this choice. Press Home on the remote, then Relaunch.")
         case (_, .confirmingJellyfin?):
-            return ("eye", .accentColor, "Is Jellyfin showing on the TV?",
-                    "Press Confirm Jellyfin only if the selected TV shows the Jellyfin sign-in screen or library now. Otherwise let the time run out. A message from the page never counts.")
+            return ("eye", .accentColor, "Check the selected TV",
+                    "Press Confirm Jellyfin only if the selected TV shows the Jellyfin sign-in screen or library now. Otherwise choose Not showing · Stop. A message from the page never counts.")
         case (_, .confirmedJellyfin?):
             return ("checkmark.seal.fill", .green, "Jellyfin opening confirmed",
                     "This opening is confirmed. Sign-in and playback are separate checks. On the TV, use Quick Connect and approve it privately from a signed-in device. Never type a Jellyfin password on this Mac.")

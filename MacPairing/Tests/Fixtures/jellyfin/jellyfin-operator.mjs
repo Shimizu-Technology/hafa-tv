@@ -2,18 +2,16 @@
 // Settings and review parsing, the journal, trial, channel and served grid are real.
 // The Jellyfin server reads, both listeners and the TV browser are in-memory
 // stand-ins. No socket opens and nothing leaves the process.
-// Optional harness-only settings: SYNTHETIC_VERSION (default 10.11.6) and
-// SYNTHETIC_QUICK_CONNECT (default true) model the server's public answers.
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { vmGrid } from '../../../../served-grid.fixture.mjs'
-import { supervisedJournal } from '../../../../fixed-rehearsal.mjs'
+import { supervisedJournal } from '../../../../journal.mjs'
 import { jellyfinOperator } from '../../../../jellyfin-operator.mjs'
 
-const { HOME, LOCAL, NAME, TV, JELLYFIN, SYNTHETIC_VERSION = '10.11.6', SYNTHETIC_QUICK_CONNECT = 'true' } = process.env
+const { HOME, LOCAL, NAME, TV, JELLYFIN } = process.env
 assert(HOME && isAbsolute(HOME) && /^hafatv-jellyfin-operator-[0-9a-f-]{36}$/i.test(basename(HOME)))
 // RFC 1918 examples only. The production settings reject documentation ranges.
 assert(LOCAL === '10.0.0.10' && TV === '10.0.0.20' && JELLYFIN === '10.0.0.30' && NAME === 'launcher.example.test')
@@ -42,8 +40,8 @@ const operator = jellyfinOperator({
   env: { ...process.env, CERT: join(HOME, 'cert.pem'), KEY: join(HOME, 'key.pem') },
   input: process.stdin, output, now: () => now,
   openJournal: () => store = supervisedJournal(HOME),
-  fetchVersion: () => SYNTHETIC_VERSION,
-  quickConnectEnabled: () => SYNTHETIC_QUICK_CONNECT === 'true',
+  fetchVersion: () => '10.11.6',
+  quickConnectEnabled: () => true,
   createFrontend: () => frontend,
   createLauncher: (_tls, serve) => { handler = serve; return launcher }
 })

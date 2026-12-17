@@ -16,7 +16,7 @@ const releaseArgs = ['--paired-release', identity]
 const fixedArgs = ['--fixed-rehearsal', identity]
 const jellyfinArgs = ['--jellyfin', identity]
 const jellyfinAssets = ['jellyfin-operator.mjs', 'integrated-host.mjs', 'integrated-trial.mjs',
-  'jellyfin-session.mjs', 'jellyfin.mjs', 'trial-ui.mjs', 'fixed-rehearsal.mjs']
+  'jellyfin-session.mjs', 'jellyfin.mjs', 'trial-ui.mjs']
 const pairedProduct = 'HafaTVPairedOperatorApp'
 const releaseIdentifier = 'com.shimizutechnology.hafatv.pairedoperator'
 const resources = [
@@ -36,7 +36,7 @@ function fixture(t) {
   mkdirSync(path)
   const script = join(mac, 'build-operator.sh')
   copyFileSync(join(source, 'MacPairing', 'build-operator.sh'), script)
-  for (const resource of [...resources, ...jellyfinAssets]) copyFileSync(join(source, resource), join(root, resource))
+  for (const resource of [...resources, ...jellyfinAssets, 'fixed-rehearsal.mjs']) copyFileSync(join(source, resource), join(root, resource))
   for (const name of ['.env', 'settings.json', 'trial-cert.pem', 'trial-key.pem']) {
     writeFileSync(join(root, name), 'synthetic private settings')
   }
@@ -238,17 +238,19 @@ test('preview still stops when its Node version check fails', t => {
   assert.deepEqual(project.stages(), [])
 })
 
-test('release requires a compatible system runtime before building', t => {
+for (const args of [releaseArgs, fixedArgs, jellyfinArgs])
+test(args[0] + ' requires a compatible system runtime before building', t => {
   const project = fixture(t)
-  const output = project.run(releaseArgs, 'node-version')
+  const output = project.run(args, 'node-version')
   assert.equal(output.status, 1)
   assert.deepEqual(output.calls.map(([command]) => command), ['node'])
   assert.deepEqual(project.stages(), [])
 })
 
-test('only the paired entry point reads the fixed rehearsal compile flag', () => {
+for (const flag of ['HAFATV_FIXED_REHEARSAL', 'HAFATV_JELLYFIN'])
+test(`only the paired entry point reads ${flag}`, () => {
   const root = join(source, 'MacPairing', 'Sources')
   const readers = readdirSync(root, { recursive: true }).filter(file =>
-    file.endsWith('.swift') && readFileSync(join(root, file), 'utf8').includes('HAFATV_FIXED_REHEARSAL'))
+    file.endsWith('.swift') && readFileSync(join(root, file), 'utf8').includes(flag))
   assert.deepEqual(readers, [join('HafaTVPairedOperatorApp', 'PairedOperatorApp.swift')])
 })

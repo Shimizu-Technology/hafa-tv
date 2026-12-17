@@ -205,7 +205,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
     try await waitUntil { session.machine.state == .confirmingJellyfin }
     let asking = Copy(session: session, page: .jellyfin)
-    #expect(asking.headline == "Is Jellyfin showing on the TV?" && asking.detail.contains("sign-in screen or library"))
+    #expect(asking.headline == "Check the selected TV" && asking.detail.contains("sign-in screen or library"))
     // Armed only after a short delay, so a stray click cannot confirm.
     #expect(!session.allows(.confirmJellyfin))
     session.perform(.confirmJellyfin)
@@ -283,8 +283,9 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     let rig = try Rig()
     defer { rig.files.remove() }
     let first = try await rig.verify(alphaTV.id)
+    let oldInspection = try #require(rig.model.inspected?.id)
     await rig.model.stop()
-    let second = try await rig.verify(betaTV.id)
+    let second = try await rig.verify(betaTV.id, stale: oldInspection)
     #expect(second !== first && !first.allows(.start))
     first.perform(.start)
     // A result for the replaced session changes nothing.
@@ -556,7 +557,7 @@ private final class Rig {
     }
 
     /// Explicit search, selection, inspection and confirmation of a saved pairing.
-    func verify(_ id: Int) async throws -> OperatorSession {
+    func verify(_ id: Int, stale: UUID = UUID()) async throws -> OperatorSession {
         model.search()
         try await waitUntil { model.step == .choosing }
         model.select(id)
@@ -564,6 +565,11 @@ private final class Rig {
         try await waitUntil { model.step == .confirming }
         model.confirm()
         try await waitUntil { model.step == .verified }
+        try #require(model.rehearsal == nil)
+        let inspection = try #require(model.inspected?.id)
+        model.approveJellyfin(for: stale)
+        try #require(model.rehearsal == nil)
+        model.approveJellyfin(for: inspection)
         return try #require(model.rehearsal)
     }
 
@@ -603,8 +609,8 @@ private final class Rig {
 
 // The fixture uses the actual Stage B entry and grid with in-memory listeners.
 // Synthetic private addresses exercise the production allowlist without a socket.
-@Test(.enabled(if: journeyNode != nil), .timeLimit(.minutes(1)))
-@MainActor func jellyfinOperatorPipeConfirmsThreeIndependentOpenings() async throws {
+@Test(.enabled(if: journeyNode != nil), .timeLimit(.minutes(1)), arguments: [false, true])
+@MainActor func jellyfinOperatorPipeConfirmsThreeIndependentOpenings(interruptFirst: Bool) async throws {
     let node = try #require(journeyNode)
     let home = FileManager.default.temporaryDirectory
         .appendingPathComponent("hafatv-jellyfin-operator-\(UUID().uuidString)", isDirectory: true)
@@ -622,26 +628,28 @@ private final class Rig {
     adapter.firstTV = DiscoveredTV(id: alphaTV.id, address: "10.0.0.20", port: 7345)
     let model = FixedRehearsal.model(setup: config, adapter: adapter, now: { clock.now })
     do {
-        model.search()
-        try await waitUntil { model.step == .choosing }
-        model.select(alphaTV.id)
-        model.inspect()
-        try await waitUntil { model.step == .confirming }
-        model.confirm()
-        try await waitUntil { model.step == .verified }
-        let session = try #require(model.rehearsal)
+        if interruptFirst {
+            let first = try await verifySelection(model)
+            try await openPipe(tv, clock, first, .start)
+            await model.stop()
+            try #require(!first.cleanupFailed && tv.targets == [alpha])
+            // Keep the same journal. Only the fixture's per-child receipt and placeholders expire.
+            for name in ["clean-exit", "cert.pem", "key.pem"] {
+                try FileManager.default.removeItem(at: home.appendingPathComponent(name))
+            }
+        }
+        let session = try await verifySelection(model)
+        if interruptFirst {
+            session.perform(.start)
+            try await waitUntil(.seconds(8)) { session.machine.state == .warning }
+            #expect(session.notice == .recoveredWarning && !session.allows(.start))
+            try #require(session.allows(.acknowledge))
+            session.perform(.acknowledge)
+            try await waitUntil { session.machine.state == .acknowledged }
+            #expect(tv.targets == [alpha] && !tv.waiting)
+        }
         for action in [OperatorAction.start, .relaunch, .relaunch] {
-            try #require(session.allows(action))
-            session.perform(action)
-            session.perform(action)
-            try await waitUntil(.seconds(8)) { tv.waiting }
-            tv.answer(.acceptedByTV)
-            try await waitUntil { session.machine.state == .comparing }
-            clock.advance(.seconds(1))
-            try #require(session.allows(.match))
-            session.perform(.match)
-            try await waitUntil { session.machine.state == .confirmingJellyfin }
-            #expect(!session.allows(.confirmJellyfin))
+            try await openPipe(tv, clock, session, action)
             clock.advance(.seconds(1))
             try #require(session.allows(.confirmJellyfin))
             session.perform(.confirmJellyfin)
@@ -649,7 +657,7 @@ private final class Rig {
             try await waitUntil { session.machine.state == .confirmedJellyfin }
         }
         await model.stop()
-        #expect(!session.cleanupFailed && tv.targets == [alpha, alpha, alpha])
+        #expect(!session.cleanupFailed && tv.targets == Array(repeating: alpha, count: interruptFirst ? 4 : 3))
         struct Receipt: Decodable { let journal: Bool, pages: Int, navigations: [Int] }
         let data = try Data(contentsOf: home.appendingPathComponent("clean-exit"))
         let receipt = try JSONDecoder().decode(Receipt.self, from: data)
@@ -658,4 +666,33 @@ private final class Rig {
         await model.stop()
         throw error
     }
+}
+
+@MainActor private func verifySelection(_ model: PairingModel) async throws -> OperatorSession {
+    model.search()
+    try await waitUntil { model.step == .choosing }
+    model.select(alphaTV.id)
+    model.inspect()
+    try await waitUntil { model.step == .confirming }
+    model.confirm()
+    try await waitUntil { model.step == .verified }
+    try #require(model.rehearsal == nil)
+    let inspection = try #require(model.inspected?.id)
+    model.approveJellyfin(for: UUID())
+    try #require(model.rehearsal == nil)
+    model.approveJellyfin(for: inspection)
+    return try #require(model.rehearsal)
+}
+@MainActor private func openPipe(_ tv: FakeTV, _ clock: ManualClock, _ session: OperatorSession, _ action: OperatorAction) async throws {
+    try #require(session.allows(action))
+    session.perform(action)
+    session.perform(action)
+    try await waitUntil(.seconds(8)) { tv.waiting }
+    tv.answer(.acceptedByTV)
+    try await waitUntil { session.machine.state == .comparing }
+    clock.advance(.seconds(1))
+    try #require(session.allows(.match))
+    session.perform(.match)
+    try await waitUntil { session.machine.state == .confirmingJellyfin }
+    #expect(!session.allows(.confirmJellyfin))
 }

@@ -7,7 +7,7 @@
 import { createServer } from 'node:https'
 import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
-import { supervisedJournal } from './fixed-rehearsal.mjs'
+import { supervisedJournal } from './journal.mjs'
 import { supervisedHandoffTrial } from './integrated-trial.mjs'
 import { trial as staticFrontend } from './jellyfin.mjs'
 import { enabledFlag, publicVersion } from './jellyfin-session.mjs'

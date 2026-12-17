@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { APPROVED_VERSION, jellyfinOperator, jellyfinSettings, parseReview } from './jellyfin-operator.mjs'
 import { enabledFlag, parseVersion, publicVersion } from './jellyfin-session.mjs'
-import { supervisedDirectory, supervisedJournal } from './fixed-rehearsal.mjs'
+import { supervisedDirectory, supervisedJournal } from './journal.mjs'
 import { vmGrid } from './served-grid.fixture.mjs'
 
 // Synthetic values only. The settings require RFC 1918 addresses, so these are
@@ -61,8 +61,8 @@ function listener(calls, name, { deferListen = false } = {}) {
   return server
 }
 
-async function fixture(t, { env = {}, fetchVersion, quickConnect, openJournal, deferListen = false } = {}) {
-  const dir = await scratch(t)
+async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJournal, deferListen = false } = {}) {
+  const dir = home ?? await scratch(t)
   const calls = []
   let time = 0, tick = null, handler = null, store = null
   const frontend = listener(calls, 'frontend')
@@ -498,3 +498,38 @@ test('the CLI refuses missing settings with failed, sends nothing and exits clea
   assert.equal(run.stdout, '{"revision":1,"state":"failed"}\n{"revision":2,"state":"ended"}\n')
   assert.equal(run.stderr, '')
 })
+
+for (const timeout of [false, true]) {
+  test('a ' + (timeout ? 'late confirmation' : 'Stop before confirmation') +
+    ' survives rejected preflights until a separate acknowledgment and Start', async t => {
+    const f = await fixture(t)
+    await f.started()
+    const page = await activate(f)
+    page.press()
+    await until(() => page.navigation.length === 1)
+    f.advance(0)
+    assert.equal(f.last().state, 'confirmingJellyfin')
+    if (timeout) {
+      f.elapse(10_001)
+      assert.equal((await f.send('confirmJellyfin')).state, 'warning')
+    }
+    await f.send('stop')
+    assert.equal(await f.operator.done, 0)
+    for (const blocked of [{ fetchVersion: () => '10.11.7' }, { quickConnect: () => false }]) {
+      const bad = await fixture(t, { home: f.dir, ...blocked })
+      await bad.started()
+      assert.equal(bad.last().state, 'failed')
+      bad.input.end()
+      await bad.operator.done
+    }
+    const next = await fixture(t, { home: f.dir })
+    await next.started()
+    assert.equal(next.last().state, 'warning')
+    assert.equal((await next.send('start')).state, 'warning')
+    assert.equal((await next.send('acknowledge')).state, 'acknowledged')
+    assert(!next.lines.some(line => line.state === 'launchPending'))
+    assert.equal((await next.send('start')).state, 'launchPending')
+    next.input.end()
+    await next.operator.done
+  })
+}

@@ -4,6 +4,20 @@ import { link, open, readFile, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
+import { mkdirSync } from 'node:fs'
+import { userInfo } from 'node:os'
+
+// Every future real page launch uses this directory, separate from Simulation.
+export function supervisedDirectory(home = userInfo().homedir) {
+  return join(home, 'Library', 'Application Support', 'Hafa TV', 'Supervised')
+}
+
+export function supervisedJournal(home) {
+  const directory = supervisedDirectory(home)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  return journal(directory)
+}
+
 export function journal(directory) {
   const path = join(directory, 'recovery.json')
   const previous = join(directory, 'recovery.previous')

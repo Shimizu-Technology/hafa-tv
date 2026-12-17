@@ -17,7 +17,7 @@ public enum PairingNotice: Equatable, Sendable {
     case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
 
-/// What this build's window says. Copy only: it grants nothing and never reaches the adapter.
+/// The signed Jellyfin mode also requires a separate review for each verified selection.
 public enum PairingPresentation: Equatable, Sendable {
     /// The pairing preview. No launch exists.
     case preview
@@ -166,7 +166,15 @@ public final class PairingModel: ObservableObject {
 
     private func verified() {
         step = .verified
-        if let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
+        if presentation != .jellyfin, let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
+    }
+
+    /// Bind the local decision to this inspection and the immutable launch settings.
+    /// Ending the selection retires its only session and discards the approval.
+    func approveJellyfin(for inspection: UUID) {
+        guard presentation == .jellyfin, step == .verified, inspected?.id == inspection,
+              !confirmingForget, rehearsal == nil, let endpoint = pairedEndpoint else { return }
+        rehearsal = makeSession(endpoint) ?? OperatorSession(configuration: nil)
     }
 
     public func requestForget() {

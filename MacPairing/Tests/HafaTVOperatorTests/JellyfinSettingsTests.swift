@@ -151,7 +151,7 @@ private struct Entries {
 
     #expect(Countdown.text(remaining: .seconds(4), kind: .launch, page: .jellyfin) == "4 s left to open the launcher and match")
     #expect(Countdown.text(remaining: .seconds(3), kind: .match, page: .jellyfin) == "3 s left to match")
-    #expect(Countdown.text(remaining: .seconds(7), kind: .confirmJellyfin, page: .jellyfin) == "7 s left to confirm Jellyfin on this Mac")
+    #expect(Countdown.text(remaining: .seconds(7), kind: .confirmJellyfin, page: .jellyfin) == "About 7 s left to confirm Jellyfin on this Mac")
     #expect(Countdown.text(remaining: .zero, kind: .confirmJellyfin, page: .jellyfin).contains("unconfirmed"))
     #expect(Countdown.text(remaining: .zero, kind: .launch, page: .jellyfin).contains("may have been sent"))
     // Earlier builds keep their wording.
@@ -160,6 +160,12 @@ private struct Entries {
 }
 
 @Test @MainActor func jellyfinOperatorWordingIsGenuineAndGuidesExit() {
+    let unconfigured = OperatorSession(configuration: nil)
+    for page in [OperatorPage.jellyfin, .fixedPage, .simulated] {
+        let card = Copy(session: unconfigured, page: page)
+        #expect(card.headline == "Host unavailable" && !card.detail.contains("Press Start"))
+    }
+    #expect(NoticeRow.text(.notConfigured, page: .jellyfin).contains("Stop and disconnect"))
     let notices: [Notice] = [.notConfigured, .unavailable, .refused, .violation, .hostExited, .recoveredWarning,
                              .stopped, .launcherUnavailable, .cleanupTimeout, .cleanupFailed, .launcherStuck,
                              .launchUnresolved]

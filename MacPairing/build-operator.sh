@@ -66,7 +66,7 @@ if [[ $fixed == true ]]; then
     resources+=(fixed-rehearsal.mjs)
 elif [[ $jellyfin == true ]]; then
     resources+=(jellyfin-operator.mjs integrated-host.mjs integrated-trial.mjs
-                jellyfin-session.mjs jellyfin.mjs trial-ui.mjs fixed-rehearsal.mjs)
+                jellyfin-session.mjs jellyfin.mjs trial-ui.mjs)
 fi
 for input in "$bin/$product" "${resources[@]}"; do
     if [[ ! -f $input || -L $input ]]; then
