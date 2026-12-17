@@ -28,11 +28,20 @@ public struct PairingPanel: View {
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if model.presentation == .jellyfin, model.step == .verified, model.rehearsal == nil,
+               !model.confirmingForget, let inspection = model.inspected?.id {
+                Button(model.signedOutCheck ? "Check this TV while signed out" : "Approve Jellyfin for this TV") { model.approveJellyfin(for: inspection) }
+                    .controlSize(.large)
+            }
             if model.confirmingForget {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Forget this TV on this Mac?").font(.headline)
                     Text("This removes the saved pairing from this Mac. The TV may still list Hafa TV. Pairing again needs a new PIN.")
                         .fixedSize(horizontal: false, vertical: true)
+                    if model.presentation == .jellyfin {
+                        Text(PairingCopy.jellyfinExit)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack {
                         Button("Forget on this Mac", role: .destructive) { model.forget(confirmed: true) }
                         Button("Keep pairing") { model.dismissForget() }
@@ -89,7 +98,9 @@ public struct PairingPanel: View {
                 Button(role: .destructive) { model.beginStop() } label: {
                     Label("Stop and disconnect", systemImage: "stop.fill")
                 }
-                .help("Closes the connection to the TV. The saved pairing stays on this Mac.")
+                .help(model.presentation == .jellyfin
+                    ? "Closes the connection to the TV and every trial listener. The saved pairing stays on this Mac. " + PairingCopy.jellyfinExit
+                    : "Closes the connection to the TV. The saved pairing stays on this Mac.")
             }
         }
         .controlSize(.large)
@@ -232,6 +243,9 @@ private struct PINEntry: View {
 
 /// Fixed wording for every step. Nothing from the TV or the operator is interpolated here.
 struct PairingCopy {
+    /// Stage B only. Leaving the trial never signs anyone out of Jellyfin.
+    static let jellyfinExit = "This may interrupt Jellyfin playback from this Mac. It does not sign the viewer out of Jellyfin or stop the household server. Sign out in Jellyfin with the remote first."
+
     let symbol: String
     let tint: Color
     let headline: String
@@ -242,6 +256,9 @@ struct PairingCopy {
     init(model: PairingModel) {
         var busy = false
         switch model.step {
+        case .off where model.presentation == .jellyfinUnavailable:
+            (symbol, tint, headline, detail) = ("lock", .orange, "Jellyfin operator unavailable",
+                "This build could not confirm its signature, launcher name, host files, Jellyfin server address or the approved Jellyfin review. Pairing stays off and nothing is sent to a TV. Quit, check the approved local settings and the installation, then open the app again.")
         case .off where model.presentation == .fixedRehearsalUnavailable:
             (symbol, tint, headline, detail) = ("lock", .orange, "Fixed rehearsal unavailable",
                 "This build could not confirm its signature, launcher name or host files. Pairing stays off and nothing is sent to a TV. Quit, then check the installation.")
@@ -283,6 +300,15 @@ struct PairingCopy {
             busy = true
             (symbol, tint, headline, detail) = ("hourglass", .secondary, "Pairing…",
                 "Waiting for the TV to accept the PIN.")
+        case .verified where model.signedOutCheck:
+            (symbol, tint, headline, detail) = ("checklist", .primary, "Signed-out compatibility check",
+                "Continue only with permission to test this TV and network while signed out. Do not sign in. Stop if a library, retained account or browser warning appears.")
+        case .verified where model.presentation == .jellyfin && model.rehearsal == nil:
+            (symbol, tint, headline, detail) = ("checklist", .primary, "Review this TV before Start",
+                "Approve only if the signed-out check passed on this TV with this browser, Jellyfin 10.11.6, server and network. Confirm shared storage and sign-out were reviewed. If anything changed, stop and repeat the review.")
+        case .verified where model.presentation == .jellyfin:
+            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "TV identity checked",
+                "Start and Relaunch open only the fixed launcher page on this TV. Choosing Jellyfin there opens the approved Jellyfin page, which you confirm on this Mac. Stop ends the session and closes the TV connection.")
         case .verified where model.presentation == .fixedRehearsal:
             (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "TV identity checked",
                 "Start and Relaunch open only the fixed launcher page on this TV. Tile choices are simulated and never open apps. Stop ends the rehearsal and closes the TV connection.")

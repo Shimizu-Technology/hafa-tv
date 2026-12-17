@@ -44,9 +44,12 @@ public struct OperatorMachine: Sendable {
     public private(set) var launch: Launch?
 
     private let separateMatch: Bool
+    /// Stage B: a saved Match reports ready only after fresh signed contact from the current page.
+    private let awaitsActivation: Bool
 
-    public init(supervised: Bool = false, separateMatch: Bool = false) {
+    public init(supervised: Bool = false, separateMatch: Bool = false, awaitsActivation: Bool = false) {
         self.separateMatch = supervised && separateMatch
+        self.awaitsActivation = supervised && awaitsActivation && !separateMatch
         self.supervised = supervised
     }
 
@@ -94,10 +97,22 @@ public struct OperatorMachine: Sendable {
                     throw .unsolicited
                 }
             }
+        case .matchSaved:
+            // Only the durable reply to this Mac's own Match.
+            guard awaitsActivation, state == .comparing, savingMatch,
+                  matchedRevision == event?.revision else { throw .unsolicited }
         case .active:
-            guard event?.state == .comparing, matchedRevision == event?.revision else { throw .unsolicited }
-        case .selected, .confirmingJellyfin:
+            if awaitsActivation {
+                // Ready needs the page's answer after the save. A Match alone never suffices.
+                guard state == .matchSaved else { throw .unsolicited }
+            } else {
+                guard event?.state == .comparing, matchedRevision == event?.revision else { throw .unsolicited }
+            }
+        case .selected:
             guard event?.state == .active else { throw .unsolicited }
+        case .confirmingJellyfin:
+            // Node accepts the choice only after the page answered. Its ready line can be unread.
+            guard state == .active || (awaitsActivation && state == .matchSaved) else { throw .unsolicited }
         case .confirmedJellyfin:
             // Confirmed follows explicit local confirmation for this exact confirming revision only.
             guard event?.state == .confirmingJellyfin, confirmedRevision == event?.revision else {
@@ -116,7 +131,7 @@ public struct OperatorMachine: Sendable {
             }
         case .pageEnded:
             // A durable Match can outlive the page without granting tile access.
-            guard supervised, state == .active || (state == .comparing && savingMatch &&
+            guard supervised, state == .active || state == .matchSaved || (state == .comparing && savingMatch &&
                 matchedRevision == event?.revision) else { throw .unsolicited }
             // Passive Home detection can arrive while our Relaunch is in flight.
             // Keep its original deadline and wait for the actual opening reply.
@@ -181,7 +196,8 @@ public struct OperatorMachine: Sendable {
         case .start: return state == .idle || (state == .acknowledged && !started)
         case .relaunch:
             return started && [.active, .selected, .confirmedJellyfin, .pageEnded, .ended, .acknowledged].contains(state)
-        case .acknowledge: return state == .warning
+        // Another TV's warning stays until a session for that TV acknowledges it.
+        case .acknowledge: return state == .warning && event?.set != .other
         case .match:
             guard state == .comparing, matchedRevision != event?.revision, let deadline, let comparisonSince else { return false }
             return now < deadline && now >= comparisonSince + Self.arming

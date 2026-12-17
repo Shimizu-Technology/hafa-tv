@@ -1,8 +1,9 @@
-// Offline Jellyfin-only trials for the Mac operator channel. The caller supplies
-// Mac and frontend fixtures and an exclusively owned journal. No trial
-// has a TV transport or is selected by the operator CLI.
+// Jellyfin-only trials for the Mac operator channel. The caller supplies
+// the local session, static frontend and an exclusively owned journal.
+// Only the dedicated Stage B entry uses the supervised handoff outside tests.
 import { ORDER } from './destination.mjs'
 import { integratedHost } from './integrated-host.mjs'
+import { warningState } from './recovery.mjs'
 
 // Keep the caller's firmware, runtime and Jellyfin mapping. Every native tile stays unavailable.
 function jellyfinOnly(mappings) {
@@ -21,9 +22,11 @@ export function integratedHandoffTrial(options) {
   return createTrial(options, { jellyfinHandoff: true })
 }
 
-// The injected Mac fixture supplies the launcher result over the private channel.
-export function supervisedHandoffTrial(options) {
-  return createTrial(options, { jellyfinHandoff: true, supervisedLaunch: true })
+// The verified Mac session supplies the launcher result over the private channel.
+// confirmActivation (Stage B only) holds a saved Match at matchSaved until the
+// current page signs a pulse over the challenge it received with active.
+export function supervisedHandoffTrial(options, { confirmActivation = false } = {}) {
+  return createTrial(options, { jellyfinHandoff: true, supervisedLaunch: true, confirmActivation })
 }
 
 async function createTrial(options, mode) {
@@ -38,6 +41,8 @@ async function createTrial(options, mode) {
   const { page: signed, operator } = host
   // The channel checks revision and snapshot equality. Also require the exact attempt in that snapshot.
   let settling = null
+  // Stage B: a durable Match whose page has not yet answered an active reply.
+  let saved = null
   let broken = false, closed = false, closing, shown = null, confirmed = false, outcome = null
   try {
     const ready = await operator.prepare()
@@ -49,20 +54,34 @@ async function createTrial(options, mode) {
   // During Match the verifier has already switched to active. Keep heartbeats
   // going during the journal clear while blocking enrollment and choices.
   const page = Object.freeze({
-    begin: () => closed || broken || settling ? null : signed.begin(),
+    begin() {
+      const start = closed || broken || settling ? null : signed.begin()
+      return start && mode?.confirmActivation ? { ...start, activationPulse: true } : start
+    },
     comparison: () => closed || broken ? null : signed.comparison(),
     async submit(packet, signal, release) {
-      if (closed || broken || (settling && packet?.[0] !== 'pulse')) return null
+      // Until the page proves it saw active, only its heartbeat counts. OK cannot race activation.
+      if (closed || broken || ((settling || saved) && packet?.[0] !== 'pulse')) return null
       const pendingMatch = settling?.state === 'comparing'
+      // The proof rotates its challenge synchronously on entry. Bind the evidence there too.
+      const evidence = saved
       const reply = await signed.submit(packet, signal, release)
       if (closed || broken) return null
-      return pendingMatch && reply?.state === 'active' ? { ...reply, state: 'comparing' } : reply
+      if (pendingMatch && reply?.state === 'active') return { ...reply, state: 'comparing' }
+      // The first pulse after the save receives active and a fresh challenge.
+      // Only a pulse signed over that challenge proves this page left its opening deadline.
+      if (evidence && evidence === saved && reply?.state === 'active') {
+        if (evidence.delivered) saved = null
+        else evidence.delivered = true
+      }
+      return reply
     }
   })
 
   // Check the deadline at operator input. Publish success only after the
   // associated journal clear has finished, even if that takes longer.
-  async function commit(previous) {
+  // A saved Match installs its evidence requirement before any page request can see the clear.
+  async function commit(previous, evidence = null) {
     settling = previous
     try {
       await operator.flush()
@@ -73,6 +92,7 @@ async function createTrial(options, mode) {
         await operator.stop()
         return false
       }
+      saved = evidence
       return true
     } finally {
       settling = null
@@ -87,11 +107,20 @@ async function createTrial(options, mode) {
     const status = operator.status()
     // A changed Mac session or firmware ended the host. Only Stop remains.
     if (!status.active) return { state: 'failed' }
-    if (status.warning) return { state: 'warning' }
+    if (status.warning) return warningState(status.warning)
     if (status.storage === 'failed' || status.jellyfin.state !== 'ready') {
       return { state: 'failed' }
     }
     const attempt = status.attempt
+    if (saved) {
+      if (!attempt && status.session === saved.id) return { state: 'matchSaved' }
+      saved = null
+      // The timely Match stays verified. Losing the page needs only a deliberate Relaunch.
+      if (!attempt && !status.session) {
+        outcome = 'pageEnded'
+        return { state: 'pageEnded' }
+      }
+    }
     if (attempt && attempt.kind !== 'tile') {
       if (status.launchPending) {
         shown = attempt.id
@@ -112,7 +141,7 @@ async function createTrial(options, mode) {
   }
 
   async function line(input) {
-    if (closed || broken || settling) return false
+    if (closed || broken || settling || saved) return false
     const status = operator.status()
     if (!status.active) return false
     const attempt = status.attempt
@@ -135,7 +164,8 @@ async function createTrial(options, mode) {
     if (input === 'match') {
       const comparison = attempt && attempt.kind !== 'tile' ? page.comparison() : null
       if (!comparison || !operator.match(attempt.id, comparison)) return false
-      return commit({ state: 'comparing', comparison })
+      return commit({ state: 'comparing', comparison },
+        mode?.confirmActivation ? { id: attempt.id, delivered: false } : null)
     }
     if (input === 'confirmJellyfin') {
       if (attempt?.target !== 'Jellyfin' || !attempt.sent || attempt.id !== shown) return false
@@ -182,7 +212,7 @@ async function createTrial(options, mode) {
 
   let granted = null
   function grantLaunch() {
-    if (closed || broken || settling || !shown) return false
+    if (closed || broken || settling || saved || !shown) return false
     const status = operator.status()
     if (!status.launchPending || status.jellyfin.state !== 'ready' || !operator.grantLaunch(shown)) return false
     granted = shown

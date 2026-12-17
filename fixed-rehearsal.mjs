@@ -4,14 +4,12 @@
 // stays a simulation: no TV transport, navigation, Jellyfin frontend or handoff.
 // The Mac owns stdin and stdout with the same vocabulary as operator.mjs.
 import { createServer } from 'node:https'
-import { mkdirSync } from 'node:fs'
-import { userInfo } from 'node:os'
-import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ORDER } from './destination.mjs'
 import { gridHandler } from './proof.mjs'
-import { journal } from './journal.mjs'
+import { recoveryBinding, supervisedJournal } from './journal.mjs'
 import { channel, trackConnections } from './operator.mjs'
+import { warningState } from './recovery.mjs'
 import { settings } from './rehearsal.mjs'
 import { simulation } from './supervisor.mjs'
 
@@ -85,7 +83,7 @@ export async function fixedRehearsal({ origin, store, now }) {
     if (broken) return { state: 'failed' }
     if (settling) return settling
     const status = operator.status()
-    if (status.warning) return { state: 'warning' }
+    if (status.warning) return warningState(status.warning)
     if (status.storage === 'failed') return { state: 'failed' }
     const attempt = status.attempt
     if (attempt && attempt.kind !== 'tile') {
@@ -95,7 +93,11 @@ export async function fixedRehearsal({ origin, store, now }) {
       }
       const comparison = page.comparison()
       if (!comparison) return { state: 'waiting' }
-      if (!operator.beginComparison(attempt.id)) return { state: 'warning' }
+      if (!operator.beginComparison(attempt.id)) {
+        // The deadline can pass after status() but before the comparison is armed.
+        const warning = operator.status().warning
+        return warning ? warningState(warning) : { state: 'waiting' }
+      }
       return { state: 'comparing', comparison }
     }
     if (status.session || attempt) return { state: 'active' }
@@ -187,22 +189,11 @@ export async function fixedRehearsal({ origin, store, now }) {
   })
 }
 
-// Every future real page launch uses this directory, separate from Simulation.
-export function supervisedDirectory(home = userInfo().homedir) {
-  return join(home, 'Library', 'Application Support', 'Hafa TV', 'Supervised')
-}
-
-export function supervisedJournal(home) {
-  const directory = supervisedDirectory(home)
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  return journal(directory)
-}
-
 async function main() {
   // Pipes only. The signed Mac operator is the intended parent.
   if (process.stdin.isTTY || process.stdout.isTTY) throw Error()
   const { local, tv, host, origin, tls } = settings(process.env)
-  const store = supervisedJournal()
+  const store = supervisedJournal(undefined, recoveryBinding(process.env))
   const trial = await fixedRehearsal({ origin, store })
   // No jellyfinLocal option: the served page cannot navigate anywhere.
   // The handler's reports can include the comparison. Nothing from it reaches stdout or stderr.

@@ -1,7 +1,6 @@
-// Offline only. The Mac fixture supplies an immutable session generation, a
-// synchronous validity snapshot and synthetic current-app readings. No launch
-// transport exists. Only page can be passed to gridHandler. Pump operator.tick
-// from the local simulator, and create a fresh host after Stop.
+// One host per verified selection. The Stage B Mac parent owns pairing and
+// the fixed launcher transport, and closes the child on retirement. Native
+// app readings exist only in tests. Only page is exposed to gridHandler.
 import { simulation } from './supervisor.mjs'
 import { jellyfinSession } from './jellyfin-session.mjs'
 

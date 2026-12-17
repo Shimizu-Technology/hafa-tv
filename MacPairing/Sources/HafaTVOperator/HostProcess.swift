@@ -6,16 +6,30 @@ public enum ConfigurationError: Error, Equatable, Sendable {
 }
 
 /// The packaged child's entry file. Each build names exactly one. Only the Stage A
-/// fixed rehearsal selects fixed-rehearsal.mjs. Every other host runs operator.mjs.
-public enum HostEntry: String, Sendable {
+/// fixed rehearsal selects fixed-rehearsal.mjs and only the Stage B Jellyfin operator
+/// selects jellyfin-operator.mjs. Every other host runs operator.mjs.
+public enum HostEntry: String, Sendable, CaseIterable {
     case rehearsal = "operator.mjs"
     case fixedRehearsal = "fixed-rehearsal.mjs"
+    case jellyfin = "jellyfin-operator.mjs"
+
+    /// The complete child environment for this entry. Only Stage B adds the approved
+    /// Jellyfin server and review. Every other entry keeps the original six keys.
+    public var inherited: [String] {
+        switch self {
+        case .rehearsal, .fixedRehearsal: HostConfiguration.inherited
+        case .jellyfin: HostConfiguration.inherited + JellyfinSettings.keys
+        }
+    }
 }
 
 /// Trusted paths come from packaging, never from the operator or the page.
 public struct HostConfiguration: Equatable, Sendable {
     public static let inherited = ["LOCAL", "TV", "NAME", "CERT", "KEY", "HOME"]
     public static let nodeKey = "HafaTVNodePath"
+    /// The verified TV's opaque recovery binding. Supervised entries only, set per session by
+    /// bound(to:). Never inherited, so a value in the app's own environment cannot replace it.
+    public static let bindingKey = "TV_BINDING"
 
     public let node: URL
     public let script: URL
@@ -28,11 +42,13 @@ public struct HostConfiguration: Equatable, Sendable {
         guard script.lastPathComponent == entry.rawValue,
               FileManager.default.isExecutableFile(atPath: node.path) else { throw .invalidPath }
         var selected: [String: String] = [:]
-        for key in Self.inherited {
+        for key in entry.inherited {
             guard let value = environment[key], !value.isEmpty, value.utf8.count <= 4096,
                   !value.utf8.contains(0) else { throw .missingEnvironment }
             selected[key] = value
         }
+        // Checked again here so no caller can hand the Stage B child an unapproved review.
+        if entry == .jellyfin, !JellyfinSettings.valid(selected) { throw .missingEnvironment }
         self.node = node
         self.script = script
         self.environment = selected
@@ -42,6 +58,17 @@ public struct HostConfiguration: Equatable, Sendable {
         self.node = node
         self.script = script
         self.environment = environment
+    }
+
+    /// A copy for one verified TV. Only the two supervised entries accept a binding, and only
+    /// as 64 lowercase hex characters. Anything else returns nil and no child starts.
+    public func bound(to binding: String) -> HostConfiguration? {
+        guard [HostEntry.fixedRehearsal.rawValue, HostEntry.jellyfin.rawValue].contains(script.lastPathComponent),
+              binding.utf8.count == 64,
+              binding.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        var environment = self.environment
+        environment[Self.bindingKey] = binding
+        return HostConfiguration(node: node, script: script, environment: environment)
     }
 
     public static func packaged(bundle: Bundle = .main,

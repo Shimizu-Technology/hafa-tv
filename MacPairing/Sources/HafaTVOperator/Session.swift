@@ -29,6 +29,7 @@ public final class OperatorSession: ObservableObject {
     @Published package private(set) var cleanupFailed = false
 
     private let configuration: HostConfiguration?
+    let signedOutCheck: Bool
     private let open: (HostConfiguration) -> any HostChannel
     private let now: () -> Instant
     private var channel: (any HostChannel)?
@@ -66,6 +67,9 @@ public final class OperatorSession: ObservableObject {
                 now: @escaping () -> Instant = { ContinuousClock.now },
                 launch: (@MainActor @Sendable () async -> LauncherReply)? = nil) {
         self.configuration = configuration
+        signedOutCheck = configuration.map {
+            $0.script.lastPathComponent == HostEntry.jellyfin.rawValue && JellyfinSettings.signedOutCheck($0.environment)
+        } ?? false
         self.open = open
         self.now = now
         self.launcher = launch
@@ -74,8 +78,10 @@ public final class OperatorSession: ObservableObject {
     }
 
     private func freshMachine() -> OperatorMachine {
-        OperatorMachine(supervised: launcher != nil,
-                        separateMatch: configuration?.script.lastPathComponent == HostEntry.fixedRehearsal.rawValue)
+        let entry = configuration?.script.lastPathComponent
+        return OperatorMachine(supervised: launcher != nil,
+                               separateMatch: entry == HostEntry.fixedRehearsal.rawValue,
+                               awaitsActivation: entry == HostEntry.jellyfin.rawValue)
     }
 
     public var isConfigured: Bool { configuration != nil }

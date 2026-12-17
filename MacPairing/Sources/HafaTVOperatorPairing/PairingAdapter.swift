@@ -130,6 +130,11 @@ public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter {
         return { window in await coordinator.openLauncher(on: target, window: window) }
     }
 
+    /// The opaque recovery binding for the TV the operator just verified. Never the identity itself.
+    func recoveryBinding(for tv: InspectedTV) -> String? {
+        try? current(tv).target.recoveryBinding
+    }
+
     private func current(_ tv: InspectedTV) throws -> PairingCandidate {
         guard let inspected, inspected.id == tv.id else { throw PairingFailure.reconfirmDevice }
         return inspected.candidate

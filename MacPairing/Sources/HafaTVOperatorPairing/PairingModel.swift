@@ -17,7 +17,7 @@ public enum PairingNotice: Equatable, Sendable {
     case forgotten, deletionFailed, interruptedVerification, ownerBusy, ownerUnavailable
 }
 
-/// What this build's window says. Copy only: it grants nothing and never reaches the adapter.
+/// The signed Jellyfin mode also requires a separate review for each verified selection.
 public enum PairingPresentation: Equatable, Sendable {
     /// The pairing preview. No launch exists.
     case preview
@@ -25,6 +25,20 @@ public enum PairingPresentation: Equatable, Sendable {
     case fixedRehearsal
     /// A Stage A build whose signature, bundle flag or settings failed. Pairing stays off.
     case fixedRehearsalUnavailable
+    /// Stage B: Start and Relaunch open the fixed launcher page. Choosing Jellyfin opens
+    /// the approved Jellyfin page, which the operator confirms on this Mac.
+    case jellyfin
+    /// A Stage B build whose signature, bundle flag, Jellyfin settings or review failed. Pairing stays off.
+    case jellyfinUnavailable
+
+    /// The operator panel's wording for this build.
+    public var operatorPage: OperatorPage {
+        switch self {
+        case .preview, .fixedRehearsalUnavailable, .jellyfinUnavailable: .simulated
+        case .fixedRehearsal: .fixedPage
+        case .jellyfin: .jellyfin
+        }
+    }
 }
 
 /// The host configuration may read this while the pairing is verified. Address and port only.
@@ -48,6 +62,7 @@ public final class PairingModel: ObservableObject {
     private let makeSession: (PairedEndpoint) -> OperatorSession?
     public let isAuthorized: Bool
     public let presentation: PairingPresentation
+    let signedOutCheck: Bool
     private let adapter: any PairingAdapter
     private var operation: Task<Void, Never>?
     private var generation = 0
@@ -57,7 +72,9 @@ public final class PairingModel: ObservableObject {
     /// `locallyAuthorized` must come from a deliberate local build or operator setting, never a page.
     public init(adapter: any PairingAdapter, locallyAuthorized: Bool = false,
                 presentation: PairingPresentation = .preview,
+                signedOutCheck: Bool = false,
                 makeSession: @escaping (PairedEndpoint) -> OperatorSession? = { _ in nil }) {
+        self.signedOutCheck = signedOutCheck
         self.makeSession = makeSession
         self.adapter = adapter
         self.presentation = presentation
@@ -152,7 +169,15 @@ public final class PairingModel: ObservableObject {
 
     private func verified() {
         step = .verified
-        if let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
+        if presentation != .jellyfin, let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
+    }
+
+    /// Bind the local decision to this inspection and the immutable launch settings.
+    /// Ending the selection retires its only session and discards the approval.
+    func approveJellyfin(for inspection: UUID) {
+        guard presentation == .jellyfin, step == .verified, inspected?.id == inspection,
+              !confirmingForget, rehearsal == nil, let endpoint = pairedEndpoint else { return }
+        rehearsal = makeSession(endpoint) ?? OperatorSession(configuration: nil)
     }
 
     public func requestForget() {

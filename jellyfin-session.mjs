@@ -19,7 +19,10 @@ const blocked = reason => ({ ok: false, reason, message: reasons[reason] })
 // Supply a new review when the selected server, browser, network or client changes.
 function approved(review) {
   return review && ['operatorApproved', 'trustedLan', 'storageReviewed', 'provenanceVerified',
-    'licenseCompatible', 'browserCompatible', 'tvLayoutVerified'].every(k => review[k] === true) &&
+    'licenseCompatible'].every(k => review[k] === true) &&
+    (review.signedOutCheck === true
+      ? review.browserCompatible === false && review.tvLayoutVerified === false
+      : review.signedOutCheck === undefined && review.browserCompatible === true && review.tvLayoutVerified === true) &&
     typeof review.approvedVersion === 'string' && review.approvedVersion.trim().length > 0 &&
     review.approvedVersion === review.observedVersion
 }
@@ -32,37 +35,62 @@ function separateOrigin(launcherOrigin, local) {
   } catch { return false }
 }
 
-// Called only after the static frontend has validated the private server address.
-// No cookies, authentication, redirects, proxy or request body.
-function enabledFlag({ jellyfin, signal }) {
+// Called only after the caller has validated the private server address.
+// One public GET of at most limit bytes. No cookies, authentication, redirects,
+// proxy or request body. Any failure, abort or non-200 status resolves null.
+function publicText({ jellyfin, path, limit, signal, request = get }) {
   return new Promise(resolve => {
-    const request = get({ hostname: jellyfin, port: 8096, path: '/QuickConnect/Enabled',
-      agent: false, signal, headers: { Accept: 'application/json' } }, response => {
-      response.on('error', () => resolve(null))
-      if (response.statusCode !== 200) {
-        response.destroy()
-        return resolve(null)
-      }
-      let data = ''
-      response.setEncoding('latin1')
-      response.on('data', chunk => {
-        if (data.length + chunk.length > 32) {
+    let outgoing
+    try {
+      outgoing = request({ hostname: jellyfin, port: 8096, path,
+        agent: false, signal, headers: { Accept: 'application/json' } }, response => {
+        response.on('error', () => resolve(null))
+        if (response.statusCode !== 200) {
           response.destroy()
           return resolve(null)
         }
-        data += chunk
+        let data = ''
+        response.setEncoding('latin1')
+        response.on('data', chunk => {
+          if (data.length + chunk.length > limit) {
+            response.destroy()
+            return resolve(null)
+          }
+          data += chunk
+        })
+        response.on('end', () => resolve(data))
+        response.on('aborted', () => resolve(null))
+        // A response closed before its end never counts.
+        response.on('close', () => resolve(null))
       })
-      response.on('end', () => resolve(parseFlag(data)))
-      response.on('aborted', () => resolve(null))
-    })
-    request.on('error', () => resolve(null))
+    } catch { return resolve(null) }
+    outgoing.on('error', () => resolve(null))
   })
+}
+
+export function enabledFlag({ jellyfin, signal, request }) {
+  return publicText({ jellyfin, path: '/QuickConnect/Enabled', limit: 32, signal, request })
+    .then(text => text === null ? null : parseFlag(text))
+}
+
+// The server's own public report. It never proves the served client files.
+export function publicVersion({ jellyfin, signal, request }) {
+  return publicText({ jellyfin, path: '/System/Info/Public', limit: 4096, signal, request })
+    .then(text => text === null ? null : parseVersion(text))
 }
 
 export function parseFlag(text) {
   try {
     const value = JSON.parse(text)
     return typeof value === 'boolean' ? value : null
+  } catch { return null }
+}
+
+export function parseVersion(text) {
+  try {
+    const value = JSON.parse(text)
+    return value && typeof value === 'object' && !Array.isArray(value) &&
+      typeof value.Version === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(value.Version) ? value.Version : null
   } catch { return null }
 }
 
@@ -112,7 +140,11 @@ export function jellyfinSession({ local, tv, jellyfin, launcherOrigin, review,
         !separateOrigin(launcherOrigin, local)) return fail('config')
     // trial validates all three private addresses before returning an unbound
     // static-only listener. No URL, port or launch payload comes from the page.
-    try { server = createFrontend({ local, tv, jellyfin, port }) }
+    try {
+      const options = { local, tv, jellyfin, port }
+      if (review.signedOutCheck === true) options.signedOutCheck = true
+      server = createFrontend(options)
+    }
     catch { return fail('config') }
 
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])

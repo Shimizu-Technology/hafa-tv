@@ -35,6 +35,14 @@ public struct Target: Equatable, Sendable, PrivateValue {
     var account: String {
         SHA256.hash(data: Data("vizio:\(stableID)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
+
+    /// Ties an unresolved supervised launch to this TV across address changes, Forget and restart.
+    /// Opaque and domain-separated: never the identity itself and never equal to the Keychain account.
+    /// The NUL separators cannot occur in a stable ID.
+    public var recoveryBinding: String {
+        SHA256.hash(data: Data("hafa-tv.supervised-recovery.v1\u{0}vizio\u{0}\(stableID)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 public struct PairingToken: Sendable, PrivateValue {

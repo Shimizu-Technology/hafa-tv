@@ -120,7 +120,7 @@ The integrated test runs the Swift operator session and Node child over private 
 
 After a signed choice, the host sends `confirmingJellyfin`. The local operator must explicitly send `confirmJellyfin` for that revision. The host accepts it only for the pending attempt and strictly before ten seconds from simulated dispatch. The Mac countdown starts on receipt and may lag the host. A late response leaves a warning. Acknowledgment clears the warning and requires a separate action to open another screen.
 
-Only the test fixture selects this integrated path. The packaged operator continues to use the standalone rehearsal. A simulated confirmation gives no credit for a physical launch, sign-in or playback.
+The ordinary packaged operator stays in rehearsal mode. The [separate Stage B build](JELLYFIN.md) uses the supervised handoff. A simulated confirmation gives no credit for a physical launch, sign-in or playback.
 
 Match and Confirm wait for the journal write before publishing success. During that delay, the viewer can keep the session alive but cannot submit a tile. A failed final write ends the session and leaves the previous pending record for recovery. If an opening fails before dispatch and cleanup succeeds, use Relaunch to make a new attempt. Even when the screen still says Session ended, each attempt consumes its own revision.
 
@@ -142,4 +142,4 @@ Before invoking the callback, the Mac may end the private pipe with `stopBeforeL
 
 If the fixture proves nothing was sent, `launchNotSent` retires the page immediately. Node waits for the journal to clear before offering a manual Relaunch. A timely non-dispatch report can finish saving after the deadline without extending the time to launch or Match. If delivery is uncertain, the Mac stops the child without sending a result. Stop, a lost pipe or an expired deadline while the result is pending leaves a warning. Acknowledging it never starts a new attempt.
 
-The packaged rehearsal uses no launcher callback. These tests use synthetic replies and give no evidence of a TV launch.
+The ordinary rehearsal uses no launcher callback. These tests use synthetic replies and give no evidence of a TV launch.

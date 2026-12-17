@@ -3,14 +3,17 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { basename, isAbsolute } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { fixedRehearsal, supervisedJournal } from '../../../../fixed-rehearsal.mjs'
+import { fixedRehearsal } from '../../../../fixed-rehearsal.mjs'
+import { supervisedJournal } from '../../../../journal.mjs'
 import { channel } from '../../../../operator.mjs'
 
-const { HOME, TV, NAME } = process.env
+const { HOME, TV, NAME, TV_BINDING } = process.env
 assert(isAbsolute(HOME) && /^hafatv-fixed-rehearsal-[0-9a-f-]{36}$/i.test(basename(HOME)))
 assert(TV === '192.0.2.21' && NAME === 'launcher.example.test')
+// The opaque binding the signed parent derived for the verified TV.
+assert(/^[0-9a-f]{64}$/.test(TV_BINDING))
 const origin = 'https://' + NAME + ':8754'
-const store = supervisedJournal(HOME)
+const store = supervisedJournal(HOME, TV_BINDING)
 const trial = await fixedRehearsal({ origin, store })
 const output = new PassThrough()
 const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })

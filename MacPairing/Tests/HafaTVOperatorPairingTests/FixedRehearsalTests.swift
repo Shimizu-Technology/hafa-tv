@@ -164,7 +164,8 @@ private func drain() async throws {
     let configuration = try #require(rig.hosts.configurations.last)
     #expect(configuration.script.lastPathComponent == "fixed-rehearsal.mjs")
     #expect(configuration.environment["TV"] == alphaTV.address && configuration.environment["NAME"] == fixedName)
-    #expect(Set(configuration.environment.keys) == Set(HostConfiguration.inherited))
+    #expect(Set(configuration.environment.keys) == Set(HostConfiguration.inherited + [HostConfiguration.bindingKey]))
+    #expect(configuration.environment[HostConfiguration.bindingKey] == alpha.recoveryBinding)
     #expect(rig.tv.targets == [alpha] && rig.tv.launchers == [fixedLauncher])
     #expect(Copy(session: session, fixedPage: true).headline == "Opening the launcher on the TV")
     #expect(Copy(session: session).headline == "Simulating a launcher request")
@@ -526,6 +527,7 @@ private final class FixedAdapter: FixedLaunchAdapter {
     let coordinator: PairingCoordinator
     private let store = FixedStore()
     var identities: [Int: Target] = [alphaTV.id: alpha, betaTV.id: beta]
+    var firstTV = alphaTV
     var connects: Target?
     private var inspected: (id: UUID, target: Target)?
 
@@ -550,7 +552,7 @@ private final class FixedAdapter: FixedLaunchAdapter {
 
     func search() async throws -> [DiscoveredTV] {
         inspected = nil
-        return [alphaTV, betaTV]
+        return [firstTV, betaTV]
     }
 
     func inspect(_ found: DiscoveredTV) async throws -> InspectedTV {
@@ -586,6 +588,10 @@ private final class FixedAdapter: FixedLaunchAdapter {
         guard let target = try? current(selected) else { return nil }
         let coordinator = coordinator
         return { window in await coordinator.openLauncher(on: target, window: window) }
+    }
+
+    func recoveryBinding(for selected: InspectedTV) -> String? {
+        try? current(selected).recoveryBinding
     }
 
     private func current(_ selected: InspectedTV) throws -> Target {
@@ -656,13 +662,13 @@ private final class Rig {
     let hosts: Hosts
     let model: PairingModel
 
-    init() throws {
+    init(settings: [String: String] = fixedSettings) throws {
         let tv = FakeTV(), hosts = Hosts(), clock = FixedClock()
         let adapter = try FixedAdapter(tv: tv)
         let files = try FixtureFiles()
         guard let setup = FixedRehearsalSetup(flag: true, signed: { true }, node: syntheticNode,
                                               script: URL(fileURLWithPath: files.fixed),
-                                              environment: fixedSettings) else {
+                                              environment: settings) else {
             files.remove()
             throw FixedTimeout.setup
         }
@@ -791,4 +797,130 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     #expect(host.sent == ["start", "stopBeforeLaunch"])
     #expect(rig.tv.targets.isEmpty && rig.adapter.stored(alpha) == .credential)
     await rig.model.stop()
+}
+
+// MARK: Recovery binding
+
+@Test func recoveryBindingIsOpaqueDomainSeparatedAndFollowsOnlyTheIdentity() throws {
+    let binding = alpha.recoveryBinding
+    #expect(binding.utf8.count == 64 && binding.allSatisfy { "0123456789abcdef".contains($0) })
+    #expect(binding != beta.recoveryBinding && binding != alpha.account && !binding.contains(alpha.stableID))
+    // The address is never part of it. A rotated certificate keeps it but is refused before any session.
+    #expect(binding == rotatedAlpha.recoveryBinding)
+}
+
+@Test func onlySupervisedEntriesTakeAWellFormedBindingAndNeverInheritOne() throws {
+    let files = try FixtureFiles()
+    defer { files.remove() }
+    var inherited = fixedSettings
+    inherited[HostConfiguration.bindingKey] = beta.recoveryBinding
+    let fixed = try HostConfiguration(node: syntheticNode, script: files.fixed, from: inherited, entry: .fixedRehearsal)
+    #expect(fixed.environment[HostConfiguration.bindingKey] == nil)
+    let bound = try #require(fixed.bound(to: alpha.recoveryBinding))
+    #expect(bound.environment[HostConfiguration.bindingKey] == alpha.recoveryBinding)
+    #expect(Set(bound.environment.keys) == Set(HostConfiguration.inherited + [HostConfiguration.bindingKey]))
+    let ordinary = try HostConfiguration(node: syntheticNode, script: files.ordinary, from: fixedSettings)
+    #expect(ordinary.bound(to: alpha.recoveryBinding) == nil)
+    for bad in ["", alpha.recoveryBinding.uppercased(), String(alpha.recoveryBinding.dropLast()),
+                alpha.recoveryBinding + "0", alpha.stableID, alpha.account + " "] {
+        #expect(fixed.bound(to: bad) == nil, "\(bad.count)")
+    }
+    let setup = try #require(FixedRehearsalSetup(flag: true, signed: { true }, node: syntheticNode,
+                                                 script: URL(fileURLWithPath: files.fixed), environment: inherited))
+    #expect(setup.settings[HostConfiguration.bindingKey] == nil)
+}
+
+@Test @MainActor func eachVerifiedSessionCarriesOnlyItsOwnTVBinding() async throws {
+    var inherited = fixedSettings
+    inherited[HostConfiguration.bindingKey] = beta.recoveryBinding
+    let rig = try Rig(settings: inherited)
+    defer { rig.files.remove() }
+    let first = try await rig.verify(alphaTV.id)
+    _ = try await rig.pending(first)
+    #expect(rig.hosts.configurations.last?.environment[HostConfiguration.bindingKey] == alpha.recoveryBinding)
+    await rig.model.stop()
+
+    // The same TV at a changed address keeps its binding. The address only reaches TV.
+    let moved = DiscoveredTV(id: alphaTV.id, address: "192.0.2.23", port: 7345)
+    rig.adapter.firstTV = moved
+    let again = try await rig.verify(moved.id)
+    _ = try await rig.pending(again)
+    #expect(rig.hosts.configurations.last?.environment["TV"] == moved.address)
+    #expect(rig.hosts.configurations.last?.environment[HostConfiguration.bindingKey] == alpha.recoveryBinding)
+    await rig.model.stop()
+
+    let other = try await rig.verify(betaTV.id)
+    _ = try await rig.pending(other)
+    #expect(rig.hosts.configurations.last?.environment[HostConfiguration.bindingKey] == beta.recoveryBinding)
+    await rig.model.stop()
+    #expect(rig.hosts.configurations.count == 3)
+    // No identity or Keychain account ever reaches a child.
+    for configuration in rig.hosts.configurations {
+        for value in configuration.environment.values {
+            for target in [alpha, beta] {
+                #expect(!value.contains(target.stableID) && value != target.account)
+            }
+        }
+    }
+}
+
+@Test @MainActor func anotherTVsWarningOffersNoAcknowledgmentAndSaysWhatToDo() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(betaTV.id)
+    session.perform(.start)
+    let host = try #require(rig.hosts.all.last)
+    host.emit(#"{"revision":0,"state":"warning","set":"other"}"#)
+    try await waitUntil { session.machine.state == .warning }
+    #expect(session.notice == .recoveredWarning && session.machine.event?.set == .other)
+    for action in [OperatorAction.start, .relaunch, .match, .confirmJellyfin, .acknowledge] {
+        #expect(!session.allows(action))
+    }
+    #expect(session.allows(.stop))
+    session.perform(.acknowledge)
+    try await drain()
+    #expect(host.sent.isEmpty)
+    for page in [OperatorPage.fixedPage, .jellyfin] {
+        let copy = Copy(session: session, page: page)
+        #expect(copy.headline == "Unconfirmed result on another TV")
+        for phrase in ["Checking this TV cannot clear it", "may still arrive", "select the TV that had the opening",
+                       "Pair it again if it was forgotten"] {
+            #expect(copy.detail.contains(phrase), "\(phrase)")
+        }
+    }
+    await rig.model.stop()
+    #expect(rig.tv.targets.isEmpty && host.sent == ["stop"])
+}
+
+@Test @MainActor func anUnknownTVWarningNeedsTheExplicitOriginalTVAcknowledgment() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    session.perform(.start)
+    let host = try #require(rig.hosts.all.last)
+    host.emit(#"{"revision":0,"state":"warning","set":"unknown"}"#)
+    try await waitUntil { session.machine.state == .warning }
+    #expect(!session.allows(.start) && !session.allows(.relaunch) && session.allows(.acknowledge))
+    let copy = Copy(session: session, page: .fixedPage)
+    #expect(copy.headline == "Unconfirmed result, TV unknown")
+    #expect(copy.detail.contains("Check the TV that had the earlier opening") && copy.detail.contains("may still arrive"))
+    session.perform(.acknowledge)
+    try await waitUntil { host.sent == ["acknowledge"] }
+    host.emit(#"{"revision":1,"state":"acknowledged"}"#)
+    try await waitUntil { session.machine.state == .acknowledged }
+    // Acknowledgment sent nothing to the TV. Only a separate Start can open the launcher.
+    #expect(rig.tv.targets.isEmpty && session.allows(.start))
+    await rig.model.stop()
+}
+
+@Test func supervisedAcknowledgmentNamesTheOriginalTVAndLateArrival() {
+    for set in [WarningSet.selected, .unknown] {
+        #expect(Copy.acknowledgmentDetail(set).contains("may still arrive later"))
+        #expect(Copy.acknowledgmentDetail(set).contains("no new request"))
+    }
+    #expect(Copy.acknowledgeLabel(.selected).contains("this TV, which had the opening"))
+    #expect(Copy.acknowledgeLabel(.unknown).contains("the TV that had the earlier opening"))
+    // The original rehearsal keeps its wording.
+    #expect(Copy.acknowledgeLabel(nil) == "I checked the TV · Acknowledge")
+    #expect(Copy.acknowledgmentDetail(nil) == Copy.acknowledgment)
 }
