@@ -369,7 +369,8 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     }
     #expect(session.allows(.stop))
     let failed = Copy(session: session, page: .jellyfin)
-    for phrase in ["Quick Connect", "approved version", "Stop", "Never change server settings"] {
+    for phrase in ["Quick Connect", "approved version", "Stop", "Never change server settings",
+                   "saved warning", "original TV", "approved session"] {
         #expect(failed.detail.contains(phrase), "\(phrase)")
     }
     await rig.model.stop()

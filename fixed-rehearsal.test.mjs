@@ -774,3 +774,35 @@ test('Stage A: legacy and corrupt records stay an unknown TV until the original 
     assert.equal(await savedIn(home), null)
   }
 })
+
+test('a deadline crossed while publishing the first comparison keeps the same TV warning', async t => {
+  const home = await scratch(t)
+  // Sweep the clock reads inside snapshot, including between proof and comparison arming.
+  let crossed = false
+  for (let boundary = 0; boundary < 24; boundary++) {
+    let remaining = Infinity
+    const trial = await fixedRehearsal({ origin, store: supervisedJournal(home, TV_A),
+      now: () => remaining-- > 0 ? 0 : 10000 })
+    try {
+      await trial.line('start')
+      assert.equal(trial.snapshot().state, 'launchPending')
+      assert(trial.grantLaunch())
+      await trial.line('launchAccepted')
+      await viewer(trial.page).submit('focus')
+      remaining = boundary
+      const first = trial.snapshot()
+      if (first.state === 'warning') {
+        crossed = true
+        assert.deepEqual(first, { state: 'warning', set: 'this' })
+        assert.deepEqual(trial.snapshot(), first)
+      }
+      remaining = 0
+      if (trial.snapshot().state === 'comparing') break
+    } finally {
+      await trial.close()
+    }
+    const clear = await fixedRehearsal({ origin, store: supervisedJournal(home, TV_A) })
+    try { assert(await clear.line('acknowledge')) } finally { await clear.close() }
+  }
+  assert(crossed)
+})

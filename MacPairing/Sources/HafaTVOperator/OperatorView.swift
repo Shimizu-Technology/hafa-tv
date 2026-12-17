@@ -473,17 +473,17 @@ struct NoticeRow: View {
     private static func jellyfin(_ notice: Notice) -> String? {
         switch notice {
         case .notConfigured:
-            "This Mac could not prepare the Jellyfin host for this TV, so Start is unavailable. Choose Stop and disconnect, check the approved settings, then reopen the app."
+            "This Mac could not prepare the Jellyfin host for this TV, so Start is unavailable. Choose Stop and disconnect, check the approved settings and verify this TV again."
         case .unavailable:
             "The host did not become ready. Nothing was sent to the TV. Check that the Jellyfin server is on, then press Start."
         case .stopped:
             "Stopped. Every trial listener on this Mac is closed. Jellyfin was not signed out."
         case .hostExited:
-            "The host closed, so Jellyfin from this Mac stopped. Press Home on the remote. Any saved warning appears on the next Start."
+            "The host closed, so Jellyfin from this Mac stopped. Press Home on the remote. Saved warnings appear after the server checks pass."
         case .cleanupTimeout:
-            "The host took too long to confirm the journal update. The trial stopped. Check for a saved warning on the next Start."
+            "The host took too long to confirm the journal update. The trial stopped. Check for a saved warning after the server checks pass."
         case .launchUnresolved:
-            "Opening unconfirmed. The trial stopped. Press Start to check for a saved warning. If one appears, acknowledge it before starting again."
+            "Opening unconfirmed. The trial stopped. Start checks the server before showing any saved warning. Check the original TV before acknowledging."
         default:
             nil
         }
@@ -750,7 +750,7 @@ struct Copy {
                     "The old launcher can no longer submit choices. Jellyfin from this Mac keeps working while the host runs. Press Home on the remote, then Relaunch for a fresh launcher.")
         case (_, .failed?):
             return ("xmark.octagon", .red, "The Jellyfin host reported a problem",
-                    "Nothing more is sent to the TV. Press Home on the remote, then press Stop. Before starting again, check that the Jellyfin server is on, reports the approved version and has Quick Connect enabled, and that this Mac's approved settings still apply. If Quick Connect is off, stop and report it. Never change server settings to continue.")
+                    "Press Home, then Stop. Check that Jellyfin is on, reports the approved version and has Quick Connect enabled. Never change server settings to continue. A saved warning may still be pending. To review it without Jellyfin, use the updated fixed rehearsal on the original TV during an approved session.")
         default:
             return fixedPage(session)
         }

@@ -93,7 +93,11 @@ export async function fixedRehearsal({ origin, store, now }) {
       }
       const comparison = page.comparison()
       if (!comparison) return { state: 'waiting' }
-      if (!operator.beginComparison(attempt.id)) return { state: 'warning' }
+      if (!operator.beginComparison(attempt.id)) {
+        // The deadline can pass after status() but before the comparison is armed.
+        const warning = operator.status().warning
+        return warning ? warningState(warning) : { state: 'waiting' }
+      }
       return { state: 'comparing', comparison }
     }
     if (status.session || attempt) return { state: 'active' }
