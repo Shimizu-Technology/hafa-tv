@@ -62,6 +62,7 @@ public final class PairingModel: ObservableObject {
     private let makeSession: (PairedEndpoint) -> OperatorSession?
     public let isAuthorized: Bool
     public let presentation: PairingPresentation
+    let signedOutCheck: Bool
     private let adapter: any PairingAdapter
     private var operation: Task<Void, Never>?
     private var generation = 0
@@ -71,7 +72,9 @@ public final class PairingModel: ObservableObject {
     /// `locallyAuthorized` must come from a deliberate local build or operator setting, never a page.
     public init(adapter: any PairingAdapter, locallyAuthorized: Bool = false,
                 presentation: PairingPresentation = .preview,
+                signedOutCheck: Bool = false,
                 makeSession: @escaping (PairedEndpoint) -> OperatorSession? = { _ in nil }) {
+        self.signedOutCheck = signedOutCheck
         self.makeSession = makeSession
         self.adapter = adapter
         self.presentation = presentation

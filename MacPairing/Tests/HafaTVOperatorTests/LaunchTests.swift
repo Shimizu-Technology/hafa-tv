@@ -289,17 +289,25 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
 @MainActor @Test func stopInvalidatesSynchronouslyAndJoinsTheLauncher() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
+    let earliestTimeout = ContinuousClock.now + .seconds(1)
     session.perform(.stop)
     #expect(session.phase == .stopping && host.sent.last == "{\"action\":\"stop\",\"revision\":1}\n")
     #expect(!session.allows(.start) && !session.allows(.stop))
     try await settle { host.closed == 1 }
-    try await drain()
-    // The child is closed but the launcher has not returned. No new launch can start yet.
-    #expect(session.phase == .stopping)
+    // A busy main actor can resume here after the real one-second grace period.
+    // An early close is still a failure. In either state Start must stay locked.
+    let phase = session.phase
+    if phase == .stopped {
+        #expect(ContinuousClock.now >= earliestTimeout && session.notice == .launcherStuck)
+    } else {
+        #expect(phase == .stopping)
+    }
+    #expect(!session.allows(.start))
     session.perform(.start)
-    #expect(session.phase == .stopping)
+    #expect(session.phase == phase)
     launcher.reply(.accepted)
     await session.stop()
+    try await settle { session.allows(.start) }
     #expect(session.phase == .stopped && session.notice == .launchUnresolved)
     #expect(!host.sent.contains { reports.contains(where: $0.contains) } && launcher.calls == 1)
 }

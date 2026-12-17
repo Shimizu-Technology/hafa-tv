@@ -30,7 +30,12 @@ public struct OperatorView: View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let now = ContinuousClock.now
             VStack(alignment: .leading, spacing: 20) {
-                RehearsalBanner(page: page)
+                if session.signedOutCheck {
+                    Label("Signed-out check only · Do not sign in or start Quick Connect", systemImage: "shield")
+                        .font(.headline)
+                } else {
+                    RehearsalBanner(page: page)
+                }
                 StatusCard(copy: Copy(session: session, page: page))
                 if session.machine.state == .comparing, let comparison = session.machine.event?.comparison {
                     ComparisonPanel(comparison: comparison,
@@ -39,7 +44,7 @@ public struct OperatorView: View {
                                     mismatch: { stop() })
                 }
                 if session.machine.state == .confirmingJellyfin {
-                    JellyfinConfirmationPanel(live: page == .jellyfin,
+                    JellyfinConfirmationPanel(live: page == .jellyfin, check: session.signedOutCheck,
                                               canConfirm: session.allows(.confirmJellyfin),
                                               canStop: session.allows(.stop),
                                               confirm: { session.perform(.confirmJellyfin) },
@@ -57,7 +62,7 @@ public struct OperatorView: View {
                 }
                 Spacer(minLength: 0)
                 actions
-                if page == .jellyfin {
+                if page == .jellyfin && !session.signedOutCheck {
                     JellyfinGuidance()
                 }
                 Text(page == .jellyfin
@@ -280,6 +285,7 @@ private struct ComparisonPanel: View {
 struct JellyfinConfirmationPanel: View {
     /// Stage B: Jellyfin really opens on the TV. Otherwise the attempt is simulated.
     let live: Bool
+    var check = false
     let canConfirm: Bool
     let canStop: Bool
     let confirm: () -> Void
@@ -304,7 +310,10 @@ struct JellyfinConfirmationPanel: View {
     }
 
     var body: some View {
-        let copy = Self.text(live: live)
+        let copy = check ? Wording(title: "Signed-out TV layout visible?",
+            detail: "Require the public server check to pass and the signed-out TV layout to appear. Stop on any warning or retained account.",
+            label: "Confirm signed-out layout", hint: "Confirms this view only. No sign-in or approval is granted.",
+            stop: "Not showing · Stop") : Self.text(live: live)
         VStack(alignment: .leading, spacing: 16) {
             Label(copy.title, systemImage: "tv")
                 .font(.headline)
@@ -508,6 +517,18 @@ struct Copy {
             (symbol, tint, headline, detail) = ("exclamationmark.triangle", .orange, "Host unavailable",
                 "This Mac could not prepare the host. No request was sent.")
             return
+        }
+        if session.signedOutCheck && session.phase == .running {
+            switch session.machine.state {
+            case .confirmingJellyfin:
+                (symbol, tint, headline, detail) = ("eye", .accentColor, "Check the selected TV", "Do not enter any account information.")
+                return
+            case .confirmedJellyfin:
+                (symbol, tint, headline, detail) = ("checkmark.circle", .green, "Signed-out view confirmed",
+                    "Press Home, then stop the check. Sign-in requires separate approval and a fresh app launch.")
+                return
+            default: break
+            }
         }
         let specific: (String, Color, String, String)? = switch page {
         case .simulated: nil

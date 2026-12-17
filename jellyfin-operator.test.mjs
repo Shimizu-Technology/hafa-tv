@@ -1,4 +1,6 @@
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { checkPolicy, checkHead } from './jellyfin.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
@@ -19,7 +21,7 @@ const NAME = 'launcher.example.test'
 const host = NAME + ':8754'
 const origin = 'https://' + host
 const fixed = 'http://' + LOCAL + ':8753/web/index.html'
-const review = { operatorApproved: true, trustedLan: true, storageReviewed: true, provenanceVerified: true,
+const review = { launcherHost: NAME, frontendAddress: LOCAL, serverAddress: JELLYFIN, operatorApproved: true, trustedLan: true, storageReviewed: true, provenanceVerified: true,
   licenseCompatible: true, browserCompatible: true, tvLayoutVerified: true, approvedVersion: '10.11.6' }
 const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
 const settle = () => new Promise(setImmediate)
@@ -93,7 +95,8 @@ async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJour
       return true
     }),
     createFrontend(options) {
-      assert.deepEqual(options, { local: LOCAL, tv: TV, jellyfin: JELLYFIN, port: 8753 })
+      assert.deepEqual(options, { local: LOCAL, tv: TV, jellyfin: JELLYFIN, port: 8753,
+        ...(env.JELLYFIN_REVIEW && JSON.parse(env.JELLYFIN_REVIEW).signedOutCheck ? { signedOutCheck: true } : {}) })
       calls.push('frontend')
       return frontend
     },
@@ -175,7 +178,7 @@ test('review: exact keys, literal true flags and the approved version only', () 
     '{"trustedLan":false,' + JSON.stringify(review).slice(1),
     '{"trustedL\\u0061n":false,' + JSON.stringify(review).slice(1),
     JSON.stringify(review) + ' '.repeat(1024)]
-  for (const key of Object.keys(review).filter(key => key !== 'approvedVersion')) {
+  for (const key of Object.keys(review).filter(key => typeof review[key] === 'boolean')) {
     const { [key]: _, ...missing } = review
     variants.push(JSON.stringify(missing), JSON.stringify({ ...review, [key]: false }),
       JSON.stringify({ ...review, [key]: 'true' }), JSON.stringify({ ...review, [key]: 1 }))
@@ -192,7 +195,7 @@ test('settings: private distinct Jellyfin server, valid review and the six inher
   for (const overrides of [{ JELLYFIN: undefined }, { JELLYFIN: '' }, { JELLYFIN: '192.0.2.30' },
     { JELLYFIN: TV }, { JELLYFIN: JELLYFIN + ':8096' }, { JELLYFIN: 'jellyfin.example.test' },
     { JELLYFIN_REVIEW: undefined }, { JELLYFIN_REVIEW: JSON.stringify({ ...review, trustedLan: false }) },
-    { NAME: 'localhost' }, { TV: LOCAL }, { CERT: join(dir, 'missing.pem') }]) {
+    { NAME: 'localhost' }, { NAME: 'other.example.test' }, { LOCAL: stranger }, { JELLYFIN: stranger }, { TV: LOCAL }, { CERT: join(dir, 'missing.pem') }]) {
     assert.throws(() => jellyfinSettings(environment(dir, overrides)), Error, JSON.stringify(overrides))
   }
 })
@@ -533,3 +536,49 @@ for (const timeout of [false, true]) {
     await next.operator.done
   })
 }
+
+test('signed-out check requires separate consent, never claims browser or layout approval', async t => {
+  const check = { ...review, signedOutCheck: true, browserCompatible: false, tvLayoutVerified: false }
+  for (const patch of [{ signedOutCheck: false }, { signedOutCheck: undefined }, { trustedLan: false },
+    { browserCompatible: true }, { tvLayoutVerified: true }, { operatorApproved: false }]) {
+    assert.equal(parseReview(JSON.stringify({ ...check, ...patch })), null)
+  }
+  assert.equal(parseReview('{"signedOutCheck":false,' + JSON.stringify(check).slice(1)), null)
+  const f = await fixture(t, { env: { JELLYFIN_REVIEW: JSON.stringify(check) } })
+  await f.started()
+  const page = await activate(f)
+  page.press()
+  await until(() => page.navigation.length > 0)
+  assert.deepEqual(page.navigation, [fixed])
+  f.input.end()
+  assert.equal(await f.operator.done, 0)
+})
+
+test('signed-out view blocks commands and checks only the public version without credentials', async () => {
+  const origin = 'http://' + JELLYFIN + ':8096'
+  const policy = checkPolicy(JELLYFIN).split('; ')
+  assert(policy.includes("default-src 'none'") && policy.includes("form-action 'none'"))
+  assert(policy.includes("connect-src 'self' " + origin + '/System/Info/Public ' + origin + '/QuickConnect/Enabled'))
+  for (const version of [APPROVED_VERSION, '10.11.7']) {
+    const label = { style: {} }, handlers = new Map(), reads = []
+    runInNewContext(checkHead(JELLYFIN).slice(8, -9), {
+      window: { addEventListener: (type, fn) => handlers.set(type, fn) },
+      document: { createElement: () => label, body: { appendChild() {} } },
+      fetch: async (url, options) => {
+        reads.push([url, { ...options }])
+        return { ok: true, json: async () => ({ Version: version }) }
+      }
+    })
+    handlers.get('DOMContentLoaded')()
+    await settle()
+    assert.deepEqual(reads, [[origin + '/System/Info/Public', {
+      credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer'
+    }]])
+    assert.match(label.textContent, version === APPROVED_VERSION ? /Verify signed-out TV layout/ : /failed/)
+    for (const type of ['submit', 'click', 'keydown']) {
+      let blocked = 0
+      handlers.get(type)({ preventDefault() { blocked++ }, stopImmediatePropagation() { blocked++ } })
+      assert.equal(blocked, 2)
+    }
+  }
+})

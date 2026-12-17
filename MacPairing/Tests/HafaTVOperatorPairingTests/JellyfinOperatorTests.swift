@@ -15,7 +15,7 @@ private let fixedLauncher = try! FixedLauncher(host: launcherName)
 private let alphaTV = DiscoveredTV(id: 0, address: "192.0.2.31", port: 7345)
 private let betaTV = DiscoveredTV(id: 1, address: "192.0.2.32", port: 7345)
 private let syntheticNode = "/usr/bin/true"
-private let approvedReview = #"{"approvedVersion":"10.11.6","browserCompatible":true,"licenseCompatible":true,"operatorApproved":true,"provenanceVerified":true,"storageReviewed":true,"trustedLan":true,"tvLayoutVerified":true}"#
+private let approvedReview = #"{"launcherHost":"launcher.example.test","frontendAddress":"192.0.2.10","serverAddress":"10.0.0.40","approvedVersion":"10.11.6","browserCompatible":true,"licenseCompatible":true,"operatorApproved":true,"provenanceVerified":true,"storageReviewed":true,"trustedLan":true,"tvLayoutVerified":true}"#
 /// TV here must never reach the child. Only the verified endpoint supplies it.
 private let stageB = [
     "LOCAL": "192.0.2.10", "TV": "198.51.100.77", "NAME": launcherName,
@@ -621,6 +621,9 @@ private final class Rig {
     var environment = stageB
     environment["LOCAL"] = "10.0.0.10"
     environment["JELLYFIN"] = "10.0.0.30"
+    environment["JELLYFIN_REVIEW"] = approvedReview
+        .replacingOccurrences(of: "192.0.2.10", with: "10.0.0.10")
+        .replacingOccurrences(of: "10.0.0.40", with: "10.0.0.30")
     environment["HOME"] = home.path
     let config = try #require(setup(node: node, script: script, environment: environment))
     let tv = FakeTV(), clock = ManualClock()

@@ -10,6 +10,9 @@ private let flags = JellyfinSettings.reviewFlags
 private func review(_ overrides: [String: String] = [:], drop: String? = nil) -> String {
     var fields: [String: String] = Dictionary(uniqueKeysWithValues: flags.map { ($0, "true") })
     fields["approvedVersion"] = "\"10.11.6\""
+    fields["launcherHost"] = "\"launcher.example.test\""
+    fields["frontendAddress"] = "\"192.0.2.10\""
+    fields["serverAddress"] = "\"10.0.0.40\""
     for (key, value) in overrides { fields[key] = value }
     if let drop { fields[drop] = nil }
     let body = fields.keys.sorted().map { "\"\($0)\":\(fields[$0]!)" }.joined(separator: ",")
@@ -85,7 +88,12 @@ private struct Entries {
 }
 
 @Test func bothSettingsAreRequiredAndNeitherIsDefaulted() {
-    let both = ["JELLYFIN": "10.0.0.40", "JELLYFIN_REVIEW": approved]
+    let both = synthetic
+    for key in ["LOCAL", "NAME", "JELLYFIN"] {
+        var changed = both
+        changed[key] = key == "NAME" ? "other.example.test" : "10.0.0.99"
+        #expect(!JellyfinSettings.valid(changed))
+    }
     #expect(JellyfinSettings.valid(both))
     #expect(!JellyfinSettings.valid([:]))
     #expect(!JellyfinSettings.valid(["JELLYFIN": "10.0.0.40"]))
@@ -190,4 +198,22 @@ private struct Entries {
         #expect(guidance.contains(phrase), "\(phrase)")
     }
     #expect(!guidance.localizedCaseInsensitiveContains("simulat"))
+}
+
+@Test @MainActor func signedOutCheckCannotApproveThePlaybackReview() {
+    var environment = synthetic
+    let options = ["signedOutCheck": "true", "browserCompatible": "false", "tvLayoutVerified": "false"]
+    environment["JELLYFIN_REVIEW"] = review(options)
+    #expect(JellyfinSettings.valid(environment))
+    #expect(JellyfinSettings.signedOutCheck(environment))
+    #expect(!JellyfinSettings.approvedReview(review(options)))
+    let session = OperatorSession(configuration: HostConfiguration(node: URL(fileURLWithPath: "/usr/bin/true"),
+        script: URL(fileURLWithPath: "/synthetic/jellyfin-operator.mjs"), environment: environment))
+    #expect(session.signedOutCheck)
+    for key in options.keys {
+        var invalid = options
+        invalid[key] = key == "signedOutCheck" ? "false" : "true"
+        environment["JELLYFIN_REVIEW"] = review(invalid)
+        #expect(!JellyfinSettings.valid(environment))
+    }
 }

@@ -81,3 +81,38 @@ test('card motion changes leave focus visible and player styles alone', () => {
   assert.match(page, /:focus > .cardBox[^}]*outline: 0.2em solid white/)
   assert.doesNotMatch(page, /video|player|keydown|setInterval/)
 })
+
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+
+test('only the signed-out listener restricts the actual served client before its scripts run', async () => {
+  const local = '10.0.0.10', tv = '10.0.0.20', jellyfin = '10.0.0.30'
+  for (const signedOutCheck of [true, false]) {
+    const server = trial({ local, tv, jellyfin, signedOutCheck }, (options, respond) => {
+      assert.equal(options.path, '/web/index.html')
+      const upstream = new PassThrough()
+      upstream.statusCode = 200
+      upstream.headers = { 'content-type': 'text/html' }
+      respond(upstream)
+      upstream.end('<head><script src="client.js"></script></head>')
+      return new PassThrough()
+    })
+    const res = new EventEmitter()
+    let policy
+    res.writeHead = (code, headers) => {
+      assert.equal(code, 200)
+      policy = headers['Content-Security-Policy']
+    }
+    const body = new Promise(resolve => { res.end = resolve })
+    server.emit('request', { method: 'GET', socket: { remoteAddress: tv },
+      headers: { host: local + ':8753' }, url: '/web/index.html' }, res)
+    const html = await body
+    assert.equal(server.listening, false)
+    assert.match(html, /setItem\('layout','tv'\)/)
+    assert.equal(html.includes('Signed-out check only'), signedOutCheck)
+    if (signedOutCheck) {
+      assert.match(policy, /default-src 'none'/)
+      assert(html.indexOf('Signed-out check only') < html.indexOf('client.js'))
+    } else assert.equal(policy, undefined)
+  }
+})

@@ -22,8 +22,11 @@ selects this host. The regular operator and Stage A cannot select it.
 
 The operator supplies the existing LOCAL, NAME, CERT and KEY settings along
 with JELLYFIN (private IPv4 only) and JELLYFIN_REVIEW (one JSON object).
-No values are bundled. The object must have exactly the following fields.
+No values are bundled. The playback review must have exactly these fields.
 
+- `launcherHost`, `frontendAddress` and `serverAddress` are the reviewed
+  values of `NAME`, `LOCAL` and `JELLYFIN`. Changing any of them requires
+  a new review. The operator checks the network and browser in person.
 - `approvedVersion` is the string `10.11.6`. The child checks the public server
   version and Quick Connect availability before offering any opening.
 - `provenanceVerified` and `licenseCompatible` cover the installed web files,
@@ -39,7 +42,38 @@ decision to proceed. Recheck after any client, TV, server or network change.
 Keep the review and household settings outside the repository. Stop at a
 browser warning. Neither the launcher nor the Mac may handle login or media.
 
+## Signed-out compatibility check
+
+Get separate permission for this check. Start with a signed-out TV. If you
+cannot verify that, stop. Use the same signed Stage B app, launcher name,
+Mac LAN IPv4 address, reviewed client and Jellyfin server intended for the trial.
+Set `signedOutCheck` to true and both `browserCompatible` and
+`tvLayoutVerified` to false in the local review. All other checks still apply.
+This decision authorizes only the signed-out check. Mixed settings fail.
+
+After verifying the TV, choose **Check this TV while signed out**. From
+Vizio Home, complete Start and Match within ten seconds. Wait for the TV
+to invite OK, then press OK on Jellyfin once. Verify that the HTTPS launcher
+opens the separate HTTP page at port 8753, the public server check passes,
+and the actual signed-out Jellyfin Web layout is visible and legible.
+Confirm on the Mac within ten seconds of handoff only if all three checks pass.
+The Mac countdown is approximate. The host enforces the deadline.
+Stop on a browser warning, missing banner, retained account, library,
+blank page or incompatible layout. Never enter credentials or approve a code.
+
+The check serves the same static client with a restrictive content policy,
+blocks input and reads only public server metadata across origins. A client
+that requires more endpoints may fail this check. Do not relax the policy
+during a trial. No client or TV report sets review flags. Press Home and
+close the check. Record the result privately without codes or identifiers.
+
 ## Supervised opening
+
+After a separate review and permission for sign-in, quit the check and
+launch again with the playback review. Omit `signedOutCheck`. Approve
+Jellyfin for the exact verified TV only after checking this browser, server,
+network and shared storage. Stop and repeat the review if any changes.
+Every new selection requires a new decision, even on the same Mac.
 
 From stock Home, press Start once. Stage B requires Match within ten seconds
 of Start or Relaunch, including host preparation. Stage A alone has a separate

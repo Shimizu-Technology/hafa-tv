@@ -98,6 +98,9 @@ Stop invalidates the session, cancels the callback and closes the child. After t
 
 Build separately with `bash MacPairing/build-operator.sh --jellyfin "$CERTIFICATE_SHA1"` from the repository root. The release compiler flag is `HAFATV_JELLYFIN`. The signed bundle requires the Boolean `HafaTVJellyfin` and identifier `com.shimizutechnology.hafatv.jellyfin`. Do not reuse the Stage A provisioning profile. Verify this build's profile, entitlements, signature, Local Network permission and isolated Keychain operations before household use. The packaging command alone does not provision or install the app.
 
-Quit Stage A first. Follow the [client checks and local settings](../JELLYFIN.md). The verified selection supplies TV. Both stages use the same account's Supervised journal so changing builds cannot dismiss a warning. The other six tiles stay unavailable.
+Quit Stage A first. Follow the [client checks and local settings](../JELLYFIN.md). Use the restricted signed-out check before approving the playback review.
+The app requires a fresh local decision for each verified TV. The launcher
+name and both LAN addresses must match the review. The verified selection
+supplies TV. Both stages use the same account's Supervised journal so changing builds cannot dismiss a warning. The other six tiles stay unavailable.
 
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing` for the private-pipe journey. The child uses a synthetic viewer, in-memory listeners and disposable storage. It does not exercise the Vizio, the installed signature, or actual sign-in or playback.

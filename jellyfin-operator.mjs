@@ -19,6 +19,7 @@ const quiet = () => {}
 export const APPROVED_VERSION = '10.11.6'
 const REVIEW = ['operatorApproved', 'trustedLan', 'storageReviewed', 'provenanceVerified',
   'licenseCompatible', 'browserCompatible', 'tvLayoutVerified']
+const context = ['launcherHost', 'frontendAddress', 'serverAddress']
 const privateAddress = x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)
 
 // The launcher and Jellyfin Web share the TV's fixed web runtime, namespace 4
@@ -48,17 +49,21 @@ const unavailable = clean => Object.freeze({
 })
 
 // The operator's decision for this exact client, network and shared TV. Every
-// flag must be literally true and nothing else may be present. Never defaulted.
+// live flag must be true. A separate opt-in permits only the signed-out check.
 export function parseReview(text) {
   // The Swift parent accepts only plain keys. Reject escapes and duplicates
   // before JSON.parse can silently replace a negative decision with true.
   if (typeof text !== 'string' || text.length > 1024 || text.includes('\\') ||
-      [...REVIEW, 'approvedVersion'].some(key => text.split('"' + key + '"').length !== 2)) return null
+      [...REVIEW, ...context, 'approvedVersion'].some(key => text.split('"' + key + '"').length !== 2)) return null
   let value
   try { value = JSON.parse(text) } catch { return null }
+  const check = value?.signedOutCheck === true
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).length !== REVIEW.length + 1 ||
-      !REVIEW.every(key => value[key] === true) || value.approvedVersion !== APPROVED_VERSION) return null
+      text.split('"signedOutCheck"').length !== (check ? 2 : 1) ||
+      Object.keys(value).length !== REVIEW.length + context.length + (check ? 2 : 1) ||
+      !context.every(key => typeof value[key] === 'string' && value[key].length > 0) ||
+      !REVIEW.every(key => value[key] === !(check && ['browserCompatible', 'tvLayoutVerified'].includes(key))) ||
+      value.approvedVersion !== APPROVED_VERSION) return null
   return Object.freeze(value)
 }
 
@@ -66,7 +71,9 @@ export function parseReview(text) {
 export function jellyfinSettings(env) {
   const review = parseReview(env.JELLYFIN_REVIEW)
   const jellyfin = env.JELLYFIN
-  if (!review || !privateAddress(jellyfin) || jellyfin === env.TV) throw Error()
+  if (!review || !privateAddress(jellyfin) || jellyfin === env.TV ||
+      review.serverAddress !== jellyfin || review.launcherHost !== env.NAME ||
+      review.frontendAddress !== env.LOCAL) throw Error()
   return { ...settings(env), jellyfin, review }
 }
 
@@ -87,7 +94,7 @@ async function bounded(fetch, jellyfin, abort, limit) {
 // or pipe error ends startup and closes whatever has opened so far.
 export function jellyfinOperator({ env, input, output, openJournal = () => supervisedJournal(),
   fetchVersion = publicVersion, quickConnectEnabled = enabledFlag, createFrontend = staticFrontend,
-  createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 5000 }) {
+  createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600 }) {
   const startup = new AbortController()
   let session = null, code = 0, early = '', listenerFailed = false, quitting = false, finish
   const done = new Promise(resolve => { finish = resolve })

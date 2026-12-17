@@ -19,7 +19,10 @@ const blocked = reason => ({ ok: false, reason, message: reasons[reason] })
 // Supply a new review when the selected server, browser, network or client changes.
 function approved(review) {
   return review && ['operatorApproved', 'trustedLan', 'storageReviewed', 'provenanceVerified',
-    'licenseCompatible', 'browserCompatible', 'tvLayoutVerified'].every(k => review[k] === true) &&
+    'licenseCompatible'].every(k => review[k] === true) &&
+    (review.signedOutCheck === true
+      ? review.browserCompatible === false && review.tvLayoutVerified === false
+      : review.signedOutCheck === undefined && review.browserCompatible === true && review.tvLayoutVerified === true) &&
     typeof review.approvedVersion === 'string' && review.approvedVersion.trim().length > 0 &&
     review.approvedVersion === review.observedVersion
 }
@@ -137,7 +140,11 @@ export function jellyfinSession({ local, tv, jellyfin, launcherOrigin, review,
         !separateOrigin(launcherOrigin, local)) return fail('config')
     // trial validates all three private addresses before returning an unbound
     // static-only listener. No URL, port or launch payload comes from the page.
-    try { server = createFrontend({ local, tv, jellyfin, port }) }
+    try {
+      const options = { local, tv, jellyfin, port }
+      if (review.signedOutCheck === true) options.signedOutCheck = true
+      server = createFrontend(options)
+    }
     catch { return fail('config') }
 
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])

@@ -175,7 +175,8 @@ public enum FixedRehearsal {
                       open: @escaping (HostConfiguration) -> any HostChannel = { HostProcess($0) },
                       now: @escaping () -> Instant = { ContinuousClock.now }) -> PairingModel {
         let link = ModelLink()
-        let model = PairingModel(adapter: adapter, locallyAuthorized: true, presentation: setup.mode.presentation) { endpoint in
+        let model = PairingModel(adapter: adapter, locallyAuthorized: true, presentation: setup.mode.presentation,
+                                 signedOutCheck: JellyfinSettings.signedOutCheck(setup.settings)) { endpoint in
             session(for: endpoint, setup: setup, adapter: adapter, link: link, open: open, now: now)
         }
         link.model = model

@@ -30,7 +30,7 @@ public struct PairingPanel: View {
             }
             if model.presentation == .jellyfin, model.step == .verified, model.rehearsal == nil,
                !model.confirmingForget, let inspection = model.inspected?.id {
-                Button("Approve Jellyfin for this TV") { model.approveJellyfin(for: inspection) }
+                Button(model.signedOutCheck ? "Check this TV while signed out" : "Approve Jellyfin for this TV") { model.approveJellyfin(for: inspection) }
                     .controlSize(.large)
             }
             if model.confirmingForget {
@@ -300,6 +300,9 @@ struct PairingCopy {
             busy = true
             (symbol, tint, headline, detail) = ("hourglass", .secondary, "Pairing…",
                 "Waiting for the TV to accept the PIN.")
+        case .verified where model.signedOutCheck:
+            (symbol, tint, headline, detail) = ("checklist", .primary, "Signed-out compatibility check",
+                "Continue only with permission to test this TV and network while signed out. Do not sign in. Stop if a library, retained account or browser warning appears.")
         case .verified where model.presentation == .jellyfin && model.rehearsal == nil:
             (symbol, tint, headline, detail) = ("checklist", .primary, "Review this TV before Start",
                 "Approve only if the signed-out check passed on this TV with this browser, Jellyfin 10.11.6, server and network. Confirm shared storage and sign-out were reviewed. If anything changed, stop and repeat the review.")
