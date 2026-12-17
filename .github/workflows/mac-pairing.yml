@@ -23,3 +23,5 @@ jobs:
         run: node MacPairing/Tests/Fixtures/stream-tls.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
+      - name: Compile the separate Jellyfin operator without signing or launching it
+        run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/jellyfin -Xswiftc -DHAFATV_JELLYFIN --product HafaTVPairedOperatorApp

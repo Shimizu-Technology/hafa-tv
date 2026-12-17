@@ -7,9 +7,10 @@ name='Hafa TV Operator'
 identifier=com.shimizutechnology.hafatv.rehearsal
 signing_identity=-
 fixed=false
+jellyfin=false
 build=(swift build --package-path MacPairing -c release)
 usage() {
-    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1 | --fixed-rehearsal CERTIFICATE_SHA1]' >&2
+    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1 | --fixed-rehearsal CERTIFICATE_SHA1 | --jellyfin CERTIFICATE_SHA1]' >&2
     exit 2
 }
 case "$#:${1:-}" in
@@ -19,13 +20,18 @@ case "$#:${1:-}" in
         name='Hafa TV Pairing Preview'
         identifier=com.shimizutechnology.hafatv.pairingpreview
         ;;
-    2:--paired-release|2:--fixed-rehearsal)
+    2:--paired-release|2:--fixed-rehearsal|2:--jellyfin)
         [[ $2 =~ ^[0-9a-fA-F]{40}$ ]] || usage
         signing_identity=$2
         product=HafaTVPairedOperatorApp
         name='Hafa TV Paired Operator'
         identifier=com.shimizutechnology.hafatv.pairedoperator
-        if [[ $1 == --fixed-rehearsal ]]; then
+        if [[ $1 == --jellyfin ]]; then
+            jellyfin=true
+            name='Hafa TV Jellyfin'
+            identifier=com.shimizutechnology.hafatv.jellyfin
+            build+=(--scratch-path "$PWD/MacPairing/.build/jellyfin" -Xswiftc -DHAFATV_JELLYFIN)
+        elif [[ $1 == --fixed-rehearsal ]]; then
             fixed=true
             name='Hafa TV Fixed Rehearsal'
             identifier=com.shimizutechnology.hafatv.fixedrehearsal
@@ -58,6 +64,9 @@ resources=(
 )
 if [[ $fixed == true ]]; then
     resources+=(fixed-rehearsal.mjs)
+elif [[ $jellyfin == true ]]; then
+    resources+=(jellyfin-operator.mjs integrated-host.mjs integrated-trial.mjs
+                jellyfin-session.mjs jellyfin.mjs trial-ui.mjs fixed-rehearsal.mjs)
 fi
 for input in "$bin/$product" "${resources[@]}"; do
     if [[ ! -f $input || -L $input ]]; then
@@ -91,6 +100,9 @@ fi
 if [[ $fixed == true ]]; then
     plutil -insert HafaTVFixedRehearsal -json true "$plist"
     plutil -replace NSLocalNetworkUsageDescription -string 'Pair with the selected TV and open the fixed launcher page. Tile choices are simulated.' "$plist"
+elif [[ $jellyfin == true ]]; then
+    plutil -insert HafaTVJellyfin -json true "$plist"
+    plutil -replace NSLocalNetworkUsageDescription -string 'Pair with the selected TV and serve the launcher and Jellyfin web client on your home network.' "$plist"
 fi
 plutil -insert HafaTVNodePath -string "$node_path" "$plist"
 if [[ $signing_identity == - ]]; then

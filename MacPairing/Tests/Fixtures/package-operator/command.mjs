@@ -11,8 +11,10 @@ switch (command) {
   case 'swift': {
     assert.deepEqual(args.slice(0, 5), ['build', '--package-path', 'MacPairing', '-c', 'release'])
     if (args[5] === '--scratch-path') {
+      const jellyfin = args[8] === '-DHAFATV_JELLYFIN'
       assert.deepEqual(args.splice(5, 4), [
-        '--scratch-path', join(env.PWD, 'MacPairing/.build/fixed'), '-Xswiftc', '-DHAFATV_FIXED_REHEARSAL'
+        '--scratch-path', join(env.PWD, 'MacPairing/.build', jellyfin ? 'jellyfin' : 'fixed'),
+        '-Xswiftc', jellyfin ? '-DHAFATV_JELLYFIN' : '-DHAFATV_FIXED_REHEARSAL'
       ])
     }
     if (args[5] === '--show-bin-path') {
