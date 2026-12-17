@@ -200,7 +200,7 @@ actor PinnedTransport: LaunchTransport {
         // No suspension or storage work between the final check and starting I/O.
         guard window.claim() else { throw PairingFailure.unavailable }
         do {
-            let (stream, response) = try await once.bytes(for: request)
+            let (stream, response) = try await once.bytes(for: request, delegate: launchPeer)
             defer { stream.task.cancel() }
             let data = try await collect(stream, response: response, request: request)
             guard !launchPeer.pinFailure else { throw DispatchUncertain() }
@@ -213,7 +213,7 @@ actor PinnedTransport: LaunchTransport {
     }
 
     private func read(_ request: URLRequest, from session: URLSession) async throws -> Data {
-        let (stream, response) = try await session.bytes(for: request)
+        let (stream, response) = try await session.bytes(for: request, delegate: peer)
         defer { stream.task.cancel() }
         return try await collect(stream, response: response, request: request)
     }

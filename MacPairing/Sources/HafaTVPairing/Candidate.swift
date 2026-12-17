@@ -35,7 +35,8 @@ private final class CandidateProbe: NSObject, URLSessionTaskDelegate, Sendable {
         let session = URLSession(configuration: PinnedTransport.configuration(), delegate: self, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         do {
-            _ = try await session.bytes(from: url)
+            // AsyncBytes needs the challenge handler on the streaming task itself.
+            _ = try await session.bytes(from: url, delegate: self)
         } catch {
             try Task.checkCancellation()
             if let pin = observed.withLock({ $0 }) { return pin }
