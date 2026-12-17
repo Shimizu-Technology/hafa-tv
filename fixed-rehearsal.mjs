@@ -46,7 +46,10 @@ export async function fixedRehearsal({ origin, store, now }) {
   // gridHandler also passes a signal and a response release. This mode never
   // calls release, so no page can receive a navigation target.
   const page = Object.freeze({
-    begin: () => closed || broken || settling ? null : signed.begin(),
+    begin() {
+      const start = closed || broken || settling ? null : signed.begin()
+      return start && { ...start, separateMatch: true }
+    },
     comparison: () => closed || broken ? null : signed.comparison(),
     async submit(packet) {
       if (closed || broken || (settling && packet?.[0] !== 'pulse')) return null
@@ -75,7 +78,8 @@ export async function fixedRehearsal({ origin, store, now }) {
     }
   }
 
-  // Operator-facing state only. No identifiers, addresses, deadlines or diagnostics.
+  // Preparing the first comparison for publication starts its one Match window.
+  // No identifiers, addresses, deadlines or diagnostics go to the operator.
   function snapshot() {
     if (closed) return { state: 'ended' }
     if (broken) return { state: 'failed' }
@@ -90,7 +94,9 @@ export async function fixedRehearsal({ origin, store, now }) {
         return { state: 'launchPending' }
       }
       const comparison = page.comparison()
-      return comparison ? { state: 'comparing', comparison } : { state: 'waiting' }
+      if (!comparison) return { state: 'waiting' }
+      if (!operator.beginComparison(attempt.id)) return { state: 'warning' }
+      return { state: 'comparing', comparison }
     }
     if (status.session || attempt) return { state: 'active' }
     if (selected) return { state: 'selected', tile: selected }

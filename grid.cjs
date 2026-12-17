@@ -11,6 +11,8 @@
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
 
+  var openingDeadline = started + 10000
+
   function end(message) {
     if (ended) return
     ended = true
@@ -27,7 +29,7 @@
     end(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
   }
   function deadline() {
-    return Math.min(contact + 9000, input + 300000, started + (active ? 900000 : 10000))
+    return Math.min(contact + 9000, input + 300000, active ? started + 900000 : openingDeadline)
   }
   function live() {
     if (ended) return false
@@ -87,6 +89,11 @@
       }
       if (typeof reply.challenge !== 'string' || !reply.challenge ||
           (reply.state !== 'active' && (active || reply.state !== 'comparing'))) throw Error()
+      // The fixed host alone decides when both screens can compare. Allow
+      // for focus before launch acceptance. Pulses never reset this ceiling.
+      if (event === 'focus' && session.separateMatch === true && reply.state === 'comparing') {
+        openingDeadline = started + 10000 + 30000
+      }
       session.challenge = reply.challenge
       contact = performance.now()
       if (!active && reply.state === 'active') {

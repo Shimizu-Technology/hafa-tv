@@ -203,7 +203,7 @@ test('fixed page: launch report, Match and one simulated selection, with no navi
   assert.deepEqual(logs, [])
 })
 
-test('the launch report never extends the original ten seconds for Match', async t => {
+test('only timely signed focus and acceptance start one 30-second Match window', async t => {
   const dir = await scratch(t)
   const f = await fixture(dir)
   const c = connect(f)
@@ -215,12 +215,78 @@ test('the launch report never extends the original ten seconds for Match', async
   c.advance(0)
   const comparison = c.last()
   assert.equal(comparison.state, 'comparing')
-  f.elapse(1) // No timer tick before the operator input.
+  for (let i = 0; i < 5; i++) {
+    c.advance(5000)
+    assert.equal((await v.submit('pulse')).state, 'comparing')
+    assert.deepEqual(c.last(), comparison)
+    assert.equal(await v.submit('Jellyfin'), null)
+  }
+  f.elapse(5000) // Exactly 30 seconds, without a timer tick before input.
   assert.equal((await c.send('match', comparison.revision)).state, 'warning')
   assert.equal(await v.submit('Jellyfin'), null)
   await c.send('stop')
   assert.equal(await c.session.done, 0)
   assert.equal((await saved(dir)).reason, 'deadline')
+})
+
+test('early focus waits for acceptance and a timely Match works on Start and Relaunch', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  for (const action of ['start', 'relaunch']) {
+    assert.equal((await c.send(action)).state, 'launchPending')
+    const v = viewer(f.trial.page)
+    await v.submit('focus')
+    c.advance(5000)
+    await v.submit('pulse')
+    c.advance(4999)
+    await v.submit('pulse')
+    assert.equal((await c.send('launchAccepted')).state, 'comparing')
+    for (let i = 0; i < 5; i++) {
+      c.advance(5000)
+      assert.equal((await v.submit('pulse')).state, 'comparing')
+    }
+    f.elapse(4999)
+    assert.equal((await c.send('match')).state, 'active')
+    assert.equal(await saved(dir), null)
+    assert.equal((await v.submit('Jellyfin')).state, 'simulated')
+    c.advance(0)
+  }
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+})
+
+test('acceptance alone cannot admit a first signed focus at ten seconds', async t => {
+  const f = await fixture(await scratch(t))
+  const c = connect(f)
+  await c.send('start')
+  await c.send('launchAccepted')
+  const v = viewer(f.trial.page)
+  f.elapse(10000)
+  assert.equal(await v.submit('focus'), null)
+  c.advance(0)
+  assert.equal(c.last().state, 'warning')
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+})
+
+test('lost contact during comparison closes Match and preserves a warning', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  await c.send('start')
+  await c.send('launchAccepted')
+  const v = viewer(f.trial.page)
+  await v.submit('focus')
+  c.advance(0)
+  const revision = c.last().revision
+  c.advance(9000)
+  assert.equal(c.last().state, 'warning')
+  assert.equal(await v.submit('pulse'), null)
+  assert.equal((await c.send('match', revision)).state, 'warning')
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+  assert.equal((await saved(dir)).reason, 'interrupted')
 })
 
 test('a late page cannot enroll, match or clear the warning', async t => {
@@ -495,6 +561,10 @@ test('the served grid signs one simulated OK and never navigates', async t => {
   const page = await vmGrid({ http, origin, now: f.now, elapse: f.elapse })
   await until(() => page.comparing)
   c.advance(0)
+  for (let i = 0; i < 5; i++) {
+    page.advance(5000)
+    await until(() => page.comparing)
+  }
   assert.equal(page.focused, 'Jellyfin')
   assert.equal(page.status, 'Match on Mac: ' + c.last().comparison.match(/..../g).join(' '))
   assert.equal((await c.send('match')).state, 'active')

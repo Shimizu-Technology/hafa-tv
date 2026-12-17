@@ -32,7 +32,8 @@ public struct OperatorView: View {
                                               stop: { stop() })
                 }
                 if let remaining = session.machine.remaining(at: now) {
-                    Countdown(remaining: remaining, kind: Countdown.kind(session.machine.state), fixedPage: fixedPage)
+                    let kind = Countdown.kind(session.machine.state, fixedPage: fixedPage)
+                    Countdown(remaining: remaining, kind: kind, fixedPage: fixedPage)
                 }
                 if let notice = session.notice {
                     NoticeRow(notice: notice)
@@ -241,8 +242,9 @@ struct Countdown: View {
         case launch, match, confirmJellyfin
     }
 
-    static func kind(_ state: HostState?) -> Kind {
-        switch state {
+    static func kind(_ state: HostState?, fixedPage: Bool = false) -> Kind {
+        if fixedPage && state != .comparing { return .launch }
+        return switch state {
         case .launchPending?: .launch
         case .confirmingJellyfin?: .confirmJellyfin
         default: .match
@@ -253,13 +255,18 @@ struct Countdown: View {
     let kind: Kind
     var fixedPage = false
 
+    var fractionRemaining: Double {
+        let window = fixedPage && kind == .match ? OperatorMachine.matchWindow : OperatorMachine.window
+        return min(max(remaining / window, 0), 1)
+    }
+
     static func text(remaining: Duration, kind: Kind, fixedPage: Bool = false) -> String {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
         switch kind {
         case .launch where fixedPage:
             return whole > 0
-                ? "\(whole) s left to open the launcher and match"
+                ? "\(whole) s left to open the launcher"
                 : "Time is up. The host stops and warns if the request may have been sent."
         case .launch:
             return whole > 0
@@ -278,7 +285,7 @@ struct Countdown: View {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
         VStack(alignment: .leading, spacing: 6) {
-            ProgressView(value: min(max(seconds, 0), 10), total: 10)
+            ProgressView(value: fractionRemaining)
                 .tint(whole <= 3 ? .red : .accentColor)
                 .accessibilityHidden(true)
             Text(Self.text(remaining: remaining, kind: kind, fixedPage: fixedPage))
@@ -438,7 +445,7 @@ struct Copy {
                     "This Mac is sending one request to open the launcher page. Match and Relaunch stay off until the TV answers. Stop is always available.")
         case (_, .waiting?):
             return ("tv", .accentColor, "Waiting for the TV screen",
-                    "The TV accepted the request. That does not prove the page opened. Wait for the comparison before pressing Match.")
+                    "The TV accepted the request. That does not prove the page opened. Once the comparison appears, you have 30 seconds to press Match.")
         case (_, .active?):
             return ("checkmark.seal", .green, "Screen accepted",
                     "The viewer can choose one tile with the remote. Choices are simulated. Nothing will launch.")

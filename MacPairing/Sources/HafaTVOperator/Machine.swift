@@ -6,6 +6,7 @@ public typealias Instant = ContinuousClock.Instant
 /// The local Jellyfin countdown starts on receipt and may lag simulated dispatch.
 public struct OperatorMachine: Sendable {
     public static let window = Duration.seconds(10)
+    static let matchWindow = Duration.seconds(30)
     /// Match and Jellyfin confirmation stay disabled briefly after appearing so a stray click cannot confirm them.
     public static let arming = Duration.milliseconds(750)
     /// Only non-opening actions use this shorter response timeout.
@@ -42,7 +43,10 @@ public struct OperatorMachine: Sendable {
     public let supervised: Bool
     public private(set) var launch: Launch?
 
-    public init(supervised: Bool = false) {
+    private let separateMatch: Bool
+
+    public init(supervised: Bool = false, separateMatch: Bool = false) {
+        self.separateMatch = supervised && separateMatch
         self.supervised = supervised
     }
 
@@ -79,6 +83,11 @@ public struct OperatorMachine: Sendable {
         case .waiting, .comparing:
             // No automatic start. A screen session needs a Start or Relaunch from this Mac.
             guard event != nil, windowKind == .opening, deadline != nil else { throw .unsolicited }
+            // The fixed page gets exactly one comparison per opening. Only
+            // the identical echo handled above may repeat that comparison.
+            if separateMatch {
+                guard event?.state != .comparing, let deadline, now < deadline else { throw .unsolicited }
+            }
             // A supervised page appears only after this Mac reported the launch as accepted.
             if supervised {
                 guard launch == .accepted || (launch == .pending && reported == .launchAccepted) else {
@@ -141,6 +150,7 @@ public struct OperatorMachine: Sendable {
             started = true
             if next.state == .comparing && (event?.state != .comparing || event?.comparison != next.comparison) {
                 comparisonSince = now
+                if separateMatch { deadline = now + Self.matchWindow }
             }
             if next.state != .comparing { comparisonSince = nil }
             confirmingSince = nil

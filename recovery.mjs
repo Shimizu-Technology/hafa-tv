@@ -158,6 +158,18 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
     },
 
     // Page events, after the issue 3 layer has authenticated them for this session id.
+    // Only the fixed rehearsal invokes this after both signed focus and
+    // acceptance. The original dispatch deadline still gates this transition.
+    beginComparison(id) {
+      const a = current(id, 'launcher')
+      if (!a) return null
+      if (!a.comparing) {
+        a.comparing = true
+        a.deadline = now() + 30000
+      }
+      return a.deadline
+    },
+
     ready(id) {
       const a = current(id, 'launcher')
       if (!a) return null
@@ -171,10 +183,11 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
       if (session && session.id === id) session.input = now()
     },
 
-    // Exit, closed connection or missed liveness. Verification of a sent attempt continues.
+    // A lost comparison cannot be matched. A dispatched tile can still be verified.
     pageLost(id) {
       tick()
       if (session && session.id === id) session = null
+      if (attempt?.comparing && attempt.id === id) finish('unconfirmed', 'interrupted')
       if (attempt && attempt.session === id && !attempt.sent) finish('not-sent', 'page-lost')
     },
 

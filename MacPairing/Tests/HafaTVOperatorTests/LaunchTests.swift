@@ -604,3 +604,36 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     await session.stop()
     #expect(session.notice == .launchUnresolved)
 }
+
+@Test func fixedComparisonHasOneIndependentWindow() throws {
+    let start = ContinuousClock.now
+    let ready = start + .milliseconds(9999)
+    var m = OperatorMachine(supervised: true, separateMatch: true)
+    try m.receive(Data(#"{"revision":0,"state":"idle"}"#.utf8), at: start)
+    _ = m.command(.start, at: start)
+    try m.receive(Data(#"{"revision":1,"state":"launchPending"}"#.utf8), at: start)
+    _ = m.report(.launchAccepted, at: start)
+    try m.receive(Data(#"{"revision":2,"state":"waiting"}"#.utf8), at: start)
+    let comparison = Data(#"{"revision":3,"state":"comparing","comparison":"a1b2c3d4e5f6"}"#.utf8)
+    #expect(m.openingTimedOut(at: start + .seconds(10)))
+    #expect(throws: ProtocolViolation.unsolicited) {
+        try m.receive(comparison, at: start + .seconds(10))
+    }
+    try m.receive(comparison, at: ready)
+    #expect(!m.allows(.match, at: ready + .milliseconds(749)))
+    try m.receive(comparison, at: ready + .seconds(20))
+    #expect(throws: ProtocolViolation.unsolicited) {
+        try m.receive(Data(#"{"revision":4,"state":"comparing","comparison":"abcdefabcdef"}"#.utf8),
+                      at: ready + .seconds(21))
+    }
+    #expect(m.allows(.match, at: ready + .milliseconds(29999)))
+    #expect(!m.allows(.match, at: ready + .seconds(30)))
+    #expect(m.openingTimedOut(at: ready + .seconds(30)))
+}
+
+@Test @MainActor func countdownUsesTheCurrentWindow() {
+    #expect(Countdown(remaining: .seconds(24), kind: .match, fixedPage: true).fractionRemaining == 0.8)
+    #expect(Countdown(remaining: .seconds(5), kind: .launch, fixedPage: true).fractionRemaining == 0.5)
+    #expect(Countdown(remaining: .seconds(5), kind: .match).fractionRemaining == 0.5)
+    #expect(Countdown(remaining: .seconds(5), kind: .confirmJellyfin).fractionRemaining == 0.5)
+}
