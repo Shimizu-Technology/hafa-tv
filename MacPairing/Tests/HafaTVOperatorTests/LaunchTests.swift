@@ -630,3 +630,10 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(!m.allows(.match, at: ready + .seconds(30)))
     #expect(m.openingTimedOut(at: ready + .seconds(30)))
 }
+
+@Test @MainActor func countdownUsesTheCurrentWindow() {
+    #expect(Countdown(remaining: .seconds(24), kind: .match, fixedPage: true).fractionRemaining == 0.8)
+    #expect(Countdown(remaining: .seconds(5), kind: .launch, fixedPage: true).fractionRemaining == 0.5)
+    #expect(Countdown(remaining: .seconds(5), kind: .match).fractionRemaining == 0.5)
+    #expect(Countdown(remaining: .seconds(5), kind: .confirmJellyfin).fractionRemaining == 0.5)
+}

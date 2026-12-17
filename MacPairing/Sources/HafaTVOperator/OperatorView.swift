@@ -255,6 +255,11 @@ struct Countdown: View {
     let kind: Kind
     var fixedPage = false
 
+    var fractionRemaining: Double {
+        let window = fixedPage && kind == .match ? OperatorMachine.matchWindow : OperatorMachine.window
+        return min(max(remaining / window, 0), 1)
+    }
+
     static func text(remaining: Duration, kind: Kind, fixedPage: Bool = false) -> String {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
@@ -280,7 +285,7 @@ struct Countdown: View {
         let seconds = Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18
         let whole = Int(seconds.rounded(.up))
         VStack(alignment: .leading, spacing: 6) {
-            ProgressView(value: min(max(seconds, 0), 10), total: 10)
+            ProgressView(value: fractionRemaining)
                 .tint(whole <= 3 ? .red : .accentColor)
                 .accessibilityHidden(true)
             Text(Self.text(remaining: remaining, kind: kind, fixedPage: fixedPage))

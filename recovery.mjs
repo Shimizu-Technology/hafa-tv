@@ -162,7 +162,7 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
     // acceptance. The original dispatch deadline still gates this transition.
     beginComparison(id) {
       const a = current(id, 'launcher')
-      if (!a || a.target !== 'launcher') return null
+      if (!a) return null
       if (!a.comparing) {
         a.comparing = true
         a.deadline = now() + 30000
@@ -183,7 +183,7 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
       if (session && session.id === id) session.input = now()
     },
 
-    // Exit, closed connection or missed liveness. Verification of a sent attempt continues.
+    // A lost comparison cannot be matched. A dispatched tile can still be verified.
     pageLost(id) {
       tick()
       if (session && session.id === id) session = null

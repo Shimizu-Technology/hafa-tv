@@ -78,7 +78,8 @@ export async function fixedRehearsal({ origin, store, now }) {
     }
   }
 
-  // Operator-facing state only. No identifiers, addresses, deadlines or diagnostics.
+  // Preparing the first comparison for publication starts its one Match window.
+  // No identifiers, addresses, deadlines or diagnostics go to the operator.
   function snapshot() {
     if (closed) return { state: 'ended' }
     if (broken) return { state: 'failed' }

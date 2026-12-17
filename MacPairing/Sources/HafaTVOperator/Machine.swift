@@ -6,6 +6,7 @@ public typealias Instant = ContinuousClock.Instant
 /// The local Jellyfin countdown starts on receipt and may lag simulated dispatch.
 public struct OperatorMachine: Sendable {
     public static let window = Duration.seconds(10)
+    static let matchWindow = Duration.seconds(30)
     /// Match and Jellyfin confirmation stay disabled briefly after appearing so a stray click cannot confirm them.
     public static let arming = Duration.milliseconds(750)
     /// Only non-opening actions use this shorter response timeout.
@@ -149,7 +150,7 @@ public struct OperatorMachine: Sendable {
             started = true
             if next.state == .comparing && (event?.state != .comparing || event?.comparison != next.comparison) {
                 comparisonSince = now
-                if separateMatch { deadline = now + .seconds(30) }
+                if separateMatch { deadline = now + Self.matchWindow }
             }
             if next.state != .comparing { comparisonSince = nil }
             confirmingSince = nil
