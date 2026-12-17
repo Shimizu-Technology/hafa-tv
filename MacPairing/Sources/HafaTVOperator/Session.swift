@@ -69,8 +69,13 @@ public final class OperatorSession: ObservableObject {
         self.open = open
         self.now = now
         self.launcher = launch
-        machine = OperatorMachine(supervised: launch != nil)
+        machine = freshMachine()
         if configuration == nil { notice = .notConfigured }
+    }
+
+    private func freshMachine() -> OperatorMachine {
+        OperatorMachine(supervised: launcher != nil,
+                        separateMatch: configuration?.script.lastPathComponent == HostEntry.fixedRehearsal.rawValue)
     }
 
     public var isConfigured: Bool { configuration != nil }
@@ -114,7 +119,7 @@ public final class OperatorSession: ObservableObject {
         catch { notice = .unavailable; return }
         cleanupFailed = false
         channel = host
-        machine = OperatorMachine(supervised: launcher != nil)
+        machine = freshMachine()
         notice = nil
         pressed = startedAt
         phase = .launching
@@ -330,7 +335,7 @@ public final class OperatorSession: ObservableObject {
             }
             channel = nil
             pressed = nil
-            machine = OperatorMachine(supervised: launcher != nil)
+            machine = freshMachine()
             phase = .stopped
             cleanupFailed = !host.exitedCleanly || (cleanup && !sent)
             if cleanup && cleanupFailed {

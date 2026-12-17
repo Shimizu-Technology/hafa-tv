@@ -17,6 +17,7 @@ export function choiceTrial(origin, now = () => performance.now(), enabled = ['J
   const start = now()
   let input = start
   let contact = start
+  let matchDeadline = null
   let state = 'waiting'
   let key
   let match
@@ -28,8 +29,9 @@ export function choiceTrial(origin, now = () => performance.now(), enabled = ['J
 
   function live() {
     const t = now()
-    if (t - start >= 900000 || t - input >= 300000 || (state === 'active' && t - contact >= 9000) ||
-        (state !== 'active' && t - start >= 10000)) stop()
+    if (t - start >= 900000 || t - input >= 300000 ||
+        ((state === 'active' || matchDeadline !== null) && t - contact >= 9000) ||
+        (state !== 'active' && t >= (matchDeadline ?? start + 10000))) stop()
     return state !== 'ended'
   }
 
@@ -71,6 +73,12 @@ export function choiceTrial(origin, now = () => performance.now(), enabled = ['J
   return {
     begin: () => live() && state === 'waiting' ? {id, challenge} : null,
     comparison: () => live() && state === 'comparing' ? match : null,
+    // Private host method. A page cannot arm or refresh its own window.
+    beginComparison(deadline) {
+      if (!live() || state !== 'comparing' || !Number.isFinite(deadline)) return false
+      matchDeadline ??= deadline
+      return true
+    },
     confirm(value) {
       if (!live() || state !== 'comparing') return false
       if (value !== match) { stop(); return false }

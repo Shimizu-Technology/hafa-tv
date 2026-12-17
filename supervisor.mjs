@@ -100,6 +100,11 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
       retire()
       return !!result
     },
+    beginComparison(id) {
+      tick()
+      if (!current || current.id !== id || pendingLaunch || !current.proof.comparison()) return false
+      return current.proof.beginComparison(state.beginComparison(id))
+    },
     match(id, comparison) {
       tick()
       if (!current || current.id !== id || pendingLaunch === id || !current.proof.confirm(comparison)) return false

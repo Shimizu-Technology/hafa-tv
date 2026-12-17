@@ -168,7 +168,7 @@ private func drain() async throws {
     #expect(rig.tv.targets == [alpha] && rig.tv.launchers == [fixedLauncher])
     #expect(Copy(session: session, fixedPage: true).headline == "Opening the launcher on the TV")
     #expect(Copy(session: session).headline == "Simulating a launcher request")
-    #expect(Countdown.text(remaining: .seconds(4), kind: .launch, fixedPage: true) == "4 s left to open the launcher and match")
+    #expect(Countdown.text(remaining: .seconds(4), kind: .launch, fixedPage: true) == "4 s left to open the launcher")
 
     // One owner: an overlapping request is refused, never queued, and the operator is locked out.
     #expect(await rig.adapter.coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
@@ -735,7 +735,9 @@ func fixedPagePipeRequiresMatchAndEndsWithOnlyASimulation() async throws {
         tv.answer(.acceptedByTV)
         try await waitUntil { session.machine.state == .comparing }
         #expect(!session.allows(.match))
-        clock.advance(.seconds(1))
+        #expect(Countdown.kind(.waiting, fixedPage: true) == .launch)
+        #expect(Countdown.kind(.comparing, fixedPage: true) == .match)
+        clock.advance(.seconds(25))
         try #require(session.allows(.match))
         session.perform(.match)
         try await waitUntil { session.machine.state == .selected }
