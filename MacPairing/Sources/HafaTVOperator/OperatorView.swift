@@ -579,6 +579,9 @@ struct Copy {
         case (_, .comparing?):
             (symbol, tint, headline, detail) = ("eye", .accentColor, "Compare with the TV",
                 "Press Match only if Jellyfin is highlighted and every group is identical. Otherwise press Doesn't match.")
+        case (_, .matchSaved?):
+            (symbol, tint, headline, detail) = ("clock", .secondary, "Match saved · Waiting for the TV",
+                "The screen must answer before it accepts a choice. Stop is available.")
         case (_, .active?):
             (symbol, tint, headline, detail) = ("checkmark.seal", .green, "Screen accepted",
                 "The viewer can choose one tile with the remote. Nothing will launch.")
@@ -680,6 +683,9 @@ struct Copy {
         case (_, .waiting?):
             return ("tv", .accentColor, "Waiting for the TV screen",
                     "The TV accepted the request. That does not prove the page opened. Press Match within the same 10 seconds that began at Start or Relaunch.")
+        case (_, .matchSaved?):
+            return ("clock", .secondary, "Match saved · Waiting for the TV",
+                    "The launcher on the TV must answer before OK opens Jellyfin. If the TV says the launcher ended, wait here. Relaunch becomes available once this Mac sees it closed. Stop is available.")
         case (_, .active?):
             return ("checkmark.seal", .green, "Screen accepted",
                     "The viewer can press OK on Jellyfin with the remote. Watch the TV. You confirm the opening on this Mac.")

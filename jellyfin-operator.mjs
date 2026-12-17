@@ -161,10 +161,12 @@ export function jellyfinOperator({ env, input, output, openJournal = () => super
     try { store = openJournal() } catch { return failed() }
     try {
       // The trial closes the store itself if the host cannot be built.
+      // A saved Match reports ready only after the current page answers its active reply.
       trial = await supervisedHandoffTrial({ origin, store, now, mappings, mac: parent, frontend: {
         local, tv, jellyfin, review: { ...review, observedVersion }, createFrontend,
         quickConnectEnabled: ({ jellyfin, signal }) =>
-          bounded(quickConnectEnabled, jellyfin, AbortSignal.any([signal, startup.signal]), limit) } })
+          bounded(quickConnectEnabled, jellyfin, AbortSignal.any([signal, startup.signal]), limit) } },
+      { confirmActivation: true })
     } catch {
       try { if (!store.closed) store.close() } catch {}
       return failed(store.closed)

@@ -78,8 +78,10 @@ public final class OperatorSession: ObservableObject {
     }
 
     private func freshMachine() -> OperatorMachine {
-        OperatorMachine(supervised: launcher != nil,
-                        separateMatch: configuration?.script.lastPathComponent == HostEntry.fixedRehearsal.rawValue)
+        let entry = configuration?.script.lastPathComponent
+        return OperatorMachine(supervised: launcher != nil,
+                               separateMatch: entry == HostEntry.fixedRehearsal.rawValue,
+                               awaitsActivation: entry == HostEntry.jellyfin.rawValue)
     }
 
     public var isConfigured: Bool { configuration != nil }

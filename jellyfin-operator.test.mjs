@@ -23,7 +23,7 @@ const origin = 'https://' + host
 const fixed = 'http://' + LOCAL + ':8753/web/index.html'
 const review = { launcherHost: NAME, frontendAddress: LOCAL, serverAddress: JELLYFIN, operatorApproved: true, trustedLan: true, storageReviewed: true, provenanceVerified: true,
   licenseCompatible: true, browserCompatible: true, tvLayoutVerified: true, approvedVersion: '10.11.6' }
-const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
+const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|matchSaved|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
 const settle = () => new Promise(setImmediate)
 
 async function until(predicate) {
@@ -63,7 +63,8 @@ function listener(calls, name, { deferListen = false } = {}) {
   return server
 }
 
-async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJournal, deferListen = false } = {}) {
+async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJournal, journal = supervisedJournal,
+  deferListen = false } = {}) {
   const dir = home ?? await scratch(t)
   const calls = []
   let time = 0, tick = null, handler = null, store = null
@@ -82,7 +83,7 @@ async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJour
   const operator = jellyfinOperator({
     env: environment(dir, env), input, output, now: () => time,
     schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
-    openJournal: openJournal ?? (() => { calls.push('journal'); return store = supervisedJournal(dir) }),
+    openJournal: openJournal ?? (() => { calls.push('journal'); return store = journal(dir) }),
     fetchVersion: fetchVersion ?? (({ jellyfin, signal }) => {
       assert.equal(jellyfin, JELLYFIN)
       assert(signal instanceof AbortSignal)
@@ -151,20 +152,73 @@ async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJour
   }
 }
 
-// Start, launcher accepted, signed focus on the served page and a local Match.
-async function activate(f) {
+// Start, launcher accepted and signed focus on the served page, ready for Match.
+async function compare(f, { browser = f, transform } = {}) {
   assert.equal((await f.send('start')).state, 'launchPending')
   assert.equal((await f.send('launchAccepted')).state, 'waiting')
-  const page = await vmGrid(f)
+  const page = await vmGrid(browser, transform)
   await until(() => page.comparing && /^Match on Mac: /.test(page.status))
   f.advance(0)
   const comparing = f.last()
   assert.equal(comparing.state, 'comparing')
   assert.equal(page.status, 'Match on Mac: ' + comparing.comparison.match(/..../g).join(' '))
-  assert.equal((await f.send('match')).state, 'active')
-  page.advance(500)
-  await until(() => page.status === 'Press OK to open Jellyfin.')
   return page
+}
+
+// One heartbeat from the page and the host's reply.
+async function beat(page) {
+  const count = page.replies.length
+  page.advance(500)
+  await until(() => page.replies.length > count)
+}
+
+// A local Match. Ready waits for the page to answer the active reply's challenge.
+async function activate(f) {
+  const page = await compare(f)
+  assert.equal((await f.send('match')).state, 'matchSaved')
+  const count = page.replies.length
+  page.advance(500)
+  await until(() => page.replies.length >= count + 2)
+  assert.equal(page.status, 'Press OK to open Jellyfin.')
+  f.advance(0)
+  assert.equal(f.last().state, 'active')
+  return page
+}
+
+// Holds journal writes until released, like a slow disk during the Match clear.
+function slowJournal(dir) {
+  const store = supervisedJournal(dir)
+  let gate = null, waiting = 0
+  return {
+    get closed() { return store.closed },
+    get waiting() { return waiting },
+    close: () => store.close(),
+    load: () => store.load(),
+    async save(value) {
+      if (gate) {
+        waiting++
+        await gate.promise
+        waiting--
+      }
+      return store.save(value)
+    },
+    hold() {
+      let release
+      gate = { promise: new Promise(resolve => { release = resolve }), release }
+    },
+    release() {
+      const held = gate
+      gate = null
+      held?.release()
+    }
+  }
+}
+
+// Writes Match without waiting for a line. A held save publishes nothing.
+async function slowMatch(f) {
+  f.store.hold()
+  f.input.write(JSON.stringify({ action: 'match', revision: f.last().revision }) + '\n')
+  await until(() => f.store.waiting === 1)
 }
 
 test('review: exact keys, literal true flags and the approved version only', () => {
@@ -442,6 +496,150 @@ test('journey: Start, Match, one OK hands off to the fixed page, local confirmat
   assert.equal(f.frontend.listening, false)
   assert.equal(f.launcher.listening, false)
   assert.equal(f.store.closed, true)
+})
+
+test('slow Match save: a page that expires on the TV meanwhile is never reported ready', async t => {
+  const f = await fixture(t, { journal: slowJournal })
+  await f.started()
+  const opened = f.now()
+  const page = await compare(f)
+  const comparing = f.last()
+  await slowMatch(f)
+  // Heartbeats during the save still read comparing, so the page keeps its opening deadline.
+  while (f.now() < opened + 9500) await beat(page)
+  assert.match(page.status, /^Match on Mac: /)
+  page.advance(600)
+  assert.match(page.status, /expired/)
+  assert.deepEqual(f.last(), comparing)
+  f.store.release()
+  await until(() => f.lines.length > 0 && f.last().revision > comparing.revision)
+  // The host still had recent contact. Only the page's answer to active could make it ready.
+  assert.deepEqual(f.last(), { revision: comparing.revision + 1, state: 'matchSaved' })
+  f.advance(0)
+  assert.equal(f.last().state, 'matchSaved')
+  page.press()
+  await settle()
+  assert.equal(page.choices().length, 0)
+  f.advance(9000)
+  assert.deepEqual(f.last(), { revision: comparing.revision + 2, state: 'pageEnded' })
+  assert(!f.lines.some(line => ['active', 'confirmingJellyfin', 'warning'].includes(line.state)))
+  // The timely Match left no warning. One deliberate Relaunch opens a fresh launcher.
+  assert.equal((await f.send('relaunch')).state, 'launchPending')
+  f.input.end()
+  assert.equal(await f.operator.done, 0)
+})
+
+test('slow Match save: contact lost before the save ends is pageEnded and leaves the journal clear', async t => {
+  const f = await fixture(t, { journal: slowJournal })
+  await f.started()
+  const page = await compare(f)
+  const comparing = f.last()
+  await slowMatch(f)
+  // The TV page stops at its own deadline and the host's nine-second contact limit passes.
+  page.advance(10000)
+  assert.match(page.status, /expired/)
+  f.elapse(9000)
+  f.store.release()
+  await until(() => f.last().revision > comparing.revision)
+  assert.deepEqual(f.last(), { revision: comparing.revision + 1, state: 'pageEnded' })
+  f.advance(0)
+  assert.equal(f.last().state, 'pageEnded')
+  assert.equal((await f.send('confirmJellyfin')).state, 'pageEnded')
+  assert.equal((await f.send('stop')).state, 'ended')
+  assert.equal(await f.operator.done, 0)
+  assert(!f.lines.some(line => ['matchSaved', 'active', 'warning'].includes(line.state)))
+  // Nothing unresolved survives for the next process.
+  const journal = supervisedJournal(f.dir)
+  try { assert.equal((await journal.load())?.unresolved, null) } finally { journal.close() }
+})
+
+test('ready needs the answer to active; replays, the first pulse and an early OK cannot stand in', async t => {
+  const f = await fixture(t, { journal: slowJournal })
+  await f.started()
+  let pulses = 0, holdPulse = 0, holdChoice = false, release = null
+  const pause = () => new Promise(resolve => { release = resolve })
+  // The served page's requests, with chosen ones held in flight.
+  const browser = { origin: f.origin, now: f.now, elapse: ms => f.elapse(ms),
+    async http(path, options) {
+      const event = options.body?.[0]
+      if (event === 'pulse' && ++pulses === holdPulse) await pause()
+      if (event === 'Jellyfin' && holdChoice) await pause()
+      return f.http(path, options)
+    } }
+  const page = await compare(f, { browser })
+  const comparing = f.last()
+  await slowMatch(f)
+  await beat(page)
+  assert.match(page.status, /^Match on Mac: /)
+  f.store.release()
+  await until(() => f.last().revision > comparing.revision)
+  assert.equal(f.last().state, 'matchSaved')
+
+  // The first pulse after the save delivers active. The page's immediate answer is held.
+  holdPulse = pulses + 2
+  await beat(page)
+  await until(() => release)
+  assert.equal(page.status, 'Press OK to open Jellyfin.')
+  const [first, answer] = page.packets.slice(-2)
+  assert.deepEqual([first[0], answer[0]], ['pulse', 'pulse'])
+  f.advance(0)
+  assert.equal(f.last().state, 'matchSaved')
+  // A replayed first pulse is refused and proves nothing.
+  assert.equal((await f.http('/event', { body: first })).code, 404)
+  f.advance(0)
+  assert.equal(f.last().state, 'matchSaved')
+
+  // OK while the answer is in flight waits behind it.
+  holdChoice = true
+  page.press()
+  await settle()
+  assert.equal(page.choices().length, 0)
+  const answered = release
+  release = null
+  answered()
+  await until(() => release)
+  assert.equal(page.choices().length, 1)
+  f.advance(0)
+  assert.equal(f.last().state, 'active')
+  assert.equal((await f.http('/event', { body: answer })).code, 404)
+  release()
+  await until(() => page.navigation.length > 0)
+  assert.deepEqual(page.navigation, [fixed])
+  f.advance(0)
+  assert.equal(f.last().state, 'confirmingJellyfin')
+  assert.deepEqual(f.lines.filter(line => line.revision > comparing.revision).map(line => line.state),
+    ['matchSaved', 'active', 'confirmingJellyfin'])
+  f.advance(1000)
+  assert.equal((await f.send('confirmJellyfin')).state, 'confirmedJellyfin')
+  f.input.end()
+  assert.equal(await f.operator.done, 0)
+})
+
+test('a choice before the page answers active is refused, sends nothing and needs only Relaunch', async t => {
+  const f = await fixture(t)
+  await f.started()
+  // A page that ignores the opt-in enables OK without answering first.
+  const page = await compare(f, { transform(kind, reply) {
+    if (kind !== 'begin') return reply
+    const { activationPulse, ...rest } = reply
+    assert.equal(activationPulse, true)
+    return rest
+  } })
+  assert.equal((await f.send('match')).state, 'matchSaved')
+  await beat(page)
+  assert.equal(page.status, 'Press OK to open Jellyfin.')
+  page.press()
+  await until(() => /unconfirmed/.test(page.status))
+  assert.equal(page.choices().length, 1)
+  assert.deepEqual(page.navigation, [])
+  f.advance(0)
+  assert.equal(f.last().state, 'matchSaved')
+  f.advance(9000)
+  assert.equal(f.last().state, 'pageEnded')
+  assert(!f.lines.some(line => ['active', 'confirmingJellyfin', 'warning'].includes(line.state)))
+  assert.equal((await f.send('relaunch')).state, 'launchPending')
+  f.input.end()
+  assert.equal(await f.operator.done, 0)
 })
 
 test('launcher expiry ends page authority only; the Jellyfin listener keeps running until Stop', async t => {

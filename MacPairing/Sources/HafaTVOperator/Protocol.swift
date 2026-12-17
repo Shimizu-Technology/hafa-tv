@@ -3,7 +3,10 @@ import Foundation
 /// Private stdin/stdout JSON lines between this Mac app and operator.mjs. Nothing else crosses.
 public enum HostState: String, Sendable, CaseIterable {
     /// Supervised mode only: the opening is durable and Node waits for this Mac's single launch reply.
-    case idle, launchPending, waiting, comparing, active, selected, confirmingJellyfin, confirmedJellyfin
+    case idle, launchPending, waiting, comparing
+    /// Stage B only: Match is saved, but the TV page has not yet answered its active reply.
+    case matchSaved
+    case active, selected, confirmingJellyfin, confirmedJellyfin
     case warning, acknowledged, pageEnded, ended, failed
 }
 

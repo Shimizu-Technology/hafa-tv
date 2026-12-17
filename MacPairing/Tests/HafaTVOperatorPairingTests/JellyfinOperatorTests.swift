@@ -202,7 +202,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     let host = try await rig.active(session)
     #expect(Copy(session: session, page: .jellyfin).headline == "Screen accepted")
 
-    host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
+    host.emit(#"{"revision":6,"state":"confirmingJellyfin"}"#)
     try await waitUntil { session.machine.state == .confirmingJellyfin }
     let asking = Copy(session: session, page: .jellyfin)
     #expect(asking.headline == "Check the selected TV" && asking.detail.contains("sign-in screen or library"))
@@ -215,13 +215,13 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     session.perform(.confirmJellyfin)
     session.perform(.confirmJellyfin)
     // An identical echo neither re-arms nor permits a second confirmation.
-    host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
+    host.emit(#"{"revision":6,"state":"confirmingJellyfin"}"#)
     try await drain()
     #expect(!session.allows(.confirmJellyfin))
     session.perform(.confirmJellyfin)
     #expect(host.sent.filter { $0 == "confirmJellyfin" }.count == 1)
 
-    host.emit(#"{"revision":6,"state":"confirmedJellyfin"}"#)
+    host.emit(#"{"revision":7,"state":"confirmedJellyfin"}"#)
     try await waitUntil { session.machine.state == .confirmedJellyfin }
     let confirmed = Copy(session: session, page: .jellyfin)
     #expect(confirmed.headline == "Jellyfin opening confirmed" && confirmed.detail.contains("Quick Connect"))
@@ -237,7 +237,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
     let host = try await rig.active(session)
-    host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
+    host.emit(#"{"revision":6,"state":"confirmingJellyfin"}"#)
     try await waitUntil { session.machine.state == .confirmingJellyfin }
     rig.clock.advance(.seconds(10))
     #expect(!session.allows(.confirmJellyfin))
@@ -245,16 +245,112 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     try await drain()
     #expect(!host.sent.contains("confirmJellyfin"))
 
-    host.emit(#"{"revision":6,"state":"warning"}"#)
+    host.emit(#"{"revision":7,"state":"warning"}"#)
     try await waitUntil { session.machine.state == .warning }
     let warning = Copy(session: session, page: .jellyfin)
     #expect(warning.headline == "Unconfirmed result" && warning.detail.contains("never turns it into a pass"))
     #expect(!session.allows(.relaunch) && !session.allows(.start) && session.allows(.acknowledge))
     session.perform(.acknowledge)
-    host.emit(#"{"revision":7,"state":"acknowledged"}"#)
+    host.emit(#"{"revision":8,"state":"acknowledged"}"#)
     try await waitUntil { session.machine.state == .acknowledged }
     // Acknowledgment sends nothing to the TV. A separate Relaunch must follow.
     #expect(rig.tv.targets == [alpha] && session.allows(.relaunch))
+    await rig.model.stop()
+}
+
+@Test func stageBReadyNeedsTheTVsAnswerAfterTheSavedMatch() throws {
+    let start = ContinuousClock.now
+    func at(_ ms: Int) -> Instant { start + .milliseconds(ms) }
+    func line(_ revision: Int, _ state: String, _ extra: String = "") -> Data {
+        Data(#"{"revision":\#(revision),"state":"\#(state)"\#(extra)}"#.utf8)
+    }
+    func matched(_ m: inout OperatorMachine) throws {
+        try m.receive(line(0, "idle"), at: at(0))
+        _ = m.command(.start, at: at(0))
+        try m.receive(line(1, "launchPending"), at: at(100))
+        _ = m.report(.launchAccepted, at: at(200))
+        try m.receive(line(2, "waiting"), at: at(300))
+        try m.receive(line(3, "comparing", #","comparison":"0123456789ab""#), at: at(400))
+        #expect(m.command(.match, at: at(1200)) != nil)
+    }
+    // Stage A and other supervised hosts never accept the Stage B state.
+    for other in [OperatorMachine(supervised: true), OperatorMachine(supervised: true, separateMatch: true),
+                  OperatorMachine(supervised: true, separateMatch: true, awaitsActivation: true)] {
+        var m = other
+        try matched(&m)
+        #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(4, "matchSaved"), at: at(1300)) }
+    }
+
+    var m = OperatorMachine(supervised: true, awaitsActivation: true)
+    try matched(&m)
+    // Match alone never makes the screen ready.
+    var direct = m
+    #expect(throws: ProtocolViolation.unsolicited) { try direct.receive(line(4, "active"), at: at(1300)) }
+    // A slow save may finish after the opening deadline, inside the cleanup grace.
+    try m.receive(line(4, "matchSaved"), at: at(10_500))
+    #expect(m.state == .matchSaved && !m.unresolvedLaunch && !m.savingMatch && m.remaining(at: at(10_500)) == nil)
+    #expect(!m.cleanupTimedOut(at: at(60_000)) && !m.openingTimedOut(at: at(60_000)))
+    for action in OperatorAction.allCases where action != .stop {
+        #expect(!m.allows(action, at: at(10_500)), "\(action)")
+    }
+    #expect(m.allows(.stop, at: at(10_500)))
+    var again = m
+    #expect(throws: ProtocolViolation.unsolicited) { try again.receive(line(5, "matchSaved"), at: at(10_600)) }
+
+    // A lost page offers only a deliberate Relaunch. No warning to acknowledge.
+    var lost = m
+    try lost.receive(line(5, "pageEnded"), at: at(20_000))
+    #expect(lost.allows(.relaunch, at: at(20_000)) && !lost.allows(.acknowledge, at: at(20_000)))
+    // The viewer's OK can follow the page's answer before this Mac reads ready.
+    var chosen = m
+    try chosen.receive(line(5, "confirmingJellyfin"), at: at(11_000))
+    #expect(chosen.remaining(at: at(11_000)) == .seconds(10))
+    try m.receive(line(5, "active"), at: at(11_000))
+    #expect(m.allows(.relaunch, at: at(11_000)))
+    #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(6, "matchSaved"), at: at(11_100)) }
+}
+
+@Test @MainActor func aSlowMatchSaveWaitsForTheTVAndALostPageOffersOnlyRelaunch() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    let host = try await rig.pending(session)
+    rig.tv.answer(.acceptedByTV)
+    try await waitUntil { host.sent == ["start", "launchAccepted"] }
+    host.emit(#"{"revision":2,"state":"waiting"}"#)
+    host.emit(#"{"revision":3,"state":"comparing","comparison":"0123456789ab"}"#)
+    try await waitUntil { session.machine.state == .comparing }
+    rig.clock.advance(.seconds(1))
+    try #require(session.allows(.match))
+    session.perform(.match)
+    try await waitUntil { host.sent.last == "match" }
+    // The save outlasts the ten-second opening but finishes inside the cleanup grace.
+    rig.clock.advance(.seconds(10))
+    session.tick()
+    #expect(session.phase == .running && session.machine.savingMatch)
+    host.emit(#"{"revision":4,"state":"matchSaved"}"#)
+    try await waitUntil { session.machine.state == .matchSaved }
+    let saved = Copy(session: session, page: .jellyfin)
+    #expect(saved.headline == "Match saved · Waiting for the TV" && !saved.detail.contains("OK ready"))
+    for action in [OperatorAction.start, .relaunch, .match, .confirmJellyfin, .acknowledge] {
+        #expect(!session.allows(action))
+    }
+    // Node bounds this wait by lost contact. No local timer turns it into a warning.
+    rig.clock.advance(.seconds(30))
+    session.tick()
+    #expect(session.phase == .running && session.notice == nil)
+
+    host.emit(#"{"revision":5,"state":"pageEnded"}"#)
+    try await waitUntil { session.machine.state == .pageEnded }
+    #expect(Copy(session: session, page: .jellyfin).headline == "Launcher closed")
+    #expect(session.allows(.relaunch) && !session.allows(.acknowledge))
+    session.perform(.relaunch)
+    try await waitUntil { host.sent.last == "relaunch" }
+    host.emit(#"{"revision":6,"state":"launchPending"}"#)
+    try await waitUntil { rig.tv.waiting && rig.tv.targets.count == 2 }
+    rig.tv.answer(.acceptedByTV)
+    try await waitUntil { host.sent.last == "launchAccepted" }
+    #expect(rig.tv.targets == [alpha, alpha])
     await rig.model.stop()
 }
 
@@ -314,7 +410,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     record()
     let host = try await rig.active(session, observe: record)
     record()
-    for (revision, line) in [(5, #""state":"selected","tile":"Netflix""#), (6, #""state":"ended""#)] {
+    for (revision, line) in [(6, #""state":"selected","tile":"Netflix""#), (7, #""state":"ended""#)] {
         host.emit("{\"revision\":\(revision),\(line)}")
         try await waitUntil { session.machine.event?.revision == revision }
         record()
@@ -601,7 +697,11 @@ private final class Rig {
         clock.advance(.seconds(1))
         try #require(session.allows(.match))
         session.perform(.match)
-        host.emit(#"{"revision":4,"state":"active"}"#)
+        // Node saves the Match, then reports ready only after the page answers.
+        host.emit(#"{"revision":4,"state":"matchSaved"}"#)
+        try await waitUntil { session.machine.state == .matchSaved }
+        observe()
+        host.emit(#"{"revision":5,"state":"active"}"#)
         try await waitUntil { session.machine.state == .active }
         return host
     }

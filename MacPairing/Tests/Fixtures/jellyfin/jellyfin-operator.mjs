@@ -94,11 +94,18 @@ async function focus() {
   assert.equal(page.focused, 'Jellyfin')
 }
 
-// After Match the viewer presses OK twice. Exactly one navigation to the fixed page.
-async function choose() {
-  assert(frontend.listening)
+// The saved Match waits for the TV. The next heartbeat receives active and
+// the page answers that challenge at once, which alone lets the host report ready.
+async function answer() {
+  assert.match(page.status, /^Match on Mac: /)
   page.advance(500)
   await until(() => page.status === 'Press OK to open Jellyfin.')
+}
+
+// After ready the viewer presses OK twice. Exactly one navigation to the fixed page.
+async function choose() {
+  assert(frontend.listening)
+  assert.equal(page.status, 'Press OK to open Jellyfin.')
   page.press()
   page.press()
   await until(() => page.navigation.length > 0)
@@ -112,6 +119,8 @@ async function observe({ state, revision, comparison }) {
     await focus()
   } else if (state === 'comparing') {
     assert.equal(page.status, 'Match on Mac: ' + comparison.match(/..../g).join(' '))
+  } else if (state === 'matchSaved') {
+    await answer()
   } else if (state === 'active' && page && !page.choices().length) {
     await choose()
   } else if (['confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded'].includes(state)) {

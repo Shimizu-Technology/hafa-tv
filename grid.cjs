@@ -7,7 +7,7 @@
   var check = document.getElementById('check')
   var origin = location.origin
   var session, pair, api, encoder, watchdog, pulse
-  var ended = false, active = false, sending = false, moved = false, held = false
+  var ended = false, active = false, sending = false, moved = false, held = false, answering = false
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
 
@@ -104,9 +104,16 @@
         }
         check.textContent = jellyfinDestination ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
         describe(0)
+        // Opt-in: answer this reply's challenge at once. The host reports
+        // ready only after that pulse, so a choice always follows it.
+        answering = session.activationPulse === true
       }
       arm()
       if (selected) return send(selected)
+      if (answering) {
+        answering = false
+        return send('pulse')
+      }
       pulse = setTimeout(function () {
         if (!live() || selected) return
         var next = moved ? 'move' : 'pulse'

@@ -11,8 +11,9 @@ export const LINE = 128
 // The default rehearsal refuses those actions and never reports those states.
 const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match', 'confirmJellyfin',
   'acknowledge', 'stop', 'stopBeforeLaunch'])
-const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'active', 'selected', 'confirmingJellyfin',
-  'confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
+// matchSaved is Stage B only: the Match is durable but the page has not yet proved it saw active.
+const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'matchSaved', 'active', 'selected',
+  'confirmingJellyfin', 'confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
 const quiet = () => {}
 
 // Mac input: exactly {"action":..., "revision":n}. Anything else is malformed.

@@ -78,6 +78,9 @@ Every new selection requires a new decision, even on the same Mac.
 From stock Home, press Start once. Stage B requires Match within ten seconds
 of Start or Relaunch, including host preparation. Stage A alone has a separate
 30-second comparison window. Compare every group with Jellyfin highlighted.
+The Mac then shows Match saved until the launcher on the TV answers. Only
+that answer makes it say Screen accepted. If the launcher ended meanwhile,
+the timely Match leaves no warning: press Home, then Relaunch.
 After Match, remote OK releases one fixed navigation to the separate local
 web client. Confirm this opening on the Mac within ten seconds of dispatch
 only if the TV shows the sign-in screen or library. Acknowledging an
