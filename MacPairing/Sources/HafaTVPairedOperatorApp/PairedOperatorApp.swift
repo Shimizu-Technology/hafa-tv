@@ -24,7 +24,7 @@ private struct PairedWindow: View {
             VStack(spacing: 12) {
                 PairingPanel(model: model)
                 if let session = model.rehearsal {
-                    OperatorView(session: session, fixedPage: model.presentation == .fixedRehearsal) { model.beginStop() }
+                    OperatorView(session: session, page: model.presentation.operatorPage) { model.beginStop() }
                 }
             }
             .padding(20)
@@ -35,7 +35,14 @@ private struct PairedWindow: View {
 
 @MainActor
 private final class PairedLifecycle: NSObject, NSApplicationDelegate {
-#if HAFATV_FIXED_REHEARSAL
+#if HAFATV_JELLYFIN && HAFATV_FIXED_REHEARSAL
+#error("Build one signed operator at a time: HAFATV_JELLYFIN or HAFATV_FIXED_REHEARSAL.")
+#elseif HAFATV_JELLYFIN
+    // Stage B only. Also needs the signed bundle's HafaTVJellyfin boolean and the operator's
+    // approved JELLYFIN and JELLYFIN_REVIEW settings at launch. No page, IPC or child output can enable it.
+    static let title = "Hafa TV · Jellyfin"
+    let model = JellyfinOperator.model()
+#elseif HAFATV_FIXED_REHEARSAL
     // Stage A only. Also needs the signed bundle's HafaTVFixedRehearsal boolean.
     // No page, IPC or environment value can enable it.
     static let title = "Hafa TV · Fixed launcher rehearsal"

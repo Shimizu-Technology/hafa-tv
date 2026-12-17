@@ -6,10 +6,21 @@ public enum ConfigurationError: Error, Equatable, Sendable {
 }
 
 /// The packaged child's entry file. Each build names exactly one. Only the Stage A
-/// fixed rehearsal selects fixed-rehearsal.mjs. Every other host runs operator.mjs.
-public enum HostEntry: String, Sendable {
+/// fixed rehearsal selects fixed-rehearsal.mjs and only the Stage B Jellyfin operator
+/// selects jellyfin-operator.mjs. Every other host runs operator.mjs.
+public enum HostEntry: String, Sendable, CaseIterable {
     case rehearsal = "operator.mjs"
     case fixedRehearsal = "fixed-rehearsal.mjs"
+    case jellyfin = "jellyfin-operator.mjs"
+
+    /// The complete child environment for this entry. Only Stage B adds the approved
+    /// Jellyfin server and review. Every other entry keeps the original six keys.
+    public var inherited: [String] {
+        switch self {
+        case .rehearsal, .fixedRehearsal: HostConfiguration.inherited
+        case .jellyfin: HostConfiguration.inherited + JellyfinSettings.keys
+        }
+    }
 }
 
 /// Trusted paths come from packaging, never from the operator or the page.
@@ -28,11 +39,13 @@ public struct HostConfiguration: Equatable, Sendable {
         guard script.lastPathComponent == entry.rawValue,
               FileManager.default.isExecutableFile(atPath: node.path) else { throw .invalidPath }
         var selected: [String: String] = [:]
-        for key in Self.inherited {
+        for key in entry.inherited {
             guard let value = environment[key], !value.isEmpty, value.utf8.count <= 4096,
                   !value.utf8.contains(0) else { throw .missingEnvironment }
             selected[key] = value
         }
+        // Checked again here so no caller can hand the Stage B child an unapproved review.
+        if entry == .jellyfin, !JellyfinSettings.valid(selected) { throw .missingEnvironment }
         self.node = node
         self.script = script
         self.environment = selected

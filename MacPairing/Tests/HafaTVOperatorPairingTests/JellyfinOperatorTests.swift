@@ -1,0 +1,661 @@
+import Foundation
+@testable import HafaTVOperator
+@testable import HafaTVPairing
+import Testing
+@testable import HafaTVOperatorPairing
+
+// Stage B wiring through the shared signed-operator factory, the real PairingModel,
+// OperatorSession and PairingCoordinator. Synthetic identities, documentation-range TV
+// addresses, a generic private server address and in-memory records only. No Node child,
+// socket, Bonjour, Keychain, Jellyfin server or TV.
+private let alpha = try! Target(stableID: "synthetic-jf-A", model: "V655-G9", leafSHA256: Data(repeating: 8, count: 32))
+private let beta = try! Target(stableID: "synthetic-jf-B", model: "V655-G9", leafSHA256: Data(repeating: 9, count: 32))
+private let launcherName = "launcher.example.test"
+private let fixedLauncher = try! FixedLauncher(host: launcherName)
+private let alphaTV = DiscoveredTV(id: 0, address: "192.0.2.31", port: 7345)
+private let betaTV = DiscoveredTV(id: 1, address: "192.0.2.32", port: 7345)
+private let syntheticNode = "/usr/bin/true"
+private let approvedReview = #"{"approvedVersion":"10.11.6","browserCompatible":true,"licenseCompatible":true,"operatorApproved":true,"provenanceVerified":true,"storageReviewed":true,"trustedLan":true,"tvLayoutVerified":true}"#
+/// TV here must never reach the child. Only the verified endpoint supplies it.
+private let stageB = [
+    "LOCAL": "192.0.2.10", "TV": "198.51.100.77", "NAME": launcherName,
+    "CERT": "/synthetic/cert.pem", "KEY": "/synthetic/key.pem", "HOME": "/synthetic/home",
+    "JELLYFIN": "10.0.0.40", "JELLYFIN_REVIEW": approvedReview
+]
+
+private func token(for target: Target) -> Data { Data("fixture-\(target.stableID)".utf8) }
+
+private enum JellyfinTimeout: Error { case timeout, setup }
+
+@MainActor
+private func waitUntil(_ limit: Duration = .seconds(3), _ condition: () -> Bool) async throws {
+    let end = ContinuousClock.now + limit
+    while !condition() {
+        guard ContinuousClock.now < end else { throw JellyfinTimeout.timeout }
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@MainActor
+private func drain() async throws {
+    for _ in 0..<20 {
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? = syntheticNode,
+                   script: URL? = URL(fileURLWithPath: "/synthetic/jellyfin-operator.mjs"),
+                   environment: [String: String] = stageB,
+                   mode: SignedOperator = .jellyfin) -> FixedRehearsalSetup? {
+    FixedRehearsalSetup(flag: flag, signed: signed, node: node, script: script, environment: environment, mode: mode)
+}
+
+// MARK: Gates
+
+@Test func onlyTheSignedJellyfinBooleanAndApprovedSettingsEnableStageB() throws {
+    var checks = 0
+    let refused: [Any?] = [nil, false, "YES", "true", 1, NSNumber(value: 1), [true], ["HafaTVJellyfin": true]]
+    for flag in refused {
+        #expect(setup(flag: flag, signed: { checks += 1; return true }) == nil)
+    }
+    // The signature is never consulted without the flag, and a failed one keeps Stage B off.
+    #expect(checks == 0)
+    #expect(setup(signed: { false }) == nil)
+
+    let ready = try #require(setup(signed: { checks += 1; return true }))
+    #expect(checks == 1 && ready.mode == .jellyfin && ready.launcher == fixedLauncher)
+    // The six original keys minus TV, plus exactly the approved server and review.
+    #expect(Set(ready.settings.keys) == ["LOCAL", "NAME", "CERT", "KEY", "HOME", "JELLYFIN", "JELLYFIN_REVIEW"])
+    #expect(String(describing: ready) == "[private]" && String(reflecting: ready) == "[private]")
+
+    // Every setting is required. No review flag or server is ever assumed.
+    for key in ["NAME", "LOCAL", "CERT", "KEY", "HOME", "JELLYFIN", "JELLYFIN_REVIEW"] {
+        var missing = stageB
+        missing[key] = nil
+        #expect(setup(environment: missing) == nil, "\(key)")
+    }
+    for flag in JellyfinSettings.reviewFlags {
+        var unapproved = stageB
+        unapproved["JELLYFIN_REVIEW"] = approvedReview.replacingOccurrences(of: "\"\(flag)\":true", with: "\"\(flag)\":false")
+        #expect(setup(environment: unapproved) == nil, "\(flag)")
+    }
+    for server in ["203.0.113.5", "jellyfin.example.test", "10.0.0.40:8096", "127.0.0.1"] {
+        var invalid = stageB
+        invalid["JELLYFIN"] = server
+        #expect(setup(environment: invalid) == nil, "\(server)")
+    }
+    var newer = stageB
+    newer["JELLYFIN_REVIEW"] = approvedReview.replacingOccurrences(of: "10.11.6", with: "10.11.7")
+    #expect(setup(environment: newer) == nil)
+
+    // Each mode runs only its own child script.
+    #expect(setup(script: URL(fileURLWithPath: "/synthetic/fixed-rehearsal.mjs")) == nil)
+    #expect(setup(script: URL(fileURLWithPath: "/synthetic/operator.mjs")) == nil)
+    #expect(setup(script: nil) == nil && setup(node: nil) == nil && setup(node: 42) == nil)
+    #expect(setup(mode: .fixedRehearsal) == nil)
+}
+
+@Test func stageAIgnoresTheJellyfinSettings() throws {
+    let fixed = try #require(setup(script: URL(fileURLWithPath: "/synthetic/fixed-rehearsal.mjs"), mode: .fixedRehearsal))
+    #expect(Set(fixed.settings.keys) == ["LOCAL", "NAME", "CERT", "KEY", "HOME"])
+    var plain = stageB
+    plain["JELLYFIN"] = nil
+    plain["JELLYFIN_REVIEW"] = nil
+    #expect(setup(script: URL(fileURLWithPath: "/synthetic/fixed-rehearsal.mjs"), environment: plain,
+                  mode: .fixedRehearsal) != nil)
+}
+
+@Test func eachSignedOperatorHasItsOwnIdentity() {
+    #expect(SignedOperator.jellyfin.identifier == "com.shimizutechnology.hafatv.jellyfin")
+    #expect(SignedOperator.fixedRehearsal.identifier == "com.shimizutechnology.hafatv.fixedrehearsal")
+    #expect(SignedOperator.jellyfin.flagKey == "HafaTVJellyfin" && JellyfinOperator.flagKey == "HafaTVJellyfin")
+    #expect(SignedOperator.fixedRehearsal.flagKey == "HafaTVFixedRehearsal")
+    #expect(SignedOperator.jellyfin.entry == .jellyfin && SignedOperator.jellyfin.resource + ".mjs" == HostEntry.jellyfin.rawValue)
+    #expect(SignedOperator.fixedRehearsal.resource + ".mjs" == HostEntry.fixedRehearsal.rawValue)
+    #expect(SignedOperator.jellyfin.presentation == .jellyfin && SignedOperator.jellyfin.unavailable == .jellyfinUnavailable)
+    // The test runner is neither bundle.
+    #expect(!FixedRehearsal.signatureValid(.main, identifier: SignedOperator.jellyfin.identifier))
+    #expect(!FixedRehearsal.signatureValid(.main))
+}
+
+@Test @MainActor func unavailableStageBKeepsPairingOffAndSaysWhatToCheck() async throws {
+    // The test runner's bundle has no HafaTVJellyfin key and no Apple signature.
+    let model = JellyfinOperator.model(bundle: .main, environment: stageB)
+    #expect(model.step == .off && !model.isAuthorized && model.presentation == .jellyfinUnavailable)
+    #expect(model.presentation.operatorPage == .simulated)
+    model.search()
+    try await drain()
+    #expect(model.step == .off && model.rehearsal == nil && model.candidates.isEmpty)
+    let copy = PairingCopy(model: model)
+    #expect(copy.headline == "Jellyfin operator unavailable")
+    #expect(copy.detail.contains("nothing is sent to a TV") && copy.detail.contains("approved Jellyfin review"))
+    // No setting value is ever echoed.
+    for value in [stageB["JELLYFIN"]!, launcherName, "10.11.6"] {
+        #expect(!copy.detail.contains(value))
+    }
+}
+
+// MARK: Wiring
+
+@Test @MainActor func verifiedSessionOpensOnlyTheFixedPageAndForwardsTheApprovedSettings() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    #expect(rig.hosts.all.isEmpty && rig.tv.targets.isEmpty && session.machine.supervised)
+    let paired = PairingCopy(model: rig.model)
+    #expect(paired.headline == "TV identity checked" && paired.detail.contains("approved Jellyfin page"))
+    #expect(!paired.detail.localizedCaseInsensitiveContains("simulat"))
+
+    let host = try await rig.pending(session)
+    let configuration = try #require(rig.hosts.configurations.last)
+    #expect(configuration.script.lastPathComponent == "jellyfin-operator.mjs")
+    #expect(Set(configuration.environment.keys) == Set(HostEntry.jellyfin.inherited))
+    #expect(configuration.environment["TV"] == alphaTV.address && configuration.environment["NAME"] == launcherName)
+    #expect(configuration.environment["JELLYFIN"] == stageB["JELLYFIN"])
+    #expect(configuration.environment["JELLYFIN_REVIEW"] == approvedReview)
+    // The only TV request is the fixed launcher on the verified TV.
+    #expect(rig.tv.targets == [alpha] && rig.tv.launchers == [fixedLauncher])
+    #expect(Copy(session: session, page: .jellyfin).headline == "Opening the launcher on the TV")
+    for action in [OperatorAction.start, .relaunch, .match, .confirmJellyfin, .acknowledge] {
+        #expect(!session.allows(action))
+    }
+    rig.tv.answer(.acceptedByTV)
+    try await waitUntil { host.sent == ["start", "launchAccepted"] }
+    await rig.model.stop()
+    #expect(session.phase == .stopped && session.notice == .launchUnresolved)
+    try await drain()
+    #expect(rig.tv.targets == [alpha] && rig.hosts.all.count == 1)
+}
+
+@Test @MainActor func matchStaysInsideTheOriginalTenSecondOpening() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    let host = try await rig.pending(session)
+    rig.tv.answer(.acceptedByTV)
+    try await waitUntil { host.sent == ["start", "launchAccepted"] }
+    host.emit(#"{"revision":2,"state":"waiting"}"#)
+    rig.clock.advance(.seconds(8))
+    host.emit(#"{"revision":3,"state":"comparing","comparison":"0123456789ab"}"#)
+    try await waitUntil { session.machine.state == .comparing }
+    // Unlike Stage A, the first comparison opens no separate 30-second window.
+    rig.clock.advance(.milliseconds(1_900))
+    #expect(session.allows(.match))
+    #expect(Countdown.kind(session.machine.state, page: .jellyfin) == .match)
+    rig.clock.advance(.milliseconds(200))
+    #expect(!session.allows(.match))
+    session.perform(.match)
+    try await waitUntil { session.phase == .stopped }
+    // The possibly opened launcher is unresolved and nothing retries.
+    #expect(host.sent == ["start", "launchAccepted", "stop"] && session.notice == .launchUnresolved)
+    try await drain()
+    #expect(rig.tv.targets == [alpha] && rig.hosts.all.count == 1)
+    await rig.model.stop()
+}
+
+@Test @MainActor func confirmationIsDeliberateOncePerRevisionAndTimely() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    let host = try await rig.active(session)
+    #expect(Copy(session: session, page: .jellyfin).headline == "Screen accepted")
+
+    host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
+    try await waitUntil { session.machine.state == .confirmingJellyfin }
+    let asking = Copy(session: session, page: .jellyfin)
+    #expect(asking.headline == "Is Jellyfin showing on the TV?" && asking.detail.contains("sign-in screen or library"))
+    // Armed only after a short delay, so a stray click cannot confirm.
+    #expect(!session.allows(.confirmJellyfin))
+    session.perform(.confirmJellyfin)
+    #expect(!host.sent.contains("confirmJellyfin"))
+    rig.clock.advance(.milliseconds(800))
+    #expect(session.allows(.confirmJellyfin))
+    session.perform(.confirmJellyfin)
+    session.perform(.confirmJellyfin)
+    // An identical echo neither re-arms nor permits a second confirmation.
+    host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
+    try await drain()
+    #expect(!session.allows(.confirmJellyfin))
+    session.perform(.confirmJellyfin)
+    #expect(host.sent.filter { $0 == "confirmJellyfin" }.count == 1)
+
+    host.emit(#"{"revision":6,"state":"confirmedJellyfin"}"#)
+    try await waitUntil { session.machine.state == .confirmedJellyfin }
+    let confirmed = Copy(session: session, page: .jellyfin)
+    #expect(confirmed.headline == "Jellyfin opening confirmed" && confirmed.detail.contains("Quick Connect"))
+    #expect(confirmed.detail.contains("Never type a Jellyfin password"))
+    // A confirmed opening sends no further TV command. Only the operator's Relaunch can.
+    #expect(session.allows(.relaunch) && !session.allows(.confirmJellyfin))
+    #expect(rig.tv.targets == [alpha])
+    await rig.model.stop()
+}
+
+@Test @MainActor func lateConfirmationIsRefusedAndTheWarningNeedsAFreshStart() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    let host = try await rig.active(session)
+    host.emit(#"{"revision":5,"state":"confirmingJellyfin"}"#)
+    try await waitUntil { session.machine.state == .confirmingJellyfin }
+    rig.clock.advance(.seconds(10))
+    #expect(!session.allows(.confirmJellyfin))
+    session.perform(.confirmJellyfin)
+    try await drain()
+    #expect(!host.sent.contains("confirmJellyfin"))
+
+    host.emit(#"{"revision":6,"state":"warning"}"#)
+    try await waitUntil { session.machine.state == .warning }
+    let warning = Copy(session: session, page: .jellyfin)
+    #expect(warning.headline == "Unconfirmed result" && warning.detail.contains("never turns it into a pass"))
+    #expect(!session.allows(.relaunch) && !session.allows(.start) && session.allows(.acknowledge))
+    session.perform(.acknowledge)
+    host.emit(#"{"revision":7,"state":"acknowledged"}"#)
+    try await waitUntil { session.machine.state == .acknowledged }
+    // Acknowledgment sends nothing to the TV. A separate Relaunch must follow.
+    #expect(rig.tv.targets == [alpha] && session.allows(.relaunch))
+    await rig.model.stop()
+}
+
+@Test @MainActor func hostFailureOffersOnlyStopAndActionableChecks() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    session.perform(.start)
+    let host = try #require(rig.hosts.all.last)
+    // A failed server preflight is the first reply. Nothing reaches the TV.
+    host.emit(#"{"revision":0,"state":"failed"}"#)
+    try await waitUntil { session.machine.state == .failed }
+    for action in [OperatorAction.start, .relaunch, .match, .confirmJellyfin, .acknowledge] {
+        #expect(!session.allows(action))
+    }
+    #expect(session.allows(.stop))
+    let failed = Copy(session: session, page: .jellyfin)
+    for phrase in ["Quick Connect", "approved version", "Stop", "Never change server settings"] {
+        #expect(failed.detail.contains(phrase), "\(phrase)")
+    }
+    await rig.model.stop()
+    #expect(rig.tv.targets.isEmpty && host.sent == ["stop"])
+}
+
+@Test @MainActor func aReplacedSelectionKeepsItsOwnTVBinding() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let first = try await rig.verify(alphaTV.id)
+    await rig.model.stop()
+    let second = try await rig.verify(betaTV.id)
+    #expect(second !== first && !first.allows(.start))
+    first.perform(.start)
+    // A result for the replaced session changes nothing.
+    rig.model.launcherReturned(.uncertain, from: first)
+    #expect(rig.model.step == .verified && rig.model.rehearsal === second && rig.hosts.all.isEmpty)
+
+    let host = try await rig.pending(second)
+    #expect(rig.hosts.configurations.last?.environment["TV"] == betaTV.address)
+    #expect(rig.tv.targets == [beta])
+    rig.tv.answer(.uncertain)
+    try await waitUntil { rig.model.step == .idle }
+    #expect(rig.model.notice == .launchUnconfirmed && host.sent == ["start", "stop"])
+    #expect(await !rig.adapter.coordinator.isConnected)
+    #expect(rig.tv.targets == [beta])
+}
+
+@Test @MainActor func stageBWordingNeverSaysSimulated() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    let session = try await rig.verify(alphaTV.id)
+    var seen: [String] = []
+    func record() {
+        let copy = Copy(session: session, page: .jellyfin)
+        seen.append(copy.headline + " " + copy.detail)
+    }
+    record()
+    let host = try await rig.active(session, observe: record)
+    record()
+    for (revision, line) in [(5, #""state":"selected","tile":"Netflix""#), (6, #""state":"ended""#)] {
+        host.emit("{\"revision\":\(revision),\(line)}")
+        try await waitUntil { session.machine.event?.revision == revision }
+        record()
+    }
+    for text in seen {
+        #expect(!text.localizedCaseInsensitiveContains("simulat"), "\(text)")
+    }
+    #expect(seen.contains { $0.hasPrefix("Netflix chosen") && $0.contains("Only Jellyfin opens") })
+    await rig.model.stop()
+}
+
+// MARK: Fixtures
+
+private struct FixtureFiles {
+    let directory: URL
+    let script: String
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("hafatv-jellyfin-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        script = directory.appendingPathComponent("jellyfin-operator.mjs").path
+        try Data("// synthetic\n".utf8).write(to: URL(fileURLWithPath: script))
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: directory) }
+}
+
+private final class MemoryStore: PairingStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var data: [String: Entry] = [:]
+
+    func read(_ account: String) throws -> Entry? { lock.withLock { data[account] } }
+
+    func insert(_ record: Record) throws {
+        try lock.withLock {
+            guard data[record.account] == nil else { throw PairingFailure.storageUnavailable }
+            data[record.account] = .credential(record)
+        }
+    }
+
+    func replace(_ account: String, with entry: Entry) throws {
+        try lock.withLock {
+            guard data[account] != nil else { throw PairingFailure.storageUnavailable }
+            data[account] = entry
+        }
+    }
+
+    func delete(_ account: String) throws { lock.withLock { data[account] = nil } }
+}
+
+/// The TV side of every channel. A launch waits for the test.
+@MainActor
+private final class FakeTV {
+    private(set) var targets: [Target] = []
+    private(set) var launchers: [FixedLauncher] = []
+    private var pending: CheckedContinuation<LauncherDispatch, Never>?
+    var waiting: Bool { pending != nil }
+
+    func open(_ launcher: FixedLauncher, on target: Target) async -> LauncherDispatch {
+        targets.append(target)
+        launchers.append(launcher)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { pending = $0 }
+        } onCancel: {
+            Task { @MainActor in self.answer(.acceptedByTV) }
+        }
+    }
+
+    func answer(_ result: LauncherDispatch) {
+        pending?.resume(returning: result)
+        pending = nil
+    }
+}
+
+private final class FakeChannel: LauncherChannel, @unchecked Sendable {
+    private let reported: Target
+    private let tv: FakeTV
+
+    init(_ reported: Target, tv: FakeTV) {
+        self.reported = reported
+        self.tv = tv
+    }
+
+    func identity() async throws -> Target { reported }
+    func requestPIN(clientID: UUID, name: String, boundTo: Target) async throws {}
+    func pair(pin: PIN, boundTo: Target) async throws -> PairingToken { try PairingToken(bytes: token(for: reported)) }
+
+    func validate(token presented: PairingToken, boundTo: Target) async throws -> Validation {
+        presented.bytes == token(for: reported) ? .accepted : .explicitlyRejected
+    }
+
+    func close() async { await tv.answer(.acceptedByTV) }
+
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        guard window.claim() else { return .notSent(.unavailable) }
+        #expect(target == reported)
+        return await tv.open(launcher, on: target)
+    }
+}
+
+/// The real coordinator behind synthetic discovery. Binds launches as VizioPairingAdapter does.
+@MainActor
+private final class JellyfinAdapter: FixedLaunchAdapter {
+    let tv: FakeTV
+    let coordinator: PairingCoordinator
+    private let store = MemoryStore()
+    var firstTV = alphaTV
+    private let identities: [Int: Target] = [alphaTV.id: alpha, betaTV.id: beta]
+    private var inspected: (id: UUID, target: Target)?
+
+    init(tv: FakeTV) throws {
+        self.tv = tv
+        coordinator = PairingCoordinator(store: store, launcher: fixedLauncher)
+        for target in [alpha, beta] {
+            try store.insert(Record(account: target.account, model: target.model, leafSHA256: target.leafSHA256,
+                                    clientID: UUID(), token: token(for: target)))
+        }
+    }
+
+    func search() async throws -> [DiscoveredTV] {
+        inspected = nil
+        return [firstTV, betaTV]
+    }
+
+    func inspect(_ found: DiscoveredTV) async throws -> InspectedTV {
+        let target = try #require(identities[found.id])
+        let result = InspectedTV(tv: found, model: target.model)
+        inspected = (result.id, target)
+        return result
+    }
+
+    func resume(_ selected: InspectedTV) async throws {
+        let target = try current(selected)
+        try await coordinator.resume(selected: target, peer: FakeChannel(target, tv: tv))
+    }
+
+    func pair(_ selected: InspectedTV, confirmed: Bool, pin: @escaping @Sendable () async throws -> PIN) async throws {
+        let target = try current(selected)
+        try await coordinator.pair(selected: target, confirmed: confirmed, peer: FakeChannel(target, tv: tv), pin: pin)
+    }
+
+    func stop() async {
+        inspected = nil
+        await coordinator.stop()
+    }
+
+    func forget(_ selected: InspectedTV) async throws {
+        let target = try current(selected)
+        try await coordinator.forget(selected: target)
+        inspected = nil
+    }
+
+    func fixedLaunch(for selected: InspectedTV) -> FixedLaunch? {
+        guard let target = try? current(selected) else { return nil }
+        let coordinator = coordinator
+        return { window in await coordinator.openLauncher(on: target, window: window) }
+    }
+
+    private func current(_ selected: InspectedTV) throws -> Target {
+        guard let inspected, inspected.id == selected.id else { throw PairingFailure.reconfirmDevice }
+        return inspected.target
+    }
+}
+
+private final class FakeHost: HostChannel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<HostOutput>.Continuation?
+    private var lines: [String] = []
+    let exitedCleanly = true
+    var sent: [String] { lock.withLock { lines } }
+
+    func launch() throws -> AsyncStream<HostOutput> {
+        let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
+        lock.withLock { self.continuation = continuation }
+        return stream
+    }
+
+    func send(_ line: Data) -> Bool {
+        let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+        lock.withLock { lines.append(object?["action"] as? String ?? "?") }
+        return true
+    }
+
+    func close() async {
+        lock.withLock {
+            continuation?.yield(.closed)
+            continuation?.finish()
+        }
+    }
+
+    func emit(_ text: String) { lock.withLock { _ = continuation?.yield(.line(Data(text.utf8))) } }
+}
+
+@MainActor
+private final class Hosts {
+    private(set) var configurations: [HostConfiguration] = []
+    private(set) var all: [FakeHost] = []
+
+    func open(_ configuration: HostConfiguration) -> FakeHost {
+        let host = FakeHost()
+        configurations.append(configuration)
+        all.append(host)
+        return host
+    }
+}
+
+@MainActor
+private final class ManualClock {
+    private(set) var now = ContinuousClock.now
+    func advance(_ duration: Duration) { now += duration }
+}
+
+@MainActor
+private final class Rig {
+    let files: FixtureFiles
+    let clock: ManualClock
+    let tv: FakeTV
+    let hosts: Hosts
+    let adapter: JellyfinAdapter
+    let model: PairingModel
+
+    init() throws {
+        let tv = FakeTV(), hosts = Hosts(), clock = ManualClock()
+        let adapter = try JellyfinAdapter(tv: tv)
+        let files = try FixtureFiles()
+        guard let setup = FixedRehearsalSetup(flag: true, signed: { true }, node: syntheticNode,
+                                              script: URL(fileURLWithPath: files.script),
+                                              environment: stageB, mode: .jellyfin) else {
+            files.remove()
+            throw JellyfinTimeout.setup
+        }
+        self.tv = tv
+        self.clock = clock
+        self.hosts = hosts
+        self.adapter = adapter
+        self.files = files
+        model = FixedRehearsal.model(setup: setup, adapter: adapter, open: { hosts.open($0) }, now: { clock.now })
+        #expect(model.isAuthorized && model.step == .idle && model.presentation == .jellyfin)
+        #expect(model.presentation.operatorPage == .jellyfin)
+    }
+
+    /// Explicit search, selection, inspection and confirmation of a saved pairing.
+    func verify(_ id: Int) async throws -> OperatorSession {
+        model.search()
+        try await waitUntil { model.step == .choosing }
+        model.select(id)
+        model.inspect()
+        try await waitUntil { model.step == .confirming }
+        model.confirm()
+        try await waitUntil { model.step == .verified }
+        return try #require(model.rehearsal)
+    }
+
+    /// Start, the idle snapshot and the child's launchPending. The TV holds one open request.
+    func pending(_ session: OperatorSession) async throws -> FakeHost {
+        let before = tv.targets.count
+        try #require(session.allows(.start))
+        session.perform(.start)
+        let host = try #require(hosts.all.last)
+        host.emit(#"{"revision":0,"state":"idle"}"#)
+        try await waitUntil { host.sent == ["start"] }
+        host.emit(#"{"revision":1,"state":"launchPending"}"#)
+        try await waitUntil { tv.waiting && tv.targets.count == before + 1 }
+        return host
+    }
+
+    /// A timely accepted launch, comparison and deliberate Match within the ten-second opening.
+    func active(_ session: OperatorSession, observe: () -> Void = {}) async throws -> FakeHost {
+        let host = try await pending(session)
+        observe()
+        tv.answer(.acceptedByTV)
+        try await waitUntil { host.sent == ["start", "launchAccepted"] }
+        host.emit(#"{"revision":2,"state":"waiting"}"#)
+        try await waitUntil { session.machine.state == .waiting }
+        observe()
+        host.emit(#"{"revision":3,"state":"comparing","comparison":"0123456789ab"}"#)
+        try await waitUntil { session.machine.state == .comparing }
+        observe()
+        clock.advance(.seconds(1))
+        try #require(session.allows(.match))
+        session.perform(.match)
+        host.emit(#"{"revision":4,"state":"active"}"#)
+        try await waitUntil { session.machine.state == .active }
+        return host
+    }
+}
+
+// The fixture uses the actual Stage B entry and grid with in-memory listeners.
+// Synthetic private addresses exercise the production allowlist without a socket.
+@Test(.enabled(if: journeyNode != nil), .timeLimit(.minutes(1)))
+@MainActor func jellyfinOperatorPipeConfirmsThreeIndependentOpenings() async throws {
+    let node = try #require(journeyNode)
+    let home = FileManager.default.temporaryDirectory
+        .appendingPathComponent("hafatv-jellyfin-operator-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/jellyfin/jellyfin-operator.mjs")
+    var environment = stageB
+    environment["LOCAL"] = "10.0.0.10"
+    environment["JELLYFIN"] = "10.0.0.30"
+    environment["HOME"] = home.path
+    let config = try #require(setup(node: node, script: script, environment: environment))
+    let tv = FakeTV(), clock = ManualClock()
+    let adapter = try JellyfinAdapter(tv: tv)
+    adapter.firstTV = DiscoveredTV(id: alphaTV.id, address: "10.0.0.20", port: 7345)
+    let model = FixedRehearsal.model(setup: config, adapter: adapter, now: { clock.now })
+    do {
+        model.search()
+        try await waitUntil { model.step == .choosing }
+        model.select(alphaTV.id)
+        model.inspect()
+        try await waitUntil { model.step == .confirming }
+        model.confirm()
+        try await waitUntil { model.step == .verified }
+        let session = try #require(model.rehearsal)
+        for action in [OperatorAction.start, .relaunch, .relaunch] {
+            try #require(session.allows(action))
+            session.perform(action)
+            session.perform(action)
+            try await waitUntil(.seconds(8)) { tv.waiting }
+            tv.answer(.acceptedByTV)
+            try await waitUntil { session.machine.state == .comparing }
+            clock.advance(.seconds(1))
+            try #require(session.allows(.match))
+            session.perform(.match)
+            try await waitUntil { session.machine.state == .confirmingJellyfin }
+            #expect(!session.allows(.confirmJellyfin))
+            clock.advance(.seconds(1))
+            try #require(session.allows(.confirmJellyfin))
+            session.perform(.confirmJellyfin)
+            session.perform(.confirmJellyfin)
+            try await waitUntil { session.machine.state == .confirmedJellyfin }
+        }
+        await model.stop()
+        #expect(!session.cleanupFailed && tv.targets == [alpha, alpha, alpha])
+        struct Receipt: Decodable { let journal: Bool, pages: Int, navigations: [Int] }
+        let data = try Data(contentsOf: home.appendingPathComponent("clean-exit"))
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        #expect(receipt.journal && receipt.pages == 3 && receipt.navigations == [1, 1, 1])
+    } catch {
+        await model.stop()
+        throw error
+    }
+}

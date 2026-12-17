@@ -1,6 +1,6 @@
-// Offline Jellyfin-only trials for the Mac operator channel. The caller supplies
-// Mac and frontend fixtures and an exclusively owned journal. No trial
-// has a TV transport or is selected by the operator CLI.
+// Jellyfin-only trials for the Mac operator channel. The caller supplies
+// the local session, static frontend and an exclusively owned journal.
+// Only the dedicated Stage B entry uses the supervised handoff outside tests.
 import { ORDER } from './destination.mjs'
 import { integratedHost } from './integrated-host.mjs'
 
@@ -21,7 +21,7 @@ export function integratedHandoffTrial(options) {
   return createTrial(options, { jellyfinHandoff: true })
 }
 
-// The injected Mac fixture supplies the launcher result over the private channel.
+// The verified Mac session supplies the launcher result over the private channel.
 export function supervisedHandoffTrial(options) {
   return createTrial(options, { jellyfinHandoff: true, supervisedLaunch: true })
 }

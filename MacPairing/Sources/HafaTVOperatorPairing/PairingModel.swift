@@ -25,6 +25,20 @@ public enum PairingPresentation: Equatable, Sendable {
     case fixedRehearsal
     /// A Stage A build whose signature, bundle flag or settings failed. Pairing stays off.
     case fixedRehearsalUnavailable
+    /// Stage B: Start and Relaunch open the fixed launcher page. Choosing Jellyfin opens
+    /// the approved Jellyfin page, which the operator confirms on this Mac.
+    case jellyfin
+    /// A Stage B build whose signature, bundle flag, Jellyfin settings or review failed. Pairing stays off.
+    case jellyfinUnavailable
+
+    /// The operator panel's wording for this build.
+    public var operatorPage: OperatorPage {
+        switch self {
+        case .preview, .fixedRehearsalUnavailable, .jellyfinUnavailable: .simulated
+        case .fixedRehearsal: .fixedPage
+        case .jellyfin: .jellyfin
+        }
+    }
 }
 
 /// The host configuration may read this while the pairing is verified. Address and port only.

@@ -24,6 +24,57 @@ extension LauncherDispatch {
     }
 }
 
+/// A separately signed paired operator that opens only the fixed HTTPS launcher. Each build
+/// compiles in at most one. Stage A simulates every tile. Stage B adds the approved Jellyfin page.
+enum SignedOperator: Sendable, CaseIterable {
+    case fixedRehearsal, jellyfin
+
+    /// The signed Info.plist boolean that must be true.
+    var flagKey: String {
+        switch self {
+        case .fixedRehearsal: FixedRehearsal.flagKey
+        case .jellyfin: JellyfinOperator.flagKey
+        }
+    }
+
+    /// The dedicated bundle the signature must name.
+    var identifier: String {
+        switch self {
+        case .fixedRehearsal: "com.shimizutechnology.hafatv.fixedrehearsal"
+        case .jellyfin: "com.shimizutechnology.hafatv.jellyfin"
+        }
+    }
+
+    /// The bundled child's resource name, without the .mjs extension.
+    var resource: String {
+        switch self {
+        case .fixedRehearsal: "fixed-rehearsal"
+        case .jellyfin: "jellyfin-operator"
+        }
+    }
+
+    var entry: HostEntry {
+        switch self {
+        case .fixedRehearsal: .fixedRehearsal
+        case .jellyfin: .jellyfin
+        }
+    }
+
+    var presentation: PairingPresentation {
+        switch self {
+        case .fixedRehearsal: .fixedRehearsal
+        case .jellyfin: .jellyfin
+        }
+    }
+
+    var unavailable: PairingPresentation {
+        switch self {
+        case .fixedRehearsal: .fixedRehearsalUnavailable
+        case .jellyfin: .jellyfinUnavailable
+        }
+    }
+}
+
 /// Values checked once at app start. The Node child receives the same NAME the launcher uses.
 /// TV is never read from here. It comes from the verified endpoint for each session.
 struct FixedRehearsalSetup: Sendable, PrivateValue {
@@ -31,22 +82,28 @@ struct FixedRehearsalSetup: Sendable, PrivateValue {
     let node: String
     let script: String
     let settings: [String: String]
+    let mode: SignedOperator
 
     /// The signed bundle boolean comes first. The signature check runs only when it is set.
-    init?(flag: Any?, signed: () -> Bool, node: Any?, script: URL?, environment: [String: String]) {
+    /// Stage B also requires the approved Jellyfin server and review. None is ever assumed.
+    init?(flag: Any?, signed: () -> Bool, node: Any?, script: URL?, environment: [String: String],
+          mode: SignedOperator = .fixedRehearsal) {
         guard FixedRehearsal.enabled(flag), signed(),
               let node = node as? String, let script = script?.path,
+              script.hasSuffix("/" + mode.entry.rawValue),
               let name = environment["NAME"], let launcher = try? FixedLauncher(host: name) else { return nil }
         var settings: [String: String] = [:]
-        for key in HostConfiguration.inherited where key != "TV" {
+        for key in mode.entry.inherited where key != "TV" {
             guard let value = environment[key], !value.isEmpty, value.utf8.count <= 4096,
                   !value.utf8.contains(0) else { return nil }
             settings[key] = value
         }
+        if mode == .jellyfin, !JellyfinSettings.valid(settings) { return nil }
         self.launcher = launcher
         self.node = node
         self.script = script
         self.settings = settings
+        self.mode = mode
     }
 }
 
@@ -61,15 +118,21 @@ public enum FixedRehearsal {
     /// Otherwise pairing stays off and the window says why.
     public static func model(bundle: Bundle = .main,
                              environment: [String: String] = ProcessInfo.processInfo.environment) -> PairingModel {
-        guard let settings = accountSettings(environment) else { return unavailable() }
-        let setup = FixedRehearsalSetup(flag: bundle.object(forInfoDictionaryKey: flagKey),
-                                        signed: { signatureValid(bundle) },
+        signedModel(.fixedRehearsal, bundle: bundle, environment: environment)
+    }
+
+    /// Shared by Stage A and Stage B. Each mode checks its own flag, identifier, script and settings.
+    static func signedModel(_ mode: SignedOperator, bundle: Bundle,
+                            environment: [String: String]) -> PairingModel {
+        guard let settings = accountSettings(environment) else { return unavailable(mode) }
+        let setup = FixedRehearsalSetup(flag: bundle.object(forInfoDictionaryKey: mode.flagKey),
+                                        signed: { signatureValid(bundle, identifier: mode.identifier) },
                                         node: bundle.object(forInfoDictionaryKey: HostConfiguration.nodeKey),
-                                        script: bundle.url(forResource: "fixed-rehearsal", withExtension: "mjs"),
-                                        environment: settings)
-        guard let setup else { return unavailable() }
+                                        script: bundle.url(forResource: mode.resource, withExtension: "mjs"),
+                                        environment: settings, mode: mode)
+        guard let setup else { return unavailable(mode) }
         guard ["/opt/homebrew/bin/node", "/usr/local/bin/node"].contains(setup.node),
-              FileManager.default.isExecutableFile(atPath: setup.node) else { return unavailable() }
+              FileManager.default.isExecutableFile(atPath: setup.node) else { return unavailable(mode) }
         let coordinator = PairingCoordinator(launcher: setup.launcher)
         return model(setup: setup, adapter: VizioPairingAdapter(coordinator: coordinator))
     }
@@ -82,9 +145,9 @@ public enum FixedRehearsal {
         return settings
     }
 
-    static func unavailable() -> PairingModel {
+    static func unavailable(_ mode: SignedOperator = .fixedRehearsal) -> PairingModel {
         PairingModel(adapter: VizioPairingAdapter(coordinator: PairingCoordinator()), locallyAuthorized: false,
-                     presentation: .fixedRehearsalUnavailable)
+                     presentation: mode.unavailable)
     }
 
     /// A plist boolean only. Strings, numbers and absent keys keep the mode off.
@@ -95,8 +158,8 @@ public enum FixedRehearsal {
 
     /// Apple-anchored signature over this bundle, including its Info.plist and resources.
     /// An ad hoc or edited bundle fails, so the flag cannot be added after signing.
-    nonisolated static func signatureValid(_ bundle: Bundle) -> Bool {
-        let identifier = "com.shimizutechnology.hafatv.fixedrehearsal"
+    nonisolated static func signatureValid(_ bundle: Bundle,
+                                           identifier: String = SignedOperator.fixedRehearsal.identifier) -> Bool {
         guard bundle.bundleIdentifier == identifier else { return false }
         var code: SecStaticCode?
         var requirement: SecRequirement?
@@ -112,7 +175,7 @@ public enum FixedRehearsal {
                       open: @escaping (HostConfiguration) -> any HostChannel = { HostProcess($0) },
                       now: @escaping () -> Instant = { ContinuousClock.now }) -> PairingModel {
         let link = ModelLink()
-        let model = PairingModel(adapter: adapter, locallyAuthorized: true, presentation: .fixedRehearsal) { endpoint in
+        let model = PairingModel(adapter: adapter, locallyAuthorized: true, presentation: setup.mode.presentation) { endpoint in
             session(for: endpoint, setup: setup, adapter: adapter, link: link, open: open, now: now)
         }
         link.model = model
@@ -129,7 +192,7 @@ public enum FixedRehearsal {
         var settings = setup.settings
         settings["TV"] = endpoint.address
         guard let configuration = try? HostConfiguration(node: setup.node, script: setup.script, from: settings,
-                                                         entry: .fixedRehearsal),
+                                                         entry: setup.mode.entry),
               configuration.environment["NAME"].flatMap({ try? FixedLauncher(host: $0) }) == setup.launcher else {
             return OperatorSession(configuration: nil)
         }
