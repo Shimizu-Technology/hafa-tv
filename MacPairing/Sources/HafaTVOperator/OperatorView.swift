@@ -81,10 +81,10 @@ public struct OperatorView: View {
             if let notice { announce(NoticeRow.text(notice, page: page)) }
         }
         .confirmationDialog("Acknowledge the unconfirmed result?", isPresented: $confirmingAcknowledge) {
-            Button("I checked the TV · Acknowledge") { session.perform(.acknowledge) }
+            Button(Copy.acknowledgeLabel(session.machine.event?.set)) { session.perform(.acknowledge) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(Copy.acknowledgment)
+            Text(Copy.acknowledgmentDetail(session.machine.event?.set))
         }
     }
 
@@ -98,7 +98,7 @@ public struct OperatorView: View {
                 .help(page == .simulated
                     ? "Ends the old screen's authority and opens a fresh session."
                     : "Ends the old screen's authority and asks the TV to open the fixed launcher page once more.")
-            if session.machine.state == .warning {
+            if session.machine.state == .warning, session.machine.event?.set != .other {
                 Button("Acknowledge…") { confirmingAcknowledge = true }
                     .disabled(!session.allows(.acknowledge))
             }
@@ -501,6 +501,41 @@ struct Copy {
     static let acknowledgment = "Check the TV first. The earlier request may still arrive. Acknowledging clears the warning and sends no new request."
     static let acknowledged = "The earlier request may still arrive. Acknowledging sent no new request. Press Start or Relaunch separately when the TV is ready."
 
+    /// Supervised warnings name the original TV explicitly. The original rehearsal keeps its wording.
+    static func acknowledgeLabel(_ set: WarningSet?) -> String {
+        switch set {
+        case nil, .other?: "I checked the TV · Acknowledge"
+        case .selected?: "I checked this TV, which had the opening · Acknowledge"
+        case .unknown?: "I checked the TV that had the earlier opening · Acknowledge"
+        }
+    }
+
+    static func acknowledgmentDetail(_ set: WarningSet?) -> String {
+        switch set {
+        case nil, .other?: acknowledgment
+        case .selected?:
+            "Check this TV first. It had the unconfirmed opening, and that request may still arrive later. Acknowledging clears the warning and sends no new request."
+        case .unknown?:
+            "This saved warning does not say which TV it belongs to. Check the TV that had the earlier opening, even if another TV is selected now. That request may still arrive later. Acknowledging clears the warning and sends no new request."
+        }
+    }
+
+    /// A supervised warning the selected TV cannot settle by itself. Nil for every other case.
+    @MainActor
+    static func unsettledWarning(_ session: OperatorSession) -> (String, Color, String, String)? {
+        guard session.machine.state == .warning else { return nil }
+        switch session.machine.event?.set {
+        case .other?:
+            return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result on another TV",
+                    "A different TV had an opening that was never confirmed, and its request may still arrive. Checking this TV cannot clear it. Press Stop, select the TV that had the opening and check it. Pair it again if it was forgotten, then acknowledge there.")
+        case .unknown?:
+            return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result, TV unknown",
+                    "A saved warning does not say which TV it belongs to, and its request may still arrive. Check the TV that had the earlier opening, even if it is not the one selected now. If you cannot identify it, leave this warning in place. Acknowledge only after checking that TV.")
+        default:
+            return nil
+        }
+    }
+
     let symbol: String
     let tint: Color
     let headline: String
@@ -620,6 +655,7 @@ struct Copy {
     /// launcher page, and every tile choice is still simulated. Nil keeps the shared copy.
     @MainActor
     private static func fixedPage(_ session: OperatorSession) -> (String, Color, String, String)? {
+        if let unsettled = unsettledWarning(session) { return unsettled }
         switch (session.phase, session.machine.state) {
         case (.launching, _), (.stopping, _):
             return nil
@@ -667,6 +703,7 @@ struct Copy {
     /// Jellyfin page on the TV. Launcher states the two stages share fall back to Stage A.
     @MainActor
     private static func jellyfin(_ session: OperatorSession) -> (String, Color, String, String)? {
+        if let unsettled = unsettledWarning(session) { return unsettled }
         switch (session.phase, session.machine.state) {
         case (.launching, _), (.stopping, _):
             return nil

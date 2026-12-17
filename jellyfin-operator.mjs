@@ -7,7 +7,7 @@
 import { createServer } from 'node:https'
 import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
-import { supervisedJournal } from './journal.mjs'
+import { recoveryBinding, supervisedJournal } from './journal.mjs'
 import { supervisedHandoffTrial } from './integrated-trial.mjs'
 import { trial as staticFrontend } from './jellyfin.mjs'
 import { enabledFlag, publicVersion } from './jellyfin-session.mjs'
@@ -67,14 +67,15 @@ export function parseReview(text) {
   return Object.freeze(value)
 }
 
-// The six inherited settings plus the private Jellyfin server and the review.
+// The six inherited settings plus the private Jellyfin server, the review and
+// the signed parent's opaque binding for the verified TV.
 export function jellyfinSettings(env) {
   const review = parseReview(env.JELLYFIN_REVIEW)
   const jellyfin = env.JELLYFIN
   if (!review || !privateAddress(jellyfin) || jellyfin === env.TV ||
       review.serverAddress !== jellyfin || review.launcherHost !== env.NAME ||
       review.frontendAddress !== env.LOCAL) throw Error()
-  return { ...settings(env), jellyfin, review }
+  return { ...settings(env), jellyfin, review, binding: recoveryBinding(env) }
 }
 
 // Resolves null on abort, at the limit, or if a fetcher ignores its signal.
@@ -92,7 +93,7 @@ async function bounded(fetch, jellyfin, abort, limit) {
 // Returns { done, stop }. done resolves to the exit code: 0 only when every
 // listener and the journal closed. Before the channel exists, any input, EOF
 // or pipe error ends startup and closes whatever has opened so far.
-export function jellyfinOperator({ env, input, output, openJournal = () => supervisedJournal(),
+export function jellyfinOperator({ env, input, output, openJournal = binding => supervisedJournal(undefined, binding),
   fetchVersion = publicVersion, quickConnectEnabled = enabledFlag, createFrontend = staticFrontend,
   createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600 }) {
   const startup = new AbortController()
@@ -151,14 +152,19 @@ export function jellyfinOperator({ env, input, output, openJournal = () => super
   async function begin() {
     let config, trial, server, shutdown
     try { config = jellyfinSettings(env) } catch { return failed() }
-    const { local, tv, host, origin, tls, jellyfin, review } = config
+    const { local, tv, host, origin, tls, jellyfin, review, binding } = config
     // The server's report, read independently of the operator's review.
     const observedVersion = await bounded(fetchVersion, jellyfin, startup.signal, limit)
     if (startup.signal.aborted) return quit()
     if (observedVersion !== review.approvedVersion) return failed()
 
     let store
-    try { store = openJournal() } catch { return failed() }
+    try { store = openJournal(binding) } catch { return failed() }
+    // Every record must name this TV. An unbound or differently bound journal never opens a host.
+    if (store?.binding !== binding) {
+      try { store?.close?.() } catch { return failed(false) }
+      return failed()
+    }
     try {
       // The trial closes the store itself if the host cannot be built.
       // A saved Match reports ready only after the current page answers its active reply.

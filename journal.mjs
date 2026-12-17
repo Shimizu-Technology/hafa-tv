@@ -3,19 +3,31 @@ import { DatabaseSync } from 'node:sqlite'
 import { link, open, readFile, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-
 import { mkdirSync } from 'node:fs'
 import { userInfo } from 'node:os'
+import { BINDING } from './recovery.mjs'
+
+// The signed parent's opaque digest of the verified TV, never the identity itself.
+export function recoveryBinding(env) {
+  const value = env.TV_BINDING
+  if (typeof value !== 'string' || !BINDING.test(value)) throw Error()
+  return value
+}
 
 // Every future real page launch uses this directory, separate from Simulation.
 export function supervisedDirectory(home = userInfo().homedir) {
   return join(home, 'Library', 'Application Support', 'Hafa TV', 'Supervised')
 }
 
-export function supervisedJournal(home) {
+// One lock and one journal for the account, whichever TV is selected. A binding
+// ties each record this host writes to that TV. Only tests open it unbound.
+export function supervisedJournal(home, binding) {
+  if (binding !== undefined && !BINDING.test(binding)) throw Error('Invalid TV binding')
   const directory = supervisedDirectory(home)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
-  return journal(directory)
+  const store = journal(directory)
+  if (binding !== undefined) store.binding = binding
+  return store
 }
 
 export function journal(directory) {

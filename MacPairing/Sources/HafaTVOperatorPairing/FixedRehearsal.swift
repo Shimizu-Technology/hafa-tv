@@ -6,10 +6,12 @@ import Security
 /// One fixed launcher request for the TV the operator verified. Never retried.
 typealias FixedLaunch = @Sendable (LaunchWindow) async -> LauncherDispatch
 
-/// An adapter that can bind the fixed launch to its current verified TV.
+/// An adapter that can bind the fixed launch and launch recovery to its current verified TV.
 @MainActor
 protocol FixedLaunchAdapter: PairingAdapter {
     func fixedLaunch(for tv: InspectedTV) -> FixedLaunch?
+    /// Target.recoveryBinding for the inspected TV, or nil when it is not the current one.
+    func recoveryBinding(for tv: InspectedTV) -> String?
 }
 
 extension LauncherDispatch {
@@ -183,17 +185,18 @@ public enum FixedRehearsal {
         return model
     }
 
-    /// One session per verified selection. The launch is bound to that TV's identity now.
+    /// One session per verified selection. The launch and the child's recovery journal are bound
+    /// to that TV's identity now. The child sees only the opaque binding, never an inherited one.
     private static func session(for endpoint: PairedEndpoint, setup: FixedRehearsalSetup,
                                 adapter: any FixedLaunchAdapter, link: ModelLink,
                                 open: @escaping (HostConfiguration) -> any HostChannel,
                                 now: @escaping () -> Instant) -> OperatorSession? {
         guard let tv = link.model?.inspected, tv.tv.address == endpoint.address, tv.tv.port == endpoint.port,
-              let launch = adapter.fixedLaunch(for: tv) else { return nil }
+              let launch = adapter.fixedLaunch(for: tv), let binding = adapter.recoveryBinding(for: tv) else { return nil }
         var settings = setup.settings
         settings["TV"] = endpoint.address
-        guard let configuration = try? HostConfiguration(node: setup.node, script: setup.script, from: settings,
-                                                         entry: setup.mode.entry),
+        guard let configuration = (try? HostConfiguration(node: setup.node, script: setup.script, from: settings,
+                                                          entry: setup.mode.entry))?.bound(to: binding),
               configuration.environment["NAME"].flatMap({ try? FixedLauncher(host: $0) }) == setup.launcher else {
             return OperatorSession(configuration: nil)
         }

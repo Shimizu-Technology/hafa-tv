@@ -27,6 +27,9 @@ public enum HostEntry: String, Sendable, CaseIterable {
 public struct HostConfiguration: Equatable, Sendable {
     public static let inherited = ["LOCAL", "TV", "NAME", "CERT", "KEY", "HOME"]
     public static let nodeKey = "HafaTVNodePath"
+    /// The verified TV's opaque recovery binding. Supervised entries only, set per session by
+    /// bound(to:). Never inherited, so a value in the app's own environment cannot replace it.
+    public static let bindingKey = "TV_BINDING"
 
     public let node: URL
     public let script: URL
@@ -55,6 +58,17 @@ public struct HostConfiguration: Equatable, Sendable {
         self.node = node
         self.script = script
         self.environment = environment
+    }
+
+    /// A copy for one verified TV. Only the two supervised entries accept a binding, and only
+    /// as 64 lowercase hex characters. Anything else returns nil and no child starts.
+    public func bound(to binding: String) -> HostConfiguration? {
+        guard [HostEntry.fixedRehearsal.rawValue, HostEntry.jellyfin.rawValue].contains(script.lastPathComponent),
+              binding.utf8.count == 64,
+              binding.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        var environment = self.environment
+        environment[Self.bindingKey] = binding
+        return HostConfiguration(node: node, script: script, environment: environment)
     }
 
     public static func packaged(bundle: Bundle = .main,

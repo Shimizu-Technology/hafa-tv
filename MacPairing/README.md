@@ -101,6 +101,6 @@ Build separately with `bash MacPairing/build-operator.sh --jellyfin "$CERTIFICAT
 Quit Stage A first. Follow the [client checks and local settings](../JELLYFIN.md). Use the restricted signed-out check before approving the playback review.
 The app requires a fresh local decision for each verified TV. The launcher
 name and both LAN addresses must match the review. The verified selection
-supplies TV. Both stages use the same account's Supervised journal so changing builds cannot dismiss a warning. The other six tiles stay unavailable.
+supplies TV. Both stages use the same account's Supervised journal. Update both signed builds before switching between them. Older builds do not enforce TV ownership. The app derives a separate recovery digest from the verified TV's stable identity. Only that TV can acknowledge its warning, even after Forget, a restart or an address change. If a legacy warning has no identity, acknowledge only after personally identifying and checking the original TV. If that is impossible, leave the warning in place. Do not delete or move the journal. The other six tiles stay unavailable.
 
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing` for the private-pipe journey. The child uses a synthetic viewer, in-memory listeners and disposable storage. It does not exercise the Vizio, the installed signature, or actual sign-in or playback.

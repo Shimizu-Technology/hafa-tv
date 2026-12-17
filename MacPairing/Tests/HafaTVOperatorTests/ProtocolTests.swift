@@ -67,3 +67,19 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
     #expect(String(decoding: OperatorAction.confirmJellyfin.line(revision: 4), as: UTF8.self)
             == "{\"action\":\"confirmJellyfin\",\"revision\":4}\n")
 }
+
+@Test func supervisedWarningsNameOnlyWhoseTVTheyBelongTo() throws {
+    #expect(try event(#"{"revision":1,"state":"warning"}"#).set == nil)
+    for set in WarningSet.allCases {
+        let parsed = try event(#"{"revision":1,"state":"warning","set":"\#(set.rawValue)"}"#)
+        #expect(parsed.state == .warning && parsed.set == set)
+    }
+    #expect(WarningSet.selected.rawValue == "this")
+    let digest = String(repeating: "a", count: 64)
+    for line in [#"{"revision":1,"state":"acknowledged","set":"this"}"#, #"{"revision":1,"state":"idle","set":"other"}"#,
+                 #"{"revision":1,"state":"warning","set":"mine"}"#, #"{"revision":1,"state":"warning","set":"This"}"#,
+                 #"{"revision":1,"state":"warning","set":1}"#, #"{"revision":1,"state":"warning","set":null}"#,
+                 #"{"revision":1,"state":"warning","set":"\#(digest)"}"#] {
+        #expect(throws: ProtocolViolation.unexpectedField, "\(line)") { try event(line) }
+    }
+}

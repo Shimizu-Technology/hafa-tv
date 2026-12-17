@@ -3,6 +3,7 @@
 // Only the dedicated Stage B entry uses the supervised handoff outside tests.
 import { ORDER } from './destination.mjs'
 import { integratedHost } from './integrated-host.mjs'
+import { warningState } from './recovery.mjs'
 
 // Keep the caller's firmware, runtime and Jellyfin mapping. Every native tile stays unavailable.
 function jellyfinOnly(mappings) {
@@ -106,7 +107,7 @@ async function createTrial(options, mode) {
     const status = operator.status()
     // A changed Mac session or firmware ended the host. Only Stop remains.
     if (!status.active) return { state: 'failed' }
-    if (status.warning) return { state: 'warning' }
+    if (status.warning) return warningState(status.warning)
     if (status.storage === 'failed' || status.jellyfin.state !== 'ready') {
       return { state: 'failed' }
     }

@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
 import { fixedRehearsal } from './fixed-rehearsal.mjs'
-import { supervisedDirectory, supervisedJournal } from './journal.mjs'
+import { recoveryBinding, supervisedDirectory, supervisedJournal } from './journal.mjs'
 import { channel } from './operator.mjs'
 import { vmGrid } from './served-grid.fixture.mjs'
 import { gridHandler } from './proof.mjs'
@@ -20,7 +20,7 @@ const origin = 'https://' + host
 const tv = '192.0.2.2'
 const stranger = '192.0.2.9'
 // The fixed mode never reports a Jellyfin confirmation state.
-const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$|^\{"revision":\d+,"state":"selected","tile":"Jellyfin"\}$/
+const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|active|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"warning","set":"(this|other|unknown)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$|^\{"revision":\d+,"state":"selected","tile":"Jellyfin"\}$/
 
 const settle = () => new Promise(setImmediate)
 
@@ -56,7 +56,8 @@ function recordingStore(disk) {
       return write
     },
     close: () => disk.close(),
-    get closed() { return disk.closed }
+    get closed() { return disk.closed },
+    get binding() { return disk.binding }
   }
 }
 
@@ -654,4 +655,122 @@ test('the CLI refuses missing settings without output or a listener', () => {
   assert.equal(run.status, 1)
   assert.equal(run.stdout, '')
   assert.equal(run.stderr.trim(), 'Check supervised rehearsal settings and journal ownership.')
+})
+
+// Synthetic opaque bindings. The signed parent derives real ones from a verified stable identity.
+const TV_A = 'a'.repeat(64), TV_B = 'b'.repeat(64)
+
+// The production composition: the single account journal and lock, bound to one TV.
+async function bound(home, binding) {
+  let time = 0
+  const store = recordingStore(supervisedJournal(home, binding))
+  const trial = await fixedRehearsal({ origin, store, now: () => time })
+  return { trial, store, now: () => time, elapse(ms) { time += ms } }
+}
+const savedIn = async home => JSON.parse(await readFile(join(supervisedDirectory(home), 'recovery.json'), 'utf8')).unresolved
+
+test('the account journal takes only an opaque lowercase binding and keeps one lock for every TV', async t => {
+  const home = await scratch(t)
+  for (const bad of ['', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'synthetic-identity', null, 7]) {
+    assert.throws(() => supervisedJournal(home, bad), /Invalid TV binding/)
+    assert.throws(() => recoveryBinding({ TV_BINDING: bad }))
+  }
+  assert.throws(() => recoveryBinding({}))
+  assert.equal(recoveryBinding({ TV_BINDING: TV_A }), TV_A)
+  const owner = supervisedJournal(home, TV_A)
+  assert.equal(owner.binding, TV_A)
+  assert.throws(() => supervisedJournal(home, TV_B), /exclusive journal ownership/)
+  owner.close()
+})
+
+test('Stage A: a warning for TV A survives TV B, Stop, EOF and restart, and only TV A clears it', async t => {
+  const home = await scratch(t)
+  const a = await bound(home, TV_A)
+  const c = connect(a)
+  await c.send('start')
+  c.advance(10000)
+  assert.deepEqual(c.last(), { revision: c.last().revision, state: 'warning', set: 'this' })
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+  const original = await savedIn(home)
+  assert.equal(original.reason, 'deadline')
+  assert.equal(original.tv, TV_A)
+
+  // Stop, Forget and reselection all end the child. TV B can never clear or pass A's warning.
+  for (const end of ['stop', 'EOF']) {
+    const b = await bound(home, TV_B)
+    const next = connect(b)
+    assert.deepEqual(next.lines, [{ revision: 1, state: 'warning', set: 'other' }])
+    for (const action of ['acknowledge', 'start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match']) {
+      assert.deepEqual(await next.send(action), { revision: 1, state: 'warning', set: 'other' })
+    }
+    assert.equal(b.trial.page.begin(), null)
+    if (end === 'stop') await next.send('stop')
+    else next.input.end()
+    assert.equal(await next.session.done, 0)
+    assert.deepEqual(b.store.saves, [])
+    assert.deepEqual(await savedIn(home), original)
+  }
+
+  // TV A again. Its explicit acknowledgment sends nothing; only a separate Start opens.
+  const back = await bound(home, TV_A)
+  const again = connect(back)
+  assert.deepEqual(again.lines, [{ revision: 1, state: 'warning', set: 'this' }])
+  assert.deepEqual(await again.send('acknowledge'), { revision: 2, state: 'acknowledged' })
+  await back.store.drain()
+  assert.deepEqual(back.store.saves, [{ v: 1, unresolved: null }])
+  assert.equal(back.trial.page.begin(), null)
+  assert.equal((await again.send('start')).state, 'launchPending')
+  await again.send('launchNotSent')
+  await again.send('stop')
+  assert.equal(await again.session.done, 0)
+})
+
+test('Stage A: an abrupt exit on TV A is still A\'s warning when TV B restarts first', async t => {
+  const home = await scratch(t)
+  const disk = supervisedJournal(home, TV_A)
+  await disk.save({ v: 1, unresolved: { attempt: 'earlier', kind: 'relaunch', target: 'launcher', reason: 'pending', tv: TV_A } })
+  disk.close()
+  const b = await bound(home, TV_B)
+  assert.deepEqual(b.trial.snapshot(), { state: 'warning', set: 'other' })
+  assert.deepEqual(await savedIn(home), { attempt: 'earlier', kind: 'relaunch', target: 'launcher', reason: 'interrupted', tv: TV_A })
+  assert.equal(await b.trial.line('acknowledge'), false)
+  assert.equal(await b.trial.line('start'), false)
+  await b.trial.close()
+  const a = await bound(home, TV_A)
+  assert.deepEqual(a.trial.snapshot(), { state: 'warning', set: 'this' })
+  assert.equal(await a.trial.line('acknowledge'), true)
+  await a.trial.close()
+  assert.equal(await savedIn(home), null)
+})
+
+test('Stage A: legacy and corrupt records stay an unknown TV until the original TV is acknowledged', async t => {
+  const legacy = { attempt: 'earlier', kind: 'start', target: 'launcher', reason: 'deadline' }
+  for (const content of [JSON.stringify({ v: 1, unresolved: legacy }),
+    JSON.stringify({ v: 1, unresolved: { ...legacy, reason: 'pending', tv: TV_A.toUpperCase() } }),
+    JSON.stringify({ v: 1, unresolved: { ...legacy, tv: 'synthetic-identity' } }),
+    '{"v":1,"unresolved":', JSON.stringify({ v: 2, unresolved: null })]) {
+    const home = await scratch(t)
+    const directory = supervisedDirectory(home)
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    await writeFile(join(directory, 'recovery.json'), content)
+    const f = await bound(home, TV_B)
+    assert.deepEqual(f.trial.snapshot(), { state: 'warning', set: 'unknown' }, content)
+    assert.equal(await f.trial.line('start'), false)
+    // Never stamped with the TV that happens to be selected.
+    assert.equal((await savedIn(home)).tv, null)
+    await f.trial.close()
+    const again = await bound(home, TV_B)
+    const c = connect(again)
+    assert.deepEqual(c.lines, [{ revision: 1, state: 'warning', set: 'unknown' }])
+    for (const action of ['start', 'relaunch']) {
+      assert.deepEqual(await c.send(action), { revision: 1, state: 'warning', set: 'unknown' })
+    }
+    // The Mac's explicit original-TV acknowledgment clears it and sends nothing.
+    assert.deepEqual(await c.send('acknowledge'), { revision: 2, state: 'acknowledged' })
+    assert.equal(again.trial.page.begin(), null)
+    await c.send('stop')
+    assert.equal(await c.session.done, 0)
+    assert.equal(await savedIn(home), null)
+  }
 })

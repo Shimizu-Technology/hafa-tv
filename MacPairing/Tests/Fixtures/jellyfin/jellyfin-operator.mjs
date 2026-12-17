@@ -11,10 +11,12 @@ import { vmGrid } from '../../../../served-grid.fixture.mjs'
 import { supervisedJournal } from '../../../../journal.mjs'
 import { jellyfinOperator } from '../../../../jellyfin-operator.mjs'
 
-const { HOME, LOCAL, NAME, TV, JELLYFIN } = process.env
+const { HOME, LOCAL, NAME, TV, TV_BINDING, JELLYFIN } = process.env
 assert(HOME && isAbsolute(HOME) && /^hafatv-jellyfin-operator-[0-9a-f-]{36}$/i.test(basename(HOME)))
 // RFC 1918 examples only. The production settings reject documentation ranges.
 assert(LOCAL === '10.0.0.10' && TV === '10.0.0.20' && JELLYFIN === '10.0.0.30' && NAME === 'launcher.example.test')
+// The opaque binding the signed parent derived for the verified TV.
+assert(/^[0-9a-f]{64}$/.test(TV_BINDING))
 const host = NAME + ':8754'
 const origin = 'https://' + host
 const fixed = 'http://' + LOCAL + ':8753/web/index.html'
@@ -39,7 +41,7 @@ const output = new PassThrough()
 const operator = jellyfinOperator({
   env: { ...process.env, CERT: join(HOME, 'cert.pem'), KEY: join(HOME, 'key.pem') },
   input: process.stdin, output, now: () => now,
-  openJournal: () => store = supervisedJournal(HOME),
+  openJournal: binding => store = supervisedJournal(HOME, binding),
   fetchVersion: () => '10.11.6',
   quickConnectEnabled: () => true,
   createFrontend: () => frontend,
@@ -152,7 +154,7 @@ const code = await operator.done
 await forward
 // Every listener and the journal closed. No line carried a private value.
 const clean = !failed && !frontend.listening && !launcher.listening && (!store || store.closed) &&
-  [LOCAL, TV, JELLYFIN, NAME].every(value => !sent.includes(value))
+  [LOCAL, TV, JELLYFIN, NAME, TV_BINDING].every(value => !sent.includes(value))
 process.exitCode = clean ? code : 1
 // Swift reads this receipt after a clean child exit.
 process.once('exit', status => {

@@ -196,7 +196,8 @@ public struct OperatorMachine: Sendable {
         case .start: return state == .idle || (state == .acknowledged && !started)
         case .relaunch:
             return started && [.active, .selected, .confirmedJellyfin, .pageEnded, .ended, .acknowledged].contains(state)
-        case .acknowledge: return state == .warning
+        // Another TV's warning stays until a session for that TV acknowledges it.
+        case .acknowledge: return state == .warning && event?.set != .other
         case .match:
             guard state == .comparing, matchedRevision != event?.revision, let deadline, let comparisonSince else { return false }
             return now < deadline && now >= comparisonSince + Self.arming

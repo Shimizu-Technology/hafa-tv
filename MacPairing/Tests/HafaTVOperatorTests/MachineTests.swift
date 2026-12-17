@@ -295,3 +295,13 @@ private func activeMachine() throws -> OperatorMachine {
     try machine.receive(line(4, .waiting), at: at(500))
     #expect(machine.state == .waiting)
 }
+
+@Test func anotherTVsWarningCannotBeAcknowledgedHere() throws {
+    for (set, allowed) in [("", true), (#","set":"this""#, true), (#","set":"unknown""#, true), (#","set":"other""#, false)] {
+        var m = OperatorMachine(supervised: true)
+        try m.receive(line(0, .warning, set), at: at(0))
+        #expect(m.allows(.acknowledge, at: at(1000)) == allowed, "\(set)")
+        #expect(!m.allows(.start, at: at(1000)) && !m.allows(.relaunch, at: at(1000)) && m.allows(.stop, at: at(1000)))
+        #expect((m.command(.acknowledge, at: at(1000)) != nil) == allowed, "\(set)")
+    }
+}

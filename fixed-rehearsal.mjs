@@ -7,8 +7,9 @@ import { createServer } from 'node:https'
 import { pathToFileURL } from 'node:url'
 import { ORDER } from './destination.mjs'
 import { gridHandler } from './proof.mjs'
-import { supervisedJournal } from './journal.mjs'
+import { recoveryBinding, supervisedJournal } from './journal.mjs'
 import { channel, trackConnections } from './operator.mjs'
+import { warningState } from './recovery.mjs'
 import { settings } from './rehearsal.mjs'
 import { simulation } from './supervisor.mjs'
 
@@ -82,7 +83,7 @@ export async function fixedRehearsal({ origin, store, now }) {
     if (broken) return { state: 'failed' }
     if (settling) return settling
     const status = operator.status()
-    if (status.warning) return { state: 'warning' }
+    if (status.warning) return warningState(status.warning)
     if (status.storage === 'failed') return { state: 'failed' }
     const attempt = status.attempt
     if (attempt && attempt.kind !== 'tile') {
@@ -188,7 +189,7 @@ async function main() {
   // Pipes only. The signed Mac operator is the intended parent.
   if (process.stdin.isTTY || process.stdout.isTTY) throw Error()
   const { local, tv, host, origin, tls } = settings(process.env)
-  const store = supervisedJournal()
+  const store = supervisedJournal(undefined, recoveryBinding(process.env))
   const trial = await fixedRehearsal({ origin, store })
   // No jellyfinLocal option: the served page cannot navigate anywhere.
   // The handler's reports can include the comparison. Nothing from it reaches stdout or stderr.

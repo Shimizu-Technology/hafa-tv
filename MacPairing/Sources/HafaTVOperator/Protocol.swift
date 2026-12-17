@@ -10,6 +10,16 @@ public enum HostState: String, Sendable, CaseIterable {
     case warning, acknowledged, pageEnded, ended, failed
 }
 
+/// Whose TV a supervised warning belongs to. Absent in the original rehearsal.
+public enum WarningSet: String, Sendable, CaseIterable {
+    /// Recorded for the TV this session verified. Check it, then acknowledge here.
+    case selected = "this"
+    /// Recorded for a different TV. Only a session for that TV can acknowledge it.
+    case other
+    /// A legacy or unreadable record. Acknowledge only after checking the original TV.
+    case unknown
+}
+
 public enum OperatorAction: String, Sendable, CaseIterable {
     case start, relaunch, match, confirmJellyfin, acknowledge, stop
 }
@@ -54,6 +64,7 @@ public struct HostEvent: Equatable, Sendable {
     public let state: HostState
     public let comparison: Comparison?
     public let tile: Tile?
+    public let set: WarningSet?
 
     public static let lineLimit = 160
     static let maxRevision = 1 << 53
@@ -66,7 +77,7 @@ public struct HostEvent: Equatable, Sendable {
         do { object = try JSONSerialization.jsonObject(with: line) }
         catch { throw .malformed }
         guard let fields = object as? [String: Any] else { throw .malformed }
-        guard Set(fields.keys).isSubset(of: ["revision", "state", "comparison", "tile"]) else {
+        guard Set(fields.keys).isSubset(of: ["revision", "state", "comparison", "tile", "set"]) else {
             throw .unexpectedField
         }
         guard let number = fields["revision"] as? NSNumber,
@@ -91,10 +102,18 @@ public struct HostEvent: Equatable, Sendable {
         } else if state == .selected {
             throw .malformed
         }
+        var set: WarningSet?
+        if let raw = fields["set"] {
+            guard state == .warning, let text = raw as? String, let named = WarningSet(rawValue: text) else {
+                throw .unexpectedField
+            }
+            set = named
+        }
         self.revision = Int(number.int64Value)
         self.state = state
         self.comparison = comparison
         self.tile = tile
+        self.set = set
     }
 }
 

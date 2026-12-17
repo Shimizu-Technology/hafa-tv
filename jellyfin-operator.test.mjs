@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { APPROVED_VERSION, jellyfinOperator, jellyfinSettings, parseReview } from './jellyfin-operator.mjs'
@@ -21,9 +21,11 @@ const NAME = 'launcher.example.test'
 const host = NAME + ':8754'
 const origin = 'https://' + host
 const fixed = 'http://' + LOCAL + ':8753/web/index.html'
+// Synthetic opaque bindings. The signed parent derives real ones from a verified stable identity.
+const TV_A = 'a'.repeat(64), TV_B = 'b'.repeat(64)
 const review = { launcherHost: NAME, frontendAddress: LOCAL, serverAddress: JELLYFIN, operatorApproved: true, trustedLan: true, storageReviewed: true, provenanceVerified: true,
   licenseCompatible: true, browserCompatible: true, tvLayoutVerified: true, approvedVersion: '10.11.6' }
-const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|matchSaved|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
+const shape = /^\{"revision":\d+,"state":"(idle|launchPending|waiting|matchSaved|active|confirmingJellyfin|confirmedJellyfin|warning|acknowledged|pageEnded|ended|failed)"\}$|^\{"revision":\d+,"state":"warning","set":"(this|other|unknown)"\}$|^\{"revision":\d+,"state":"comparing","comparison":"[0-9a-f]{12}"\}$/
 const settle = () => new Promise(setImmediate)
 
 async function until(predicate) {
@@ -45,7 +47,7 @@ async function scratch(t) {
 
 function environment(dir, overrides = {}) {
   return { LOCAL, TV, NAME, CERT: join(dir, 'cert.pem'), KEY: join(dir, 'key.pem'), HOME: dir,
-    JELLYFIN, JELLYFIN_REVIEW: JSON.stringify(review), ...overrides }
+    JELLYFIN, JELLYFIN_REVIEW: JSON.stringify(review), TV_BINDING: TV_A, ...overrides }
 }
 
 // Listener stand-ins. Nothing binds a socket.
@@ -83,7 +85,7 @@ async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJour
   const operator = jellyfinOperator({
     env: environment(dir, env), input, output, now: () => time,
     schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
-    openJournal: openJournal ?? (() => { calls.push('journal'); return store = journal(dir) }),
+    openJournal: openJournal ?? (binding => { calls.push('journal'); return store = journal(dir, binding) }),
     fetchVersion: fetchVersion ?? (({ jellyfin, signal }) => {
       assert.equal(jellyfin, JELLYFIN)
       assert(signal instanceof AbortSignal)
@@ -96,7 +98,7 @@ async function fixture(t, { home, env = {}, fetchVersion, quickConnect, openJour
       return true
     }),
     createFrontend(options) {
-      assert.deepEqual(options, { local: LOCAL, tv: TV, jellyfin: JELLYFIN, port: 8753,
+      assert.deepEqual(options, { local: LOCAL, tv: env.TV ?? TV, jellyfin: JELLYFIN, port: 8753,
         ...(env.JELLYFIN_REVIEW && JSON.parse(env.JELLYFIN_REVIEW).signedOutCheck ? { signedOutCheck: true } : {}) })
       calls.push('frontend')
       return frontend
@@ -186,11 +188,12 @@ async function activate(f) {
 }
 
 // Holds journal writes until released, like a slow disk during the Match clear.
-function slowJournal(dir) {
-  const store = supervisedJournal(dir)
+function slowJournal(dir, binding) {
+  const store = supervisedJournal(dir, binding)
   let gate = null, waiting = 0
   return {
     get closed() { return store.closed },
+    binding,
     get waiting() { return waiting },
     close: () => store.close(),
     load: () => store.load(),
@@ -246,10 +249,12 @@ test('settings: private distinct Jellyfin server, valid review and the six inher
   assert.equal(ok.jellyfin, JELLYFIN)
   assert.equal(ok.origin, origin)
   assert.deepEqual(ok.review, review)
+  assert.equal(ok.binding, TV_A)
   for (const overrides of [{ JELLYFIN: undefined }, { JELLYFIN: '' }, { JELLYFIN: '192.0.2.30' },
     { JELLYFIN: TV }, { JELLYFIN: JELLYFIN + ':8096' }, { JELLYFIN: 'jellyfin.example.test' },
     { JELLYFIN_REVIEW: undefined }, { JELLYFIN_REVIEW: JSON.stringify({ ...review, trustedLan: false }) },
-    { NAME: 'localhost' }, { NAME: 'other.example.test' }, { LOCAL: stranger }, { JELLYFIN: stranger }, { TV: LOCAL }, { CERT: join(dir, 'missing.pem') }]) {
+    { NAME: 'localhost' }, { NAME: 'other.example.test' }, { LOCAL: stranger }, { JELLYFIN: stranger }, { TV: LOCAL }, { CERT: join(dir, 'missing.pem') },
+    { TV_BINDING: undefined }, { TV_BINDING: '' }, { TV_BINDING: TV_A.toUpperCase() }, { TV_BINDING: 'synthetic-identity' }]) {
     assert.throws(() => jellyfinSettings(environment(dir, overrides)), Error, JSON.stringify(overrides))
   }
 })
@@ -779,4 +784,111 @@ test('signed-out view blocks commands and checks only the public version without
       assert.equal(blocked, 2)
     }
   }
+})
+
+test('Stage B refuses an unbound or differently bound journal before any listener', async t => {
+  const other = await scratch(t)
+  for (const binding of [undefined, TV_B]) {
+    let opened = null
+    const f = await fixture(t, { openJournal: () => opened = supervisedJournal(other, binding) })
+    await f.started()
+    assert.deepEqual(f.lines, [{ revision: 1, state: 'failed' }])
+    assert(opened.closed)
+    assert(!f.calls.includes('frontend') && !f.calls.includes('launcher'))
+    f.input.end()
+    assert.equal(await f.operator.done, 0)
+  }
+})
+
+test('Stage B: a warning for TV A survives TV B, Stop, EOF and restart, and only TV A clears it', async t => {
+  const dir = await scratch(t)
+  const saved = async () => JSON.parse(await readFile(join(supervisedDirectory(dir), 'recovery.json'), 'utf8')).unresolved
+  const a = await fixture(t, { home: dir })
+  await a.started()
+  assert.equal((await a.send('start')).state, 'launchPending')
+  a.advance(10000)
+  await until(() => a.last().state === 'warning')
+  assert.deepEqual(a.last(), { revision: a.last().revision, state: 'warning', set: 'this' })
+  await a.send('stop')
+  assert.equal(await a.operator.done, 0)
+  const original = await saved()
+  assert.equal(original.tv, TV_A)
+  // Neither the address nor the binding reaches the journal record's other fields or the Mac.
+  assert(!JSON.stringify(original).includes(TV))
+  assert(!a.raw.includes(TV_A))
+
+  for (const end of ['stop', 'EOF']) {
+    const b = await fixture(t, { home: dir, env: { TV: '10.0.0.21', TV_BINDING: TV_B } })
+    await b.started()
+    assert.deepEqual(b.lines, [{ revision: 1, state: 'warning', set: 'other' }])
+    for (const action of ['acknowledge', 'start', 'relaunch', 'confirmJellyfin', 'match']) {
+      assert.deepEqual(await b.send(action), { revision: 1, state: 'warning', set: 'other' })
+    }
+    if (end === 'stop') await b.send('stop')
+    else b.input.end()
+    assert.equal(await b.operator.done, 0)
+    assert(!b.raw.includes(TV_A) && !b.raw.includes(TV_B))
+    assert.deepEqual(await saved(), original)
+  }
+
+  // TV A at a changed address: the binding follows the identity, not the address.
+  const back = await fixture(t, { home: dir, env: { TV: '10.0.0.22' } })
+  await back.started()
+  assert.deepEqual(back.lines, [{ revision: 1, state: 'warning', set: 'this' }])
+  assert.equal((await back.send('start')).state, 'warning')
+  assert.deepEqual(await back.send('acknowledge'), { revision: 2, state: 'acknowledged' })
+  assert.equal(await saved(), null)
+  assert.equal((await back.send('start')).state, 'launchPending')
+  await back.send('launchNotSent')
+  await back.send('stop')
+  assert.equal(await back.operator.done, 0)
+})
+
+test('Stage B: a legacy record is an unknown TV for every selection until explicitly acknowledged', async t => {
+  const dir = await scratch(t)
+  const disk = supervisedJournal(dir)
+  await disk.save({ v: 1, unresolved: { attempt: 'earlier', kind: 'tile', target: 'Jellyfin', reason: 'deadline' } })
+  disk.close()
+  for (const binding of [TV_A, TV_B]) {
+    const f = await fixture(t, { home: dir, env: { TV_BINDING: binding } })
+    await f.started()
+    assert.deepEqual(f.lines, [{ revision: 1, state: 'warning', set: 'unknown' }])
+    assert.deepEqual(await f.send('start'), { revision: 1, state: 'warning', set: 'unknown' })
+    f.input.end()
+    assert.equal(await f.operator.done, 0)
+  }
+  const f = await fixture(t, { home: dir, env: { TV_BINDING: TV_B } })
+  await f.started()
+  assert.deepEqual(await f.send('acknowledge'), { revision: 2, state: 'acknowledged' })
+  f.input.end()
+  assert.equal(await f.operator.done, 0)
+})
+
+test('the two signed modes share the same original-TV warning gate', async t => {
+  const { fixedRehearsal } = await import('./fixed-rehearsal.mjs')
+  const home = await scratch(t)
+  const first = await fixedRehearsal({ origin, store: supervisedJournal(home, TV_A) })
+  try {
+    await first.line('start')
+    assert.equal(first.snapshot().state, 'launchPending')
+    assert(first.grantLaunch())
+  } finally { await first.close() }
+  const other = await fixture(t, { home, env: { TV_BINDING: TV_B, TV: '10.0.0.21' } })
+  await other.started()
+  assert.equal(other.last().set, 'other')
+  assert.equal((await other.send('acknowledge')).state, 'warning')
+  other.input.end()
+  await other.operator.done
+  const original = await fixture(t, { home })
+  await original.started()
+  assert.equal(original.last().set, 'this')
+  assert.equal((await original.send('acknowledge')).state, 'acknowledged')
+  assert.equal((await original.send('start')).state, 'launchPending')
+  original.input.end()
+  await original.operator.done
+  const back = await fixedRehearsal({ origin, store: supervisedJournal(home, TV_B) })
+  try {
+    assert.deepEqual(back.snapshot(), { state: 'warning', set: 'other' })
+    assert.equal(await back.line('acknowledge'), false)
+  } finally { await back.close() }
 })

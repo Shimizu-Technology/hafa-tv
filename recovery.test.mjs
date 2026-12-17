@@ -532,3 +532,91 @@ test('a pending choice cannot outlive the original launcher deadline', async () 
   assert.equal(h.m.status().warning, null)
   assert.equal(h.sent.length, 1)
 })
+
+// Synthetic opaque bindings. The signed parent derives real ones from a verified stable identity.
+const TV_A = 'a'.repeat(64), TV_B = 'b'.repeat(64)
+
+async function boundHost(binding, store = memoryStore()) {
+  store.binding = binding
+  const clock = { t: 0 }
+  let n = 0
+  const m = recovery({ store, now: () => clock.t, tiles: TILES, newId: () => binding[0] + (++n) })
+  await m.load()
+  return { m, store, clock }
+}
+
+test('a bound record names its TV and only a host for that TV can acknowledge it', async () => {
+  const a = await boundHost(TV_A)
+  assert.equal((await a.m.start()).ok, true)
+  assert.equal(a.store.landed.unresolved.tv, TV_A)
+  assert(a.m.dispatch('a1'))
+  a.clock.t = LIMIT
+  const status = a.m.status()
+  assert.deepEqual(status.warning, { attempt: 'a1', kind: 'start', target: 'launcher', reason: 'deadline', set: 'this' })
+  // The digest never leaves recovery.
+  assert(!JSON.stringify(status).includes(TV_A))
+  await a.m.flush()
+  const landed = structuredClone(a.store.landed)
+  assert.deepEqual(landed, { v: 1, unresolved: { attempt: 'a1', kind: 'start', target: 'launcher', reason: 'deadline', tv: TV_A } })
+
+  // TV B: blocked, cannot acknowledge, and Stop, Forget and restart write nothing.
+  for (let restart = 0; restart < 2; restart++) {
+    const b = await boundHost(TV_B, memoryStore(structuredClone(landed)))
+    assert.equal(b.m.status().warning.set, 'other')
+    assert.deepEqual(await b.m.start(), { ok: false, reason: 'warning' })
+    assert.equal(await b.m.acknowledge('a1'), false)
+    await b.m.stop()
+    await b.m.forget()
+    assert.equal(b.store.saves, 0)
+    assert.deepEqual(b.store.landed, landed)
+  }
+
+  // TV A again, at any address: its own record, cleared only by acknowledgment, which sends nothing.
+  const back = await boundHost(TV_A, memoryStore(structuredClone(landed)))
+  assert.equal(back.m.status().warning.set, 'this')
+  assert.deepEqual(await back.m.start(), { ok: false, reason: 'warning' })
+  assert.equal(await back.m.acknowledge('a1'), true)
+  assert.deepEqual(back.store.landed, { v: 1, unresolved: null })
+  assert.equal(back.m.status().attempt, null)
+  assert.equal((await back.m.start()).ok, true)
+})
+
+test('a pending opening from TV A stays bound to A when TV B restarts first', async () => {
+  const store = memoryStore({ v: 1, unresolved: { attempt: 'a1', kind: 'relaunch', target: 'launcher', reason: 'pending', tv: TV_A } })
+  const b = await boundHost(TV_B, store)
+  assert.deepEqual(store.landed.unresolved, { attempt: 'a1', kind: 'relaunch', target: 'launcher', reason: 'interrupted', tv: TV_A })
+  assert.equal(b.m.status().warning.set, 'other')
+  assert.equal(await b.m.acknowledge('a1'), false)
+  const a = await boundHost(TV_A, memoryStore(structuredClone(store.landed)))
+  assert.equal(a.m.status().warning.set, 'this')
+  assert.equal(a.store.saves, 0)
+})
+
+test('legacy, corrupt and malformed records are an unknown TV and never adopt the selected one', async () => {
+  const legacy = { attempt: 'old', kind: 'tile', target: 'Jellyfin', reason: 'deadline' }
+  for (const initial of [{ v: 1, unresolved: legacy }, { v: 1, unresolved: { ...legacy, reason: 'pending' } },
+    { v: 1, unresolved: { ...legacy, tv: TV_A.toUpperCase() } }, { v: 1, unresolved: { ...legacy, tv: 'synthetic-identity' } },
+    { v: 1, unresolved: { ...legacy, tv: 7 } }, { v: 1, unresolved: 'garbage' }, { v: 2, unresolved: null }, {}]) {
+    const h = await boundHost(TV_A, memoryStore(structuredClone(initial)))
+    const w = h.m.status().warning
+    assert.equal(w.set, 'unknown', JSON.stringify(initial))
+    assert.equal(h.store.landed.unresolved.tv, null)
+    assert.deepEqual(await h.m.start(), { ok: false, reason: 'warning' })
+    // A restart, even on the same TV, still cannot tell whose it was.
+    const again = await boundHost(TV_A, memoryStore(structuredClone(h.store.landed)))
+    assert.equal(again.m.status().warning.set, 'unknown')
+    assert.equal(again.store.saves, 0)
+    // The Mac asks the operator to confirm checking the original TV. Acknowledging sends nothing.
+    assert.equal(await again.m.acknowledge(w.attempt), true)
+    assert.deepEqual(again.store.landed, { v: 1, unresolved: null })
+    assert.equal(again.m.status().attempt, null)
+  }
+})
+
+test('an invalid binding refuses to build recovery', () => {
+  for (const binding of ['', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'synthetic-identity', null, 7]) {
+    const store = memoryStore()
+    store.binding = binding
+    assert.throws(() => recovery({ store, now: () => 0, tiles: TILES }), /Invalid TV binding/)
+  }
+})

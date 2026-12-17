@@ -151,7 +151,8 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     let host = try await rig.pending(session)
     let configuration = try #require(rig.hosts.configurations.last)
     #expect(configuration.script.lastPathComponent == "jellyfin-operator.mjs")
-    #expect(Set(configuration.environment.keys) == Set(HostEntry.jellyfin.inherited))
+    #expect(Set(configuration.environment.keys) == Set(HostEntry.jellyfin.inherited + [HostConfiguration.bindingKey]))
+    #expect(configuration.environment[HostConfiguration.bindingKey] == alpha.recoveryBinding)
     #expect(configuration.environment["TV"] == alphaTV.address && configuration.environment["NAME"] == launcherName)
     #expect(configuration.environment["JELLYFIN"] == stageB["JELLYFIN"])
     #expect(configuration.environment["JELLYFIN_REVIEW"] == approvedReview)
@@ -390,6 +391,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
 
     let host = try await rig.pending(second)
     #expect(rig.hosts.configurations.last?.environment["TV"] == betaTV.address)
+    #expect(rig.hosts.configurations.last?.environment[HostConfiguration.bindingKey] == beta.recoveryBinding)
     #expect(rig.tv.targets == [beta])
     rig.tv.answer(.uncertain)
     try await waitUntil { rig.model.step == .idle }
@@ -567,6 +569,10 @@ private final class JellyfinAdapter: FixedLaunchAdapter {
         guard let target = try? current(selected) else { return nil }
         let coordinator = coordinator
         return { window in await coordinator.openLauncher(on: target, window: window) }
+    }
+
+    func recoveryBinding(for selected: InspectedTV) -> String? {
+        try? current(selected).recoveryBinding
     }
 
     private func current(_ selected: InspectedTV) throws -> Target {
@@ -798,4 +804,37 @@ private final class Rig {
     session.perform(.match)
     try await waitUntil { session.machine.state == .confirmingJellyfin }
     #expect(!session.allows(.confirmJellyfin))
+}
+
+@Test @MainActor func stageBWarningsStayWithTheirTVAcrossAddressChangesAndReselection() async throws {
+    let rig = try Rig()
+    defer { rig.files.remove() }
+    // TV B cannot acknowledge a warning that belongs to TV A.
+    let other = try await rig.verify(betaTV.id)
+    other.perform(.start)
+    let blocked = try #require(rig.hosts.all.last)
+    #expect(rig.hosts.configurations.last?.environment[HostConfiguration.bindingKey] == beta.recoveryBinding)
+    blocked.emit(#"{"revision":0,"state":"warning","set":"other"}"#)
+    try await waitUntil { other.machine.state == .warning }
+    #expect(!other.allows(.acknowledge) && !other.allows(.start) && other.allows(.stop))
+    let copy = Copy(session: other, page: .jellyfin)
+    #expect(copy.headline == "Unconfirmed result on another TV" && copy.detail.contains("Checking this TV cannot clear it"))
+    await rig.model.stop()
+    #expect(blocked.sent == ["stop"] && rig.tv.targets.isEmpty)
+
+    // TV A at a changed address is still TV A and may acknowledge after checking it.
+    rig.adapter.firstTV = DiscoveredTV(id: alphaTV.id, address: "192.0.2.33", port: 7345)
+    let session = try await rig.verify(alphaTV.id)
+    session.perform(.start)
+    let host = try #require(rig.hosts.all.last)
+    #expect(rig.hosts.configurations.last?.environment["TV"] == "192.0.2.33")
+    #expect(rig.hosts.configurations.last?.environment[HostConfiguration.bindingKey] == alpha.recoveryBinding)
+    host.emit(#"{"revision":0,"state":"warning","set":"this"}"#)
+    try await waitUntil { session.machine.state == .warning }
+    #expect(session.allows(.acknowledge) && !session.allows(.start))
+    #expect(Copy(session: session, page: .jellyfin).detail.contains("never turns it into a pass"))
+    session.perform(.acknowledge)
+    try await waitUntil { host.sent == ["acknowledge"] }
+    await rig.model.stop()
+    #expect(rig.tv.targets.isEmpty)
 }
