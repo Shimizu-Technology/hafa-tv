@@ -47,5 +47,10 @@ final class PairingOwnership {
         descriptor = fd
     }
 
-    deinit { close(descriptor) }
+    deinit {
+        // Close alone waits for the last copy of this open file description.
+        // Release ownership even if a concurrent child has not reached exec yet.
+        while flock(descriptor, LOCK_UN) != 0 && errno == EINTR {}
+        close(descriptor)
+    }
 }
