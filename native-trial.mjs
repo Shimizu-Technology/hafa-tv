@@ -227,18 +227,28 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     }
   }
 
+  function readyToOpen() {
+    return valid() && (!combined || Boolean(destination()))
+  }
+
   async function open(action) {
-    if (!valid() || (combined && !destination())) return { ok: false }
+    // A refused request must not join an existing shutdown. The caller
+    // may still be delivering the pending driver's non-dispatch result.
+    if (closing) return { ok: false }
+    if (!readyToOpen()) {
+      await stop()
+      return { ok: false }
+    }
     if (job) current(job)
     const result = await op[action]()
-    if (!valid() || (combined && !destination())) {
+    if (!readyToOpen()) {
       await stop()
       return { ok: false }
     }
     return result
   }
 
-  if (!valid()) {
+  if (!readyToOpen()) {
     await stop()
     throw Error('Verified native selection required')
   }

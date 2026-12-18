@@ -702,3 +702,35 @@ test('frontend close failure prevents a clean Stop result', async () => {
   assert.equal(await h.operator.stop(), false)
   assert(h.calls.includes('stop'))
 })
+
+test('frontend lost during journal load refuses combined startup', async () => {
+  const { frontend, server } = makeFrontend()
+  const disk = {
+    binding,
+    async load() {
+      assert(server.listening)
+      server.listening = false
+      server.emit('close')
+      return null
+    },
+    async save() { assert.fail('no opening requested') }
+  }
+  await assert.rejects(combinedFixture({ disk, frontendOverride: frontend }), /Verified native selection required/)
+})
+
+for (const action of ['start', 'relaunch']) {
+  test('frontend lost before ' + action + ' closes the Mac and retires any previous page', async () => {
+    const h = await combinedFixture()
+    const previous = action === 'relaunch' ? await viewer(h) : null
+    if (previous) assert(previous.approve())
+    h.server.listening = false
+    h.server.emit('close')
+    assert.equal((await h.operator[action]()).ok, false)
+    assert.equal(h.calls.filter(c => c === 'stop').length, 1)
+    if (previous) assert.equal(await h.page.submit(previous.packet('YouTube')), null)
+    assert.deepEqual(h.reads, [])
+    assert.deepEqual(h.launches, [])
+    assert.equal(h.operator.status().warning, null)
+    assert(await h.operator.stop())
+  })
+}

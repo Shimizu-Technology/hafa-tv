@@ -115,7 +115,11 @@ async function combinedFixture({
     const res = new EventEmitter()
     res.setHeader = (name, value) => { response.headers[name.toLowerCase()] = value }
     res.writeHead = code => { response.code = code }
-    res.end = data => { response.data = data }
+    res.end = data => {
+      assert(!res.writableEnded)
+      res.writableEnded = true
+      response.data = data
+    }
     const close = () => res.emit('close')
     signal?.addEventListener('abort', close, { once: true })
     try {
