@@ -305,6 +305,18 @@ test('rejects wrong messages and oversized outbound frames without leaking inval
   }
 })
 
+test('destroying either producer before end fails both channels', async () => {
+  for (const producer of ['native', 'operator']) {
+    const input = new PassThrough()
+    const duplex = createDuplexPipe({ input, output: new PassThrough() })
+    input.write(`N${readyJson()}\n`)
+    duplex[producer].output.destroy()
+    assert.deepEqual(await duplex.done, { violation: 'output-closed', clean: false })
+    assert.equal(input.listenerCount('data'), 0)
+    assert(duplex.native.output.destroyed && duplex.operator.output.destroyed)
+  }
+})
+
 test('clean duplex shutdown sends N stop on O stop and waits for N stopped before O ended', { timeout: 5000 }, async () => {
   const stdin = new PassThrough()
   const stdout = new PassThrough()

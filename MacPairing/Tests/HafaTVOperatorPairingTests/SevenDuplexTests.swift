@@ -186,6 +186,9 @@ private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
         let incoming = receivedOutputs
         let forbidden = [
             duplexAlpha.stableID,
+            "\"\(duplexPIN.digits)\"",
+            duplexAlpha.leafSHA256.base64EncodedString(),
+            duplexAlpha.leafSHA256.map { String(format: "%02x", $0) }.joined(),
             "synthetic-private-",
             "synthetic-duplex-token"
         ]
@@ -450,6 +453,8 @@ struct SevenDuplexAdapterUnitTests {
             let started = ContinuousClock.now
             await duplex.operatorChannel.close()
             #expect(ContinuousClock.now - started < .seconds(1))
+            #expect(raw.exitedCleanly)
+            #expect(!duplex.exitedCleanly)
             #expect(raw.closeCount == 1)
         }
     }

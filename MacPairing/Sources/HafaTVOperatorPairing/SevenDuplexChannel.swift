@@ -281,7 +281,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
             [CheckedContinuation<Void, Never>]
         ) = lock.withLock {
             guard !underlyingEnded else { return (nil, nil, []) }
-            transportFailed = operatorOutput != .closed
+            transportFailed = transportFailed || operatorOutput != .closed
             underlyingEnded = true
             let nCont = nativeContinuation
             let oCont = operatorContinuation
@@ -315,7 +315,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
                 // Register before arming even a zero-length grace period.
                 timeout = Task { [weak self] in
                     do { try await Task.sleep(for: limit) } catch { return }
-                    self?.resumeNativeCloseWaiter(waiterID)
+                    self?.expireNativeCloseWaiter(waiterID)
                 }
                 return false
             }
@@ -324,9 +324,15 @@ package final class SevenDuplexChannel: @unchecked Sendable {
         timeout?.cancel()
     }
 
-    private func resumeNativeCloseWaiter(_ id: UUID) {
-        let waiter = lock.withLock { nativeCloseWaiters.removeValue(forKey: id) }
-        waiter?.resume()
+    private func expireNativeCloseWaiter(_ id: UUID) {
+        let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard nativeCloseWaiters[id] != nil else { return [] }
+            // A forced close is still a failure if the child later exits with status zero.
+            transportFailed = true
+            defer { nativeCloseWaiters.removeAll() }
+            return Array(nativeCloseWaiters.values)
+        }
+        for waiter in waiters { waiter.resume() }
     }
 
     private func joinUnderlyingClose() async {

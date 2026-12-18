@@ -253,6 +253,9 @@ export function createDuplexPipe({ input, output }) {
       maybeFinishClean()
     })
 
+    stream.once('close', () => {
+      if (!closed && !stream.readableEnded) fail('output-closed')
+    })
     stream.once('error', () => fail('output-error'))
   }
 
