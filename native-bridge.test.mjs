@@ -478,3 +478,48 @@ test('Stop clears the reservation only when Swift proves pre-send cancellation',
     assert.equal(Boolean((await h.store.load()).unresolved), !revoked)
   }
 })
+
+test('only the matched current page can reach the Mac after Relaunch or restart', async () => {
+  const parent = {
+    onMessage({ op, seq, generation }, send) {
+      if (op === 'current') send({ op: 'currentResult', seq, generation, status: 'app', ...startApp, ended: false })
+      if (op === 'launch') send({ op: 'launchResult', seq, generation, status: 'notSent', ended: false })
+      if (op === 'stop') send({ op: 'stopped', seq, generation })
+    }
+  }
+  const first = await bridgedTrial(parent)
+  const old = await signedViewer(first)
+  assert(old.approve())
+  const stale = old.packet('YouTube')
+  const second = await signedViewer(first, 'relaunch')
+  assert(second.approve())
+  assert.equal(await first.page.submit(stale), null)
+  assert.deepEqual(first.parent.received, [])
+  assert(await first.operator.stop())
+
+  const fresh = await bridgedTrial({ ...parent, disk: first.store })
+  const viewer = await signedViewer(fresh)
+  assert.equal(await fresh.page.submit(viewer.packet('YouTube')), null)
+  assert(viewer.approve())
+  assert.equal(await fresh.page.submit(second.packet('YouTube')), null)
+  assert.equal(await fresh.page.submit(viewer.packet('Jellyfin')), null)
+  const forged = viewer.packet('Netflix')
+  forged[0] = 'YouTube'
+  assert.equal(await fresh.page.submit(forged), null)
+  assert.deepEqual(fresh.parent.received, [])
+  assert.deepEqual(await fresh.page.submit(viewer.packet('YouTube')), { state: 'nativeChoice' })
+  await drain()
+  assert.deepEqual(fresh.parent.received.map(m => m.op), ['current', 'launch'])
+  assert(await fresh.operator.stop())
+})
+
+test('a cancelled read cannot receive a launch reply', async () => {
+  const h = await bridgedTrial()
+  const controller = new AbortController()
+  const pending = h.bridge.mac.current({ generation: 1, attempt: 'att-read', signal: controller.signal })
+  controller.abort()
+  assert.equal(await pending, null)
+  h.parent.send({ op: 'launchResult', seq: 1, generation: 1, status: 'notSent', ended: false })
+  assert.equal(h.bridge.status().violation, 'mismatched-reply')
+  assert.equal(await h.operator.stop(), false)
+})

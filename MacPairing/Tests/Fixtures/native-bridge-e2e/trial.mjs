@@ -183,7 +183,12 @@ async function runTrial() {
       const appName = mode === 'happy-youtube' ? 'YouTube' : mode === 'happy-netflix' ? 'Netflix' : 'Disney+'
       const v = await signedViewer(trial)
       assert(!v.tiles[0].enabled, 'Jellyfin must remain disabled in native trial')
+      assert.equal(await page.submit(v.packet(appName)), null)
       assert(v.approve())
+      assert.equal(await page.submit(v.packet('Hulu')), null)
+      const forged = v.packet('Jellyfin')
+      forged[0] = appName
+      assert.equal(await page.submit(forged), null)
       const ok = v.packet(appName)
       const first = page.submit(ok)
       assert.equal(await page.submit(ok), null, 'Duplicate OK must be rejected')
@@ -304,7 +309,8 @@ async function runTrial() {
       const v = await signedViewer(trial)
       assert(v.approve())
       assert.deepEqual(await page.submit(v.packet('YouTube')), { state: 'nativeChoice' })
-      await bridge.done
+      const final = await bridge.done
+      assert.equal(final.pairingRejected, mode === 'pairing-rejected')
       await drain()
       await op.stop()
       writeSummary({

@@ -394,8 +394,9 @@ struct NativeBridgeHostUnitTests {
         await coordinator.stop()
     }
 
-    @Test func cancelledReadStillEndsBridgeOnPairingRejection() async throws {
-        let peer = BridgePeer(holdRead: true, onCloseRead: .pairingRejected)
+    @Test(arguments: [CurrentAppRead.pairingRejected, .failed(.reconfirmDevice)])
+    func cancelledReadStillEndsBridgeOnTerminalFailure(_ result: CurrentAppRead) async throws {
+        let peer = BridgePeer(holdRead: true, onCloseRead: result)
         let coordinator = try await connectedCoordinator(peer: peer)
         let channel = FakeBridgeChannel()
         let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
@@ -407,6 +408,43 @@ struct NativeBridgeHostUnitTests {
         #expect(await eventually { channel.exitedCleanly })
         #expect(try channel.decodedSent().last?["op"] as? String == "sessionEnded")
         #expect(await !coordinator.isConnected)
+        await host.stop()
+    }
+
+    @Test(arguments: ["expired", "cancelled", "rejected"])
+    func latePostClaimResultEndsBridge(_ mode: String) async throws {
+        let store = BridgeStore()
+        let clock = BridgeClock()
+        let peer = BridgePeer(launches: [mode == "rejected" ? .pairingRejected : .acceptedByTV],
+                              holdLaunchAfterClaim: true)
+        let coordinator = try await connectedCoordinator(peer: peer, store: store)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel, now: { clock.now })
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { channel.sent.count == 2 })
+        channel.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"a","app":"YouTube","ttlMs":10000}"#)
+        try #require(await eventually { await peer.holdingLaunch })
+        if mode == "expired" {
+            clock.advance(.seconds(10))
+        } else {
+            channel.sendChildJSON(#"{"op":"cancel","seq":3,"generation":1,"targetSeq":2}"#)
+            channel.sendChildJSON(#"{"op":"current","seq":4,"generation":1,"attempt":"b","ttlMs":10000}"#)
+            try #require(await eventually { await host.refusals == [.busy] })
+        }
+        await peer.release()
+        #expect(await eventually { channel.exitedCleanly })
+        let last = try channel.decodedSent().last
+        if mode == "expired" {
+            #expect(last?["status"] as? String == "uncertain")
+            #expect(last?["ended"] as? Bool == true)
+        } else {
+            #expect(last?["op"] as? String == "sessionEnded")
+        }
+        #expect(store.isBlocked(bridgeAlpha) == (mode == "rejected"))
+        #expect(await !coordinator.isConnected)
+        #expect(await peer.reads.count == 1)
         await host.stop()
     }
 
@@ -720,11 +758,12 @@ private struct NativeBridgeEndToEndTests {
     ) async throws {
         try await withBridgeHome(scenario.mode) { home in
             let store = BridgeStore()
-            // 1st read: baseline (starting app). 2nd read: unchanged (must not verify). 3rd read: changed target app!
+            // Neither a transient outage nor unchanged readback can verify the opening.
             let peer = BridgePeer(
                 reads: [
                     .reading(.app(bridgeStartApp)),
                     .reading(.app(bridgeStartApp)),
+                    .failed(.unavailable),
                     .reading(.app(scenario.readback))
                 ],
                 launches: [.acceptedByTV]
@@ -746,7 +785,7 @@ private struct NativeBridgeEndToEndTests {
             #expect(await host.refusals.isEmpty)
             #expect(await peer.dispatchedLaunches.count == 1)
             #expect(await peer.dispatchedLaunches.first?.0 == scenario.app)
-            #expect(await peer.reads.count >= 3)
+            #expect(await peer.reads.count >= 4)
             #expect(await !coordinator.isConnected)
             #expect(store.hasCredential(bridgeAlpha))
             try recorder.expectNoPrivateLeakAndValidParentWire()
@@ -920,7 +959,8 @@ private struct NativeBridgeEndToEndTests {
             try #require(await eventually { await peer.holdingRead })
             await host.stop()
             await host.waitUntilStopped()
-
+            #expect(await host.completedCleanly)
+            #expect(try readFixtureSummary(in: home)["warning"] as? Bool == false)
             #expect(await !coordinator.isConnected)
             #expect(await peer.closed)
             #expect(await peer.dispatchedLaunches.isEmpty)
@@ -944,7 +984,8 @@ private struct NativeBridgeEndToEndTests {
             try #require(await eventually { await peer.holdingLaunch })
             await host.stop()
             await host.waitUntilStopped()
-
+            #expect(await host.completedCleanly)
+            #expect(try readFixtureSummary(in: home)["warning"] as? Bool == false)
             #expect(await host.cancelledBeforeSend == 1)
             #expect(try readUnresolvedWarning(in: home) == nil)
             #expect(await peer.dispatchedLaunches.isEmpty)
@@ -969,7 +1010,8 @@ private struct NativeBridgeEndToEndTests {
             try #require(await eventually { await peer.holdingLaunch })
             await host.stop()
             await host.waitUntilStopped()
-
+            #expect(await host.completedCleanly)
+            #expect(try readFixtureSummary(in: home)["warning"] as? Bool == true)
             #expect(await host.cancelledBeforeSend == 0)
             #expect(await peer.dispatchedLaunches.count == 1)
             #expect(await !coordinator.isConnected)
@@ -995,11 +1037,13 @@ private struct NativeBridgeEndToEndTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func pairingRejectionOverRealPipeBlocksCredentialAndEndsTrial() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func pairingRejectionOverRealPipeBlocksCredentialAndEndsTrial(duringReadback: Bool) async throws {
         try await withBridgeHome("pairing-rejected") { home in
             let store = BridgeStore()
-            let peer = BridgePeer(reads: [.reading(.app(bridgeStartApp))], launches: [.pairingRejected])
+            let peer = duringReadback
+                ? BridgePeer(reads: [.reading(.app(bridgeStartApp)), .pairingRejected])
+                : BridgePeer(launches: [.pairingRejected])
             let coordinator = try await connectedCoordinator(peer: peer, store: store)
             let recorder = BridgePipeRecorder(try makeFixtureConfiguration(home: home, binding: bridgeAlpha.recoveryBinding))
             let host = NativeBridgeHost(
@@ -1008,6 +1052,9 @@ private struct NativeBridgeEndToEndTests {
             try await host.start()
             await host.waitUntilStopped()
 
+            #expect(await host.completedCleanly)
+            #expect(try readFixtureSummary(in: home)["warning"] as? Bool == true)
+            #expect(await peer.reads.count == (duringReadback ? 2 : 1))
             #expect(store.isBlocked(bridgeAlpha))
             #expect(await !coordinator.isConnected)
             let warning = try #require(try readUnresolvedWarning(in: home))

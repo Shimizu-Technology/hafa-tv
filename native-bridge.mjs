@@ -280,21 +280,22 @@ export async function createNativeBridge({
   let closed = false
   let cleanParentEnd = false
   let violation = null
+  let pairingRejected = false
   let seq = 0
   let inFlight = null
   let pendingStop = null
   let stopPromise = null
   let buffer = Buffer.alloc(0)
   const revocations = new Map()
-  const cancelledSeqs = new Set()
+  const cancelledSeqs = new Map()
   const launchedAttempts = new Set()
   const readyWait = Promise.withResolvers()
   const doneWait = Promise.withResolvers()
 
-  function rememberCancelled(targetSeq) {
-    cancelledSeqs.add(targetSeq)
+  function rememberCancelled(targetSeq, kind) {
+    cancelledSeqs.set(targetSeq, kind + 'Result')
     while (cancelledSeqs.size > MAX_CANCELLED_SEQS) {
-      const oldest = cancelledSeqs.values().next().value
+      const oldest = cancelledSeqs.keys().next().value
       cancelledSeqs.delete(oldest)
     }
   }
@@ -338,7 +339,7 @@ export async function createNativeBridge({
     }
     if (!handshake) readyWait.reject(Error(fail ?? 'Bridge closed before ready'))
     if (!output.destroyed) output.end()
-    doneWait.resolve({ violation, clean: cleanParentEnd && !violation })
+    doneWait.resolve({ violation, pairingRejected, clean: cleanParentEnd && !violation })
   }
 
   function onLine(text) {
@@ -381,6 +382,8 @@ export async function createNativeBridge({
 
     if (message.op === 'currentResult' || message.op === 'launchResult') {
       if (cancelledSeqs.has(message.seq)) {
+        if (cancelledSeqs.get(message.seq) !== message.op) return teardown({ fail: 'mismatched-reply' })
+        pairingRejected = message.status === 'pairingRejected'
         cancelledSeqs.delete(message.seq)
         const revoked = message.op === 'launchResult' && message.status === 'notSent'
         revocations.get(message.seq)?.(revoked ? 'not-sent' : 'uncertain')
@@ -398,6 +401,7 @@ export async function createNativeBridge({
       inFlight = null
       active.cleanup()
 
+      pairingRejected = message.status === 'pairingRejected'
       const late = now() >= active.deadline
       if (message.ended) {
         authenticated = false
@@ -422,7 +426,7 @@ export async function createNativeBridge({
       }
       if (late) authenticated = false
       active.resolve('uncertain')
-      if (message.ended || late) teardown({ clean: !late })
+      if (message.ended || late) teardown({ clean: message.ended })
       return
     }
 
@@ -461,11 +465,13 @@ export async function createNativeBridge({
     clearTimeout(handshakeTimer)
   }
 
-  function sendCancel(targetSeq) {
-    rememberCancelled(targetSeq)
+  function sendCancel(targetSeq, kind) {
+    rememberCancelled(targetSeq, kind)
     if (closed || !handshake) return
     const cancelSeq = ++seq
-    writeLine({ op: 'cancel', seq: cancelSeq, generation: handshake.generation, targetSeq })
+    if (!writeLine({ op: 'cancel', seq: cancelSeq, generation: handshake.generation, targetSeq })) {
+      teardown({ fail: 'write-failed' })
+    }
   }
 
   function current(request) {
@@ -482,7 +488,7 @@ export async function createNativeBridge({
       const onAbort = () => {
         if (inFlight?.seq !== mySeq) return
         inFlight = null
-        sendCancel(mySeq)
+        sendCancel(mySeq, 'current')
         resolve(null)
       }
       request.signal?.addEventListener('abort', onAbort, { once: true })
@@ -533,7 +539,7 @@ export async function createNativeBridge({
           resolve(result)
         }
         revocations.set(mySeq, finish)
-        sendCancel(mySeq)
+        sendCancel(mySeq, 'launch')
       }
       request.signal?.addEventListener('abort', onAbort, { once: true })
       inFlight = {
@@ -558,9 +564,8 @@ export async function createNativeBridge({
     if (stopPromise) return stopPromise
     authenticated = false
     if (inFlight) {
-      const activeSeq = inFlight.seq
+      rememberCancelled(inFlight.seq, inFlight.kind)
       settleInFlight('stopped')
-      rememberCancelled(activeSeq)
     }
     if (closed) {
       stopPromise = Promise.resolve(cleanParentEnd && !violation)
@@ -601,6 +606,6 @@ export async function createNativeBridge({
     mac,
     ready: handshake,
     done: doneWait.promise,
-    status: () => Object.freeze({ authenticated, closed, violation })
+    status: () => Object.freeze({ authenticated, closed, violation, pairingRejected })
   })
 }

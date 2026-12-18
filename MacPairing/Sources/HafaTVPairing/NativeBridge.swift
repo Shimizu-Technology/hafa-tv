@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 /// Offline private-pipe protocol bounds between HafaTVPairing and native-bridge.mjs.
@@ -712,18 +711,20 @@ package actor NativeBridgeHost {
         baseline = nil
         if case .violation(let v) = reason { violation = v }
 
+        var sentTerminalResult = false
         let pending = active
         active = nil
         if case .launch(let window) = pending?.kind, pending?.task.isCancelled == false, window.cancelBeforeSend() {
             cancelledBeforeSend += 1
             if let pending, case .parentStop = reason {
+                sentTerminalResult = true
                 // Return the exact revocation proof before closing the session.
                 sendControl(.launchResult(seq: pending.seq, generation: generation, status: .notSent, ended: true))
             }
         }
         pending?.task.cancel()
 
-        if case .parentStop = reason {
+        if case .parentStop = reason, !sentTerminalResult {
             sendControl(.sessionEnded(generation: generation))
         }
 
