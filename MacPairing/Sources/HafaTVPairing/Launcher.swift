@@ -60,6 +60,10 @@ public enum LauncherDispatch: Equatable, Sendable {
     /// The TV explicitly denied the saved pairing. The session ended and Forget is required.
     case pairingRejected
 
+    // Cancellation may arrive on either side of the coordinator-to-bridge hop.
+    // Preserve definitive refusals, but never credit an interrupted acceptance.
+    var interruptedResult: Self { self == .acceptedByTV ? .uncertain : self }
+
     public var mayHaveReachedTV: Bool {
         if case .notSent = self { return false }
         return true

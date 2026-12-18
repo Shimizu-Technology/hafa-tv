@@ -21,6 +21,8 @@ public actor PairingCoordinator {
 
     // A new pairing or resume on the same TV is still a different connection.
     private var connection: UUID?
+    // Retain only the identity of the shutdown, never its command authority.
+    private var closingConnection: UUID?
 
     func nativeConnection(for registry: VerifiedNativeAppRegistry) async -> UUID? {
         guard let id = connection, selected == registry.target, nativeApps == registry,
@@ -30,8 +32,11 @@ public actor PairingCoordinator {
     }
 
     func stop(connection id: UUID) async {
-        guard connection == id else { return }
-        await stop()
+        if connection == id {
+            await stop()
+        } else if closingConnection == id, closing || drainingNativeOperation {
+            await waitForStop()
+        }
     }
 
     public init() { store = MacKeychain(); launcher = nil; nativeApps = nil }
@@ -199,7 +204,7 @@ public actor PairingCoordinator {
         let reply = await send()
         // An explicit refusal still blocks reuse even when Stop won the race.
         let interrupted = channel !== peer || Task.isCancelled
-        let result: LauncherDispatch = interrupted && reply == .acceptedByTV ? .uncertain : reply
+        let result: LauncherDispatch = interrupted ? reply.interruptedResult : reply
         if result != .pairingRejected, validatingAccount == bound.account {
             do { try replace(bound, with: saved) }
             catch {
@@ -276,6 +281,7 @@ public actor PairingCoordinator {
     }
 
     private func releaseStops() {
+        if !closing && !drainingNativeOperation { closingConnection = nil }
         stopTimeout?.cancel()
         stopTimeout = nil
         for waiter in stopWaiters { waiter.resume() }
@@ -288,6 +294,7 @@ public actor PairingCoordinator {
         closing = true
         channel = nil
         selected = nil
+        closingConnection = connection
         connection = nil
         connected = false
         Task {

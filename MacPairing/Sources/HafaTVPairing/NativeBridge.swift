@@ -665,16 +665,10 @@ package actor NativeBridgeHost {
         let cancelled = active?.task.isCancelled == true
         active = nil
         if cancelled {
-            if result.endsSession { await beginShutdown(reason: .parentStop) }
+            if result.interruptedResult.endsSession { await beginShutdown(reason: .parentStop) }
             return
         }
-        let expired = now() >= deadline
-        let effective: LauncherDispatch
-        if expired, result == .acceptedByTV {
-            effective = .uncertain
-        } else {
-            effective = result
-        }
+        let effective = now() >= deadline ? result.interruptedResult : result
 
         let status: NativeBridgeLaunchStatus
         let ended: Bool

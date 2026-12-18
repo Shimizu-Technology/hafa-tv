@@ -130,7 +130,17 @@ private actor BridgePeer: NativeAppChannel {
     func requestPIN(clientID: UUID, name: String, boundTo: Target) {}
     func pair(pin: PIN, boundTo: Target) -> PairingToken { bridgeToken }
     func validate(token: PairingToken, boundTo: Target) -> Validation { .accepted }
-    func close() { closed = true }
+    private var pauseClose = false
+    private(set) var closing = false
+    func setClosePaused(_ paused: Bool) { pauseClose = paused }
+    func close() async {
+        closing = true
+        let end = ContinuousClock.now + .seconds(3)
+        while pauseClose, ContinuousClock.now < end {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        closed = true
+    }
     func release() { holdRead = false; holdLaunchBeforeClaim = false; holdLaunchAfterClaim = false }
 
     func readCurrentApp(boundTo target: Target, firmware: String) async -> CurrentAppRead {
@@ -355,6 +365,42 @@ struct NativeBridgeProtocolTests {
 }
 
 struct NativeBridgeHostUnitTests {
+    @Test func interruptedAcceptanceAfterCoordinatorReturnEndsTheSession() {
+        #expect(LauncherDispatch.acceptedByTV.interruptedResult == .uncertain)
+        #expect(LauncherDispatch.acceptedByTV.interruptedResult.endsSession)
+        #expect(LauncherDispatch.pairingRejected.interruptedResult == .pairingRejected)
+        #expect(LauncherDispatch.notSent(.cancelled).interruptedResult == .notSent(.cancelled))
+    }
+
+    @Test(arguments: [true, false])
+    func bridgeJoinsExistingCloseBeforeReportingStopped(childStop: Bool) async throws {
+        let peer = BridgePeer()
+        let coordinator = try await connectedCoordinator(peer: peer)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        try await host.start()
+        await peer.setClosePaused(true)
+        let first = Task { await coordinator.stop() }
+        try #require(await eventually { await peer.closing })
+        if childStop {
+            channel.sendChildJSON(#"{"op":"stop","seq":1,"generation":1}"#)
+        } else {
+            Task { await host.stop() }
+        }
+        try #require(await eventually { await host.state == .stopped })
+        // Give the bridge time to join the blocked close before releasing the peer.
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(!channel.exitedCleanly)
+        #expect(try !channel.decodedSent().contains { $0["op"] as? String == "stopped" })
+        await peer.setClosePaused(false)
+        await first.value
+        await host.waitUntilStopped()
+        #expect(await peer.closed)
+        #expect(channel.exitedCleanly)
+        if childStop { #expect(try channel.decodedSent().last?["op"] as? String == "stopped") }
+    }
+
     @Test(arguments: [true, false])
     func failedStartupFinishesWithoutAdvertisingTiles(missingFirmware: Bool) async throws {
         let peer = BridgePeer()
