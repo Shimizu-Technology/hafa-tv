@@ -274,7 +274,7 @@ async function nativeFixture({ baseline = reading(0), result = 'accepted', disk,
     advance(ms) { time += ms; trial.operator.tick() } }
 }
 
-async function submitNative(h, name = 'Netflix') {
+async function submitNative(h, name = 'Netflix', state = 'nativeChoice') {
   const v = await viewer(h)
   assert(!v.tiles[0].enabled)
   assert(v.approve())
@@ -282,7 +282,7 @@ async function submitNative(h, name = 'Netflix') {
   const first = h.page.submit(ok)
   assert.equal(await h.page.submit(ok), null)
   assert.equal(await h.page.submit(v.packet('Hulu')), null)
-  assert.deepEqual(await first, { state: 'nativeChoice' })
+  assert.deepEqual(await first, { state })
   await drain()
   return v
 }
@@ -316,7 +316,7 @@ for (const [index, name] of ORDER.entries()) {
 for (const [baseline, outcome] of [[reading(3), 'already-open'], ['bad', 'not-sent'], [null, 'not-sent']]) {
   test('fresh baseline ' + String(baseline).slice(0, 5) + ' produces ' + outcome + ' without dispatch', async () => {
     const h = await nativeFixture({ baseline })
-    await submitNative(h)
+    await submitNative(h, 'Netflix', outcome === 'already-open' ? 'alreadyOpen' : 'preDispatchFailed')
     assert.equal(h.operator.outcomes().at(-1).outcome, outcome)
     assert.equal(h.launches.length, 0)
     assert.equal(h.operator.status().warning, null)
@@ -402,8 +402,12 @@ test('native trial refuses another TV journal or stale firmware and keeps unprov
   await h.operator.stop()
 })
 
-test('served native grid sends one signed choice, and never sees launch identifiers', async () => {
-  const h = await nativeFixture()
+for (const [baseline, message, expected] of [
+  [reading(0), 'choice received', 'verified'],
+  [reading(1), 'Already open', 'already-open'],
+  [null, 'Nothing was sent', 'not-sent']
+]) test('served native grid reports ' + expected + ' without identifiers', async () => {
+  const h = await nativeFixture({ baseline })
   h.mac.next = reading(1)
   const host = new URL(origin).host, tv = '192.0.2.2'
   const serve = gridHandler(host, tv, h.page, () => {})
@@ -440,9 +444,35 @@ test('served native grid sends one signed choice, and never sees launch identifi
   assert.equal(screen.focused, 'YouTube')
   screen.press()
   screen.press()
-  await until(() => screen.status.includes('choice received'))
-  assert.deepEqual(h.launches.map(l => l.name), ['YouTube'])
-  assert.equal(h.operator.outcomes().at(-1).outcome, 'verified')
+  await until(() => screen.status.includes(message))
+  assert.deepEqual(h.launches.map(l => l.name), expected === 'verified' ? ['YouTube'] : [])
+  assert.equal(h.operator.outcomes().at(-1).outcome, expected)
   assert.deepEqual(screen.navigation, [])
   assert(await h.operator.stop())
 })
+
+test('terminal refusal settles the original grant before losing the Mac session', async () => {
+  const h = await nativeFixture({ result() {
+    h.selection.authenticated = false
+    return 'not-sent'
+  } })
+  await submitNative(h)
+  assert(await h.operator.stop())
+  assert.equal(h.operator.outcomes().at(-1).outcome, 'not-sent')
+  assert.equal(h.operator.status().warning, null)
+  const next = await nativeFixture({ disk: h.store })
+  assert.equal(next.operator.status().warning, null)
+  await next.operator.stop()
+})
+
+for (const failure of ['refused', 'threw']) {
+  test('Forget reports failure when deletion ' + failure, async () => {
+    const h = await nativeFixture()
+    h.mac.forget = async () => {
+      if (failure === 'threw') throw Error('synthetic failure')
+      return false
+    }
+    assert.equal(await h.operator.forget(), false)
+    assert.equal((await h.operator.start()).ok, false)
+  })
+}

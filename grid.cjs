@@ -85,8 +85,12 @@
           return
         }
         if (session.nativeTrial === true && selected !== 'Jellyfin' &&
-            reply.state === 'nativeChoice' && Object.keys(reply).length === 1) {
-          return end(selected + ' choice received. Check the result on the Mac.')
+            Object.keys(reply).length === 1) {
+          choiceRequest = null
+          if (reply.state === 'alreadyOpen') return end(selected + ' · Already open.')
+          if (reply.state === 'preDispatchFailed') return end('Could not check the current app. Nothing was sent.')
+          if (reply.state === 'nativeChoice') return end(selected + ' choice received. Check the result on the Mac.')
+          return failed()
         }
         if (reply.state !== 'simulated' || Object.keys(reply).length !== 1) return failed()
         return end(selected + ' choice verified. No app opened.')

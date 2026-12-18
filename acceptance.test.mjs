@@ -250,6 +250,7 @@ test('native services require separate observed readback, different baseline, an
 test('Jellyfin requires manual operator confirmation within 10s, playback >= 120s, and sign-out', () => {
   const fieldsToBreak = [
     ['availability', 'unavailable'],
+    ['pressesFromFreshStart', 1],
     ['pressesFromFreshStart', 5],
     ['quickConnectPresses', 7],
     ['fixedDestinationUsed', false],
@@ -435,4 +436,15 @@ test('exact dispatch cutoff, inconsistent counts and missing evidence cannot pas
   assert.equal(scoreResults(rec).status, 'pending')
   rec.resilience.staleOkRejected = 'fail'
   assert.equal(scoreResults(rec).status, 'failed')
+})
+
+test('timing report includes the measured samples and Jellyfin cannot be excluded', () => {
+  const rec = makePassingRecord()
+  const timing = scoreResults(rec).sections.timing
+  for (const key of ['stock', 'custom']) {
+    assert.deepEqual(timing[key].startsMs, rec.timing[key].startsMs)
+    assert.deepEqual(timing[key].movesMs, rec.timing[key].movesMs)
+  }
+  rec.services.Jellyfin.availability = 'excluded'
+  assert.equal(scoreResults(rec).status, 'invalid')
 })

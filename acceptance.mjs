@@ -91,7 +91,8 @@ function scoreTiming({ stock, custom, ...conditions }) {
     if (startsMs.includes(null)) missing.push(name + '_starts')
     if (missedMoves === null || extraMoves === null || valid.length + missedMoves < 10) missing.push(name + '_moves')
     if (missedMoves !== null) requireValid(valid.length + missedMoves <= 10)
-    return { startMedianMs: median(startsMs), moveMedianMs: median(valid), validMoveCount: valid.length }
+    return { startsMs: [...startsMs], movesMs: [...movesMs], missedMoves, extraMoves,
+      startMedianMs: median(startsMs), moveMedianMs: median(valid), validMoveCount: valid.length }
   }
   const a = measure(stock, 'stock'), b = measure(custom, 'custom')
   if (custom.missedMoves || custom.extraMoves) reasons.push('custom_missed_or_extra')
@@ -115,7 +116,7 @@ const numeric = {
   disconnectGuidanceMs: [positive, n => n <= 10000]
 }
 
-function checks(row, journey = false) {
+function checks(row, journey = false, service) {
   const reasons = [], missing = []
   for (const [key, value] of Object.entries(row)) {
     if (key === 'availability') {
@@ -126,7 +127,8 @@ function checks(row, journey = false) {
       if (value === null) { missing.push(key); continue }
       const [valid, passes] = numeric[key]
       requireValid(valid(value))
-      if (!passes(value)) reasons.push(key)
+      const firstFocus = service === 'Jellyfin' && key === 'pressesFromFreshStart'
+      if (firstFocus ? value !== 0 : !passes(value)) reasons.push(key)
     } else if (journey) {
       requireValid(['pending', 'pass', 'fail'].includes(value))
       if (value === 'pending') missing.push(key)
@@ -159,7 +161,8 @@ export function scoreResults(input) {
     for (const name of SERVICES) {
       const { mode, ...entry } = services[name]
       requireValid(mode === template.services[name].mode)
-      items[name] = checks(entry)
+      if (name === 'Jellyfin') requireValid(entry.availability !== 'excluded')
+      items[name] = checks(entry, false, name)
     }
     const sections = {
       timing: scoreTiming(timing), services: { ...aggregate(items), items },

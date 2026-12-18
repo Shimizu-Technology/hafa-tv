@@ -558,6 +558,18 @@ struct NativeAppChannelTests {
 }
 
 struct NativeAppCoordinatorTests {
+    @Test func cancellingReadCannotHideCertificateRotation() async throws {
+        let peer = NativePeer(reads: [.failed(.reconfirmDevice)], holdRead: true)
+        let coordinator = try await connectedNative(peer)
+        let read = Task { await coordinator.readCurrentApp(on: alpha, firmware: firmware) }
+        try await eventually { await peer.holding }
+        read.cancel()
+        await peer.release()
+        #expect(await read.value == .failed(.reconfirmDevice))
+        #expect(await !coordinator.isConnected)
+        #expect(await peer.closed)
+    }
+
     @Test func defaultCoordinatorRefusesNativeOperationsWhileFixedLauncherWorks() async throws {
         let peer = NativePeer()
         let coordinator = try await connectedNative(peer, launcher: fixed, nativeApps: nil)

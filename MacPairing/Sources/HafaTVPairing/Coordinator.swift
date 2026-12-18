@@ -126,6 +126,22 @@ public actor PairingCoordinator {
         return await dispatch(on: selected, window: window, destination: .launcher(launcher))
     }
 
+    // Both reads and launches can return a pairing denial. Reserve before
+    // either operation so a crash cannot leave a rejected key reusable.
+    private func reserveCredential(_ bound: Target) -> Result<Entry, PairingFailure> {
+        do {
+            guard let entry = try stored(bound), case .credential(let record) = entry,
+                  record.account == bound.account, record.model == bound.model,
+                  record.leafSHA256 == bound.leafSHA256 else {
+                return .failure(.forgetRequired)
+            }
+            try replace(bound, with: .blocked)
+            return .success(entry)
+        } catch {
+            return .failure(.storageUnavailable)
+        }
+    }
+
     private enum Destination {
         case launcher(FixedLauncher)
         case native(NativeApp, VerifiedNativeAppRegistry)
@@ -149,21 +165,12 @@ public actor PairingCoordinator {
         }
         working = true
         defer { working = false }
-        // Reserve the saved record before dispatch, just as for resume. A crash
-        // or storage failure must not turn an explicit denial into a reusable key.
         let saved: Entry
-        do {
-            guard let entry = try stored(bound), case .credential(let record) = entry,
-                  record.account == bound.account, record.model == bound.model,
-                  record.leafSHA256 == bound.leafSHA256 else {
-                await stop()
-                return .notSent(.forgetRequired)
-            }
-            saved = entry
-            try replace(bound, with: .blocked)
-        } catch {
+        switch reserveCredential(bound) {
+        case .success(let entry): saved = entry
+        case .failure(let reason):
             await stop()
-            return .notSent(.storageUnavailable)
+            return .notSent(reason)
         }
         validatingAccount = bound.account
         defer { validatingAccount = nil }
@@ -195,31 +202,18 @@ public actor PairingCoordinator {
         working = true
         defer { working = false }
         let saved: Entry
-        do {
-            guard let entry = try stored(bound), case .credential(let record) = entry,
-                  record.account == bound.account, record.model == bound.model,
-                  record.leafSHA256 == bound.leafSHA256 else {
-                await stop()
-                return .failed(.forgetRequired)
-            }
-            saved = entry
-            try replace(bound, with: .blocked)
-        } catch {
+        switch reserveCredential(bound) {
+        case .success(let entry): saved = entry
+        case .failure(let reason):
             await stop()
-            return .failed(.storageUnavailable)
+            return .failed(reason)
         }
         validatingAccount = bound.account
         defer { validatingAccount = nil }
         let reply = await native.readCurrentApp(boundTo: bound, firmware: firmware)
         let interrupted = channel !== peer || Task.isCancelled
-        let result: CurrentAppRead
-        if reply == .pairingRejected {
-            result = .pairingRejected
-        } else if interrupted {
-            result = .failed(.cancelled)
-        } else {
-            result = reply
-        }
+        // A cancellation cannot revive a spent channel or hide a changed pin.
+        let result: CurrentAppRead = interrupted && !reply.endsSession ? .failed(.cancelled) : reply
         if result != .pairingRejected, validatingAccount == bound.account {
             do { try replace(bound, with: saved) }
             catch {

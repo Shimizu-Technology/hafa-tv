@@ -5,10 +5,11 @@ import { BINDING } from './recovery.mjs'
 
 export async function nativeTrial({ origin, store, mac, now = () => performance.now() }) {
   const selection = mac.snapshot()
-  const { generation, firmware, binding } = selection
+  const { generation, firmware, binding } = selection ?? {}
   if (!generation || !firmware || selection.authenticated !== true ||
       typeof binding !== 'string' || !BINDING.test(binding) || binding !== store.binding ||
-      selection.mappings?.firmware !== firmware || typeof mac.current !== 'function' ||
+      selection.mappings?.firmware !== firmware || !selection.mappings.services ||
+      typeof selection.mappings.services !== 'object' || typeof mac.current !== 'function' ||
       typeof mac.launch !== 'function') throw Error('Verified native selection required')
   const mappings = structuredClone(selection.mappings)
   // A native test cannot navigate to a web destination.
@@ -70,19 +71,19 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     if (job && current(job) && !job.busy && now() >= job.next) void verify(job)
   }
 
-  async function dispatch(task, baseline) {
-    if (!current(task)) return
-    const grant = op.simulate(task.id, baseline)
-    if (!grant) return retire()
+  async function dispatch(task, grant) {
     // Pass only the journal's service name. The driver must check the same
     // selection and cancellation at send time and resolve its own mapping.
     let result
     try { result = await mac.launch(grant.target, task.request) } catch {}
-    if (!current(task)) return
+    // The refusal itself may have retired the Mac selection. Settle the
+    // exact live grant before observing that transition and stopping.
+    if (closing || job !== task) return
     if (result === 'not-sent') {
       op.cancelSimulation(task.id)
       retire()
-    } else {
+      valid()
+    } else if (current(task)) {
       // Even a successful command response is not proof of opening.
       await verify(task)
     }
@@ -108,7 +109,14 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
       let baseline
       try { baseline = await mac.current(request) } catch {}
       if (!current(task)) return null
-      void dispatch(task, baseline)
+      const grant = op.simulate(task.id, baseline)
+      if (!grant) {
+        const outcome = op.outcomes().at(-1)
+        retire()
+        if (outcome?.attempt !== task.id) return null
+        return { state: outcome.outcome === 'already-open' ? 'alreadyOpen' : 'preDispatchFailed' }
+      }
+      void dispatch(task, grant)
       return { state: 'nativeChoice' }
     } finally {
       signal?.removeEventListener('abort', disconnect)
@@ -122,6 +130,10 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     return valid() ? result : { ok: false }
   }
 
+  if (!valid()) {
+    await stop()
+    throw Error('Verified native selection required')
+  }
   return Object.freeze({
     page: Object.freeze({
       begin() {
@@ -133,11 +145,13 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     operator: Object.freeze({
       start: () => open('start'), relaunch: () => open('relaunch'),
       match: (id, code) => valid() && op.match(id, code),
-      acknowledge: id => valid() && op.acknowledge(id),
+      acknowledge: async id => valid() && op.acknowledge(id),
       status: () => { valid(); return op.status() },
       outcomes: op.outcomes, flush: op.flush, tick, stop,
       disconnect: id => { op.disconnect(id); tick() },
-      forget: () => forgetting ??= stop().then(async clean => await mac.forget() === true && clean)
+      forget: () => forgetting ??= stop().then(async clean => {
+        try { return await mac.forget() === true && clean } catch { return false }
+      })
     })
   })
 }

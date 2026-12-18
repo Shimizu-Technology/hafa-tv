@@ -28,14 +28,14 @@ Make ten separate, fully released directional presses toward existing neighbors 
 
 ## Viewer journeys
 
-Use the least technical viewer with the physical remote, without coaching. Cancel pairing once and check that control stays disabled. Pair only the selected set. From a fresh page reach each favorite in at most four directions. Return to stock Home after each attempt.
+Use the least technical viewer with the physical remote, without coaching. Cancel pairing once and check that control stays disabled. Pair only the selected set. From a fresh page reach each favorite in at most four directions. Jellyfin must start focused with zero directional presses. Return to stock Home after each attempt.
 
 1. Confirm the fixed Jellyfin sign-in screen or library on the Mac before the ten-second cutoff. Verify Quick Connect availability, reach it within six directions, cancel and check focus returns. Approve privately on a signed-in device only during an authorized sign-in trial.
 2. Play a familiar H.264/AAC title with sound for two minutes. Pause, seek and resume. Check subtitles and a second title. Record Back behavior in menus, playback and the launcher. Sign out with the remote. Reopen and verify fresh authorization is required.
 3. Complete three consecutive Jellyfin openings with timely confirmation, Home and manual Relaunch. A recovery acknowledgment breaks the sequence.
 4. For YouTube, Disney+, Netflix, Hulu, Spotify and Peacock, verify the stock app and separate launch and readback IDs for this TV and firmware. Start from a different known destination. Require a visible opening and matching changed readback before ten seconds. Any intervening change invalidates the run.
 5. Check a disabled tile explains why and keeps focus. Move to an enabled tile, Stop on the Mac, then press OK. Nothing should launch or queue. Require disconnect guidance within ten seconds. Start fresh with Jellyfin focused and open only the next selection.
-6. Check rapid movement and double OK produce one launch. Verify Home works after expiry and host loss. Use synthetic fixtures for interruption during dispatch. A saved warning must survive restart, Stop and Forget.
+6. For `missedPressesHandled`, verify that a missed input never triggers a delayed or duplicate action. A miss during the timed Hafa TV run still fails timing. Check rapid movement and double OK produce one launch. Verify Home works after expiry and host loss. Use synthetic fixtures for interruption during dispatch. A saved warning must survive restart, Stop and Forget.
 
 ## Recovery and rollback
 
