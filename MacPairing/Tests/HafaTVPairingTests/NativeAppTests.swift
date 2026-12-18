@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import HafaTVPairing
 
@@ -50,12 +51,14 @@ private func eventually(_ condition: @Sendable () async -> Bool) async throws {
 private enum NativeStep: Sendable {
     case reply(String)
     case fail(any Error)
+    case rotatedAndCancelled
     case hold(String)
     case completedAtStop(String, Int, Bool, Int?)
 }
 
 private actor NativePad: LaunchTransport {
-    nonisolated let leafSHA256 = alpha.leafSHA256
+    private nonisolated let pin = OSAllocatedUnfairLock(initialState: alpha.leafSHA256)
+    nonisolated var leafSHA256: Data { pin.withLock { $0 } }
     private var exchangeSteps: [NativeStep]
     private var dispatchSteps: [NativeStep]
     private var released = false
@@ -92,6 +95,9 @@ private actor NativePad: LaunchTransport {
             return Data(reply.utf8)
         case .fail(let error):
             throw error
+        case .rotatedAndCancelled:
+            pin.withLock { $0[0] ^= 1 }
+            throw PairingFailure.cancelled
         case .completedAtStop(let reply, let code, let cancelled, let length):
             let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256, nativeApps: registry)
             let transport = PinnedTransport(endpoint)
@@ -120,6 +126,7 @@ private actor NativePad: LaunchTransport {
         }
     }
 
+    func restorePin() { pin.withLock { $0 = alpha.leafSHA256 } }
     func release() { released = true }
     func close() { closed = true; closes += 1 }
 }
@@ -420,6 +427,20 @@ struct NativeAppTransportTests {
 }
 
 struct NativeAppChannelTests {
+    @Test func pinChangeWinsOverCancellationOnReadAndDefiniteNonDispatch() async throws {
+        let (reader, readPad) = try await authorizedNative(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW), .rotatedAndCancelled])
+        #expect(await reader.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.reconfirmDevice))
+        // Even restoring the original pin cannot revive a spent channel.
+        await readPad.restorePin()
+        #expect(await reader.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unconfirmed))
+        let (writer, writePad) = try await authorizedNative(dispatch: [.rotatedAndCancelled])
+        #expect(await writer.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+            window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.reconfirmDevice))
+        await writePad.restorePin()
+        #expect(await writer.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unconfirmed))
+    }
+
     @Test func anotherTVWithSamePinAndFirmwareCannotUseThisRegistry() async throws {
         let other = try VerifiedNativeAppRegistry(target: beta, firmware: firmware,
             runtime: registry.runtime, mappings: registry.mappings)

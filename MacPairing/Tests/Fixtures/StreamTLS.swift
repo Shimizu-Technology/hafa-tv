@@ -26,5 +26,25 @@ import CryptoKit
             fatalError("Unexpected launch with a different pin")
         } catch PairingFailure.reconfirmDevice {}
         await rejected.close()
+
+        let target = candidate.target
+        let registry = try VerifiedNativeAppRegistry(target: target, firmware: "fixture-fw",
+            runtime: [VizioAppIdentifier(appID: "synthetic-runtime", namespace: 4)], mappings: [:])
+        let record = Record(account: target.account, model: target.model, leafSHA256: pin,
+                            clientID: UUID(), token: token.bytes)
+        let coordinator = PairingCoordinator(store: FixtureStore(record: record), nativeApps: registry)
+        try await coordinator.resume(selected: target, peer: candidate.openChannel(nativeApps: registry))
+        let read = Task { await coordinator.readCurrentApp(on: target, firmware: registry.firmware) }
+        let result = await read.value
+        let connected = await coordinator.isConnected
+        precondition(read.isCancelled && result == .failed(.reconfirmDevice) && !connected)
     }
+}
+
+private struct FixtureStore: PairingStore {
+    let record: Record
+    func read(_ account: String) -> Entry? { .credential(record) }
+    func replace(_ account: String, with entry: Entry) {}
+    func insert(_ record: Record) { preconditionFailure() }
+    func delete(_ account: String) { preconditionFailure() }
 }

@@ -28,13 +28,28 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
 
   function stop() {
     if (!closing) {
-      const flush = op.stop()
+      // Revoke authority now. A driver can lose authentication while still
+      // closing its channel before it reports a definite refusal. Keep the
+      // pending journal durable until that one grant drains, at most 1 s.
+      const pending = job?.launch
+      const flush = pending ? settleClosingGrant(job.id, pending) : op.stop()
       closing = Promise.allSettled([flush, Promise.resolve().then(() => mac.stop())])
         .then(results => results.every(r => r.status === 'fulfilled' && r.value !== false) &&
           op.status().storage !== 'failed')
       retire()
     }
     return closing
+  }
+
+  async function settleClosingGrant(id, pending) {
+    let timer
+    const cutoff = new Promise(resolve => { timer = setTimeout(resolve, 1000) })
+    try {
+      if (await Promise.race([pending, cutoff]) === 'not-sent') op.cancelSimulation(id)
+    } finally {
+      clearTimeout(timer)
+    }
+    await op.stop()
   }
 
   function forget() {
@@ -87,8 +102,14 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
   async function dispatch(task, grant) {
     // Pass only the journal's service name. The driver must check the same
     // selection and cancellation at send time and resolve its own mapping.
-    let result
-    try { result = await mac.launch(grant.target, task.request) } catch {}
+    // Install the drain handle before entering the driver, even if a
+    // synchronous callback observes the selection loss.
+    const launch = Promise.withResolvers()
+    task.launch = launch.promise
+    try { launch.resolve(await mac.launch(grant.target, task.request)) }
+    catch { launch.resolve('uncertain') }
+    const result = await task.launch
+    task.launch = null
     // The refusal itself may have retired the Mac selection. Settle the
     // exact live grant before observing that transition and stopping.
     if (closing || job !== task) return

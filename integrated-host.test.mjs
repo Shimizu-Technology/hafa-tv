@@ -489,3 +489,37 @@ test('Forget coalesces overlapping requests and permits a deliberate retry after
   assert(await h.operator.forget())
   assert.equal(calls, 2)
 })
+
+for (const action of ['tick', 'status', 'stop', 'forget']) {
+  test('async Mac refusal survives ' + action + ' during channel teardown', async () => {
+    const pending = Promise.withResolvers()
+    const h = await nativeFixture({ result: () => pending.promise })
+    await submitNative(h)
+    h.selection.authenticated = false
+    const closing = h.operator[action]()
+    assert.equal(h.page.begin(), null)
+    assert.equal((await h.operator.relaunch()).ok, false)
+    await drain()
+    pending.resolve('not-sent')
+    await closing
+    assert(await h.operator.stop())
+    assert.equal(h.operator.outcomes().at(-1).outcome, 'not-sent')
+    assert.equal(h.operator.status().warning, null)
+    assert.equal(h.reads.length, 1)
+    const next = await nativeFixture({ disk: h.store })
+    assert.equal(next.operator.status().warning, null)
+    await next.operator.stop()
+  })
+}
+
+test('a stalled native grant cannot hold shutdown or clear a later journal', { timeout: 3000 }, async () => {
+  const pending = Promise.withResolvers()
+  const h = await nativeFixture({ result: () => pending.promise })
+  await submitNative(h)
+  assert(await h.operator.stop())
+  const before = await h.store.load()
+  assert.equal(before.unresolved.reason, 'interrupted')
+  pending.resolve('not-sent')
+  await drain()
+  assert.deepEqual(await h.store.load(), before)
+})

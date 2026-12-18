@@ -222,6 +222,7 @@ test('missing, unavailable, or excluded service is never waived', () => {
 
 test('native services require separate observed readback, different baseline, and clean transition', () => {
   const fieldsToBreak = [
+    ['pressesFromFreshStart', 0],
     ['separateLaunchAndReadbackRecorded', false],
     ['startedFromDifferentVerifiedDestination', false],
     ['observedReadbackVerified', false],

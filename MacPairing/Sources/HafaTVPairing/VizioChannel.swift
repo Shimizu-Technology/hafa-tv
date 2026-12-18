@@ -179,11 +179,14 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         let data: Data
         do {
             data = try await transport.exchange(.init(path: NativeAppLaunch.currentAppPath, body: nil, token: token))
-        } catch let failure as PairingFailure {
-            if failure == .reconfirmDevice, case .authorized = state { state = .spent }
-            return .failed(failure)
         } catch {
+            let failure = error as? PairingFailure
+            if leaf != transport.leafSHA256 || failure == .reconfirmDevice {
+                if case .authorized = state { state = .spent }
+                return .failed(.reconfirmDevice)
+            }
             if case .closed = state { return .failed(.cancelled) }
+            if let failure { return .failed(failure) }
             if Task.isCancelled || error is CancellationError { return .failed(.cancelled) }
             return .failed(.unavailable)
         }
@@ -243,7 +246,10 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         do {
             data = try await transport.dispatch(.init(path: FixedLauncher.path, body: body, token: token), window: window)
         } catch let failure as PairingFailure {
-            if failure == .reconfirmDevice, case .authorized = state { state = .spent }
+            if leaf != transport.leafSHA256 || failure == .reconfirmDevice {
+                if case .authorized = state { state = .spent }
+                return .notSent(.reconfirmDevice)
+            }
             return .notSent(failure)
         } catch {
             if case .authorized = state { state = .spent }

@@ -127,8 +127,9 @@ function checks(row, journey = false, service) {
       if (value === null) { missing.push(key); continue }
       const [valid, passes] = numeric[key]
       requireValid(valid(value))
-      const firstFocus = service === 'Jellyfin' && key === 'pressesFromFreshStart'
-      if (firstFocus ? value !== 0 : !passes(value)) reasons.push(key)
+      if (key === 'pressesFromFreshStart') {
+        if (service === 'Jellyfin' ? value !== 0 : value === 0 || !passes(value)) reasons.push(key)
+      } else if (!passes(value)) reasons.push(key)
     } else if (journey) {
       requireValid(['pending', 'pass', 'fail'].includes(value))
       if (value === 'pending') missing.push(key)
