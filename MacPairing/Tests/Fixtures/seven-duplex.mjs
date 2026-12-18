@@ -107,11 +107,19 @@ try {
     }
   })
 
+  let requiredClear = false
   const session = channel({
     // A refused Start echoes idle and leaves no reservation to revoke.
-    trial: process.env.STOP_ON_BOOT === 'refused'
-      ? { ...trial, line: async action => { assert.equal(action, 'start'); return false } }
-      : trial,
+    trial: {
+      ...trial,
+      line: process.env.STOP_ON_BOOT === 'refused'
+        ? async action => { assert.equal(action, 'start'); return false }
+        : trial.line,
+      close(options) {
+        requiredClear = options?.requireClear === true
+        return trial.close(options)
+      }
+    },
     input: duplex.operator.input,
     output: operatorOut,
     schedule: fn => setInterval(() => {
@@ -129,10 +137,12 @@ try {
   assert.deepEqual(duplexDone, { violation: null, clean: true })
   assert.equal(nativeStopSent, true)
   if (process.env.STOP_ON_BOOT) {
+    assert.equal(requiredClear, process.env.STOP_ON_BOOT === 'unread')
     assert.equal(index, 0)
     assert.equal(nativeCurrents, 0)
     assert.deepEqual(nativeLaunches, [])
-    assert.equal(record, null)
+    if (requiredClear) assert.deepEqual(record, { v: 1, unresolved: null })
+    else assert.equal(record, null)
   } else {
     assert.equal(index, ORDER.length)
     assert.deepEqual(nativeLaunches, expectedNative)

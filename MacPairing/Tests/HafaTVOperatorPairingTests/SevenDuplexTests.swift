@@ -141,7 +141,7 @@ private actor DuplexPeer: NativeAppChannel {
     }
 }
 
-/// Records every raw framed line crossing the real HostProcess without altering framing or limits.
+/// Records raw frames. The unread-grant test withholds the grant from the operator.
 private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
     private let process: HostProcess
     private let lock = NSLock()
@@ -152,7 +152,10 @@ private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
     var sentFrames: [Data] { lock.withLock { toChild } }
     var receivedOutputs: [HostOutput] { lock.withLock { fromChild } }
 
-    init(_ configuration: HostConfiguration) {
+    private let withholdGrant: Bool
+
+    init(_ configuration: HostConfiguration, withholdGrant: Bool = false) {
+        self.withholdGrant = withholdGrant
         self.process = HostProcess(
             configuration,
             lineLimit: SevenDuplexChannel.childLineLimit,
@@ -166,6 +169,11 @@ private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
         Task {
             for await output in inner {
                 lock.withLock { fromChild.append(output) }
+                if withholdGrant, case .line(let frame) = output,
+                   frame.first == SevenDuplexChannel.operatorPrefix,
+                   (try? HostEvent(line: Data(frame.dropFirst())))?.state == .launchPending {
+                    continue
+                }
                 continuation.yield(output)
             }
             continuation.finish()
@@ -624,10 +632,7 @@ private struct SevenFavoritesRun {
     private let coordinator: PairingCoordinator
     private let recorder: DuplexPipeRecorder
 
-    var receivedRefusalEcho: Bool {
-        let events = recorder.receivedOutputs
-        return events.count == 2 && events.first == events.last
-    }
+    var startupReplies: [HostOutput] { recorder.receivedOutputs }
 
     init(stopOnBoot: String? = nil) async throws {
         let node = try #require(duplexNode)
@@ -650,7 +655,7 @@ private struct SevenFavoritesRun {
         try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
         #expect(await coordinator.isConnected)
 
-        self.recorder = DuplexPipeRecorder(configuration)
+        self.recorder = DuplexPipeRecorder(configuration, withholdGrant: stopOnBoot == "unread")
         self.duplex = SevenDuplexChannel(transport: recorder)
         self.nativeHost = NativeBridgeHost(
             coordinator: coordinator,
@@ -664,10 +669,10 @@ private struct SevenFavoritesRun {
         try await nativeHost.start()
     }
 
-    func checkCompletion(expectedApps: [NativeApp] = NativeApp.allCases, refused: Bool = false) async throws {
+    func checkCompletion(expectedApps: [NativeApp] = NativeApp.allCases, requested: Bool = false) async throws {
         if expectedApps.isEmpty {
             let actions = recorder.sentFrames.filter { $0.first == SevenDuplexChannel.operatorPrefix }
-            let expected = refused ? [("start", 1), ("stopBeforeLaunch", 1), ("stop", 0)] : [("stop", 0)]
+            let expected = requested ? [("start", 1), ("stopBeforeLaunch", 1), ("stop", 0)] : [("stop", 0)]
             #expect(actions == expected.map { Data("O{\"action\":\"\($0.0)\",\"revision\":\($0.1)}\n".utf8) })
         }
         #expect(await peer.dispatchedLaunches.map(\.0) == expectedApps)
@@ -689,17 +694,26 @@ private struct SevenFavoritesRun {
 
 @Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 struct SevenDuplexEndToEndTests {
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
-    func stopBeforeFirstOperatorEventOrAfterRefusal(refused: Bool) async throws {
-        let run = try await SevenFavoritesRun(stopOnBoot: refused ? "refused" : "immediate")
+    @Test(.timeLimit(.minutes(1)), arguments: ["immediate", "refused", "unread"]) @MainActor
+    func stopDuringStartup(scenario: String) async throws {
+        let run = try await SevenFavoritesRun(stopOnBoot: scenario)
         let session = OperatorSession(favoritesConfiguration: run.configuration,
                                       open: { _ in run.duplex.operatorChannel },
                                       launch: { Issue.record("Unexpected launcher call"); return .notSent })
         do {
             session.perform(.start)
             try #require(session.phase == .launching)
-            if refused {
-                try #require(await waitUntil { run.receivedRefusalEcho })
+            if scenario != "immediate" {
+                try #require(await waitUntil { run.startupReplies.count == 2 })
+                if scenario == "refused" {
+                    #expect(run.startupReplies.first == run.startupReplies.last)
+                } else {
+                    guard case .line(let frame) = run.startupReplies[1] else {
+                        throw ProtocolViolation.unsolicited
+                    }
+                    let grant = try HostEvent(line: Data(frame.dropFirst()))
+                    #expect(grant.state == .launchPending)
+                }
                 #expect(session.machine.awaitingGrant)
             } else {
                 // Without suspension even a buffered idle is still unread.
@@ -717,7 +731,7 @@ struct SevenDuplexEndToEndTests {
         #expect(session.phase == .stopped)
         #expect(session.notice == .stopped)
         #expect(!session.cleanupFailed)
-        try await run.checkCompletion(expectedApps: [], refused: refused)
+        try await run.checkCompletion(expectedApps: [], requested: scenario != "immediate")
     }
 
     @Test(arguments: [false, true])
