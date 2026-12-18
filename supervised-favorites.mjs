@@ -282,6 +282,12 @@ export async function supervisedFavoritesTrial(options) {
       return attempt?.kind === action && !attempt.sent
     },
     grantLaunch,
+    cancelOnFrontendLoss() {
+      if (closed || !granted || operator.status().jellyfin?.state === 'ready') return false
+      if (!operator.cancelGrant(granted)) return false
+      granted = null
+      return true
+    },
     cancelGrant: () => !closed && !!granted && !!operator.cancelGrant(granted),
     flushOpening: operator.flush
   })

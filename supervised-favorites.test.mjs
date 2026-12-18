@@ -701,3 +701,81 @@ test('frontend loss at startup and mid-session fails closed and blocks new choic
   await cp.send('stop')
   assert.equal(await cp.session.done, 0)
 })
+
+for (const stage of ['journal write', 'baseline read']) {
+  test('frontend lost during ' + stage + ' prevents native dispatch after failure', async t => {
+    const dir = await scratch(t)
+    const entered = Promise.withResolvers()
+    const baseline = Promise.withResolvers()
+    const f = await fixture(dir, { current() {
+      entered.resolve()
+      return baseline.promise
+    } })
+    const c = connect(f)
+    const v = await openAndActivate(c, f.trial.page)
+    if (stage === 'journal write') f.store.hold()
+    const choice = v.submit('YouTube')
+    if (stage === 'journal write') await settle()
+    else await entered.promise
+    c.advance(0)
+    assert.equal(c.last().state, 'nativePending')
+    f.server.listening = false
+    f.server.emit('close')
+    c.advance(0)
+    assert.equal(c.last().state, 'failed')
+    f.store.release()
+    baseline.resolve(reading(0))
+    const reply = await choice
+    await c.send('stop')
+    assert.equal(await c.session.done, 0)
+    assert.equal(f.launches.length, 0)
+    assert.equal(f.reads.length, stage === 'journal write' ? 0 : 1)
+    assert.equal(reply, null)
+    assert.equal(await saved(dir), null)
+  })
+}
+
+test('frontend lost after dispatch allows readback to settle without a second launch', async t => {
+  const dir = await scratch(t)
+  const reply = Promise.withResolvers()
+  const f = await fixture(dir, { current: (_, count) => count === 1 ? reading(0) : reply.promise })
+  const c = connect(f)
+  const v = await openAndActivate(c, f.trial.page)
+  assert.deepEqual(await v.submit('YouTube'), { state: 'nativeChoice' })
+  await drain()
+  assert.equal(f.reads.length, 2)
+  f.server.listening = false
+  f.server.emit('close')
+  c.advance(0)
+  assert.equal(c.last().state, 'failed')
+  reply.resolve(reading(1))
+  await f.store.drain()
+  c.advance(0)
+  assert.equal(c.last().state, 'failed')
+  assert.equal(f.launches.length, 1)
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+  assert.equal(await saved(dir), null)
+})
+
+for (const alreadyPublished of [false, true]) {
+  test('matching non-dispatch proof survives frontend loss, failure published ' + alreadyPublished, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir)
+    const c = connect(f)
+    const grant = await c.send('start')
+    assert.equal(grant.state, 'launchPending')
+    f.server.listening = false
+    f.server.emit('close')
+    if (alreadyPublished) {
+      c.advance(0)
+      assert.equal(c.last().state, 'failed')
+      assert.equal((await c.send('launchNotSent', grant.revision - 1)).state, 'failed')
+      assert.equal((await saved(dir)).reason, 'pending')
+    }
+    assert.equal((await c.send('launchNotSent', grant.revision)).state, 'failed')
+    await c.send('stop')
+    assert.equal(await c.session.done, 0)
+    assert.equal(await saved(dir), null)
+  })
+}

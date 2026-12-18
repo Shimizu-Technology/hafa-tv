@@ -151,6 +151,9 @@ export function channel({ trial, input, output, schedule = setInterval, cancel =
         (message.action === 'launchAccepted' || message.action === 'launchNotSent')) {
       requireClear = message.action === 'launchNotSent'
       grant = null
+      // The matching driver's non-dispatch proof can cross a frontend
+      // failure update. Only this grant may clear the unsent opening.
+      if (requireClear && trial.cancelOnFrontendLoss?.()) return publish(true)
     }
     // One action at a time and only for the state the Mac last saw. Nothing is queued.
     // Focus and expiry can arrive between timer ticks. Publish the change

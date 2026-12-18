@@ -222,12 +222,22 @@ export async function nativeTrial({
         if (!release({ state: 'jellyfinHandoff', destination: target }, sendHandoff)) disconnect()
         return null
       }
+      // A combined host can lose its frontend during either wait. Revoke
+      // unsent work only. A dispatched choice still needs its readback.
+      if (!readyToOpen()) {
+        await stop()
+        return null
+      }
       const controller = new AbortController()
       const request = Object.freeze({ generation, attempt: choice.id, signal: controller.signal })
       const task = job = { id: choice.id, controller, request, busy: true }
       let baseline
       try { baseline = await mac.current(request) } catch {}
       if (!current(task)) return null
+      if (!readyToOpen()) {
+        await stop()
+        return null
+      }
       const grant = op.simulate(task.id, baseline)
       if (!grant) {
         const outcome = op.outcomes().at(-1)
