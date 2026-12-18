@@ -145,8 +145,16 @@ private func authorizedNative(
 }
 
 private actor NativePeer: LauncherChannel, NativeAppChannel {
+    nonisolated let nativeApps: VerifiedNativeAppRegistry? = registry
     private var readResults: [CurrentAppRead]
     private var launchResults: [LauncherDispatch]
+    private var holdClose = false
+    private var holdResult = false
+    private(set) var closing = false
+    private(set) var closeCount = 0
+    func delayShutdown() { holdClose = true; holdResult = true }
+    func finishClose() { holdClose = false }
+    func finishRead() { holdResult = false }
     private var holdRead: Bool
     private var holdLaunch: Bool
     private let onCloseRead: CurrentAppRead
@@ -177,7 +185,12 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
     func requestPIN(clientID: UUID, name: String, boundTo: Target) {}
     func pair(pin: PIN, boundTo: Target) -> PairingToken { token }
     func validate(token: PairingToken, boundTo: Target) -> Validation { .accepted }
-    func close() { closed = true }
+    func close() async {
+        closeCount += 1
+        closing = true
+        while holdClose { await Task.yield() }
+        closed = true
+    }
     func release() { holdRead = false; holdLaunch = false }
 
     func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
@@ -193,6 +206,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
             let end = ContinuousClock.now + .seconds(2)
             while holdRead, !closed, ContinuousClock.now < end { await Task.yield() }
             holding = false
+            while holdResult { await Task.yield() }
             if closed { return onCloseRead }
         }
         return readResults.isEmpty ? .reading(.app(startingApp)) : readResults.removeFirst()
@@ -558,6 +572,62 @@ struct NativeAppChannelTests {
 }
 
 struct NativeAppCoordinatorTests {
+    @Test func stopJoinsCloseAndDrainsTheInterruptedRead() async throws {
+        let store = Memory()
+        let peer = NativePeer(holdRead: true)
+        await peer.delayShutdown()
+        let coordinator = try await connectedNative(peer, store: store)
+        let read = Task { await coordinator.readCurrentApp(on: alpha, firmware: firmware) }
+        try await eventually { await peer.holding }
+        let first = Task {
+            await coordinator.stop()
+            guard case .credential? = try store.read(alpha.account) else { return false }
+            return true
+        }
+        try await eventually { await peer.closing }
+        let second = Task {
+            await coordinator.stop()
+            return await peer.closed
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        await peer.finishClose()
+        try await eventually { await peer.closed }
+        try await Task.sleep(for: .milliseconds(30))
+        await peer.finishRead()
+        #expect(await read.value == .failed(.cancelled))
+        #expect(try await first.value)
+        #expect(await second.value)
+        #expect(await peer.closeCount == 1)
+        try await coordinator.resume(selected: alpha, peer: NativePeer())
+        await coordinator.stop()
+    }
+
+    @Test func rejectDifferentMappingsEvenOnSameTVAndFirmware() async throws {
+        let changed = try VerifiedNativeAppMapping(firmware: firmware, launch: startingApp, readback: [ytReadback])
+        let other = try VerifiedNativeAppRegistry(target: alpha, firmware: firmware,
+            runtime: registry.runtime, mappings: [.youtube: changed])
+        let peer = NativePeer()
+        let coordinator = try await connectedNative(peer, nativeApps: other)
+        #expect(await coordinator.readCurrentApp(on: alpha, firmware: firmware) == .failed(.unavailable))
+        #expect(await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware,
+            window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await peer.reads.isEmpty)
+        #expect(await peer.launches.isEmpty)
+        await coordinator.stop()
+        let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256, nativeApps: other)
+        let pinned = PinnedTransport(endpoint)
+        let mismatch = VizioChannel(transport: pinned, nativeApps: registry)
+        #expect(mismatch.nativeApps == nil)
+        await mismatch.close()
+        let pin = Data(repeating: 8, count: 32)
+        let wrong = try PairingEndpoint(address: address, port: 7345, pin: pin)
+        #expect(throws: PairingFailure.reconfirmDevice) { try wrong.withNativeApps(other) }
+        #expect(throws: PairingFailure.reconfirmDevice) {
+            try PairingEndpoint(address: address, port: 7345, pin: pin, nativeApps: other)
+        }
+    }
+
+
     @Test func cancellingReadCannotHideCertificateRotation() async throws {
         let peer = NativePeer(reads: [.failed(.reconfirmDevice)], holdRead: true)
         let coordinator = try await connectedNative(peer)

@@ -16,7 +16,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
     }
 
     private let transport: any VizioTransport
-    private let nativeApps: VerifiedNativeAppRegistry?
+    nonisolated let nativeApps: VerifiedNativeAppRegistry?
     private let leaf: Data
     private var state: State = .fresh
     private var pendingCancel: Data?
@@ -25,7 +25,11 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
 
     init(transport: any VizioTransport, nativeApps: VerifiedNativeAppRegistry? = nil) {
         self.transport = transport
-        self.nativeApps = nativeApps
+        if let pinned = transport as? PinnedTransport, pinned.nativeApps != nativeApps {
+            self.nativeApps = nil
+        } else {
+            self.nativeApps = nativeApps
+        }
         leaf = transport.leafSHA256
     }
 

@@ -11,6 +11,9 @@ public actor PairingCoordinator {
     private var selected: Target?
     private var connected = false
     private var closing = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var drainingNativeOperation = false
+    private var reservationWaiters: [CheckedContinuation<Void, Never>] = []
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
@@ -60,7 +63,7 @@ public actor PairingCoordinator {
             selected = target
         } catch {
             let cancelled = channel == nil || Task.isCancelled || error is CancellationError
-            if channel != nil { await stop() }
+            if channel != nil { await closePeer() }
             if cancelled { throw PairingFailure.cancelled }
             throw error as? PairingFailure ?? .unavailable
         }
@@ -158,18 +161,20 @@ public actor PairingCoordinator {
             guard let launch = peer as? any LauncherChannel else { return .notSent(.unavailable) }
             send = { await launch.openLauncher(launcher, boundTo: bound, window: window) }
         case .native(let app, let registry):
-            guard registry.target == bound, let native = peer as? any NativeAppChannel else {
+            guard registry.target == bound, let native = peer as? any NativeAppChannel,
+                  native.nativeApps == registry else {
                 return .notSent(.unavailable)
             }
             send = { await native.launchNativeApp(app, boundTo: bound, firmware: registry.firmware, window: window) }
         }
         working = true
-        defer { working = false }
+        drainingNativeOperation = nativeApps != nil
+        defer { finishReservation() }
         let saved: Entry
         switch reserveCredential(bound) {
         case .success(let entry): saved = entry
         case .failure(let reason):
-            await stop()
+            await closePeer()
             return .notSent(reason)
         }
         validatingAccount = bound.account
@@ -181,11 +186,11 @@ public actor PairingCoordinator {
         if result != .pairingRejected, validatingAccount == bound.account {
             do { try replace(bound, with: saved) }
             catch {
-                await stop()
+                await closePeer()
                 return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
             }
         }
-        if result.endsSession, channel === peer { await stop() }
+        if result.endsSession, channel === peer { await closePeer() }
         return result
     }
 
@@ -198,14 +203,16 @@ public actor PairingCoordinator {
         guard connected, let peer = channel, let bound = self.selected else { return .failed(.unconfirmed) }
         guard bound == selected else { return .failed(.reconfirmDevice) }
         guard !Task.isCancelled else { return .failed(.cancelled) }
-        guard nativeApps.target == bound, let native = peer as? any NativeAppChannel else { return .failed(.unavailable) }
+        guard nativeApps.target == bound, let native = peer as? any NativeAppChannel,
+              native.nativeApps == nativeApps else { return .failed(.unavailable) }
         working = true
-        defer { working = false }
+        drainingNativeOperation = true
+        defer { finishReservation() }
         let saved: Entry
         switch reserveCredential(bound) {
         case .success(let entry): saved = entry
         case .failure(let reason):
-            await stop()
+            await closePeer()
             return .failed(reason)
         }
         validatingAccount = bound.account
@@ -217,11 +224,11 @@ public actor PairingCoordinator {
         if result != .pairingRejected, validatingAccount == bound.account {
             do { try replace(bound, with: saved) }
             catch {
-                await stop()
+                await closePeer()
                 return .failed(.storageUnavailable)
             }
         }
-        if result.endsSession, channel === peer { await stop() }
+        if result.endsSession, channel === peer { await closePeer() }
         return result
     }
 
@@ -242,7 +249,19 @@ public actor PairingCoordinator {
         return await dispatch(on: selected, window: window, destination: .native(app, nativeApps))
     }
 
-    public func stop() async {
+    private func finishReservation() {
+        working = false
+        drainingNativeOperation = false
+        for waiter in reservationWaiters { waiter.resume() }
+        reservationWaiters.removeAll()
+    }
+
+    // Internal failures must never wait for their own operation to finish.
+    private func closePeer() async {
+        if closing {
+            await withCheckedContinuation { closeWaiters.append($0) }
+            return
+        }
         guard let peer = channel else { return }
         closing = true
         channel = nil
@@ -250,6 +269,18 @@ public actor PairingCoordinator {
         connected = false
         await peer.close()
         closing = false
+        for waiter in closeWaiters { waiter.resume() }
+        closeWaiters.removeAll()
+    }
+
+    public func stop() async {
+        await closePeer()
+        // Native sessions drain credential work before Quit. The fixed-page
+        // operator already owns its bounded callback grace period and late
+        // reply handling. Neither mode waits for a user PIN prompt.
+        if drainingNativeOperation {
+            await withCheckedContinuation { reservationWaiters.append($0) }
+        }
     }
 
     /// Local-only removal. The TV may still show its pairing entry.

@@ -49,20 +49,14 @@ struct PairingEndpoint: Sendable, PrivateValue {
     let nativeApps: VerifiedNativeAppRegistry?
 
     init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil) throws {
-        guard pin.count == 32 else { throw PairingFailure.reconfirmDevice }
+        guard pin.count == 32, nativeApps == nil || nativeApps?.target.leafSHA256 == pin else { throw PairingFailure.reconfirmDevice }
         selected = try SelectedAddress(address: address, port: port)
         self.pin = pin
         self.nativeApps = nativeApps
     }
 
-    private init(selected: SelectedAddress, pin: Data, nativeApps: VerifiedNativeAppRegistry?) {
-        self.selected = selected
-        self.pin = pin
-        self.nativeApps = nativeApps
-    }
-
-    func withNativeApps(_ registry: VerifiedNativeAppRegistry) -> Self {
-        Self(selected: selected, pin: pin, nativeApps: registry)
+    func withNativeApps(_ registry: VerifiedNativeAppRegistry) throws -> Self {
+        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry)
     }
 
     func accepts(host: String, port: Int, digest: Data) -> Bool {
@@ -149,6 +143,7 @@ final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
 }
 
 actor PinnedTransport: LaunchTransport {
+    nonisolated let nativeApps: VerifiedNativeAppRegistry?
     nonisolated let leafSHA256: Data
     private let peer: PinnedPeer
     private let session: URLSession
@@ -157,6 +152,7 @@ actor PinnedTransport: LaunchTransport {
     private var busy = false
 
     init(_ endpoint: PairingEndpoint) {
+        nativeApps = endpoint.nativeApps
         leafSHA256 = endpoint.pin
         peer = PinnedPeer(endpoint)
         session = URLSession(configuration: Self.configuration(), delegate: peer, delegateQueue: nil)
@@ -191,8 +187,9 @@ actor PinnedTransport: LaunchTransport {
         do {
             return try await read(request, from: session)
         } catch {
+            if peer.pinFailure { throw PairingFailure.reconfirmDevice }
             if closed || Task.isCancelled { throw PairingFailure.cancelled }
-            throw peer.pinFailure ? PairingFailure.reconfirmDevice : PairingFailure.unavailable
+            throw PairingFailure.unavailable
         }
     }
 

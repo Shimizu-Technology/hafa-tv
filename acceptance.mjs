@@ -86,7 +86,7 @@ function scoreTiming({ stock, custom, ...conditions }) {
     const { startsMs, movesMs, missedMoves, extraMoves } = row
     requireValid([...startsMs, ...movesMs].every(x => x === null || positive(x)))
     requireValid([missedMoves, extraMoves].every(x => x === null || count(x)))
-    requireValid(missedMoves <= 10)
+    requireValid(missedMoves === null || missedMoves <= 10)
     const valid = movesMs.filter(positive)
     if (startsMs.includes(null)) missing.push(name + '_starts')
     if (missedMoves === null || extraMoves === null || valid.length + missedMoves < 10) missing.push(name + '_moves')

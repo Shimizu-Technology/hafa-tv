@@ -474,5 +474,18 @@ for (const failure of ['refused', 'threw']) {
     }
     assert.equal(await h.operator.forget(), false)
     assert.equal((await h.operator.start()).ok, false)
+    h.mac.forget = async () => true
+    assert(await h.operator.forget())
   })
 }
+
+test('Forget coalesces overlapping requests and permits a deliberate retry after failure', async () => {
+  const h = await nativeFixture()
+  let calls = 0
+  h.mac.forget = async () => ++calls > 1
+  assert.deepEqual(await Promise.all([h.operator.forget(), h.operator.forget()]), [false, false])
+  assert.equal(calls, 1)
+  assert(await h.operator.forget())
+  assert(await h.operator.forget())
+  assert.equal(calls, 2)
+})

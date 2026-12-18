@@ -10,7 +10,8 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
       typeof binding !== 'string' || !BINDING.test(binding) || binding !== store.binding ||
       selection.mappings?.firmware !== firmware || !selection.mappings.services ||
       typeof selection.mappings.services !== 'object' || typeof mac.current !== 'function' ||
-      typeof mac.launch !== 'function') throw Error('Verified native selection required')
+      typeof mac.launch !== 'function' || typeof mac.stop !== 'function' ||
+      typeof mac.forget !== 'function') throw Error('Verified native selection required')
   const mappings = structuredClone(selection.mappings)
   // A native test cannot navigate to a web destination.
   delete mappings.services.Jellyfin
@@ -34,6 +35,18 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
       retire()
     }
     return closing
+  }
+
+  function forget() {
+    return forgetting ??= stop().then(async clean => {
+      // Share one deletion while in flight. Cache a successful deletion
+      // even if closing the host failed, but let the operator retry a failure.
+      try {
+        if (await mac.forget() === true) return clean
+      } catch {}
+      forgetting = null
+      return false
+    })
   }
 
   function valid() {
@@ -146,12 +159,15 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
       start: () => open('start'), relaunch: () => open('relaunch'),
       match: (id, code) => valid() && op.match(id, code),
       acknowledge: async id => valid() && op.acknowledge(id),
-      status: () => { valid(); return op.status() },
+      status: () => {
+        valid()
+        const status = op.status()
+        if (job && status.attempt?.id !== job.id) retire()
+        return status
+      },
       outcomes: op.outcomes, flush: op.flush, tick, stop,
       disconnect: id => { op.disconnect(id); tick() },
-      forget: () => forgetting ??= stop().then(async clean => {
-        try { return await mac.forget() === true && clean } catch { return false }
-      })
+      forget
     })
   })
 }

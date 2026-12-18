@@ -242,6 +242,7 @@ enum NativeAppLaunch {
 /// A channel whose validated session can read the current Vizio app and dispatch a
 /// single verified native app from its injected registry.
 protocol NativeAppChannel: PairingChannel {
+    nonisolated var nativeApps: VerifiedNativeAppRegistry? { get }
     func readCurrentApp(boundTo target: Target, firmware: String) async -> CurrentAppRead
     func launchNativeApp(
         _ app: NativeApp,
