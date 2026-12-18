@@ -298,7 +298,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
         try already.receive(tileLine(6, .nativeAlreadyOpen, .disney), at: at(2000))
         let alreadyCopy = Copy(machine: already, page: page)
         #expect(alreadyCopy.headline == "Disney+ already open")
-        #expect(alreadyCopy.detail.contains("nothing was sent") && alreadyCopy.detail.contains("no launch was credited"))
+        #expect(alreadyCopy.detail.contains("This Mac sent no launch request."))
         #expect(alreadyCopy.symbol != verifiedCopy.symbol)
         #expect(!alreadyCopy.detail.localizedCaseInsensitiveContains("simulat"))
 
@@ -306,7 +306,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
         try notSent.receive(tileLine(6, .nativeNotSent, .peacock), at: at(2000))
         let notSentCopy = Copy(machine: notSent, page: page)
         #expect(notSentCopy.headline == "Peacock not sent")
-        #expect(notSentCopy.detail.contains("Nothing was sent") && notSentCopy.detail.contains("Relaunch"))
+        #expect(notSentCopy.detail == "This Mac sent no request to open Peacock. Check the TV and press Home on the remote. Choose Relaunch when ready.")
         #expect(!notSentCopy.detail.localizedCaseInsensitiveContains("simulat"))
     }
 }

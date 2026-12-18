@@ -1,5 +1,6 @@
 // Synthetic Mac driver and in-memory TV. Only the operator pipe is real.
 import assert from 'node:assert/strict'
+import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { channel } from '../../../operator.mjs'
 import { supervisedFavoritesTrial } from '../../../supervised-favorites.mjs'
@@ -22,11 +23,11 @@ const f = await combinedFixture({
 })
 const output = new PassThrough()
 output.pipe(process.stdout)
-output.on('data', chunk => {
-  const message = JSON.parse(chunk)
+createInterface({ input: output }).on('line', line => {
+  const message = JSON.parse(line)
   switch (message.state) {
     case 'waiting':
-      vmGrid(f).then(view => { screen = view })
+      vmGrid(f).then(view => { screen = view }).catch(() => process.exit(1))
       break
     case 'comparing':
       assert.equal(screen.status.replaceAll(' ', ''), 'MatchonMac:' + message.comparison)

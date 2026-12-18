@@ -653,11 +653,11 @@ struct Copy {
         case (_, .nativeAlreadyOpen?):
             let name = machine.event?.tile?.rawValue ?? "App"
             (symbol, tint, headline, detail) = ("info.circle", .secondary, "\(name) already open",
-                "\(name) was already open on the TV, so nothing was sent and no launch was credited. Press Home on the remote, then Relaunch for a fresh launcher.")
+                "\(name) was already open on the TV. This Mac sent no launch request. Press Home on the remote, then Relaunch for a fresh launcher.")
         case (_, .nativeNotSent?):
             let name = machine.event?.tile?.rawValue ?? "App"
             (symbol, tint, headline, detail) = ("xmark.circle", .orange, "\(name) not sent",
-                "Nothing was sent to the TV for \(name) because the pre-launch check failed. Check the TV, press Home on the remote, then Relaunch.")
+                "This Mac sent no request to open \(name). Check the TV and press Home on the remote. Choose Relaunch when ready.")
         case (_, .warning?):
             (symbol, tint, headline, detail) = ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
                 "The previous rehearsal could not be confirmed. Check the TV before clearing this warning.")
