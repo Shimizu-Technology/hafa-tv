@@ -108,7 +108,7 @@ async function combinedFixture({
     tv,
     trial.page,
     () => {},
-    trial.operator.status().jellyfin?.state === 'ready' ? { jellyfinLocal: local, combinedTrial: true } : {}
+    trial.operator.status().jellyfin?.state === 'ready' ? { jellyfinLocal: local, combinedTrial: true } : { nativeTrial: true }
   )
   async function http(url, { method = 'POST', body = null, signal } = {}) {
     const response = { code: 200, headers: {} }
@@ -133,7 +133,7 @@ async function combinedFixture({
       response.data = mutateHtml(response.data)
     }
     if (method === 'POST' && typeof response.data === 'string') {
-      assert.doesNotMatch(response.data, /fixture-|appId|namespace|binding/)
+      assert.doesNotMatch(response.data, /fixture-|synthetic-read-|synthetic-private-|appId|namespace|binding/)
     }
     return response
   }

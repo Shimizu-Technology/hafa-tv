@@ -206,7 +206,7 @@ async function runTrial() {
       output: process.stdout,
       expectedBinding: TV_BINDING,
       expectedFirmware: HAFATV_NATIVE_FIRMWARE,
-      now: () => time
+      now: () => trial?.now?.() ?? time
     })
     if (mode === 'seven') {
       trial = await combinedFixture({ driver: bridge.mac, origin, disk: store })

@@ -25,8 +25,7 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
   assert.deepEqual(labels, ORDER, 'served grid must contain the ordered favorites')
   assert.equal((content.match(/<button\b/g) ?? []).length, labels.length, 'served grid has unexpected buttons')
   const elements = { 'proof-trial': { getAttribute: name =>
-    name === 'data-combined-trial' ? attributes.match(/data-combined-trial="([^"]+)"/)?.[1] :
-    name === 'data-jellyfin-local' ? attributes.match(/data-jellyfin-local="([^"]+)"/)?.[1] : null } }
+    attributes.match(new RegExp('(?:^|\\s)' + name + '="([^"]*)"'))?.[1] ?? null } }
   for (const [tag, id] of [['p', 'status'], ['span', 'check'], ['time', 'clock']]) {
     const matches = [...content.matchAll(new RegExp(`<${tag} id="${id}"[^>]*>([^<]*)</${tag}>`, 'g'))]
     assert.equal(matches.length, 1, 'served grid needs one ' + id)
@@ -98,6 +97,7 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     navigation, packets, replies,
     get focused() { return document.activeElement?.textContent },
     choices: () => packets.filter(packet => packet[0] === 'Jellyfin'),
+    get footer() { return elements.check.textContent },
     get status() { return elements.status.textContent },
     get comparing() { return [...timers.values()].some(timer => timer.at === f.now() + 500) },
     press(key = 'Enter') { emit('keydown', { key }); emit('keyup', { key }) },

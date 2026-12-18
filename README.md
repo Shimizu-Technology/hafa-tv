@@ -155,7 +155,9 @@ this trial. Real app availability and transitions still need a TV check.
 
 Run `node --test combined-favorites.test.mjs combined-grid.test.mjs` for the
 seven-tile rehearsal. The served HTML and the enrollment reply must both opt
-in. The ordinary Jellyfin page refuses the combined reply. The tests use an
+in. The ordinary Jellyfin page refuses the combined reply. A native-only
+trial also requires explicit opt-in on both sides. A plain rehearsal page
+rejects native enrollment before signing any choice. The tests use an
 in-memory frontend, synthetic app IDs and a simulated operator. Jellyfin
 alone can navigate to the fixed local page and needs a separate confirmation.
 The other six tiles never redirect the browser.

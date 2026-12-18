@@ -410,7 +410,7 @@ for (const [baseline, message, expected] of [
   const h = await nativeFixture({ baseline })
   h.mac.next = reading(1)
   const host = new URL(origin).host, tv = '192.0.2.2'
-  const serve = gridHandler(host, tv, h.page, () => {})
+  const serve = gridHandler(host, tv, h.page, () => {}, { nativeTrial: true })
   let time = 0
   async function http(url, { method, body, signal }) {
     const response = { code: 200, headers: {} }

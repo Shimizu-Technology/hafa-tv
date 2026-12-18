@@ -673,3 +673,32 @@ test('independent native baseline outcomes remain preserved in combined mode', a
   assert.equal(h.server.listening, true)
   assert.equal(await h.operator.stop(), true)
 })
+
+test('selection lost during Start waits for shutdown and durable warning before returning', async () => {
+  const writing = Promise.withResolvers(), release = Promise.withResolvers()
+  const h = await combinedFixture({ holdSave: () => { h.selection.authenticated = false } })
+  const save = h.store.save
+  h.store.save = async value => {
+    if (value.unresolved?.reason === 'interrupted') {
+      writing.resolve()
+      await release.promise
+    }
+    await save(value)
+  }
+  let returned = false
+  const opening = h.operator.start().finally(() => { returned = true })
+  await writing.promise
+  await drain()
+  assert.equal(returned, false)
+  release.resolve()
+  assert.equal((await opening).ok, false)
+  assert.equal((await h.store.load()).unresolved.reason, 'interrupted')
+  assert.equal(h.server.listening, false)
+  assert.equal(h.calls.filter(c => c === 'stop').length, 1)
+})
+
+test('frontend close failure prevents a clean Stop result', async () => {
+  const h = await combinedFixture({ frontendOptions: { closeError: Error('synthetic') } })
+  assert.equal(await h.operator.stop(), false)
+  assert(h.calls.includes('stop'))
+})

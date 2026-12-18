@@ -37,10 +37,7 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
   if (frontend !== undefined) {
     jelly = jellyfinSession(frontend)
     const check = await jelly.start()
-    let fresh
-    try { fresh = mac.snapshot() } catch {}
-    if (fresh?.authenticated !== true || fresh.generation !== generation ||
-        fresh.binding !== binding || fresh.firmware !== firmware) {
+    if (!sameSelection()) {
       await Promise.allSettled([jelly.stop(), Promise.resolve().then(() => mac.stop())])
       throw Error('Verified native selection required')
     }
@@ -116,12 +113,16 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     })
   }
 
-  function valid() {
-    if (closing) return false
+  function sameSelection() {
     let s
     try { s = mac.snapshot() } catch {}
-    if (s?.authenticated === true && s.generation === generation &&
-        s.binding === binding && s.firmware === firmware) return true
+    return s?.authenticated === true && s.generation === generation &&
+      s.binding === binding && s.firmware === firmware
+  }
+
+  function valid() {
+    if (closing) return false
+    if (sameSelection()) return true
     void stop()
     return false
   }
@@ -231,7 +232,7 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     if (job) current(job)
     const result = await op[action]()
     if (!valid() || (combined && !destination())) {
-      void stop()
+      await stop()
       return { ok: false }
     }
     return result

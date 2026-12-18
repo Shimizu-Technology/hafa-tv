@@ -118,11 +118,20 @@ test('disabled tile explains itself, preserves focus, and Stop blocks old page b
   fresh.mac.next = reading(5)
   const { screen: nextScreen } = await openGrid(fresh)
   assert.equal(nextScreen.focused, 'Jellyfin')
+  const stale = screen.packets.find(packet => packet[0] === 'Spotify')
+  assert(stale)
+  assert.equal(await fresh.page.submit(stale), null)
+  assert.deepEqual(fresh.launches, [])
+  assert.deepEqual(fresh.reads, [])
   navigateTo(nextScreen, 5)
   nextScreen.press()
   await until(() => nextScreen.status.includes('Spotify choice received'))
   assert.deepEqual(fresh.launches.map(l => l.name), ['Spotify'])
   assert.deepEqual(nextScreen.navigation, [])
+  fresh.advance(250)
+  await drain()
+  assert.equal(fresh.operator.outcomes().at(-1).outcome, 'verified')
+  assert.equal(fresh.operator.status().warning, null)
   assert(await fresh.operator.stop())
 })
 
@@ -283,7 +292,9 @@ test('standalone nativeTrial without frontend stays isolated and rejects combine
   assert(!Object.hasOwn(begin, 'combinedTrial'))
   assert(!Object.hasOwn(begin, 'jellyfinDestination'))
   assert.equal(begin.tiles[0].enabled, false)
+  assert.equal(screen.footer, 'Favorites · Choose an app')
   navigateTo(screen, 1)
+  assert.equal(screen.status, 'Press OK to open YouTube.')
   screen.press()
   await until(() => screen.status.includes('YouTube choice received'))
   assert.deepEqual(f.launches.map(l => l.name), ['YouTube'])
@@ -316,3 +327,19 @@ test('blocked frontend offers only simulated native services and no navigation',
   assert.deepEqual(screen.navigation, [])
   assert(await f.operator.stop())
 })
+
+for (const attr of ['', 'data-native-trial="false"', 'data-native-trial=""', 'data-combined-trial="true"', 'data-combined-trial="false"']) {
+  test('reject native enrollment on plain or malformed page ' + attr, async () => {
+    const f = await combinedFixture({
+      withFrontend: false,
+      mutateHtml: html => html.replace('data-native-trial="true"', attr)
+    })
+    assert((await f.operator.start()).ok)
+    const screen = await vmGrid(f)
+    await until(() => screen.status.includes('unconfirmed'))
+    assert.equal(screen.replies.length, attr ? 0 : 1)
+    assert.deepEqual(screen.packets, [])
+    assert.deepEqual(f.launches, [])
+    assert(await f.operator.stop())
+  })
+}
