@@ -148,8 +148,10 @@ The ordinary rehearsal uses no launcher callback. These tests use synthetic repl
 
 Run `node --test integrated-host.test.mjs` with Node 22. The test supplies
 a simulated Mac selection and synthetic IDs for all six native favorites.
-No packaged operator loads `native-trial.mjs`. Nothing here establishes
-app availability on a physical TV.
+Run `node --test native-bridge.test.mjs` to exercise the pipe protocol for
+all six services. The [Mac tests](MacPairing/README.md) also run a separate
+Node child against a synthetic paired TV. Neither packaged operator starts
+this trial. Real app availability and transitions still need a TV check.
 
 The trial reads the current app after recording a signed choice. It skips
 an already-open target and refuses an unreadable baseline. For a different

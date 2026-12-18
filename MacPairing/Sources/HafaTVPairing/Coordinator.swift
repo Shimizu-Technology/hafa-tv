@@ -19,6 +19,11 @@ public actor PairingCoordinator {
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
 
+    func matchesNativeSelection(_ registry: VerifiedNativeAppRegistry) -> Bool {
+        connected && selected == registry.target && nativeApps == registry &&
+            (channel as? any NativeAppChannel)?.nativeApps == registry
+    }
+
     public init() { store = MacKeychain(); launcher = nil; nativeApps = nil }
     public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher; nativeApps = nil }
     package init(launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry) {
