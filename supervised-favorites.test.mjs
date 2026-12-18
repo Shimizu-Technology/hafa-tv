@@ -779,3 +779,53 @@ for (const alreadyPublished of [false, true]) {
     assert.equal(await saved(dir), null)
   })
 }
+
+for (const loss of ['changed selection', 'deadline before publication', 'published deadline']) {
+  test('late launchNotSent preserves a finalized warning after ' + loss, async t => {
+    const dir = await scratch(t)
+    const f = await fixture(dir)
+    const c = connect(f)
+    const grant = await c.send('start')
+    assert.equal(grant.state, 'launchPending')
+    const interrupted = loss === 'changed selection'
+    if (interrupted) {
+      f.selection.generation++
+    } else {
+      f.server.listening = false
+      f.server.emit('close')
+      f.elapse(10000)
+      if (loss === 'published deadline') {
+        c.advance(0)
+        assert.equal(c.last().state, 'warning')
+      }
+    }
+    const reply = await c.send('launchNotSent', grant.revision)
+    await c.send('stop')
+    assert.equal(await c.session.done, 1)
+    assert.equal(reply.state, interrupted ? 'failed' : 'warning')
+    assert.equal((await saved(dir)).reason, interrupted ? 'interrupted' : 'deadline')
+    const restart = await fixture(dir)
+    assert.deepEqual(restart.trial.snapshot(), { state: 'warning', set: 'this' })
+    await restart.trial.close()
+  })
+}
+
+test('an old Start refusal cannot clear a newer Relaunch after frontend loss', async t => {
+  const dir = await scratch(t)
+  const f = await fixture(dir)
+  const c = connect(f)
+  const first = await c.send('start')
+  assert.equal((await c.send('launchNotSent', first.revision)).state, 'ended')
+  const second = await c.send('relaunch')
+  assert.equal(second.state, 'launchPending')
+  const record = await saved(dir)
+  f.server.listening = false
+  f.server.emit('close')
+  assert.equal((await c.send('launchNotSent', first.revision)).state, 'failed')
+  await f.store.drain()
+  assert.deepEqual(await saved(dir), record)
+  assert.equal((await c.send('launchNotSent', second.revision)).state, 'failed')
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+  assert.equal(await saved(dir), null)
+})

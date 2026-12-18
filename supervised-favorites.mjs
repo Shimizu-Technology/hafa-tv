@@ -283,8 +283,14 @@ export async function supervisedFavoritesTrial(options) {
     },
     grantLaunch,
     cancelOnFrontendLoss() {
-      if (closed || !granted || operator.status().jellyfin?.state === 'ready') return false
-      if (!operator.cancelGrant(granted)) return false
+      if (closed || broken || !granted) return false
+      const status = operator.status()
+      if (!status.active || status.storage !== 'ok' || status.warning ||
+          status.jellyfin?.state === 'ready' || !status.launchPending ||
+          status.attempt?.id !== granted) return false
+      // A driver refusal is valid only for a live grant. Only stopBeforeLaunch
+      // proves the callback never ran and can correct a finalized warning.
+      if (!operator.launchResult(granted, false)) return false
       granted = null
       return true
     },
