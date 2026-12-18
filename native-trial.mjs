@@ -1,0 +1,143 @@
+// Offline native trial. The Mac fixture owns the verified selection, mappings
+// and transport. No packaged entry supplies this driver or any native IDs.
+import { simulation } from './supervisor.mjs'
+import { BINDING } from './recovery.mjs'
+
+export async function nativeTrial({ origin, store, mac, now = () => performance.now() }) {
+  const selection = mac.snapshot()
+  const { generation, firmware, binding } = selection
+  if (!generation || !firmware || selection.authenticated !== true ||
+      typeof binding !== 'string' || !BINDING.test(binding) || binding !== store.binding ||
+      selection.mappings?.firmware !== firmware || typeof mac.current !== 'function' ||
+      typeof mac.launch !== 'function') throw Error('Verified native selection required')
+  const mappings = structuredClone(selection.mappings)
+  // A native test cannot navigate to a web destination.
+  delete mappings.services.Jellyfin
+  const { operator: op, page } = await simulation({
+    origin, store, now, mappings, observedFirmware: firmware
+  })
+  let job, closing, forgetting
+
+  function retire() {
+    const old = job
+    job = null
+    old?.controller.abort()
+  }
+
+  function stop() {
+    if (!closing) {
+      const flush = op.stop()
+      closing = Promise.allSettled([flush, Promise.resolve().then(() => mac.stop())])
+        .then(results => results.every(r => r.status === 'fulfilled' && r.value !== false) &&
+          op.status().storage !== 'failed')
+      retire()
+    }
+    return closing
+  }
+
+  function valid() {
+    if (closing) return false
+    let s
+    try { s = mac.snapshot() } catch {}
+    if (s?.authenticated === true && s.generation === generation &&
+        s.binding === binding && s.firmware === firmware) return true
+    void stop()
+    return false
+  }
+
+  function current(task) {
+    if (!valid() || job !== task) return false
+    if (op.status().attempt?.id === task.id) return true
+    retire()
+    return false
+  }
+
+  // The host tick drives read-only checks. Never overlap reads, repeat a
+  // launch, or let a delayed response settle a different attempt.
+  async function verify(task) {
+    task.busy = true
+    let result
+    try { result = await mac.current(task.request) } catch {}
+    if (!current(task)) return
+    if (op.readback(task.id, result)) return retire()
+    task.next = now() + 250
+    task.busy = false
+  }
+
+  function tick() {
+    if (!valid()) return
+    op.tick()
+    if (job && current(job) && !job.busy && now() >= job.next) void verify(job)
+  }
+
+  async function dispatch(task, baseline) {
+    if (!current(task)) return
+    const grant = op.simulate(task.id, baseline)
+    if (!grant) return retire()
+    // Pass only the journal's service name. The driver must check the same
+    // selection and cancellation at send time and resolve its own mapping.
+    let result
+    try { result = await mac.launch(grant.target, task.request) } catch {}
+    if (!current(task)) return
+    if (result === 'not-sent') {
+      op.cancelSimulation(task.id)
+      retire()
+    } else {
+      // Even a successful command response is not proof of opening.
+      await verify(task)
+    }
+  }
+
+  async function submit(packet, signal) {
+    if (!valid() || signal?.aborted) return null
+    const source = op.status().session
+    const pending = page.submit(packet)
+    const choice = op.status().attempt
+    if (!source || choice?.kind !== 'tile') return pending
+    const disconnect = () => {
+      op.disconnect(source)
+      if (job?.id === choice.id && !op.status().attempt) retire()
+    }
+    signal?.addEventListener('abort', disconnect, { once: true })
+    try {
+      const reply = await pending
+      if (!valid() || !reply || op.status().attempt?.id !== choice.id) return null
+      const controller = new AbortController()
+      const request = Object.freeze({ generation, attempt: choice.id, signal: controller.signal })
+      const task = job = { id: choice.id, controller, request, busy: true }
+      let baseline
+      try { baseline = await mac.current(request) } catch {}
+      if (!current(task)) return null
+      void dispatch(task, baseline)
+      return { state: 'nativeChoice' }
+    } finally {
+      signal?.removeEventListener('abort', disconnect)
+    }
+  }
+
+  async function open(action) {
+    if (!valid()) return { ok: false }
+    if (job) current(job)
+    const result = await op[action]()
+    return valid() ? result : { ok: false }
+  }
+
+  return Object.freeze({
+    page: Object.freeze({
+      begin() {
+        const start = valid() && page.begin()
+        return start ? { ...start, nativeTrial: true } : null
+      },
+      comparison: () => valid() ? page.comparison() : null, submit
+    }),
+    operator: Object.freeze({
+      start: () => open('start'), relaunch: () => open('relaunch'),
+      match: (id, code) => valid() && op.match(id, code),
+      acknowledge: id => valid() && op.acknowledge(id),
+      status: () => { valid(); return op.status() },
+      outcomes: op.outcomes, flush: op.flush, tick, stop,
+      disconnect: id => { op.disconnect(id); tick() },
+      forget: () => forgetting ??= stop().then(async clean => await mac.forget() === true && clean)
+    })
+  })
+}

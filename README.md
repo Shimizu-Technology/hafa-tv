@@ -143,3 +143,22 @@ Before invoking the callback, the Mac may end the private pipe with `stopBeforeL
 If the fixture proves nothing was sent, `launchNotSent` retires the page immediately. Node waits for the journal to clear before offering a manual Relaunch. A timely non-dispatch report can finish saving after the deadline without extending the time to launch or Match. If delivery is uncertain, the Mac stops the child without sending a result. Stop, a lost pipe or an expired deadline while the result is pending leaves a warning. Acknowledging it never starts a new attempt.
 
 The ordinary rehearsal uses no launcher callback. These tests use synthetic replies and give no evidence of a TV launch.
+
+### Offline native favorites trial
+
+Run `node --test integrated-host.test.mjs` with Node 22. The test supplies
+a simulated Mac selection and synthetic IDs for all six native favorites.
+No packaged operator loads `native-trial.mjs`. Nothing here establishes
+app availability on a physical TV.
+
+The trial reads the current app after recording a signed choice. It skips
+an already-open target and refuses an unreadable baseline. For a different
+starting app, the driver receives one service name and an attempt tied to
+the selection. The host checks for a changed, matching readback for up to
+ten seconds. It can finish that check after the page exits. Stop or Forget
+ends the check and preserves any unresolved warning for the original TV.
+
+Before enabling a tile, verify its stock launch and record its launch and
+readback IDs separately for that TV and firmware. Test a transition from
+a different app and confirm the visible destination. Leave any unproven,
+ambiguous or stale mapping disabled.

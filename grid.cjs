@@ -84,6 +84,10 @@
           }
           return
         }
+        if (session.nativeTrial === true && selected !== 'Jellyfin' &&
+            reply.state === 'nativeChoice' && Object.keys(reply).length === 1) {
+          return end(selected + ' choice received. Check the result on the Mac.')
+        }
         if (reply.state !== 'simulated' || Object.keys(reply).length !== 1) return failed()
         return end(selected + ' choice verified. No app opened.')
       }
@@ -129,7 +133,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
-    if (jellyfinDestination) choiceRequest = new AbortController()
+    if (jellyfinDestination || session.nativeTrial === true) choiceRequest = new AbortController()
     clearTimeout(pulse)
     status.textContent = 'Checking ' + selected + '…'
     // A pending heartbeat owns the current challenge. Its reply sends the frozen choice.
@@ -188,6 +192,8 @@
             typeof tile.enabled !== 'boolean' || typeof tile.reason !== 'string' ||
             Object.keys(tile).length !== 3) throw Error()
       }
+      if (start.nativeTrial === true &&
+          (local || start.tiles[0].enabled || typeof AbortController !== 'function')) throw Error()
       if (local) {
         var fixed = 'http://' + local + ':8753/web/index.html'
         if (typeof AbortController !== 'function' || start.jellyfinDestination !== fixed || !start.tiles[0].enabled ||
