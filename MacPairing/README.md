@@ -152,3 +152,16 @@ Stop or revoke an unused grant. A successful native close covers only the
 terminal message written to the pipe. The operator checks the child exit and
 drains stdout through EOF before it reports clean shutdown. A truncated final
 line or a stream still open one second after process close fails that check.
+
+The same offline fixture now also drives `OperatorSession` through Start,
+Match, Jellyfin confirmation, six Relaunch actions and Stop. The test repeats
+presses while the controls are unavailable and checks that each action runs once.
+The package-only initializer requires an injected channel and launcher and
+refuses all three packaged host entries. The public initializer keeps its
+original behavior.
+
+`OperatorPage.favorites` supplies the panel text and VoiceOver announcements
+for this mode. It grants no permissions. The tests check the wording for a
+verified switch, a service already open, a request never sent and an unresolved
+opening. No packaged app selects this panel yet. Layout and spoken feedback
+still need a Mac check before live use.

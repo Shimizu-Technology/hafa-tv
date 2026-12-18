@@ -252,6 +252,28 @@ private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class DuplexSessionClock {
+    private(set) var now = ContinuousClock.now
+    func advance(_ duration: Duration) { now += duration }
+}
+
+@MainActor
+private final class DuplexLaunchCounter {
+    private(set) var calls = 0
+    func record() { calls += 1 }
+}
+
+@MainActor
+private func waitUntil(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+    let end = ContinuousClock.now + limit
+    while !condition() {
+        guard !Task.isCancelled, ContinuousClock.now < end else { return false }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return true
+}
+
 private func collectHost(_ stream: AsyncStream<HostOutput>) async -> [HostOutput] {
     var items: [HostOutput] = []
     for await item in stream { items.append(item) }
@@ -288,6 +310,96 @@ private func buildFullSyntheticRegistry() throws -> (VerifiedNativeAppRegistry, 
 // MARK: - Always-On Adapter & LineReader Unit Tests (No Node Required)
 
 struct SevenDuplexAdapterUnitTests {
+    @Test(arguments: HostEntry.allCases) @MainActor
+    func favoritesRejectsPackagedHosts(_ entry: HostEntry) {
+        let config = HostConfiguration(node: URL(fileURLWithPath: "/synthetic/node"),
+                                       script: URL(fileURLWithPath: "/synthetic/" + entry.rawValue),
+                                       environment: [:])
+        let session = OperatorSession(favoritesConfiguration: config, open: { _ in
+            Issue.record("Unexpected host start")
+            return FakeRawTransport()
+        }, launch: { .accepted })
+        session.perform(.start)
+        #expect(!session.allows(.start))
+        #expect(session.notice == .notConfigured)
+        #expect(session.phase == .stopped)
+    }
+
+    @Test @MainActor func operatorSessionFavoritesRequiresExplicitPackageOptIn() async throws {
+        let jellyfinConfig = HostConfiguration(
+            node: URL(fileURLWithPath: "/synthetic/node"),
+            script: URL(fileURLWithPath: "/synthetic/jellyfin-operator.mjs"),
+            environment: [:]
+        )
+
+        // Default public init stays Stage B (favorites: false) and rejects native states.
+        let defaultTransport = FakeRawTransport()
+        let defaultClock = DuplexSessionClock()
+        let defaultSession = OperatorSession(
+            configuration: jellyfinConfig,
+            open: { _ in defaultTransport },
+            now: { defaultClock.now },
+            launch: { .accepted }
+        )
+        defaultSession.perform(.start)
+        defaultTransport.yieldLine(#"{"revision":0,"state":"idle"}"#)
+        try #require(await waitUntil { defaultTransport.sent.count == 1 })
+        defaultTransport.yieldLine(#"{"revision":1,"state":"launchPending"}"#)
+        try #require(await waitUntil { defaultTransport.sent.count == 2 })
+        defaultTransport.yieldLine(#"{"revision":2,"state":"waiting"}"#)
+        defaultTransport.yieldLine(#"{"revision":3,"state":"comparing","comparison":"a1b2c3d4e5f6"}"#)
+        try #require(await waitUntil { defaultSession.machine.state == .comparing })
+        defaultClock.advance(.seconds(1))
+        defaultSession.perform(.match)
+        try #require(await waitUntil { defaultTransport.sent.count == 3 })
+        defaultTransport.yieldLine(#"{"revision":4,"state":"matchSaved"}"#)
+        defaultTransport.yieldLine(#"{"revision":5,"state":"active"}"#)
+        try #require(await waitUntil { defaultSession.machine.state == .active })
+        defaultTransport.yieldLine(#"{"revision":6,"state":"nativePending","tile":"YouTube"}"#)
+        try #require(await waitUntil { defaultSession.phase == .stopped })
+        #expect(defaultSession.notice == .violation)
+
+        // Explicit package opt-in runs supervised awaitsActivation + favorites: true.
+        let favoritesConfig = HostConfiguration(
+            node: URL(fileURLWithPath: "/synthetic/node"),
+            script: URL(fileURLWithPath: "/synthetic/seven-duplex.mjs"),
+            environment: [:]
+        )
+        let favoritesTransport = FakeRawTransport()
+        let favoritesClock = DuplexSessionClock()
+        let favoritesSession = OperatorSession(
+            favoritesConfiguration: favoritesConfig,
+            open: { _ in favoritesTransport },
+            now: { favoritesClock.now },
+            launch: { .accepted }
+        )
+        favoritesSession.perform(.start)
+        favoritesTransport.yieldLine(#"{"revision":0,"state":"idle"}"#)
+        try #require(await waitUntil { favoritesTransport.sent.count == 1 })
+        favoritesTransport.yieldLine(#"{"revision":1,"state":"launchPending"}"#)
+        try #require(await waitUntil { favoritesTransport.sent.count == 2 })
+        favoritesTransport.yieldLine(#"{"revision":2,"state":"waiting"}"#)
+        favoritesTransport.yieldLine(#"{"revision":3,"state":"comparing","comparison":"a1b2c3d4e5f6"}"#)
+        try #require(await waitUntil { favoritesSession.machine.state == .comparing })
+        favoritesClock.advance(.seconds(1))
+        favoritesSession.perform(.match)
+        try #require(await waitUntil { favoritesTransport.sent.count == 3 })
+        favoritesTransport.yieldLine(#"{"revision":4,"state":"matchSaved"}"#)
+        favoritesTransport.yieldLine(#"{"revision":5,"state":"active"}"#)
+        try #require(await waitUntil { favoritesSession.machine.state == .active })
+        favoritesTransport.yieldLine(#"{"revision":6,"state":"nativePending","tile":"YouTube"}"#)
+        try #require(await waitUntil { favoritesSession.machine.state == .nativePending })
+        #expect(!favoritesSession.allows(.relaunch))
+        #expect(favoritesSession.allows(.stop))
+        favoritesTransport.yieldLine(#"{"revision":7,"state":"nativeVerified","tile":"YouTube"}"#)
+        try #require(await waitUntil { favoritesSession.machine.state == .nativeVerified })
+        #expect(favoritesSession.allows(.relaunch))
+        await favoritesSession.stop()
+        #expect(favoritesSession.phase == .stopped)
+        #expect(favoritesSession.notice == .stopped)
+        #expect(!favoritesSession.cleanupFailed)
+    }
+
     @Test func nativeReadyPrecedesOperatorAndEarlyIdleIsBuffered() async throws {
         let raw = FakeRawTransport()
         let duplex = SevenDuplexChannel(transport: raw)
@@ -503,6 +615,66 @@ struct SevenDuplexAdapterUnitTests {
     }
 }
 
+private struct SevenFavoritesRun {
+    let configuration: HostConfiguration
+    let duplex: SevenDuplexChannel
+    let nativeHost: NativeBridgeHost
+    private let store: DuplexStore
+    private let peer: DuplexPeer
+    private let coordinator: PairingCoordinator
+    private let recorder: DuplexPipeRecorder
+
+    init() async throws {
+        let node = try #require(duplexNode)
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/seven-duplex.mjs")
+            .standardizedFileURL
+        self.configuration = HostConfiguration(
+            node: URL(fileURLWithPath: node),
+            script: script,
+            environment: [:]
+        )
+
+        let (registry, reads) = try buildFullSyntheticRegistry()
+        self.store = DuplexStore()
+        self.peer = DuplexPeer(registry: registry, reads: reads)
+        // launcher: nil guarantees no fixed Launcher PUT can occur.
+        self.coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
+        try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
+        #expect(await coordinator.isConnected)
+
+        self.recorder = DuplexPipeRecorder(configuration)
+        self.duplex = SevenDuplexChannel(transport: recorder)
+        self.nativeHost = NativeBridgeHost(
+            coordinator: coordinator,
+            target: duplexAlpha,
+            registry: registry,
+            generation: 1,
+            channel: duplex.nativeChannel
+        )
+
+        // Start NativeBridgeHost first so N ready precedes operator use.
+        try await nativeHost.start()
+    }
+
+    func checkCompletion() async throws {
+        #expect(await peer.dispatchedLaunches.map(\.0) == NativeApp.allCases)
+        #expect(await peer.reads.count == 12)
+        #expect(await nativeHost.launchRequests == 6)
+        #expect(await nativeHost.readRequests == 12)
+        #expect(await nativeHost.violation == nil)
+        #expect(await nativeHost.refusals.isEmpty)
+        #expect(await nativeHost.completedCleanly)
+        #expect(duplex.exitedCleanly)
+        #expect(await !coordinator.isConnected)
+        #expect(await peer.closed)
+        #expect(store.hasCredential(duplexAlpha))
+        try recorder.expectFramedContractAndNoPrivateLeak()
+    }
+}
+
 // MARK: - Opt-In Real Swift + Node Duplex Integration Suite
 
 @Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
@@ -531,38 +703,9 @@ struct SevenDuplexEndToEndTests {
 
     @Test(.timeLimit(.minutes(1)))
     func oneNodeChildDrivesAllSevenFavoritesOverJointDuplexPipe() async throws {
-        let node = try #require(duplexNode)
-        let script = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/seven-duplex.mjs")
-            .standardizedFileURL
-        let configuration = HostConfiguration(
-            node: URL(fileURLWithPath: node),
-            script: script,
-            environment: [:]
-        )
-
-        let (registry, reads) = try buildFullSyntheticRegistry()
-        let store = DuplexStore()
-        let peer = DuplexPeer(registry: registry, reads: reads)
-        // launcher: nil guarantees no fixed Launcher PUT can occur.
-        let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
-        try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
-        #expect(await coordinator.isConnected)
-
-        let recorder = DuplexPipeRecorder(configuration)
-        let duplex = SevenDuplexChannel(transport: recorder)
-        let nativeHost = NativeBridgeHost(
-            coordinator: coordinator,
-            target: duplexAlpha,
-            registry: registry,
-            generation: 1,
-            channel: duplex.nativeChannel
-        )
-
-        // Start NativeBridgeHost first so N ready precedes operator use.
-        try await nativeHost.start()
+        let run = try await SevenFavoritesRun()
+        let duplex = run.duplex
+        let nativeHost = run.nativeHost
 
         var machine = OperatorMachine(supervised: true, awaitsActivation: true, favorites: true)
         var time = ContinuousClock.now
@@ -617,17 +760,100 @@ struct SevenDuplexEndToEndTests {
 
         #expect(machine.state == .ended)
         #expect(verified == Tile.allCases)
-        #expect(await peer.dispatchedLaunches.map(\.0) == NativeApp.allCases)
-        #expect(await peer.reads.count == 12)
-        #expect(await nativeHost.launchRequests == 6)
-        #expect(await nativeHost.readRequests == 12)
-        #expect(await nativeHost.violation == nil)
-        #expect(await nativeHost.refusals.isEmpty)
-        #expect(await nativeHost.completedCleanly)
-        #expect(duplex.exitedCleanly)
-        #expect(await !coordinator.isConnected)
-        #expect(await peer.closed)
-        #expect(store.hasCredential(duplexAlpha))
-        try recorder.expectFramedContractAndNoPrivateLeak()
+        try await run.checkCompletion()
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func oneNodeChildDrivesOperatorSessionThroughAllSevenFavoritesAndCleanStop() async throws {
+        let run = try await SevenFavoritesRun()
+        let duplex = run.duplex
+        let nativeHost = run.nativeHost
+
+        let clock = DuplexSessionClock()
+        let launchCounter = DuplexLaunchCounter()
+        var openedCount = 0
+        let session = OperatorSession(
+            favoritesConfiguration: run.configuration,
+            open: { _ in
+                openedCount += 1
+                return duplex.operatorChannel
+            },
+            now: { clock.now },
+            launch: {
+                launchCounter.record()
+                // Synthetic launch acceptance only; no actual Launcher PUT.
+                return .accepted
+            }
+        )
+
+        var verified: [Tile] = []
+        do {
+            #expect(session.phase == .stopped)
+            try #require(session.allows(.start))
+            session.perform(.start)
+            #expect(session.phase == .launching)
+            #expect(openedCount == 1)
+
+            for (index, expectedTile) in Tile.allCases.enumerated() {
+                let previousRevision = session.machine.event?.revision ?? -1
+                if index > 0 {
+                    try #require(await waitUntil { session.allows(.relaunch) })
+                    session.perform(.relaunch)
+                    session.perform(.relaunch)
+                }
+
+                let expectedLaunch = index + 1
+                try #require(await waitUntil {
+                    launchCounter.calls == expectedLaunch
+                        && session.machine.state == .comparing
+                        && (session.machine.event?.revision ?? -1) > previousRevision
+                })
+                #expect(!session.allows(.match))
+                clock.advance(.seconds(1))
+                try #require(session.allows(.match))
+                session.perform(.match)
+                session.perform(.match)
+
+                if expectedTile == .jellyfin {
+                    try #require(await waitUntil { session.machine.state == .confirmingJellyfin })
+                    #expect(!session.allows(.confirmJellyfin))
+                    #expect(!session.allows(.relaunch))
+                    clock.advance(.seconds(1))
+                    try #require(session.allows(.confirmJellyfin))
+                    session.perform(.confirmJellyfin)
+                    session.perform(.confirmJellyfin)
+
+                    try #require(await waitUntil { session.machine.state == .confirmedJellyfin })
+                    #expect(session.allows(.relaunch))
+                    #expect(session.allows(.stop))
+                    verified.append(.jellyfin)
+                } else {
+                    try #require(await waitUntil {
+                        session.machine.state == .nativeVerified && session.machine.event?.tile == expectedTile
+                    })
+                    #expect(session.allows(.relaunch))
+                    #expect(session.allows(.stop))
+                    verified.append(expectedTile)
+                }
+            }
+
+            await session.stop()
+        } catch {
+            await session.stop()
+            await nativeHost.stop()
+            await nativeHost.waitUntilStopped()
+            throw error
+        }
+
+        await nativeHost.waitUntilStopped()
+
+        #expect(openedCount == 1)
+        #expect(launchCounter.calls == Tile.allCases.count)
+        #expect(session.phase == .stopped)
+        #expect(session.notice == .stopped)
+        #expect(!session.cleanupFailed)
+        #expect(session.machine.state == nil)
+        #expect(verified == Tile.allCases)
+        try await run.checkCompletion()
     }
 }

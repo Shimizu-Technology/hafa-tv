@@ -9,6 +9,17 @@ public enum OperatorPage: Equatable, Sendable {
     case fixedPage
     /// Stage B: the fixed launcher page, then the approved Jellyfin page confirmed on this Mac.
     case jellyfin
+    /// Phase 2 (seven favorites): the fixed launcher page, approved Jellyfin confirmed on this Mac,
+    /// and verified native TV app openings for the other six favorites.
+    case favorites
+
+    /// True when Jellyfin openings are real TV handoffs confirmed locally on this Mac.
+    var usesLiveJellyfin: Bool {
+        switch self {
+        case .jellyfin, .favorites: true
+        case .simulated, .fixedPage: false
+        }
+    }
 }
 
 public struct OperatorView: View {
@@ -25,6 +36,50 @@ public struct OperatorView: View {
     }
     @ObservedObject var session: OperatorSession
     @State private var confirmingAcknowledge = false
+
+    static func showsJellyfinGuidance(page: OperatorPage, signedOutCheck: Bool) -> Bool {
+        page.usesLiveJellyfin && !signedOutCheck
+    }
+
+    static func footerText(page: OperatorPage) -> String {
+        switch page {
+        case .simulated, .fixedPage:
+            "Stop closes the rehearsal on this Mac. Press Home on the remote to return to Vizio Home."
+        case .jellyfin:
+            "Stop closes every trial listener on this Mac and may interrupt playback. It does not sign anyone out of Jellyfin. Press Home on the remote to return to Vizio Home."
+        case .favorites:
+            "Stop closes every trial listener on this Mac and may interrupt Jellyfin playback. It does not sign anyone out of Jellyfin or cancel an app already opening on the TV. Press Home on the remote to return to Vizio Home."
+        }
+    }
+
+    static func startHelp(page: OperatorPage) -> String {
+        switch page {
+        case .jellyfin, .favorites:
+            "Starts a fresh host. It checks the Jellyfin server, then this Mac asks the selected TV to open the fixed launcher page once."
+        case .fixedPage:
+            "Starts a fresh host and asks the selected TV to open the fixed launcher page once."
+        case .simulated:
+            "Starts a fresh host and one launcher session. Wait for “Waiting for the TV screen” before opening the launcher."
+        }
+    }
+
+    static func relaunchHelp(page: OperatorPage) -> String {
+        switch page {
+        case .simulated:
+            "Ends the old screen's authority and opens a fresh session."
+        case .fixedPage, .jellyfin, .favorites:
+            "Ends the old screen's authority and asks the TV to open the fixed launcher page once more."
+        }
+    }
+
+    static func stopHelp(page: OperatorPage) -> String {
+        switch page {
+        case .favorites:
+            "Always available. Closes the host and all trial listeners without cancelling work already accepted by the TV."
+        case .simulated, .fixedPage, .jellyfin:
+            "Always available. Closes the host and all trial listeners."
+        }
+    }
 
     public var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
@@ -44,7 +99,7 @@ public struct OperatorView: View {
                                     mismatch: { stop() })
                 }
                 if session.machine.state == .confirmingJellyfin {
-                    JellyfinConfirmationPanel(live: page == .jellyfin, check: session.signedOutCheck,
+                    JellyfinConfirmationPanel(live: page.usesLiveJellyfin, check: session.signedOutCheck,
                                               canConfirm: session.allows(.confirmJellyfin),
                                               canStop: session.allows(.stop),
                                               confirm: { session.perform(.confirmJellyfin) },
@@ -62,12 +117,10 @@ public struct OperatorView: View {
                 }
                 Spacer(minLength: 0)
                 actions
-                if page == .jellyfin && !session.signedOutCheck {
+                if Self.showsJellyfinGuidance(page: page, signedOutCheck: session.signedOutCheck) {
                     JellyfinGuidance()
                 }
-                Text(page == .jellyfin
-                    ? "Stop closes every trial listener on this Mac and may interrupt playback. It does not sign anyone out of Jellyfin. Press Home on the remote to return to Vizio Home."
-                    : "Stop closes the rehearsal on this Mac. Press Home on the remote to return to Vizio Home.")
+                Text(Self.footerText(page: page))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -75,7 +128,7 @@ public struct OperatorView: View {
             .padding(24)
         }
         .onChange(of: session.machine.state) { _ in
-            announce(Copy(session: session, page: page).headline)
+            announce(Copy(session: session, page: page).announcement)
         }
         .onChange(of: session.notice) { notice in
             if let notice { announce(NoticeRow.text(notice, page: page)) }
@@ -92,12 +145,10 @@ public struct OperatorView: View {
         HStack(spacing: 12) {
             Button("Start") { session.perform(.start) }
                 .disabled(!session.allows(.start))
-                .help(startHelp)
+                .help(Self.startHelp(page: page))
             Button("Relaunch") { session.perform(.relaunch) }
                 .disabled(!session.allows(.relaunch))
-                .help(page == .simulated
-                    ? "Ends the old screen's authority and opens a fresh session."
-                    : "Ends the old screen's authority and asks the TV to open the fixed launcher page once more.")
+                .help(Self.relaunchHelp(page: page))
             if session.machine.state == .warning, session.machine.event?.set != .other {
                 Button("Acknowledge…") { confirmingAcknowledge = true }
                     .disabled(!session.allows(.acknowledge))
@@ -108,17 +159,9 @@ public struct OperatorView: View {
             }
             .keyboardShortcut(.cancelAction)
             .disabled(!session.allows(.stop))
-            .help("Always available. Closes the host and all trial listeners.")
+            .help(Self.stopHelp(page: page))
         }
         .controlSize(.large)
-    }
-
-    private var startHelp: String {
-        switch page {
-        case .jellyfin: "Starts a fresh host. It checks the Jellyfin server, then this Mac asks the selected TV to open the fixed launcher page once."
-        case .fixedPage: "Starts a fresh host and asks the selected TV to open the fixed launcher page once."
-        case .simulated: "Starts a fresh host and one launcher session. Wait for “Waiting for the TV screen” before opening the launcher."
-        }
     }
 
     private func announce(_ text: String) {
@@ -128,38 +171,47 @@ public struct OperatorView: View {
     }
 }
 
-private struct RehearsalBanner: View {
-    let page: OperatorPage
-
-    private var title: String {
-        switch page {
-        case .jellyfin: "Jellyfin trial · Confirm each opening on this Mac"
-        case .fixedPage: "Fixed launcher rehearsal · Tiles simulated"
-        case .simulated: "Rehearsal only · No TV control"
-        }
+struct RehearsalBanner: View {
+    struct Wording: Equatable, Sendable {
+        let symbol: String
+        let title: String
+        let detail: String
     }
 
-    private var detail: String {
+    let page: OperatorPage
+
+    static func text(page: OperatorPage) -> Wording {
         switch page {
+        case .favorites:
+            Wording(symbol: "tv",
+                    title: "Seven favorites · Supervised TV launcher",
+                    detail: "Start and Relaunch open only the fixed launcher page on the selected TV. Jellyfin openings require confirmation on this Mac within 10 seconds. Available native apps are checked on the TV before and after dispatch. This Mac never sees Jellyfin passwords, sign-in or the library.")
         case .jellyfin:
-            "Start and Relaunch open only the fixed launcher page on the selected TV. Choosing Jellyfin there opens the approved Jellyfin page on the TV. This Mac never sees Jellyfin passwords, sign-in or the library."
+            Wording(symbol: "tv",
+                    title: "Jellyfin trial · Confirm each opening on this Mac",
+                    detail: "Start and Relaunch open only the fixed launcher page on the selected TV. Choosing Jellyfin there opens the approved Jellyfin page on the TV. This Mac never sees Jellyfin passwords, sign-in or the library.")
         case .fixedPage:
-            "Start and Relaunch open only the fixed launcher page on the selected TV. Choosing a tile launches nothing and is not playback evidence."
+            Wording(symbol: "exclamationmark.shield.fill",
+                    title: "Fixed launcher rehearsal · Tiles simulated",
+                    detail: "Start and Relaunch open only the fixed launcher page on the selected TV. Choosing a tile launches nothing and is not playback evidence.")
         case .simulated:
-            "Signed grid rehearsal. Choosing a tile launches nothing and is not playback evidence."
+            Wording(symbol: "exclamationmark.shield.fill",
+                    title: "Rehearsal only · No TV control",
+                    detail: "Signed grid rehearsal. Choosing a tile launches nothing and is not playback evidence.")
         }
     }
 
     var body: some View {
-        let tint = page == .jellyfin ? Color.accentColor : .yellow
+        let wording = Self.text(page: page)
+        let tint = page.usesLiveJellyfin ? Color.accentColor : .yellow
         HStack(spacing: 10) {
-            Image(systemName: page == .jellyfin ? "tv" : "exclamationmark.shield.fill")
+            Image(systemName: wording.symbol)
                 .font(.title2)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(wording.title)
                     .font(.headline)
-                Text(detail)
+                Text(wording.detail)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -173,7 +225,7 @@ private struct RehearsalBanner: View {
     }
 }
 
-/// Stage B only. Privacy, Quick Connect and how to leave a shared TV. Fixed text.
+/// Stage B and seven-favorites privacy, Quick Connect and shared-TV exit guidance. Fixed text.
 struct JellyfinGuidance: View {
     struct Item: Hashable, Sendable {
         let symbol: String
@@ -283,7 +335,7 @@ private struct ComparisonPanel: View {
 /// Explicit local confirmation for the current Jellyfin attempt. Never has a default action shortcut.
 /// The session accepts one confirmation per revision, only after arming and before the deadline.
 struct JellyfinConfirmationPanel: View {
-    /// Stage B: Jellyfin really opens on the TV. Otherwise the attempt is simulated.
+    /// Stage B and seven-favorites: Jellyfin really opens on the TV. Otherwise the attempt is simulated.
     let live: Bool
     var check = false
     let canConfirm: Bool
@@ -291,8 +343,12 @@ struct JellyfinConfirmationPanel: View {
     let confirm: () -> Void
     let stop: () -> Void
 
-    struct Wording: Equatable {
+    struct Wording: Equatable, Sendable {
         let title, detail, label, hint, stop: String
+    }
+
+    static func text(page: OperatorPage) -> Wording {
+        text(live: page.usesLiveJellyfin)
     }
 
     static func text(live: Bool) -> Wording {
@@ -366,8 +422,8 @@ struct Countdown: View {
 
     static func kind(_ state: HostState?, page: OperatorPage) -> Kind {
         if page == .fixedPage && state != .comparing { return .launch }
-        // Stage B keeps one ten-second window from Start through Match.
-        if page == .jellyfin && state != .comparing && state != .confirmingJellyfin { return .launch }
+        // Stage B and seven-favorites keep one ten-second window from Start through Match.
+        if page.usesLiveJellyfin && state != .comparing && state != .confirmingJellyfin { return .launch }
         return switch state {
         case .launchPending?: .launch
         case .confirmingJellyfin?: .confirmJellyfin
@@ -404,11 +460,11 @@ struct Countdown: View {
         let whole = Int(seconds.rounded(.up))
         let fixedPage = page == .fixedPage
         switch kind {
-        case .launch where page == .jellyfin:
+        case .launch where page.usesLiveJellyfin:
             return whole > 0
                 ? "\(whole) s left to open the launcher and match"
                 : "Time is up. The host stops and warns if the request may have been sent."
-        case .confirmJellyfin where page == .jellyfin:
+        case .confirmJellyfin where page.usesLiveJellyfin:
             return whole > 0
                 ? "About \(whole) s left to confirm Jellyfin on this Mac"
                 : "Time is up. This opening is unconfirmed; waiting for the host."
@@ -448,7 +504,14 @@ struct NoticeRow: View {
     var page: OperatorPage = .simulated
 
     static func text(_ notice: Notice, page: OperatorPage = .simulated) -> String {
-        if page == .jellyfin, let text = jellyfin(notice) { return text }
+        switch page {
+        case .jellyfin:
+            if let text = jellyfin(notice) { return text }
+        case .favorites:
+            if let text = favorites(notice) { return text }
+        case .simulated, .fixedPage:
+            break
+        }
         return switch notice {
         case .notConfigured: "This build has no host configured, so Start is unavailable."
         case .unavailable: "The host did not become ready. Nothing was started on the TV."
@@ -486,6 +549,20 @@ struct NoticeRow: View {
             "Opening unconfirmed. The trial stopped. Start checks the server before showing any saved warning. Check the original TV before acknowledging."
         default:
             nil
+        }
+    }
+
+    /// Phase 2 (seven favorites) wording where it differs. Shared Stage B notices delegate to `jellyfin`.
+    private static func favorites(_ notice: Notice) -> String? {
+        switch notice {
+        case .notConfigured:
+            "This Mac could not prepare the seven-favorites host for this TV, so Start is unavailable. Choose Stop and disconnect, check the approved settings and verify this TV again."
+        case .stopped:
+            "Stopped. Every trial listener on this Mac is closed. Jellyfin was not signed out, and apps already opening on the TV are not cancelled."
+        case .hostExited:
+            "The host closed, so the trial listeners on this Mac stopped. Press Home on the remote. Saved warnings appear after the server checks pass."
+        default:
+            jellyfin(notice)
         }
     }
 
@@ -545,6 +622,8 @@ struct Copy {
     let tint: Color
     let headline: String
     let detail: String
+    /// VoiceOver announcement when this state becomes current.
+    let announcement: String
 
     @MainActor
     init(session: OperatorSession, fixedPage: Bool = false) {
@@ -560,122 +639,152 @@ struct Copy {
     @MainActor
     init(machine: OperatorMachine, phase: Phase = .running, notice: Notice? = nil,
          signedOutCheck: Bool = false, page: OperatorPage = .simulated) {
+        let content = Self.content(machine: machine, phase: phase, notice: notice,
+                                   signedOutCheck: signedOutCheck, page: page)
+        (symbol, tint, headline, detail) = content
+        announcement = page == .favorites
+            ? Self.favoritesAnnouncement(machine: machine, phase: phase,
+                                         headline: content.2, signedOutCheck: signedOutCheck)
+            : content.2
+    }
+
+    private static func favoritesAnnouncement(machine: OperatorMachine, phase: Phase,
+                                              headline: String, signedOutCheck: Bool) -> String {
+        guard !signedOutCheck, phase == .running else { return headline }
+        switch machine.state {
+        case .confirmingJellyfin?:
+            return "Check the selected TV to confirm Jellyfin"
+        case .nativeAlreadyOpen?, .nativeNotSent?:
+            return "\(headline). No launch request sent."
+        case .warning?:
+            switch machine.event?.set {
+            case .other?:
+                return "Unconfirmed result on another TV. Checking this TV cannot clear it."
+            case .unknown?:
+                return "Unconfirmed result, TV unknown. Check the original TV before acknowledging."
+            case .selected?, nil:
+                return "Unconfirmed result. Check the TV before acknowledging."
+            }
+        default:
+            return headline
+        }
+    }
+
+    @MainActor
+    private static func content(machine: OperatorMachine, phase: Phase, notice: Notice?,
+                                signedOutCheck: Bool, page: OperatorPage) -> (String, Color, String, String) {
         if phase == .stopped && notice == .notConfigured {
-            (symbol, tint, headline, detail) = ("exclamationmark.triangle", .orange, "Host unavailable",
-                "This Mac could not prepare the host. No request was sent.")
-            return
+            return ("exclamationmark.triangle", .orange, "Host unavailable",
+                    "This Mac could not prepare the host. No request was sent.")
         }
         if signedOutCheck && phase == .running {
             switch machine.state {
             case .confirmingJellyfin:
-                (symbol, tint, headline, detail) = ("eye", .accentColor, "Check the selected TV", "Do not enter any account information.")
-                return
+                return ("eye", .accentColor, "Check the selected TV", "Do not enter any account information.")
             case .confirmedJellyfin:
-                (symbol, tint, headline, detail) = ("checkmark.circle", .green, "Signed-out view confirmed",
-                    "Press Home, then stop the check. Sign-in requires separate approval and a fresh app launch.")
-                return
+                return ("checkmark.circle", .green, "Signed-out view confirmed",
+                        "Press Home, then stop the check. Sign-in requires separate approval and a fresh app launch.")
             default: break
             }
         }
         let specific: (String, Color, String, String)? = switch page {
         case .simulated: nil
         case .fixedPage: Self.fixedPage(machine: machine, phase: phase, notice: notice)
-        case .jellyfin: Self.jellyfin(machine: machine, phase: phase, notice: notice)
+        case .jellyfin, .favorites: Self.live(machine: machine, phase: phase, notice: notice, favorites: page == .favorites)
         }
         if let copy = specific {
-            (symbol, tint, headline, detail) = copy
-            return
+            return copy
         }
         switch (phase, machine.state) {
         case (.launching, _):
-            (symbol, tint, headline, detail) = ("hourglass", .secondary, "Starting the host…",
-                "The launcher session begins as soon as the host is ready.")
+            return ("hourglass", .secondary, "Starting the host…",
+                    "The launcher session begins as soon as the host is ready.")
         case (.stopping, _):
-            (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
-                "Closing the host and every trial listener.")
+            return ("stop.circle", .secondary, "Stopping…",
+                    "Closing the host and every trial listener.")
         case (.stopped, _) where notice == .launcherUnavailable:
-            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
-                "The launch window expired before the request could be sent.")
+            return ("xmark.circle", .orange, "Launcher unavailable",
+                    "The launch window expired before the request could be sent.")
         case (.stopped, _) where notice == .launcherStuck:
-            (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Host stopped",
-                "Start is locked while the previous launcher is still running.")
+            return ("stop.circle", .secondary, "Host stopped",
+                    "Start is locked while the previous launcher is still running.")
         case (_, nil):
-            (symbol, tint, headline, detail) = ("power", .secondary, "Host stopped",
-                "Press Home on the remote and confirm Vizio Home is showing. Press Start and wait for this window to say “Waiting for the TV screen”.")
+            return ("power", .secondary, "Host stopped",
+                    "Press Home on the remote and confirm Vizio Home is showing. Press Start and wait for this window to say “Waiting for the TV screen”.")
         case (.running, _) where machine.awaitingGrant:
-            (symbol, tint, headline, detail) = ("clock", .secondary, "Waiting for the host",
-                "The host is preparing the simulated launch or saving its result. Stop is available.")
+            return ("clock", .secondary, "Waiting for the host",
+                    "The host is preparing the simulated launch or saving its result. Stop is available.")
         case (_, .idle?):
-            (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
-                "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
+            return ("circle", .secondary, "Ready",
+                    "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
         case (_, .launchPending?) where machine.clearingNonDispatch:
-            (symbol, tint, headline, detail) = ("clock", .secondary, "Saving the launch result",
-                "The simulated request was never sent. Wait for the host to finish saving before relaunching.")
+            return ("clock", .secondary, "Saving the launch result",
+                    "The simulated request was never sent. Wait for the host to finish saving before relaunching.")
         case (_, .launchPending?):
-            (symbol, tint, headline, detail) = ("paperplane", .accentColor, "Simulating a launcher request",
-                "Waiting for the simulated reply. Match and Relaunch stay off until it answers. Stop is always available.")
+            return ("paperplane", .accentColor, "Simulating a launcher request",
+                    "Waiting for the simulated reply. Match and Relaunch stay off until it answers. Stop is always available.")
         case (_, .waiting?) where machine.supervised:
-            (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the simulated screen",
-                "The launcher accepted the request. Wait for the comparison before pressing Match.")
+            return ("tv", .accentColor, "Waiting for the simulated screen",
+                    "The launcher accepted the request. Wait for the comparison before pressing Match.")
         case (_, .waiting?):
-            (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the TV screen",
-                "Open the launcher on the TV now. The comparison appears here once the page is ready.")
+            return ("tv", .accentColor, "Waiting for the TV screen",
+                    "Open the launcher on the TV now. The comparison appears here once the page is ready.")
         case (_, .comparing?) where machine.savingMatch:
-            (symbol, tint, headline, detail) = ("clock", .secondary, "Saving the match",
-                "Wait for the host to confirm the match. Stop is available.")
+            return ("clock", .secondary, "Saving the match",
+                    "Wait for the host to confirm the match. Stop is available.")
         case (_, .comparing?):
-            (symbol, tint, headline, detail) = ("eye", .accentColor, "Compare with the TV",
-                "Press Match only if Jellyfin is highlighted and every group is identical. Otherwise press Doesn't match.")
+            return ("eye", .accentColor, "Compare with the TV",
+                    "Press Match only if Jellyfin is highlighted and every group is identical. Otherwise press Doesn't match.")
         case (_, .matchSaved?):
-            (symbol, tint, headline, detail) = ("clock", .secondary, "Match saved · Waiting for the TV",
-                "The screen must answer before it accepts a choice. Stop is available.")
+            return ("clock", .secondary, "Match saved · Waiting for the TV",
+                    "The screen must answer before it accepts a choice. Stop is available.")
         case (_, .active?):
-            (symbol, tint, headline, detail) = ("checkmark.seal", .green, "Screen accepted",
-                "The viewer can choose one tile with the remote. Nothing will launch.")
+            return ("checkmark.seal", .green, "Screen accepted",
+                    "The viewer can choose one tile with the remote. Nothing will launch.")
         case (_, .selected?):
             let name = machine.event?.tile?.rawValue ?? "A tile"
-            (symbol, tint, headline, detail) = ("hand.tap", .green, "\(name) selected in simulation",
-                "Nothing was launched. Press Home on the remote, then Relaunch for another round.")
+            return ("hand.tap", .green, "\(name) selected in simulation",
+                    "Nothing was launched. Press Home on the remote, then Relaunch for another round.")
         case (_, .confirmingJellyfin?):
-            (symbol, tint, headline, detail) = ("clock", .accentColor, "Confirm Jellyfin in simulation",
-                "Jellyfin was chosen in simulation. Nothing was sent to the TV. Press Confirm Jellyfin on this Mac within 10 seconds, or wait for the unconfirmed warning.")
+            return ("clock", .accentColor, "Confirm Jellyfin in simulation",
+                    "Jellyfin was chosen in simulation. Nothing was sent to the TV. Press Confirm Jellyfin on this Mac within 10 seconds, or wait for the unconfirmed warning.")
         case (_, .confirmedJellyfin?):
-            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "Jellyfin confirmed in simulation",
-                "Confirmed locally for this simulated attempt only. Nothing was launched and this is not playback evidence. Press Home on the remote, then Relaunch for another round.")
+            return ("checkmark.seal.fill", .green, "Jellyfin confirmed in simulation",
+                    "Confirmed locally for this simulated attempt only. Nothing was launched and this is not playback evidence. Press Home on the remote, then Relaunch for another round.")
         case (_, .nativePending?):
             let name = machine.event?.tile?.rawValue ?? "App"
-            (symbol, tint, headline, detail) = ("clock", .accentColor, "Checking \(name) on the TV",
-                "Checking the current TV app and verifying \(name). Relaunch stays off until this finishes. Stop is always available.")
+            return ("clock", .accentColor, "Checking \(name) on the TV",
+                    "Checking the current TV app and verifying \(name). Relaunch stays off until this finishes. Stop is always available.")
         case (_, .nativeVerified?):
             let name = machine.event?.tile?.rawValue ?? "App"
-            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "\(name) opened on the TV",
-                "Verified that the TV switched to \(name). Press Home on the remote, then Relaunch for a fresh launcher.")
+            return ("checkmark.seal.fill", .green, "\(name) opened on the TV",
+                    "Verified that the TV switched to \(name). Press Home on the remote, then Relaunch for a fresh launcher.")
         case (_, .nativeAlreadyOpen?):
             let name = machine.event?.tile?.rawValue ?? "App"
-            (symbol, tint, headline, detail) = ("info.circle", .secondary, "\(name) already open",
-                "\(name) was already open on the TV. This Mac sent no launch request. Press Home on the remote, then Relaunch for a fresh launcher.")
+            return ("info.circle", .secondary, "\(name) already open",
+                    "\(name) was already open on the TV. This Mac sent no launch request. Press Home on the remote, then Relaunch for a fresh launcher.")
         case (_, .nativeNotSent?):
             let name = machine.event?.tile?.rawValue ?? "App"
-            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "\(name) not sent",
-                "This Mac sent no request to open \(name). Check the TV and press Home on the remote. Choose Relaunch when ready.")
+            return ("xmark.circle", .orange, "\(name) not sent",
+                    "This Mac sent no request to open \(name). Check the TV and press Home on the remote. Choose Relaunch when ready.")
         case (_, .warning?):
-            (symbol, tint, headline, detail) = ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
-                "The previous rehearsal could not be confirmed. Check the TV before clearing this warning.")
+            return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
+                    "The previous rehearsal could not be confirmed. Check the TV before clearing this warning.")
         case (_, .acknowledged?):
-            (symbol, tint, headline, detail) = ("checkmark.circle", .secondary, "Acknowledged",
-                "Nothing was sent. Start or Relaunch separately when the TV is ready.")
+            return ("checkmark.circle", .secondary, "Acknowledged",
+                    "Nothing was sent. Start or Relaunch separately when the TV is ready.")
         case (_, .ended?) where machine.launch == .notSent:
-            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
-                "The simulated request was never sent, so nothing opened. Check the setup, then press Relaunch.")
+            return ("xmark.circle", .orange, "Launcher unavailable",
+                    "The simulated request was never sent, so nothing opened. Check the setup, then press Relaunch.")
         case (_, .pageEnded?):
-            (symbol, tint, headline, detail) = ("checkmark.circle", .secondary, "Screen matched, session ended",
-                "The old screen can no longer submit choices. Press Home, then Relaunch for a fresh screen.")
+            return ("checkmark.circle", .secondary, "Screen matched, session ended",
+                    "The old screen can no longer submit choices. Press Home, then Relaunch for a fresh screen.")
         case (_, .ended?):
-            (symbol, tint, headline, detail) = ("moon", .secondary, "Session ended",
-                "The old screen can no longer submit choices. Press Home on the remote, then Relaunch for a fresh screen.")
+            return ("moon", .secondary, "Session ended",
+                    "The old screen can no longer submit choices. Press Home on the remote, then Relaunch for a fresh screen.")
         case (_, .failed?):
-            (symbol, tint, headline, detail) = ("xmark.octagon", .red, "The host reported a failure",
-                "Press Home on the remote and press Stop. Start again with a fresh host.")
+            return ("xmark.octagon", .red, "The host reported a failure",
+                    "Press Home on the remote and press Stop. Start again with a fresh host.")
         }
     }
 
@@ -730,7 +839,7 @@ struct Copy {
     /// Stage B wording. The launcher request is real and choosing Jellyfin opens the approved
     /// Jellyfin page on the TV. Launcher states the two stages share fall back to Stage A.
     @MainActor
-    private static func jellyfin(machine: OperatorMachine, phase: Phase, notice: Notice?) -> (String, Color, String, String)? {
+    private static func live(machine: OperatorMachine, phase: Phase, notice: Notice?, favorites: Bool) -> (String, Color, String, String)? {
         if let unsettled = unsettledWarning(machine) { return unsettled }
         switch (phase, machine.state) {
         case (.launching, _), (.stopping, _):
@@ -748,12 +857,22 @@ struct Copy {
         case (_, .waiting?):
             return ("tv", .accentColor, "Waiting for the TV screen",
                     "The TV accepted the request. That does not prove the page opened. Press Match within the same 10 seconds that began at Start or Relaunch.")
+        case (_, .matchSaved?) where favorites:
+            return ("clock", .secondary, "Match saved · Waiting for the TV",
+                    "The launcher on the TV must answer before OK opens a favorite. If the TV says the launcher ended, wait here. Relaunch becomes available once this Mac sees it closed. Stop is available.")
         case (_, .matchSaved?):
             return ("clock", .secondary, "Match saved · Waiting for the TV",
                     "The launcher on the TV must answer before OK opens Jellyfin. If the TV says the launcher ended, wait here. Relaunch becomes available once this Mac sees it closed. Stop is available.")
+        case (_, .active?) where favorites:
+            return ("checkmark.seal", .green, "Screen accepted",
+                    "The viewer can choose an available favorite with the remote. Confirm Jellyfin openings on this Mac within 10 seconds. The Mac checks whether the TV switched to the selected app.")
         case (_, .active?):
             return ("checkmark.seal", .green, "Screen accepted",
                     "The viewer can press OK on Jellyfin with the remote. Watch the TV. You confirm the opening on this Mac.")
+        case (_, .selected?) where favorites:
+            let name = machine.event?.tile?.rawValue ?? "A tile"
+            return ("hand.tap", .orange, "\(name) chosen without verification",
+                    "No opening was verified for \(name). Check the TV, press Home on the remote, then Relaunch.")
         case (_, .selected?) where machine.event?.tile == .jellyfin:
             return ("hand.tap", .orange, "Jellyfin chosen",
                     "No Jellyfin opening is waiting for confirmation. Check the TV, press Home on the remote, then Relaunch.")
@@ -767,6 +886,9 @@ struct Copy {
         case (_, .confirmedJellyfin?):
             return ("checkmark.seal.fill", .green, "Jellyfin opening confirmed",
                     "This opening is confirmed. Sign-in and playback are separate checks. On the TV, use Quick Connect and approve it privately from a signed-in device. Never type a Jellyfin password on this Mac.")
+        case (_, .warning?) where favorites:
+            return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
+                    "The Mac could not verify a launcher, Jellyfin or TV app opening. It may still appear on the TV. Check the TV before clearing this warning. Acknowledging never turns it into a pass.")
         case (_, .warning?):
             return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
                     "A request to open the launcher or a Jellyfin opening was not confirmed in time. It may still appear on the TV. Check the TV before clearing this warning. Acknowledging never turns it into a pass.")
@@ -776,6 +898,9 @@ struct Copy {
         case (_, .ended?) where machine.launch != .notSent:
             return ("moon", .secondary, "Session ended",
                     "The old launcher can no longer submit choices. Jellyfin from this Mac keeps working while the host runs. Press Home on the remote, then Relaunch for a fresh launcher.")
+        case (_, .failed?) where favorites:
+            return ("xmark.octagon", .red, "The seven-favorites host reported a problem",
+                    "Press Home, then Stop. Check that Jellyfin is on, reports the approved version and has Quick Connect enabled, and check the TV connection. Never change server settings to continue. A saved warning may still be pending. To review it without Jellyfin, use the updated fixed rehearsal on the original TV during an approved session.")
         case (_, .failed?):
             return ("xmark.octagon", .red, "The Jellyfin host reported a problem",
                     "Press Home, then Stop. Check that Jellyfin is on, reports the approved version and has Quick Connect enabled. Never change server settings to continue. A saved warning may still be pending. To review it without Jellyfin, use the updated fixed rehearsal on the original TV during an approved session.")
