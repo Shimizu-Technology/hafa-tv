@@ -108,7 +108,10 @@ try {
   })
 
   const session = channel({
-    trial,
+    // A refused Start echoes idle and leaves no reservation to revoke.
+    trial: process.env.STOP_ON_BOOT === 'refused'
+      ? { ...trial, line: async action => { assert.equal(action, 'start'); return false } }
+      : trial,
     input: duplex.operator.input,
     output: operatorOut,
     schedule: fn => setInterval(() => {
@@ -125,7 +128,7 @@ try {
   assert.deepEqual(bridgeDone, { violation: null, pairingRejected: false, clean: true })
   assert.deepEqual(duplexDone, { violation: null, clean: true })
   assert.equal(nativeStopSent, true)
-  if (process.env.STOP_ON_BOOT === '1') {
+  if (process.env.STOP_ON_BOOT) {
     assert.equal(index, 0)
     assert.equal(nativeCurrents, 0)
     assert.deepEqual(nativeLaunches, [])

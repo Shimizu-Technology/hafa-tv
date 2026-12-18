@@ -624,7 +624,12 @@ private struct SevenFavoritesRun {
     private let coordinator: PairingCoordinator
     private let recorder: DuplexPipeRecorder
 
-    init(stopOnBoot: Bool = false) async throws {
+    var receivedRefusalEcho: Bool {
+        let events = recorder.receivedOutputs
+        return events.count == 2 && events.first == events.last
+    }
+
+    init(stopOnBoot: String? = nil) async throws {
         let node = try #require(duplexNode)
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -634,7 +639,7 @@ private struct SevenFavoritesRun {
         self.configuration = HostConfiguration(
             node: URL(fileURLWithPath: node),
             script: script,
-            environment: stopOnBoot ? ["STOP_ON_BOOT": "1"] : [:]
+            environment: stopOnBoot.map { ["STOP_ON_BOOT": $0] } ?? [:]
         )
 
         let (registry, reads) = try buildFullSyntheticRegistry()
@@ -659,10 +664,11 @@ private struct SevenFavoritesRun {
         try await nativeHost.start()
     }
 
-    func checkCompletion(expectedApps: [NativeApp] = NativeApp.allCases) async throws {
+    func checkCompletion(expectedApps: [NativeApp] = NativeApp.allCases, refused: Bool = false) async throws {
         if expectedApps.isEmpty {
             let actions = recorder.sentFrames.filter { $0.first == SevenDuplexChannel.operatorPrefix }
-            #expect(actions == [Data("O{\"action\":\"stop\",\"revision\":0}\n".utf8)])
+            let expected = refused ? [("start", 1), ("stopBeforeLaunch", 1), ("stop", 0)] : [("stop", 0)]
+            #expect(actions == expected.map { Data("O{\"action\":\"\($0.0)\",\"revision\":\($0.1)}\n".utf8) })
         }
         #expect(await peer.dispatchedLaunches.map(\.0) == expectedApps)
         #expect(await peer.reads.count == expectedApps.count * 2)
@@ -683,24 +689,35 @@ private struct SevenFavoritesRun {
 
 @Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 struct SevenDuplexEndToEndTests {
-    @Test(.timeLimit(.minutes(1))) @MainActor
-    func stopBeforeFirstOperatorEventClosesBothChannels() async throws {
-        let run = try await SevenFavoritesRun(stopOnBoot: true)
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
+    func stopBeforeFirstOperatorEventOrAfterRefusal(refused: Bool) async throws {
+        let run = try await SevenFavoritesRun(stopOnBoot: refused ? "refused" : "immediate")
         let session = OperatorSession(favoritesConfiguration: run.configuration,
                                       open: { _ in run.duplex.operatorChannel },
                                       launch: { Issue.record("Unexpected launcher call"); return .notSent })
-        // No suspension between Start and Stop. Even a buffered idle is still unread.
-        session.perform(.start)
-        #expect(session.phase == .launching)
-        #expect(session.machine.state == nil)
-        #expect(session.allows(.stop))
-        session.perform(.stop)
-        await session.stop()
+        do {
+            session.perform(.start)
+            try #require(session.phase == .launching)
+            if refused {
+                try #require(await waitUntil { run.receivedRefusalEcho })
+                #expect(session.machine.awaitingGrant)
+            } else {
+                // Without suspension even a buffered idle is still unread.
+                #expect(session.machine.state == nil)
+            }
+            #expect(session.allows(.stop))
+            session.perform(.stop)
+            await session.stop()
+        } catch {
+            await session.stop()
+            await run.nativeHost.stop()
+            throw error
+        }
         await run.nativeHost.waitUntilStopped()
         #expect(session.phase == .stopped)
         #expect(session.notice == .stopped)
         #expect(!session.cleanupFailed)
-        try await run.checkCompletion(expectedApps: [])
+        try await run.checkCompletion(expectedApps: [], refused: refused)
     }
 
     @Test(arguments: [false, true])

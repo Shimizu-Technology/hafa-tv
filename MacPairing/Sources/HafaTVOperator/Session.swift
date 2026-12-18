@@ -341,6 +341,10 @@ public final class OperatorSession: ObservableObject {
         let sent: Bool
         if let request = uninvokedRequest {
             sent = host.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":\(request)}\n".utf8))
+            // A refused opening has no reservation, so the host ignores revocation.
+            // The duplex pipe stays open for the native shutdown reply. Send Stop
+            // after the proof, which takes precedence if it matched.
+            if favorites { _ = host.send(OperatorAction.stop.line(revision: 0)) }
             uninvokedRequest = nil
         } else if favorites && machine.event == nil {
             // Stop is revision-independent. The duplex child needs it to start
