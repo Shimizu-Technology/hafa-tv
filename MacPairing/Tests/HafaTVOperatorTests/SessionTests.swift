@@ -310,6 +310,17 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(!session.allows(.confirmJellyfin))
     session.perform(.confirmJellyfin)
     #expect(host.sent.count == 3)
+    let waiting = Copy(session: session, page: .favorites).announcement
+    host.emit(#"{"revision":5,"state":"warning"}"#)
+    try await settle { session.machine.state == .warning }
+    #expect(session.notice == nil)
+    let warning = Copy(session: session, page: .favorites).announcement
+    #expect(warning != waiting)
+    #expect(warning.contains("Check the TV before acknowledging"))
+    for page in [OperatorPage.simulated, .fixedPage, .jellyfin] {
+        let copy = Copy(session: session, page: page)
+        #expect(copy.announcement == copy.headline)
+    }
     await session.stop()
 }
 

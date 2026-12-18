@@ -197,7 +197,7 @@ public final class OperatorSession: ObservableObject {
                     awaitingClear = false
                 }
             }
-            if machine.state != .warning { notice = nil }
+            notice = nil
             if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
                 beginLaunch(revision: revision)
             }
