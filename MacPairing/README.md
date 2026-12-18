@@ -129,3 +129,20 @@ Only the test enables the supervised favorites mode. A native choice blocks
 Relaunch during verification. A verified switch, an app already open and
 a request never sent have distinct results. Uncertain openings still require
 the original TV's warning to be resolved. No installed app enables this mode.
+
+### One child for operator and driver
+
+Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --filter SevenDuplex`
+from this directory and `node --test duplex-pipe.test.mjs` from the repository root.
+The offline test connects the operator and native bridge to the same Node child.
+It uses one in-memory journal and a fake paired TV. The test requires all seven
+choices in order, six native launch requests, twelve reads and a clean exit.
+The fixed launcher response and Jellyfin confirmation are simulated.
+
+Each line starts with `N` for the native bridge or `O` for the operator, followed
+immediately by JSON and a newline. The Mac sends native readiness first.
+The handshake allows 4096 bytes of JSON. Later native messages allow 256 bytes,
+operator actions 128 and operator events 160. The adapter rejects oversized
+or incomplete lines. On Stop the child asks the Mac to close the native session
+and waits for its reply before ending the operator session. Neither installed
+operator uses this framing.
