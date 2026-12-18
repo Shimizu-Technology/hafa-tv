@@ -7,7 +7,17 @@ public enum HostState: String, Sendable, CaseIterable {
     /// Stage B only: Match is saved, but the TV page has not yet answered its active reply.
     case matchSaved
     case active, selected, confirmingJellyfin, confirmedJellyfin
+    /// Opt-in supervised seven-favorites mode only: native baseline/dispatch/verification and its terminal outcomes.
+    case nativePending, nativeVerified, nativeAlreadyOpen, nativeNotSent
     case warning, acknowledged, pageEnded, ended, failed
+
+    /// True for the four native-app states in opt-in supervised seven-favorites mode.
+    var isNative: Bool {
+        switch self {
+        case .nativePending, .nativeVerified, .nativeAlreadyOpen, .nativeNotSent: true
+        default: false
+        }
+    }
 }
 
 /// Whose TV a supervised warning belongs to. Absent in the original rehearsal.
@@ -94,12 +104,14 @@ public struct HostEvent: Equatable, Sendable {
             throw .malformed
         }
         var tile: Tile?
+        let requiresTile = state == .selected || state.isNative
         if let raw = fields["tile"] {
-            guard state == .selected, let text = raw as? String, let named = Tile(rawValue: text) else {
+            guard requiresTile, let text = raw as? String, let named = Tile(rawValue: text),
+                  !state.isNative || named != .jellyfin else {
                 throw .unexpectedField
             }
             tile = named
-        } else if state == .selected {
+        } else if requiresTile {
             throw .malformed
         }
         var set: WarningSet?

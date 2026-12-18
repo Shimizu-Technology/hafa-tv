@@ -12,8 +12,11 @@ export const LINE = 128
 const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent', 'match', 'confirmJellyfin',
   'acknowledge', 'stop', 'stopBeforeLaunch'])
 // matchSaved is Stage B only: the Match is durable but the page has not yet proved it saw active.
+// nativePending, nativeVerified, nativeAlreadyOpen and nativeNotSent are opt-in supervised seven-favorites states.
+const NATIVE_STATES = new Set(['nativePending', 'nativeVerified', 'nativeAlreadyOpen', 'nativeNotSent'])
+const NATIVE_TILES = new Set(ORDER.slice(1))
 const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'matchSaved', 'active', 'selected',
-  'confirmingJellyfin', 'confirmedJellyfin', 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
+  'confirmingJellyfin', 'confirmedJellyfin', ...NATIVE_STATES, 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
 // Supervised warnings say whose TV they belong to: the selected one, another or unknown.
 const SETS = new Set(['this', 'other', 'unknown'])
 const quiet = () => {}
@@ -35,6 +38,7 @@ function wire(revision, snap) {
   if (!STATES.has(snap.state)) return null
   if (snap.state === 'comparing' ? keys !== 'comparison,state' || !/^[0-9a-f]{12}$/.test(snap.comparison) :
       snap.state === 'selected' ? keys !== 'state,tile' || !ORDER.includes(snap.tile) :
+      NATIVE_STATES.has(snap.state) ? keys !== 'state,tile' || !NATIVE_TILES.has(snap.tile) :
       snap.state === 'warning' ? keys !== 'state' && (keys !== 'set,state' || !SETS.has(snap.set)) :
       keys !== 'state') return null
   return JSON.stringify({ revision, ...snap }) + '\n'

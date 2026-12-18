@@ -173,3 +173,12 @@ Before enabling a tile, verify its stock launch and record its launch and
 readback IDs separately for that TV and firmware. Test a transition from
 a different app and confirm the visible destination. Leave any unproven,
 ambiguous or stale mapping disabled.
+
+### Offline supervised favorites
+
+Run `node --test supervised-favorites.test.mjs` to check the Mac operator
+protocol across all seven favorites. The host waits for a signed heartbeat
+after saving Match. It reports each native result only after the journal
+write finishes. The [Swift pipe test](MacPairing/README.md#offline-seven-favorite-operator)
+uses the served grid, a synthetic TV and a simulated launcher. Both installed
+operators keep their existing launch controls.

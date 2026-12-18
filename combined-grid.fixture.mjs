@@ -68,6 +68,7 @@ function makeFrontend({ enabled = () => true } = {}) {
 
 async function combinedFixture({
   driver,
+  createTrial = nativeTrial,
   origin = 'https://trial.invalid:8754',
   baseline = reading(0),
   result = 'accepted',
@@ -96,7 +97,7 @@ async function combinedFixture({
     forget() { calls.push('forget'); return true }
   }
   const fe = withFrontend ? makeFrontend({ enabled }) : null
-  const trial = await nativeTrial({
+  const trial = await createTrial({
     origin,
     store,
     mac,
@@ -108,7 +109,7 @@ async function combinedFixture({
     tv,
     trial.page,
     () => {},
-    trial.operator.status().jellyfin?.state === 'ready' ? { jellyfinLocal: local, combinedTrial: true } : { nativeTrial: true }
+    fe?.server.listening ? { jellyfinLocal: local, combinedTrial: true } : { nativeTrial: true }
   )
   async function http(url, { method = 'POST', body = null, signal } = {}) {
     const response = { code: 200, headers: {} }
@@ -143,7 +144,8 @@ async function combinedFixture({
   }
   function advance(ms) {
     time += ms
-    trial.operator.tick()
+    if (trial.operator) trial.operator.tick()
+    else trial.tick()
   }
   return {
     ...trial,

@@ -116,3 +116,16 @@ From the repository root, run `HAFATV_E2E_NODE="$(node -p process.execPath)" swi
 The Mac advertises services only when the firmware observed during pairing matches the registry. Each bridge belongs to one connection. Even if the same TV reconnects, an older bridge cannot read from it, launch an app or stop the new connection. The Mac supplies the recovery binding, firmware and readback mappings. The child can request a current-app read or one registered service by name after a fresh baseline. It cannot supply launch payloads or request pairing or deletion. A command response alone never verifies an opening. Stop revokes the pending grant and preserves a warning if the Mac cannot establish that the request stayed local.
 
 Stop revokes the selection immediately. Concurrent Stop and Forget calls share a one-second wait for the peer to close and the native read or launch to settle. If that expires, the old operation still blocks reuse until it finishes. Forget can delete the local record after that wait without a late reply restoring it. The fixed launcher keeps its own callback grace period even when the coordinator also has native mappings.
+
+### Offline seven-favorite operator
+
+With `HAFATV_E2E_NODE` set to the absolute path of Node 22, run
+`swift test --filter sevenFavoritesOperatorPipe` from this directory.
+The Swift state machine drives a Node child over private pipes. An in-memory
+TV signs choices on the served grid. The test confirms Jellyfin separately
+and requires six changed readbacks. The driver and frontend are synthetic.
+
+Only the test enables the supervised favorites mode. A native choice blocks
+Relaunch during verification. A verified switch, an app already open and
+a request never sent have distinct results. Uncertain openings still require
+the original TV's warning to be resolved. No installed app enables this mode.

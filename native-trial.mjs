@@ -6,7 +6,17 @@ import { simulation } from './supervisor.mjs'
 import { BINDING } from './recovery.mjs'
 import { jellyfinSession } from './jellyfin-session.mjs'
 
-export async function nativeTrial({ origin, store, mac, now = () => performance.now(), frontend }) {
+export async function nativeTrial({
+  origin,
+  store,
+  mac,
+  now = () => performance.now(),
+  frontend,
+  supervisedLaunch = false,
+  onOutcome = null
+}) {
+  if (typeof supervisedLaunch !== 'boolean') throw Error('Boolean supervisedLaunch required')
+  if (onOutcome !== null && typeof onOutcome !== 'function') throw Error('Optional onOutcome callback required')
   let selection
   try { selection = mac?.snapshot() } catch {}
   const { generation, firmware, binding } = selection ?? {}
@@ -58,7 +68,7 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
   let op, page
   try {
     ({ operator: op, page } = await simulation({
-      origin, store, now, mappings, observedFirmware: firmware
+      origin, store, now, mappings, observedFirmware: firmware, supervisedLaunch
     }))
   } catch (error) {
     await Promise.allSettled([jelly?.stop(), Promise.resolve().then(() => mac.stop())])
@@ -141,7 +151,11 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     let result
     try { result = await mac.current(task.request) } catch {}
     if (!current(task)) return
-    if (op.readback(task.id, result)) return retire()
+    if (op.readback(task.id, result)) {
+      retire()
+      onOutcome?.()
+      return
+    }
     task.next = now() + 250
     task.busy = false
   }
@@ -169,6 +183,7 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     if (result === 'not-sent') {
       op.cancelSimulation(task.id)
       retire()
+      onOutcome?.()
       valid()
     } else if (current(task)) {
       // Even a successful command response is not proof of opening.
@@ -252,6 +267,32 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     await stop()
     throw Error('Verified native selection required')
   }
+
+  const operator = {
+    start: () => open('start'), relaunch: () => open('relaunch'),
+    match: (id, code) => valid() && op.match(id, code),
+    confirmJellyfin: id => valid() && destination() ? op.confirmJellyfin(id) : null,
+    acknowledge: async id => valid() && op.acknowledge(id),
+    status: () => {
+      const active = valid()
+      const status = op.status()
+      if (job && status.attempt?.id !== job.id) retire()
+      const base = supervisedLaunch ? { active, ...status } : status
+      return jelly ? { ...base, jellyfin: jelly.status() } : base
+    },
+    outcomes: op.outcomes, flush: op.flush, tick, stop, exit: stop,
+    disconnect: id => { op.disconnect(id); tick() },
+    forget
+  }
+
+  if (supervisedLaunch) {
+    operator.grantLaunch = id => !!(readyToOpen() && op.grantLaunch(id))
+    // Losing the pairing closes access immediately. The supervised child still
+    // owns the journal until trial.close() and can settle an uninvoked grant.
+    operator.cancelGrant = id => op.cancelGrant(id)
+    operator.launchResult = (id, accepted) => !!(valid() && op.launchResult(id, accepted))
+  }
+
   return Object.freeze({
     page: Object.freeze({
       begin() {
@@ -268,20 +309,6 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
       comparison: () => valid() ? page.comparison() : null,
       submit
     }),
-    operator: Object.freeze({
-      start: () => open('start'), relaunch: () => open('relaunch'),
-      match: (id, code) => valid() && op.match(id, code),
-      confirmJellyfin: id => valid() && destination() ? op.confirmJellyfin(id) : null,
-      acknowledge: async id => valid() && op.acknowledge(id),
-      status: () => {
-        valid()
-        const status = op.status()
-        if (job && status.attempt?.id !== job.id) retire()
-        return jelly ? { ...status, jellyfin: jelly.status() } : status
-      },
-      outcomes: op.outcomes, flush: op.flush, tick, stop, exit: stop,
-      disconnect: id => { op.disconnect(id); tick() },
-      forget
-    })
+    operator: Object.freeze(operator)
   })
 }

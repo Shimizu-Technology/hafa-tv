@@ -522,9 +522,9 @@ struct Copy {
 
     /// A supervised warning the selected TV cannot settle by itself. Nil for every other case.
     @MainActor
-    static func unsettledWarning(_ session: OperatorSession) -> (String, Color, String, String)? {
-        guard session.machine.state == .warning else { return nil }
-        switch session.machine.event?.set {
+    static func unsettledWarning(_ machine: OperatorMachine) -> (String, Color, String, String)? {
+        guard machine.state == .warning else { return nil }
+        switch machine.event?.set {
         case .other?:
             return ("exclamationmark.triangle.fill", .orange, "Unconfirmed result on another TV",
                     "A different TV had an opening that was never confirmed, and its request may still arrive. Checking this TV cannot clear it. Press Stop, select the TV that had the opening and check it. Pair it again if it was forgotten, then acknowledge there.")
@@ -534,6 +534,11 @@ struct Copy {
         default:
             return nil
         }
+    }
+
+    @MainActor
+    static func unsettledWarning(_ session: OperatorSession) -> (String, Color, String, String)? {
+        unsettledWarning(session.machine)
     }
 
     let symbol: String
@@ -548,13 +553,20 @@ struct Copy {
 
     @MainActor
     init(session: OperatorSession, page: OperatorPage) {
-        if session.phase == .stopped && session.notice == .notConfigured {
+        self.init(machine: session.machine, phase: session.phase, notice: session.notice,
+                  signedOutCheck: session.signedOutCheck, page: page)
+    }
+
+    @MainActor
+    init(machine: OperatorMachine, phase: Phase = .running, notice: Notice? = nil,
+         signedOutCheck: Bool = false, page: OperatorPage = .simulated) {
+        if phase == .stopped && notice == .notConfigured {
             (symbol, tint, headline, detail) = ("exclamationmark.triangle", .orange, "Host unavailable",
                 "This Mac could not prepare the host. No request was sent.")
             return
         }
-        if session.signedOutCheck && session.phase == .running {
-            switch session.machine.state {
+        if signedOutCheck && phase == .running {
+            switch machine.state {
             case .confirmingJellyfin:
                 (symbol, tint, headline, detail) = ("eye", .accentColor, "Check the selected TV", "Do not enter any account information.")
                 return
@@ -567,48 +579,48 @@ struct Copy {
         }
         let specific: (String, Color, String, String)? = switch page {
         case .simulated: nil
-        case .fixedPage: Self.fixedPage(session)
-        case .jellyfin: Self.jellyfin(session)
+        case .fixedPage: Self.fixedPage(machine: machine, phase: phase, notice: notice)
+        case .jellyfin: Self.jellyfin(machine: machine, phase: phase, notice: notice)
         }
         if let copy = specific {
             (symbol, tint, headline, detail) = copy
             return
         }
-        switch (session.phase, session.machine.state) {
+        switch (phase, machine.state) {
         case (.launching, _):
             (symbol, tint, headline, detail) = ("hourglass", .secondary, "Starting the host…",
                 "The launcher session begins as soon as the host is ready.")
         case (.stopping, _):
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Stopping…",
                 "Closing the host and every trial listener.")
-        case (.stopped, _) where session.notice == .launcherUnavailable:
+        case (.stopped, _) where notice == .launcherUnavailable:
             (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
                 "The launch window expired before the request could be sent.")
-        case (.stopped, _) where session.notice == .launcherStuck:
+        case (.stopped, _) where notice == .launcherStuck:
             (symbol, tint, headline, detail) = ("stop.circle", .secondary, "Host stopped",
                 "Start is locked while the previous launcher is still running.")
         case (_, nil):
             (symbol, tint, headline, detail) = ("power", .secondary, "Host stopped",
                 "Press Home on the remote and confirm Vizio Home is showing. Press Start and wait for this window to say “Waiting for the TV screen”.")
-        case (.running, _) where session.machine.awaitingGrant:
+        case (.running, _) where machine.awaitingGrant:
             (symbol, tint, headline, detail) = ("clock", .secondary, "Waiting for the host",
                 "The host is preparing the simulated launch or saving its result. Stop is available.")
         case (_, .idle?):
             (symbol, tint, headline, detail) = ("circle", .secondary, "Ready",
                 "Wait for the Mac to finish preparing the rehearsal before opening the TV screen.")
-        case (_, .launchPending?) where session.machine.clearingNonDispatch:
+        case (_, .launchPending?) where machine.clearingNonDispatch:
             (symbol, tint, headline, detail) = ("clock", .secondary, "Saving the launch result",
                 "The simulated request was never sent. Wait for the host to finish saving before relaunching.")
         case (_, .launchPending?):
             (symbol, tint, headline, detail) = ("paperplane", .accentColor, "Simulating a launcher request",
                 "Waiting for the simulated reply. Match and Relaunch stay off until it answers. Stop is always available.")
-        case (_, .waiting?) where session.machine.supervised:
+        case (_, .waiting?) where machine.supervised:
             (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the simulated screen",
                 "The launcher accepted the request. Wait for the comparison before pressing Match.")
         case (_, .waiting?):
             (symbol, tint, headline, detail) = ("tv", .accentColor, "Waiting for the TV screen",
                 "Open the launcher on the TV now. The comparison appears here once the page is ready.")
-        case (_, .comparing?) where session.machine.savingMatch:
+        case (_, .comparing?) where machine.savingMatch:
             (symbol, tint, headline, detail) = ("clock", .secondary, "Saving the match",
                 "Wait for the host to confirm the match. Stop is available.")
         case (_, .comparing?):
@@ -621,7 +633,7 @@ struct Copy {
             (symbol, tint, headline, detail) = ("checkmark.seal", .green, "Screen accepted",
                 "The viewer can choose one tile with the remote. Nothing will launch.")
         case (_, .selected?):
-            let name = session.machine.event?.tile?.rawValue ?? "A tile"
+            let name = machine.event?.tile?.rawValue ?? "A tile"
             (symbol, tint, headline, detail) = ("hand.tap", .green, "\(name) selected in simulation",
                 "Nothing was launched. Press Home on the remote, then Relaunch for another round.")
         case (_, .confirmingJellyfin?):
@@ -630,13 +642,29 @@ struct Copy {
         case (_, .confirmedJellyfin?):
             (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "Jellyfin confirmed in simulation",
                 "Confirmed locally for this simulated attempt only. Nothing was launched and this is not playback evidence. Press Home on the remote, then Relaunch for another round.")
+        case (_, .nativePending?):
+            let name = machine.event?.tile?.rawValue ?? "App"
+            (symbol, tint, headline, detail) = ("clock", .accentColor, "Checking \(name) on the TV",
+                "Checking the current TV app and verifying \(name). Relaunch stays off until this finishes. Stop is always available.")
+        case (_, .nativeVerified?):
+            let name = machine.event?.tile?.rawValue ?? "App"
+            (symbol, tint, headline, detail) = ("checkmark.seal.fill", .green, "\(name) opened on the TV",
+                "Verified that the TV switched to \(name). Press Home on the remote, then Relaunch for a fresh launcher.")
+        case (_, .nativeAlreadyOpen?):
+            let name = machine.event?.tile?.rawValue ?? "App"
+            (symbol, tint, headline, detail) = ("info.circle", .secondary, "\(name) already open",
+                "\(name) was already open on the TV, so nothing was sent and no launch was credited. Press Home on the remote, then Relaunch for a fresh launcher.")
+        case (_, .nativeNotSent?):
+            let name = machine.event?.tile?.rawValue ?? "App"
+            (symbol, tint, headline, detail) = ("xmark.circle", .orange, "\(name) not sent",
+                "Nothing was sent to the TV for \(name) because the pre-launch check failed. Check the TV, press Home on the remote, then Relaunch.")
         case (_, .warning?):
             (symbol, tint, headline, detail) = ("exclamationmark.triangle.fill", .orange, "Unconfirmed result",
                 "The previous rehearsal could not be confirmed. Check the TV before clearing this warning.")
         case (_, .acknowledged?):
             (symbol, tint, headline, detail) = ("checkmark.circle", .secondary, "Acknowledged",
                 "Nothing was sent. Start or Relaunch separately when the TV is ready.")
-        case (_, .ended?) where session.machine.launch == .notSent:
+        case (_, .ended?) where machine.launch == .notSent:
             (symbol, tint, headline, detail) = ("xmark.circle", .orange, "Launcher unavailable",
                 "The simulated request was never sent, so nothing opened. Check the setup, then press Relaunch.")
         case (_, .pageEnded?):
@@ -654,26 +682,26 @@ struct Copy {
     /// Stage A wording where it differs: the launch is a real request to open the fixed
     /// launcher page, and every tile choice is still simulated. Nil keeps the shared copy.
     @MainActor
-    private static func fixedPage(_ session: OperatorSession) -> (String, Color, String, String)? {
-        if let unsettled = unsettledWarning(session) { return unsettled }
-        switch (session.phase, session.machine.state) {
+    private static func fixedPage(machine: OperatorMachine, phase: Phase, notice: Notice?) -> (String, Color, String, String)? {
+        if let unsettled = unsettledWarning(machine) { return unsettled }
+        switch (phase, machine.state) {
         case (.launching, _), (.stopping, _):
             return nil
-        case (.stopped, _) where session.notice == .launcherUnavailable:
+        case (.stopped, _) where notice == .launcherUnavailable:
             return ("xmark.circle", .orange, "Launcher not opened",
                     "The opening window expired before the request was sent. Nothing changed on the TV.")
-        case (.stopped, _) where session.notice == .launcherStuck:
+        case (.stopped, _) where notice == .launcherStuck:
             return nil
         case (_, nil):
             return ("power", .secondary, "Host stopped",
                     "Press Home on the remote and confirm Vizio Home is showing. Press Start. This Mac then asks the selected TV to open the launcher page once.")
-        case (.running, _) where session.machine.awaitingGrant:
+        case (.running, _) where machine.awaitingGrant:
             return ("clock", .secondary, "Waiting for the host",
                     "The host is preparing the request to open the launcher or saving its result. Stop is available.")
         case (_, .idle?):
             return ("circle", .secondary, "Ready",
                     "Wait for this Mac to finish preparing. It opens the launcher on the TV itself.")
-        case (_, .launchPending?) where session.machine.clearingNonDispatch:
+        case (_, .launchPending?) where machine.clearingNonDispatch:
             return ("clock", .secondary, "Saving the launch result",
                     "The request to open the launcher was never sent. Wait for the host to finish saving before relaunching.")
         case (_, .launchPending?):
@@ -691,7 +719,7 @@ struct Copy {
         case (_, .acknowledged?):
             return ("checkmark.circle", .secondary, "Acknowledged",
                     Self.acknowledged)
-        case (_, .ended?) where session.machine.launch == .notSent:
+        case (_, .ended?) where machine.launch == .notSent:
             return ("xmark.circle", .orange, "Launcher not opened",
                     "The request to open the launcher was never sent, so nothing changed on the TV. Check the setup, then press Relaunch.")
         default:
@@ -702,21 +730,21 @@ struct Copy {
     /// Stage B wording. The launcher request is real and choosing Jellyfin opens the approved
     /// Jellyfin page on the TV. Launcher states the two stages share fall back to Stage A.
     @MainActor
-    private static func jellyfin(_ session: OperatorSession) -> (String, Color, String, String)? {
-        if let unsettled = unsettledWarning(session) { return unsettled }
-        switch (session.phase, session.machine.state) {
+    private static func jellyfin(machine: OperatorMachine, phase: Phase, notice: Notice?) -> (String, Color, String, String)? {
+        if let unsettled = unsettledWarning(machine) { return unsettled }
+        switch (phase, machine.state) {
         case (.launching, _), (.stopping, _):
             return nil
-        case (.stopped, _) where session.notice == .launchUnresolved:
+        case (.stopped, _) where notice == .launchUnresolved:
             return ("exclamationmark.triangle", .orange, "Launch unconfirmed",
                     "Check the original TV. The earlier request may still arrive.")
-        case (.stopped, _) where session.notice == .launcherUnavailable || session.notice == .launcherStuck:
-            return fixedPage(session)
+        case (.stopped, _) where notice == .launcherUnavailable || notice == .launcherStuck:
+            return fixedPage(machine: machine, phase: phase, notice: notice)
         case (_, nil):
             return ("power", .secondary, "Host stopped",
                     "Press Home on the remote and confirm Vizio Home is showing. Press Start. The host checks the Jellyfin server first. Then this Mac asks the selected TV to open the launcher page once.")
-        case (.running, _) where session.machine.awaitingGrant:
-            return fixedPage(session)
+        case (.running, _) where machine.awaitingGrant:
+            return fixedPage(machine: machine, phase: phase, notice: notice)
         case (_, .waiting?):
             return ("tv", .accentColor, "Waiting for the TV screen",
                     "The TV accepted the request. That does not prove the page opened. Press Match within the same 10 seconds that began at Start or Relaunch.")
@@ -726,11 +754,11 @@ struct Copy {
         case (_, .active?):
             return ("checkmark.seal", .green, "Screen accepted",
                     "The viewer can press OK on Jellyfin with the remote. Watch the TV. You confirm the opening on this Mac.")
-        case (_, .selected?) where session.machine.event?.tile == .jellyfin:
+        case (_, .selected?) where machine.event?.tile == .jellyfin:
             return ("hand.tap", .orange, "Jellyfin chosen",
                     "No Jellyfin opening is waiting for confirmation. Check the TV, press Home on the remote, then Relaunch.")
         case (_, .selected?):
-            let name = session.machine.event?.tile?.rawValue ?? "A tile"
+            let name = machine.event?.tile?.rawValue ?? "A tile"
             return ("hand.tap", .secondary, "\(name) chosen",
                     "Only Jellyfin opens in this trial, so nothing was opened for this choice. Press Home on the remote, then Relaunch.")
         case (_, .confirmingJellyfin?):
@@ -745,14 +773,14 @@ struct Copy {
         case (_, .pageEnded?):
             return ("checkmark.circle", .secondary, "Launcher closed",
                     "The old launcher can no longer submit choices. Jellyfin from this Mac keeps working while the host runs. Press Home, then Relaunch for a fresh launcher.")
-        case (_, .ended?) where session.machine.launch != .notSent:
+        case (_, .ended?) where machine.launch != .notSent:
             return ("moon", .secondary, "Session ended",
                     "The old launcher can no longer submit choices. Jellyfin from this Mac keeps working while the host runs. Press Home on the remote, then Relaunch for a fresh launcher.")
         case (_, .failed?):
             return ("xmark.octagon", .red, "The Jellyfin host reported a problem",
                     "Press Home, then Stop. Check that Jellyfin is on, reports the approved version and has Quick Connect enabled. Never change server settings to continue. A saved warning may still be pending. To review it without Jellyfin, use the updated fixed rehearsal on the original TV during an approved session.")
         default:
-            return fixedPage(session)
+            return fixedPage(machine: machine, phase: phase, notice: notice)
         }
     }
 }
