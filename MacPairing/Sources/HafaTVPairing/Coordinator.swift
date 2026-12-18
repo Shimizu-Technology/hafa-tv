@@ -11,9 +11,10 @@ public actor PairingCoordinator {
     private var selected: Target?
     private var connected = false
     private var closing = false
-    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+    private var deleting = 0
     private var drainingNativeOperation = false
-    private var reservationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var stopTimeout: Task<Void, Never>?
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
@@ -48,7 +49,7 @@ public actor PairingCoordinator {
     // Keep the operation slot until every late callback has returned, even after Stop.
     private func perform(_ target: Target, peer: any PairingChannel,
                          body: () async throws -> Void) async throws {
-        guard !closing, !working, channel == nil else { throw PairingFailure.busy }
+        guard deleting == 0, !closing, !working, channel == nil else { throw PairingFailure.busy }
         working = true
         channel = peer
         defer { working = false }
@@ -168,7 +169,7 @@ public actor PairingCoordinator {
             send = { await native.launchNativeApp(app, boundTo: bound, firmware: registry.firmware, window: window) }
         }
         working = true
-        drainingNativeOperation = nativeApps != nil
+        if case .native = destination { drainingNativeOperation = true }
         defer { finishReservation() }
         let saved: Entry
         switch reserveCredential(bound) {
@@ -252,39 +253,61 @@ public actor PairingCoordinator {
     private func finishReservation() {
         working = false
         drainingNativeOperation = false
-        for waiter in reservationWaiters { waiter.resume() }
-        reservationWaiters.removeAll()
+        if !closing { releaseStops() }
     }
 
-    // Internal failures must never wait for their own operation to finish.
-    private func closePeer() async {
-        if closing {
-            await withCheckedContinuation { closeWaiters.append($0) }
-            return
-        }
+    private func releaseStops() {
+        stopTimeout?.cancel()
+        stopTimeout = nil
+        for waiter in stopWaiters { waiter.resume() }
+        stopWaiters.removeAll()
+    }
+
+    // Clear authority synchronously. Repeated requests share the same close.
+    private func beginClose() {
         guard let peer = channel else { return }
         closing = true
         channel = nil
         selected = nil
         connected = false
-        await peer.close()
-        closing = false
-        for waiter in closeWaiters { waiter.resume() }
-        closeWaiters.removeAll()
+        Task {
+            await peer.close()
+            closing = false
+            if !drainingNativeOperation { releaseStops() }
+        }
+    }
+
+    private func waitForStop() async {
+        if stopTimeout == nil {
+            stopTimeout = Task {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled else { return }
+                // Release callers only. Keep the operation and peer locked
+                // until their real callbacks return, even after a timeout.
+                releaseStops()
+            }
+        }
+        await withCheckedContinuation { stopWaiters.append($0) }
+    }
+
+    // Internal failures arrive before reservation or after settlement.
+    // Never wait on the operation that is requesting its own close.
+    private func closePeer() async {
+        drainingNativeOperation = false
+        beginClose()
+        if closing { await waitForStop() }
     }
 
     public func stop() async {
-        await closePeer()
-        // Native sessions drain credential work before Quit. The fixed-page
-        // operator already owns its bounded callback grace period and late
-        // reply handling. Neither mode waits for a user PIN prompt.
-        if drainingNativeOperation {
-            await withCheckedContinuation { reservationWaiters.append($0) }
-        }
+        beginClose()
+        // The operator session handles late fixed-launcher responses itself.
+        if closing || drainingNativeOperation { await waitForStop() }
     }
 
     /// Local-only removal. The TV may still show its pairing entry.
     public func forget(selected: Target) async throws {
+        deleting += 1
+        defer { deleting -= 1 }
         if validatingAccount == selected.account { validatingAccount = nil }
         await stop()
         do { try store.delete(selected.account) }

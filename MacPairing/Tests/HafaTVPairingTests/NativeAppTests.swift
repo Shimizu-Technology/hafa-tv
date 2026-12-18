@@ -195,7 +195,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
     func close() async {
         closeCount += 1
         closing = true
-        while holdClose { await Task.yield() }
+        while holdClose { try? await Task.sleep(for: .milliseconds(5)) }
         closed = true
     }
     func release() { holdRead = false; holdLaunch = false }
@@ -203,6 +203,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
     func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
         guard window.claim() else { return .notSent(.unavailable) }
         fixedLaunches.append(launcher)
+        while holdResult { try? await Task.sleep(for: .milliseconds(5)) }
         return .acceptedByTV
     }
 
@@ -213,7 +214,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
             let end = ContinuousClock.now + .seconds(2)
             while holdRead, !closed, ContinuousClock.now < end { await Task.yield() }
             holding = false
-            while holdResult { await Task.yield() }
+            while holdResult { try? await Task.sleep(for: .milliseconds(5)) }
             if closed { return onCloseRead }
         }
         return readResults.isEmpty ? .reading(.app(startingApp)) : readResults.removeFirst()
@@ -593,6 +594,49 @@ struct NativeAppChannelTests {
 }
 
 struct NativeAppCoordinatorTests {
+    @Test(arguments: [true, false]) func stalledNativeWorkDoesNotBlockForget(stallClose: Bool) async throws {
+        let store = Memory()
+        let peer = NativePeer(holdRead: true)
+        await peer.delayShutdown()
+        if !stallClose { await peer.finishClose() }
+        let coordinator = try await connectedNative(peer, store: store)
+        let read = Task { await coordinator.readCurrentApp(on: alpha, firmware: firmware) }
+        try await eventually { await peer.holding }
+        // Bound the fixture itself so a regression cannot hang the suite.
+        let fallback = Task {
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            await peer.finishClose()
+            await peer.finishRead()
+        }
+        defer { fallback.cancel() }
+        let start = ContinuousClock.now
+        try await coordinator.forget(selected: alpha)
+        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(try store.read(alpha.account) == nil)
+        #expect(await !coordinator.isConnected)
+        await #expect(throws: PairingFailure.busy) {
+            try await coordinator.resume(selected: alpha, peer: NativePeer())
+        }
+        await peer.finishClose()
+        await peer.finishRead()
+        #expect(await read.value == .failed(.cancelled))
+        #expect(try store.read(alpha.account) == nil)
+    }
+
+    @Test func combinedCoordinatorLeavesFixedLauncherGraceToOperator() async throws {
+        let peer = NativePeer()
+        await peer.delayShutdown()
+        await peer.finishClose()
+        let coordinator = try await connectedNative(peer)
+        let launch = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) }
+        try await eventually { await !peer.fixedLaunches.isEmpty }
+        let start = ContinuousClock.now
+        await coordinator.stop()
+        await peer.finishRead()
+        #expect(ContinuousClock.now - start < .milliseconds(800))
+        #expect(await launch.value == .uncertain)
+    }
+
     @Test func stopJoinsCloseAndDrainsTheInterruptedRead() async throws {
         let store = Memory()
         let peer = NativePeer(holdRead: true)
@@ -647,7 +691,6 @@ struct NativeAppCoordinatorTests {
             try PairingEndpoint(address: address, port: 7345, pin: pin, nativeApps: other)
         }
     }
-
 
     @Test func cancellingReadCannotHideCertificateRotation() async throws {
         let peer = NativePeer(reads: [.failed(.reconfirmDevice)], holdRead: true)
