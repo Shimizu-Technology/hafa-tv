@@ -140,7 +140,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(active.headline == "Screen accepted")
     #expect(active.detail.contains("available favorite"))
     #expect(active.detail.contains("Confirm Jellyfin openings on this Mac within 10 seconds"))
-    #expect(active.detail.contains("The Mac checks whether the TV switched to the selected app"))
+    #expect(active.detail.contains("For other apps, the Mac checks whether the TV switched to the selected app"))
     #expect(!active.detail.localizedCaseInsensitiveContains("simulat"))
 
     var pageEnded = m
@@ -235,6 +235,11 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
         #expect(alreadyCopy.detail.contains("This Mac sent no launch request."))
         #expect(!alreadyCopy.headline.localizedCaseInsensitiveContains("opened"))
 
+        try #require(already.command(.relaunch, at: at(2200)) != nil)
+        let reopening = Copy(machine: already, page: .favorites)
+        #expect(reopening.announcement == reopening.headline)
+        #expect(!reopening.announcement.contains("No launch request"))
+
         var notSent = try activeFavoritesMachine()
         try notSent.receive(tileLine(6, .nativeNotSent, tile), at: at(2000))
         let notSentCopy = Copy(machine: notSent, page: .favorites)
@@ -327,7 +332,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     try otherTV.receive(line(7, .warning, #","set":"other""#), at: at(12_000))
     let otherCopy = Copy(machine: otherTV, page: .favorites)
     #expect(otherCopy.headline == "Unconfirmed result on another TV")
-    #expect(otherCopy.announcement == "Unconfirmed result on another TV. Checking this TV cannot clear it.")
+    #expect(otherCopy.announcement == "Unconfirmed result on another TV. Checking this TV cannot clear it. Stop and select the original TV.")
     #expect(otherCopy.detail.contains("Checking this TV cannot clear it"))
 
     // 3. Warning with unknown TV requires checking the original TV.
@@ -336,7 +341,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     try unknownTV.receive(line(7, .warning, #","set":"unknown""#), at: at(12_000))
     let unknownCopy = Copy(machine: unknownTV, page: .favorites)
     #expect(unknownCopy.headline == "Unconfirmed result, TV unknown")
-    #expect(unknownCopy.announcement == "Unconfirmed result, TV unknown. Check the original TV before acknowledging.")
+    #expect(unknownCopy.announcement == "Unconfirmed result, TV unknown. Check the original TV before acknowledging. If you cannot identify it, leave the warning in place.")
     #expect(unknownCopy.detail.contains("Check the TV that had the earlier opening"))
 
     // 4. Every NoticeRow string in `.favorites` avoids rehearsal/simulation wording.
@@ -365,4 +370,13 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(jellyCopy.headline == "Unconfirmed result")
     #expect(jellyCopy.announcement == "Unconfirmed result")
     #expect(jellyCopy.detail.contains("launcher or a Jellyfin opening"))
+}
+
+@Test @MainActor func cleanupFailureIsAnnouncedOnceAlongsideStop() {
+    let machine = OperatorMachine()
+    let failure = NoticeRow.text(.cleanupFailed, page: .favorites)
+    let stopped = Copy(machine: machine, phase: .stopped, notice: .stopped, page: .favorites, cleanupFailed: true)
+    #expect(stopped.announcement == NoticeRow.text(.stopped, page: .favorites) + " " + failure)
+    let onlyFailure = Copy(machine: machine, phase: .stopped, notice: .cleanupFailed, page: .favorites, cleanupFailed: true)
+    #expect(onlyFailure.announcement == failure)
 }

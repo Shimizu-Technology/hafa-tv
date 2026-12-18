@@ -362,3 +362,33 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(confirmed.detail.contains("Relaunch"))
     await session.stop()
 }
+
+@MainActor @Test(arguments: [WarningSet.selected, .other, .unknown])
+func recoveredFavoritesWarningGivesOneTVSpecificInstruction(_ set: WarningSet) async throws {
+    let host = FakeHost()
+    let config = HostConfiguration(node: configuration.node,
+                                   script: URL(fileURLWithPath: "/synthetic/seven-duplex.mjs"),
+                                   environment: [:])
+    let session = OperatorSession(favoritesConfiguration: config, open: { _ in host }, launch: { .accepted })
+    session.perform(.start)
+    host.emit(#"{"revision":0,"state":"warning","set":"\#(set.rawValue)"}"#)
+    try await settle { session.phase == .running }
+    #expect(host.sent.isEmpty)
+    #expect(session.notice == .recoveredWarning)
+    #expect(session.allows(.acknowledge) == (set != .other))
+    let row = NoticeRow.text(.recoveredWarning, page: .favorites)
+    #expect(!row.contains("Check the TV"))
+    let copy = Copy(session: session, page: .favorites)
+    #expect(copy.announcement.hasPrefix(row + " "))
+    switch set {
+    case .other:
+        #expect(copy.detail.contains("Checking this TV cannot clear it"))
+        #expect(copy.announcement.contains("Stop and select the original TV"))
+    case .unknown:
+        #expect(copy.detail.contains("Check the TV that had the earlier opening"))
+        #expect(copy.announcement.contains("If you cannot identify it, leave the warning in place"))
+    case .selected:
+        #expect(copy.announcement.contains("Check the TV before acknowledging"))
+    }
+    await session.stop()
+}

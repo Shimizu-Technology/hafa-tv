@@ -82,6 +82,7 @@ public struct OperatorView: View {
     }
 
     public var body: some View {
+        let copy = Copy(session: session, page: page)
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
             let now = ContinuousClock.now
             VStack(alignment: .leading, spacing: 20) {
@@ -91,7 +92,7 @@ public struct OperatorView: View {
                 } else {
                     RehearsalBanner(page: page)
                 }
-                StatusCard(copy: Copy(session: session, page: page))
+                StatusCard(copy: copy)
                 if session.machine.state == .comparing, let comparison = session.machine.event?.comparison {
                     ComparisonPanel(comparison: comparison,
                                     canMatch: session.allows(.match),
@@ -127,12 +128,9 @@ public struct OperatorView: View {
             }
             .padding(24)
         }
-        .onChange(of: session.machine.state) { _ in
-            announce(Copy(session: session, page: page).announcement)
-        }
-        .onChange(of: session.notice) { notice in
-            if let notice { announce(NoticeRow.text(notice, page: page)) }
-        }
+        // Startup can publish a warning and a recovery notice in one update.
+        // Speak them together so one high-priority announcement cannot replace the other.
+        .onChange(of: copy.announcement) { announce($0) }
         .confirmationDialog("Acknowledge the unconfirmed result?", isPresented: $confirmingAcknowledge) {
             Button(Copy.acknowledgeLabel(session.machine.event?.set)) { session.perform(.acknowledge) }
             Button("Cancel", role: .cancel) {}
@@ -518,7 +516,7 @@ struct NoticeRow: View {
         case .refused: "No reply yet. Check the TV before taking another action."
         case .violation: "The host sent an unexpected message and was stopped. Press Home on the remote."
         case .hostExited: "The host closed. Press Home on the remote. Any saved warning appears on the next Start."
-        case .recoveredWarning: "A previous run left an unconfirmed result. Check the TV before acknowledging."
+        case .recoveredWarning: "This warning was saved during a previous session."
         case .stopped: "Rehearsal stopped."
         case .launcherUnavailable: "Launcher unavailable. No launch was sent. Press Start to try again."
         case .launcherStuck:
@@ -557,6 +555,8 @@ struct NoticeRow: View {
         switch notice {
         case .notConfigured:
             "This Mac could not prepare the seven-favorites host for this TV, so Start is unavailable. Choose Stop and disconnect, check the approved settings and verify this TV again."
+        case .unavailable:
+            "The host could not start. Nothing was sent to the TV. Check the TV connection and Jellyfin server before trying again."
         case .stopped:
             "Stopped. Every trial listener on this Mac is closed. Jellyfin was not signed out, and apps already opening on the TV are not cancelled."
         case .hostExited:
@@ -633,38 +633,49 @@ struct Copy {
     @MainActor
     init(session: OperatorSession, page: OperatorPage) {
         self.init(machine: session.machine, phase: session.phase, notice: session.notice,
-                  signedOutCheck: session.signedOutCheck, page: page)
+                  signedOutCheck: session.signedOutCheck, page: page, cleanupFailed: session.cleanupFailed)
     }
 
     @MainActor
     init(machine: OperatorMachine, phase: Phase = .running, notice: Notice? = nil,
-         signedOutCheck: Bool = false, page: OperatorPage = .simulated) {
+         signedOutCheck: Bool = false, page: OperatorPage = .simulated, cleanupFailed: Bool = false) {
         let content = Self.content(machine: machine, phase: phase, notice: notice,
                                    signedOutCheck: signedOutCheck, page: page)
         (symbol, tint, headline, detail) = content
-        announcement = page == .favorites
-            ? Self.favoritesAnnouncement(machine: machine, phase: phase,
-                                         headline: content.2, signedOutCheck: signedOutCheck)
-            : content.2
+        let spoken: String
+        if notice == .recoveredWarning && machine.state == .warning {
+            spoken = NoticeRow.text(.recoveredWarning, page: page) + " " + Self.warningAnnouncement(machine.event?.set)
+        } else if let notice {
+            spoken = NoticeRow.text(notice, page: page)
+        } else if page == .favorites && !signedOutCheck && phase == .running && !machine.awaitingGrant {
+            spoken = Self.favoritesAnnouncement(machine: machine, headline: content.2)
+        } else {
+            spoken = content.2
+        }
+        announcement = cleanupFailed && notice != .cleanupFailed
+            ? spoken + " " + NoticeRow.text(.cleanupFailed, page: page)
+            : spoken
     }
 
-    private static func favoritesAnnouncement(machine: OperatorMachine, phase: Phase,
-                                              headline: String, signedOutCheck: Bool) -> String {
-        guard !signedOutCheck, phase == .running else { return headline }
+    private static func warningAnnouncement(_ set: WarningSet?) -> String {
+        switch set {
+        case .other?:
+            "Unconfirmed result on another TV. Checking this TV cannot clear it. Stop and select the original TV."
+        case .unknown?:
+            "Unconfirmed result, TV unknown. Check the original TV before acknowledging. If you cannot identify it, leave the warning in place."
+        case .selected?, nil:
+            "Unconfirmed result. Check the TV before acknowledging."
+        }
+    }
+
+    private static func favoritesAnnouncement(machine: OperatorMachine, headline: String) -> String {
         switch machine.state {
         case .confirmingJellyfin?:
             return "Check the selected TV to confirm Jellyfin"
         case .nativeAlreadyOpen?, .nativeNotSent?:
             return "\(headline). No launch request sent."
         case .warning?:
-            switch machine.event?.set {
-            case .other?:
-                return "Unconfirmed result on another TV. Checking this TV cannot clear it."
-            case .unknown?:
-                return "Unconfirmed result, TV unknown. Check the original TV before acknowledging."
-            case .selected?, nil:
-                return "Unconfirmed result. Check the TV before acknowledging."
-            }
+            return warningAnnouncement(machine.event?.set)
         default:
             return headline
         }
@@ -865,7 +876,7 @@ struct Copy {
                     "The launcher on the TV must answer before OK opens Jellyfin. If the TV says the launcher ended, wait here. Relaunch becomes available once this Mac sees it closed. Stop is available.")
         case (_, .active?) where favorites:
             return ("checkmark.seal", .green, "Screen accepted",
-                    "The viewer can choose an available favorite with the remote. Confirm Jellyfin openings on this Mac within 10 seconds. The Mac checks whether the TV switched to the selected app.")
+                    "The viewer can choose an available favorite with the remote. Confirm Jellyfin openings on this Mac within 10 seconds. For other apps, the Mac checks whether the TV switched to the selected app.")
         case (_, .active?):
             return ("checkmark.seal", .green, "Screen accepted",
                     "The viewer can press OK on Jellyfin with the remote. Watch the TV. You confirm the opening on this Mac.")
