@@ -112,13 +112,14 @@ test('parseInboundFrame and formatOutboundFrame enforce prefixes, limits, and ex
   }
 
   // Exact outbound limits: N <= 256, O <= 160 (excluding prefix and LF).
-  const nExact = 'a'.repeat(NATIVE_CONTROL_LIMIT)
-  const oExact = 'b'.repeat(OPERATOR_OUT_LIMIT)
+  const nExact = '{' + ' '.repeat(NATIVE_CONTROL_LIMIT - 2) + '}'
+  const oExact = '{' + ' '.repeat(OPERATOR_OUT_LIMIT - 2) + '}'
   assert.equal(formatOutboundFrame('N', nExact)?.length, NATIVE_CONTROL_LIMIT + 2)
   assert.equal(formatOutboundFrame('O', oExact)?.length, OPERATOR_OUT_LIMIT + 2)
   assert.equal(formatOutboundFrame('N', 'a'.repeat(NATIVE_CONTROL_LIMIT + 1)), null)
   assert.equal(formatOutboundFrame('O', 'b'.repeat(OPERATOR_OUT_LIMIT + 1)), null)
   assert.equal(formatOutboundFrame('N', ''), null)
+  for (const prefix of ['N', 'O']) assert.equal(formatOutboundFrame(prefix, ' {}'), null)
   assert.equal(formatOutboundFrame('X', 'ok'), null)
   assert.equal(formatOutboundFrame('O', 'bad\nline'), null)
   assert.equal(formatOutboundFrame('N', Buffer.from([0x7f])), null)

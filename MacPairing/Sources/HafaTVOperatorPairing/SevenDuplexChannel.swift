@@ -40,6 +40,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
 
     private var nativeLaunched = false
     private var readySent = false
+    private var nativeTerminalSent = false
     private var operatorLaunched = false
     private var nativeClosed = false
     private var operatorClosed = false
@@ -77,7 +78,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
 
     /// True only when no framing violation occurred and the underlying child exited cleanly with status 0.
     package var exitedCleanly: Bool {
-        lock.withLock { !transportFailed } && transport.exitedCleanly
+        lock.withLock { underlyingEnded && !transportFailed } && transport.exitedCleanly
     }
 
     // MARK: - NativeBridgeChannel
@@ -85,7 +86,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
     fileprivate func launchNative() throws -> AsyncStream<NativeBridgeOutput> {
         try lock.withLock {
             guard !nativeLaunched else { throw SevenDuplexError.alreadyLaunched }
-            guard !nativeClosed, !transportFailed else { throw SevenDuplexError.closed }
+            guard !nativeClosed, !operatorClosed, !underlyingEnded, !transportFailed else { throw SevenDuplexError.closed }
             let rawStream = try transport.launch()
             nativeLaunched = true
             let (stream, continuation) = AsyncStream.makeStream(of: NativeBridgeOutput.self)
@@ -101,16 +102,14 @@ package final class SevenDuplexChannel: @unchecked Sendable {
         lock.withLock {
             // Native channel may still send (e.g. `N stopped`) even while operatorClosed is true.
             guard nativeLaunched, !nativeClosed, !transportFailed, !underlyingEnded else { return false }
-            guard let body = Self.validatedPayload(line) else { return false }
-            if !readySent {
-                guard body.count <= Self.nativeHandshakeLimit,
-                      Self.isReadyHandshake(body) else { return false }
-                guard transport.send(Self.frame(prefix: Self.nativePrefix, line: line)) else { return false }
-                readySent = true
-                return true
-            }
-            guard body.count <= Self.nativeControlLimit else { return false }
-            return transport.send(Self.frame(prefix: Self.nativePrefix, line: line))
+            guard !nativeTerminalSent, let body = Self.validatedPayload(line),
+                  body.count <= (readySent ? Self.nativeControlLimit : Self.nativeHandshakeLimit),
+                  let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let op = fields["op"] as? String, (op == "ready") == !readySent,
+                  transport.send(Self.frame(prefix: Self.nativePrefix, line: line)) else { return false }
+            readySent = true
+            nativeTerminalSent = op == "stopped" || op == "sessionEnded" || fields["ended"] as? Bool == true
+            return true
         }
     }
 
@@ -128,6 +127,11 @@ package final class SevenDuplexChannel: @unchecked Sendable {
         }
         nativeCont?.finish()
         for waiter in waiters { waiter.resume() }
+        // After a terminal reply the operator still owns stdin for Stop or grant revocation.
+        // A failed startup or a native protocol error has no such handoff.
+        if lock.withLock({ nativeTerminalSent && operatorLaunched && !operatorClosed && !underlyingEnded }) {
+            return
+        }
         await joinUnderlyingClose()
     }
 
@@ -137,7 +141,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
         try lock.withLock {
             guard nativeLaunched, readySent else { throw SevenDuplexError.nativeNotStarted }
             guard !operatorLaunched else { throw SevenDuplexError.alreadyLaunched }
-            guard !operatorClosed else { throw SevenDuplexError.closed }
+            guard !operatorClosed, !nativeClosed else { throw SevenDuplexError.closed }
             operatorLaunched = true
             let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
             for buffered in earlyOperatorOutputs {
@@ -161,24 +165,26 @@ package final class SevenDuplexChannel: @unchecked Sendable {
     fileprivate func sendOperator(_ line: Data) -> Bool {
         lock.withLock {
             guard nativeLaunched, readySent, operatorLaunched,
-                  !operatorClosed, !nativeClosed, !transportFailed, !underlyingEnded else {
+                  !operatorClosed, !transportFailed, !underlyingEnded else {
                 return false
             }
             guard let body = Self.validatedPayload(line),
                   body.count <= Self.operatorParentLimit else { return false }
+            if nativeClosed {
+                guard nativeTerminalSent,
+                      let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let action = fields["action"] as? String,
+                      ["stop", "stopBeforeLaunch", "launchNotSent", "acknowledge"].contains(action) else { return false }
+            }
             return transport.send(Self.frame(prefix: Self.operatorPrefix, line: line))
         }
     }
 
     fileprivate func closeOperator() async {
-        let (opCont, shouldWaitForNative): (AsyncStream<HostOutput>.Continuation?, Bool) = lock.withLock {
+        let shouldWaitForNative = lock.withLock {
             operatorClosed = true
-            let cont = operatorContinuation
-            operatorContinuation = nil
-            let wait = nativeLaunched && !nativeClosed && !underlyingEnded && !transportFailed
-            return (cont, wait)
+            return nativeLaunched && !nativeClosed && !underlyingEnded && !transportFailed
         }
-        opCont?.finish()
         if shouldWaitForNative {
             await waitForNativeClose(within: handoffGrace)
         }
@@ -206,18 +212,19 @@ package final class SevenDuplexChannel: @unchecked Sendable {
                     finishBoth(native: .line(Data()), operatorOutput: .line(Data()))
                     return
                 }
+                let limit = prefix == Self.operatorPrefix ? Self.operatorChildLimit : Self.nativeControlLimit
+                guard payload.count <= limit else {
+                    finishBoth(native: .overflow, operatorOutput: .overflow)
+                    return
+                }
+                guard payload.first == 0x7b else {
+                    finishBoth(native: .line(Data()), operatorOutput: .line(Data()))
+                    return
+                }
                 switch prefix {
                 case Self.nativePrefix:
-                    guard payload.count <= Self.nativeControlLimit else {
-                        finishBoth(native: .overflow, operatorOutput: .overflow)
-                        return
-                    }
                     deliverNative(.line(payload))
                 case Self.operatorPrefix:
-                    guard payload.count <= Self.operatorChildLimit else {
-                        finishBoth(native: .overflow, operatorOutput: .overflow)
-                        return
-                    }
                     if !deliverOperator(.line(payload)) {
                         finishBoth(native: .overflow, operatorOutput: .overflow)
                         return
@@ -228,7 +235,8 @@ package final class SevenDuplexChannel: @unchecked Sendable {
                 }
             }
         }
-        finishBothClosed()
+        // The stream ended without the explicit EOF from LineReader.
+        finishBoth(native: .overflow, operatorOutput: .overflow)
     }
 
     private func deliverNative(_ output: NativeBridgeOutput) {
@@ -248,7 +256,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
             case overflow
         }
         let action: Delivery = lock.withLock {
-            guard !operatorClosed, !transportFailed, !underlyingEnded else { return .drop }
+            guard !transportFailed, !underlyingEnded else { return .drop }
             if let cont = operatorContinuation { return .yield(cont) }
             guard !operatorLaunched else { return .drop }
             guard earlyOperatorOutputs.count < Self.earlyOperatorBufferLimit else { return .overflow }
@@ -328,19 +336,23 @@ package final class SevenDuplexChannel: @unchecked Sendable {
                 underlyingEnded = true
                 return nil
             }
+            let reader = readerTask
             let created = Task { [transport] in
                 await transport.close()
+                // Process exit may precede stdout EOF. Let the reader report the last
+                // frame or truncation. A stalled stream fails closed on cancellation.
+                let cutoff = Task {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    reader?.cancel()
+                }
+                await reader?.value
+                cutoff.cancel()
             }
             closeTask = created
             return created
         }
         await task?.value
-        finishBothClosed()
-        let reader = lock.withLock { () -> Task<Void, Never>? in
-            defer { readerTask = nil }
-            return readerTask
-        }
-        reader?.cancel()
+        lock.withLock { readerTask = nil }
     }
 
     // MARK: - Framing Helpers
@@ -348,16 +360,8 @@ package final class SevenDuplexChannel: @unchecked Sendable {
     private static func validatedPayload(_ line: Data) -> Data? {
         guard line.last == 0x0a else { return nil }
         let body = Data(line.dropLast())
-        guard !body.isEmpty, body.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
+        guard body.first == 0x7b, body.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
         return body
-    }
-
-    private static func isReadyHandshake(_ body: Data) -> Bool {
-        guard let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              fields["op"] as? String == "ready" else {
-            return false
-        }
-        return true
     }
 
     private static func frame(prefix: UInt8, line: Data) -> Data {
@@ -375,7 +379,13 @@ package final class SevenDuplexChannel: @unchecked Sendable {
         func launch() throws -> AsyncStream<NativeBridgeOutput> { try parent.launchNative() }
         func send(_ line: Data) -> Bool { parent.sendNative(line) }
         func close() async { await parent.closeNative() }
-        var exitedCleanly: Bool { parent.exitedCleanly }
+        // Native completion covers delivery of its terminal frame. The operator
+        // independently checks the final process exit and stdout framing.
+        var exitedCleanly: Bool {
+            parent.lock.withLock {
+                parent.nativeClosed && parent.nativeTerminalSent && !parent.transportFailed
+            }
+        }
     }
 
     private final class OperatorView: HostChannel, @unchecked Sendable {

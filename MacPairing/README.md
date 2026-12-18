@@ -146,3 +146,9 @@ operator actions 128 and operator events 160. The adapter rejects oversized
 or incomplete lines. On Stop the child asks the Mac to close the native session
 and waits for its reply before ending the operator session. Neither installed
 operator uses this framing.
+
+If the driver ends first, the operator can still receive a warning and send
+Stop or revoke an unused grant. A successful native close covers only the
+terminal message written to the pipe. The operator checks the child exit and
+drains stdout through EOF before it reports clean shutdown. A truncated final
+line or a stream still open one second after process close fails that check.

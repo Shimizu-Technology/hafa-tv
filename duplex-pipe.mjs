@@ -75,7 +75,7 @@ export function formatOutboundFrame(channel, payload) {
     : typeof payload === 'string'
       ? payload
       : null
-  if (text === null || text.length === 0) return null
+  if (text === null || !text.startsWith('{')) return null
   if (Buffer.byteLength(text, 'utf8') > limit || !ASCII_LINE.test(text)) return null
   return Buffer.from(channel + text + '\n', 'latin1')
 }

@@ -335,6 +335,7 @@ struct SevenDuplexAdapterUnitTests {
         let duplex = SevenDuplexChannel(transport: raw)
         _ = try duplex.nativeChannel.launch()
 
+        #expect(!duplex.nativeChannel.send(Data(" {\"op\":\"ready\"}\n".utf8)))
         // Oversized ready (> 4096 bytes) rejected.
         let overReady = "{\"op\":\"ready\",\"p\":\"" + String(repeating: "a", count: SevenDuplexChannel.nativeHandshakeLimit - 20) + "\"}\n"
         #expect(overReady.utf8.count == SevenDuplexChannel.nativeHandshakeLimit + 2)
@@ -347,15 +348,17 @@ struct SevenDuplexAdapterUnitTests {
 
         _ = try duplex.operatorChannel.launch()
 
+        #expect(!duplex.nativeChannel.send(Data("{\"op\":\"ready\"}\n".utf8)))
+        #expect(!duplex.operatorChannel.send(Data(" {}\n".utf8)))
         // Later native > 256 bytes rejected; 256 bytes accepted.
-        let native257 = Data((String(repeating: "a", count: 257) + "\n").utf8)
-        let native256 = Data((String(repeating: "a", count: 256) + "\n").utf8)
+        let native257 = Data((#"{"op":"currentResult""# + String(repeating: " ", count: 235) + "}\n").utf8)
+        let native256 = Data((#"{"op":"currentResult""# + String(repeating: " ", count: 234) + "}\n").utf8)
         #expect(!duplex.nativeChannel.send(native257))
         #expect(duplex.nativeChannel.send(native256))
 
         // Operator > 128 bytes rejected; 128 bytes accepted.
-        let op129 = Data((String(repeating: "b", count: 129) + "\n").utf8)
-        let op128 = Data((String(repeating: "b", count: 128) + "\n").utf8)
+        let op129 = Data((#"{"action":"stop""# + String(repeating: " ", count: 112) + "}\n").utf8)
+        let op128 = Data((#"{"action":"stop""# + String(repeating: " ", count: 111) + "}\n").utf8)
         #expect(!duplex.operatorChannel.send(op129))
         #expect(duplex.operatorChannel.send(op128))
 
@@ -400,7 +403,7 @@ struct SevenDuplexAdapterUnitTests {
         }
 
         // 3. Invalid prefix or empty frame -> malformed (empty line) on both channels.
-        for bad in ["", "N", "O", "n{\"op\":\"stop\"}", "o{\"revision\":0}", "X{\"op\":\"stop\"}"] {
+        for bad in ["", "N", "O", "N {}", "O {}", "n{\"op\":\"stop\"}", "o{\"revision\":0}", "X{\"op\":\"stop\"}"] {
             let raw = FakeRawTransport()
             let duplex = SevenDuplexChannel(transport: raw)
             let nativeStream = try duplex.nativeChannel.launch()
@@ -451,6 +454,38 @@ struct SevenDuplexAdapterUnitTests {
         }
     }
 
+    @Test func operatorCloseBeforeLaunchIsFinal() async {
+        let duplex = SevenDuplexChannel(transport: FakeRawTransport())
+        await duplex.operatorChannel.close()
+        #expect(throws: SevenDuplexError.closed) { _ = try duplex.nativeChannel.launch() }
+    }
+
+    @Test(arguments: [
+        #"{"op":"sessionEnded","generation":1}"#,
+        #"{"op":"launchResult","generation":1,"seq":1,"status":"uncertain","ended":true}"#,
+        #"{"op":"currentResult","generation":1,"seq":1,"status":"pairingRejected","ended":true}"#
+    ])
+    func nativeTerminalPreservesOperatorRecovery(_ terminal: String) async throws {
+        let raw = FakeRawTransport()
+        let duplex = SevenDuplexChannel(transport: raw)
+        _ = try duplex.nativeChannel.launch()
+        #expect(duplex.nativeChannel.send(Data("{\"op\":\"ready\"}\n".utf8)))
+        let stream = try duplex.operatorChannel.launch()
+        #expect(duplex.nativeChannel.send(Data((terminal + "\n").utf8)))
+        await duplex.nativeChannel.close()
+        #expect(raw.closeCount == 0)
+        #expect(duplex.nativeChannel.exitedCleanly)
+        #expect(!duplex.exitedCleanly)
+        #expect(!duplex.operatorChannel.send(OperatorAction.start.line(revision: 1)))
+        #expect(duplex.operatorChannel.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":1}\n".utf8)))
+        let warning = #"{"revision":2,"state":"warning","set":"this"}"#
+        raw.yieldLine("O" + warning)
+        await duplex.operatorChannel.close()
+        #expect(await collectHost(stream) == [.line(Data(warning.utf8)), .closed])
+        #expect(duplex.exitedCleanly)
+        #expect(raw.closeCount == 1)
+    }
+
     @Test func optInLineReaderRejectsTruncatedTrailingLineAtEOF() async {
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
         let reader = LineReader(continuation, limit: SevenDuplexChannel.childLineLimit, rejectTruncated: true)
@@ -467,6 +502,28 @@ struct SevenDuplexAdapterUnitTests {
 
 @Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 struct SevenDuplexEndToEndTests {
+    @Test(arguments: [false, true])
+    func drainFinalOperatorFrameAfterClosingInput(truncated: Bool) async throws {
+        let node = try #require(duplexNode)
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/duplex-final.mjs")
+        let duplex = SevenDuplexChannel(configuration: HostConfiguration(
+            node: URL(fileURLWithPath: node), script: script,
+            environment: ["TRUNCATE": truncated ? "1" : "0"]
+        ))
+        _ = try duplex.nativeChannel.launch()
+        #expect(duplex.nativeChannel.send(Data("{\"op\":\"ready\"}\n".utf8)))
+        let stream = try duplex.operatorChannel.launch()
+        #expect(duplex.nativeChannel.send(Data("{\"op\":\"sessionEnded\",\"generation\":1}\n".utf8)))
+        await duplex.nativeChannel.close()
+        #expect(duplex.operatorChannel.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":1}\n".utf8)))
+        await duplex.operatorChannel.close()
+        let ended = Data(#"{"revision":2,"state":"ended"}"#.utf8)
+        #expect(await collectHost(stream) == [.line(ended), truncated ? .overflow : .closed])
+        #expect(duplex.exitedCleanly == !truncated)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func oneNodeChildDrivesAllSevenFavoritesOverJointDuplexPipe() async throws {
         let node = try #require(duplexNode)
