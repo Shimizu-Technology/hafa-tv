@@ -342,6 +342,10 @@ public final class OperatorSession: ObservableObject {
         if let request = uninvokedRequest {
             sent = host.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":\(request)}\n".utf8))
             uninvokedRequest = nil
+        } else if favorites && machine.event == nil {
+            // Stop is revision-independent. The duplex child needs it to start
+            // native shutdown while stdin is still open, even before idle.
+            sent = host.send(OperatorAction.stop.line(revision: 0))
         } else {
             sent = machine.command(.stop, at: now()).map(host.send) ?? false
         }

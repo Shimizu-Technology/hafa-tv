@@ -156,7 +156,9 @@ line or a stream still open one second after process close fails that check.
 The same offline fixture now also drives `OperatorSession` through Start,
 Match, Jellyfin confirmation, six Relaunch actions and Stop. The test repeats
 Match, Confirm Jellyfin and Relaunch immediately after each accepted press
-and checks that each action runs once.
+and checks that each action runs once. A separate test stops the session
+before the first host event and verifies that both channels close cleanly
+without reading or launching an app.
 The package-only initializer requires an injected channel and launcher and
 refuses all three packaged host entries. The public initializer keeps its
 original behavior.

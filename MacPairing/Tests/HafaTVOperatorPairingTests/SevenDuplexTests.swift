@@ -624,7 +624,7 @@ private struct SevenFavoritesRun {
     private let coordinator: PairingCoordinator
     private let recorder: DuplexPipeRecorder
 
-    init() async throws {
+    init(stopOnBoot: Bool = false) async throws {
         let node = try #require(duplexNode)
         let script = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -634,7 +634,7 @@ private struct SevenFavoritesRun {
         self.configuration = HostConfiguration(
             node: URL(fileURLWithPath: node),
             script: script,
-            environment: [:]
+            environment: stopOnBoot ? ["STOP_ON_BOOT": "1"] : [:]
         )
 
         let (registry, reads) = try buildFullSyntheticRegistry()
@@ -659,11 +659,15 @@ private struct SevenFavoritesRun {
         try await nativeHost.start()
     }
 
-    func checkCompletion() async throws {
-        #expect(await peer.dispatchedLaunches.map(\.0) == NativeApp.allCases)
-        #expect(await peer.reads.count == 12)
-        #expect(await nativeHost.launchRequests == 6)
-        #expect(await nativeHost.readRequests == 12)
+    func checkCompletion(expectedApps: [NativeApp] = NativeApp.allCases) async throws {
+        if expectedApps.isEmpty {
+            let actions = recorder.sentFrames.filter { $0.first == SevenDuplexChannel.operatorPrefix }
+            #expect(actions == [Data("O{\"action\":\"stop\",\"revision\":0}\n".utf8)])
+        }
+        #expect(await peer.dispatchedLaunches.map(\.0) == expectedApps)
+        #expect(await peer.reads.count == expectedApps.count * 2)
+        #expect(await nativeHost.launchRequests == expectedApps.count)
+        #expect(await nativeHost.readRequests == expectedApps.count * 2)
         #expect(await nativeHost.violation == nil)
         #expect(await nativeHost.refusals.isEmpty)
         #expect(await nativeHost.completedCleanly)
@@ -679,6 +683,26 @@ private struct SevenFavoritesRun {
 
 @Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 struct SevenDuplexEndToEndTests {
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func stopBeforeFirstOperatorEventClosesBothChannels() async throws {
+        let run = try await SevenFavoritesRun(stopOnBoot: true)
+        let session = OperatorSession(favoritesConfiguration: run.configuration,
+                                      open: { _ in run.duplex.operatorChannel },
+                                      launch: { Issue.record("Unexpected launcher call"); return .notSent })
+        // No suspension between Start and Stop. Even a buffered idle is still unread.
+        session.perform(.start)
+        #expect(session.phase == .launching)
+        #expect(session.machine.state == nil)
+        #expect(session.allows(.stop))
+        session.perform(.stop)
+        await session.stop()
+        await run.nativeHost.waitUntilStopped()
+        #expect(session.phase == .stopped)
+        #expect(session.notice == .stopped)
+        #expect(!session.cleanupFailed)
+        try await run.checkCompletion(expectedApps: [])
+    }
+
     @Test(arguments: [false, true])
     func drainFinalOperatorFrameAfterClosingInput(truncated: Bool) async throws {
         let node = try #require(duplexNode)

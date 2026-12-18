@@ -125,9 +125,16 @@ try {
   assert.deepEqual(bridgeDone, { violation: null, pairingRejected: false, clean: true })
   assert.deepEqual(duplexDone, { violation: null, clean: true })
   assert.equal(nativeStopSent, true)
-  assert.equal(index, ORDER.length)
-  assert.deepEqual(nativeLaunches, expectedNative)
-  assert(nativeCurrents >= expectedNative.length * 2)
+  if (process.env.STOP_ON_BOOT === '1') {
+    assert.equal(index, 0)
+    assert.equal(nativeCurrents, 0)
+    assert.deepEqual(nativeLaunches, [])
+    assert.equal(record, null)
+  } else {
+    assert.equal(index, ORDER.length)
+    assert.deepEqual(nativeLaunches, expectedNative)
+    assert(nativeCurrents >= expectedNative.length * 2)
+  }
   assert(released && !f.server.listening)
   exitCode = 0
 } finally {
