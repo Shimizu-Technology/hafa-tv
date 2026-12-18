@@ -25,13 +25,17 @@ export function handler(host, tv, trial, report) {
 }
 
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
-export function gridHandler(host, tv, page, report, { jellyfinLocal } = {}) {
+export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false } = {}) {
+  if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
+    throw Error('Combined grid requires a local frontend')
+  }
   const grid = new Map(files)
   // Only explicit local configuration can opt the served page into handoff.
   if (jellyfinLocal !== undefined) {
     if (!isIPv4(jellyfinLocal)) throw Error('Expected the local frontend address')
+    const mode = combinedTrial ? ' data-combined-trial="true"' : ''
     grid.set('/', grid.get('/').replace('<main id="proof-trial">',
-      `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}">`))
+      `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
   grid.set('/proof.cjs', asset('grid.cjs'))
   return serveProof(host, tv, page, report, grid)

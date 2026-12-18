@@ -1,23 +1,73 @@
-// Offline native trial. The Mac fixture owns the verified selection, mappings
-// and transport. No packaged entry supplies this driver or any native IDs.
+// Offline native and combined seven-favorites trial. The Mac fixture owns the
+// verified selection, native mappings and transport. An explicit synthetic
+// frontend fixture may opt into combined mode with Jellyfin handoff; there is
+// no default frontend and no packaged entry supplies native IDs.
 import { simulation } from './supervisor.mjs'
 import { BINDING } from './recovery.mjs'
+import { jellyfinSession } from './jellyfin-session.mjs'
 
-export async function nativeTrial({ origin, store, mac, now = () => performance.now() }) {
-  const selection = mac.snapshot()
+export async function nativeTrial({ origin, store, mac, now = () => performance.now(), frontend }) {
+  let selection
+  try { selection = mac?.snapshot() } catch {}
   const { generation, firmware, binding } = selection ?? {}
   if (!generation || !firmware || selection.authenticated !== true ||
-      typeof binding !== 'string' || !BINDING.test(binding) || binding !== store.binding ||
+      typeof binding !== 'string' || !BINDING.test(binding) || binding !== store?.binding ||
       selection.mappings?.firmware !== firmware || !selection.mappings.services ||
       typeof selection.mappings.services !== 'object' || typeof mac.current !== 'function' ||
       typeof mac.launch !== 'function' || typeof mac.stop !== 'function' ||
       typeof mac.forget !== 'function') throw Error('Verified native selection required')
+
+  // Validate the exact copy passed to jellyfinSession so inherited methods
+  // cannot disappear during spread and select the real network defaults.
+  if (frontend !== undefined) frontend = { ...frontend, launcherOrigin: origin }
+  if (frontend !== undefined &&
+      (typeof frontend?.createFrontend !== 'function' ||
+       typeof frontend.quickConnectEnabled !== 'function' || frontend.review?.signedOutCheck !== undefined)) {
+    throw Error('Explicit synthetic frontend required')
+  }
+
   const mappings = structuredClone(selection.mappings)
-  // A native test cannot navigate to a web destination.
+  // Never adopt a Jellyfin mapping from the native fixture. Only a checked,
+  // ready local frontend enables manual Jellyfin confirmation.
   delete mappings.services.Jellyfin
-  const { operator: op, page } = await simulation({
-    origin, store, now, mappings, observedFirmware: firmware
-  })
+
+  let jelly = null
+  let fixedDestination = null
+
+  if (frontend !== undefined) {
+    jelly = jellyfinSession(frontend)
+    const check = await jelly.start()
+    let fresh
+    try { fresh = mac.snapshot() } catch {}
+    if (fresh?.authenticated !== true || fresh.generation !== generation ||
+        fresh.binding !== binding || fresh.firmware !== firmware) {
+      await Promise.allSettled([jelly.stop(), Promise.resolve().then(() => mac.stop())])
+      throw Error('Verified native selection required')
+    }
+    fixedDestination = check.ok ? jelly.destination() : null
+    if (fixedDestination) {
+      mappings.services.Jellyfin = { manual: true }
+    } else {
+      const reason = typeof check.message === 'string' && check.message.length <= 120
+        ? check.message : 'Local Jellyfin check failed.'
+      mappings.services.Jellyfin = { unavailable: reason }
+    }
+  }
+
+  const combined = Boolean(fixedDestination)
+  const destination = () => combined && jelly.destination() === fixedDestination
+    ? fixedDestination : null
+
+  let op, page
+  try {
+    ({ operator: op, page } = await simulation({
+      origin, store, now, mappings, observedFirmware: firmware
+    }))
+  } catch (error) {
+    await Promise.allSettled([jelly?.stop(), Promise.resolve().then(() => mac.stop())])
+    throw error
+  }
+
   let job, closing, forgetting
 
   function retire() {
@@ -33,7 +83,9 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
       // pending journal durable until that one grant drains, at most 1 s.
       const pending = job?.launch
       const flush = pending ? settleClosingGrant(job.id, pending) : op.stop()
-      closing = Promise.allSettled([flush, Promise.resolve().then(() => mac.stop())])
+      const tasks = [flush, Promise.resolve().then(() => mac.stop())]
+      if (jelly) tasks.push(jelly.stop())
+      closing = Promise.allSettled(tasks)
         .then(results => results.every(r => r.status === 'fulfilled' && r.value !== false) &&
           op.status().storage !== 'failed')
       retire()
@@ -123,7 +175,7 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     }
   }
 
-  async function submit(packet, signal) {
+  async function submit(packet, signal, release) {
     if (!valid() || signal?.aborted) return null
     const source = op.status().session
     const pending = page.submit(packet)
@@ -136,7 +188,24 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
     signal?.addEventListener('abort', disconnect, { once: true })
     try {
       const reply = await pending
-      if (!valid() || !reply || op.status().attempt?.id !== choice.id) return null
+      const live = op.status().attempt
+      if (!valid() || reply?.state !== 'simulated' || !live || live.id !== choice.id || live.sent) return null
+      if (choice.target === 'Jellyfin') {
+        // Jellyfin never touches the native driver. Releasing the signed
+        // handoff response is the possibly sent boundary.
+        const target = destination()
+        if (!target) {
+          await stop()
+          return null
+        }
+        if (signal?.aborted || typeof release !== 'function') {
+          disconnect()
+          return null
+        }
+        const sendHandoff = () => op.simulate(choice.id, null)
+        if (!release({ state: 'jellyfinHandoff', destination: target }, sendHandoff)) disconnect()
+        return null
+      }
       const controller = new AbortController()
       const request = Object.freeze({ generation, attempt: choice.id, signal: controller.signal })
       const task = job = { id: choice.id, controller, request, busy: true }
@@ -158,10 +227,14 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
   }
 
   async function open(action) {
-    if (!valid()) return { ok: false }
+    if (!valid() || (combined && !destination())) return { ok: false }
     if (job) current(job)
     const result = await op[action]()
-    return valid() ? result : { ok: false }
+    if (!valid() || (combined && !destination())) {
+      void stop()
+      return { ok: false }
+    }
+    return result
   }
 
   if (!valid()) {
@@ -171,22 +244,31 @@ export async function nativeTrial({ origin, store, mac, now = () => performance.
   return Object.freeze({
     page: Object.freeze({
       begin() {
-        const start = valid() && page.begin()
+        if (!valid()) return null
+        if (combined) {
+          const jellyfinDestination = destination()
+          if (!jellyfinDestination) return null
+          const start = page.begin()
+          return start ? { ...start, combinedTrial: true, jellyfinDestination } : null
+        }
+        const start = page.begin()
         return start ? { ...start, nativeTrial: true } : null
       },
-      comparison: () => valid() ? page.comparison() : null, submit
+      comparison: () => valid() ? page.comparison() : null,
+      submit
     }),
     operator: Object.freeze({
       start: () => open('start'), relaunch: () => open('relaunch'),
       match: (id, code) => valid() && op.match(id, code),
+      confirmJellyfin: id => valid() && destination() ? op.confirmJellyfin(id) : null,
       acknowledge: async id => valid() && op.acknowledge(id),
       status: () => {
         valid()
         const status = op.status()
         if (job && status.attempt?.id !== job.id) retire()
-        return status
+        return jelly ? { ...status, jellyfin: jelly.status() } : status
       },
-      outcomes: op.outcomes, flush: op.flush, tick, stop,
+      outcomes: op.outcomes, flush: op.flush, tick, stop, exit: stop,
       disconnect: id => { op.disconnect(id); tick() },
       forget
     })

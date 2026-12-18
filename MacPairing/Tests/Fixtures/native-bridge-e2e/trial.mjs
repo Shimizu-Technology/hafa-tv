@@ -7,6 +7,8 @@ import { writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { supervisedJournal } from '../../../../journal.mjs'
 import { createNativeBridge } from '../../../../native-bridge.mjs'
+import { combinedFixture, openGrid, navigateTo, destination } from '../../../../combined-grid.fixture.mjs'
+import { ORDER } from '../../../../destination.mjs'
 import { nativeTrial } from '../../../../native-trial.mjs'
 
 const { HOME, NAME, TV_BINDING, HAFATV_NATIVE_FIRMWARE, HAFATV_NATIVE_BRIDGE_FIXTURE } = process.env
@@ -162,6 +164,37 @@ async function runAdversarial() {
   }
 }
 
+// The same journal, Mac channel and frontend survive all seven page lifetimes.
+async function sevenChoices(trial) {
+  for (const [index, name] of ORDER.entries()) {
+    const { screen, attempt } = await openGrid(trial, { action: index ? 'relaunch' : 'start' })
+    assert.equal(screen.focused, 'Jellyfin')
+    navigateTo(screen, index)
+    screen.press()
+    screen.press()
+    if (!index) {
+      await until(() => screen.navigation.length === 1)
+      assert.deepEqual(screen.navigation, [destination])
+      const handoff = trial.operator.status().attempt
+      assert.equal(handoff.target, 'Jellyfin')
+      assert.equal(trial.operator.confirmJellyfin(handoff.id)?.outcome, 'verified')
+    } else {
+      await until(() => screen.status.includes(name + ' choice received'))
+      assert.deepEqual(screen.navigation, [])
+      await until(() => trial.operator.outcomes().at(-1)?.attempt !== attempt &&
+        trial.operator.outcomes().at(-1)?.target === name)
+    }
+    assert.equal(trial.operator.outcomes().at(-1).outcome, 'verified')
+    assert.equal(trial.operator.status().warning, null)
+    assert(trial.server.listening)
+    screen.hide()
+    trial.operator.disconnect(attempt)
+  }
+  assert(await trial.operator.stop())
+  assert(!trial.server.listening)
+  writeSummary({ mode, count: ORDER.length, cleanStop: true })
+}
+
 async function runTrial() {
   let time = 0
   const store = supervisedJournal(HOME, TV_BINDING)
@@ -175,6 +208,10 @@ async function runTrial() {
       expectedFirmware: HAFATV_NATIVE_FIRMWARE,
       now: () => time
     })
+    if (mode === 'seven') {
+      trial = await combinedFixture({ driver: bridge.mac, origin, disk: store })
+      return await sevenChoices(trial)
+    }
     trial = await nativeTrial({ origin, store, mac: bridge.mac, now: () => time })
     const { operator: op, page } = trial
     const advance = ms => { time += ms; op.tick() }

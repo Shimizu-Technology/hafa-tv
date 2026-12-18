@@ -25,6 +25,7 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
   assert.deepEqual(labels, ORDER, 'served grid must contain the ordered favorites')
   assert.equal((content.match(/<button\b/g) ?? []).length, labels.length, 'served grid has unexpected buttons')
   const elements = { 'proof-trial': { getAttribute: name =>
+    name === 'data-combined-trial' ? attributes.match(/data-combined-trial="([^"]+)"/)?.[1] :
     name === 'data-jellyfin-local' ? attributes.match(/data-jellyfin-local="([^"]+)"/)?.[1] : null } }
   for (const [tag, id] of [['p', 'status'], ['span', 'check'], ['time', 'clock']]) {
     const matches = [...content.matchAll(new RegExp(`<${tag} id="${id}"[^>]*>([^<]*)</${tag}>`, 'g'))]

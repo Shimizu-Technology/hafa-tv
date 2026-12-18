@@ -153,7 +153,14 @@ all six services. The [Mac tests](MacPairing/README.md) also run a separate
 Node child against a synthetic paired TV. Neither packaged operator starts
 this trial. Real app availability and transitions still need a TV check.
 
-The trial reads the current app after recording a signed choice. It skips
+Run `node --test combined-favorites.test.mjs combined-grid.test.mjs` for the
+seven-tile rehearsal. The served HTML and the enrollment reply must both opt
+in. The ordinary Jellyfin page refuses the combined reply. The tests use an
+in-memory frontend, synthetic app IDs and a simulated operator. Jellyfin
+alone can navigate to the fixed local page and needs a separate confirmation.
+The other six tiles never redirect the browser.
+
+For a native choice the trial reads the current app after recording the signed choice. It skips
 an already-open target and refuses an unreadable baseline. For a different
 starting app, the driver receives one service name and an attempt tied to
 the selection. The host checks for a changed, matching readback for up to

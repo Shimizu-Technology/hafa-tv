@@ -89,7 +89,7 @@ private final class BridgeClock: @unchecked Sendable {
 private actor BridgePeer: NativeAppChannel {
     var verifiedFirmware: String? = bridgeFirmware
     func clearFirmware() { verifiedFirmware = nil }
-    nonisolated let nativeApps: VerifiedNativeAppRegistry? = bridgeRegistry
+    nonisolated let nativeApps: VerifiedNativeAppRegistry?
     private var readQueue: [CurrentAppRead]
     private var launchQueue: [LauncherDispatch]
     private var holdRead: Bool
@@ -107,6 +107,7 @@ private actor BridgePeer: NativeAppChannel {
     private(set) var claimFailures = 0
 
     init(
+        registry: VerifiedNativeAppRegistry = bridgeRegistry,
         reads: [CurrentAppRead] = [.reading(.app(bridgeStartApp))],
         launches: [LauncherDispatch] = [.acceptedByTV],
         holdRead: Bool = false,
@@ -116,6 +117,7 @@ private actor BridgePeer: NativeAppChannel {
         onCloseRead: CurrentAppRead = .failed(.cancelled),
         onCloseLaunch: LauncherDispatch = .uncertain
     ) {
+        self.nativeApps = registry
         self.readQueue = reads
         self.launchQueue = launches
         self.holdRead = holdRead
@@ -709,6 +711,7 @@ private final class BridgePipeRecorder: NativeBridgeChannel, @unchecked Sendable
         let incoming = lock.withLock { fromChild }
         let forbidden = [
             bridgeAlpha.stableID,
+            "synthetic-private-",
             bridgeYTLaunch.appID,
             bridgeDisneyLaunch.appID,
             bridgeNetflixLaunch.appID,
@@ -794,6 +797,36 @@ private struct AdversarialBridgeCase: Sendable, CustomTestStringConvertible {
 
 @Suite(.enabled(if: bridgeNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
 private struct NativeBridgeEndToEndTests {
+    @Test(.timeLimit(.minutes(1)))
+    func oneServedGridExercisesAllSevenFavorites() async throws {
+        try await withBridgeHome("seven") { home in
+            var mappings: [NativeApp: VerifiedNativeAppMapping] = [:]
+            var reads: [CurrentAppRead] = []
+            for (index, app) in NativeApp.allCases.enumerated() {
+                let observed = try VizioAppIdentifier(appID: "synthetic-read-\(index)", namespace: 2)
+                mappings[app] = try VerifiedNativeAppMapping(firmware: bridgeFirmware,
+                    launch: VizioAppIdentifier(appID: "synthetic-private-\(index)", namespace: 2),
+                    readback: [observed])
+                reads += [.reading(.app(bridgeStartApp)), .reading(.app(observed))]
+            }
+            let registry = try VerifiedNativeAppRegistry(target: bridgeAlpha, firmware: bridgeFirmware,
+                runtime: [bridgeRuntime], mappings: mappings)
+            let peer = BridgePeer(registry: registry, reads: reads)
+            let coordinator = try await connectedCoordinator(peer: peer, registry: registry)
+            let recorder = BridgePipeRecorder(try makeFixtureConfiguration(home: home, binding: bridgeAlpha.recoveryBinding))
+            let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha, registry: registry,
+                generation: 1, channel: recorder)
+            try await host.start()
+            await host.waitUntilStopped()
+            #expect(await host.completedCleanly)
+            #expect(await peer.dispatchedLaunches.map { $0.0 } == NativeApp.allCases)
+            #expect(await peer.reads.count == reads.count)
+            #expect(try readFixtureSummary(in: home)["count"] as? Int == 7)
+            #expect(try readUnresolvedWarning(in: home) == nil)
+            try recorder.expectNoPrivateLeakAndValidParentWire()
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [
         HappyBridgeCase(mode: "happy-youtube", app: .youtube, readback: bridgeYTReadback),
         HappyBridgeCase(mode: "happy-disney", app: .disneyPlus, readback: bridgeDisneyReadback),
