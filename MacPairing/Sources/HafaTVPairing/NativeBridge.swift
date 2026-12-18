@@ -367,7 +367,7 @@ package final class NativeBridgeLineReader: @unchecked Sendable {
 /// one-use LaunchWindow per attempt, and immediate revocation on Cancel, Stop, EOF, or protocol violation.
 package actor NativeBridgeHost {
     package enum State: Equatable, Sendable {
-        case idle, running, stopped
+        case idle, starting, running, stopped
     }
 
     private struct Baseline {
@@ -389,6 +389,7 @@ package actor NativeBridgeHost {
     }
 
     private enum ShutdownReason {
+        case startupFailed
         case parentStop
         case childStop(seq: Int)
         case eof
@@ -414,6 +415,7 @@ package actor NativeBridgeHost {
     private var lastSeq = 0
     private var baseline: Baseline?
     private var launchedAttempts: Set<String> = []
+    private var connection: UUID?
     private var active: ActiveOperation?
     private var readerTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
@@ -438,31 +440,23 @@ package actor NativeBridgeHost {
 
     package func start() async throws {
         guard state == .idle else { throw PairingFailure.busy }
-        guard (1...NativeBridgeLimits.maxSequence).contains(generation),
-              registry.target == target else {
-            throw PairingFailure.unavailable
-        }
-        guard await coordinator.matchesNativeSelection(registry), state == .idle else { throw PairingFailure.unconfirmed }
-        let readyLine: Data
-        do {
-            readyLine = try NativeBridgeMessage.ready(
-                generation: generation,
-                binding: target.recoveryBinding,
-                registry: registry
-            ).encodedLine()
-        } catch {
-            throw PairingFailure.unavailable
-        }
+        state = .starting
         let stream: AsyncStream<NativeBridgeOutput>
         do {
+            guard (1...NativeBridgeLimits.maxSequence).contains(generation),
+                  registry.target == target else { throw PairingFailure.unavailable }
+            guard let id = await coordinator.nativeConnection(for: registry), state == .starting else {
+                throw PairingFailure.unconfirmed
+            }
+            connection = id
+            let ready = try NativeBridgeMessage.ready(
+                generation: generation, binding: target.recoveryBinding, registry: registry
+            ).encodedLine()
             stream = try channel.launch()
+            guard channel.send(ready) else { throw PairingFailure.unavailable }
         } catch {
-            throw PairingFailure.unavailable
-        }
-        guard channel.send(readyLine) else {
-            await channel.close()
-            await coordinator.stop()
-            throw PairingFailure.unavailable
+            await beginShutdown(reason: .startupFailed)
+            throw error as? PairingFailure ?? .unavailable
         }
         state = .running
         readerTask = Task { [weak self] in
@@ -504,7 +498,7 @@ package actor NativeBridgeHost {
     }
 
     private func dispatch(_ request: NativeBridgeRequest) async {
-        guard state == .running else { return }
+        guard state == .running, let connection else { return }
         switch request {
         case .current(let seq, let gen, let attempt, let ttlMs):
             guard await validateFreshness(seq: seq, generation: gen) else { return }
@@ -521,7 +515,7 @@ package actor NativeBridgeHost {
             let target = target
             let firmware = registry.firmware
             let task = Task { [weak self] in
-                let read = await coordinator.readCurrentApp(on: target, firmware: firmware)
+                let read = await coordinator.readCurrentApp(on: target, firmware: firmware, connection: connection)
                 await self?.finishCurrent(seq: seq, attempt: attempt, deadline: opDeadline, read: read)
             }
             active = ActiveOperation(seq: seq, attempt: attempt, kind: .current, task: task)
@@ -579,14 +573,14 @@ package actor NativeBridgeHost {
             let target = target
             let firmware = registry.firmware
             let task = Task { [weak self] in
-                let result = await coordinator.launchNativeApp(app, on: target, firmware: firmware, window: window)
+                let result = await coordinator.launchNativeApp(app, on: target, firmware: firmware, window: window, connection: connection)
                 await self?.finishLaunch(seq: seq, deadline: opDeadline, result: result)
             }
             active = ActiveOperation(seq: seq, attempt: attempt, kind: .launch(window), task: task)
 
         case .cancel(let seq, let gen, let targetSeq):
             guard await validateFreshness(seq: seq, generation: gen) else { return }
-            guard let op = active, op.seq == targetSeq else { return }
+            guard let op = active, op.seq == targetSeq, !op.task.isCancelled else { return }
             if case .launch(let window) = op.kind, window.cancelBeforeSend() {
                 cancelledBeforeSend += 1
                 sendControl(.launchResult(seq: targetSeq, generation: generation, status: .notSent, ended: false))
@@ -594,8 +588,8 @@ package actor NativeBridgeHost {
             if case .current = op.kind, baseline?.attempt == op.attempt {
                 baseline = nil
             }
+            // Keep the slot until the coordinator reports any terminal outcome.
             op.task.cancel()
-            active = nil
 
         case .stop(let seq, let gen):
             guard await validateFreshness(seq: seq, generation: gen) else { return }
@@ -623,7 +617,12 @@ package actor NativeBridgeHost {
         read: CurrentAppRead
     ) async {
         guard state == .running, active?.seq == seq else { return }
+        let cancelled = active?.task.isCancelled == true
         active = nil
+        if cancelled {
+            if read.endsSession { await beginShutdown(reason: .parentStop) }
+            return
+        }
         let expired = now() >= deadline
         let ended = read.endsSession
 
@@ -664,12 +663,16 @@ package actor NativeBridgeHost {
         result: LauncherDispatch
     ) async {
         guard state == .running, active?.seq == seq else { return }
+        let cancelled = active?.task.isCancelled == true
         active = nil
+        if cancelled {
+            if result.endsSession { await beginShutdown(reason: .parentStop) }
+            return
+        }
         let expired = now() >= deadline
         let effective: LauncherDispatch
         if expired, result == .acceptedByTV {
             effective = .uncertain
-            await coordinator.stop()
         } else {
             effective = result
         }
@@ -711,7 +714,7 @@ package actor NativeBridgeHost {
 
         let pending = active
         active = nil
-        if case .launch(let window) = pending?.kind, window.cancelBeforeSend() {
+        if case .launch(let window) = pending?.kind, pending?.task.isCancelled == false, window.cancelBeforeSend() {
             cancelledBeforeSend += 1
             if let pending, case .parentStop = reason {
                 // Return the exact revocation proof before closing the session.
@@ -727,8 +730,9 @@ package actor NativeBridgeHost {
         let coordinator = coordinator
         let channel = channel
         let generation = generation
+        let connection = connection
         let task = Task { [weak self] in
-            await coordinator.stop()
+            if let connection { await coordinator.stop(connection: connection) }
             // The coordinator bounds cancellation. A late callback has no active sequence.
             if case .childStop(let seq) = reason {
                 await self?.sendControl(.stopped(seq: seq, generation: generation))

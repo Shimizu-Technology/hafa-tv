@@ -87,6 +87,8 @@ private final class BridgeClock: @unchecked Sendable {
 }
 
 private actor BridgePeer: NativeAppChannel {
+    var verifiedFirmware: String? = bridgeFirmware
+    func clearFirmware() { verifiedFirmware = nil }
     nonisolated let nativeApps: VerifiedNativeAppRegistry? = bridgeRegistry
     private var readQueue: [CurrentAppRead]
     private var launchQueue: [LauncherDispatch]
@@ -186,6 +188,8 @@ private final class FakeBridgeChannel: NativeBridgeChannel, @unchecked Sendable 
     private var continuation: AsyncStream<NativeBridgeOutput>.Continuation?
     private var sentLines: [Data] = []
     private var isClosed = false
+    private let refuseReady: Bool
+    init(refuseReady: Bool = false) { self.refuseReady = refuseReady }
 
     var exitedCleanly: Bool { lock.withLock { isClosed } }
     var sent: [Data] { lock.withLock { sentLines } }
@@ -198,7 +202,7 @@ private final class FakeBridgeChannel: NativeBridgeChannel, @unchecked Sendable 
 
     func send(_ line: Data) -> Bool {
         lock.withLock {
-            guard !isClosed else { return false }
+            guard !isClosed, !refuseReady else { return false }
             sentLines.append(line)
             return true
         }
@@ -351,6 +355,61 @@ struct NativeBridgeProtocolTests {
 }
 
 struct NativeBridgeHostUnitTests {
+    @Test(arguments: [true, false])
+    func failedStartupFinishesWithoutAdvertisingTiles(missingFirmware: Bool) async throws {
+        let peer = BridgePeer()
+        let coordinator = try await connectedCoordinator(peer: peer)
+        if missingFirmware { await peer.clearFirmware() }
+        let channel = FakeBridgeChannel(refuseReady: !missingFirmware)
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        await #expect(throws: PairingFailure.self) { try await host.start() }
+        #expect(await host.state == .stopped)
+        await host.waitUntilStopped()
+        #expect(channel.sent.isEmpty)
+        #expect(await coordinator.isConnected == missingFirmware)
+        await coordinator.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func oldBridgeCannotReadLaunchOrStopReplacement(launch: Bool) async throws {
+        let coordinator = try await connectedCoordinator(peer: BridgePeer())
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { channel.sent.count == 2 })
+        await coordinator.stop()
+        let replacement = BridgePeer()
+        try await coordinator.resume(selected: bridgeAlpha, peer: replacement)
+        channel.sendChildJSON(launch
+            ? #"{"op":"launch","seq":2,"generation":1,"attempt":"a","app":"YouTube","ttlMs":10000}"#
+            : #"{"op":"current","seq":2,"generation":1,"attempt":"b","ttlMs":10000}"#)
+        #expect(await eventually { channel.exitedCleanly })
+        await host.stop()
+        #expect(await replacement.reads.isEmpty)
+        #expect(await replacement.dispatchedLaunches.isEmpty)
+        #expect(await coordinator.isConnected)
+        await coordinator.stop()
+    }
+
+    @Test func cancelledReadStillEndsBridgeOnPairingRejection() async throws {
+        let peer = BridgePeer(holdRead: true, onCloseRead: .pairingRejected)
+        let coordinator = try await connectedCoordinator(peer: peer)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { await peer.holdingRead })
+        channel.sendChildJSON(#"{"op":"cancel","seq":2,"generation":1,"targetSeq":1}"#)
+        #expect(await eventually { channel.exitedCleanly })
+        #expect(try channel.decodedSent().last?["op"] as? String == "sessionEnded")
+        #expect(await !coordinator.isConnected)
+        await host.stop()
+    }
+
     @Test func parentRefusesAlreadyOpenTargetEvenIfChildRequestsLaunch() async throws {
         let peer = BridgePeer(reads: [.reading(.app(bridgeYTReadback))], launches: [.acceptedByTV])
         let coordinator = try await connectedCoordinator(peer: peer, store: BridgeStore())

@@ -16,6 +16,11 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
     }
 
     private let transport: any VizioTransport
+    var verifiedFirmware: String? {
+        guard case .authorized(_, _, let firmware) = state else { return nil }
+        return firmware
+    }
+
     nonisolated let nativeApps: VerifiedNativeAppRegistry?
     private let leaf: Data
     private var state: State = .fresh

@@ -152,6 +152,7 @@ private func authorizedNative(
 }
 
 private actor NativePeer: LauncherChannel, NativeAppChannel {
+    var verifiedFirmware: String? { nativeApps?.firmware }
     nonisolated let nativeApps: VerifiedNativeAppRegistry? = registry
     private var readResults: [CurrentAppRead]
     private var launchResults: [LauncherDispatch]
@@ -478,6 +479,7 @@ struct NativeAppChannelTests {
         ]
         for replies in badCases {
             let (channel, pad) = try await authorizedNative(exchange: replies, dispatch: [.reply(success)])
+            #expect(await channel.verifiedFirmware == nil)
             #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unavailable))
             #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
                                                   window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))

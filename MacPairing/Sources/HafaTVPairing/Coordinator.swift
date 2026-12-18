@@ -19,9 +19,19 @@ public actor PairingCoordinator {
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
 
-    func matchesNativeSelection(_ registry: VerifiedNativeAppRegistry) -> Bool {
-        connected && selected == registry.target && nativeApps == registry &&
-            (channel as? any NativeAppChannel)?.nativeApps == registry
+    // A new pairing or resume on the same TV is still a different connection.
+    private var connection: UUID?
+
+    func nativeConnection(for registry: VerifiedNativeAppRegistry) async -> UUID? {
+        guard let id = connection, selected == registry.target, nativeApps == registry,
+              let peer = channel as? any NativeAppChannel, peer.nativeApps == registry,
+              await peer.verifiedFirmware == registry.firmware, connection == id else { return nil }
+        return id
+    }
+
+    func stop(connection id: UUID) async {
+        guard connection == id else { return }
+        await stop()
     }
 
     public init() { store = MacKeychain(); launcher = nil; nativeApps = nil }
@@ -65,6 +75,7 @@ public actor PairingCoordinator {
             guard target == observed else { throw PairingFailure.reconfirmDevice }
             try await body()
             try check()
+            connection = UUID()
             connected = true
             selected = target
         } catch {
@@ -203,7 +214,8 @@ public actor PairingCoordinator {
     /// Reads the current Vizio app on the bound TV for the exact verified firmware.
     /// Serialized under the same coordinator ownership as pairing and launches.
     /// Node owns baseline and transition verification; this returns only a typed read.
-    package func readCurrentApp(on selected: Target, firmware: String) async -> CurrentAppRead {
+    package func readCurrentApp(on selected: Target, firmware: String, connection id: UUID? = nil) async -> CurrentAppRead {
+        if let id, connection != id { return .failed(.unconfirmed) }
         guard let nativeApps, nativeApps.firmware == firmware else { return .failed(.unavailable) }
         guard !closing, !working else { return .failed(.busy) }
         guard connected, let peer = channel, let bound = self.selected else { return .failed(.unconfirmed) }
@@ -245,8 +257,10 @@ public actor PairingCoordinator {
         _ app: NativeApp,
         on selected: Target,
         firmware: String,
-        window: LaunchWindow
+        window: LaunchWindow,
+        connection id: UUID? = nil
     ) async -> LauncherDispatch {
+        if let id, connection != id { return .notSent(.unconfirmed) }
         guard let nativeApps,
               nativeApps.firmware == firmware,
               nativeApps.launchBody(for: app) != nil else {
@@ -274,6 +288,7 @@ public actor PairingCoordinator {
         closing = true
         channel = nil
         selected = nil
+        connection = nil
         connected = false
         Task {
             await peer.close()
