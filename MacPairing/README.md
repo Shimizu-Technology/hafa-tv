@@ -104,3 +104,9 @@ name and both LAN addresses must match the review. The verified selection
 supplies TV. Both stages use the same account's Supervised journal. Update both signed builds before switching between them. Older builds do not enforce TV ownership. The app derives a separate recovery digest from the verified TV's stable identity. Only that TV can acknowledge its warning, even after Forget, a restart or an address change. If a legacy warning has no identity, acknowledge only after personally identifying and checking the original TV. If that is impossible, leave the warning in place. Do not delete or move the journal. The other six tiles stay unavailable.
 
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing` for the private-pipe journey. The child uses a synthetic viewer, in-memory listeners and disposable storage. It does not exercise the Vizio, the installed signature, or actual sign-in or playback.
+
+## Native favorites under development
+
+The package has an optional native app registry. Neither signed operator supplies one. Without it, the transport rejects current-app reads and native launches. A registry is scoped to one verified target and firmware. The firmware reported at identification and validation must agree. Missing or malformed versions leave native controls unavailable without disabling the fixed launcher.
+
+The channel accepts only registered service names and encodes a fixed empty message. Current-app readings with a nonempty message cannot prove a transition. The Swift tests use synthetic identities, transport responses and stores. The separate Node trial exercises signed choices against a simulated Mac. The private bridge between those two pieces, signed packaging, on-set firmware and message compatibility, and individual service mappings remain open.

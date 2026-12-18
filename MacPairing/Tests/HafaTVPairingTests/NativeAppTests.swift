@@ -1,0 +1,698 @@
+import Foundation
+import Testing
+@testable import HafaTVPairing
+
+// Synthetic names, identities, firmware strings and app identifiers only. Nothing opens a socket.
+private let fixed = try! FixedLauncher(host: "launcher.example.invalid")
+private let firmware = "synthetic-fw-1"
+private let otherFirmware = "synthetic-fw-2"
+private let runtimeApp = try! VizioAppIdentifier(appID: "synthetic-runtime", namespace: 4)
+private let ytLaunch = try! VizioAppIdentifier(appID: "synthetic-yt-launch", namespace: 2)
+private let ytReadback = try! VizioAppIdentifier(appID: "synthetic-yt-read", namespace: 2)
+private let disneyLaunch = try! VizioAppIdentifier(appID: "synthetic-disney", namespace: 2)
+private let netflixLaunch = try! VizioAppIdentifier(appID: "synthetic-netflix", namespace: 3)
+private let startingApp = try! VizioAppIdentifier(appID: "synthetic-start", namespace: 2)
+
+private let registry = try! VerifiedNativeAppRegistry(target: alpha,
+    firmware: firmware,
+    runtime: [runtimeApp],
+    mappings: [
+        .youtube: try! VerifiedNativeAppMapping(firmware: firmware, launch: ytLaunch, readback: [ytReadback]),
+        .disneyPlus: try! VerifiedNativeAppMapping(firmware: firmware, launch: disneyLaunch, readback: [disneyLaunch]),
+        .netflix: try! VerifiedNativeAppMapping(firmware: firmware, launch: netflixLaunch, readback: [netflixLaunch])
+    ]
+)
+
+private let canonicalYouTube = #"{"VALUE":{"APP_ID":"synthetic-yt-launch","MESSAGE":"","NAME_SPACE":2}}"#
+private let canonicalUnregistered = #"{"VALUE":{"APP_ID":"synthetic-other","MESSAGE":"","NAME_SPACE":2}}"#
+private let deviceInfoWithFW = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-1","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-A"}}}}"#
+private let deviceInfoWithoutFW = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-A"}}}}"#
+private let deviceInfoOtherFW = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-2","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-A"}}}}"#
+private let currentStartReply = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":""}}}"#
+private let currentYouTubeReply = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-yt-read","NAME_SPACE":2,"MESSAGE":null}}}"#
+private let success = #"{"STATUS":{"RESULT":"SUCCESS"}}"#
+private let failed = #"{"STATUS":{"RESULT":"FAILED"}}"#
+private let denied = #"{"STATUS":{"RESULT":"PAIRING_DENIED"}}"#
+
+private let alpha = try! Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 7, count: 32))
+private let beta = try! Target(stableID: "synthetic-B", model: "V655-G9", leafSHA256: alpha.leafSHA256)
+private let token = try! PairingToken(bytes: Data("synthetic-token".utf8))
+private let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
+
+private func eventually(_ condition: @Sendable () async -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(2)
+    while !(await condition()) {
+        guard ContinuousClock.now < end else { throw PairingFailure.unavailable }
+        await Task.yield()
+    }
+}
+
+private enum NativeStep: Sendable {
+    case reply(String)
+    case fail(any Error)
+    case hold(String)
+    case completedAtStop(String, Int, Bool, Int?)
+}
+
+private actor NativePad: LaunchTransport {
+    nonisolated let leafSHA256 = alpha.leafSHA256
+    private var exchangeSteps: [NativeStep]
+    private var dispatchSteps: [NativeStep]
+    private var released = false
+    private var closed = false
+    private(set) var holding = false
+    private(set) var exchanged: [VizioRequest] = []
+    private(set) var dispatched: [VizioRequest] = []
+    private(set) var closes = 0
+
+    init(
+        exchange: [NativeStep] = [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW)],
+        dispatch: [NativeStep] = []
+    ) {
+        self.exchangeSteps = exchange
+        self.dispatchSteps = dispatch
+    }
+
+    func exchange(_ request: VizioRequest) async throws -> Data {
+        exchanged.append(request)
+        guard !exchangeSteps.isEmpty else { throw URLError(.timedOut) }
+        return try await run(exchangeSteps.removeFirst(), request: request, isDispatch: false)
+    }
+
+    func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard window.claim() else { throw PairingFailure.unavailable }
+        dispatched.append(request)
+        guard !dispatchSteps.isEmpty else { throw URLError(.timedOut) }
+        return try await run(dispatchSteps.removeFirst(), request: request, isDispatch: true)
+    }
+
+    private func run(_ step: NativeStep, request: VizioRequest, isDispatch: Bool) async throws -> Data {
+        switch step {
+        case .reply(let reply):
+            return Data(reply.utf8)
+        case .fail(let error):
+            throw error
+        case .completedAtStop(let reply, let code, let cancelled, let length):
+            let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256, nativeApps: registry)
+            let transport = PinnedTransport(endpoint)
+            let urlRequest = try endpoint.build(request)
+            let response = HTTPURLResponse(
+                url: urlRequest.url!,
+                statusCode: code,
+                httpVersion: nil,
+                headerFields: length.map { ["Content-Length": String($0)] }
+            )!
+            let (bytes, writer) = AsyncThrowingStream<UInt8, Error>.makeStream()
+            for byte in reply.utf8 { writer.yield(byte) }
+            holding = true
+            try await eventually { await self.closed }
+            await transport.close()
+            writer.finish(throwing: cancelled ? URLError(.cancelled) : nil)
+            do { return try await transport.collect(bytes, response: response, request: urlRequest) }
+            catch { throw isDispatch ? (DispatchUncertain() as any Error) : PairingFailure.unavailable }
+        case .hold(let reply):
+            holding = true
+            let end = ContinuousClock.now + .seconds(2)
+            while !released, !closed, !Task.isCancelled, ContinuousClock.now < end { await Task.yield() }
+            holding = false
+            guard released, !closed, !Task.isCancelled else { throw URLError(.cancelled) }
+            return Data(reply.utf8)
+        }
+    }
+
+    func release() { released = true }
+    func close() { closed = true; closes += 1 }
+}
+
+private actor PlainFirmwareTransport: VizioTransport {
+    nonisolated let leafSHA256 = alpha.leafSHA256
+    private var replies = [deviceInfoWithFW, deviceInfoWithFW]
+    func exchange(_ request: VizioRequest) throws -> Data { Data(replies.removeFirst().utf8) }
+    func close() {}
+}
+
+private func authorizedNative(
+    exchange: [NativeStep] = [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW)],
+    dispatch: [NativeStep] = [],
+    nativeApps: VerifiedNativeAppRegistry? = registry
+) async throws -> (VizioChannel, NativePad) {
+    let pad = NativePad(exchange: exchange, dispatch: dispatch)
+    let channel = VizioChannel(transport: pad, nativeApps: nativeApps)
+    let target = try await channel.identity()
+    #expect(target == alpha)
+    #expect(try await channel.validate(token: token, boundTo: alpha) == .accepted)
+    return (channel, pad)
+}
+
+private actor NativePeer: LauncherChannel, NativeAppChannel {
+    private var readResults: [CurrentAppRead]
+    private var launchResults: [LauncherDispatch]
+    private var holdRead: Bool
+    private var holdLaunch: Bool
+    private let onCloseRead: CurrentAppRead
+    private let onCloseLaunch: LauncherDispatch
+    private(set) var holding = false
+    private(set) var closed = false
+    private(set) var reads: [(Target, String)] = []
+    private(set) var launches: [(NativeApp, Target, String)] = []
+    private(set) var fixedLaunches: [FixedLauncher] = []
+
+    init(
+        reads: [CurrentAppRead] = [],
+        launches: [LauncherDispatch] = [],
+        holdRead: Bool = false,
+        holdLaunch: Bool = false,
+        onCloseRead: CurrentAppRead = .failed(.cancelled),
+        onCloseLaunch: LauncherDispatch = .uncertain
+    ) {
+        self.readResults = reads
+        self.launchResults = launches
+        self.holdRead = holdRead
+        self.holdLaunch = holdLaunch
+        self.onCloseRead = onCloseRead
+        self.onCloseLaunch = onCloseLaunch
+    }
+
+    func identity() -> Target { alpha }
+    func requestPIN(clientID: UUID, name: String, boundTo: Target) {}
+    func pair(pin: PIN, boundTo: Target) -> PairingToken { token }
+    func validate(token: PairingToken, boundTo: Target) -> Validation { .accepted }
+    func close() { closed = true }
+    func release() { holdRead = false; holdLaunch = false }
+
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        guard window.claim() else { return .notSent(.unavailable) }
+        fixedLaunches.append(launcher)
+        return .acceptedByTV
+    }
+
+    func readCurrentApp(boundTo target: Target, firmware: String) async -> CurrentAppRead {
+        reads.append((target, firmware))
+        if holdRead {
+            holding = true
+            let end = ContinuousClock.now + .seconds(2)
+            while holdRead, !closed, ContinuousClock.now < end { await Task.yield() }
+            holding = false
+            if closed { return onCloseRead }
+        }
+        return readResults.isEmpty ? .reading(.app(startingApp)) : readResults.removeFirst()
+    }
+
+    func launchNativeApp(
+        _ app: NativeApp,
+        boundTo target: Target,
+        firmware: String,
+        window: LaunchWindow
+    ) async -> LauncherDispatch {
+        guard window.claim() else { return .notSent(.unavailable) }
+        launches.append((app, target, firmware))
+        if holdLaunch {
+            holding = true
+            let end = ContinuousClock.now + .seconds(2)
+            while holdLaunch, !closed, ContinuousClock.now < end { await Task.yield() }
+            holding = false
+            if closed { return onCloseLaunch }
+        }
+        return launchResults.isEmpty ? .acceptedByTV : launchResults.removeFirst()
+    }
+}
+
+private func connectedNative(
+    _ peer: NativePeer,
+    store: Memory = Memory(),
+    launcher: FixedLauncher? = fixed,
+    nativeApps: VerifiedNativeAppRegistry? = registry
+) async throws -> PairingCoordinator {
+    let coordinator = PairingCoordinator(store: store, launcher: launcher, nativeApps: nativeApps)
+    try await coordinator.pair(selected: alpha, confirmed: true, peer: peer) { try PIN("0000") }
+    #expect(await coordinator.isConnected)
+    return coordinator
+}
+
+struct NativeAppRegistryTests {
+    @Test func closedSixCaseEnumMatchesSpecOrderAndExcludesJellyfin() {
+        #expect(NativeApp.allCases == [.youtube, .disneyPlus, .netflix, .hulu, .spotify, .peacock])
+        #expect(NativeApp.allCases.map(\.rawValue) == ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"])
+        #expect(NativeApp(rawValue: "Jellyfin") == nil)
+    }
+
+    @Test func identifierAndRegistryValidationFailClosed() throws {
+        for badID in ["", "bad id", "https://example.invalid", "a/b", String(repeating: "a", count: 65)] {
+            #expect(throws: PairingFailure.unavailable) { try VizioAppIdentifier(appID: badID, namespace: 2) }
+        }
+        for badSpace in [-1, 100, 999] {
+            #expect(throws: PairingFailure.unavailable) { try VizioAppIdentifier(appID: "ok", namespace: badSpace) }
+        }
+        // Invalid or empty runtime, stale mapping firmware, duplicate readback, collisions with runtime/fixed/other services.
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: "bad fw", runtime: [runtimeApp], mappings: [:])
+        }
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: [], mappings: [:])
+        }
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: [runtimeApp, runtimeApp], mappings: [:])
+        }
+        let stale = try VerifiedNativeAppMapping(firmware: otherFirmware, launch: ytLaunch, readback: [ytReadback])
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: [runtimeApp], mappings: [.youtube: stale])
+        }
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppMapping(firmware: firmware, launch: ytLaunch, readback: [])
+        }
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppMapping(firmware: firmware, launch: ytLaunch, readback: [ytReadback, ytReadback])
+        }
+        let runtimeCollision = try VerifiedNativeAppMapping(firmware: firmware, launch: runtimeApp, readback: [ytReadback])
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: [runtimeApp], mappings: [.youtube: runtimeCollision])
+        }
+        let fixedCollision = try VerifiedNativeAppMapping(
+            firmware: firmware,
+            launch: try VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace),
+            readback: [ytReadback]
+        )
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: [runtimeApp], mappings: [.youtube: fixedCollision])
+        }
+        let crossCollision = try VerifiedNativeAppMapping(firmware: firmware, launch: disneyLaunch, readback: [ytReadback])
+        #expect(throws: PairingFailure.unavailable) {
+            try VerifiedNativeAppRegistry(target: alpha,
+                firmware: firmware,
+                runtime: [runtimeApp],
+                mappings: [
+                    .youtube: try VerifiedNativeAppMapping(firmware: firmware, launch: ytLaunch, readback: [ytReadback]),
+                    .disneyPlus: crossCollision
+                ]
+            )
+        }
+        // Empty and partial registries are valid; omitted apps remain unmapped.
+        let empty = try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: [runtimeApp], mappings: [:])
+        #expect(empty.launchBody(for: .youtube) == nil)
+        #expect(registry.launchBody(for: .hulu) == nil)
+        #expect(registry.launchBody(for: .spotify) == nil)
+        #expect(registry.launchBody(for: .peacock) == nil)
+        // PrivateValue redaction
+        for value: any PrivateValue in [runtimeApp, registry, CurrentAppReading.app(ytReadback)] {
+            #expect(String(reflecting: value) == "[private]")
+            #expect(Mirror(reflecting: value).children.isEmpty)
+        }
+    }
+
+    @Test func launchBodyUsesEmptyMessageOnlyAndRejectsUnregisteredCanonicalShapes() throws {
+        let body = try #require(registry.launchBody(for: .youtube))
+        #expect(String(decoding: body, as: UTF8.self) == canonicalYouTube)
+        #expect(registry.acceptsLaunchBody(body))
+        for rejected in [
+            canonicalUnregistered,
+            canonicalYouTube.replacingOccurrences(of: #""MESSAGE":"""#, with: #""MESSAGE":"https://example.invalid/""#),
+            canonicalYouTube.replacingOccurrences(of: #""MESSAGE":"""#, with: #""MESSAGE":null"#),
+            canonicalYouTube.replacingOccurrences(of: #""NAME_SPACE":2"#, with: #""NAME_SPACE":2,"EXTRA":1"#),
+            canonicalYouTube.replacingOccurrences(of: ",", with: ", "),
+            String(decoding: try fixed.body(), as: UTF8.self)
+        ] {
+            #expect(!registry.acceptsLaunchBody(Data(rejected.utf8)))
+        }
+    }
+
+    @Test func currentAppDecodingDropsNonemptyMessagesAndMalformedPayloads() {
+        #expect(NativeAppLaunch.decodeCurrentApp(Data(currentStartReply.utf8)) == .app(startingApp))
+        #expect(NativeAppLaunch.decodeCurrentApp(Data(currentYouTubeReply.utf8)) == .app(ytReadback))
+        let noMessage = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2}}}"#
+        #expect(NativeAppLaunch.decodeCurrentApp(Data(noMessage.utf8)) == .app(startingApp))
+        for empty in [
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":null}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{}}}"#
+        ] {
+            #expect(NativeAppLaunch.decodeCurrentApp(Data(empty.utf8)) == .none)
+        }
+        for unknown in [
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":"https://example.invalid/"}}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":123}}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":true,"MESSAGE":""}}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":100,"MESSAGE":""}}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"bad id","NAME_SPACE":2,"MESSAGE":""}}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":"unexpected"}}"#
+        ] {
+            #expect(NativeAppLaunch.decodeCurrentApp(Data(unknown.utf8)) == .unknown)
+        }
+    }
+}
+
+struct NativeAppTransportTests {
+    @Test func defaultEndpointRefusesNativeCurrentAppAndArbitraryCanonicalPUT() throws {
+        let defaultEndpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
+        // Fixed launcher stays accepted on default endpoint.
+        let fixedRequest = try defaultEndpoint.build(.init(path: FixedLauncher.path, body: try fixed.body(), token: token))
+        #expect(fixedRequest.httpMethod == "PUT")
+        // Default endpoint refuses /app/current GET and refuses native PUT even with canonical shape.
+        for input in [
+            VizioRequest(path: NativeAppLaunch.currentAppPath, body: nil, token: token),
+            VizioRequest(path: FixedLauncher.path, body: Data(canonicalYouTube.utf8), token: token),
+            VizioRequest(path: FixedLauncher.path, body: Data(canonicalUnregistered.utf8), token: token)
+        ] {
+            #expect(throws: PairingFailure.unavailable) { try defaultEndpoint.build(input) }
+        }
+    }
+
+    @Test func configuredEndpointAllowsOnlyVerifiedNativePUTAndAuthenticatedCurrentAppGET() throws {
+        let endpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256, nativeApps: registry)
+        let get = try endpoint.build(.init(path: NativeAppLaunch.currentAppPath, body: nil, token: token))
+        #expect(get.httpMethod == "GET")
+        #expect(get.url?.path == "/app/current")
+        #expect(get.value(forHTTPHeaderField: "AUTH") == "synthetic-token")
+        #expect(get.value(forHTTPHeaderField: "Content-Type") == nil)
+
+        let put = try endpoint.build(.init(path: FixedLauncher.path, body: Data(canonicalYouTube.utf8), token: token))
+        #expect(put.httpMethod == "PUT")
+        #expect(put.url?.path == "/app/launch")
+        #expect(put.httpBody == Data(canonicalYouTube.utf8))
+        #expect(put.value(forHTTPHeaderField: "AUTH") == "synthetic-token")
+        #expect(put.value(forHTTPHeaderField: "Content-Type") == "application/json")
+
+        // Fixed launcher remains accepted too.
+        _ = try endpoint.build(.init(path: FixedLauncher.path, body: try fixed.body(), token: token))
+
+        for bad in [
+            VizioRequest(path: NativeAppLaunch.currentAppPath, body: nil, token: nil),
+            VizioRequest(path: NativeAppLaunch.currentAppPath, body: Data("{}".utf8), token: token),
+            VizioRequest(path: FixedLauncher.path, body: Data(canonicalYouTube.utf8), token: nil),
+            VizioRequest(path: FixedLauncher.path, body: Data(canonicalUnregistered.utf8), token: token)
+        ] {
+            #expect(throws: PairingFailure.unavailable) { try endpoint.build(bad) }
+        }
+    }
+
+    @Test func pinnedTransportKeepsNativePUTOffExchangeAndCurrentAppOffDispatch() async throws {
+        let transport = PinnedTransport(try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256, nativeApps: registry))
+        let put = VizioRequest(path: FixedLauncher.path, body: Data(canonicalYouTube.utf8), token: token)
+        let get = VizioRequest(path: NativeAppLaunch.currentAppPath, body: nil, token: token)
+        await #expect(throws: PairingFailure.unavailable) { try await transport.exchange(put) }
+        await #expect(throws: PairingFailure.unavailable) {
+            try await transport.dispatch(get, window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        await #expect(throws: PairingFailure.unavailable) {
+            try await transport.dispatch(.init(path: FixedLauncher.path, body: Data(canonicalUnregistered.utf8), token: token),
+                                         window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        await transport.close()
+        await #expect(throws: PairingFailure.cancelled) { try await transport.exchange(get) }
+        await #expect(throws: PairingFailure.cancelled) {
+            try await transport.dispatch(put, window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+    }
+}
+
+struct NativeAppChannelTests {
+    @Test func anotherTVWithSamePinAndFirmwareCannotUseThisRegistry() async throws {
+        let other = try VerifiedNativeAppRegistry(target: beta, firmware: firmware,
+            runtime: registry.runtime, mappings: registry.mappings)
+        let (channel, pad) = try await authorizedNative(nativeApps: other)
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unavailable))
+        #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+            window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await pad.exchanged.count == 2)
+        #expect(await pad.dispatched.isEmpty)
+    }
+
+    @Test func defaultChannelRefusesNativeReadAndWriteWhileFixedLauncherWorks() async throws {
+        let (channel, pad) = try await authorizedNative(dispatch: [.reply(success)], nativeApps: nil)
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unavailable))
+        #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha,
+                                           window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
+        #expect(await pad.exchanged.map(\.path) == ["/state/device/deviceinfo", "/state/device/deviceinfo"])
+        #expect(await pad.dispatched.count == 1)
+    }
+
+    @Test func requiresExactVerifiedFirmwareAcrossIdentityAndValidate() async throws {
+        let numeric = deviceInfoWithFW.replacingOccurrences(of: #""synthetic-fw-1""#, with: "123")
+        let badCases: [[NativeStep]] = [
+            [.reply(numeric), .reply(numeric)],
+            [.reply(deviceInfoWithoutFW), .reply(deviceInfoWithoutFW)],
+            [.reply(deviceInfoWithFW), .reply(deviceInfoOtherFW)],
+            [.reply(deviceInfoWithoutFW), .reply(deviceInfoWithFW)],
+            [.reply(deviceInfoWithFW.replacingOccurrences(of: #""VERSION":"synthetic-fw-1""#,
+                                                          with: #""VERSION":"bad fw""#)),
+             .reply(deviceInfoWithFW.replacingOccurrences(of: #""VERSION":"synthetic-fw-1""#,
+                                                          with: #""VERSION":"bad fw""#))]
+        ]
+        for replies in badCases {
+            let (channel, pad) = try await authorizedNative(exchange: replies, dispatch: [.reply(success)])
+            #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unavailable))
+            #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+            // Fixed launcher does not require native firmware mapping.
+            #expect(await channel.openLauncher(fixed, boundTo: alpha,
+                                               window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
+            #expect(await pad.dispatched.count == 1)
+        }
+    }
+
+    @Test func baselineReadNativeWriteAndReadbackKeepAuthorizedSession() async throws {
+        let (channel, pad) = try await authorizedNative(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW),
+                       .reply(currentStartReply), .reply(currentYouTubeReply)],
+            dispatch: [.reply(success)]
+        )
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .reading(.app(startingApp)))
+        #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .reading(.app(ytReadback)))
+        #expect(await pad.exchanged.map(\.path) == [
+            "/state/device/deviceinfo", "/state/device/deviceinfo", "/app/current", "/app/current"
+        ])
+        let sent = await pad.dispatched
+        try #require(sent.count == 1)
+        #expect(sent[0].path == "/app/launch")
+        #expect(sent[0].body.map { String(decoding: $0, as: UTF8.self) } == canonicalYouTube)
+        #expect(sent[0].token?.bytes == token.bytes)
+    }
+
+    @Test func refusesWrongTargetWrongFirmwareUnmappedAppAndNonLaunchTransport() async throws {
+        let (channel, pad) = try await authorizedNative(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW)],
+            dispatch: [.reply(success)]
+        )
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: otherFirmware) == .failed(.unavailable))
+        #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: otherFirmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await channel.launchNativeApp(.hulu, boundTo: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await channel.launchNativeApp(.youtube, boundTo: beta, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.reconfirmDevice))
+        // Target mismatch spent the session.
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unconfirmed))
+        #expect(await pad.dispatched.isEmpty)
+
+        let plain = VizioChannel(transport: PlainFirmwareTransport(), nativeApps: registry)
+        let target = try await plain.identity()
+        #expect(try await plain.validate(token: token, boundTo: target) == .accepted)
+        #expect(await plain.launchNativeApp(.youtube, boundTo: target, firmware: firmware,
+                                            window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+    }
+
+    @Test func rejectionRotationAndUncertainRepliesSpendTheChannel() async throws {
+        // Rejection and rotation on GET /app/current
+        let (deniedGet, _) = try await authorizedNative(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW), .reply(denied)]
+        )
+        #expect(await deniedGet.readCurrentApp(boundTo: alpha, firmware: firmware) == .pairingRejected)
+        #expect(await deniedGet.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unconfirmed))
+
+        let (rotatedGet, _) = try await authorizedNative(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW), .fail(PairingFailure.reconfirmDevice)]
+        )
+        #expect(await rotatedGet.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.reconfirmDevice))
+        #expect(await rotatedGet.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.unconfirmed))
+
+        // Rejection, rotation, and uncertain replies on PUT /app/launch
+        let cases: [(NativeStep, LauncherDispatch)] = [
+            (.fail(URLError(.timedOut)), .uncertain),
+            (.fail(DispatchUncertain()), .uncertain),
+            (.reply(failed), .uncertain),
+            (.reply("{}"), .uncertain),
+            (.reply(denied), .pairingRejected),
+            (.fail(PairingFailure.reconfirmDevice), .notSent(.reconfirmDevice))
+        ]
+        for (step, expected) in cases {
+            let (channel, pad) = try await authorizedNative(dispatch: [step, .reply(success)])
+            #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == expected)
+            #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
+            #expect(await pad.dispatched.count == 1)
+        }
+    }
+
+    @Test func overlappingNativeCallsAreRefusedAndCloseFailsClosed() async throws {
+        let (channel, pad) = try await authorizedNative(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW), .hold(currentStartReply)],
+            dispatch: [.reply(success)]
+        )
+        let firstRead = Task { await channel.readCurrentApp(boundTo: alpha, firmware: firmware) }
+        try await eventually { await pad.holding }
+        #expect(await channel.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.busy))
+        #expect(await channel.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
+        #expect(await channel.openLauncher(fixed, boundTo: alpha,
+                                           window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
+        await pad.release()
+        #expect(await firstRead.value == .reading(.app(startingApp)))
+
+        let (busyPut, putPad) = try await authorizedNative(dispatch: [.hold(success)])
+        let put = Task {
+            await busyPut.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                          window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        try await eventually { await putPad.holding }
+        await busyPut.close()
+        #expect(await put.value == .uncertain)
+        #expect(await busyPut.launchNativeApp(.youtube, boundTo: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.cancelled))
+        #expect(await busyPut.readCurrentApp(boundTo: alpha, firmware: firmware) == .failed(.cancelled))
+    }
+}
+
+struct NativeAppCoordinatorTests {
+    @Test func defaultCoordinatorRefusesNativeOperationsWhileFixedLauncherWorks() async throws {
+        let peer = NativePeer()
+        let coordinator = try await connectedNative(peer, launcher: fixed, nativeApps: nil)
+        #expect(await coordinator.readCurrentApp(on: alpha, firmware: firmware) == .failed(.unavailable))
+        #expect(await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
+        #expect(await peer.reads.isEmpty)
+        #expect(await peer.launches.isEmpty)
+        #expect(await peer.fixedLaunches == [fixed])
+    }
+
+    @Test func oneUseLaunchWindowAndMappedSelectionGuardNativeDispatch() async throws {
+        let store = Memory()
+        let peer = NativePeer()
+        let coordinator = try await connectedNative(peer, store: store)
+        let expired = LaunchWindow(deadline: .now)
+        let cancelled = LaunchWindow(deadline: .now + .seconds(10))
+        #expect(cancelled.cancelBeforeSend())
+        for window in [expired, cancelled] {
+            #expect(await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware, window: window) == .notSent(.unavailable))
+            #expect(window.cancelBeforeSend())
+        }
+        // Unmapped app, wrong firmware, wrong target send nothing.
+        #expect(await coordinator.launchNativeApp(.peacock, on: alpha, firmware: firmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await coordinator.launchNativeApp(.youtube, on: alpha, firmware: otherFirmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        #expect(await coordinator.launchNativeApp(.youtube, on: beta, firmware: firmware,
+                                                  window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.reconfirmDevice))
+        #expect(await peer.launches.isEmpty)
+        // One-use window succeeds once and refuses replay.
+        let once = LaunchWindow(deadline: .now + .seconds(10))
+        #expect(await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware, window: once) == .acceptedByTV)
+        #expect(!once.cancelBeforeSend())
+        #expect(await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware, window: once) == .notSent(.unavailable))
+        #expect(await peer.launches.count == 1)
+    }
+
+    @Test func overlapStopForgetRotationAndRejectionFailClosed() async throws {
+        // Overlap refused without queuing, Stop during PUT returns uncertain and ends session.
+        let holdPeer = NativePeer(holdLaunch: true)
+        let holdCoord = try await connectedNative(holdPeer)
+        let first = Task {
+            await holdCoord.launchNativeApp(.youtube, on: alpha, firmware: firmware,
+                                            window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        try await eventually { await holdPeer.holding }
+        #expect(await holdCoord.readCurrentApp(on: alpha, firmware: firmware) == .failed(.busy))
+        #expect(await holdCoord.launchNativeApp(.disneyPlus, on: alpha, firmware: firmware,
+                                                window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.busy))
+        await holdCoord.stop()
+        #expect(await first.value == .uncertain)
+        #expect(await !holdCoord.isConnected)
+        #expect(await holdCoord.readCurrentApp(on: alpha, firmware: firmware) == .failed(.unconfirmed))
+
+        // Explicit rejection on GET blocks saved pairing until Forget.
+        let store = Memory()
+        let deniedPeer = NativePeer(reads: [.pairingRejected])
+        let deniedCoord = try await connectedNative(deniedPeer, store: store)
+        #expect(await deniedCoord.readCurrentApp(on: alpha, firmware: firmware) == .pairingRejected)
+        #expect(await !deniedCoord.isConnected)
+        guard case .blocked? = try store.read(alpha.account) else {
+            Issue.record("GET rejection did not block saved pairing"); return
+        }
+        await #expect(throws: PairingFailure.forgetRequired) {
+            try await deniedCoord.resume(selected: alpha, peer: NativePeer())
+        }
+
+        // Rotation on GET ends session.
+        let rotPeer = NativePeer(reads: [.failed(.reconfirmDevice)])
+        let rotCoord = try await connectedNative(rotPeer)
+        #expect(await rotCoord.readCurrentApp(on: alpha, firmware: firmware) == .failed(.reconfirmDevice))
+        #expect(await !rotCoord.isConnected)
+
+        // Forget during PUT deletes record and never resurrects it.
+        let forgetStore = Memory()
+        let forgetPeer = NativePeer(holdLaunch: true, onCloseLaunch: .acceptedByTV)
+        let forgetCoord = try await connectedNative(forgetPeer, store: forgetStore)
+        let work = Task {
+            await forgetCoord.launchNativeApp(.youtube, on: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        try await eventually { await forgetPeer.holding }
+        try await forgetCoord.forget(selected: alpha)
+        #expect(await work.value == .uncertain)
+        #expect(try forgetStore.read(alpha.account) == nil)
+        #expect(await !forgetCoord.isConnected)
+    }
+
+    @Test func completeDenialAtStopOnNativePUTBlocksSavedPairing() async throws {
+        let store = Memory()
+        try store.insert(Record(account: alpha.account, model: alpha.model,
+                                leafSHA256: alpha.leafSHA256, clientID: UUID(), token: token.bytes))
+        let coordinator = PairingCoordinator(store: store, launcher: fixed, nativeApps: registry)
+        let pad = NativePad(
+            exchange: [.reply(deviceInfoWithFW), .reply(deviceInfoWithFW)],
+            dispatch: [.completedAtStop(denied, 403, true, denied.utf8.count)]
+        )
+        try await coordinator.resume(selected: alpha, peer: VizioChannel(transport: pad, nativeApps: registry))
+        let work = Task {
+            await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        try await eventually { await pad.holding }
+        await coordinator.stop()
+        #expect(await work.value == .pairingRejected)
+        guard case .blocked? = try store.read(alpha.account) else {
+            Issue.record("Stop masked complete native PUT pairing denial"); return
+        }
+    }
+
+    @Test func storageFailureBeforeAndAfterNativeDispatchFailsClosed() async throws {
+        let store = Memory()
+        let peer = NativePeer(holdLaunch: true)
+        let coordinator = try await connectedNative(peer, store: store)
+        let work = Task {
+            await coordinator.launchNativeApp(.youtube, on: alpha, firmware: firmware,
+                                              window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        try await eventually { await peer.holding }
+        store.fail("replace")
+        await peer.release()
+        #expect(await work.value == .uncertain)
+        #expect(await !coordinator.isConnected)
+        guard case .blocked? = try store.read(alpha.account) else {
+            Issue.record("missing reservation after failed restore"); return
+        }
+
+        let preStore = Memory()
+        let prePeer = NativePeer()
+        let preCoord = try await connectedNative(prePeer, store: preStore)
+        preStore.fail("replace")
+        #expect(await preCoord.readCurrentApp(on: alpha, firmware: firmware) == .failed(.storageUnavailable))
+        #expect(await prePeer.reads.isEmpty)
+        #expect(await !preCoord.isConnected)
+    }
+}

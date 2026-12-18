@@ -46,11 +46,23 @@ struct SelectedAddress: Sendable, PrivateValue {
 struct PairingEndpoint: Sendable, PrivateValue {
     let selected: SelectedAddress
     let pin: Data
+    let nativeApps: VerifiedNativeAppRegistry?
 
-    init(address: String, port: Int, pin: Data) throws {
+    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil) throws {
         guard pin.count == 32 else { throw PairingFailure.reconfirmDevice }
         selected = try SelectedAddress(address: address, port: port)
         self.pin = pin
+        self.nativeApps = nativeApps
+    }
+
+    private init(selected: SelectedAddress, pin: Data, nativeApps: VerifiedNativeAppRegistry?) {
+        self.selected = selected
+        self.pin = pin
+        self.nativeApps = nativeApps
+    }
+
+    func withNativeApps(_ registry: VerifiedNativeAppRegistry) -> Self {
+        Self(selected: selected, pin: pin, nativeApps: registry)
     }
 
     func accepts(host: String, port: Int, digest: Data) -> Bool {
@@ -61,12 +73,17 @@ struct PairingEndpoint: Sendable, PrivateValue {
         switch input.path {
         case "/state/device/deviceinfo":
             guard input.body == nil else { throw PairingFailure.unavailable }
+        case NativeAppLaunch.currentAppPath:
+            guard nativeApps != nil, input.body == nil, input.token != nil else {
+                throw PairingFailure.unavailable
+            }
         case "/pairing/start", "/pairing/pair", "/pairing/cancel":
             guard let body = input.body, (1...8192).contains(body.count), input.token == nil else {
                 throw PairingFailure.unavailable
             }
         case FixedLauncher.path:
-            guard let body = input.body, FixedLauncher.accepts(body), input.token != nil else {
+            guard let body = input.body, input.token != nil,
+                  FixedLauncher.accepts(body) || (nativeApps?.acceptsLaunchBody(body) ?? false) else {
                 throw PairingFailure.unavailable
             }
         default:

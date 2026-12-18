@@ -75,4 +75,8 @@ public struct PairingCandidate: PrivateValue, Sendable {
     public func openChannel() -> any PairingChannel {
         VizioChannel(transport: PinnedTransport(endpoint))
     }
+
+    package func openChannel(nativeApps: VerifiedNativeAppRegistry) -> any PairingChannel {
+        VizioChannel(transport: PinnedTransport(endpoint.withNativeApps(nativeApps)), nativeApps: nativeApps)
+    }
 }
