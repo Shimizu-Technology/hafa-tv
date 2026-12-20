@@ -45,9 +45,7 @@ export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTri
       `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
   grid.set('/proof.cjs', asset('grid.cjs'))
-  const pictures = photos?.assets ?? new Map()
-  grid.set('/', withPhotos(grid.get('/'), pictures.size))
-  return serveProof(host, tv, page, report, grid, pictures)
+  return serveProof(host, tv, page, report, grid, photos?.assets ?? new Map())
 }
 
 function serveProof(host, tv, trial, report, assets, pictures = new Map()) {
@@ -68,14 +66,13 @@ function serveProof(host, tv, trial, report, assets, pictures = new Map()) {
     if (req.method === 'GET' && pictures.has(req.url)) {
       const [type, data] = pictures.get(req.url)
       res.setHeader('Content-Type', type)
-      res.setHeader('Cache-Control', 'private, max-age=900')
       return res.end(data)
     }
     if (req.method === 'GET' && assets.has(req.url)) {
       if (req.url === '/') milestone('Rehearsal page requested')
       if (req.url === '/proof.cjs') milestone('Signing script requested')
       res.setHeader('Content-Type', (req.url === '/' ? 'text/html' : 'text/javascript') + '; charset=utf-8')
-      return res.end(assets.get(req.url))
+      return res.end(req.url === '/' ? withPhotos(assets.get('/'), pictures.size) : assets.get(req.url))
     }
     if (req.method !== 'POST' || !['/begin','/event'].includes(req.url) ||
         req.headers.origin !== 'https://' + host || req.headers['content-type'] !== 'application/json') return deny()

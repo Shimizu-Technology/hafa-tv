@@ -4,8 +4,9 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const MAX_PHOTOS = 24
@@ -17,32 +18,49 @@ export function photoFolder(home = homedir()) {
   return join(home, 'Library', 'Application Support', 'Hafa TV', 'Photos')
 }
 
-// Trust the bytes, not the file name.
+// Trust the bytes, not the file name. A complete JPEG starts with SOI and ends with EOI.
 export function isJpeg(data) {
-  return data.length > 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
+  if (data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return false
+  let end = data.length
+  while (end > 2 && data[end - 1] === 0) end--
+  return data[end - 2] === 0xff && data[end - 1] === 0xd9
 }
 
 // Read at most MAX_PHOTOS prepared JPEGs. Anything else in the folder is ignored and counted.
-export function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS } = {}) {
+// Gives up with no photos at the deadline so slow storage never delays a launcher.
+export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, deadline = 2000, now = Date.now } = {}) {
   const assets = new Map()
+  const stop = now() + deadline
   let skipped = 0
   let names
-  try { names = readdirSync(folder).sort() } catch { return { assets, skipped } }
+  try { names = (await readdir(folder)).filter(name => !name.startsWith('.')).sort() } catch { return { assets, skipped } }
   for (const name of names) {
-    if (name.startsWith('.')) continue
+    if (now() >= stop) return { assets: new Map(), skipped: names.length, expired: true }
     if (!NAME.test(name) || assets.size >= limit) { skipped++; continue }
     try {
       const path = join(folder, name)
-      const info = lstatSync(path)
+      const info = await lstat(path)
       if (!info.isFile() || info.size > MAX_SERVED) { skipped++; continue }
-      const data = readFileSync(path)
+      const data = await readFile(path)
       if (!isJpeg(data)) { skipped++; continue }
       assets.set('/photos/' + assets.size, ['image/jpeg', data])
     } catch {
       skipped++
     }
   }
+  if (now() >= stop) return { assets: new Map(), skipped: names.length, expired: true }
   return { assets, skipped }
+}
+
+// Launchers start at once with no photos. The shared map fills in a single step once loading
+// finishes, so a page sees either no photos or the full set.
+export function photoSource(home, load = loadPhotos) {
+  const source = { assets: new Map() }
+  if (!home) return source
+  source.ready = Promise.resolve().then(() => load(photoFolder(home))).then(({ assets }) => {
+    for (const [path, value] of assets) source.assets.set(path, value)
+  }, () => {})
+  return source
 }
 
 // Tell the page how many photos exist. The count is the only value injected.
@@ -63,7 +81,6 @@ export function addPhotos(files, { folder = photoFolder(), convert = sipsConvert
   const results = []
   try {
     for (const file of files) {
-      const label = basename(file)
       try {
         if (!lstatSync(file).isFile()) throw Error()
         const staged = join(work, 'photo.jpg')
@@ -74,9 +91,9 @@ export function addPhotos(files, { folder = photoFolder(), convert = sipsConvert
         const target = join(folder, name)
         writeFileSync(staged, data, { mode: 0o600 })
         renameSync(staged, target)
-        results.push([label, true])
+        results.push(true)
       } catch {
-        results.push([label, false])
+        results.push(false)
       }
     }
   } finally {
@@ -97,7 +114,8 @@ export function removePhoto(name, folder = photoFolder()) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...rest] = process.argv.slice(2)
   if (command === 'add' && rest.length) {
-    for (const [label, ok] of addPhotos(rest)) console.log((ok ? 'Added ' : 'Could not add ') + label)
+    const results = addPhotos(rest)
+    results.forEach((ok, i) => console.log(`Photo ${i + 1} of ${results.length}: ${ok ? 'added' : 'could not be added'}`))
   } else if (command === 'list') {
     const names = listPhotos()
     console.log(names.length ? names.join('\n') : 'No photos yet.')
@@ -105,7 +123,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else if (command === 'remove' && rest.length === 1) {
     console.log(removePhoto(rest[0]) ? 'Removed.' : 'No photo with that name.')
   } else if (command === 'folder') {
-    console.log(photoFolder())
+    console.log('~/Library/Application Support/Hafa TV/Photos')
   } else {
     console.log('Usage: node photos.mjs add <pictures…> | list | remove <name> | folder')
     process.exitCode = 1

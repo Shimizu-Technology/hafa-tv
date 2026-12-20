@@ -36,7 +36,9 @@ node photos.mjs list
 node photos.mjs remove <name from list>
 ```
 
-Adding converts each picture, including iPhone HEIC, to a 1920-pixel JPEG with macOS `sips` and stores it in `~/Library/Application Support/Hafa TV/Photos`. That folder is outside Pictures, Desktop and Documents, so macOS never pauses the host to ask for folder access. Each launcher reads up to 24 prepared photos when it starts and crossfades to the next one every 30 seconds. Photos are served only to the selected TV, over the same address, host name and TLS checks as the page. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up new photos. Keep the photos to pictures the household is happy to see on the shared TV.
+Adding converts each picture, including iPhone HEIC, to a 1920-pixel JPEG with macOS `sips` and stores it in `~/Library/Application Support/Hafa TV/Photos`. That folder is outside Pictures, Desktop and Documents, so macOS never pauses the host to ask for folder access. The command prints only counts, never file names or paths.
+
+A launcher starts without waiting for photos. It reads up to 24 complete prepared JPEGs in the background and gives up after two seconds, leaving the plain background. The page starts the backdrop 2.5 seconds after it loads, keeps one photo request open at a time and crossfades to the next photo every 30 seconds. Rotation pauses while the page is hidden. Photos go only to the selected TV, behind the same address, host name and TLS checks as the page. The Mac's own address can preview the plain page but cannot fetch photos. Photos are sent with `no-store`, so a removed photo cannot reappear from the TV's cache. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up changes. Keep the photos to pictures the household is happy to see on the shared TV.
 
 ## Hafa TV home screen · navigation test
 

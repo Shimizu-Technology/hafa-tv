@@ -24,29 +24,41 @@
     move.photoCount = photoCount
     return
   }
-  // Crossfade between two layers every 30 seconds. The next photo is fetched before it fades in.
+  // Crossfade between two layers every 30 seconds. Starts after the launcher settles, keeps one
+  // request in flight, drops late or failed loads and pauses while the page is hidden.
   function backdrop() {
     var root = document.querySelector && document.querySelector('main')
     var host = document.getElementById('backdrop')
     var count = photoCount(root)
-    if (!host || !count) return
+    if (!host || !count || typeof Image === 'undefined') return
     var layers = [document.createElement('i'), document.createElement('i')]
     host.appendChild(layers[0])
     host.appendChild(layers[1])
-    var index = Math.floor(Math.random() * count), front = 0
-    function show(i) {
-      var image = new Image()
+    var index = Math.floor(Math.random() * count), front = 0, loading = null
+    function show() {
+      if (loading || document.hidden) return
+      var image = new Image(), i = index
+      var give = setTimeout(function () { if (loading === image) loading = null }, 15000)
+      loading = image
       image.onload = function () {
+        clearTimeout(give)
+        if (loading !== image) return
+        loading = null
         front = 1 - front
         layers[front].style.backgroundImage = 'url("/photos/' + i + '")'
         layers[front].className = 'on'
         layers[1 - front].className = ''
       }
+      image.onerror = function () { clearTimeout(give); if (loading === image) loading = null }
       image.src = '/photos/' + i
+      index = (index + 1) % count
     }
-    show(index)
-    if (count > 1) setInterval(function () { index = (index + 1) % count; show(index) }, 30000)
+    setTimeout(function () {
+      show()
+      if (count > 1) setInterval(show, 30000)
+    }, 2500)
   }
+
 
   var tiles = document.querySelectorAll('nav button')
   var status = document.getElementById('status')
