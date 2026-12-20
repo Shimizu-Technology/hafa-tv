@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { isIPv4 } from 'node:net'
-import { photoSource, withPhotos } from './photos.mjs'
+import { photoSource, settled, withPhotos } from './photos.mjs'
 
 const files = new Map([
   ['/', ['text/html', readFileSync(new URL('./home.html', import.meta.url))]],
@@ -20,8 +20,9 @@ export function screen(local, tv, { shortcut = false, photos } = {}) {
     assets.set('/', [type, html.toString().replace('<main>', '<main id="jellyfin-trial">')])
   }
   // Never serve household photos when the Mac and TV share an address.
-  const pictures = local !== tv && photos?.assets ? photos.assets : new Map()
-  return (req, res) => {
+  const share = local !== tv && photos?.assets
+  const pictures = share ? photos.assets : new Map()
+  return async (req, res) => {
     // Household photos go only to the TV. The Mac may still preview the page itself.
     const photo = pictures.get(req.url)
     const file = photo ? [photo[0], photo[1], true] : assets.get(req.url)
@@ -38,6 +39,7 @@ export function screen(local, tv, { shortcut = false, photos } = {}) {
       'X-Content-Type-Options': 'nosniff'
     })
     const toTv = req.socket.remoteAddress === tv
+    if (req.url === '/' && toTv && share) await settled(photos)
     res.end(req.url === '/' && toTv ? withPhotos(file[1].toString(), pictures.size) : file[1])
   }
 }

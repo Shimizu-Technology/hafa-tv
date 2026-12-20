@@ -25,22 +25,18 @@
     return
   }
   // Crossfade between two layers every 30 seconds. Starts after the launcher settles, keeps one
-  // request in flight, drops late or failed loads and pauses while the page is hidden.
-  // The host may still be loading photos when this page arrives, so a missing count means
-  // "probe": try /photos/0, 1, … and learn the count from the first missing photo.
+  // request in flight, skips a failed or slow photo and pauses while the page is hidden.
   function backdrop() {
     var root = document.querySelector && document.querySelector('main')
     var host = document.getElementById('backdrop')
-    if (!host || typeof Image === 'undefined') return
     var count = photoCount(root)
+    if (!host || !count || typeof Image === 'undefined') return
     var layers = [document.createElement('i'), document.createElement('i')]
     host.appendChild(layers[0])
     host.appendChild(layers[1])
-    var index = count ? Math.floor(Math.random() * count) : 0
-    var front = 0, loading = null, shown = -1, done = false, rotation
-    function stop() { done = true; clearInterval(rotation) }
+    var index = Math.floor(Math.random() * count), front = 0, loading = null, shown = -1
     function show() {
-      if (done || loading || document.hidden || (count === 1 && shown === 0)) return
+      if (loading || document.hidden || (count === 1 && shown === 0)) return
       var image = new Image(), i = index
       var give = setTimeout(function () {
         if (loading !== image) return
@@ -58,22 +54,13 @@
         layers[front].className = 'on'
         layers[1 - front].className = ''
       }
-      image.onerror = function () {
-        clearTimeout(give)
-        if (loading !== image) return
-        loading = null
-        if (count) return
-        if (i === 0) return stop()
-        count = i
-        index = 0
-      }
+      image.onerror = function () { clearTimeout(give); if (loading === image) loading = null }
       image.src = '/photos/' + i
-      index = count ? (index + 1) % count : index + 1
-      if (!count && index > 48) count = 48
+      index = (index + 1) % count
     }
     setTimeout(function () {
       show()
-      if (!done) rotation = setInterval(show, 30000)
+      setInterval(show, 30000)
     }, 2500)
   }
 

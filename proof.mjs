@@ -4,7 +4,7 @@ import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { choiceTrial } from './choice.mjs'
-import { withPhotos } from './photos.mjs'
+import { settled, withPhotos } from './photos.mjs'
 
 const asset = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const files = new Map([
@@ -45,10 +45,11 @@ export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTri
       `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
   grid.set('/proof.cjs', asset('grid.cjs'))
-  return serveProof(host, tv, page, report, grid, photos?.assets ?? new Map())
+  return serveProof(host, tv, page, report, grid, photos)
 }
 
-function serveProof(host, tv, trial, report, assets, pictures = new Map()) {
+function serveProof(host, tv, trial, report, assets, photos) {
+  const pictures = photos?.assets ?? new Map()
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -70,6 +71,7 @@ function serveProof(host, tv, trial, report, assets, pictures = new Map()) {
     }
     if (req.method === 'GET' && assets.has(req.url)) {
       if (req.url === '/') milestone('Rehearsal page requested')
+      if (req.url === '/') await settled(photos)
       if (req.url === '/proof.cjs') milestone('Signing script requested')
       res.setHeader('Content-Type', (req.url === '/' ? 'text/html' : 'text/javascript') + '; charset=utf-8')
       return res.end(req.url === '/' ? withPhotos(assets.get('/'), pictures.size) : assets.get(req.url))

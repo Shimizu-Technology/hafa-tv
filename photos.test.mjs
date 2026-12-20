@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { addPhotos, isJpeg, listPhotos, loadPhotos, photoFolder, photoSource, removePhoto, withPhotos, MAX_PHOTOS } from './photos.mjs'
+import { addPhotos, isJpeg, listPhotos, loadPhotos, photoFolder, photoSource, removePhoto, settled, withPhotos, MAX_PHOTOS } from './photos.mjs'
 import { screen } from './screen.mjs'
 import { gridHandler } from './proof.mjs'
 import move from './home.cjs'
@@ -122,50 +122,50 @@ test('remove accepts only prepared photo names', t => {
   assert.deepEqual(readdirSync(dir), ['keep.txt'])
 })
 
-test('the plain screen serves exact photo bytes only to the TV, uncached, and counts late photos', () => {
+test('the plain screen serves exact photo bytes only to the TV, uncached, and counts late photos', async () => {
   const local = '10.0.0.1', tv = '10.0.0.2'
   const photos = { assets: new Map() }
   const picture = jpeg('p')
   for (const shortcut of [false, true]) {
     const serve = screen(local, tv, { photos, shortcut })
-    function get(url, remoteAddress = tv) {
+    async function get(url, remoteAddress = tv) {
       let status, headers, body
-      serve({ url, method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress } },
+      await serve({ url, method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress } },
         { writeHead(code, h) { status = code; headers = h }, end(data) { body = data } })
       return { status, headers, body }
     }
     photos.assets.clear()
-    assert.doesNotMatch(get('/').body.toString(), /data-photos/, 'no photos while loading')
+    assert.doesNotMatch((await get('/')).body.toString(), /data-photos/, 'no photos loaded')
     photos.assets.set('/photos/0', ['image/jpeg', picture])
-    const page = get('/')
+    const page = await get('/')
     assert.match(page.body.toString(), /<main( id="jellyfin-trial")? data-photos="1">/)
     assert.match(page.headers['Content-Security-Policy'], /img-src 'self'/)
-    const photo = get('/photos/0')
+    const photo = await get('/photos/0')
     assert.equal(photo.status, 200)
     assert.equal(photo.headers['Content-Type'], 'image/jpeg')
     assert.equal(photo.headers['Cache-Control'], 'no-store')
     assert.ok(photo.body.equals(picture))
-    assert.equal(get('/photos/0', local).status, 404, 'the Mac cannot read household photos')
-    const preview = get('/', local)
+    assert.equal((await get('/photos/0', local)).status, 404, 'the Mac cannot read household photos')
+    const preview = await get('/', local)
     assert.equal(preview.status, 200, 'the Mac can still preview the page')
     assert.doesNotMatch(preview.body.toString(), /data-photos/)
-    assert.equal(get('/photos/0', '10.0.0.9').status, 404)
-    assert.equal(get('/photos/1').status, 404)
+    assert.equal((await get('/photos/0', '10.0.0.9')).status, 404)
+    assert.equal((await get('/photos/1')).status, 404)
   }
 })
 
-test('the plain screen serves no photos when the Mac and TV share an address', () => {
+test('the plain screen serves no photos when the Mac and TV share an address', async () => {
   const same = '10.0.0.5'
   for (const shortcut of [false, true]) {
     const serve = screen(same, same, { shortcut, photos: { assets: new Map([['/photos/0', ['image/jpeg', jpeg('p')]]]) } })
-    const get = url => {
+    const get = async url => {
       let status, body
-      serve({ url, method: 'GET', headers: { host: same + ':8754' }, socket: { remoteAddress: same } },
+      await serve({ url, method: 'GET', headers: { host: same + ':8754' }, socket: { remoteAddress: same } },
         { writeHead(code) { status = code }, end(data) { body = data } })
       return { status, body }
     }
-    assert.equal(get('/photos/0').status, 404)
-    assert.doesNotMatch(get('/').body.toString(), /data-photos/)
+    assert.equal((await get('/photos/0')).status, 404)
+    assert.doesNotMatch((await get('/')).body.toString(), /data-photos/)
   }
 })
 
@@ -269,27 +269,39 @@ test('a single photo resumes after a hidden start and is fetched once', () => {
   assert.equal(p.images.length, 1)
 })
 
-test('a page served before photos finished loading probes and learns the count', () => {
-  const p = page(0)
+test('the page waits for a background load, but never longer than the limit', async () => {
+  let finish
+  const source = { assets: new Map(), ready: new Promise(done => { finish = done }) }
+  const local = '10.0.0.1', tv = '10.0.0.2'
+  const serve = screen(local, tv, { photos: source })
+  let body
+  const pending = serve({ url: '/', method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress: tv } },
+    { writeHead() {}, end(data) { body = data } })
+  await new Promise(done => setTimeout(done, 20))
+  assert.equal(body, undefined, 'waiting for photos')
+  source.assets.set('/photos/0', ['image/jpeg', jpeg('late')])
+  source.assets.set('/photos/1', ['image/jpeg', jpeg('later')])
+  finish()
+  await pending
+  assert.match(body.toString(), /data-photos="2"/)
+
+  const stuck = { assets: new Map(), ready: new Promise(() => {}) }
+  const started = Date.now()
+  await settled(stuck, 30)
+  assert.ok(Date.now() - started < 500)
+  await settled(undefined)
+  await settled({ assets: new Map() })
+})
+
+test('a failed photo is skipped without stopping the rotation', () => {
+  const p = page(3)
   p.timers.find(timer => timer.ms === 2500).fn()
   const rotate = p.intervals.find(interval => interval.ms === 30000).fn
-  assert.equal(p.images[0].src, '/photos/0')
-  p.images[0].onload()
+  p.images[0].onerror()
   rotate()
-  assert.equal(p.images[1].src, '/photos/1')
-  p.images[1].onload()
+  p.images[1].onerror()
   rotate()
-  assert.equal(p.images[2].src, '/photos/2')
-  p.images[2].onerror()
+  p.images[2].onload()
   rotate()
-  assert.equal(p.images[3].src, '/photos/0', 'two photos found, rotation wraps')
-  p.images[3].onload()
-  rotate()
-  assert.equal(p.images[4].src, '/photos/1')
-
-  const empty = page(0)
-  empty.timers.find(timer => timer.ms === 2500).fn()
-  empty.images[0].onerror()
-  for (const interval of empty.intervals) interval.fn()
-  assert.equal(empty.images.length, 1, 'no photos means one probe, then nothing')
+  assert.deepEqual(p.images.map(image => image.src), ['/photos/0', '/photos/1', '/photos/2', '/photos/0'])
 })

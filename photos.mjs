@@ -55,12 +55,21 @@ export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, d
 // Launchers start at once with no photos. The shared map fills in a single step once loading
 // finishes, so a page sees either no photos or the full set.
 export function photoSource(home, load = loadPhotos) {
-  const source = { assets: new Map() }
+  const source = { assets: new Map(), ready: Promise.resolve() }
   if (!home) return source
   source.ready = Promise.resolve().then(() => load(photoFolder(home))).then(({ assets }) => {
     for (const [path, value] of assets) source.assets.set(path, value)
   }, () => {})
   return source
+}
+
+// Wait briefly for a background load before serving the page, so it gets the real count.
+// Never waits longer than `limit`; a slower load leaves that page with the plain background.
+export function settled(source, limit = 1000) {
+  if (!source?.ready) return Promise.resolve()
+  let timer
+  return Promise.race([source.ready, new Promise(done => { timer = setTimeout(done, limit) })])
+    .finally(() => clearTimeout(timer))
 }
 
 // Tell the page how many photos exist. The count is the only value injected.
