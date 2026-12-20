@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import HafaTVPairing
 import Testing
@@ -35,6 +36,23 @@ private func otherProcess(_ directory: URL) throws -> Int32 {
         #expect(throws: OwnershipError.occupied) { try PairingOwnership(parent: parent) }
         #expect(try otherProcess(directory) == 1)
     }
+    #expect(try otherProcess(directory) == 0)
+    _ = try PairingOwnership(parent: parent)
+}
+
+@Test func releasingOwnerUnlocksEvenWithAnOutstandingDescriptorCopy() throws {
+    let parent = try temporaryParent()
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let directory = parent.appendingPathComponent("Hafa TV Pairing Owner")
+    // Model a concurrent process launch holding a copy until exec. Inspect only
+    // the test instance so production callers never get access to the descriptor.
+    let copy = try withExtendedLifetime(PairingOwnership(parent: parent)) { owner in
+        let fd = try #require(Mirror(reflecting: owner).descendant("descriptor") as? Int32)
+        let duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+        try #require(duplicate >= 0)
+        return duplicate
+    }
+    defer { close(copy) }
     #expect(try otherProcess(directory) == 0)
     _ = try PairingOwnership(parent: parent)
 }

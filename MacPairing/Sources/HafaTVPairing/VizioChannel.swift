@@ -1,28 +1,40 @@
 import Foundation
 
 /// One identity observation, one PIN exchange or resume, one identity recheck.
-/// After acceptance, only the fixed launcher, one request at a time.
+/// After acceptance, only the fixed launcher (and, when explicitly configured with
+/// a verified registry, current-app GET and verified native app PUT), one request at a time.
 /// The transport must pin the leaf before each write and interrupt I/O on close.
-actor VizioChannel: LauncherChannel {
+actor VizioChannel: LauncherChannel, NativeAppChannel {
     private enum State {
         case fresh
-        case identified(Target)
-        case waiting(Target, String, Challenge)
-        case issued(Target, PairingToken)
-        case authorized(Target, PairingToken)
+        case identified(Target, firmware: String?)
+        case waiting(Target, String, Challenge, firmware: String?)
+        case issued(Target, PairingToken, firmware: String?)
+        case authorized(Target, PairingToken, firmware: String?)
         case spent
         case closed
     }
 
     private let transport: any VizioTransport
+    var verifiedFirmware: String? {
+        guard case .authorized(_, _, let firmware) = state else { return nil }
+        return firmware
+    }
+
+    nonisolated let nativeApps: VerifiedNativeAppRegistry?
     private let leaf: Data
     private var state: State = .fresh
     private var pendingCancel: Data?
     private var exchanging = false
     private static let info = "/state/device/deviceinfo"
 
-    init(transport: any VizioTransport) {
+    init(transport: any VizioTransport, nativeApps: VerifiedNativeAppRegistry? = nil) {
         self.transport = transport
+        if let pinned = transport as? PinnedTransport, pinned.nativeApps != nativeApps {
+            self.nativeApps = nil
+        } else {
+            self.nativeApps = nativeApps
+        }
         leaf = transport.leafSHA256
     }
 
@@ -56,14 +68,14 @@ actor VizioChannel: LauncherChannel {
         let data = try await send(Self.info)
         try check()
         guard try status(data) == "SUCCESS" else { throw PairingFailure.unavailable }
-        let target = try device(data)
-        state = .identified(target)
-        return target
+        let observed = try device(data)
+        state = .identified(observed.target, firmware: observed.firmware)
+        return observed.target
     }
 
     func requestPIN(clientID: UUID, name: String, boundTo target: Target) async throws {
         try check()
-        guard case .identified(let observed) = state else { throw PairingFailure.unconfirmed }
+        guard case .identified(let observed, let firmware) = state else { throw PairingFailure.unconfirmed }
         try check(observed, target)
         guard name == "Hafa TV" else { throw PairingFailure.unconfirmed }
         let id = clientID.uuidString.lowercased()
@@ -77,12 +89,12 @@ actor VizioChannel: LauncherChannel {
         guard challenge.CHALLENGE_TYPE == 1, challenge.PAIRING_REQ_TOKEN >= 0 else {
             throw PairingFailure.unavailable
         }
-        state = .waiting(target, id, challenge)
+        state = .waiting(target, id, challenge, firmware: firmware)
     }
 
     func pair(pin: PIN, boundTo target: Target) async throws -> PairingToken {
         try check()
-        guard case .waiting(let observed, let id, let challenge) = state else {
+        guard case .waiting(let observed, let id, let challenge, let firmware) = state else {
             throw PairingFailure.unconfirmed
         }
         try check(observed, target)
@@ -94,7 +106,7 @@ actor VizioChannel: LauncherChannel {
         let value = try decode(Item<Credential>.self, data).ITEM.AUTH_TOKEN
         let token = try PairingToken(bytes: Data(value.utf8))
         pendingCancel = nil
-        state = .issued(target, token)
+        state = .issued(target, token, firmware: firmware)
         return token
     }
 
@@ -102,12 +114,15 @@ actor VizioChannel: LauncherChannel {
     /// info alone cannot establish entitlement to control the TV.
     func validate(token: PairingToken, boundTo target: Target) async throws -> Validation {
         try check()
+        let priorFirmware: String?
         switch state {
-        case .identified(let observed):
+        case .identified(let observed, let firmware):
             try check(observed, target)
-        case .issued(let observed, let issued):
+            priorFirmware = firmware
+        case .issued(let observed, let issued, let firmware):
             try check(observed, target)
             guard token.bytes == issued.bytes else { throw PairingFailure.unconfirmed }
+            priorFirmware = firmware
         default:
             throw PairingFailure.unconfirmed
         }
@@ -119,8 +134,11 @@ actor VizioChannel: LauncherChannel {
         if result == "PAIRING_DENIED" { return .explicitlyRejected }
         try check()
         guard result == "SUCCESS" else { throw PairingFailure.unavailable }
-        guard try device(data) == target else { throw PairingFailure.reconfirmDevice }
-        state = .authorized(target, token)
+        let observed = try device(data)
+        guard observed.target == target else { throw PairingFailure.reconfirmDevice }
+        let verifiedFirmware: String? = (priorFirmware != nil && priorFirmware == observed.firmware)
+            ? priorFirmware : nil
+        state = .authorized(target, token, firmware: verifiedFirmware)
         return .accepted
     }
 
@@ -131,7 +149,7 @@ actor VizioChannel: LauncherChannel {
         let body: Data
         do {
             try check()
-            guard case .authorized(let observed, let issued) = state else { return .notSent(.unconfirmed) }
+            guard case .authorized(let observed, let issued, _) = state else { return .notSent(.unconfirmed) }
             try check(observed, target)
             token = issued
             body = try launcher.body()
@@ -139,6 +157,93 @@ actor VizioChannel: LauncherChannel {
             if error as? PairingFailure == .reconfirmDevice { state = .spent }
             return .notSent(error as? PairingFailure ?? .unavailable)
         }
+        return await dispatch(body, token: token, window: window)
+    }
+
+    /// Reads the current Vizio app over the pinned session only when explicitly configured
+    /// with a verified registry matching the observed TV firmware and bound target.
+    func readCurrentApp(boundTo target: Target, firmware: String) async -> CurrentAppRead {
+        let token: PairingToken
+        do {
+            try check()
+            guard let nativeApps else { return .failed(.unavailable) }
+            guard case .authorized(let observed, let issued, let observedFirmware) = state else {
+                return .failed(.unconfirmed)
+            }
+            try check(observed, target)
+            guard nativeApps.target == target, nativeApps.firmware == firmware, observedFirmware == firmware else {
+                return .failed(.unavailable)
+            }
+            token = issued
+        } catch {
+            if error as? PairingFailure == .reconfirmDevice { state = .spent }
+            return .failed(error as? PairingFailure ?? .unavailable)
+        }
+        exchanging = true
+        defer { exchanging = false }
+        let data: Data
+        do {
+            data = try await transport.exchange(.init(path: NativeAppLaunch.currentAppPath, body: nil, token: token))
+        } catch {
+            let failure = error as? PairingFailure
+            if leaf != transport.leafSHA256 || failure == .reconfirmDevice {
+                if case .authorized = state { state = .spent }
+                return .failed(.reconfirmDevice)
+            }
+            if case .closed = state { return .failed(.cancelled) }
+            if let failure { return .failed(failure) }
+            if Task.isCancelled || error is CancellationError { return .failed(.cancelled) }
+            return .failed(.unavailable)
+        }
+        guard leaf == transport.leafSHA256 else {
+            if case .authorized = state { state = .spent }
+            return .failed(.reconfirmDevice)
+        }
+        if Self.isExplicitDenial(data) {
+            if case .authorized = state { state = .spent }
+            return .pairingRejected
+        }
+        guard case .authorized = state, !Task.isCancelled else {
+            return .failed(.cancelled)
+        }
+        guard (try? status(data)) == "SUCCESS" else {
+            return .failed(.unavailable)
+        }
+        return .reading(NativeAppLaunch.decodeCurrentApp(data))
+    }
+
+    /// Dispatches one verified native app with an empty MESSAGE on a fresh pinned connection
+    /// guarded by a one-use LaunchWindow. Default channels without a registry refuse all calls.
+    func launchNativeApp(
+        _ app: NativeApp,
+        boundTo target: Target,
+        firmware: String,
+        window: LaunchWindow
+    ) async -> LauncherDispatch {
+        let token: PairingToken
+        let body: Data
+        do {
+            try check()
+            guard let nativeApps else { return .notSent(.unavailable) }
+            guard case .authorized(let observed, let issued, let observedFirmware) = state else {
+                return .notSent(.unconfirmed)
+            }
+            try check(observed, target)
+            guard nativeApps.target == target, nativeApps.firmware == firmware,
+                  observedFirmware == firmware,
+                  let encoded = nativeApps.launchBody(for: app) else {
+                return .notSent(.unavailable)
+            }
+            token = issued
+            body = encoded
+        } catch {
+            if error as? PairingFailure == .reconfirmDevice { state = .spent }
+            return .notSent(error as? PairingFailure ?? .unavailable)
+        }
+        return await dispatch(body, token: token, window: window)
+    }
+
+    private func dispatch(_ body: Data, token: PairingToken, window: LaunchWindow) async -> LauncherDispatch {
         guard let transport = transport as? any LaunchTransport else { return .notSent(.unavailable) }
         exchanging = true
         defer { exchanging = false }
@@ -146,9 +251,16 @@ actor VizioChannel: LauncherChannel {
         do {
             data = try await transport.dispatch(.init(path: FixedLauncher.path, body: body, token: token), window: window)
         } catch let failure as PairingFailure {
-            if failure == .reconfirmDevice, case .authorized = state { state = .spent }
+            if leaf != transport.leafSHA256 || failure == .reconfirmDevice {
+                if case .authorized = state { state = .spent }
+                return .notSent(.reconfirmDevice)
+            }
             return .notSent(failure)
         } catch {
+            if case .authorized = state { state = .spent }
+            return .uncertain
+        }
+        guard leaf == transport.leafSHA256 else {
             if case .authorized = state { state = .spent }
             return .uncertain
         }
@@ -220,21 +332,35 @@ actor VizioChannel: LauncherChannel {
         }
     }
 
+    // Firmware is optional for the fixed launcher. A malformed version must
+    // invalidate native mappings without preventing ordinary pairing.
+    private struct Firmware: Decodable {
+        let value: String
+        init(from decoder: Decoder) throws {
+            value = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        }
+    }
+
     private struct Info: Decodable {
-        struct System: Decodable { let SERIAL_NUMBER, MODEL_NAME: String? }
+        struct System: Decodable {
+            let SERIAL_NUMBER, MODEL_NAME: String?
+            let VERSION: Firmware?
+        }
         struct Value: Decodable {
             let SERIAL_NUMBER, MODEL_NAME: String?
+            let VERSION: Firmware?
             let SYSTEM_INFO: System?
         }
         struct Record: Decodable {
             let SERIAL_NUMBER, MODEL_NAME: String?
+            let VERSION: Firmware?
             let VALUE: Value?
         }
         let ITEM: Record?
         let ITEMS: [Record]?
     }
 
-    private func device(_ data: Data) throws -> Target {
+    private func device(_ data: Data) throws -> (target: Target, firmware: String?) {
         let info = try decode(Info.self, data)
         let records = [info.ITEM].compactMap { $0 } + (info.ITEMS ?? [])
         guard records.count == 1, let record = records.first else { throw PairingFailure.reconfirmDevice }
@@ -245,6 +371,13 @@ actor VizioChannel: LauncherChannel {
         guard ids.count == 1, let id = ids.first, models.count == 1, let model = models.first else {
             throw PairingFailure.reconfirmDevice
         }
-        return try Target(stableID: id, model: model, leafSHA256: leaf)
+        let versions = Set([record.VERSION, value?.VERSION, system?.VERSION].compactMap { $0?.value })
+        let firmware: String? = if versions.count == 1, let version = versions.first,
+                                   VizioAppIdentifier.isValidIdentifier(version) {
+            version
+        } else {
+            nil
+        }
+        return (try Target(stableID: id, model: model, leafSHA256: leaf), firmware)
     }
 }

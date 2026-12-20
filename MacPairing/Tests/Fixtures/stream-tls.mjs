@@ -23,7 +23,7 @@ try {
     calls.push([req.method, req.url, Boolean(req.headers.auth)])
     req.resume()
     res.end(JSON.stringify({ STATUS: { RESULT: 'SUCCESS' }, ITEM: {
-      VALUE: { MODEL_NAME: 'V655-G9', SERIAL_NUMBER: 'synthetic-A' }
+      VALUE: { MODEL_NAME: 'V655-G9', SERIAL_NUMBER: 'synthetic-A', VERSION: 'fixture-fw' }
     } }))
   })
   const files = (await readdir(source)).filter(f => f.endsWith('.swift'))
@@ -34,6 +34,18 @@ try {
       const end = text.indexOf('self.address = address', start)
       assert.ok(start > 0 && end > start)
       text = text.slice(0, start) + 'guard address == "127.0.0.1" else { throw PairingFailure.unavailable }\n        ' + text.slice(end)
+      // Inject the race only at the I/O boundary in this disposable copy.
+      // Both cancellation and a rejected pin must reach the real exchange catch.
+      const read = 'let (stream, response) = try await session.bytes(for: request, delegate: peer)'
+      assert.ok(text.includes(read))
+      text = text.replace(read, `if request.url?.path == NativeAppLaunch.currentAppPath {
+            var rotated = leafSHA256
+            rotated[0] ^= 1
+            precondition(!peer.evaluatePin(host: "127.0.0.1", port: peer.endpoint.selected.port, digest: rotated))
+            withUnsafeCurrentTask { $0?.cancel() }
+            try Task.checkCancellation()
+        }
+        ${read}`)
     }
     await writeFile(join(cwd, file), text)
   }
@@ -47,9 +59,11 @@ try {
   await run('./probe', [String(server.address().port)], 30000)
   assert.deepEqual(calls, [
     ['GET', '/state/device/deviceinfo', false],
-    ['PUT', '/app/launch', true]
+    ['PUT', '/app/launch', true],
+    ['GET', '/state/device/deviceinfo', false],
+    ['GET', '/state/device/deviceinfo', true]
   ])
-  console.log('Observed leaf, verified identity, launched once and refused wrong pin')
+  console.log('Observed leaf, verified identity, launched once and refused wrong pin even during cancellation')
 } finally {
   server?.close()
   server?.closeAllConnections()

@@ -51,7 +51,7 @@ Live use still needs a signed build with Keychain access, local network permissi
 
 The paired app keeps one adapter for its whole lifetime. In an authorized build its first explicit Search reserves the effective user's pairing directory from the system account record, independent of HOME and CFFIXED_USER_HOME, before Bonjour starts. A second copy reports contention immediately. A missing or inaccessible parent, unexpected ownership, shared permissions or a symlink at the lock directory prevents discovery. The disabled preview never tries to acquire the lock.
 
-The advisory lock is on the empty private directory `~/Library/Application Support/Hafa TV Pairing Owner`. Leave that directory in place. Stop and Forget close the connection while the app retains ownership. Quit invalidates the session synchronously and waits for teardown. Process exit releases the descriptor even after a crash. The descriptor is closed on exec. Node separately locks its simulation journal. This guard covers cooperating copies on the same Mac account only.
+The advisory lock is on the empty private directory `~/Library/Application Support/Hafa TV Pairing Owner`. Leave that directory in place. Stop and Forget close the connection while the app retains ownership. Quit invalidates the session synchronously and waits for teardown. When the owner is released it explicitly unlocks before closing, so a temporary descriptor copy cannot extend ownership. Process exit releases the descriptor even after a crash. The descriptor is closed on exec. Node separately locks its simulation journal. This guard covers cooperating copies on the same Mac account only.
 
 The Mac test suite uses the system Perl executable for a second process that tries the same lock in a temporary directory. The app has no Perl dependency.
 ## Fixed-page rehearsal (Stage A)
@@ -104,3 +104,70 @@ name and both LAN addresses must match the review. The verified selection
 supplies TV. Both stages use the same account's Supervised journal. Update both signed builds before switching between them. Older builds do not enforce TV ownership. The app derives a separate recovery digest from the verified TV's stable identity. Only that TV can acknowledge its warning, even after Forget, a restart or an address change. If a legacy warning has no identity, acknowledge only after personally identifying and checking the original TV. If that is impossible, leave the warning in place. Do not delete or move the journal. The other six tiles stay unavailable.
 
 Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing` for the private-pipe journey. The child uses a synthetic viewer, in-memory listeners and disposable storage. It does not exercise the Vizio, the installed signature, or actual sign-in or playback.
+
+## Native favorites under development
+
+The package has an optional native app registry. Neither signed operator supplies one. Without it, the transport rejects current-app reads and native launches. A registry is scoped to one verified target and firmware. The firmware reported at identification and validation must agree. Missing or malformed versions leave native controls unavailable without disabling the fixed launcher.
+
+The channel accepts only registered service names and encodes a fixed empty message. Current-app readings with a nonempty message cannot prove a transition. The Swift tests use synthetic identities, transport responses and stores. The offline bridge connects the Node trial to the Swift coordinator through private pipes. Its child process launcher lives only in the tests. Neither signed build includes the Node bridge. Production wiring, signed packaging, firmware compatibility, message format and service mappings all need verification before live use.
+
+From the repository root, run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter NativeBridge` on macOS with Node 22.13 or later. A disposable home holds each recovery journal. The tests use signed synthetic choices, an in-memory pairing store and a fake TV channel. The seven-tile test runs a simulated browser against the served grid and uses one Mac connection and recovery journal across all seven choices. It checks the Jellyfin handoff separately and expects exactly six native launches with independent readbacks. A smaller registry covers unmapped-service refusal. These tests simulate the initial launcher opening, the operator and the TV. They provide no evidence of physical openings or playback.
+
+The Mac advertises services only when the firmware observed during pairing matches the registry. Each bridge belongs to one connection. Even if the same TV reconnects, an older bridge cannot read from it, launch an app or stop the new connection. The Mac supplies the recovery binding, firmware and readback mappings. The child can request a current-app read or one registered service by name after a fresh baseline. It cannot supply launch payloads or request pairing or deletion. A command response alone never verifies an opening. Stop revokes the pending grant and preserves a warning if the Mac cannot establish that the request stayed local.
+
+Stop revokes the selection immediately. Concurrent Stop and Forget calls share a one-second wait for the peer to close and the native read or launch to settle. If that expires, the old operation still blocks reuse until it finishes. Forget can delete the local record after that wait without a late reply restoring it. The fixed launcher keeps its own callback grace period even when the coordinator also has native mappings.
+
+### Offline seven-favorite operator
+
+With `HAFATV_E2E_NODE` set to the absolute path of Node 22, run
+`swift test --filter sevenFavoritesOperatorPipe` from this directory.
+The Swift state machine drives a Node child over private pipes. An in-memory
+TV signs choices on the served grid. The test confirms Jellyfin separately
+and requires six changed readbacks. The driver and frontend are synthetic.
+
+Only the test enables the supervised favorites mode. A native choice blocks
+Relaunch during verification. A verified switch, an app already open and
+a request never sent have distinct results. Uncertain openings still require
+the original TV's warning to be resolved. No installed app enables this mode.
+
+### One child for operator and driver
+
+Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --filter SevenDuplex`
+from this directory and `node --test duplex-pipe.test.mjs` from the repository root.
+The offline test connects the operator and native bridge to the same Node child.
+It uses one in-memory journal and a fake paired TV. The test requires all seven
+choices in order, six native launch requests, twelve reads and a clean exit.
+The fixed launcher response and Jellyfin confirmation are simulated.
+
+Each line starts with `N` for the native bridge or `O` for the operator, followed
+immediately by JSON and a newline. The Mac sends native readiness first.
+The handshake allows 4096 bytes of JSON. Later native messages allow 256 bytes,
+operator actions 128 and operator events 160. The adapter rejects oversized
+or incomplete lines. On Stop the child asks the Mac to close the native session
+and waits for its reply before ending the operator session. Neither installed
+operator uses this framing.
+
+If the driver ends first, the operator can still receive a warning and send
+Stop or revoke an unused grant. A successful native close covers only the
+terminal message written to the pipe. The operator checks the child exit and
+drains stdout through EOF before it reports clean shutdown. A truncated final
+line or a stream still open one second after process close fails that check.
+
+The same offline fixture now also drives `OperatorSession` through Start,
+Match, Jellyfin confirmation, six Relaunch actions and Stop. The test repeats
+Match, Confirm Jellyfin and Relaunch immediately after each accepted press
+and checks that each action runs once. A separate test stops the session
+before the first host event or after a refused Start. Both channels close
+cleanly without reading or launching an app. If a grant may be unread, the
+Mac sends the request-specific cancellation first, then Stop. A refusal
+leaves nothing to cancel, so Stop starts the shutdown in that case.
+The package-only initializer requires an injected channel and launcher and
+refuses all three packaged host entries. The public initializer keeps its
+original behavior.
+
+`OperatorPage.favorites` supplies the panel text and VoiceOver announcements
+for this mode. It grants no permissions. When a saved warning appears at startup, the panel combines its history and
+TV-specific instructions in one VoiceOver announcement. The tests check the wording for a
+verified switch, a service already open, a request never sent and an unresolved
+opening. No packaged app selects this panel yet. Layout and spoken feedback
+still need a Mac check before live use.

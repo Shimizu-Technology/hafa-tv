@@ -46,10 +46,15 @@ public struct OperatorMachine: Sendable {
     private let separateMatch: Bool
     /// Stage B: a saved Match reports ready only after fresh signed contact from the current page.
     private let awaitsActivation: Bool
+    /// Opt-in supervised seven-favorites mode only (requires supervised && awaitsActivation && !separateMatch).
+    private let favorites: Bool
 
-    public init(supervised: Bool = false, separateMatch: Bool = false, awaitsActivation: Bool = false) {
+    public init(supervised: Bool = false, separateMatch: Bool = false, awaitsActivation: Bool = false,
+                favorites: Bool = false) {
         self.separateMatch = supervised && separateMatch
-        self.awaitsActivation = supervised && awaitsActivation && !separateMatch
+        let activation = supervised && awaitsActivation && !separateMatch
+        self.awaitsActivation = activation
+        self.favorites = activation && favorites
         self.supervised = supervised
     }
 
@@ -109,7 +114,8 @@ public struct OperatorMachine: Sendable {
                 guard event?.state == .comparing, matchedRevision == event?.revision else { throw .unsolicited }
             }
         case .selected:
-            guard event?.state == .active else { throw .unsolicited }
+            // Opt-in seven-favorites mode never uses simulated tile selection.
+            guard !favorites, event?.state == .active else { throw .unsolicited }
         case .confirmingJellyfin:
             // Node accepts the choice only after the page answered. Its ready line can be unread.
             guard state == .active || (awaitsActivation && state == .matchSaved) else { throw .unsolicited }
@@ -118,10 +124,24 @@ public struct OperatorMachine: Sendable {
             guard event?.state == .confirmingJellyfin, confirmedRevision == event?.revision else {
                 throw .unsolicited
             }
+        case .nativePending:
+            // Opt-in supervised seven-favorites mode only. Node accepts the choice only after the page answered.
+            guard favorites, state == .active || state == .matchSaved else { throw .unsolicited }
+        case .nativeVerified, .nativeAlreadyOpen, .nativeNotSent:
+            guard favorites else { throw .unsolicited }
+            switch state {
+            case .active?, .matchSaved?:
+                break
+            case .nativePending?:
+                guard event?.tile == next.tile else { throw .unsolicited }
+            default:
+                throw .unsolicited
+            }
         case .warning:
             // Recovery may surface a saved warning before anything else.
             if let current = event?.state {
-                guard windowKind == .opening || current == .active || current == .confirmingJellyfin || current == .failed else {
+                guard windowKind == .opening || current == .active || current == .confirmingJellyfin
+                    || (favorites && current == .matchSaved) || current == .nativePending || current == .failed else {
                     throw .unsolicited
                 }
             }
@@ -140,7 +160,7 @@ public struct OperatorMachine: Sendable {
                 return
             }
         case .ended:
-            guard event != nil else { throw .unsolicited }
+            guard event != nil, state != .nativePending else { throw .unsolicited }
             // Only a reported non-dispatch may end a launch quietly. A possibly sent one must warn.
             if launch == .accepted || (launch == .pending && reported != .launchNotSent) {
                 throw .unsolicited
@@ -195,7 +215,9 @@ public struct OperatorMachine: Sendable {
         switch action {
         case .start: return state == .idle || (state == .acknowledged && !started)
         case .relaunch:
-            return started && [.active, .selected, .confirmedJellyfin, .pageEnded, .ended, .acknowledged].contains(state)
+            return started && [.active, .selected, .confirmedJellyfin,
+                               .nativeVerified, .nativeAlreadyOpen, .nativeNotSent,
+                               .pageEnded, .ended, .acknowledged].contains(state)
         // Another TV's warning stays until a session for that TV acknowledges it.
         case .acknowledge: return state == .warning && event?.set != .other
         case .match:

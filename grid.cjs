@@ -13,6 +13,15 @@
 
   var openingDeadline = started + 10000
 
+  function hasOwn(object, key) {
+    return Object.prototype.hasOwnProperty.call(object, key)
+  }
+  function ipv4(value) {
+    if (typeof value !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) return false
+    return value.split('.').every(function (part) {
+      return String(Number(part)) === part && Number(part) <= 255
+    })
+  }
   function end(message) {
     if (ended) return
     ended = true
@@ -21,8 +30,8 @@
     clearTimeout(watchdog)
     clearTimeout(pulse)
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-disabled', 'true')
-    check.textContent = jellyfinDestination ? 'Launcher ended' : 'Test ended'
-    status.textContent = message + (jellyfinDestination ?
+    check.textContent = launcher ? 'Launcher ended' : 'Test ended'
+    status.textContent = message + (launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
   }
   function failed() {
@@ -34,7 +43,7 @@
   function live() {
     if (ended) return false
     if (document.hidden || performance.now() >= deadline()) {
-      end(selected ? selected + ' choice unconfirmed.' : 'Test expired or host unreachable.')
+      end(selected ? selected + ' choice unconfirmed.' : launcher ? 'Launcher expired or host unreachable.' : 'Test expired or host unreachable.')
       return false
     }
     return true
@@ -60,7 +69,7 @@
   }
   function describe(index) {
     var tile = session.tiles[index]
-    status.textContent = tile.enabled ? 'Press OK to ' + (jellyfinDestination ? 'open ' : 'test ') + tile.name + '.' :
+    status.textContent = tile.enabled ? 'Press OK to ' + (launcher ? 'open ' : 'test ') + tile.name + '.' :
       (tile.reason || tile.name + ' is unavailable. Choose another tile or press Home.')
   }
   function send(event, publicKey) {
@@ -74,7 +83,8 @@
       if (!live()) return
       sending = false
       if (event === selected) {
-        if (jellyfinDestination) {
+        if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return failed()
+        if (mode === 'jellyfin' || (mode === 'combined' && selected === 'Jellyfin')) {
           if (selected !== 'Jellyfin' || reply.state !== 'jellyfinHandoff' ||
               reply.destination !== jellyfinDestination || Object.keys(reply).length !== 2) return failed()
           choiceRequest = null
@@ -84,6 +94,15 @@
           }
           return
         }
+        if ((mode === 'native' || mode === 'combined') && selected !== 'Jellyfin') {
+          if (Object.keys(reply).length !== 1) return failed()
+          choiceRequest = null
+          if (reply.state === 'alreadyOpen') return end(selected + ' · Already open.')
+          if (reply.state === 'preDispatchFailed') return end('Could not check the current app. Nothing was sent.')
+          if (reply.state === 'nativeChoice') return end(selected + ' choice received. Check the result on the Mac.')
+          return failed()
+        }
+        if (launcher) return failed()
         if (reply.state !== 'simulated' || Object.keys(reply).length !== 1) return failed()
         return end(selected + ' choice verified. No app opened.')
       }
@@ -102,7 +121,8 @@
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
         }
-        check.textContent = jellyfinDestination ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
+        check.textContent = mode === 'native' ? 'Favorites · Choose an app' :
+          launcher ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
         describe(0)
         // Opt-in: answer this reply's challenge at once. The host reports
         // ready only after that pulse, so a choice always follows it.
@@ -129,7 +149,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
-    if (jellyfinDestination) choiceRequest = new AbortController()
+    if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)
     status.textContent = 'Checking ' + selected + '…'
     // A pending heartbeat owns the current challenge. Its reply sends the frozen choice.
@@ -171,29 +191,42 @@
   status.textContent = 'Checking the TV connection…'
   var root = document.getElementById('proof-trial')
   var local = root && root.getAttribute && root.getAttribute('data-jellyfin-local')
-  check.textContent = local ? 'Jellyfin only · Waiting for the Mac' : 'No apps will open'
+  var combined = root && root.getAttribute && root.getAttribute('data-combined-trial')
+  var nativeOnly = root && root.getAttribute && root.getAttribute('data-native-trial')
+  var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
+  var launcher = mode !== 'simulation'
+  check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
+    local ? 'Jellyfin only · Waiting for the Mac' : 'No apps will open'
   arm()
   try {
-    if (!window.isSecureContext || !document.getElementById('proof-trial') ||
+    if (!window.isSecureContext || !root ||
         document.getElementById('jellyfin-trial') || buttons.length !== names.length ||
-        document.activeElement !== buttons[0] || !live()) return failed()
+        (combined != null && (combined !== 'true' || !local)) ||
+        (nativeOnly != null && (nativeOnly !== 'true' || local != null || combined != null)) ||
+        document.activeElement !== buttons[0] || (local != null && !ipv4(local)) || !live()) return failed()
     api = window.crypto.subtle
     encoder = new TextEncoder()
     request('/begin', null).then(function (start) {
-      if (!live() || !start.id || !start.challenge || !Array.isArray(start.tiles) ||
-          start.tiles.length !== names.length) throw Error()
+      if (!live() || !start || typeof start !== 'object' || !start.id || !start.challenge ||
+          !Array.isArray(start.tiles) || start.tiles.length !== names.length) throw Error()
       for (var i = 0; i < names.length; i++) {
         var tile = start.tiles[i]
         if (buttons[i].textContent !== names[i] || tile.name !== names[i] ||
             typeof tile.enabled !== 'boolean' || typeof tile.reason !== 'string' ||
             Object.keys(tile).length !== 3) throw Error()
       }
+      var nativeMode = hasOwn(start, 'nativeTrial')
+      var combinedMode = hasOwn(start, 'combinedTrial')
+      if (combinedMode !== (mode === 'combined') || nativeMode !== (mode === 'native')) throw Error()
+      if (nativeMode && (start.nativeTrial !== true || combinedMode || local ||
+          start.tiles[0].enabled || typeof AbortController !== 'function')) throw Error()
+      if (combinedMode && (start.combinedTrial !== true || nativeMode || !local)) throw Error()
       if (local) {
         var fixed = 'http://' + local + ':8753/web/index.html'
         if (typeof AbortController !== 'function' || start.jellyfinDestination !== fixed || !start.tiles[0].enabled ||
-            start.tiles.slice(1).some(function (tile) { return tile.enabled })) throw Error()
+            (!combinedMode && start.tiles.slice(1).some(function (tile) { return tile.enabled }))) throw Error()
         jellyfinDestination = fixed
-      } else if (Object.prototype.hasOwnProperty.call(start, 'jellyfinDestination')) throw Error()
+      } else if (hasOwn(start, 'jellyfinDestination')) throw Error()
       session = start
       return api.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign', 'verify'])
     }).then(function (keys) {

@@ -1,23 +1,55 @@
 import Foundation
 
-/// One instance per exclusive local supervisor. No web interface. The only launch is the
-/// fixed launcher configured at construction.
+/// One instance per exclusive local supervisor. No web interface. The only launches are
+/// the fixed launcher and, when explicitly configured, verified native apps from an
+/// injected immutable registry.
 public actor PairingCoordinator {
     private let store: any PairingStore
     private let launcher: FixedLauncher?
+    private let nativeApps: VerifiedNativeAppRegistry?
     private var channel: (any PairingChannel)?
     private var selected: Target?
     private var connected = false
     private var closing = false
+    private var deleting = 0
+    private var drainingNativeOperation = false
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var stopTimeout: Task<Void, Never>?
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
 
-    public init() { store = MacKeychain(); launcher = nil }
-    public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher }
-    init(store: any PairingStore, launcher: FixedLauncher? = nil) {
+    // A new pairing or resume on the same TV is still a different connection.
+    private var connection: UUID?
+    // Retain only the identity of the shutdown, never its command authority.
+    private var closingConnection: UUID?
+
+    func nativeConnection(for registry: VerifiedNativeAppRegistry) async -> UUID? {
+        guard let id = connection, selected == registry.target, nativeApps == registry,
+              let peer = channel as? any NativeAppChannel, peer.nativeApps == registry,
+              await peer.verifiedFirmware == registry.firmware, connection == id else { return nil }
+        return id
+    }
+
+    func stop(connection id: UUID) async {
+        if connection == id {
+            await stop()
+        } else if closingConnection == id, closing || drainingNativeOperation {
+            await waitForStop()
+        }
+    }
+
+    public init() { store = MacKeychain(); launcher = nil; nativeApps = nil }
+    public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher; nativeApps = nil }
+    package init(launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry) {
+        store = MacKeychain()
+        self.launcher = launcher
+        self.nativeApps = nativeApps
+    }
+    init(store: any PairingStore, launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry? = nil) {
         self.store = store
         self.launcher = launcher
+        self.nativeApps = nativeApps
     }
 
     private func check() throws {
@@ -37,7 +69,7 @@ public actor PairingCoordinator {
     // Keep the operation slot until every late callback has returned, even after Stop.
     private func perform(_ target: Target, peer: any PairingChannel,
                          body: () async throws -> Void) async throws {
-        guard !closing, !working, channel == nil else { throw PairingFailure.busy }
+        guard deleting == 0, !closing, !working, channel == nil else { throw PairingFailure.busy }
         working = true
         channel = peer
         defer { working = false }
@@ -48,11 +80,12 @@ public actor PairingCoordinator {
             guard target == observed else { throw PairingFailure.reconfirmDevice }
             try await body()
             try check()
+            connection = UUID()
             connected = true
             selected = target
         } catch {
             let cancelled = channel == nil || Task.isCancelled || error is CancellationError
-            if channel != nil { await stop() }
+            if channel != nil { await closePeer() }
             if cancelled { throw PairingFailure.cancelled }
             throw error as? PairingFailure ?? .unavailable
         }
@@ -115,58 +148,193 @@ public actor PairingCoordinator {
     /// still reports that it may have reached the TV.
     package func openLauncher(on selected: Target, window: LaunchWindow) async -> LauncherDispatch {
         guard let launcher else { return .notSent(.unavailable) }
-        guard !closing, !working else { return .notSent(.busy) }
-        guard connected, let peer = channel, let bound = self.selected else { return .notSent(.unconfirmed) }
-        guard bound == selected else { return .notSent(.reconfirmDevice) }
-        guard !Task.isCancelled else { return .notSent(.cancelled) }
-        guard let launch = peer as? any LauncherChannel else { return .notSent(.unavailable) }
-        working = true
-        defer { working = false }
-        // Reserve the saved record before dispatch, just as for resume. A crash
-        // or storage failure must not turn an explicit denial into a reusable key.
-        let saved: Entry
+        return await dispatch(on: selected, window: window, destination: .launcher(launcher))
+    }
+
+    // Both reads and launches can return a pairing denial. Reserve before
+    // either operation so a crash cannot leave a rejected key reusable.
+    private func reserveCredential(_ bound: Target) -> Result<Entry, PairingFailure> {
         do {
             guard let entry = try stored(bound), case .credential(let record) = entry,
                   record.account == bound.account, record.model == bound.model,
                   record.leafSHA256 == bound.leafSHA256 else {
-                await stop()
-                return .notSent(.forgetRequired)
+                return .failure(.forgetRequired)
             }
-            saved = entry
             try replace(bound, with: .blocked)
+            return .success(entry)
         } catch {
-            await stop()
-            return .notSent(.storageUnavailable)
+            return .failure(.storageUnavailable)
+        }
+    }
+
+    private enum Destination {
+        case launcher(FixedLauncher)
+        case native(NativeApp, VerifiedNativeAppRegistry)
+    }
+
+    private func dispatch(on selected: Target, window: LaunchWindow, destination: Destination) async -> LauncherDispatch {
+        guard !closing, !working else { return .notSent(.busy) }
+        guard connected, let peer = channel, let bound = self.selected else { return .notSent(.unconfirmed) }
+        guard bound == selected else { return .notSent(.reconfirmDevice) }
+        guard !Task.isCancelled else { return .notSent(.cancelled) }
+        let send: () async -> LauncherDispatch
+        switch destination {
+        case .launcher(let launcher):
+            guard let launch = peer as? any LauncherChannel else { return .notSent(.unavailable) }
+            send = { await launch.openLauncher(launcher, boundTo: bound, window: window) }
+        case .native(let app, let registry):
+            guard registry.target == bound, let native = peer as? any NativeAppChannel,
+                  native.nativeApps == registry else {
+                return .notSent(.unavailable)
+            }
+            send = { await native.launchNativeApp(app, boundTo: bound, firmware: registry.firmware, window: window) }
+        }
+        working = true
+        if case .native = destination { drainingNativeOperation = true }
+        defer { finishReservation() }
+        let saved: Entry
+        switch reserveCredential(bound) {
+        case .success(let entry): saved = entry
+        case .failure(let reason):
+            await closePeer()
+            return .notSent(reason)
         }
         validatingAccount = bound.account
         defer { validatingAccount = nil }
-        let reply = await launch.openLauncher(launcher, boundTo: bound, window: window)
+        let reply = await send()
         // An explicit refusal still blocks reuse even when Stop won the race.
         let interrupted = channel !== peer || Task.isCancelled
-        let result: LauncherDispatch = interrupted && reply == .acceptedByTV ? .uncertain : reply
+        let result: LauncherDispatch = interrupted ? reply.interruptedResult : reply
         if result != .pairingRejected, validatingAccount == bound.account {
             do { try replace(bound, with: saved) }
             catch {
-                await stop()
+                await closePeer()
                 return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
             }
         }
-        if result.endsSession, channel === peer { await stop() }
+        if result.endsSession, channel === peer { await closePeer() }
         return result
     }
 
-    public func stop() async {
+    /// Reads the current Vizio app on the bound TV for the exact verified firmware.
+    /// Serialized under the same coordinator ownership as pairing and launches.
+    /// Node owns baseline and transition verification; this returns only a typed read.
+    package func readCurrentApp(on selected: Target, firmware: String, connection id: UUID? = nil) async -> CurrentAppRead {
+        if let id, connection != id { return .failed(.unconfirmed) }
+        guard let nativeApps, nativeApps.firmware == firmware else { return .failed(.unavailable) }
+        guard !closing, !working else { return .failed(.busy) }
+        guard connected, let peer = channel, let bound = self.selected else { return .failed(.unconfirmed) }
+        guard bound == selected else { return .failed(.reconfirmDevice) }
+        guard !Task.isCancelled else { return .failed(.cancelled) }
+        guard nativeApps.target == bound, let native = peer as? any NativeAppChannel,
+              native.nativeApps == nativeApps else { return .failed(.unavailable) }
+        working = true
+        drainingNativeOperation = true
+        defer { finishReservation() }
+        let saved: Entry
+        switch reserveCredential(bound) {
+        case .success(let entry): saved = entry
+        case .failure(let reason):
+            await closePeer()
+            return .failed(reason)
+        }
+        validatingAccount = bound.account
+        defer { validatingAccount = nil }
+        let reply = await native.readCurrentApp(boundTo: bound, firmware: firmware)
+        let interrupted = channel !== peer || Task.isCancelled
+        // A cancellation cannot revive a spent channel or hide a changed pin.
+        let result: CurrentAppRead = interrupted && !reply.endsSession ? .failed(.cancelled) : reply
+        if result != .pairingRejected, validatingAccount == bound.account {
+            do { try replace(bound, with: saved) }
+            catch {
+                await closePeer()
+                return .failed(.storageUnavailable)
+            }
+        }
+        if result.endsSession, channel === peer { await closePeer() }
+        return result
+    }
+
+    /// Dispatches one verified native app on the bound TV for the exact verified firmware
+    /// using a one-use LaunchWindow. Concurrent calls are refused, never queued, and nothing
+    /// retries. Node owns pre-dispatch baseline checks and post-dispatch readback verification.
+    package func launchNativeApp(
+        _ app: NativeApp,
+        on selected: Target,
+        firmware: String,
+        window: LaunchWindow,
+        connection id: UUID? = nil
+    ) async -> LauncherDispatch {
+        if let id, connection != id { return .notSent(.unconfirmed) }
+        guard let nativeApps,
+              nativeApps.firmware == firmware,
+              nativeApps.launchBody(for: app) != nil else {
+            return .notSent(.unavailable)
+        }
+        return await dispatch(on: selected, window: window, destination: .native(app, nativeApps))
+    }
+
+    private func finishReservation() {
+        working = false
+        drainingNativeOperation = false
+        if !closing { releaseStops() }
+    }
+
+    private func releaseStops() {
+        if !closing && !drainingNativeOperation { closingConnection = nil }
+        stopTimeout?.cancel()
+        stopTimeout = nil
+        for waiter in stopWaiters { waiter.resume() }
+        stopWaiters.removeAll()
+    }
+
+    // Clear authority synchronously. Repeated requests share the same close.
+    private func beginClose() {
         guard let peer = channel else { return }
         closing = true
         channel = nil
         selected = nil
+        closingConnection = connection
+        connection = nil
         connected = false
-        await peer.close()
-        closing = false
+        Task {
+            await peer.close()
+            closing = false
+            if !drainingNativeOperation { releaseStops() }
+        }
+    }
+
+    private func waitForStop() async {
+        if stopTimeout == nil {
+            stopTimeout = Task {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled else { return }
+                // Release callers only. Keep the operation and peer locked
+                // until their real callbacks return, even after a timeout.
+                releaseStops()
+            }
+        }
+        await withCheckedContinuation { stopWaiters.append($0) }
+    }
+
+    // Internal failures arrive before reservation or after settlement.
+    // Never wait on the operation that is requesting its own close.
+    private func closePeer() async {
+        drainingNativeOperation = false
+        beginClose()
+        if closing { await waitForStop() }
+    }
+
+    public func stop() async {
+        beginClose()
+        // The operator session handles late fixed-launcher responses itself.
+        if closing || drainingNativeOperation { await waitForStop() }
     }
 
     /// Local-only removal. The TV may still show its pairing entry.
     public func forget(selected: Target) async throws {
+        deleting += 1
+        defer { deleting -= 1 }
         if validatingAccount == selected.account { validatingAccount = nil }
         await stop()
         do { try store.delete(selected.account) }

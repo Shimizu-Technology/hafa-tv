@@ -116,6 +116,8 @@ public final class HostProcess: HostChannel, @unchecked Sendable {
     public static let grace = Duration.seconds(2)
 
     private let configuration: HostConfiguration
+    private let lineLimit: Int
+    private let rejectTruncated: Bool
     private let lock = NSLock()
     private var process: Process?
     private var input: FileHandle?
@@ -125,6 +127,17 @@ public final class HostProcess: HostChannel, @unchecked Sendable {
 
     public init(_ configuration: HostConfiguration) {
         self.configuration = configuration
+        self.lineLimit = HostEvent.lineLimit
+        self.rejectTruncated = false
+    }
+
+    /// Package-internal opt-in for bounded multi-channel transports that need a different
+    /// per-line ceiling or strict rejection of trailing bytes without a terminating LF.
+    /// Public callers keep the default HostEvent.lineLimit (160) unchanged.
+    package init(_ configuration: HostConfiguration, lineLimit: Int, rejectTruncated: Bool = false) {
+        self.configuration = configuration
+        self.lineLimit = max(1, lineLimit)
+        self.rejectTruncated = rejectTruncated
     }
 
     public func launch() throws -> AsyncStream<HostOutput> {
@@ -144,7 +157,7 @@ public final class HostProcess: HostChannel, @unchecked Sendable {
             // Diagnostics never reach the operator window or a log.
             child.standardError = FileHandle.nullDevice
             let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
-            let reader = LineReader(continuation)
+            let reader = LineReader(continuation, limit: lineLimit, rejectTruncated: rejectTruncated)
             stdout.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
                 if !reader.consume(chunk) { handle.readabilityHandler = nil }
@@ -201,11 +214,17 @@ public final class HostProcess: HostChannel, @unchecked Sendable {
 /// Splits stdout into bounded lines. An overlong line ends the stream.
 final class LineReader: @unchecked Sendable {
     private let lock = NSLock()
+    private let limit: Int
+    private let rejectTruncated: Bool
     private var buffer = Data()
     private var done = false
     private let continuation: AsyncStream<HostOutput>.Continuation
 
-    init(_ continuation: AsyncStream<HostOutput>.Continuation) {
+    init(_ continuation: AsyncStream<HostOutput>.Continuation,
+         limit: Int = HostEvent.lineLimit,
+         rejectTruncated: Bool = false) {
+        self.limit = max(1, limit)
+        self.rejectTruncated = rejectTruncated
         self.continuation = continuation
     }
 
@@ -213,15 +232,17 @@ final class LineReader: @unchecked Sendable {
     func consume(_ chunk: Data) -> Bool {
         lock.withLock {
             guard !done else { return false }
-            guard !chunk.isEmpty else { return finish(.closed) }
+            guard !chunk.isEmpty else {
+                return finish(rejectTruncated && !buffer.isEmpty ? .overflow : .closed)
+            }
             buffer.append(chunk)
             while let end = buffer.firstIndex(of: 0x0a) {
                 let line = Data(buffer[buffer.startIndex..<end])
                 buffer = Data(buffer[buffer.index(after: end)...])
-                guard line.count <= HostEvent.lineLimit else { return finish(.overflow) }
+                guard line.count <= limit else { return finish(.overflow) }
                 continuation.yield(.line(line))
             }
-            guard buffer.count <= HostEvent.lineLimit else { return finish(.overflow) }
+            guard buffer.count <= limit else { return finish(.overflow) }
             return true
         }
     }

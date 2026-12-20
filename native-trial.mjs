@@ -1,0 +1,324 @@
+// Offline native and combined seven-favorites trial. The Mac fixture owns the
+// verified selection, native mappings and transport. An explicit synthetic
+// frontend fixture may opt into combined mode with Jellyfin handoff; there is
+// no default frontend and no packaged entry supplies native IDs.
+import { simulation } from './supervisor.mjs'
+import { BINDING } from './recovery.mjs'
+import { jellyfinSession } from './jellyfin-session.mjs'
+
+export async function nativeTrial({
+  origin,
+  store,
+  mac,
+  now = () => performance.now(),
+  frontend,
+  supervisedLaunch = false,
+  onOutcome = null
+}) {
+  if (typeof supervisedLaunch !== 'boolean') throw Error('Boolean supervisedLaunch required')
+  if (onOutcome !== null && typeof onOutcome !== 'function') throw Error('Optional onOutcome callback required')
+  let selection
+  try { selection = mac?.snapshot() } catch {}
+  const { generation, firmware, binding } = selection ?? {}
+  if (!generation || !firmware || selection.authenticated !== true ||
+      typeof binding !== 'string' || !BINDING.test(binding) || binding !== store?.binding ||
+      selection.mappings?.firmware !== firmware || !selection.mappings.services ||
+      typeof selection.mappings.services !== 'object' || typeof mac.current !== 'function' ||
+      typeof mac.launch !== 'function' || typeof mac.stop !== 'function' ||
+      typeof mac.forget !== 'function') throw Error('Verified native selection required')
+
+  // Validate the exact copy passed to jellyfinSession so inherited methods
+  // cannot disappear during spread and select the real network defaults.
+  if (frontend !== undefined) frontend = { ...frontend, launcherOrigin: origin }
+  if (frontend !== undefined &&
+      (typeof frontend?.createFrontend !== 'function' ||
+       typeof frontend.quickConnectEnabled !== 'function' || frontend.review?.signedOutCheck !== undefined)) {
+    throw Error('Explicit synthetic frontend required')
+  }
+
+  const mappings = structuredClone(selection.mappings)
+  // Never adopt a Jellyfin mapping from the native fixture. Only a checked,
+  // ready local frontend enables manual Jellyfin confirmation.
+  delete mappings.services.Jellyfin
+
+  let jelly = null
+  let fixedDestination = null
+
+  if (frontend !== undefined) {
+    jelly = jellyfinSession(frontend)
+    const check = await jelly.start()
+    if (!sameSelection()) {
+      await Promise.allSettled([jelly.stop(), Promise.resolve().then(() => mac.stop())])
+      throw Error('Verified native selection required')
+    }
+    fixedDestination = check.ok ? jelly.destination() : null
+    if (fixedDestination) {
+      mappings.services.Jellyfin = { manual: true }
+    } else {
+      const reason = typeof check.message === 'string' && check.message.length <= 120
+        ? check.message : 'Local Jellyfin check failed.'
+      mappings.services.Jellyfin = { unavailable: reason }
+    }
+  }
+
+  const combined = Boolean(fixedDestination)
+  const destination = () => combined && jelly.destination() === fixedDestination
+    ? fixedDestination : null
+
+  let op, page
+  try {
+    ({ operator: op, page } = await simulation({
+      origin, store, now, mappings, observedFirmware: firmware, supervisedLaunch
+    }))
+  } catch (error) {
+    await Promise.allSettled([jelly?.stop(), Promise.resolve().then(() => mac.stop())])
+    throw error
+  }
+
+  let job, closing, forgetting
+
+  function retire() {
+    const old = job
+    job = null
+    old?.controller.abort()
+  }
+
+  function stop() {
+    if (!closing) {
+      // Revoke authority now. A driver can lose authentication while still
+      // closing its channel before it reports a definite refusal. Keep the
+      // pending journal durable until that one grant drains, at most 1 s.
+      const pending = job?.launch
+      const flush = pending ? settleClosingGrant(job.id, pending) : op.stop()
+      const tasks = [flush, Promise.resolve().then(() => mac.stop())]
+      if (jelly) tasks.push(jelly.stop())
+      closing = Promise.allSettled(tasks)
+        .then(results => results.every(r => r.status === 'fulfilled' && r.value !== false) &&
+          op.status().storage !== 'failed')
+      retire()
+    }
+    return closing
+  }
+
+  async function settleClosingGrant(id, pending) {
+    let timer
+    const cutoff = new Promise(resolve => { timer = setTimeout(resolve, 1000) })
+    try {
+      if (await Promise.race([pending, cutoff]) === 'not-sent') op.cancelSimulation(id)
+    } finally {
+      clearTimeout(timer)
+    }
+    await op.stop()
+  }
+
+  function forget() {
+    return forgetting ??= stop().then(async clean => {
+      // Share one deletion while in flight. Cache a successful deletion
+      // even if closing the host failed, but let the operator retry a failure.
+      try {
+        if (await mac.forget() === true) return clean
+      } catch {}
+      forgetting = null
+      return false
+    })
+  }
+
+  function sameSelection() {
+    let s
+    try { s = mac.snapshot() } catch {}
+    return s?.authenticated === true && s.generation === generation &&
+      s.binding === binding && s.firmware === firmware
+  }
+
+  function valid() {
+    if (closing) return false
+    if (sameSelection()) return true
+    void stop()
+    return false
+  }
+
+  function current(task) {
+    if (!valid() || job !== task) return false
+    if (op.status().attempt?.id === task.id) return true
+    retire()
+    return false
+  }
+
+  // The host tick drives read-only checks. Never overlap reads, repeat a
+  // launch, or let a delayed response settle a different attempt.
+  async function verify(task) {
+    task.busy = true
+    let result
+    try { result = await mac.current(task.request) } catch {}
+    if (!current(task)) return
+    if (op.readback(task.id, result)) {
+      retire()
+      onOutcome?.()
+      return
+    }
+    task.next = now() + 250
+    task.busy = false
+  }
+
+  function tick() {
+    if (!valid()) return
+    op.tick()
+    if (job && current(job) && !job.busy && now() >= job.next) void verify(job)
+  }
+
+  async function dispatch(task, grant) {
+    // Pass only the journal's service name. The driver must check the same
+    // selection and cancellation at send time and resolve its own mapping.
+    // Install the drain handle before entering the driver, even if a
+    // synchronous callback observes the selection loss.
+    const launch = Promise.withResolvers()
+    task.launch = launch.promise
+    try { launch.resolve(await mac.launch(grant.target, task.request)) }
+    catch { launch.resolve('uncertain') }
+    const result = await task.launch
+    task.launch = null
+    // The refusal itself may have retired the Mac selection. Settle the
+    // exact live grant before observing that transition and stopping.
+    if (closing || job !== task) return
+    if (result === 'not-sent') {
+      op.cancelSimulation(task.id)
+      retire()
+      onOutcome?.()
+      valid()
+    } else if (current(task)) {
+      // Even a successful command response is not proof of opening.
+      await verify(task)
+    }
+  }
+
+  async function submit(packet, signal, release) {
+    if (!valid() || signal?.aborted) return null
+    const source = op.status().session
+    const pending = page.submit(packet)
+    const choice = op.status().attempt
+    if (!source || choice?.kind !== 'tile') return pending
+    const disconnect = () => {
+      op.disconnect(source)
+      if (job?.id === choice.id && !op.status().attempt) retire()
+    }
+    signal?.addEventListener('abort', disconnect, { once: true })
+    try {
+      const reply = await pending
+      const live = op.status().attempt
+      if (!valid() || reply?.state !== 'simulated' || !live || live.id !== choice.id || live.sent) return null
+      if (choice.target === 'Jellyfin') {
+        // Jellyfin never touches the native driver. Releasing the signed
+        // handoff response is the possibly sent boundary.
+        const target = destination()
+        if (!target) {
+          await stop()
+          return null
+        }
+        if (signal?.aborted || typeof release !== 'function') {
+          disconnect()
+          return null
+        }
+        const sendHandoff = () => op.simulate(choice.id, null)
+        if (!release({ state: 'jellyfinHandoff', destination: target }, sendHandoff)) disconnect()
+        return null
+      }
+      // A combined host can lose its frontend during either wait. Revoke
+      // unsent work only. A dispatched choice still needs its readback.
+      if (!readyToOpen()) {
+        await stop()
+        return null
+      }
+      const controller = new AbortController()
+      const request = Object.freeze({ generation, attempt: choice.id, signal: controller.signal })
+      const task = job = { id: choice.id, controller, request, busy: true }
+      let baseline
+      try { baseline = await mac.current(request) } catch {}
+      if (!current(task)) return null
+      if (!readyToOpen()) {
+        await stop()
+        return null
+      }
+      const grant = op.simulate(task.id, baseline)
+      if (!grant) {
+        const outcome = op.outcomes().at(-1)
+        retire()
+        if (outcome?.attempt !== task.id) return null
+        return { state: outcome.outcome === 'already-open' ? 'alreadyOpen' : 'preDispatchFailed' }
+      }
+      void dispatch(task, grant)
+      return { state: 'nativeChoice' }
+    } finally {
+      signal?.removeEventListener('abort', disconnect)
+    }
+  }
+
+  function readyToOpen() {
+    return valid() && (!combined || Boolean(destination()))
+  }
+
+  async function open(action) {
+    // A refused request must not join an existing shutdown. The caller
+    // may still be delivering the pending driver's non-dispatch result.
+    if (closing) return { ok: false }
+    if (!readyToOpen()) {
+      await stop()
+      return { ok: false }
+    }
+    if (job) current(job)
+    const result = await op[action]()
+    if (!readyToOpen()) {
+      await stop()
+      return { ok: false }
+    }
+    return result
+  }
+
+  if (!readyToOpen()) {
+    await stop()
+    throw Error('Verified native selection required')
+  }
+
+  const operator = {
+    start: () => open('start'), relaunch: () => open('relaunch'),
+    match: (id, code) => valid() && op.match(id, code),
+    confirmJellyfin: id => valid() && destination() ? op.confirmJellyfin(id) : null,
+    acknowledge: async id => valid() && op.acknowledge(id),
+    status: () => {
+      const active = valid()
+      const status = op.status()
+      if (job && status.attempt?.id !== job.id) retire()
+      const base = supervisedLaunch ? { active, ...status } : status
+      return jelly ? { ...base, jellyfin: jelly.status() } : base
+    },
+    outcomes: op.outcomes, flush: op.flush, tick, stop, exit: stop,
+    disconnect: id => { op.disconnect(id); tick() },
+    forget
+  }
+
+  if (supervisedLaunch) {
+    operator.grantLaunch = id => !!(readyToOpen() && op.grantLaunch(id))
+    // Losing the pairing closes access immediately. The supervised child still
+    // owns the journal until trial.close() and can settle an uninvoked grant.
+    operator.cancelGrant = id => op.cancelGrant(id)
+    operator.launchResult = (id, accepted) => !!(valid() && op.launchResult(id, accepted))
+  }
+
+  return Object.freeze({
+    page: Object.freeze({
+      begin() {
+        if (!valid()) return null
+        if (combined) {
+          const jellyfinDestination = destination()
+          if (!jellyfinDestination) return null
+          const start = page.begin()
+          return start ? { ...start, combinedTrial: true, jellyfinDestination } : null
+        }
+        const start = page.begin()
+        return start ? { ...start, nativeTrial: true } : null
+      },
+      comparison: () => valid() ? page.comparison() : null,
+      submit
+    }),
+    operator: Object.freeze(operator)
+  })
+}

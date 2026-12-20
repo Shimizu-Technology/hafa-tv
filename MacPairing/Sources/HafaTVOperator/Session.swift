@@ -29,6 +29,7 @@ public final class OperatorSession: ObservableObject {
     @Published package private(set) var cleanupFailed = false
 
     private let configuration: HostConfiguration?
+    private let favorites: Bool
     let signedOutCheck: Bool
     private let open: (HostConfiguration) -> any HostChannel
     private let now: () -> Instant
@@ -62,11 +63,31 @@ public final class OperatorSession: ObservableObject {
     private var awaitingClear = false
 
     /// Without `launch` this is the original rehearsal and launchPending is a violation.
-    public init(configuration: HostConfiguration?,
-                open: @escaping (HostConfiguration) -> any HostChannel = { HostProcess($0) },
-                now: @escaping () -> Instant = { ContinuousClock.now },
-                launch: (@MainActor @Sendable () async -> LauncherReply)? = nil) {
+    public convenience init(configuration: HostConfiguration?,
+                            open: @escaping (HostConfiguration) -> any HostChannel = { HostProcess($0) },
+                            now: @escaping () -> Instant = { ContinuousClock.now },
+                            launch: (@MainActor @Sendable () async -> LauncherReply)? = nil) {
+        self.init(configuration: configuration, open: open, now: now, launch: launch, favorites: false)
+    }
+
+    /// The combined host requires its own channel and a supervised launch callback.
+    /// Never reinterpret a packaged rehearsal or Jellyfin entry as a favorites host.
+    package convenience init(favoritesConfiguration configuration: HostConfiguration,
+                             open: @escaping (HostConfiguration) -> any HostChannel,
+                             now: @escaping () -> Instant = { ContinuousClock.now },
+                             launch: @escaping @MainActor @Sendable () async -> LauncherReply) {
+        let packaged = HostEntry(rawValue: configuration.script.lastPathComponent) != nil
+        self.init(configuration: packaged ? nil : configuration, open: open, now: now,
+                  launch: launch, favorites: !packaged)
+    }
+
+    private init(configuration: HostConfiguration?,
+                 open: @escaping (HostConfiguration) -> any HostChannel,
+                 now: @escaping () -> Instant,
+                 launch: (@MainActor @Sendable () async -> LauncherReply)?,
+                 favorites: Bool) {
         self.configuration = configuration
+        self.favorites = favorites
         signedOutCheck = configuration.map {
             $0.script.lastPathComponent == HostEntry.jellyfin.rawValue && JellyfinSettings.signedOutCheck($0.environment)
         } ?? false
@@ -81,7 +102,8 @@ public final class OperatorSession: ObservableObject {
         let entry = configuration?.script.lastPathComponent
         return OperatorMachine(supervised: launcher != nil,
                                separateMatch: entry == HostEntry.fixedRehearsal.rawValue,
-                               awaitsActivation: entry == HostEntry.jellyfin.rawValue)
+                               awaitsActivation: favorites || entry == HostEntry.jellyfin.rawValue,
+                               favorites: favorites)
     }
 
     public var isConfigured: Bool { configuration != nil }
@@ -175,7 +197,7 @@ public final class OperatorSession: ObservableObject {
                     awaitingClear = false
                 }
             }
-            if machine.state != .warning { notice = nil }
+            notice = nil
             if machine.state == .launchPending, machine.launch == .pending, let revision = machine.event?.revision {
                 beginLaunch(revision: revision)
             }
@@ -319,7 +341,15 @@ public final class OperatorSession: ObservableObject {
         let sent: Bool
         if let request = uninvokedRequest {
             sent = host.send(Data("{\"action\":\"stopBeforeLaunch\",\"revision\":\(request)}\n".utf8))
+            // A refused opening has no reservation, so the host ignores revocation.
+            // The duplex pipe stays open for the native shutdown reply. Send Stop
+            // after the proof, which takes precedence if it matched.
+            if favorites { _ = host.send(OperatorAction.stop.line(revision: 0)) }
             uninvokedRequest = nil
+        } else if favorites && machine.event == nil {
+            // Stop is revision-independent. The duplex child needs it to start
+            // native shutdown while stdin is still open, even before idle.
+            sent = host.send(OperatorAction.stop.line(revision: 0))
         } else {
             sent = machine.command(.stop, at: now()).map(host.send) ?? false
         }

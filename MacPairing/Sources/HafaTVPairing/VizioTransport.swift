@@ -46,11 +46,17 @@ struct SelectedAddress: Sendable, PrivateValue {
 struct PairingEndpoint: Sendable, PrivateValue {
     let selected: SelectedAddress
     let pin: Data
+    let nativeApps: VerifiedNativeAppRegistry?
 
-    init(address: String, port: Int, pin: Data) throws {
-        guard pin.count == 32 else { throw PairingFailure.reconfirmDevice }
+    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil) throws {
+        guard pin.count == 32, nativeApps == nil || nativeApps?.target.leafSHA256 == pin else { throw PairingFailure.reconfirmDevice }
         selected = try SelectedAddress(address: address, port: port)
         self.pin = pin
+        self.nativeApps = nativeApps
+    }
+
+    func withNativeApps(_ registry: VerifiedNativeAppRegistry) throws -> Self {
+        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry)
     }
 
     func accepts(host: String, port: Int, digest: Data) -> Bool {
@@ -61,12 +67,17 @@ struct PairingEndpoint: Sendable, PrivateValue {
         switch input.path {
         case "/state/device/deviceinfo":
             guard input.body == nil else { throw PairingFailure.unavailable }
+        case NativeAppLaunch.currentAppPath:
+            guard nativeApps != nil, input.body == nil, input.token != nil else {
+                throw PairingFailure.unavailable
+            }
         case "/pairing/start", "/pairing/pair", "/pairing/cancel":
             guard let body = input.body, (1...8192).contains(body.count), input.token == nil else {
                 throw PairingFailure.unavailable
             }
         case FixedLauncher.path:
-            guard let body = input.body, FixedLauncher.accepts(body), input.token != nil else {
+            guard let body = input.body, input.token != nil,
+                  FixedLauncher.accepts(body) || (nativeApps?.acceptsLaunchBody(body) ?? false) else {
                 throw PairingFailure.unavailable
             }
         default:
@@ -132,6 +143,7 @@ final class PinnedPeer: NSObject, URLSessionTaskDelegate, Sendable {
 }
 
 actor PinnedTransport: LaunchTransport {
+    nonisolated let nativeApps: VerifiedNativeAppRegistry?
     nonisolated let leafSHA256: Data
     private let peer: PinnedPeer
     private let session: URLSession
@@ -140,6 +152,7 @@ actor PinnedTransport: LaunchTransport {
     private var busy = false
 
     init(_ endpoint: PairingEndpoint) {
+        nativeApps = endpoint.nativeApps
         leafSHA256 = endpoint.pin
         peer = PinnedPeer(endpoint)
         session = URLSession(configuration: Self.configuration(), delegate: peer, delegateQueue: nil)
@@ -174,8 +187,9 @@ actor PinnedTransport: LaunchTransport {
         do {
             return try await read(request, from: session)
         } catch {
+            if peer.pinFailure { throw PairingFailure.reconfirmDevice }
             if closed || Task.isCancelled { throw PairingFailure.cancelled }
-            throw peer.pinFailure ? PairingFailure.reconfirmDevice : PairingFailure.unavailable
+            throw PairingFailure.unavailable
         }
     }
 

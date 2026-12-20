@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
+import { gridHandler } from './proof.mjs'
+import { vmGrid } from './served-grid.fixture.mjs'
+import { nativeTrial } from './native-trial.mjs'
 import { integratedHost } from './integrated-host.mjs'
 import { ORDER } from './destination.mjs'
 import { EventEmitter } from 'node:events'
@@ -243,4 +246,280 @@ test('missing services and blocked Jellyfin leave every tile disabled', async ()
   assert.equal(v.tiles.length, 7)
   assert(v.tiles.every(tile => !tile.enabled))
   await h.operator.stop()
+})
+
+const drain = () => new Promise(resolve => setImmediate(resolve))
+
+async function nativeFixture({ baseline = reading(0), result = 'accepted', disk, config = mappings } = {}) {
+  const binding = 'a'.repeat(64)
+  const selection = { generation: 1, authenticated: true, binding, firmware, mappings: config }
+  let time = 0, record = null
+  const store = disk ?? { binding, load: async () => record, save: async value => { record = value } }
+  const launches = [], reads = [], calls = []
+  const mac = {
+    snapshot: () => selection,
+    current(request) {
+      reads.push(request)
+      return reads.length === 1 ? baseline : mac.next
+    },
+    launch(name, request) {
+      launches.push({ name, request })
+      return typeof result === 'function' ? result() : result
+    },
+    stop() { calls.push('stop') },
+    forget() { calls.push('forget'); return true }
+  }
+  const trial = await nativeTrial({ origin, mac, store, now: () => time })
+  return { ...trial, mac, store, reads, launches, calls, selection,
+    advance(ms) { time += ms; trial.operator.tick() } }
+}
+
+async function submitNative(h, name = 'Netflix', state = 'nativeChoice') {
+  const v = await viewer(h)
+  assert(!v.tiles[0].enabled)
+  assert(v.approve())
+  const ok = v.packet(name)
+  const first = h.page.submit(ok)
+  assert.equal(await h.page.submit(ok), null)
+  assert.equal(await h.page.submit(v.packet('Hulu')), null)
+  assert.deepEqual(await first, { state })
+  await drain()
+  return v
+}
+
+for (const [index, name] of ORDER.entries()) {
+  if (!index) continue
+  test(name + ' uses one semantic launch and needs independent readback after page exit', async () => {
+    const h = await nativeFixture()
+    h.mac.next = reading(0)
+    const v = await submitNative(h, name)
+    const op = h.operator
+    assert.deepEqual(h.launches.map(x => x.name), [name])
+    assert.equal(h.launches[0].request, h.reads[0])
+    assert.equal(op.readback, undefined)
+    assert.equal(op.status().attempt.sent, true)
+    assert.equal((await op.relaunch()).reason, 'busy')
+    op.disconnect(v.id)
+    h.mac.next = reading(index)
+    h.advance(249)
+    assert.equal(h.reads.length, 2)
+    h.advance(1)
+    await drain()
+    assert.equal(op.outcomes().at(-1).outcome, 'verified')
+    assert.equal(op.status().warning, null)
+    assert.equal(h.page.begin(), null)
+    assert.equal(h.launches.length, 1)
+    assert(await op.stop())
+  })
+}
+
+for (const [baseline, outcome] of [[reading(3), 'already-open'], ['bad', 'not-sent'], [null, 'not-sent']]) {
+  test('fresh baseline ' + String(baseline).slice(0, 5) + ' produces ' + outcome + ' without dispatch', async () => {
+    const h = await nativeFixture({ baseline })
+    await submitNative(h, 'Netflix', outcome === 'already-open' ? 'alreadyOpen' : 'preDispatchFailed')
+    assert.equal(h.operator.outcomes().at(-1).outcome, outcome)
+    assert.equal(h.launches.length, 0)
+    assert.equal(h.operator.status().warning, null)
+    assert((await h.operator.relaunch()).ok)
+    await h.operator.stop()
+  })
+}
+
+for (const action of ['stop', 'forget', 'abort', 'firmware', 'generation', 'binding', 'deadline']) {
+  test(action + ' revokes pending native baseline before send', async () => {
+    const pending = Promise.withResolvers()
+    const h = await nativeFixture({ baseline: pending.promise })
+    const v = await viewer(h)
+    assert(v.approve())
+    const controller = new AbortController()
+    const choice = h.page.submit(v.packet('Hulu'), controller.signal)
+    await drain()
+    assert.equal(h.reads.length, 1)
+    if (action === 'abort') controller.abort()
+    else if (action === 'deadline') h.advance(10000)
+    else if (action === 'stop' || action === 'forget') await h.operator[action]()
+    else { h.selection[action] = 'changed'; h.advance(1) }
+    assert(h.reads[0].signal.aborted)
+    pending.resolve(reading(0))
+    assert.equal(await choice, null)
+    assert.equal(h.launches.length, 0)
+    assert.equal(h.operator.status().warning, null)
+    await h.operator.stop()
+  })
+}
+
+test('definite refusal needs no acknowledgment or readbacks', async () => {
+  const h = await nativeFixture({ result: 'not-sent' })
+  await submitNative(h)
+  assert.equal(h.reads.length, 1)
+  assert.equal(h.operator.outcomes().at(-1).outcome, 'not-sent')
+  assert.equal(h.operator.status().warning, null)
+  await h.operator.stop()
+})
+
+for (const action of ['changed', 'deadline', 'stop', 'forget']) {
+  test(action + ' during verification persists warning and ignores late proof across restart', async () => {
+    const h = await nativeFixture({ result() { throw Error('lost response') } })
+    const pending = Promise.withResolvers()
+    h.mac.next = pending.promise
+    await submitNative(h)
+    h.advance(500)
+    assert.equal(h.reads.length, 2)
+    if (action === 'changed') pending.resolve(reading(2))
+    else if (action === 'deadline') h.advance(9500)
+    else await h.operator[action]()
+    await drain()
+    assert(h.reads[1].signal.aborted)
+    pending.resolve(reading(3))
+    await drain()
+    assert.equal(h.operator.outcomes().at(-1).outcome, 'unconfirmed')
+    assert.equal(h.launches.length, 1)
+    await h.operator.stop()
+    if (action === 'forget') assert.deepEqual(h.calls, ['stop', 'forget'])
+    const next = await nativeFixture({ disk: h.store })
+    assert.equal((await next.operator.start()).reason, 'warning')
+    assert(await next.operator.acknowledge(next.operator.status().warning.attempt))
+    assert.equal(next.launches.length, 0)
+    assert.equal(next.page.begin(), null)
+    await next.operator.stop()
+  })
+}
+
+test('native trial refuses another TV journal or stale firmware and keeps unproven tiles off', async () => {
+  await assert.rejects(nativeFixture({ disk: { binding: 'b'.repeat(64) } }))
+  await assert.rejects(nativeFixture({ config: { ...mappings, firmware: 'old' } }))
+  const config = structuredClone(mappings)
+  delete config.services.Hulu
+  config.services.Netflix.firmware = 'old'
+  const h = await nativeFixture({ config })
+  const v = await viewer(h)
+  assert(v.approve())
+  for (const name of ['Jellyfin', 'Hulu', 'Netflix']) {
+    assert(!v.tiles.find(t => t.name === name).enabled)
+    assert.equal(await h.page.submit(v.packet(name)), null)
+  }
+  assert.equal(h.launches.length, 0)
+  await h.operator.stop()
+})
+
+for (const [baseline, message, expected] of [
+  [reading(0), 'choice received', 'verified'],
+  [reading(1), 'Already open', 'already-open'],
+  [null, 'Nothing was sent', 'not-sent']
+]) test('served native grid reports ' + expected + ' without identifiers', async () => {
+  const h = await nativeFixture({ baseline })
+  h.mac.next = reading(1)
+  const host = new URL(origin).host, tv = '192.0.2.2'
+  const serve = gridHandler(host, tv, h.page, () => {}, { nativeTrial: true })
+  let time = 0
+  async function http(url, { method, body, signal }) {
+    const response = { code: 200, headers: {} }
+    const res = new EventEmitter()
+    res.setHeader = (name, value) => { response.headers[name.toLowerCase()] = value }
+    res.writeHead = code => { response.code = code }
+    res.end = data => { response.data = data }
+    signal?.addEventListener('abort', () => res.emit('close'), { once: true })
+    await serve({ method, url, socket: { encrypted: true, remoteAddress: tv },
+      headers: { host, origin, 'content-type': 'application/json' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) }
+    }, res)
+    if (method === 'POST') assert.doesNotMatch(response.data, /fixture-|appId|namespace|binding/)
+    return response
+  }
+  async function until(condition) {
+    const deadline = Date.now() + 3000
+    while (!condition()) {
+      assert(Date.now() < deadline, 'served native grid timed out')
+      await drain()
+    }
+  }
+  const start = await h.operator.start()
+  const screen = await vmGrid({ origin, http, now: () => time, elapse(ms) { time += ms; h.advance(ms) } })
+  await until(() => screen.comparing)
+  assert.equal(screen.status.replaceAll(' ', ''), 'MatchonMac:' + h.page.comparison())
+  assert(h.operator.match(start.attempt, h.page.comparison()))
+  screen.advance(500)
+  await until(() => screen.status.includes('not set up'))
+  screen.press('ArrowRight')
+  assert.equal(screen.focused, 'YouTube')
+  screen.press()
+  screen.press()
+  await until(() => screen.status.includes(message))
+  assert.deepEqual(h.launches.map(l => l.name), expected === 'verified' ? ['YouTube'] : [])
+  assert.equal(h.operator.outcomes().at(-1).outcome, expected)
+  assert.deepEqual(screen.navigation, [])
+  assert(await h.operator.stop())
+})
+
+test('terminal refusal settles the original grant before losing the Mac session', async () => {
+  const h = await nativeFixture({ result() {
+    h.selection.authenticated = false
+    return 'not-sent'
+  } })
+  await submitNative(h)
+  assert(await h.operator.stop())
+  assert.equal(h.operator.outcomes().at(-1).outcome, 'not-sent')
+  assert.equal(h.operator.status().warning, null)
+  const next = await nativeFixture({ disk: h.store })
+  assert.equal(next.operator.status().warning, null)
+  await next.operator.stop()
+})
+
+for (const failure of ['refused', 'threw']) {
+  test('Forget reports failure when deletion ' + failure, async () => {
+    const h = await nativeFixture()
+    h.mac.forget = async () => {
+      if (failure === 'threw') throw Error('synthetic failure')
+      return false
+    }
+    assert.equal(await h.operator.forget(), false)
+    assert.equal((await h.operator.start()).ok, false)
+    h.mac.forget = async () => true
+    assert(await h.operator.forget())
+  })
+}
+
+test('Forget coalesces overlapping requests and permits a deliberate retry after failure', async () => {
+  const h = await nativeFixture()
+  let calls = 0
+  h.mac.forget = async () => ++calls > 1
+  assert.deepEqual(await Promise.all([h.operator.forget(), h.operator.forget()]), [false, false])
+  assert.equal(calls, 1)
+  assert(await h.operator.forget())
+  assert(await h.operator.forget())
+  assert.equal(calls, 2)
+})
+
+for (const action of ['tick', 'status', 'stop', 'forget']) {
+  test('async Mac refusal survives ' + action + ' during channel teardown', async () => {
+    const pending = Promise.withResolvers()
+    const h = await nativeFixture({ result: () => pending.promise })
+    await submitNative(h)
+    h.selection.authenticated = false
+    const closing = h.operator[action]()
+    assert.equal(h.page.begin(), null)
+    assert.equal((await h.operator.relaunch()).ok, false)
+    await drain()
+    pending.resolve('not-sent')
+    await closing
+    assert(await h.operator.stop())
+    assert.equal(h.operator.outcomes().at(-1).outcome, 'not-sent')
+    assert.equal(h.operator.status().warning, null)
+    assert.equal(h.reads.length, 1)
+    const next = await nativeFixture({ disk: h.store })
+    assert.equal(next.operator.status().warning, null)
+    await next.operator.stop()
+  })
+}
+
+test('a stalled native grant cannot hold shutdown or clear a later journal', { timeout: 3000 }, async () => {
+  const pending = Promise.withResolvers()
+  const h = await nativeFixture({ result: () => pending.promise })
+  await submitNative(h)
+  assert(await h.operator.stop())
+  const before = await h.store.load()
+  assert.equal(before.unresolved.reason, 'interrupted')
+  pending.resolve('not-sent')
+  await drain()
+  assert.deepEqual(await h.store.load(), before)
 })

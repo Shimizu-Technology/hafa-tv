@@ -143,3 +143,42 @@ Before invoking the callback, the Mac may end the private pipe with `stopBeforeL
 If the fixture proves nothing was sent, `launchNotSent` retires the page immediately. Node waits for the journal to clear before offering a manual Relaunch. A timely non-dispatch report can finish saving after the deadline without extending the time to launch or Match. If delivery is uncertain, the Mac stops the child without sending a result. Stop, a lost pipe or an expired deadline while the result is pending leaves a warning. Acknowledging it never starts a new attempt.
 
 The ordinary rehearsal uses no launcher callback. These tests use synthetic replies and give no evidence of a TV launch.
+
+### Offline native favorites trial
+
+Run `node --test integrated-host.test.mjs` with Node 22. The test supplies
+a simulated Mac selection and synthetic IDs for all six native favorites.
+Run `node --test native-bridge.test.mjs` to exercise the pipe protocol for
+all six services. The [Mac tests](MacPairing/README.md) also run a separate
+Node child against a synthetic paired TV. Neither packaged operator starts
+this trial. Real app availability and transitions still need a TV check.
+
+Run `node --test combined-favorites.test.mjs combined-grid.test.mjs` for the
+seven-tile rehearsal. The served HTML and the enrollment reply must both opt
+in. The ordinary Jellyfin page refuses the combined reply. A native-only
+trial also requires explicit opt-in on both sides. A plain rehearsal page
+rejects native enrollment before signing any choice. The tests use an
+in-memory frontend, synthetic app IDs and a simulated operator. Jellyfin
+alone can navigate to the fixed local page and needs a separate confirmation.
+The other six tiles never redirect the browser.
+
+For a native choice the trial reads the current app after recording the signed choice. It skips
+an already-open target and refuses an unreadable baseline. For a different
+starting app, the driver receives one service name and an attempt tied to
+the selection. The host checks for a changed, matching readback for up to
+ten seconds. It can finish that check after the page exits. Stop or Forget
+ends the check and preserves any unresolved warning for the original TV.
+
+Before enabling a tile, verify its stock launch and record its launch and
+readback IDs separately for that TV and firmware. Test a transition from
+a different app and confirm the visible destination. Leave any unproven,
+ambiguous or stale mapping disabled.
+
+### Offline supervised favorites
+
+Run `node --test supervised-favorites.test.mjs` to check the Mac operator
+protocol across all seven favorites. The host waits for a signed heartbeat
+after saving Match. It reports each native result only after the journal
+write finishes. The [Swift pipe test](MacPairing/README.md#offline-seven-favorite-operator)
+uses the served grid, a synthetic TV and a simulated launcher. Both installed
+operators keep their existing launch controls.
