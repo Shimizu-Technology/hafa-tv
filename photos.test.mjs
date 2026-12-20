@@ -31,6 +31,7 @@ test('only complete JPEGs pass the byte check', () => {
   assert.ok(isJpeg(Buffer.concat([good, Buffer.alloc(3)])), 'trailing padding is allowed')
   assert.equal(isJpeg(good.subarray(0, -2)), false, 'truncated')
   assert.equal(isJpeg(Buffer.from([0xff, 0xd8, 0xff, 0xd9])), false, 'too small')
+  assert.equal(isJpeg(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xd9]), Buffer.alloc(124)])), false, 'padding does not count toward size')
   assert.equal(isJpeg(Buffer.concat([Buffer.from('GIF89a'), good.subarray(6)])), false)
 })
 
@@ -145,9 +146,26 @@ test('the plain screen serves exact photo bytes only to the TV, uncached, and co
     assert.equal(photo.headers['Cache-Control'], 'no-store')
     assert.ok(photo.body.equals(picture))
     assert.equal(get('/photos/0', local).status, 404, 'the Mac cannot read household photos')
-    assert.equal(get('/', local).status, 200, 'the Mac can still preview the page')
+    const preview = get('/', local)
+    assert.equal(preview.status, 200, 'the Mac can still preview the page')
+    assert.doesNotMatch(preview.body.toString(), /data-photos/)
     assert.equal(get('/photos/0', '10.0.0.9').status, 404)
     assert.equal(get('/photos/1').status, 404)
+  }
+})
+
+test('the plain screen serves no photos when the Mac and TV share an address', () => {
+  const same = '10.0.0.5'
+  for (const shortcut of [false, true]) {
+    const serve = screen(same, same, { shortcut, photos: { assets: new Map([['/photos/0', ['image/jpeg', jpeg('p')]]]) } })
+    const get = url => {
+      let status, body
+      serve({ url, method: 'GET', headers: { host: same + ':8754' }, socket: { remoteAddress: same } },
+        { writeHead(code) { status = code }, end(data) { body = data } })
+      return { status, body }
+    }
+    assert.equal(get('/photos/0').status, 404)
+    assert.doesNotMatch(get('/').body.toString(), /data-photos/)
   }
 })
 
@@ -204,7 +222,7 @@ function page(count) {
   runInNewContext(js, {
     window: { location: {}, isSecureContext: true, crypto: {} }, document, Image, Math: Object.assign(Object.create(Math), { random: () => 0 }),
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length }, clearTimeout() {},
-    setInterval: (fn, ms) => { intervals.push({ fn, ms }) }
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length }, clearInterval() {}
   })
   return { timers, intervals, images, layers, document }
 }
@@ -212,8 +230,7 @@ function page(count) {
 test('the backdrop waits for the launcher, keeps one load in flight and ignores late results', () => {
   const p = page(3)
   assert.equal(p.images.length, 0, 'no photo request during startup')
-  const start = p.timers.find(timer => timer.ms === 2500)
-  start.fn()
+  p.timers.find(timer => timer.ms === 2500).fn()
   assert.equal(p.images.length, 1)
   assert.equal(p.images[0].src, '/photos/0')
   const rotate = p.intervals.find(interval => interval.ms === 30000).fn
@@ -223,6 +240,7 @@ test('the backdrop waits for the launcher, keeps one load in flight and ignores 
   rotate()
   assert.equal(p.images[1].src, '/photos/1')
   for (const timer of p.timers.filter(timer => timer.ms === 15000)) timer.fn()
+  assert.equal(p.images[1].src, '', 'a timed-out request is cancelled')
   rotate()
   assert.equal(p.images[2].src, '/photos/2')
   p.images[1].onload()
@@ -232,9 +250,46 @@ test('the backdrop waits for the launcher, keeps one load in flight and ignores 
   p.document.hidden = true
   rotate()
   assert.equal(p.images.length, 3, 'paused while hidden')
-  const single = page(1)
-  single.timers.find(timer => timer.ms === 2500).fn()
-  assert.equal(single.intervals.some(interval => interval.ms === 30000), false, 'one photo does not rotate')
-  const none = page(0)
-  assert.equal(none.timers.some(timer => timer.ms === 2500), false)
+  p.document.hidden = false
+  rotate()
+  assert.equal(p.images[3].src, '/photos/0', 'resumes and wraps')
+})
+
+test('a single photo resumes after a hidden start and is fetched once', () => {
+  const p = page(1)
+  p.document.hidden = true
+  p.timers.find(timer => timer.ms === 2500).fn()
+  assert.equal(p.images.length, 0)
+  p.document.hidden = false
+  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
+  rotate()
+  p.images[0].onload()
+  rotate()
+  rotate()
+  assert.equal(p.images.length, 1)
+})
+
+test('a page served before photos finished loading probes and learns the count', () => {
+  const p = page(0)
+  p.timers.find(timer => timer.ms === 2500).fn()
+  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
+  assert.equal(p.images[0].src, '/photos/0')
+  p.images[0].onload()
+  rotate()
+  assert.equal(p.images[1].src, '/photos/1')
+  p.images[1].onload()
+  rotate()
+  assert.equal(p.images[2].src, '/photos/2')
+  p.images[2].onerror()
+  rotate()
+  assert.equal(p.images[3].src, '/photos/0', 'two photos found, rotation wraps')
+  p.images[3].onload()
+  rotate()
+  assert.equal(p.images[4].src, '/photos/1')
+
+  const empty = page(0)
+  empty.timers.find(timer => timer.ms === 2500).fn()
+  empty.images[0].onerror()
+  for (const interval of empty.intervals) interval.fn()
+  assert.equal(empty.images.length, 1, 'no photos means one probe, then nothing')
 })

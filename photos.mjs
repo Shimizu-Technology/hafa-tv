@@ -20,10 +20,10 @@ export function photoFolder(home = homedir()) {
 
 // Trust the bytes, not the file name. A complete JPEG starts with SOI and ends with EOI.
 export function isJpeg(data) {
-  if (data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return false
+  if (data.length < 3 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return false
   let end = data.length
   while (end > 2 && data[end - 1] === 0) end--
-  return data[end - 2] === 0xff && data[end - 1] === 0xd9
+  return end >= 128 && data[end - 2] === 0xff && data[end - 1] === 0xd9
 }
 
 // Read at most MAX_PHOTOS prepared JPEGs. Anything else in the folder is ignored and counted.
@@ -114,7 +114,8 @@ export function removePhoto(name, folder = photoFolder()) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, ...rest] = process.argv.slice(2)
   if (command === 'add' && rest.length) {
-    const results = addPhotos(rest)
+    let results
+    try { results = addPhotos(rest) } catch { console.log('Could not open the photo folder.'); process.exit(1) }
     results.forEach((ok, i) => console.log(`Photo ${i + 1} of ${results.length}: ${ok ? 'added' : 'could not be added'}`))
   } else if (command === 'list') {
     const names = listPhotos()

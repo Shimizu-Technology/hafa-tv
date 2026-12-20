@@ -19,7 +19,8 @@ export function screen(local, tv, { shortcut = false, photos } = {}) {
     const [type, html] = files.get('/')
     assets.set('/', [type, html.toString().replace('<main>', '<main id="jellyfin-trial">')])
   }
-  const pictures = photos?.assets ?? new Map()
+  // Never serve household photos when the Mac and TV share an address.
+  const pictures = local !== tv && photos?.assets ? photos.assets : new Map()
   return (req, res) => {
     // Household photos go only to the TV. The Mac may still preview the page itself.
     const photo = pictures.get(req.url)
@@ -36,7 +37,8 @@ export function screen(local, tv, { shortcut = false, photos } = {}) {
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff'
     })
-    res.end(req.url === '/' ? withPhotos(file[1].toString(), pictures.size) : file[1])
+    const toTv = req.socket.remoteAddress === tv
+    res.end(req.url === '/' && toTv ? withPhotos(file[1].toString(), pictures.size) : file[1])
   }
 }
 
