@@ -4,6 +4,7 @@ import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { choiceTrial } from './choice.mjs'
+import { withPhotos } from './photos.mjs'
 
 const asset = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const files = new Map([
@@ -25,7 +26,7 @@ export function handler(host, tv, trial, report) {
 }
 
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
-export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false, nativeTrial = false } = {}) {
+export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false, nativeTrial = false, photos } = {}) {
   if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
     throw Error('Combined grid requires a local frontend')
   }
@@ -44,10 +45,12 @@ export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTri
       `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
   grid.set('/proof.cjs', asset('grid.cjs'))
-  return serveProof(host, tv, page, report, grid)
+  const pictures = photos?.assets ?? new Map()
+  grid.set('/', withPhotos(grid.get('/'), pictures.size))
+  return serveProof(host, tv, page, report, grid, pictures)
 }
 
-function serveProof(host, tv, trial, report, assets) {
+function serveProof(host, tv, trial, report, assets, pictures = new Map()) {
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -60,8 +63,14 @@ function serveProof(host, tv, trial, report, assets) {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Referrer-Policy', 'no-referrer')
     res.setHeader('X-Content-Type-Options', 'nosniff')
-    res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
+    if (req.method === 'GET' && pictures.has(req.url)) {
+      const [type, data] = pictures.get(req.url)
+      res.setHeader('Content-Type', type)
+      res.setHeader('Cache-Control', 'private, max-age=900')
+      return res.end(data)
+    }
     if (req.method === 'GET' && assets.has(req.url)) {
       if (req.url === '/') milestone('Rehearsal page requested')
       if (req.url === '/proof.cjs') milestone('Signing script requested')

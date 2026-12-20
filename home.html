@@ -6,42 +6,69 @@
 <title>Hafa TV</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#071b26;color:#f7fcff;font:2vw Arial,sans-serif}
-main{margin:5vh 6vw}
-header,footer{display:flex;align-items:center;justify-content:space-between}
-header{color:#85efd4;font-weight:bold;font-size:2.2vw}
-time{color:#d1e1e8;font-weight:normal}
-svg{vertical-align:middle;width:3.5vw;margin-right:.7vw}
-h1{margin:6vh 0 4vh;font-size:4.4vw;letter-spacing:-.12vw}
-nav{display:flex;flex-wrap:wrap;margin:-.9vw}
-button{width:23%;margin:1%;height:17vh;min-height:54px;position:relative;
-border:0;border-radius:1.2vw;background:#183749;color:white;font:bold 2.55vw Arial,sans-serif}
-button:before{content:"";position:absolute;bottom:17%;left:41%;width:18%;height:.32vw;background:var(--accent);border-radius:1em}
-button:focus{background:#89f2d5;color:#062234;outline:.28vw solid white;outline-offset:.22vw}
-button:focus:before{background:#062234;width:26%;left:37%}
-#status{min-height:2.5em;margin:4vh 0 1vh;font-size:1.95vw;line-height:1.25}
-footer{font-size:1.55vw;color:#b2cad6;border-top:1px solid #35505c;padding-top:2vh}
+html,body{height:100%}
+body{margin:0;overflow:hidden;background:#08131c radial-gradient(120% 90% at 85% -10%,#173a52 0,#0b1d2a 45%,#070f16 100%);
+color:#f4f8fb;font:1.6vw "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+/* Household photos sit behind everything. Only opacity changes, so the TV composites without repainting. */
+#backdrop,#backdrop i{position:fixed;top:0;right:0;bottom:0;left:0}
+#backdrop i{background:center/cover no-repeat;opacity:0;transition:opacity 1.6s ease}
+#backdrop i.on{opacity:1}
+#backdrop:after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;
+background:linear-gradient(180deg,rgba(5,12,18,.55) 0,rgba(5,12,18,.2) 30%,rgba(5,12,18,.78) 62%,rgba(5,12,18,.94) 100%)}
+main{position:relative;display:flex;flex-direction:column;height:100%;padding:5vh 5.5vw 4vh}
+header{display:flex;align-items:flex-start;justify-content:space-between}
+.brand{display:flex;align-items:center;font-weight:bold;font-size:1.5vw;letter-spacing:.02em;color:#9ff3dc}
+.brand svg{width:2.6vw;margin-right:.7vw}
+.when{text-align:right}
+time{display:block;font-size:3.1vw;font-weight:300;letter-spacing:-.04em;line-height:1}
+#date{display:block;margin-top:.6vh;font-size:1.25vw;color:#c3d3dc}
+.hero{margin-top:auto}
+#greeting{margin:0 0 .6vh;font-size:1.35vw;font-weight:bold;letter-spacing:.14em;text-transform:uppercase;color:#9ff3dc}
+h1{margin:0 0 4.2vh;font-size:4.2vw;font-weight:bold;letter-spacing:-.05em;line-height:1.05;text-shadow:0 .2vw 1.2vw rgba(0,0,0,.35)}
+nav{display:flex;flex-wrap:wrap;margin:-.75vw}
+button{position:relative;width:calc(25% - 1.5vw);margin:.75vw;height:15.5vh;min-height:54px;padding:0 1.6vw;
+border:0;border-radius:1vw;color:#fff;text-align:left;font:bold 2.3vw "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-.03em;
+background:#1b2b38;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);transition:transform .12s ease-out}
+button:focus{outline:.3vw solid #fff;outline-offset:.35vw;transform:scale(1.05);z-index:1;box-shadow:0 1.4vw 2.6vw rgba(0,0,0,.55)}
+button[aria-disabled="true"]{color:rgba(255,255,255,.82)}
+.jellyfin{background:linear-gradient(135deg,#7b3fb0,#1489c9)}
+.youtube{background:linear-gradient(135deg,#e5122b,#9e0b1f)}
+.disney{background:linear-gradient(135deg,#102a6b,#1f5fb5)}
+.netflix{background:#141414;color:#ff2b36}
+.hulu{background:linear-gradient(135deg,#0f2b20,#0c1814);color:#3ef09b}
+.spotify{background:linear-gradient(135deg,#13361f,#0b120e);color:#4be17f}
+.peacock{background:#0c0c0e}
+.peacock:before{content:"";position:absolute;left:1.6vw;bottom:1.6vw;width:5vw;height:.4vw;border-radius:1vw;
+background:linear-gradient(90deg,#f6c242 0 16%,#ef8a33 0 33%,#df3a46 0 50%,#6c4cc2 0 66%,#1f8fe0 0 83%,#2fbf71 0)}
+.netflix:focus,.peacock:focus{color:#fff}
+#status{min-height:2.6em;margin:3.8vh 0 0;font-size:1.55vw;line-height:1.3;color:#e8f1f5}
+footer{display:flex;justify-content:space-between;margin-top:1.8vh;padding-top:1.6vh;border-top:1px solid rgba(255,255,255,.14);font-size:1.1vw;color:#a9bdc8}
+@media(prefers-reduced-motion:reduce){button,#backdrop i{transition:none}button:focus{transform:none}}
 @media(max-aspect-ratio:1/1){
-main{margin:4vh 5vw}header{font-size:20px}svg{width:32px}h1{font-size:36px;margin:4vh 0}
-button{width:48%;height:12vh;font-size:21px;border-radius:12px}button:before{height:3px}
-button:focus{outline-width:3px}#status{font-size:18px}footer{font-size:15px;display:block}footer span{display:block;margin:8px 0}
+body{font-size:16px}main{padding:4vh 5vw}.brand{font-size:18px}.brand svg{width:28px}time{font-size:34px}#date{font-size:15px}
+#greeting{font-size:14px}h1{font-size:34px}button{width:calc(50% - 16px);margin:8px;height:11vh;font-size:21px;border-radius:12px}
+button:focus{outline-width:3px}#status{font-size:17px}footer{font-size:14px;display:block}footer span{display:block;margin:6px 0}
 }
 </style>
 </head>
 <body>
+<div id="backdrop" aria-hidden="true"></div>
 <main>
-<header><span><svg viewBox="0 0 48 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><time id="clock"></time></header>
-<h1>Håfa adai</h1>
+<header><span class="brand"><svg viewBox="0 0 48 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><span class="when"><time id="clock"></time><span id="date"></span></span></header>
+<section class="hero">
+<p id="greeting">Håfa adai</p>
+<h1>What are we watching?</h1>
 <nav aria-label="Favorites">
-<button style="--accent:#bb9cff">Jellyfin</button>
-<button style="--accent:#ff7777">YouTube</button>
-<button style="--accent:#77caff">Disney+</button>
-<button style="--accent:#ff5664">Netflix</button>
-<button style="--accent:#79efa8">Hulu</button>
-<button style="--accent:#53db93">Spotify</button>
-<button style="--accent:#ffcd73">Peacock</button>
+<button class="jellyfin">Jellyfin</button>
+<button class="youtube">YouTube</button>
+<button class="disney">Disney+</button>
+<button class="netflix">Netflix</button>
+<button class="hulu">Hulu</button>
+<button class="spotify">Spotify</button>
+<button class="peacock">Peacock</button>
 </nav>
 <p id="status" role="status">Navigation test only. Use the arrows to move and OK to check a tile.</p>
+</section>
 <footer><span>Home returns to Vizio</span><span id="check">Checking browser support…</span></footer>
 </main>
 <script src="home.cjs"></script>

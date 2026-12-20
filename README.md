@@ -24,6 +24,20 @@ Use only on a trusted household LAN. Local HTTP is unencrypted. Address filterin
 
 The test uses the household installation’s own [Jellyfin Web](https://github.com/jellyfin/jellyfin-web/tree/v10.11.6) files at runtime. It sets the layout preference in this separate browser origin before initialization and supplies the existing server in the web configuration. No Jellyfin bundle or credentials are included here. Recheck compatibility when upgrading.
 
+## Home screen design and household photos
+
+Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and the seven favorites in the fixed four-plus-three order. Focus is a white ring with a small lift. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
+
+Household photos can fill the background. Add them on the Mac:
+
+```sh
+node photos.mjs add ~/Downloads/IMG_1234.HEIC ~/Pictures/beach.jpg
+node photos.mjs list
+node photos.mjs remove <name from list>
+```
+
+Adding converts each picture, including iPhone HEIC, to a 1920-pixel JPEG with macOS `sips` and stores it in `~/Library/Application Support/Hafa TV/Photos`. That folder is outside Pictures, Desktop and Documents, so macOS never pauses the host to ask for folder access. Each launcher reads up to 24 prepared photos when it starts and crossfades to the next one every 30 seconds. Photos are served only to the selected TV, over the same address, host name and TLS checks as the page. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up new photos. Keep the photos to pictures the household is happy to see on the shared TV.
+
 ## Hafa TV home screen · navigation test
 
 Run `node --test` with Node 22. For a temporary, read-only screen, supply the Mac Wi-Fi address as LOCAL and the selected TV address as TV at runtime, then run `node screen.mjs`. Open the host root on port 8754 in the authorized TV display session. Ctrl-C closes the listener. It also stops automatically after 15 minutes. A loaded page can remain visible after shutdown. Use Home to leave it.

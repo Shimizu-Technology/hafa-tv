@@ -9,9 +9,43 @@
     if (key === 40 && i - col + columns < 7) return Math.min(6, i + columns)
     return i
   }
+  // Chamorro greeting for the hour in Guam.
+  function greet(hour) {
+    return hour >= 4 && hour < 12 ? 'Buenas dias' : hour >= 12 && hour < 18 ? 'Buenas tatdes' : 'Buenas noches'
+  }
+  // Household photos served by the host as /photos/0 … /photos/n-1. The count is fixed when the host starts.
+  function photoCount(root) {
+    var n = Number(root && root.getAttribute && root.getAttribute('data-photos'))
+    return n >= 1 && n <= 48 && n % 1 === 0 ? n : 0
+  }
   if (typeof module !== 'undefined') {
     module.exports = move
+    move.greet = greet
+    move.photoCount = photoCount
     return
+  }
+  // Crossfade between two layers every 30 seconds. The next photo is fetched before it fades in.
+  function backdrop() {
+    var root = document.querySelector && document.querySelector('main')
+    var host = document.getElementById('backdrop')
+    var count = photoCount(root)
+    if (!host || !count) return
+    var layers = [document.createElement('i'), document.createElement('i')]
+    host.appendChild(layers[0])
+    host.appendChild(layers[1])
+    var index = Math.floor(Math.random() * count), front = 0
+    function show(i) {
+      var image = new Image()
+      image.onload = function () {
+        front = 1 - front
+        layers[front].style.backgroundImage = 'url("/photos/' + i + '")'
+        layers[front].className = 'on'
+        layers[1 - front].className = ''
+      }
+      image.src = '/photos/' + i
+    }
+    show(index)
+    if (count > 1) setInterval(function () { index = (index + 1) % count; show(index) }, 30000)
   }
 
   var tiles = document.querySelectorAll('nav button')
@@ -71,14 +105,22 @@
   })
   window.onblur = function () { held = false }
   tiles[0].focus()
+  var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  var months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+    'September', 'October', 'November', 'December']
+  var dateLine = document.getElementById('date')
+  var greeting = document.getElementById('greeting')
   function tick() {
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
     document.getElementById('clock').textContent = (h % 12 || 12) + ':' +
-      ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM') + ' · Guam'
+      ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
+    if (dateLine) dateLine.textContent = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate() + ' · Guam'
+    if (greeting) greeting.textContent = greet(h)
   }
   tick()
   setInterval(tick, 15000)
+  backdrop()
   if (shortcut) {
     document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
     return

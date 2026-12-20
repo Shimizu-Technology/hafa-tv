@@ -1,4 +1,5 @@
 // Optional HTTPS simulator. Never discovers or sends commands to a television.
+import { loadPhotos } from './photos.mjs'
 import { createServer } from 'node:https'
 import { createInterface } from 'node:readline'
 import { readFileSync, mkdirSync } from 'node:fs'
@@ -135,7 +136,7 @@ async function main() {
   const { local, tv, host, origin, tls } = settings(process.env)
   const store = privateJournal()
   const trial = await rehearsal({ origin, store, report: console.log })
-  const server = createServer(tls, gridHandler(host, tv, trial.page, console.log))
+  const server = createServer(tls, gridHandler(host, tv, trial.page, console.log, { photos: loadPhotos() }))
   const terminal = createInterface({ input: process.stdin, output: process.stdout })
   const timer = setInterval(trial.refresh, 200)
   let closing = false
