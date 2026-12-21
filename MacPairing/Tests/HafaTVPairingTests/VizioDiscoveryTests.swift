@@ -47,8 +47,20 @@ private final class FakeBrowser: CandidateBrowser {
     var results = Set<VizioCandidate>()
     var fail: (@MainActor () -> Void)?
     var stops = 0
+    var onStop: (@MainActor () -> Void)?
     func start(failed: @escaping @MainActor () -> Void) { fail = failed }
-    func stop() { stops += 1 }
+    func stop() { stops += 1; onStop?() }
+}
+
+// Bounded, cancellation-aware polling so a regression fails instead of hanging CI.
+@MainActor
+private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < end else { throw PairingFailure.unavailable }
+        await Task.yield()
+    }
 }
 
 @Test @MainActor func browseReturnsEveryCandidateThenCleansUp() async throws {
@@ -64,19 +76,19 @@ private final class FakeBrowser: CandidateBrowser {
     #expect(browser.stops == 1)
 }
 
-@Test @MainActor func stopOverlapAndStaleCallback() async throws {
+@Test(.timeLimit(.minutes(1))) @MainActor func stopOverlapAndStaleCallback() async throws {
     let first = FakeBrowser(), next = FakeBrowser()
     var queue = [first, next]
-    let service = VizioDiscovery(duration: .seconds(1)) { queue.removeFirst() }
+    let service = VizioDiscovery(duration: .seconds(30)) { queue.removeFirst() }
     let operation = Task { try await service.search() }
-    while first.fail == nil { await Task.yield() }
+    try await waitUntil { first.fail != nil }
     await #expect(throws: PairingFailure.busy) { try await service.search() }
     service.stop()
     service.stop()
     await #expect(throws: PairingFailure.cancelled) { try await operation.value }
     #expect(first.stops == 1)
     let again = Task { try await service.search() }
-    while next.fail == nil { await Task.yield() }
+    try await waitUntil { next.fail != nil }
     first.fail?()
     #expect(next.stops == 0)
     next.fail?()
@@ -84,12 +96,52 @@ private final class FakeBrowser: CandidateBrowser {
     #expect(next.stops == 1)
 }
 
-@Test @MainActor func cancellingTaskStopsBrowse() async {
+@Test(.timeLimit(.minutes(1))) @MainActor func cancellingTaskStopsBrowse() async throws {
     let browser = FakeBrowser()
-    let service = VizioDiscovery(duration: .seconds(1)) { browser }
+    let service = VizioDiscovery(duration: .seconds(30)) { browser }
     let operation = Task { try await service.search() }
-    while browser.fail == nil { await Task.yield() }
+    try await waitUntil { browser.fail != nil }
     operation.cancel()
     await #expect(throws: PairingFailure.cancelled) { try await operation.value }
     #expect(browser.stops == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func cancellationBeforeSearchNeverStartsBrowse() async {
+    var made = 0
+    let service = VizioDiscovery(duration: .seconds(30)) { made += 1; return FakeBrowser() }
+    let operation = Task { @MainActor in
+        while !Task.isCancelled { await Task.yield() }
+        return try await service.search()
+    }
+    operation.cancel()
+    await #expect(throws: PairingFailure.cancelled) { try await operation.value }
+    #expect(made == 0)
+}
+
+// The timer can finish the browse before cancellation lands. Even rounds cancel while browsing.
+// Odd rounds cancel from inside stop(), after the timer has chosen success but before the
+// continuation resumes. Either order must report the pairing error, never a result.
+@Test(.timeLimit(.minutes(1))) @MainActor func cancellationRacingCompletionStillReportsCancelled() async throws {
+    let candidate = try #require(VizioCandidate(socket: socket(10,1), advertisedPort: 7345))
+    for round in 0..<40 {
+        let browser = FakeBrowser()
+        browser.results = [candidate]
+        let service = VizioDiscovery(duration: round % 2 == 1 ? .milliseconds(1) : .seconds(30)) { browser }
+        let operation = Task { try await service.search() }
+        if round % 2 == 1 { browser.onStop = { operation.cancel() } }
+        try await waitUntil { browser.fail != nil }
+        if round % 2 == 0 { operation.cancel() }
+        await #expect(throws: PairingFailure.cancelled) { try await operation.value }
+        #expect(browser.stops == 1)
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) @MainActor func browserFailureRacingCancellationReportsCancelled() async throws {
+    let browser = FakeBrowser()
+    let service = VizioDiscovery(duration: .seconds(30)) { browser }
+    let operation = Task { try await service.search() }
+    browser.onStop = { operation.cancel() }
+    try await waitUntil { browser.fail != nil }
+    browser.fail?()
+    await #expect(throws: PairingFailure.cancelled) { try await operation.value }
 }
