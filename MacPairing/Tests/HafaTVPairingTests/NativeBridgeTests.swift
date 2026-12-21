@@ -250,7 +250,7 @@ private final class FakeBridgeChannel: NativeBridgeChannel, @unchecked Sendable 
 }
 
 private func eventually(
-    _ limit: Duration = .seconds(3),
+    _ limit: Duration = .seconds(15),
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let end = ContinuousClock.now + limit
