@@ -51,7 +51,9 @@ public final class VizioDiscovery {
         // A cancelled caller always sees the pairing error, never a bare CancellationError.
         if Task.isCancelled { throw PairingFailure.cancelled }
         let browser = makeBrowser()
-        let result = try await withTaskCancellationHandler {
+        let result: [VizioCandidate]
+        do {
+        result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 current = browser
                 pending = continuation
@@ -70,6 +72,11 @@ public final class VizioDiscovery {
             Task { @MainActor in
                 if self.current === browser { self.stop() }
             }
+        }
+        } catch {
+            // A browser failure can race the caller's cancellation. Cancellation wins.
+            if Task.isCancelled { throw PairingFailure.cancelled }
+            throw error
         }
         if Task.isCancelled { throw PairingFailure.cancelled }
         return result
