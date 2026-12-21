@@ -214,7 +214,7 @@ test('live names only the current signed page, so Relaunch and Stop end photo ac
   assert.equal(held.page.live(), null)
 })
 
-test('through the real handler, Relaunch and Stop end photo access before the page asks again', async () => {
+test('through the real handler, only a matched page gets a photo key, and Relaunch and Stop revoke it', async () => {
   const sim = await setup()
   const host = 'trial.invalid:8754', tv = '192.0.2.10'
   const picture = Buffer.from('synthetic photo bytes')
@@ -228,35 +228,55 @@ test('through the real handler, Relaunch and Stop end photo access before the pa
   }
   async function post(url, value) {
     let status = 200, body
+    const headers = {}
     await serve({ url, method: 'POST', socket, headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(value)) } },
-    { setHeader() {}, writeHead(code) { status = code }, end(data) { body = data }, writable: true, socket: { writable: true } })
-    return { status, body: body && JSON.parse(body) }
+    { setHeader(k, v) { headers[k.toLowerCase()] = v }, writeHead(code) { status = code }, end(data) { body = data },
+      writable: true, socket: { writable: true } })
+    return { status, body: body && JSON.parse(body), key: headers['x-hafa-photos'] }
   }
+  // Enrolls over HTTP and returns a signer that follows the page's challenges.
   async function enroll() {
     const begun = await post('/begin', null)
     assert.equal(begun.status, 200)
-    const { id, challenge } = begun.body
+    assert.equal(begun.key, undefined, 'enrollment alone grants no photos')
+    const { id } = begun.body
+    let challenge = begun.body.challenge
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
     const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
-    const data = Buffer.from(JSON.stringify([origin, id, challenge, 'focus']))
-    const sig = sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64')
-    const focus = await post('/event', ['focus', pub, sig])
+    async function send(name) {
+      const data = Buffer.from(JSON.stringify([origin, id, challenge, name]))
+      const sig = sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64')
+      const reply = await post('/event', [name, name === 'focus' ? pub : null, sig])
+      if (reply.body?.challenge) challenge = reply.body.challenge
+      return reply
+    }
+    const focus = await send('focus')
     assert.equal(focus.body.state, 'comparing')
-    return id
+    assert.equal(focus.key, undefined)
+    return send
   }
-  assert.equal((await get('/photos/0')).status, 404, 'no session, no photos')
   const first = (await sim.operator.start()).attempt
-  await enroll()
-  const photo = await get('/photos/0')
+  const send = await enroll()
+  const early = await send('pulse')
+  assert.equal(early.key, undefined, 'no photos before the Mac Match')
+  assert(sim.operator.match(first, sim.page.comparison()))
+  const granted = await send('pulse')
+  assert.equal(granted.body.state, 'active')
+  assert.match(granted.key, /^[0-9a-f]{32}$/)
+  const photo = await get('/photos/' + granted.key + '/0')
   assert.equal(photo.status, 200)
   assert.ok(photo.body.equals(picture))
-  assert(sim.operator.match(first, sim.page.comparison()))
+  assert.equal((await get('/photos/0')).status, 404)
   assert((await sim.operator.relaunch()).ok)
-  assert.equal((await get('/photos/0')).status, 404, 'Relaunch revokes photos with no page request')
-  // The relaunched page earns its own access, and Stop then revokes it.
-  await enroll()
-  assert.equal((await get('/photos/0')).status, 200)
+  assert.equal((await get('/photos/' + granted.key + '/0')).status, 404, 'Relaunch revokes photos with no page request')
+  // The relaunched page earns its own key after its own Match, and Stop then revokes it.
+  const next = await enroll()
+  assert(sim.operator.match(sim.operator.status().attempt.id, sim.page.comparison()))
+  const regranted = await next('pulse')
+  assert.match(regranted.key, /^[0-9a-f]{32}$/)
+  assert.notEqual(regranted.key, granted.key)
+  assert.equal((await get('/photos/' + regranted.key + '/0')).status, 200)
   await sim.operator.stop()
-  assert.equal((await get('/photos/0')).status, 404, 'Stop revokes photos')
+  assert.equal((await get('/photos/' + regranted.key + '/0')).status, 404, 'Stop revokes photos')
 })

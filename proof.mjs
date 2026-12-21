@@ -1,4 +1,5 @@
 import { createServer } from 'node:https'
+import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
@@ -51,12 +52,16 @@ export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTri
 // A page keeps photo access only while its signed session answers. Pages heartbeat every two
 // seconds and give up after nine without contact, so ten seconds covers one live page.
 export const PHOTO_GRACE = 10000
+// Photo URLs carry a key that only the page holding the live, matched session receives.
+const PHOTO = /^\/photos\/([0-9a-f]{32})\/(\d{1,2})$/
 
 function serveProof(host, tv, trial, report, assets, photos, clock = () => performance.now()) {
   const pictures = photos?.assets ?? new Map()
-  // Photos follow the signed session, not the listener. A host that stays up for playback
-  // after its launcher session ended stops serving photos within PHOTO_GRACE.
-  let photosUntil = -Infinity, photoEpoch = 0, photoSession = null
+  // Photos follow the signed session, not the listener or the address. A signed heartbeat that the
+  // matched session answers with active issues a random key in a response header, readable only
+  // by that page. Each photo URL must carry the current key, from the same session, within
+  // PHOTO_GRACE of its last heartbeat. Unsigned enrollment never grants photos.
+  let grant = null, photoEpoch = 0
   const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
@@ -72,15 +77,14 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
-    if (req.method === 'GET' && pictures.has(req.url)) {
-      // Both the heartbeat grace and the exact session that earned it must still hold. An operator
-      // Relaunch or Stop retires that session at once, without waiting for the page's next request.
-      if (clock() >= photosUntil || photoSession === null || holder() !== photoSession) {
-        photosUntil = -Infinity
-        photoSession = null
-        return deny()
-      }
-      const [type, data] = pictures.get(req.url)
+    const photo = req.method === 'GET' && PHOTO.exec(req.url)
+    if (photo) {
+      const picture = pictures.get('/photos/' + photo[2])
+      const current = !!grant && photo[1] === grant.token
+      // An operator Relaunch or Stop retires the session at once, without waiting for the page.
+      if (current && (clock() >= grant.until || holder() !== grant.session)) grant = null
+      if (!picture || !current || !grant) return deny()
+      const [type, data] = picture
       res.setHeader('Content-Type', type)
       return res.end(data)
     }
@@ -107,10 +111,14 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         data += chunk.toString('latin1')
       }
       const packet = JSON.parse(data)
-      // Only enrollment and heartbeats keep photos. A choice ends the launcher page whatever its
-      // result, so access closes before the choice is processed, including any storage wait.
-      const heartbeat = req.url === '/begin' || ['pulse', 'move', 'focus'].includes(packet?.[0])
-      if (!heartbeat) { photosUntil = -Infinity; photoEpoch++ }
+      // Only a page presenting the current key can change its grant, so a retired page's late
+      // request never disturbs its successor. Its choice ends the page whatever the result,
+      // so access closes before the choice is processed, including any storage wait.
+      const owns = !!grant && req.headers['x-hafa-photos'] === grant.token
+      const event = req.url === '/event' ? packet?.[0] : null
+      const heartbeat = event === 'pulse' || event === 'move'
+      const choice = req.url === '/event' && !heartbeat && event !== 'focus'
+      if (choice && owns) { grant = null; photoEpoch++ }
       const epoch = photoEpoch
       if (!writable()) return
       res.setHeader('Content-Type', 'application/json')
@@ -123,10 +131,14 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         return true
       }
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
-      // A simulated reply retires the session while still answering, so it never renews photos.
-      // A heartbeat that finishes after a choice cannot reopen access.
-      photoSession = heartbeat && epoch === photoEpoch && result && result.state !== 'simulated' ? holder() : null
-      photosUntil = photoSession === null ? -Infinity : clock() + PHOTO_GRACE
+      // Only an active reply to a signed heartbeat grants or renews photos, so the session has
+      // been matched. A heartbeat that finishes after a choice cannot reopen access.
+      const session = heartbeat && epoch === photoEpoch && result?.state === 'active' ? holder() : null
+      if (session !== null) {
+        if (owns && grant?.session === session) grant.until = clock() + PHOTO_GRACE
+        else grant = { token: randomBytes(16).toString('hex'), session, until: clock() + PHOTO_GRACE }
+        res.setHeader('X-Hafa-Photos', grant.token)
+      } else if (owns && (!result || result.state === 'simulated')) { grant = null; photoEpoch++ }
       if (!writable()) return
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
@@ -134,8 +146,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
       res.end(JSON.stringify(result))
     } catch {
-      photosUntil = -Infinity
-      photoEpoch++
+      if (grant && req.headers['x-hafa-photos'] === grant.token) { grant = null; photoEpoch++ }
       if (writable()) deny()
     } finally {
       res.off?.('close', disconnected)

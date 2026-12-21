@@ -207,14 +207,14 @@ test('remove accepts only prepared photo names', t => {
   assert.deepEqual(readdirSync(dir), ['keep.txt'])
 })
 
-test('the signed grid serves exact photos behind the TV, TLS and host checks, uncached', async () => {
+test('photos need a key that only an active, signed heartbeat of the live session receives', async () => {
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   const picture = jpeg('p')
   const photos = { assets: new Map() }
-  let now = 0, live = true, reply = null, session = 'first'
+  let now = 0, live = true, session = 'first'
   const replies = {}
-  const trial = { live: () => live ? session : null, begin: () => live ? { id: 'synthetic', challenge: 'c' } : null, submit: async packet => replies[packet[0]] ?? reply,
-    comparison: () => null }
+  const trial = { live: () => live ? session : null, begin: () => live ? { id: 'synthetic', challenge: 'c' } : null,
+    submit: async packet => packet[0] in replies ? replies[packet[0]] : { state: 'active' }, comparison: () => 'abcdabcdabcd' }
   const serve = gridHandler(host, tv, trial, () => {}, { photos, clock: () => now })
   async function get(url, { encrypted = true, remoteAddress = tv, hostHeader = host } = {}) {
     const headers = {}
@@ -224,87 +224,104 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
     })
     return { status, headers, body }
   }
-  async function begin() {
-    const req = { url: '/begin', method: 'POST', socket: { encrypted: true, remoteAddress: tv },
-      headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
-      async *[Symbol.asyncIterator]() { yield Buffer.from('null') } }
+  // Returns the key the reply hands out, if any.
+  async function post(url, value, key) {
+    const headers = {}
     let status = 200
-    await serve(req, { setHeader() {}, writeHead(code) { status = code }, end() {}, writable: true, socket: { writable: true } })
-    return status
+    const req = { url, method: 'POST', socket: { encrypted: true, remoteAddress: tv },
+      headers: { host, origin: 'https://' + host, 'content-type': 'application/json', ...(key ? { 'x-hafa-photos': key } : {}) },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(value)) } }
+    await serve(req, { setHeader(k, v) { headers[k.toLowerCase()] = v }, writeHead(code) { status = code }, end() {},
+      writable: true, socket: { writable: true } })
+    return { status, key: headers['x-hafa-photos'] }
   }
+  const event = (name, key) => post('/event', [name, null, 'c2ln'], key)
+  const photo = (key, i = 0) => get('/photos/' + key + '/' + i)
+
   assert.match((await get('/')).body, /<main id="proof-trial">/)
   photos.assets.set('/photos/0', ['image/jpeg', picture])
   const page = await get('/')
   assert.match(page.body, /<main id="proof-trial" data-photos="1">/)
   assert.match(page.headers['content-security-policy'], /img-src 'self'/)
-  assert.equal((await get('/photos/0')).status, 404, 'no photos before a signed session answers')
-  assert.equal(await begin(), 200)
-  const photo = await get('/photos/0')
-  assert.equal(photo.headers['content-type'], 'image/jpeg')
-  assert.equal(photo.headers['cache-control'], 'no-store')
-  assert.ok(photo.body.equals(picture))
+  assert.equal((await get('/photos/0')).status, 404, 'the bare path is never served')
+
+  // Unsigned enrollment and pre-Match replies grant nothing.
+  assert.equal((await post('/begin', null)).key, undefined)
+  replies.pulse = { state: 'comparing' }
+  assert.equal((await event('pulse')).key, undefined)
+  assert.equal((await event('focus')).key, undefined)
+  delete replies.pulse
+
+  const { key } = await event('pulse')
+  assert.match(key, /^[0-9a-f]{32}$/)
+  const served = await photo(key)
+  assert.equal(served.headers['content-type'], 'image/jpeg')
+  assert.equal(served.headers['cache-control'], 'no-store')
+  assert.ok(served.body.equals(picture))
+  assert.equal((await photo(key, 1)).status, 404, 'only loaded photos')
+  assert.equal((await photo('b'.repeat(32))).status, 404, 'another requester at the TV address has no key')
   for (const wrong of [{ encrypted: false }, { remoteAddress: '192.0.2.11' }, { hostHeader: 'other.test:8754' }]) {
-    assert.equal((await get('/photos/0', wrong)).status, 404)
+    assert.equal((await get('/photos/' + key + '/0', wrong)).status, 404)
   }
+
+  // The owner renews its key. The grace runs from the last heartbeat.
   now += PHOTO_GRACE - 1
-  assert.equal((await get('/photos/0')).status, 200)
+  assert.equal((await event('move', key)).key, key)
+  now += PHOTO_GRACE - 1
+  assert.equal((await photo(key)).status, 200)
   now += 1
-  assert.equal((await get('/photos/0')).status, 404, 'a session that stops answering loses photos')
-  assert.equal(await begin(), 200)
-  assert.equal((await get('/photos/0')).status, 200)
-  // A choice ends the page whatever its result, and a simulated choice never renews photos.
-  async function event(name, state = 'active', set = true) {
-    if (set) reply = { state }
-    const req = { url: '/event', method: 'POST', socket: { encrypted: true, remoteAddress: tv },
-      headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
-      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify([name, null, 'c2ln'])) } }
-    await serve(req, { setHeader() {}, writeHead() {}, end() {}, writable: true, socket: { writable: true } })
-  }
+  assert.equal((await photo(key)).status, 404, 'a session that stops answering loses photos')
+  const second = (await event('pulse', key)).key
+  assert.notEqual(second, key, 'an expired key is replaced, never revived')
+  assert.equal((await photo(key)).status, 404)
+
+  // A late request without the current key cannot disturb the owner, even a choice or a rejection.
+  replies.YouTube = null
+  await event('YouTube', key)
+  replies.pulse = null
   await event('pulse')
-  assert.equal((await get('/photos/0')).status, 200, 'a heartbeat keeps photos')
-  await event('YouTube', 'simulated')
-  assert.equal((await get('/photos/0')).status, 404, 'a simulated choice ends photos')
-  await event('move')
-  await event('Jellyfin')
-  assert.equal((await get('/photos/0')).status, 404, 'any choice ends photos')
-  // A choice closes photos before it is processed, even while storage is slow,
+  delete replies.pulse
+  assert.equal((await photo(second)).status, 200, 'a stranger cannot revoke the owner')
+
+  // The owner's own choice closes photos before it is processed, even while storage is slow,
   // and a heartbeat that finishes afterwards cannot reopen them.
-  assert.equal(await begin(), 200)
   let finishChoice, finishPulse
-  const choice = new Promise(done => { finishChoice = done })
-  const pulse = new Promise(done => { finishPulse = done })
-  replies.pulse = pulse
-  replies.Jellyfin = choice
-  const pending = event('pulse', undefined, false)
+  replies.pulse = new Promise(done => { finishPulse = done })
+  replies.Jellyfin = new Promise(done => { finishChoice = done })
+  const pending = event('pulse', second)
   await new Promise(done => setImmediate(done))
-  const chosen = event('Jellyfin', undefined, false)
+  const chosen = event('Jellyfin', second)
   await new Promise(done => setImmediate(done))
-  assert.equal((await get('/photos/0')).status, 404, 'closed while the choice waits on storage')
+  assert.equal((await photo(second)).status, 404, 'closed while the choice waits on storage')
   finishPulse({ state: 'active' })
-  await pending
-  assert.equal((await get('/photos/0')).status, 404, 'a late heartbeat cannot reopen photos')
+  assert.equal((await pending).key, undefined, 'a late heartbeat cannot reopen photos')
   finishChoice({ state: 'active' })
   await chosen
   delete replies.pulse
   delete replies.Jellyfin
-  await event('pulse', 'simulated')
-  assert.equal((await get('/photos/0')).status, 404, 'a simulated reply never renews photos')
-  assert.equal(await begin(), 200)
+
+  // A simulated choice or a rejected heartbeat from the owner ends its photos.
+  let third = (await event('pulse')).key
+  replies.Netflix = { state: 'simulated' }
+  await event('Netflix', third)
+  assert.equal((await photo(third)).status, 404, 'a simulated choice ends photos')
+  third = (await event('pulse')).key
+  replies.pulse = null
+  await event('pulse', third)
+  delete replies.pulse
+  assert.equal((await photo(third)).status, 404, 'a rejected heartbeat ends photos')
+
   // An operator Relaunch or Stop retires the session with no request from the page.
-  assert.equal((await get('/photos/0')).status, 200)
+  const fourth = (await event('pulse')).key
+  assert.equal((await photo(fourth)).status, 200)
   session = 'relaunched'
-  assert.equal((await get('/photos/0')).status, 404, 'a replaced session loses photos at once')
+  assert.equal((await photo(fourth)).status, 404, 'a replaced session loses photos at once')
   session = 'first'
-  assert.equal((await get('/photos/0')).status, 404, 'a revoked grant does not come back')
-  assert.equal(await begin(), 200)
+  assert.equal((await photo(fourth)).status, 404, 'a revoked key does not come back')
+  const fifth = (await event('pulse')).key
   live = false
-  assert.equal((await get('/photos/0')).status, 404, 'a stopped session loses photos at once')
-  live = true
-  assert.equal(await begin(), 200)
-  // The listener can outlive the launcher session, for example during Jellyfin playback.
-  live = false
-  assert.equal(await begin(), 404)
-  assert.equal((await get('/photos/0')).status, 404, 'an ended session loses photos at once')
+  assert.equal((await photo(fifth)).status, 404, 'a stopped session loses photos at once')
+  assert.equal((await event('pulse', fifth)).key, undefined, 'no live session, no key')
 })
 
 test('greeting follows the Guam hour and the page accepts only a sane photo count', () => {
@@ -318,7 +335,9 @@ test('greeting follows the Guam hour and the page accepts only a sane photo coun
 })
 
 // Run the real page script with a fake DOM and image loader.
-function page(count) {
+const KEY = 'a'.repeat(32)
+const at = i => '/photos/' + KEY + '/' + i
+function page(count, { key = KEY } = {}) {
   const timers = [], intervals = [], images = [], cleared = []
   const layers = []
   const document = {
@@ -331,13 +350,15 @@ function page(count) {
     addEventListener() {}
   }
   class Image { constructor() { images.push(this) } }
+  const window = { location: {}, isSecureContext: true, crypto: {} }
   runInNewContext(js, {
-    window: { location: {}, isSecureContext: true, crypto: {} }, document, Image, Math: Object.assign(Object.create(Math), { random: () => 0 }),
+    window, document, Image, Math: Object.assign(Object.create(Math), { random: () => 0 }),
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length }, clearTimeout() {},
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length },
     clearInterval: id => { cleared.push(id) }
   })
-  return { timers, intervals, images, layers, document, cleared }
+  if (key) window.hafaBackdrop.key(key)
+  return { timers, intervals, images, layers, document, cleared, window }
 }
 
 test('the backdrop waits for the launcher, keeps one load in flight and ignores late results', () => {
@@ -345,27 +366,27 @@ test('the backdrop waits for the launcher, keeps one load in flight and ignores 
   assert.equal(p.images.length, 0, 'no photo request during startup')
   p.timers.find(timer => timer.ms === 2500).fn()
   assert.equal(p.images.length, 1)
-  assert.equal(p.images[0].src, '/photos/0')
+  assert.equal(p.images[0].src, at(0))
   const rotate = p.intervals.find(interval => interval.ms === 30000).fn
   rotate()
   assert.equal(p.images.length, 1, 'a slow load blocks the next request')
   p.images[0].onerror()
   rotate()
-  assert.equal(p.images[1].src, '/photos/1')
+  assert.equal(p.images[1].src, at(1))
   for (const timer of p.timers.filter(timer => timer.ms === 15000)) timer.fn()
   assert.equal(p.images[1].src, '', 'a timed-out request is cancelled')
   rotate()
-  assert.equal(p.images[2].src, '/photos/2')
+  assert.equal(p.images[2].src, at(2))
   p.images[1].onload()
   assert.equal(p.layers.filter(layer => layer.className === 'on').length, 0, 'a timed-out load never shows')
   p.images[2].onload()
-  assert.equal(p.layers.find(layer => layer.className === 'on').style.backgroundImage, 'url("/photos/2")')
+  assert.equal(p.layers.find(layer => layer.className === 'on').style.backgroundImage, 'url("' + at(2) + '")')
   p.document.hidden = true
   rotate()
   assert.equal(p.images.length, 3, 'paused while hidden')
   p.document.hidden = false
   rotate()
-  assert.equal(p.images[3].src, '/photos/0', 'resumes and wraps')
+  assert.equal(p.images[3].src, at(0), 'resumes and wraps')
 })
 
 test('a single photo resumes after a hidden start and is fetched once', () => {
@@ -385,14 +406,14 @@ test('a single photo resumes after a hidden start and is fetched once', () => {
 test('the plain HTTP launchers never serve household photos', () => {
   const local = '10.0.0.1', tv = '10.0.0.2'
   for (const shortcut of [false, true]) {
-    const serve = screen(local, tv, { shortcut, photos: { assets: new Map([['/photos/0', ['image/jpeg', jpeg('p')]]]) } })
+    const serve = screen(local, tv, { shortcut, photos: { assets: new Map([[at(0), ['image/jpeg', jpeg('p')]]]) } })
     const get = url => {
       let status, body
       serve({ url, method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress: tv } },
         { writeHead(code) { status = code }, end(data) { body = data } })
       return { status, body }
     }
-    assert.equal(get('/photos/0').status, 404)
+    assert.equal(get(at(0)).status, 404)
     assert.doesNotMatch(get('/').body.toString(), /data-photos/)
   }
   for (const file of ['screen.mjs', 'shortcut.mjs']) {
@@ -410,8 +431,8 @@ test('the signed page waits for a background load, but never longer than the lim
     { setHeader() {}, writeHead() {}, end(data) { body = data } })
   await new Promise(done => setTimeout(done, 20))
   assert.equal(body, undefined, 'waiting for photos')
-  source.assets.set('/photos/0', ['image/jpeg', jpeg('late')])
-  source.assets.set('/photos/1', ['image/jpeg', jpeg('later')])
+  source.assets.set(at(0), ['image/jpeg', jpeg('late')])
+  source.assets.set(at(1), ['image/jpeg', jpeg('later')])
   finish()
   await pending
   assert.match(body, /data-photos="2"/)
@@ -434,30 +455,41 @@ test('a failed photo is skipped without stopping the rotation', () => {
   rotate()
   p.images[2].onload()
   rotate()
-  assert.deepEqual(p.images.map(image => image.src), ['/photos/0', '/photos/1', '/photos/2', '/photos/0'])
+  assert.deepEqual(p.images.map(image => image.src), [at(0), at(1), at(2), at(0)])
 })
 
-test('the backdrop takes its photo down and stops when the signed session ends', () => {
+test('the backdrop shows nothing without a key and stops the moment the session ends', () => {
+  // No key yet: the Mac has not matched. Nothing is requested.
+  const waiting = page(3, { key: null })
+  waiting.timers.find(timer => timer.ms === 2500).fn()
+  assert.equal(waiting.images.length, 0)
+  waiting.window.hafaBackdrop.key(KEY)
+  assert.equal(waiting.images[0].src, at(0), 'the first key starts the backdrop at once')
+
   const p = page(3)
   p.timers.find(timer => timer.ms === 2500).fn()
   const rotate = p.intervals.find(interval => interval.ms === 30000).fn
   p.images[0].onload()
   assert.ok(p.layers.some(layer => layer.className === 'on'))
   rotate()
-  // grid.cjs marks the page ended. A load finishing afterwards is never shown.
-  p.document.body.className = 'x ended'
-  p.images[1].onload()
-  assert.equal(p.images[1].src, '/photos/1')
+  // grid.cjs calls end() when the page ends. Cleanup happens then, not at the next rotation.
+  p.window.hafaBackdrop.end()
+  assert.equal(p.images[1].src, '', 'pending request cancelled')
   assert.ok(p.layers.every(layer => layer.className === '' && layer.style.backgroundImage === ''), 'photo taken down')
   assert.deepEqual(p.cleared, [p.intervals.findIndex(interval => interval.ms === 30000) + 1], 'rotation stopped')
+  p.images[1].onload()
+  assert.ok(p.layers.every(layer => layer.className === ''), 'a late load never shows')
+  p.window.hafaBackdrop.key(KEY)
   rotate()
   assert.equal(p.images.length, 2, 'no request after the end')
-  // Ending while a request is in flight cancels it.
+  // The CSS hides the backdrop on the same frame, and a body marked ended also stops it.
   const q = page(3)
   q.timers.find(timer => timer.ms === 2500).fn()
   q.document.body.className = 'ended'
   q.intervals.find(interval => interval.ms === 30000).fn()
   assert.equal(q.images[0].src, '', 'pending request cancelled')
   assert.match(html, /\.ended #backdrop\{display:none\}/)
-  assert.match(readFileSync(new URL('./grid.cjs', import.meta.url), 'utf8'), /className \+= ' ended'/)
+  const grid = readFileSync(new URL('./grid.cjs', import.meta.url), 'utf8')
+  assert.match(grid, /photoKey = null\n\s+if \(backdrop\) backdrop\.end\(\)/)
+  assert.match(grid, /response\.headers\.get\('X-Hafa-Photos'\)/)
 })

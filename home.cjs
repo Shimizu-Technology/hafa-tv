@@ -35,12 +35,25 @@
     host.appendChild(layers[0])
     host.appendChild(layers[1])
     var index = Math.floor(Math.random() * count), front = 0, loading = null, shown = -1, rotation = null, stopped = false
+    var key = null, started = false
+    // grid.cjs hands over a key once the matched session answers a heartbeat, and ends the
+    // backdrop with the page. Without a key there is nothing to show.
+    window.hafaBackdrop = {
+      key: function (value) {
+        if (stopped) return
+        var first = !key
+        key = value
+        if (first && started) show()
+      },
+      end: function () { stop() }
+    }
     function ended() {
       return /(^| )ended( |$)/.test(document.body && document.body.className || '')
     }
     // Once the signed session ends, drop every photo, cancel any request and stop for good.
     function stop() {
       stopped = true
+      key = null
       if (rotation) clearInterval(rotation)
       if (loading) { loading.src = ''; loading = null }
       for (var k = 0; k < layers.length; k++) { layers[k].style.backgroundImage = ''; layers[k].className = '' }
@@ -48,8 +61,8 @@
     function show() {
       if (stopped) return
       if (ended()) return stop()
-      if (loading || document.hidden || (count === 1 && shown === 0)) return
-      var image = new Image(), i = index
+      if (!key || loading || document.hidden || (count === 1 && shown === 0)) return
+      var image = new Image(), i = index, url = '/photos/' + key + '/' + i
       var give = setTimeout(function () {
         if (loading !== image) return
         loading = null
@@ -63,15 +76,16 @@
         if (ended()) return stop()
         shown = i
         front = 1 - front
-        layers[front].style.backgroundImage = 'url("/photos/' + i + '")'
+        layers[front].style.backgroundImage = 'url("' + url + '")'
         layers[front].className = 'on'
         layers[1 - front].className = ''
       }
       image.onerror = function () { clearTimeout(give); if (loading === image) loading = null }
-      image.src = '/photos/' + i
+      image.src = url
       index = (index + 1) % count
     }
     setTimeout(function () {
+      started = true
       show()
       if (!stopped) rotation = setInterval(show, 30000)
     }, 2500)
