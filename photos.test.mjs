@@ -56,7 +56,17 @@ test('only structurally complete JPEGs pass the byte check', () => {
   noFrame[sof + 1] = 0xe5
   assert.equal(isJpeg(noFrame), false, 'scan without a frame header')
   const sos = good.indexOf(Buffer.from([0xff, 0xda]))
+  assert.equal(isJpeg(Buffer.concat([good.subarray(0, sos), Buffer.from([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9])])), false, 'scan header with no components')
   assert.equal(isJpeg(Buffer.concat([good.subarray(0, sos), Buffer.from([0xff, 0xd9])])), false, 'headers without scan data')
+  for (const [offset, value, label] of [[3, 2, 'scan header shorter than its fields'], [4, 0, 'scan with no components'], [4, 5, 'scan with more components than allowed'], [3, 14, 'scan length not matching its components']]) {
+    const bad = Buffer.from(good)
+    if (offset === 3) bad.writeUInt16BE(value, sos + 2)
+    else bad[sos + offset] = value
+    assert.equal(isJpeg(bad), false, label)
+  }
+  const gray = Buffer.from(good)
+  gray[sof + 9] = 1
+  assert.equal(isJpeg(gray), false, 'frame length must match its component count')
   assert.equal(isJpeg('not a buffer'), false)
 })
 

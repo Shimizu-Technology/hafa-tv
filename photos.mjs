@@ -19,12 +19,13 @@ export function photoFolder(home = homedir()) {
 }
 
 // Trust the bytes, not the file name. Walk the JPEG segments: quantization tables and a frame
-// header with real dimensions must come before the first scan, and the scan data must end in EOI.
+// header with real dimensions must come before the first scan, the scan header must match the
+// frame, and the scan data must end in EOI.
 // This rejects truncated, padded-out and header-only files without a decoder dependency.
 // The TV still decodes each picture, and the backdrop skips any it cannot show.
 export function isJpeg(data) {
   if (!Buffer.isBuffer(data) || data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8) return false
-  let i = 2, frame = false, tables = false
+  let i = 2, frame = 0, tables = false
   while (i + 4 <= data.length) {
     if (data[i] !== 0xff) return false
     const marker = data[i + 1]
@@ -38,10 +39,13 @@ export function isJpeg(data) {
       if (frame || length < 11) return false
       const height = data.readUInt16BE(i + 5), width = data.readUInt16BE(i + 7), components = data[i + 9]
       if (!height || !width || !components || length !== 8 + 3 * components) return false
-      frame = true
+      frame = components
     }
     if (marker === 0xda) {
       if (!frame || !tables) return false
+      // The scan header names 1 to 4 of the frame's components, two bytes each, then three bytes.
+      const count = data[i + 4]
+      if (!count || count > 4 || count > frame || length !== 6 + 2 * count) return false
       const scan = i + 2 + length
       let end = data.length
       while (end > scan && data[end - 1] === 0) end--
