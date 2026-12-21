@@ -72,6 +72,25 @@ test('only structurally complete JPEGs pass the byte check', () => {
   // A second scan, as in progressive files, is still accepted.
   const twoScans = Buffer.concat([good.subarray(0, -2), good.subarray(sos)])
   assert.ok(isJpeg(twoScans))
+  // Scan headers must name distinct components that the frame declares.
+  const scanId = sos + 5
+  const unknown = Buffer.from(good)
+  unknown[scanId] = 0x7f
+  assert.equal(isJpeg(unknown), false, 'scan names a component the frame lacks')
+  const frameCount = good[sof + 9]
+  if (good[sos + 4] >= 2) {
+    const duplicate = Buffer.from(good)
+    duplicate[scanId + 2] = duplicate[scanId]
+    assert.equal(isJpeg(duplicate), false, 'scan names a component twice')
+  }
+  const sameIds = Buffer.from(good)
+  if (frameCount >= 2) {
+    sameIds[sof + 13] = sameIds[sof + 10]
+    assert.equal(isJpeg(sameIds), false, 'frame declares a component twice')
+  }
+  // An arithmetic refinement scan can hold only restart markers.
+  const restartOnly = Buffer.concat([good.subarray(0, -2), header, Buffer.from([0xff, 0xd0, 0xff, 0xd1, 0xff, 0xd9])])
+  assert.ok(isJpeg(restartOnly))
   const gray = Buffer.from(good)
   gray[sof + 9] = 1
   assert.equal(isJpeg(gray), false, 'frame length must match its component count')
@@ -193,7 +212,8 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   const picture = jpeg('p')
   const photos = { assets: new Map() }
   let now = 0, live = true, reply = null
-  const trial = { begin: () => live ? { id: 'synthetic', challenge: 'c' } : null, submit: async () => reply,
+  const replies = {}
+  const trial = { begin: () => live ? { id: 'synthetic', challenge: 'c' } : null, submit: async packet => replies[packet[0]] ?? reply,
     comparison: () => null }
   const serve = gridHandler(host, tv, trial, () => {}, { photos, clock: () => now })
   async function get(url, { encrypted = true, remoteAddress = tv, hostHeader = host } = {}) {
@@ -233,8 +253,8 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   assert.equal(await begin(), 200)
   assert.equal((await get('/photos/0')).status, 200)
   // A choice ends the page whatever its result, and a simulated choice never renews photos.
-  async function event(name, state = 'active') {
-    reply = { state }
+  async function event(name, state = 'active', set = true) {
+    if (set) reply = { state }
     const req = { url: '/event', method: 'POST', socket: { encrypted: true, remoteAddress: tv },
       headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify([name, null, 'c2ln'])) } }
@@ -247,6 +267,26 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   await event('move')
   await event('Jellyfin')
   assert.equal((await get('/photos/0')).status, 404, 'any choice ends photos')
+  // A choice closes photos before it is processed, even while storage is slow,
+  // and a heartbeat that finishes afterwards cannot reopen them.
+  assert.equal(await begin(), 200)
+  let finishChoice, finishPulse
+  const choice = new Promise(done => { finishChoice = done })
+  const pulse = new Promise(done => { finishPulse = done })
+  replies.pulse = pulse
+  replies.Jellyfin = choice
+  const pending = event('pulse', undefined, false)
+  await new Promise(done => setImmediate(done))
+  const chosen = event('Jellyfin', undefined, false)
+  await new Promise(done => setImmediate(done))
+  assert.equal((await get('/photos/0')).status, 404, 'closed while the choice waits on storage')
+  finishPulse({ state: 'active' })
+  await pending
+  assert.equal((await get('/photos/0')).status, 404, 'a late heartbeat cannot reopen photos')
+  finishChoice({ state: 'active' })
+  await chosen
+  delete replies.pulse
+  delete replies.Jellyfin
   await event('pulse', 'simulated')
   assert.equal((await get('/photos/0')).status, 404, 'a simulated reply never renews photos')
   assert.equal(await begin(), 200)

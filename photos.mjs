@@ -27,7 +27,7 @@ export function isJpeg(data) {
   if (!Buffer.isBuffer(data) || data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8) return false
   let end = data.length
   while (end > 2 && data[end - 1] === 0) end--
-  let i = 2, frame = 0, tables = false, scans = 0
+  let i = 2, frame = null, tables = false, scans = 0
   while (i + 2 <= end) {
     if (data[i] !== 0xff) return false
     const marker = data[i + 1]
@@ -43,20 +43,26 @@ export function isJpeg(data) {
       if (frame || length < 11) return false
       const height = data.readUInt16BE(i + 5), width = data.readUInt16BE(i + 7), components = data[i + 9]
       if (!height || !width || !components || length !== 8 + 3 * components) return false
-      frame = components
+      frame = new Set()
+      for (let c = 0; c < components; c++) frame.add(data[i + 10 + 3 * c])
+      if (frame.size !== components) return false
     }
     if (marker === 0xda) {
       if (!frame || !tables) return false
-      // The scan header names 1 to 4 of the frame's components, two bytes each, then three bytes.
+      // The scan header names 1 to 4 distinct components of the frame, two bytes each, then three bytes.
       const count = data[i + 4]
-      if (!count || count > 4 || count > frame || length !== 6 + 2 * count) return false
+      if (!count || count > 4 || count > frame.size || length !== 6 + 2 * count) return false
+      const named = new Set()
+      for (let c = 0; c < count; c++) named.add(data[i + 5 + 2 * c])
+      if (named.size !== count || [...named].some(id => !frame.has(id))) return false
       // Coded data runs to the next marker. Stuffed 0xFF00 bytes and restart markers belong to it.
+      // An arithmetic-coded refinement scan can hold nothing but restart markers.
       let j = i + 2 + length, coded = 0
       while (j < end) {
         if (data[j] !== 0xff) { coded++; j++; continue }
         const next = data[j + 1]
-        if (next === 0x00) { coded++; j += 2; continue }
-        if ((next >= 0xd0 && next <= 0xd7) || next === 0xff) { j += next === 0xff ? 1 : 2; continue }
+        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { coded++; j += 2; continue }
+        if (next === 0xff) { j++; continue }
         break
       }
       if (!coded || j + 2 > end) return false
@@ -90,18 +96,9 @@ export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, d
     for (const name of names) {
       if (late()) return { assets: new Map(), skipped: names.length, expired: true }
       if (!NAME.test(name) || assets.size >= limit) { skipped++; continue }
-      try {
-        const path = join(folder, name)
-        const info = await fs.lstat(path)
-        if (late()) return { assets: new Map(), skipped: names.length, expired: true }
-        if (!info.isFile() || info.size > MAX_SERVED) { skipped++; continue }
-        const data = await fs.readFile(path)
-        if (late()) return { assets: new Map(), skipped: names.length, expired: true }
-        if (!isJpeg(data) || data.length > MAX_SERVED) { skipped++; continue }
-        assets.set('/photos/' + assets.size, ['image/jpeg', data])
-      } catch {
-        skipped++
-      }
+      const kept = await take(fs, join(folder, name), assets, late).catch(() => false)
+      if (late()) return { assets: new Map(), skipped: names.length, expired: true }
+      if (!kept) skipped++
     }
     if (late()) return { assets: new Map(), skipped: names.length, expired: true }
     return { assets, skipped }
@@ -111,6 +108,17 @@ export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, d
   } finally {
     clearTimeout(timer)
   }
+}
+
+// Reads one photo into the map. The buffer lives only in this call and the map, so a loader
+// left waiting on a stalled read keeps no picture alive after the map is cleared.
+async function take(fs, path, assets, late) {
+  const info = await fs.lstat(path)
+  if (late() || !info.isFile() || info.size > MAX_SERVED) return false
+  const data = await fs.readFile(path)
+  if (late() || !isJpeg(data) || data.length > MAX_SERVED) return false
+  assets.set('/photos/' + assets.size, ['image/jpeg', data])
+  return true
 }
 
 // Launchers start at once with no photos. The shared map fills in a single step once loading

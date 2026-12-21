@@ -56,7 +56,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   const pictures = photos?.assets ?? new Map()
   // Photos follow the signed session, not the listener. A host that stays up for playback
   // after its launcher session ended stops serving photos within PHOTO_GRACE.
-  let photosUntil = -Infinity
+  let photosUntil = -Infinity, photoEpoch = 0
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -100,6 +100,11 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         data += chunk.toString('latin1')
       }
       const packet = JSON.parse(data)
+      // Only enrollment and heartbeats keep photos. A choice ends the launcher page whatever its
+      // result, so access closes before the choice is processed, including any storage wait.
+      const heartbeat = req.url === '/begin' || ['pulse', 'move', 'focus'].includes(packet?.[0])
+      if (!heartbeat) { photosUntil = -Infinity; photoEpoch++ }
+      const epoch = photoEpoch
       if (!writable()) return
       res.setHeader('Content-Type', 'application/json')
       const release = (value, dispatch) => {
@@ -111,11 +116,9 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         return true
       }
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
-      // Only enrollment and heartbeats keep photos. A choice ends the launcher page, whatever
-      // its result, and a simulated choice retires the session while still answering.
-      const keeps = result && result.state !== 'simulated' &&
-        (req.url === '/begin' || ['pulse', 'move', 'focus'].includes(packet?.[0]))
-      photosUntil = keeps ? clock() + PHOTO_GRACE : -Infinity
+      // A simulated reply retires the session while still answering, so it never renews photos.
+      // A heartbeat that finishes after a choice cannot reopen access.
+      photosUntil = heartbeat && epoch === photoEpoch && result && result.state !== 'simulated' ? clock() + PHOTO_GRACE : -Infinity
       if (!writable()) return
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
@@ -124,6 +127,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       res.end(JSON.stringify(result))
     } catch {
       photosUntil = -Infinity
+      photoEpoch++
       if (writable()) deny()
     } finally {
       res.off?.('close', disconnected)
