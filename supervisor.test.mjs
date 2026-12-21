@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign, createHash } from 'node:crypto'
 import { simulation } from './supervisor.mjs'
 import { ORDER } from './destination.mjs'
+import { gridHandler } from './proof.mjs'
 
 const origin = 'https://trial.invalid:8754'
 const firmware = 'test-fw'
@@ -211,4 +212,51 @@ test('live names only the current signed page, so Relaunch and Stop end photo ac
   assert.equal(held.page.live(), w.id)
   await held.operator.stop()
   assert.equal(held.page.live(), null)
+})
+
+test('through the real handler, Relaunch and Stop end photo access before the page asks again', async () => {
+  const sim = await setup()
+  const host = 'trial.invalid:8754', tv = '192.0.2.10'
+  const picture = Buffer.from('synthetic photo bytes')
+  const serve = gridHandler(host, tv, sim.page, () => {}, { photos: { assets: new Map([['/photos/0', ['image/jpeg', picture]]]) } })
+  const socket = { encrypted: true, remoteAddress: tv }
+  async function get(url) {
+    let status = 200, body
+    await serve({ url, method: 'GET', headers: { host }, socket },
+      { setHeader() {}, writeHead(code) { status = code }, end(data) { body = data } })
+    return { status, body }
+  }
+  async function post(url, value) {
+    let status = 200, body
+    await serve({ url, method: 'POST', socket, headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(value)) } },
+    { setHeader() {}, writeHead(code) { status = code }, end(data) { body = data }, writable: true, socket: { writable: true } })
+    return { status, body: body && JSON.parse(body) }
+  }
+  async function enroll() {
+    const begun = await post('/begin', null)
+    assert.equal(begun.status, 200)
+    const { id, challenge } = begun.body
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+    const data = Buffer.from(JSON.stringify([origin, id, challenge, 'focus']))
+    const sig = sign('sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64')
+    const focus = await post('/event', ['focus', pub, sig])
+    assert.equal(focus.body.state, 'comparing')
+    return id
+  }
+  assert.equal((await get('/photos/0')).status, 404, 'no session, no photos')
+  const first = (await sim.operator.start()).attempt
+  await enroll()
+  const photo = await get('/photos/0')
+  assert.equal(photo.status, 200)
+  assert.ok(photo.body.equals(picture))
+  assert(sim.operator.match(first, sim.page.comparison()))
+  assert((await sim.operator.relaunch()).ok)
+  assert.equal((await get('/photos/0')).status, 404, 'Relaunch revokes photos with no page request')
+  // The relaunched page earns its own access, and Stop then revokes it.
+  await enroll()
+  assert.equal((await get('/photos/0')).status, 200)
+  await sim.operator.stop()
+  assert.equal((await get('/photos/0')).status, 404, 'Stop revokes photos')
 })
