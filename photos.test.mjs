@@ -64,6 +64,14 @@ test('only structurally complete JPEGs pass the byte check', () => {
     else bad[sos + offset] = value
     assert.equal(isJpeg(bad), false, label)
   }
+  const header = good.subarray(sos, sos + 2 + good.readUInt16BE(sos + 2))
+  const comment = Buffer.from([0xff, 0xfe, 0x00, 0x04, 0x61, 0x62])
+  assert.equal(isJpeg(Buffer.concat([good.subarray(0, sos), header, comment, Buffer.from([0xff, 0xd9])])), false, 'empty scan before a comment')
+  assert.equal(isJpeg(Buffer.concat([good.subarray(0, sos), comment, Buffer.alloc(200, 0x11), Buffer.from([0xff, 0xd9])])), false, 'no scan header at all')
+  assert.equal(isJpeg(Buffer.concat([good, Buffer.from([0x12, 0x34])])), false, 'data after EOI')
+  // A second scan, as in progressive files, is still accepted.
+  const twoScans = Buffer.concat([good.subarray(0, -2), good.subarray(sos)])
+  assert.ok(isJpeg(twoScans))
   const gray = Buffer.from(good)
   gray[sof + 9] = 1
   assert.equal(isJpeg(gray), false, 'frame length must match its component count')
@@ -184,8 +192,9 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   const picture = jpeg('p')
   const photos = { assets: new Map() }
-  let now = 0, live = true
-  const trial = { begin: () => live ? { id: 'synthetic', challenge: 'c' } : null }
+  let now = 0, live = true, reply = null
+  const trial = { begin: () => live ? { id: 'synthetic', challenge: 'c' } : null, submit: async () => reply,
+    comparison: () => null }
   const serve = gridHandler(host, tv, trial, () => {}, { photos, clock: () => now })
   async function get(url, { encrypted = true, remoteAddress = tv, hostHeader = host } = {}) {
     const headers = {}
@@ -223,6 +232,24 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   assert.equal((await get('/photos/0')).status, 404, 'a session that stops answering loses photos')
   assert.equal(await begin(), 200)
   assert.equal((await get('/photos/0')).status, 200)
+  // A choice ends the page whatever its result, and a simulated choice never renews photos.
+  async function event(name, state = 'active') {
+    reply = { state }
+    const req = { url: '/event', method: 'POST', socket: { encrypted: true, remoteAddress: tv },
+      headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify([name, null, 'c2ln'])) } }
+    await serve(req, { setHeader() {}, writeHead() {}, end() {}, writable: true, socket: { writable: true } })
+  }
+  await event('pulse')
+  assert.equal((await get('/photos/0')).status, 200, 'a heartbeat keeps photos')
+  await event('YouTube', 'simulated')
+  assert.equal((await get('/photos/0')).status, 404, 'a simulated choice ends photos')
+  await event('move')
+  await event('Jellyfin')
+  assert.equal((await get('/photos/0')).status, 404, 'any choice ends photos')
+  await event('pulse', 'simulated')
+  assert.equal((await get('/photos/0')).status, 404, 'a simulated reply never renews photos')
+  assert.equal(await begin(), 200)
   // The listener can outlive the launcher session, for example during Jellyfin playback.
   live = false
   assert.equal(await begin(), 404)

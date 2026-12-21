@@ -111,10 +111,13 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         return true
       }
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
-      if (!result) photosUntil = -Infinity
+      // Only enrollment and heartbeats keep photos. A choice ends the launcher page, whatever
+      // its result, and a simulated choice retires the session while still answering.
+      const keeps = result && result.state !== 'simulated' &&
+        (req.url === '/begin' || ['pulse', 'move', 'focus'].includes(packet?.[0]))
+      photosUntil = keeps ? clock() + PHOTO_GRACE : -Infinity
       if (!writable()) return
       if (!result) return deny()
-      photosUntil = clock() + PHOTO_GRACE
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')

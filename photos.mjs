@@ -19,21 +19,25 @@ export function photoFolder(home = homedir()) {
 }
 
 // Trust the bytes, not the file name. Walk the JPEG segments: quantization tables and a frame
-// header with real dimensions must come before the first scan, the scan header must match the
-// frame, and the scan data must end in EOI.
+// header with real dimensions come before the first scan, each scan header matches the frame and
+// is followed by coded image data, and the file ends in EOI after at least one scan.
 // This rejects truncated, padded-out and header-only files without a decoder dependency.
 // The TV still decodes each picture, and the backdrop skips any it cannot show.
 export function isJpeg(data) {
   if (!Buffer.isBuffer(data) || data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8) return false
-  let i = 2, frame = 0, tables = false
-  while (i + 4 <= data.length) {
+  let end = data.length
+  while (end > 2 && data[end - 1] === 0) end--
+  let i = 2, frame = 0, tables = false, scans = 0
+  while (i + 2 <= end) {
     if (data[i] !== 0xff) return false
     const marker = data[i + 1]
     if (marker === 0xff) { i++; continue }
-    // Standalone markers never appear before the first scan of a valid file.
-    if (marker === 0x00 || marker === 0x01 || marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) return false
+    if (marker === 0xd9) return scans > 0 && i + 2 === end
+    // Other standalone markers never appear between segments of a valid file.
+    if (marker === 0x00 || marker === 0x01 || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) return false
+    if (i + 4 > end) return false
     const length = data.readUInt16BE(i + 2)
-    if (length < 2 || i + 2 + length > data.length) return false
+    if (length < 2 || i + 2 + length > end) return false
     if (marker === 0xdb) tables = true
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       if (frame || length < 11) return false
@@ -46,10 +50,19 @@ export function isJpeg(data) {
       // The scan header names 1 to 4 of the frame's components, two bytes each, then three bytes.
       const count = data[i + 4]
       if (!count || count > 4 || count > frame || length !== 6 + 2 * count) return false
-      const scan = i + 2 + length
-      let end = data.length
-      while (end > scan && data[end - 1] === 0) end--
-      return end - scan >= 2 + 1 && data[end - 2] === 0xff && data[end - 1] === 0xd9
+      // Coded data runs to the next marker. Stuffed 0xFF00 bytes and restart markers belong to it.
+      let j = i + 2 + length, coded = 0
+      while (j < end) {
+        if (data[j] !== 0xff) { coded++; j++; continue }
+        const next = data[j + 1]
+        if (next === 0x00) { coded++; j += 2; continue }
+        if ((next >= 0xd0 && next <= 0xd7) || next === 0xff) { j += next === 0xff ? 1 : 2; continue }
+        break
+      }
+      if (!coded || j + 2 > end) return false
+      scans++
+      i = j
+      continue
     }
     i += 2 + length
   }
@@ -62,13 +75,15 @@ export function isJpeg(data) {
 export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, deadline = 2000, now = Date.now,
   fs = { readdir, lstat, readFile } } = {}) {
   const stop = now() + deadline
+  // Shared with the timer, so giving up also releases every picture read so far,
+  // even while a stalled call keeps the loader itself alive.
+  const assets = new Map()
   let expired = false, timer
   const giveUp = new Promise(done => {
-    timer = setTimeout(() => { expired = true; done({ assets: new Map(), skipped: 0, expired: true }) }, deadline)
+    timer = setTimeout(() => { expired = true; assets.clear(); done({ assets: new Map(), skipped: 0, expired: true }) }, deadline)
   })
   const late = () => expired || now() >= stop
   const work = (async () => {
-    const assets = new Map()
     let skipped = 0
     let names
     try { names = (await fs.readdir(folder)).filter(name => !name.startsWith('.')).sort() } catch { return { assets, skipped } }
@@ -81,6 +96,7 @@ export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, d
         if (late()) return { assets: new Map(), skipped: names.length, expired: true }
         if (!info.isFile() || info.size > MAX_SERVED) { skipped++; continue }
         const data = await fs.readFile(path)
+        if (late()) return { assets: new Map(), skipped: names.length, expired: true }
         if (!isJpeg(data) || data.length > MAX_SERVED) { skipped++; continue }
         assets.set('/photos/' + assets.size, ['image/jpeg', data])
       } catch {
