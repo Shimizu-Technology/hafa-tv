@@ -15,7 +15,7 @@ private let token = try! PairingToken(bytes: Data("synthetic-token".utf8))
 private let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
 
 private func eventually(_ condition: @Sendable () async -> Bool) async throws {
-    let end = ContinuousClock.now + .seconds(15)
+    let end = ContinuousClock.now + .seconds(2)
     while !(await condition()) {
         guard ContinuousClock.now < end else { throw PairingFailure.unavailable }
         await Task.yield()
@@ -68,7 +68,7 @@ private actor Pad: LaunchTransport {
         case .hold(let reply):
             // Bytes are on the wire. Close or cancellation interrupts the reply only.
             holding = true
-            let end = ContinuousClock.now + .seconds(15)
+            let end = ContinuousClock.now + .seconds(2)
             while !released, !closed, !Task.isCancelled, ContinuousClock.now < end { await Task.yield() }
             holding = false
             guard released, !closed, !Task.isCancelled else { throw URLError(.cancelled) }
@@ -122,7 +122,7 @@ private actor LaunchPeer: LauncherChannel {
         targets.append(target)
         if hold {
             holding = true
-            let end = ContinuousClock.now + .seconds(15)
+            let end = ContinuousClock.now + .seconds(2)
             while hold, !closed, ContinuousClock.now < end { await Task.yield() }
             holding = false
             if closed { return onClose }

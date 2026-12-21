@@ -41,7 +41,7 @@ private let token = try! PairingToken(bytes: Data("synthetic-token".utf8))
 private let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
 
 private func eventually(_ condition: @Sendable () async -> Bool) async throws {
-    let end = ContinuousClock.now + .seconds(15)
+    let end = ContinuousClock.now + .seconds(2)
     while !(await condition()) {
         guard ContinuousClock.now < end else { throw PairingFailure.unavailable }
         await Task.yield()
@@ -118,7 +118,7 @@ private actor NativePad: LaunchTransport {
             catch { throw isDispatch ? (DispatchUncertain() as any Error) : PairingFailure.unavailable }
         case .hold(let reply):
             holding = true
-            let end = ContinuousClock.now + .seconds(15)
+            let end = ContinuousClock.now + .seconds(2)
             while !released, !closed, !Task.isCancelled, ContinuousClock.now < end { await Task.yield() }
             holding = false
             guard released, !closed, !Task.isCancelled else { throw URLError(.cancelled) }
@@ -212,7 +212,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
         reads.append((target, firmware))
         if holdRead {
             holding = true
-            let end = ContinuousClock.now + .seconds(15)
+            let end = ContinuousClock.now + .seconds(2)
             while holdRead, !closed, ContinuousClock.now < end { await Task.yield() }
             holding = false
             while holdResult { try? await Task.sleep(for: .milliseconds(5)) }
@@ -231,7 +231,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
         launches.append((app, target, firmware))
         if holdLaunch {
             holding = true
-            let end = ContinuousClock.now + .seconds(15)
+            let end = ContinuousClock.now + .seconds(2)
             while holdLaunch, !closed, ContinuousClock.now < end { await Task.yield() }
             holding = false
             if closed { return onCloseLaunch }
