@@ -1,10 +1,9 @@
 import { createServer } from 'node:http'
 import { screen } from './screen.mjs'
-import { photoSource } from './photos.mjs'
 import { trial } from './jellyfin.mjs'
 
 const { LOCAL, TV, JF } = process.env
-const page = createServer(screen(LOCAL, TV, {shortcut: true, photos: photoSource(process.env.HOME)}))
+const page = createServer(screen(LOCAL, TV, {shortcut: true}))
 const player = trial({local: LOCAL, tv: TV, jellyfin: JF})
 let stopping = false
 function stop() {

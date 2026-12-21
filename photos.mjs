@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -86,7 +86,8 @@ export function sipsConvert(source, out) {
 
 export function addPhotos(files, { folder = photoFolder(), convert = sipsConvert } = {}) {
   mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const work = mkdtempSync(join(tmpdir(), 'hafa-tv-photo-'))
+  // Stage beside the destination so the final rename never crosses volumes.
+  const work = mkdtempSync(join(folder, '.staging-'))
   const results = []
   try {
     for (const file of files) {

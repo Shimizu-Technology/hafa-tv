@@ -122,53 +122,6 @@ test('remove accepts only prepared photo names', t => {
   assert.deepEqual(readdirSync(dir), ['keep.txt'])
 })
 
-test('the plain screen serves exact photo bytes only to the TV, uncached, and counts late photos', async () => {
-  const local = '10.0.0.1', tv = '10.0.0.2'
-  const photos = { assets: new Map() }
-  const picture = jpeg('p')
-  for (const shortcut of [false, true]) {
-    const serve = screen(local, tv, { photos, shortcut })
-    async function get(url, remoteAddress = tv) {
-      let status, headers, body
-      await serve({ url, method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress } },
-        { writeHead(code, h) { status = code; headers = h }, end(data) { body = data } })
-      return { status, headers, body }
-    }
-    photos.assets.clear()
-    assert.doesNotMatch((await get('/')).body.toString(), /data-photos/, 'no photos loaded')
-    photos.assets.set('/photos/0', ['image/jpeg', picture])
-    const page = await get('/')
-    assert.match(page.body.toString(), /<main( id="jellyfin-trial")? data-photos="1">/)
-    assert.match(page.headers['Content-Security-Policy'], /img-src 'self'/)
-    const photo = await get('/photos/0')
-    assert.equal(photo.status, 200)
-    assert.equal(photo.headers['Content-Type'], 'image/jpeg')
-    assert.equal(photo.headers['Cache-Control'], 'no-store')
-    assert.ok(photo.body.equals(picture))
-    assert.equal((await get('/photos/0', local)).status, 404, 'the Mac cannot read household photos')
-    const preview = await get('/', local)
-    assert.equal(preview.status, 200, 'the Mac can still preview the page')
-    assert.doesNotMatch(preview.body.toString(), /data-photos/)
-    assert.equal((await get('/photos/0', '10.0.0.9')).status, 404)
-    assert.equal((await get('/photos/1')).status, 404)
-  }
-})
-
-test('the plain screen serves no photos when the Mac and TV share an address', async () => {
-  const same = '10.0.0.5'
-  for (const shortcut of [false, true]) {
-    const serve = screen(same, same, { shortcut, photos: { assets: new Map([['/photos/0', ['image/jpeg', jpeg('p')]]]) } })
-    const get = async url => {
-      let status, body
-      await serve({ url, method: 'GET', headers: { host: same + ':8754' }, socket: { remoteAddress: same } },
-        { writeHead(code) { status = code }, end(data) { body = data } })
-      return { status, body }
-    }
-    assert.equal((await get('/photos/0')).status, 404)
-    assert.doesNotMatch((await get('/')).body.toString(), /data-photos/)
-  }
-})
-
 test('the signed grid serves exact photos behind the TV, TLS and host checks, uncached', async () => {
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   const picture = jpeg('p')
@@ -269,21 +222,39 @@ test('a single photo resumes after a hidden start and is fetched once', () => {
   assert.equal(p.images.length, 1)
 })
 
-test('the page waits for a background load, but never longer than the limit', async () => {
+test('the plain HTTP launchers never serve household photos', () => {
+  const local = '10.0.0.1', tv = '10.0.0.2'
+  for (const shortcut of [false, true]) {
+    const serve = screen(local, tv, { shortcut, photos: { assets: new Map([['/photos/0', ['image/jpeg', jpeg('p')]]]) } })
+    const get = url => {
+      let status, body
+      serve({ url, method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress: tv } },
+        { writeHead(code) { status = code }, end(data) { body = data } })
+      return { status, body }
+    }
+    assert.equal(get('/photos/0').status, 404)
+    assert.doesNotMatch(get('/').body.toString(), /data-photos/)
+  }
+  for (const file of ['screen.mjs', 'shortcut.mjs']) {
+    assert.doesNotMatch(readFileSync(new URL('./' + file, import.meta.url), 'utf8'), /photo/i)
+  }
+})
+
+test('the signed page waits for a background load, but never longer than the limit', async () => {
+  const host = 'tv.example.test:8754', tv = '192.0.2.10'
   let finish
   const source = { assets: new Map(), ready: new Promise(done => { finish = done }) }
-  const local = '10.0.0.1', tv = '10.0.0.2'
-  const serve = screen(local, tv, { photos: source })
+  const serve = gridHandler(host, tv, {}, () => {}, { photos: source })
   let body
-  const pending = serve({ url: '/', method: 'GET', headers: { host: local + ':8754' }, socket: { remoteAddress: tv } },
-    { writeHead() {}, end(data) { body = data } })
+  const pending = serve({ url: '/', method: 'GET', headers: { host }, socket: { encrypted: true, remoteAddress: tv } },
+    { setHeader() {}, writeHead() {}, end(data) { body = data } })
   await new Promise(done => setTimeout(done, 20))
   assert.equal(body, undefined, 'waiting for photos')
   source.assets.set('/photos/0', ['image/jpeg', jpeg('late')])
   source.assets.set('/photos/1', ['image/jpeg', jpeg('later')])
   finish()
   await pending
-  assert.match(body.toString(), /data-photos="2"/)
+  assert.match(body, /data-photos="2"/)
 
   const stuck = { assets: new Map(), ready: new Promise(() => {}) }
   const started = Date.now()
