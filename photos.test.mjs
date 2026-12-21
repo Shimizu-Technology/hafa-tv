@@ -211,9 +211,9 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   const picture = jpeg('p')
   const photos = { assets: new Map() }
-  let now = 0, live = true, reply = null
+  let now = 0, live = true, reply = null, session = 'first'
   const replies = {}
-  const trial = { begin: () => live ? { id: 'synthetic', challenge: 'c' } : null, submit: async packet => replies[packet[0]] ?? reply,
+  const trial = { live: () => live ? session : null, begin: () => live ? { id: 'synthetic', challenge: 'c' } : null, submit: async packet => replies[packet[0]] ?? reply,
     comparison: () => null }
   const serve = gridHandler(host, tv, trial, () => {}, { photos, clock: () => now })
   async function get(url, { encrypted = true, remoteAddress = tv, hostHeader = host } = {}) {
@@ -290,6 +290,17 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   await event('pulse', 'simulated')
   assert.equal((await get('/photos/0')).status, 404, 'a simulated reply never renews photos')
   assert.equal(await begin(), 200)
+  // An operator Relaunch or Stop retires the session with no request from the page.
+  assert.equal((await get('/photos/0')).status, 200)
+  session = 'relaunched'
+  assert.equal((await get('/photos/0')).status, 404, 'a replaced session loses photos at once')
+  session = 'first'
+  assert.equal((await get('/photos/0')).status, 404, 'a revoked grant does not come back')
+  assert.equal(await begin(), 200)
+  live = false
+  assert.equal((await get('/photos/0')).status, 404, 'a stopped session loses photos at once')
+  live = true
+  assert.equal(await begin(), 200)
   // The listener can outlive the launcher session, for example during Jellyfin playback.
   live = false
   assert.equal(await begin(), 404)
@@ -308,10 +319,11 @@ test('greeting follows the Guam hour and the page accepts only a sane photo coun
 
 // Run the real page script with a fake DOM and image loader.
 function page(count) {
-  const timers = [], intervals = [], images = []
+  const timers = [], intervals = [], images = [], cleared = []
   const layers = []
   const document = {
     hidden: false,
+    body: { className: '' },
     querySelectorAll: () => [{ setAttribute() {}, focus() {} }, {}, { offsetTop: 0 }, {}, {}, {}, {}].map(x => ({ setAttribute() {}, focus() {}, offsetTop: 0, ...x })),
     querySelector: () => ({ getAttribute: () => String(count) }),
     getElementById: id => id === 'backdrop' ? { appendChild: layer => layers.push(layer) } : { textContent: '' },
@@ -322,9 +334,10 @@ function page(count) {
   runInNewContext(js, {
     window: { location: {}, isSecureContext: true, crypto: {} }, document, Image, Math: Object.assign(Object.create(Math), { random: () => 0 }),
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length }, clearTimeout() {},
-    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length }, clearInterval() {}
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length },
+    clearInterval: id => { cleared.push(id) }
   })
-  return { timers, intervals, images, layers, document }
+  return { timers, intervals, images, layers, document, cleared }
 }
 
 test('the backdrop waits for the launcher, keeps one load in flight and ignores late results', () => {
@@ -422,4 +435,29 @@ test('a failed photo is skipped without stopping the rotation', () => {
   p.images[2].onload()
   rotate()
   assert.deepEqual(p.images.map(image => image.src), ['/photos/0', '/photos/1', '/photos/2', '/photos/0'])
+})
+
+test('the backdrop takes its photo down and stops when the signed session ends', () => {
+  const p = page(3)
+  p.timers.find(timer => timer.ms === 2500).fn()
+  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
+  p.images[0].onload()
+  assert.ok(p.layers.some(layer => layer.className === 'on'))
+  rotate()
+  // grid.cjs marks the page ended. A load finishing afterwards is never shown.
+  p.document.body.className = 'x ended'
+  p.images[1].onload()
+  assert.equal(p.images[1].src, '/photos/1')
+  assert.ok(p.layers.every(layer => layer.className === '' && layer.style.backgroundImage === ''), 'photo taken down')
+  assert.deepEqual(p.cleared, [p.intervals.findIndex(interval => interval.ms === 30000) + 1], 'rotation stopped')
+  rotate()
+  assert.equal(p.images.length, 2, 'no request after the end')
+  // Ending while a request is in flight cancels it.
+  const q = page(3)
+  q.timers.find(timer => timer.ms === 2500).fn()
+  q.document.body.className = 'ended'
+  q.intervals.find(interval => interval.ms === 30000).fn()
+  assert.equal(q.images[0].src, '', 'pending request cancelled')
+  assert.match(html, /\.ended #backdrop\{display:none\}/)
+  assert.match(readFileSync(new URL('./grid.cjs', import.meta.url), 'utf8'), /className \+= ' ended'/)
 })

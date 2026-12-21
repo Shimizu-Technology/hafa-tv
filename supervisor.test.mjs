@@ -44,7 +44,7 @@ async function viewer({ page, operator }, action = 'start') {
 test('seven signed selections across fresh sessions require separate destination evidence', async () => {
   const sim = await setup()
   const { operator: op, page } = sim
-  assert.deepEqual(Object.keys(page).sort(), ['begin','comparison','submit'])
+  assert.deepEqual(Object.keys(page).sort(), ['begin','comparison','live','submit'])
   for (const [i, name] of ORDER.entries()) {
     const v = await viewer(sim, i ? 'relaunch' : 'start')
     assert.deepEqual(v.tiles.map(t => t.name), ORDER)
@@ -191,4 +191,24 @@ test('the grid handler refuses operator actions even from the expected TV', asyn
     }
   }
   assert.equal(sim.operator.status().host,'stopped')
+})
+
+test('live names only the current signed page, so Relaunch and Stop end photo access at once', async () => {
+  const sim = await setup()
+  assert.equal(sim.page.live(), null)
+  const v = await viewer(sim)
+  assert.equal(sim.page.live(), v.id)
+  assert(v.approve())
+  assert.equal(sim.page.live(), v.id)
+  assert((await sim.operator.relaunch()).ok)
+  assert.notEqual(sim.page.live(), v.id, 'Relaunch retires the old page')
+  await sim.operator.stop()
+  assert.equal(sim.page.live(), null, 'Stop ends every page')
+
+  // A supervised launch has no live page until the Mac grants it, and none after Stop.
+  const held = await setup(firmware, true)
+  const w = await viewer(held)
+  assert.equal(held.page.live(), w.id)
+  await held.operator.stop()
+  assert.equal(held.page.live(), null)
 })

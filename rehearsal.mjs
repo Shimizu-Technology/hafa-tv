@@ -38,6 +38,7 @@ export async function rehearsal({ origin, store, now, report }) {
   }
 
   const page = Object.freeze({
+    live: () => closed ? null : signed.live(),
     begin: signed.begin,
     comparison: signed.comparison,
     async submit(packet) {

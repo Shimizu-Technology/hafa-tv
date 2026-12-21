@@ -67,6 +67,7 @@ export function integratedHost({ origin, store, mappings, mac, frontend, now },
   }
 
   const page = Object.freeze({
+    live: () => sim && valid() ? sim.page.live() : null,
     begin() {
       if (!sim || !valid()) return null
       if (!jellyfinHandoff) return sim.page.begin()

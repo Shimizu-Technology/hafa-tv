@@ -56,7 +56,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   const pictures = photos?.assets ?? new Map()
   // Photos follow the signed session, not the listener. A host that stays up for playback
   // after its launcher session ended stops serving photos within PHOTO_GRACE.
-  let photosUntil = -Infinity, photoEpoch = 0
+  let photosUntil = -Infinity, photoEpoch = 0, photoSession = null
+  const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -72,7 +73,13 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
     if (req.method === 'GET' && pictures.has(req.url)) {
-      if (clock() >= photosUntil) return deny()
+      // Both the heartbeat grace and the exact session that earned it must still hold. An operator
+      // Relaunch or Stop retires that session at once, without waiting for the page's next request.
+      if (clock() >= photosUntil || photoSession === null || holder() !== photoSession) {
+        photosUntil = -Infinity
+        photoSession = null
+        return deny()
+      }
       const [type, data] = pictures.get(req.url)
       res.setHeader('Content-Type', type)
       return res.end(data)
@@ -118,7 +125,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
       // A simulated reply retires the session while still answering, so it never renews photos.
       // A heartbeat that finishes after a choice cannot reopen access.
-      photosUntil = heartbeat && epoch === photoEpoch && result && result.state !== 'simulated' ? clock() + PHOTO_GRACE : -Infinity
+      photoSession = heartbeat && epoch === photoEpoch && result && result.state !== 'simulated' ? holder() : null
+      photosUntil = photoSession === null ? -Infinity : clock() + PHOTO_GRACE
       if (!writable()) return
       if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')

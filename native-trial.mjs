@@ -305,6 +305,7 @@ export async function nativeTrial({
 
   return Object.freeze({
     page: Object.freeze({
+      live: () => valid() ? page.live() : null,
       begin() {
         if (!valid()) return null
         if (combined) {

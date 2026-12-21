@@ -360,7 +360,7 @@ it('initial states: idle, saved warning, blocked Jellyfin and missing pairing', 
   const fresh = await fixture(dir)
   assert.deepEqual(fresh.trial.snapshot(), { state: 'idle' })
   assert.deepEqual(Object.keys(fresh.trial).sort(), ['close', 'line', 'page', 'snapshot', 'tick'])
-  assert.deepEqual(Object.keys(fresh.trial.page).sort(), ['begin', 'comparison', 'submit'])
+  assert.deepEqual(Object.keys(fresh.trial.page).sort(), ['begin', 'comparison', 'live', 'submit'])
   assert(fresh.server.listening)
   await fresh.trial.close()
   assert(fresh.store.closed)

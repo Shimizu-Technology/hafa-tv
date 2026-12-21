@@ -34,8 +34,20 @@
     var layers = [document.createElement('i'), document.createElement('i')]
     host.appendChild(layers[0])
     host.appendChild(layers[1])
-    var index = Math.floor(Math.random() * count), front = 0, loading = null, shown = -1
+    var index = Math.floor(Math.random() * count), front = 0, loading = null, shown = -1, rotation = null, stopped = false
+    function ended() {
+      return /(^| )ended( |$)/.test(document.body && document.body.className || '')
+    }
+    // Once the signed session ends, drop every photo, cancel any request and stop for good.
+    function stop() {
+      stopped = true
+      if (rotation) clearInterval(rotation)
+      if (loading) { loading.src = ''; loading = null }
+      for (var k = 0; k < layers.length; k++) { layers[k].style.backgroundImage = ''; layers[k].className = '' }
+    }
     function show() {
+      if (stopped) return
+      if (ended()) return stop()
       if (loading || document.hidden || (count === 1 && shown === 0)) return
       var image = new Image(), i = index
       var give = setTimeout(function () {
@@ -48,6 +60,7 @@
         clearTimeout(give)
         if (loading !== image) return
         loading = null
+        if (ended()) return stop()
         shown = i
         front = 1 - front
         layers[front].style.backgroundImage = 'url("/photos/' + i + '")'
@@ -60,7 +73,7 @@
     }
     setTimeout(function () {
       show()
-      setInterval(show, 30000)
+      if (!stopped) rotation = setInterval(show, 30000)
     }, 2500)
   }
 

@@ -45,6 +45,7 @@ export async function fixedRehearsal({ origin, store, now }) {
   // gridHandler also passes a signal and a response release. This mode never
   // calls release, so no page can receive a navigation target.
   const page = Object.freeze({
+    live: () => closed || broken ? null : signed.live(),
     begin() {
       const start = closed || broken || settling ? null : signed.begin()
       return start && { ...start, separateMatch: true }

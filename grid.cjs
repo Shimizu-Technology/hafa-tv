@@ -30,6 +30,8 @@
     clearTimeout(watchdog)
     clearTimeout(pulse)
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-disabled', 'true')
+    // Take any household photo off the screen with the session. home.cjs stops rotating too.
+    if (document.body) document.body.className += ' ended'
     check.textContent = launcher ? 'Launcher ended' : 'Test ended'
     status.textContent = message + (launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
