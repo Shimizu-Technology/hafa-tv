@@ -18,38 +18,79 @@ export function photoFolder(home = homedir()) {
   return join(home, 'Library', 'Application Support', 'Hafa TV', 'Photos')
 }
 
-// Trust the bytes, not the file name. A complete JPEG starts with SOI and ends with EOI.
+// Trust the bytes, not the file name. Walk the JPEG segments: quantization tables and a frame
+// header with real dimensions must come before the first scan, and the scan data must end in EOI.
+// This rejects truncated, padded-out and header-only files without a decoder dependency.
+// The TV still decodes each picture, and the backdrop skips any it cannot show.
 export function isJpeg(data) {
-  if (data.length < 3 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return false
-  let end = data.length
-  while (end > 2 && data[end - 1] === 0) end--
-  return end >= 128 && data[end - 2] === 0xff && data[end - 1] === 0xd9
+  if (!Buffer.isBuffer(data) || data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8) return false
+  let i = 2, frame = false, tables = false
+  while (i + 4 <= data.length) {
+    if (data[i] !== 0xff) return false
+    const marker = data[i + 1]
+    if (marker === 0xff) { i++; continue }
+    // Standalone markers never appear before the first scan of a valid file.
+    if (marker === 0x00 || marker === 0x01 || marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) return false
+    const length = data.readUInt16BE(i + 2)
+    if (length < 2 || i + 2 + length > data.length) return false
+    if (marker === 0xdb) tables = true
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (frame || length < 11) return false
+      const height = data.readUInt16BE(i + 5), width = data.readUInt16BE(i + 7), components = data[i + 9]
+      if (!height || !width || !components || length !== 8 + 3 * components) return false
+      frame = true
+    }
+    if (marker === 0xda) {
+      if (!frame || !tables) return false
+      const scan = i + 2 + length
+      let end = data.length
+      while (end > scan && data[end - 1] === 0) end--
+      return end - scan >= 2 + 1 && data[end - 2] === 0xff && data[end - 1] === 0xd9
+    }
+    i += 2 + length
+  }
+  return false
 }
 
 // Read at most MAX_PHOTOS prepared JPEGs. Anything else in the folder is ignored and counted.
-// Gives up with no photos at the deadline so slow storage never delays a launcher.
-export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, deadline = 2000, now = Date.now } = {}) {
-  const assets = new Map()
+// Gives up with no photos at the deadline, even while a file system call is still pending,
+// so slow storage never delays a launcher. Nothing read after the deadline is published.
+export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, deadline = 2000, now = Date.now,
+  fs = { readdir, lstat, readFile } } = {}) {
   const stop = now() + deadline
-  let skipped = 0
-  let names
-  try { names = (await readdir(folder)).filter(name => !name.startsWith('.')).sort() } catch { return { assets, skipped } }
-  for (const name of names) {
-    if (now() >= stop) return { assets: new Map(), skipped: names.length, expired: true }
-    if (!NAME.test(name) || assets.size >= limit) { skipped++; continue }
-    try {
-      const path = join(folder, name)
-      const info = await lstat(path)
-      if (!info.isFile() || info.size > MAX_SERVED) { skipped++; continue }
-      const data = await readFile(path)
-      if (!isJpeg(data)) { skipped++; continue }
-      assets.set('/photos/' + assets.size, ['image/jpeg', data])
-    } catch {
-      skipped++
+  let expired = false, timer
+  const giveUp = new Promise(done => {
+    timer = setTimeout(() => { expired = true; done({ assets: new Map(), skipped: 0, expired: true }) }, deadline)
+  })
+  const late = () => expired || now() >= stop
+  const work = (async () => {
+    const assets = new Map()
+    let skipped = 0
+    let names
+    try { names = (await fs.readdir(folder)).filter(name => !name.startsWith('.')).sort() } catch { return { assets, skipped } }
+    for (const name of names) {
+      if (late()) return { assets: new Map(), skipped: names.length, expired: true }
+      if (!NAME.test(name) || assets.size >= limit) { skipped++; continue }
+      try {
+        const path = join(folder, name)
+        const info = await fs.lstat(path)
+        if (late()) return { assets: new Map(), skipped: names.length, expired: true }
+        if (!info.isFile() || info.size > MAX_SERVED) { skipped++; continue }
+        const data = await fs.readFile(path)
+        if (!isJpeg(data) || data.length > MAX_SERVED) { skipped++; continue }
+        assets.set('/photos/' + assets.size, ['image/jpeg', data])
+      } catch {
+        skipped++
+      }
     }
+    if (late()) return { assets: new Map(), skipped: names.length, expired: true }
+    return { assets, skipped }
+  })()
+  try {
+    return await Promise.race([work, giveUp])
+  } finally {
+    clearTimeout(timer)
   }
-  if (now() >= stop) return { assets: new Map(), skipped: names.length, expired: true }
-  return { assets, skipped }
 }
 
 // Launchers start at once with no photos. The shared map fills in a single step once loading

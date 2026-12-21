@@ -26,7 +26,7 @@ export function handler(host, tv, trial, report) {
 }
 
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
-export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false, nativeTrial = false, photos } = {}) {
+export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false, nativeTrial = false, photos, clock } = {}) {
   if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
     throw Error('Combined grid requires a local frontend')
   }
@@ -45,11 +45,18 @@ export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTri
       `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
   grid.set('/proof.cjs', asset('grid.cjs'))
-  return serveProof(host, tv, page, report, grid, photos)
+  return serveProof(host, tv, page, report, grid, photos, clock)
 }
 
-function serveProof(host, tv, trial, report, assets, photos) {
+// A page keeps photo access only while its signed session answers. Pages heartbeat every two
+// seconds and give up after nine without contact, so ten seconds covers one live page.
+export const PHOTO_GRACE = 10000
+
+function serveProof(host, tv, trial, report, assets, photos, clock = () => performance.now()) {
   const pictures = photos?.assets ?? new Map()
+  // Photos follow the signed session, not the listener. A host that stays up for playback
+  // after its launcher session ended stops serving photos within PHOTO_GRACE.
+  let photosUntil = -Infinity
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -65,6 +72,7 @@ function serveProof(host, tv, trial, report, assets, photos) {
     res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
     if (req.method === 'GET' && pictures.has(req.url)) {
+      if (clock() >= photosUntil) return deny()
       const [type, data] = pictures.get(req.url)
       res.setHeader('Content-Type', type)
       return res.end(data)
@@ -103,13 +111,16 @@ function serveProof(host, tv, trial, report, assets, photos) {
         return true
       }
       const result = req.url === '/begin' ? packet === null && trial.begin() : await trial.submit(packet, response.signal, release)
+      if (!result) photosUntil = -Infinity
       if (!writable()) return
       if (!result) return deny()
+      photosUntil = clock() + PHOTO_GRACE
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
       res.end(JSON.stringify(result))
     } catch {
+      photosUntil = -Infinity
       if (writable()) deny()
     } finally {
       res.off?.('close', disconnected)

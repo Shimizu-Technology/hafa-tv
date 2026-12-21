@@ -6,11 +6,20 @@ import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { addPhotos, isJpeg, listPhotos, loadPhotos, photoFolder, photoSource, removePhoto, settled, withPhotos, MAX_PHOTOS } from './photos.mjs'
 import { screen } from './screen.mjs'
-import { gridHandler } from './proof.mjs'
+import { gridHandler, PHOTO_GRACE } from './proof.mjs'
 import move from './home.cjs'
 
-// Synthetic complete JPEG: SOI, padding, a tag, EOI. Bytes above 0x7f check binary transfer.
-const jpeg = tag => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(128, 0x9c), Buffer.from(tag), Buffer.from([0xff, 0xd9])])
+// A real 16x16 JPEG made by sips from a generated gradient. It has no camera data.
+// Each copy carries a tag in a comment segment, so tests can tell copies apart while every copy
+// still decodes. Bytes above 0x7f check binary transfer.
+const base = Buffer.from('/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAEKADAAQAAAABAAAAEAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAEAAQAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMABAQEBAQEBgQEBgkGBgYJDAkJCQkMDwwMDAwMDxIPDw8PDw8SEhISEhISEhUVFRUVFRkZGRkZHBwcHBwcHBwcHP/bAEMBBAUFBwcHDAcHDB0UEBQdHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHf/dAAQAAf/aAAwDAQACEQMRAD8A7G38V9Pnret/FfT5/wBa+S7fxX0+et238V9PnqeBeGPg906MTwd/dP/Z', 'base64')
+const jpeg = text => {
+  const body = Buffer.from(text, 'latin1')
+  const comment = Buffer.alloc(4)
+  comment.writeUInt16BE(0xfffe, 0)
+  comment.writeUInt16BE(body.length + 2, 2)
+  return Buffer.concat([base.subarray(0, 2), comment, body, base.subarray(2)])
+}
 const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
 const js = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 
@@ -19,20 +28,36 @@ function folder(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
-const tag = data => data.subarray(132, -2).toString('latin1')
+const tag = data => data.subarray(6, 4 + data.readUInt16BE(4)).toString('latin1')
 
 test('photo folder lives outside protected user folders', () => {
   assert.equal(photoFolder('/Users/example'), '/Users/example/Library/Application Support/Hafa TV/Photos')
 })
 
-test('only complete JPEGs pass the byte check', () => {
+test('only structurally complete JPEGs pass the byte check', () => {
   const good = jpeg('ok')
+  assert.ok(isJpeg(base))
   assert.ok(isJpeg(good))
   assert.ok(isJpeg(Buffer.concat([good, Buffer.alloc(3)])), 'trailing padding is allowed')
   assert.equal(isJpeg(good.subarray(0, -2)), false, 'truncated')
+  assert.equal(isJpeg(good.subarray(0, 300)), false, 'cut inside the headers')
   assert.equal(isJpeg(Buffer.from([0xff, 0xd8, 0xff, 0xd9])), false, 'too small')
   assert.equal(isJpeg(Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xd9]), Buffer.alloc(124)])), false, 'padding does not count toward size')
   assert.equal(isJpeg(Buffer.concat([Buffer.from('GIF89a'), good.subarray(6)])), false)
+  // SOI, filler and EOI with no tables, frame or scan: the old byte check accepted this.
+  const shell = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(128, 0x9c), Buffer.from([0xff, 0xd9])])
+  assert.equal(isJpeg(shell), false, 'no segments')
+  const sof = good.indexOf(Buffer.from([0xff, 0xc0]))
+  assert.ok(sof > 0)
+  const zero = Buffer.from(good)
+  zero.writeUInt16BE(0, sof + 5)
+  assert.equal(isJpeg(zero), false, 'zero height')
+  const noFrame = Buffer.from(good)
+  noFrame[sof + 1] = 0xe5
+  assert.equal(isJpeg(noFrame), false, 'scan without a frame header')
+  const sos = good.indexOf(Buffer.from([0xff, 0xda]))
+  assert.equal(isJpeg(Buffer.concat([good.subarray(0, sos), Buffer.from([0xff, 0xd9])])), false, 'headers without scan data')
+  assert.equal(isJpeg('not a buffer'), false)
 })
 
 test('loads only prepared JPEGs, in name order, and counts everything else as skipped', async t => {
@@ -67,6 +92,29 @@ test('slow storage past the deadline yields no photos at all', async t => {
   let clock = 0
   const loaded = await loadPhotos(dir, { deadline: 3, now: () => clock++ })
   assert.equal(loaded.expired, true)
+  assert.equal(loaded.assets.size, 0)
+})
+
+test('a stalled file system call cannot hold the load past its deadline', async t => {
+  const dir = folder(t)
+  const stalled = () => new Promise(() => {})
+  for (const fs of [
+    { readdir: stalled },
+    { readdir: async () => ['a000000000000000.jpg'], lstat: stalled },
+    { readdir: async () => ['a000000000000000.jpg'], lstat: async () => ({ isFile: () => true, size: 10 }), readFile: stalled }
+  ]) {
+    const started = Date.now()
+    const loaded = await loadPhotos(dir, { deadline: 30, fs })
+    assert.ok(Date.now() - started < 1000)
+    assert.equal(loaded.expired, true)
+    assert.equal(loaded.assets.size, 0)
+  }
+  // A read that finishes after the deadline is never published.
+  let release
+  const slow = { readdir: async () => ['a000000000000000.jpg'], lstat: async () => ({ isFile: () => true, size: 10 }),
+    readFile: () => new Promise(done => { release = () => done(jpeg('late')) }) }
+  const loaded = await loadPhotos(dir, { deadline: 20, fs: slow })
+  release()
   assert.equal(loaded.assets.size, 0)
 })
 
@@ -126,7 +174,9 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   const picture = jpeg('p')
   const photos = { assets: new Map() }
-  const serve = gridHandler(host, tv, {}, () => {}, { photos })
+  let now = 0, live = true
+  const trial = { begin: () => live ? { id: 'synthetic', challenge: 'c' } : null }
+  const serve = gridHandler(host, tv, trial, () => {}, { photos, clock: () => now })
   async function get(url, { encrypted = true, remoteAddress = tv, hostHeader = host } = {}) {
     const headers = {}
     let status = 200, body
@@ -135,11 +185,21 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
     })
     return { status, headers, body }
   }
+  async function begin() {
+    const req = { url: '/begin', method: 'POST', socket: { encrypted: true, remoteAddress: tv },
+      headers: { host, origin: 'https://' + host, 'content-type': 'application/json' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from('null') } }
+    let status = 200
+    await serve(req, { setHeader() {}, writeHead(code) { status = code }, end() {}, writable: true, socket: { writable: true } })
+    return status
+  }
   assert.match((await get('/')).body, /<main id="proof-trial">/)
   photos.assets.set('/photos/0', ['image/jpeg', picture])
   const page = await get('/')
   assert.match(page.body, /<main id="proof-trial" data-photos="1">/)
   assert.match(page.headers['content-security-policy'], /img-src 'self'/)
+  assert.equal((await get('/photos/0')).status, 404, 'no photos before a signed session answers')
+  assert.equal(await begin(), 200)
   const photo = await get('/photos/0')
   assert.equal(photo.headers['content-type'], 'image/jpeg')
   assert.equal(photo.headers['cache-control'], 'no-store')
@@ -147,6 +207,16 @@ test('the signed grid serves exact photos behind the TV, TLS and host checks, un
   for (const wrong of [{ encrypted: false }, { remoteAddress: '192.0.2.11' }, { hostHeader: 'other.test:8754' }]) {
     assert.equal((await get('/photos/0', wrong)).status, 404)
   }
+  now += PHOTO_GRACE - 1
+  assert.equal((await get('/photos/0')).status, 200)
+  now += 1
+  assert.equal((await get('/photos/0')).status, 404, 'a session that stops answering loses photos')
+  assert.equal(await begin(), 200)
+  assert.equal((await get('/photos/0')).status, 200)
+  // The listener can outlive the launcher session, for example during Jellyfin playback.
+  live = false
+  assert.equal(await begin(), 404)
+  assert.equal((await get('/photos/0')).status, 404, 'an ended session loses photos at once')
 })
 
 test('greeting follows the Guam hour and the page accepts only a sane photo count', () => {
