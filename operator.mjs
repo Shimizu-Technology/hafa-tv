@@ -1,5 +1,6 @@
 // Private child adapter for the Mac operator app. Simulation only: no TV transport or launch commands.
 // The Mac owns stdin and stdout. Operator actions never arrive over HTTP.
+import { photoSource } from './photos.mjs'
 import { createServer } from 'node:https'
 import { pathToFileURL } from 'node:url'
 import { ORDER } from './destination.mjs'
@@ -238,7 +239,7 @@ async function main() {
   const store = privateJournal()
   const trial = await rehearsal({ origin, store, report: quiet })
   // The handler's reports can include the comparison. Nothing from it reaches stdout or stderr.
-  const server = createServer(tls, gridHandler(host, tv, trial.page, quiet))
+  const server = createServer(tls, gridHandler(host, tv, trial.page, quiet, { photos: photoSource(process.env.HOME) }))
   const shutdown = trackConnections(server)
   let session
   const unavailable = () => {

@@ -6,7 +6,9 @@
   var status = document.getElementById('status')
   var check = document.getElementById('check')
   var origin = location.origin
-  var session, pair, api, encoder, watchdog, pulse
+  var session, pair, api, encoder, watchdog, pulse, photoKey = null
+  // home.cjs owns the photo backdrop. It shows photos only with a key from this session.
+  var backdrop = window.hafaBackdrop || null
   var ended = false, active = false, sending = false, moved = false, held = false, answering = false
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
@@ -30,6 +32,10 @@
     clearTimeout(watchdog)
     clearTimeout(pulse)
     for (var i = 0; i < buttons.length; i++) buttons[i].setAttribute('aria-disabled', 'true')
+    // Take any household photo off the screen with the session. home.cjs stops rotating too.
+    if (document.body) document.body.className += ' ended'
+    photoKey = null
+    if (backdrop) backdrop.end()
     check.textContent = launcher ? 'Launcher ended' : 'Test ended'
     status.textContent = message + (launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
@@ -61,9 +67,15 @@
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body), credentials: 'omit', redirect: 'error', cache: 'no-store'
     }
+    if (photoKey) options.headers['X-Hafa-Photos'] = photoKey
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
     return fetch(path, options).then(function (response) {
       if (!response.ok || !live()) throw Error()
+      var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
+      if (key && /^[0-9a-f]{32}$/.test(key)) {
+        photoKey = key
+        if (backdrop) backdrop.key(key)
+      }
       return response.json()
     })
   }

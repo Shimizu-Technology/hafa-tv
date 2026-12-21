@@ -50,6 +50,12 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
 
   // Give the HTTP handler only this object. No operator command can come from a page.
   const page = Object.freeze({
+    // The current page's attempt while its signed proof is live, else null.
+    // A Relaunch, Stop or retirement changes or clears it.
+    live() {
+      tick()
+      return current?.proof.live() ? current.id : null
+    },
     begin() {
       tick()
       const start = current?.proof.begin()

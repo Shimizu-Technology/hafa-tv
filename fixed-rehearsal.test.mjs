@@ -138,7 +138,7 @@ test('trial exposes only the supervised channel shape and one simulated Jellyfin
   const f = await fixture(await scratch(t))
   assert.deepEqual(Object.keys(f.trial).sort(), ['cancelGrant', 'close', 'flushOpening', 'grantLaunch', 'line',
     'page', 'reserving', 'snapshot', 'tick'])
-  assert.deepEqual(Object.keys(f.trial.page).sort(), ['begin', 'comparison', 'submit'])
+  assert.deepEqual(Object.keys(f.trial.page).sort(), ['begin', 'comparison', 'live', 'submit'])
   assert.deepEqual(f.trial.snapshot(), { state: 'idle' })
   assert.equal(f.trial.page.begin(), null)
   await f.trial.close()

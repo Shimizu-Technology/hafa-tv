@@ -54,6 +54,7 @@ async function createTrial(options, mode) {
   // During Match the verifier has already switched to active. Keep heartbeats
   // going during the journal clear while blocking enrollment and choices.
   const page = Object.freeze({
+    live: () => closed || broken ? null : signed.live(),
     begin() {
       const start = closed || broken || settling ? null : signed.begin()
       return start && mode?.confirmActivation ? { ...start, activationPulse: true } : start

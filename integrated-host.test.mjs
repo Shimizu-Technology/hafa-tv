@@ -67,7 +67,7 @@ async function ready(options) {
 test('three signed Jellyfin selections, local confirmations, Home and manual relaunches', async () => {
   const h = await ready()
   const { page, operator: op } = h
-  assert.deepEqual(Object.keys(page).sort(), ['begin', 'comparison', 'submit'])
+  assert.deepEqual(Object.keys(page).sort(), ['begin', 'comparison', 'live', 'submit'])
   let v = await viewer(h)
   assert(v.approve())
   for (let cycle = 0; cycle < 3; cycle++) {

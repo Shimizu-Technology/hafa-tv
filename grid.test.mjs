@@ -10,10 +10,10 @@ const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', '
 const origin = 'https://simulation.invalid'
 const id = 'synthetic-attempt'
 
-function browser({setup = () => {}, secure = true, approve = true, delay = '', result = 'simulated'} = {}) {
+function browser({setup = () => {}, secure = true, approve = true, delay = '', result = 'simulated', photoKey = null, backdrop = null} = {}) {
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   setup(tiles)
-  const handlers = {}, timers = new Map(), events = [], paths = [], errors = []
+  const handlers = {}, timers = new Map(), events = [], paths = [], errors = [], sent = []
   const elements = { clock:{}, status:{}, check:{}, 'proof-trial':{} }
   let time = 0, sequence = 0, challenge = 'step0', key, release, comparison
   const on = (name, fn, capture) => {
@@ -51,6 +51,7 @@ function browser({setup = () => {}, secure = true, approve = true, delay = '', r
       assert.equal(options.credentials,'omit')
       assert.equal(options.redirect,'error')
       const body = JSON.parse(options.body)
+      sent.push(options.headers['X-Hafa-Photos'] ?? null)
       let reply
       if (path === '/begin') {
         assert.equal(body,null)
@@ -73,11 +74,12 @@ function browser({setup = () => {}, secure = true, approve = true, delay = '', r
         }
         if (event === delay) await new Promise(resolve => { release = resolve })
       }
-      return {ok:true, json:async () => reply}
+      const offered = photoKey && reply?.state === 'active' ? photoKey : null
+      return {ok:true, headers:{get:name => name === 'X-Hafa-Photos' ? offered : null}, json:async () => reply}
     } catch (error) { errors.push(error); throw error }
   }
   const context = {
-    window:{isSecureContext:secure,crypto:webcrypto,addEventListener:on},
+    window:{isSecureContext:secure,crypto:webcrypto,addEventListener:on, ...(backdrop ? {hafaBackdrop:backdrop} : {})},
     document, location:{origin}, btoa, TextEncoder, fetch, performance:{now:() => time},
     setTimeout(fn,ms) { timers.set(++sequence,{fn,at:time+ms}); return sequence },
     clearTimeout(n) { timers.delete(n) }, setInterval(){}
@@ -115,7 +117,7 @@ function browser({setup = () => {}, secure = true, approve = true, delay = '', r
     advance(ms)
     await until(()=>[...timers.values()].some(t=>t.at === time + ms))
   }
-  return { events, paths, activate, status, press, emit, buttons, document, advance, until, heartbeat,
+  return { events, paths, sent, activate, status, press, emit, buttons, document, advance, until, heartbeat,
     release:()=>release(), jump:ms=>{time+=ms} }
 }
 
@@ -241,4 +243,27 @@ test('heartbeats cannot extend idle expiry and movement cannot extend absolute e
     assert.match(b.status(),/expired/)
     assert(b.events.every(event=>!names.includes(event)))
   }
+})
+
+test('the grid passes its photo key to the backdrop, returns it on later requests and ends the backdrop', async () => {
+  const keys = [], ends = []
+  const backdrop = { key: k => keys.push(k), end: () => ends.push(true) }
+  const photoKey = 'c'.repeat(32)
+  const b = browser({ photoKey, backdrop })
+  await b.activate()
+  assert.deepEqual(keys, [photoKey], 'only the active reply hands over a key')
+  assert.deepEqual(b.sent.slice(0, 2), [null, null], 'enrollment and focus carry no key')
+  await b.heartbeat(2000)
+  assert.equal(b.sent.at(-1), photoKey, 'later requests present the key')
+  assert.deepEqual(ends, [])
+  b.document.hidden = true
+  b.advance(2000)
+  await b.until(() => ends.length === 1)
+  assert.match(b.status(), /expired|unconfirmed|ended/i)
+
+  // A malformed key is ignored.
+  const odd = []
+  const c = browser({ photoKey: 'not-a-key', backdrop: { key: k => odd.push(k), end() {} } })
+  await c.activate()
+  assert.deepEqual(odd, [])
 })

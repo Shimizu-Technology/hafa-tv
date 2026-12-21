@@ -3,6 +3,7 @@
 // launcher and reports the result over the private pipe. Every tile choice
 // stays a simulation: no TV transport, navigation, Jellyfin frontend or handoff.
 // The Mac owns stdin and stdout with the same vocabulary as operator.mjs.
+import { photoSource } from './photos.mjs'
 import { createServer } from 'node:https'
 import { pathToFileURL } from 'node:url'
 import { ORDER } from './destination.mjs'
@@ -44,6 +45,7 @@ export async function fixedRehearsal({ origin, store, now }) {
   // gridHandler also passes a signal and a response release. This mode never
   // calls release, so no page can receive a navigation target.
   const page = Object.freeze({
+    live: () => closed || broken ? null : signed.live(),
     begin() {
       const start = closed || broken || settling ? null : signed.begin()
       return start && { ...start, separateMatch: true }
@@ -197,7 +199,7 @@ async function main() {
   const trial = await fixedRehearsal({ origin, store })
   // No jellyfinLocal option: the served page cannot navigate anywhere.
   // The handler's reports can include the comparison. Nothing from it reaches stdout or stderr.
-  const server = createServer(tls, gridHandler(host, tv, trial.page, quiet))
+  const server = createServer(tls, gridHandler(host, tv, trial.page, quiet, { photos: photoSource(process.env.HOME) }))
   const shutdown = trackConnections(server)
   let session
   const unavailable = () => {

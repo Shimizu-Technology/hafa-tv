@@ -24,6 +24,22 @@ Use only on a trusted household LAN. Local HTTP is unencrypted. Address filterin
 
 The test uses the household installation’s own [Jellyfin Web](https://github.com/jellyfin/jellyfin-web/tree/v10.11.6) files at runtime. It sets the layout preference in this separate browser origin before initialization and supplies the existing server in the web configuration. No Jellyfin bundle or credentials are included here. Recheck compatibility when upgrading.
 
+## Home screen design and household photos
+
+Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and the seven favorites in the fixed four-plus-three order. Focus is a white ring with a small lift. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
+
+Household photos can fill the background. Add them on the Mac:
+
+```sh
+node photos.mjs add ~/Downloads/IMG_1234.HEIC ~/Pictures/beach.jpg
+node photos.mjs list
+node photos.mjs remove <name from list>
+```
+
+Adding converts each picture, including iPhone HEIC, to a 1920-pixel JPEG with macOS `sips` and stores it in `~/Library/Application Support/Hafa TV/Photos`. That folder is outside Pictures, Desktop and Documents, so macOS never pauses the host to ask for folder access. Adding prints only counts, never the original file names. `list` shows the generated names that `remove` accepts.
+
+A launcher starts without waiting for photos. It reads up to 24 prepared JPEGs in the background. Each one must have a complete JPEG structure: tables, a frame with real dimensions, scan data and an end marker. The load gives up after two seconds, even if the disk stops answering, and the launcher keeps the plain background. If the TV asks for the page while photos are still loading, the host waits at most one more second, so the page gets the real photo count. The page starts the backdrop 2.5 seconds after it loads. It skips a photo that fails, keeps one photo request open at a time and crossfades to the next photo every 30 seconds. Rotation pauses while the page is hidden. Only the signed HTTPS launchers serve photos, and only to the selected TV, behind the same address, host name and TLS checks as the page. Photo access also follows the signed launcher session. Photos are served only at URLs carrying a random key. The host hands that key to the page in a response header, and only after a signed heartbeat that the matched session answers as active. Unsigned enrollment, an unmatched page, or another browser at the TV's address gets no key. The page loses the key at once when it makes a choice, when the operator relaunches or stops, or when the session ends. If the page simply stops answering, the key expires within 10 seconds. A retired page cannot disturb its successor's key. When the launcher page ends, it immediately takes the current photo off the screen, cancels any pending photo and stops the rotation. A host that stays up for Jellyfin playback therefore stops serving photos once its launcher session is over. The plain HTTP navigation test and Jellyfin shortcut never serve photos, so household pictures never cross the network unencrypted. Photos are sent with `no-store`, so a removed photo cannot reappear from the TV's cache. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up changes. Keep the photos to pictures the household is happy to see on the shared TV.
+
 ## Hafa TV home screen · navigation test
 
 Run `node --test` with Node 22. For a temporary, read-only screen, supply the Mac Wi-Fi address as LOCAL and the selected TV address as TV at runtime, then run `node screen.mjs`. Open the host root on port 8754 in the authorized TV display session. Ctrl-C closes the listener. It also stops automatically after 15 minutes. A loaded page can remain visible after shutdown. Use Home to leave it.

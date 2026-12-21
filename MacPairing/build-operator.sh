@@ -60,7 +60,7 @@ fi
 bin=$("${build[@]}" --show-bin-path)
 resources=(
     operator.mjs rehearsal.mjs supervisor.mjs recovery.mjs journal.mjs
-    destination.mjs choice.mjs proof.mjs home.html home.cjs proof.cjs grid.cjs
+    destination.mjs choice.mjs proof.mjs photos.mjs home.html home.cjs proof.cjs grid.cjs
 )
 if [[ $fixed == true ]]; then
     resources+=(fixed-rehearsal.mjs)

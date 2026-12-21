@@ -21,7 +21,7 @@ const pairedProduct = 'HafaTVPairedOperatorApp'
 const releaseIdentifier = 'com.shimizutechnology.hafatv.pairedoperator'
 const resources = [
   'choice.mjs', 'destination.mjs', 'grid.cjs', 'home.cjs', 'home.html', 'journal.mjs',
-  'operator.mjs', 'proof.cjs', 'proof.mjs', 'recovery.mjs', 'rehearsal.mjs', 'supervisor.mjs'
+  'operator.mjs', 'photos.mjs', 'proof.cjs', 'proof.mjs', 'recovery.mjs', 'rehearsal.mjs', 'supervisor.mjs'
 ]
 
 function fixture(t) {

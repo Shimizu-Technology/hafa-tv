@@ -4,6 +4,7 @@
 // page, which only the operator can confirm on the Mac. No other tile, TV
 // transport, sign-in, proxy or caller-supplied destination exists. The Mac
 // parent owns pairing, stdin and stdout with the same vocabulary as operator.mjs.
+import { photoSource } from './photos.mjs'
 import { createServer } from 'node:https'
 import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
@@ -183,7 +184,7 @@ export function jellyfinOperator({ env, input, output, openJournal = binding => 
     try {
       // The page learns only the fixed local destination. Its reports can
       // include the comparison. Nothing from it reaches stdout or stderr.
-      server = createLauncher(tls, gridHandler(host, tv, trial.page, quiet, { jellyfinLocal: local }))
+      server = createLauncher(tls, gridHandler(host, tv, trial.page, quiet, { jellyfinLocal: local, photos: photoSource(env.HOME) }))
       shutdown = trackConnections(server)
       // Await the single bind result even after abort. Closing first could leave a late listener.
       await new Promise((resolve, reject) => {
