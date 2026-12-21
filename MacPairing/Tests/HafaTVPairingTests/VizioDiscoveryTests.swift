@@ -67,7 +67,7 @@ private final class FakeBrowser: CandidateBrowser {
 @Test @MainActor func stopOverlapAndStaleCallback() async throws {
     let first = FakeBrowser(), next = FakeBrowser()
     var queue = [first, next]
-    let service = VizioDiscovery(duration: .seconds(1)) { queue.removeFirst() }
+    let service = VizioDiscovery(duration: .seconds(600)) { queue.removeFirst() }
     let operation = Task { try await service.search() }
     while first.fail == nil { await Task.yield() }
     await #expect(throws: PairingFailure.busy) { try await service.search() }
@@ -86,7 +86,7 @@ private final class FakeBrowser: CandidateBrowser {
 
 @Test @MainActor func cancellingTaskStopsBrowse() async {
     let browser = FakeBrowser()
-    let service = VizioDiscovery(duration: .seconds(1)) { browser }
+    let service = VizioDiscovery(duration: .seconds(600)) { browser }
     let operation = Task { try await service.search() }
     while browser.fail == nil { await Task.yield() }
     operation.cancel()
