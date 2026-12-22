@@ -152,4 +152,33 @@ struct FavoriteRecordingModelTests {
         #expect(model.canForget)
         #expect(!adapter.calls.contains("stop"))
     }
+
+    /// The same holds after Stop and disconnect: a refusal while the session closes keeps Forget.
+    @Test func aRefusalDuringStopAndDisconnectStillRequiresForget() async throws {
+        let adapter = RecordingAdapter()
+        let model = try await verified(adapter)
+        model.approveJellyfin(for: try #require(model.inspected?.id))
+        let session = try #require(model.rehearsal)
+        let stopping = model.beginStop()
+        model.nativeBridgeEnded(.pairingRejected, from: session)
+        await stopping?.value
+        #expect(model.step == .needsForget)
+        #expect(model.notice == .noLongerAccepted)
+        #expect(model.canForget)
+        #expect(!adapter.calls.contains("stop"))
+    }
+
+    /// Without a refusal, Stop and disconnect still ends everything.
+    @Test func stopAndDisconnectWithoutARefusalReturnsToSearch() async throws {
+        let adapter = RecordingAdapter()
+        let model = try await verified(adapter)
+        model.approveJellyfin(for: try #require(model.inspected?.id))
+        let session = try #require(model.rehearsal)
+        let stopping = model.beginStop()
+        model.nativeBridgeEnded(.stopped, from: session)
+        await stopping?.value
+        #expect(model.step == .idle)
+        #expect(model.notice == .stopped)
+        #expect(adapter.calls.contains("stop"))
+    }
 }

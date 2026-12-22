@@ -255,6 +255,8 @@ public final class PairingModel: ObservableObject {
         step = .forgetting
         let adapter = adapter
         begin()
+        // A record in flight belongs to the old generation and is ignored when it returns.
+        recording = false
         let mine = generation
         operation = Task { [weak self] in
             await child?.stop()
@@ -474,12 +476,31 @@ public final class PairingModel: ObservableObject {
         step = .stopping
         confirmingForget = false
         cancelPIN()
+        // A favorites session's bridge may still report a refusal while it closes.
+        if presentation == .favorites, let child {
+            retiringNative = child
+            lateRefusal = false
+        }
         let running = operation
         operation = nil
         running?.cancel()
         let adapter = adapter
         let task = Task { @MainActor [weak self] in
             await child?.stop()
+            if let self, let child, self.retiringNative === child {
+                let refused = self.lateRefusal
+                self.retiringNative = nil
+                self.lateRefusal = false
+                if refused {
+                    // The TV refused the pairing and the coordinator blocked it. Keep the
+                    // inspected TV so Forget is offered now, as after any other refusal.
+                    await running?.value
+                    self.teardown = nil
+                    self.step = .needsForget
+                    self.notice = .noLongerAccepted
+                    return
+                }
+            }
             await adapter.stop()
             await running?.value
             self?.reset(step: .idle, notice: child?.cleanupFailed == true ? .cleanupFailed : result)
