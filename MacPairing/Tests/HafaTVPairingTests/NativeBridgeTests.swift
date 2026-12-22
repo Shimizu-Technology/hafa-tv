@@ -491,6 +491,27 @@ struct NativeBridgeHostUnitTests {
         await peer.release()
     }
 
+    /// A refusal that lands after the bounded shutdown corrects the end the owner already heard.
+    @Test(.timeLimit(.minutes(1)))
+    func lateRefusalAfterShutdownCorrectsTheReportedEnd() async throws {
+        let peer = BridgePeer(holdRead: true, stubbornRead: true, onCloseRead: .pairingRejected)
+        let coordinator = try await connectedCoordinator(peer: peer)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        let ends = BridgeEnds()
+        await host.observeEnd(ends.record)
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { await peer.holdingRead })
+        await host.stop()
+        await host.waitUntilStopped()
+        #expect(ends.values == [.stopped])
+        await peer.release()
+        #expect(await eventually { ends.values == [.stopped, .pairingRejected] })
+        #expect(await host.ending == .pairingRejected)
+    }
+
     @Test(arguments: ["expired", "cancelled", "rejected"])
     func latePostClaimResultEndsBridge(_ mode: String) async throws {
         let store = BridgeStore()
@@ -1414,4 +1435,11 @@ final class NativeBridgeProcess: NativeBridgeChannel, @unchecked Sendable {
         }
         return true
     }
+}
+
+private final class BridgeEnds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ends: [NativeBridgeEnd] = []
+    var values: [NativeBridgeEnd] { lock.withLock { ends } }
+    func record(_ end: NativeBridgeEnd) { lock.withLock { ends.append(end) } }
 }

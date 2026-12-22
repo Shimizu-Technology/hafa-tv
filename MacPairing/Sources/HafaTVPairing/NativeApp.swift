@@ -159,7 +159,8 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
     /// The reading Node may compare. The launcher's web runtime is the runtime whatever page it
     /// shows. A registered app's slot counts only with exactly its recorded address. Any other
     /// address in that slot is reported as `otherAddress`, a distinct app, so it can never verify
-    /// a launch. Any other app is reported without its address.
+    /// a launch or serve as a baseline. So is any other app that carries an address. Any other
+    /// app without one is reported as itself.
     package func canonical(_ reading: CurrentAppReading) -> CurrentAppReading {
         guard case .app(let observed) = reading else { return reading }
         if let runtime = runtime.first(where: { $0.slot == observed.slot }) { return .app(runtime) }
@@ -172,6 +173,9 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
                 return .app(readback == observed ? readback : VizioAppIdentifier.otherAddress)
             }
         }
+        // An unrecorded app with an address could be one of several apps sharing its slot.
+        // Dropping the address would make them look alike, so it reads as the reserved other app.
+        guard observed.message == nil else { return .app(VizioAppIdentifier.otherAddress) }
         guard let plain = try? VizioAppIdentifier(appID: observed.appID, namespace: observed.namespace) else {
             return .unknown
         }

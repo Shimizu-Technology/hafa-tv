@@ -18,6 +18,8 @@ public actor PairingCoordinator {
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
+    /// No operation, close or native drain is still running, so nothing can write back.
+    package var isSettled: Bool { !closing && !drainingNativeOperation && !working }
 
     // A new pairing or resume on the same TV is still a different connection.
     private var connection: UUID?

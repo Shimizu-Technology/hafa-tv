@@ -66,7 +66,7 @@ struct FavoriteAppsRecorder: View {
         case "recorded": "Apps marked Ready open from the Hafa TV home screen. Record any app again if it stops opening."
         case "otherTV": "The saved apps belong to a different TV or certificate. Record each app for this TV."
         case "otherFirmware": "This TV's software changed since the apps were recorded. Record each app again."
-        case "invalid": "The saved apps file couldn't be used. Record each app again to replace it."
+        case "invalid": "The saved apps file couldn't be used. If recording fails, other accounts can reach Apps.json in Application Support › Hafa TV, or it can't be read: fix its access or move it aside, then record each app again."
         default: "No apps recorded for this TV yet. Unrecorded apps stay greyed out on the TV."
         }
     }

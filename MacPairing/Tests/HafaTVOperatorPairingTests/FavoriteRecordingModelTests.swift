@@ -98,8 +98,13 @@ struct FavoriteRecordingModelTests {
         try await until { adapter.isHeld }
         #expect(model.recording)
         await model.stop()
+        // Stop clears the recording at once; the old read cannot hold Record or approval.
+        #expect(!model.recording)
+        #expect(model.step == .idle)
         adapter.release()
-        try await until { !model.recording }
+        try await until { !adapter.isHeld }
+        await Task.yield()
+        #expect(!model.recording)
         #expect(model.step == .idle)
         #expect(model.recordOutcome == nil)
     }
@@ -132,5 +137,19 @@ struct FavoriteRecordingModelTests {
         #expect(model.notice == notice)
         #expect(model.rehearsal == nil)
         #expect(adapter.calls.contains("stop") == (step == .idle))
+    }
+
+    /// A refusal reported while the ended session is still closing still leads to Forget.
+    @Test func aRefusalDuringTeardownStillRequiresForget() async throws {
+        let adapter = RecordingAdapter()
+        let model = try await verified(adapter)
+        model.approveJellyfin(for: try #require(model.inspected?.id))
+        let session = try #require(model.rehearsal)
+        model.nativeBridgeEnded(.stopped, from: session)
+        model.nativeBridgeEnded(.pairingRejected, from: session)
+        try await until { model.step == .needsForget }
+        #expect(model.notice == .noLongerAccepted)
+        #expect(model.canForget)
+        #expect(!adapter.calls.contains("stop"))
     }
 }

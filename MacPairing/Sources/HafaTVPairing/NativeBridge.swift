@@ -458,6 +458,7 @@ package actor NativeBridgeHost {
     /// Set when shutdown begins. Nil while the bridge has not ended.
     package private(set) var ending: NativeBridgeEnd?
     private var rejected = false
+    private var endObserver: (@Sendable (NativeBridgeEnd) -> Void)?
 
     private var lastSeq = 0
     private var baseline: Baseline?
@@ -809,7 +810,16 @@ package actor NativeBridgeHost {
 
     private func noteRejection() {
         rejected = true
-        if ending != nil { ending = .pairingRejected }
+        guard let current = ending, current != .pairingRejected else { return }
+        ending = .pairingRejected
+        // A refusal that lands after the owner heard the end corrects it.
+        if shutdownComplete { endObserver?(.pairingRejected) }
+    }
+
+    /// Called once when the bridge ends, and again if a late refusal changes how it ended.
+    /// Set before start().
+    package func observeEnd(_ observer: @escaping @Sendable (NativeBridgeEnd) -> Void) {
+        endObserver = observer
     }
 
     private func finishShutdown() {
@@ -817,6 +827,7 @@ package actor NativeBridgeHost {
         readerTask?.cancel()
         readerTask = nil
         shutdownComplete = true
+        endObserver?(ending ?? .failed)
         let waiters = stopWaiters
         stopWaiters.removeAll()
         for waiter in waiters { waiter.resume() }

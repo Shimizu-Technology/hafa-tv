@@ -197,7 +197,7 @@ ambiguous or stale mapping disabled.
 `JELLYFIN` and `JELLYFIN_REVIEW` values as the Jellyfin build. The signed-out check stays in that
 build. The child is `favorites-operator.mjs`. One private pipe carries the native bridge and the
 operator vocabulary. Run `node --test favorites-operator.test.mjs` for the Node host and
-`swift test --filter packagedFavorites` (with `HAFATV_E2E_NODE`) for the packaged Swift path.
+`swift test --package-path MacPairing --filter packagedFavorites` (with `HAFATV_E2E_NODE`) for the packaged Swift path.
 
 Apps open only as recorded from the TV itself. After you check the TV, the window lists the six
 other favorites. On the TV, press Home, open one app with the remote and wait for it to finish
@@ -217,11 +217,13 @@ permissions are fixed or it is moved aside; the launcher page and Jellyfin are u
 Each Hafa TV tile still needs a signed choice after Match. The Mac reads the current app, opens
 the recorded app once and requires the TV to report it within ten seconds. Nothing is retried.
 An app already open is reported, not reopened. An unrecorded app's tile stays greyed out.
-If the TV shows a recorded app at a different address before the choice, nothing is sent.
+If the TV shows a recorded app at a different address, or any other app that reports an
+address, before the choice, nothing is sent: press Home first.
 
 Stop ends the TV connection. Any end of the session, including a timeout, the child exiting or
 the TV refusing the pairing, returns the window to Search (or Forget, after a refusal). Check
-this TV and approve it again before the next Start.
+this TV and approve it again before the next Start. If an earlier TV request is still finishing,
+Check reports the TV busy; try again in a moment.
 
 ### Offline supervised favorites
 

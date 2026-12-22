@@ -380,9 +380,12 @@ struct NativeAppRegistryTests {
         // The launcher runtime is the runtime whatever page it shows.
         let page = try VizioAppIdentifier(appID: "17", namespace: 4, message: "https://launcher.example.test:8754/")
         #expect(registry.canonical(.app(page)) == .app(launcherRuntime))
-        // Unrelated apps lose their address before Node sees them.
+        // An unrelated app with an address reads as the reserved other app: two such apps in one
+        // slot must never look alike. Without an address it is reported as itself.
         let unrelated = try VizioAppIdentifier(appID: "synthetic-other", namespace: 4, message: address)
-        #expect(registry.canonical(.app(unrelated)) == .app(try VizioAppIdentifier(appID: "synthetic-other", namespace: 4)))
+        #expect(registry.canonical(.app(unrelated)) == .app(VizioAppIdentifier.otherAddress))
+        let plainOther = try VizioAppIdentifier(appID: "synthetic-other", namespace: 4)
+        #expect(registry.canonical(.app(plainOther)) == .app(plainOther))
         // A slot shared with the runtime or another app can never be registered.
         let clash = try VizioAppIdentifier(appID: "17", namespace: 4, message: address)
         #expect(throws: PairingFailure.self) {
@@ -675,6 +678,8 @@ struct NativeAppCoordinatorTests {
         #expect(ContinuousClock.now - start < .seconds(3))
         #expect(try store.read(alpha.account) == nil)
         #expect(await !coordinator.isConnected)
+        // The stalled read still holds the fence that a successor waits for.
+        #expect(await !coordinator.isSettled)
         await #expect(throws: PairingFailure.busy) {
             try await coordinator.resume(selected: alpha, peer: NativePeer())
         }
@@ -682,6 +687,7 @@ struct NativeAppCoordinatorTests {
         await peer.finishRead()
         #expect(await read.value == .failed(.cancelled))
         #expect(try store.read(alpha.account) == nil)
+        #expect(await coordinator.isSettled)
     }
 
     @Test func combinedCoordinatorLeavesFixedLauncherGraceToOperator() async throws {

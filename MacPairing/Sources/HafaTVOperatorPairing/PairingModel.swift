@@ -192,6 +192,10 @@ public final class PairingModel: ObservableObject {
 
     // MARK: Recording favorite apps (seven-favorite builds only)
 
+    /// The favorites session being torn down after its bridge ended, and whether it was refused.
+    private weak var retiringNative: OperatorSession?
+    private var lateRefusal = false
+
     @Published public private(set) var recording = false
     @Published public private(set) var recordOutcome: FavoriteRecordOutcome?
 
@@ -213,9 +217,10 @@ public final class PairingModel: ObservableObject {
         let generation = generation
         Task { [weak self] in
             let outcome = await adapter.recordFavorite(native, for: tv)
-            guard let self else { return }
+            // A read that outlived Stop belongs to an old generation: reset already cleared it.
+            guard let self, self.generation == generation else { return }
             self.recording = false
-            guard self.generation == generation, self.inspected?.id == tv.id, self.step == .verified,
+            guard self.inspected?.id == tv.id, self.step == .verified,
                   self.rehearsal == nil else { return }
             self.recordOutcome = outcome
             switch outcome {
@@ -316,6 +321,11 @@ public final class PairingModel: ObservableObject {
     /// connection, so a later Start could not reach the TV: leave the verified state now.
     /// Ends from a retired or replaced session are ignored.
     package func nativeBridgeEnded(_ end: NativeBridgeEnd, from session: OperatorSession) {
+        // A refusal that arrives while this session is still being torn down keeps Forget.
+        if end == .pairingRejected, let retiring = retiringNative, retiring === session {
+            lateRefusal = true
+            return
+        }
         guard presentation == .favorites, step == .verified, let child = rehearsal, child === session else { return }
         begin()
         child.retire()
@@ -327,14 +337,23 @@ public final class PairingModel: ObservableObject {
         leaveVerified(child, next: next)
     }
 
-    private func leaveVerified(_ child: OperatorSession, next: (PairingStep, PairingNotice)) {
+    private func leaveVerified(_ child: OperatorSession, next planned: (PairingStep, PairingNotice)) {
         rehearsal = nil
         confirmingForget = false
         step = .stopping
+        retiringNative = child
+        lateRefusal = false
         let mine = generation
         let adapter = adapter
         teardown = Task { @MainActor [weak self] in
             await child.stop()
+            // The session's own close may have reported a refusal after the end that started this.
+            var next = planned
+            if let self, self.retiringNative === child {
+                if self.lateRefusal { next = (.needsForget, .noLongerAccepted) }
+                self.retiringNative = nil
+                self.lateRefusal = false
+            }
             // Forget stays available for a refused pairing. Anything else needs a fresh selection.
             if next.0 == .idle { await adapter.stop() }
             guard let self else { return }
@@ -472,6 +491,7 @@ public final class PairingModel: ObservableObject {
 
     private func reset(step: PairingStep, notice: PairingNotice?) {
         recordOutcome = nil
+        recording = false
         candidates = []
         selection = nil
         inspected = nil

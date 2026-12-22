@@ -136,6 +136,29 @@ package struct FavoriteAppsSource: Sendable {
         return file.apps
     }
 
+    /// What one raw current-app read means for `app`, saving it when it is a usable app. The
+    /// read must be the TV's own report with its address, never the canonicalized form.
+    package func record(_ read: CurrentAppRead, as app: NativeApp, target: Target,
+                        firmware: String) -> FavoriteRecordOutcome {
+        switch read {
+        case .reading(.app(let observed)):
+            guard let runtime = try? Self.runtime(),
+                  !runtime.contains(where: { $0.slot == observed.slot }),
+                  observed.slot != VizioAppIdentifier.otherAddress.slot else { return .launcher }
+            if let other = recorded(target: target, firmware: firmware)
+                .first(where: { $0.key != app && $0.value.slot == observed.slot }) {
+                return .sameAs(other.key.rawValue)
+            }
+            do { try save(app, as: observed, target: target, firmware: firmware) }
+            catch { return .saveFailed }
+            return .recorded(app.rawValue, address: observed.message != nil)
+        case .reading(.none): return .noApp
+        case .reading(.unknown): return .unreadable
+        case .pairingRejected: return .pairingEnded
+        case .failed: return .readFailed
+        }
+    }
+
     /// Records one app for this TV and firmware, keeping its other recorded apps. A file for a
     /// different TV or firmware is replaced. Owner-only, written atomically.
     package func save(_ app: NativeApp, as identifier: VizioAppIdentifier, target: Target, firmware: String) throws {

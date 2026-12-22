@@ -176,6 +176,37 @@ struct FavoriteAppsTests {
         #expect(try Data(contentsOf: source.file) == saved)
     }
 
+    /// The adapter's recording path: one raw read becomes an outcome, saving only a usable app.
+    @Test func recordingKeepsTheReportedAddressAndRefusesLauncherAndSharedSlots() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        let address = "https://example.invalid/app/index.html"
+        let disney = try VizioAppIdentifier(appID: "synthetic-2", namespace: 4, message: address)
+        let record = { (read: CurrentAppRead, app: NativeApp) in
+            source.record(read, as: app, target: tvA, firmware: "synthetic-fw")
+        }
+        #expect(record(.reading(.app(disney)), .disneyPlus) == .recorded("Disney+", address: true))
+        // The exact address the TV reported is what is saved and later launched.
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw")[.disneyPlus]?.message == address)
+        // The launcher's own runtime is never an app, whatever page it shows.
+        let runtime = try VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace,
+                                             message: "https://launcher.example.test:8754/")
+        #expect(record(.reading(.app(runtime)), .hulu) == .launcher)
+        // Another favorite already holds that slot.
+        let sameSlot = try VizioAppIdentifier(appID: "synthetic-2", namespace: 4)
+        #expect(record(.reading(.app(sameSlot)), .hulu) == .sameAs("Disney+"))
+        #expect(record(.reading(.none), .hulu) == .noApp)
+        #expect(record(.reading(.unknown), .hulu) == .unreadable)
+        #expect(record(.pairingRejected, .hulu) == .pairingEnded)
+        #expect(record(.failed(.unconfirmed), .hulu) == .readFailed)
+        #expect(Set(source.recorded(target: tvA, firmware: "synthetic-fw").keys) == [.disneyPlus])
+        // An untrusted file is never replaced.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: source.file.path)
+        let hulu = try VizioAppIdentifier(appID: "synthetic-3", namespace: 3)
+        #expect(record(.reading(.app(hulu)), .hulu) == .saveFailed)
+    }
+
     @Test func outcomesNeverShowIdentifiers() {
         for outcome in [FavoriteRecordOutcome.recorded("YouTube", address: true), .recorded("Hulu", address: false),
                         .noApp, .launcher, .unreadable, .sameAs("Netflix"), .readFailed, .pairingEnded, .saveFailed] {

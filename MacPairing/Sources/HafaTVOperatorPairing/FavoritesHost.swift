@@ -25,8 +25,9 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
     private var stopSent = false
     private let ended: @Sendable (NativeBridgeEnd) -> Void
 
-    /// `ended` runs once, when the native bridge has ended for any reason. Every end disconnects
-    /// the coordinator, so the pairing owner must leave its verified state.
+    /// `ended` runs when the native bridge has ended for any reason, and once more if a late
+    /// refusal changes that end. Every end disconnects the coordinator, so the pairing owner
+    /// must leave its verified state.
     init(configuration: HostConfiguration, coordinator: PairingCoordinator, context: FavoriteAppsContext,
          generation: Int, ended: @escaping @Sendable (NativeBridgeEnd) -> Void = { _ in }) {
         self.ended = ended
@@ -40,16 +41,9 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
         let opened = Task { [duplex, native, ended] () -> AsyncStream<HostOutput>? in
             do {
-                do {
-                    try await native.start()
-                } catch {
-                    ended(await native.ending ?? .failed)
-                    throw error
-                }
-                Task {
-                    await native.waitUntilStopped()
-                    ended(await native.ending ?? .failed)
-                }
+                // The bridge reports its end, including a failed start and a late refusal.
+                await native.observeEnd(ended)
+                try await native.start()
                 let operatorStream = try duplex.operatorChannel.launch()
                 // Deliver every accepted line, including a Stop queued before the channel opened,
                 // even when close() has already begun. close() waits for this step.

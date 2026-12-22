@@ -106,8 +106,11 @@ public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter, Favo
         try Task.checkCancellation()
         guard found.contains(tv) else { throw PairingFailure.cancelled }
         if let favorites {
-            // A fresh coordinator per verified TV. The previous one holds no connection by now.
+            // A fresh coordinator per verified TV. The previous one must have settled: an
+            // operation that outlived Stop could otherwise restore its saved credential over a
+            // pairing made through the new one. Report busy until it has.
             await coordinator.stop()
+            guard await coordinator.isSettled else { throw PairingFailure.busy }
             native = favorites.context(for: candidate)
             saved = []
             coordinator = native.map { PairingCoordinator(launcher: favorites.launcher, nativeApps: $0.registry) }
@@ -150,23 +153,9 @@ public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter, Favo
         let target = native.registry.target, firmware = native.registry.firmware
         let read = await coordinator.recordCurrentApp(on: target, firmware: firmware)
         guard (try? current(tv)) != nil, self.native?.registry == native.registry else { return .readFailed }
-        switch read {
-        case .reading(.app(let observed)):
-            guard let runtime = try? FavoriteAppsSource.runtime(),
-                  !runtime.contains(where: { $0.slot == observed.slot }) else { return .launcher }
-            if let other = favorites.recorded(target: target, firmware: firmware)
-                .first(where: { $0.key != app && $0.value.slot == observed.slot }) {
-                return .sameAs(other.key.rawValue)
-            }
-            do { try favorites.save(app, as: observed, target: target, firmware: firmware) }
-            catch { return .saveFailed }
-            saved.insert(app)
-            return .recorded(app.rawValue, address: observed.message != nil)
-        case .reading(.none): return .noApp
-        case .reading(.unknown): return .unreadable
-        case .pairingRejected: return .pairingEnded
-        case .failed: return .readFailed
-        }
+        let outcome = favorites.record(read, as: app, target: target, firmware: firmware)
+        if case .recorded = outcome { saved.insert(app) }
+        return outcome
     }
 
     /// Names only, for the operator window.
