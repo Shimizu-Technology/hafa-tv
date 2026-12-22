@@ -10,6 +10,8 @@ import HafaTVPairing
 /// session sees a closed host that did not exit cleanly.
 final class FavoritesHost: HostChannel, @unchecked Sendable {
     private static let pendingLimit = 4
+    /// After a delivered Stop, how long close() lets the child end the session itself.
+    static let stopDrain = Duration.seconds(8)
     private let duplex: SevenDuplexChannel
     private let native: NativeBridgeHost
     private let lock = NSLock()
@@ -19,6 +21,8 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
     private var nativeClean = false
     private var pending: [Data] = []
     private var startup: Task<AsyncStream<HostOutput>?, Never>?
+    private var forwarding: Task<Void, Never>?
+    private var stopSent = false
 
     init(configuration: HostConfiguration, coordinator: PairingCoordinator, context: FavoriteAppsContext,
          generation: Int) {
@@ -41,8 +45,12 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
                     defer { self.pending.removeAll() }
                     return self.pending
                 }
-                for line in queued where !duplex.operatorChannel.send(line) {
-                    self.lock.withLock { self.failed = true }
+                for line in queued {
+                    if duplex.operatorChannel.send(line) {
+                        if Self.isStop(line) { self.lock.withLock { self.stopSent = true } }
+                    } else {
+                        self.lock.withLock { self.failed = true }
+                    }
                 }
                 return operatorStream
             } catch {
@@ -50,8 +58,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
                 return nil
             }
         }
-        lock.withLock { startup = opened }
-        Task {
+        let forward = Task {
             guard let operatorStream = await opened.value else {
                 continuation.yield(.closed)
                 continuation.finish()
@@ -59,6 +66,10 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
             }
             for await output in operatorStream { continuation.yield(output) }
             continuation.finish()
+        }
+        lock.withLock {
+            startup = opened
+            forwarding = forward
         }
         return stream
     }
@@ -72,7 +83,10 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
             return false
         }
         switch ready {
-        case true?: return duplex.operatorChannel.send(line)
+        case true?:
+            let sent = duplex.operatorChannel.send(line)
+            if sent, Self.isStop(line) { lock.withLock { stopSent = true } }
+            return sent
         case false?: return true
         case nil: return false
         }
@@ -86,6 +100,20 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         // Let startup finish first, so an accepted Stop reaches the child instead of being dropped.
         // Startup is bounded: the bridge needs only the coordinator's answer and one write.
         _ = await opening?.value
+        // A delivered Stop lets the child close its bridge and exit on its own, which a slow
+        // machine may take a few seconds to do. Wait for that, bounded, before forcing anything.
+        let (stopping, forward) = lock.withLock { (stopSent, forwarding) }
+        if stopping, let forward {
+            let drained = Task { await forward.value }
+            let limit = Task { try? await Task.sleep(for: Self.stopDrain) }
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await drained.value }
+                group.addTask { await limit.value }
+                await group.next()
+                group.cancelAll()
+            }
+            limit.cancel()
+        }
         // The child's own Stop ends the native bridge first. The operator close waits up to the
         // handoff grace for that, then ends the process. A bridge still running is stopped here.
         await duplex.operatorChannel.close()
@@ -93,6 +121,10 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         await native.waitUntilStopped()
         let clean = await native.completedCleanly
         lock.withLock { nativeClean = clean }
+    }
+
+    private static func isStop(_ line: Data) -> Bool {
+        (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["action"] as? String == "stop"
     }
 
     var exitedCleanly: Bool {
