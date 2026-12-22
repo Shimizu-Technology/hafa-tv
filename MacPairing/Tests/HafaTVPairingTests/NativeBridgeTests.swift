@@ -93,6 +93,7 @@ private actor BridgePeer: NativeAppChannel {
     private var readQueue: [CurrentAppRead]
     private var launchQueue: [LauncherDispatch]
     private var holdRead: Bool
+    private let stubbornRead: Bool
     private var holdLaunchBeforeClaim: Bool
     private var holdLaunchAfterClaim: Bool
     private let delayBeforeClaim: Duration?
@@ -111,6 +112,7 @@ private actor BridgePeer: NativeAppChannel {
         reads: [CurrentAppRead] = [.reading(.app(bridgeStartApp))],
         launches: [LauncherDispatch] = [.acceptedByTV],
         holdRead: Bool = false,
+        stubbornRead: Bool = false,
         holdLaunchBeforeClaim: Bool = false,
         holdLaunchAfterClaim: Bool = false,
         delayBeforeClaim: Duration? = nil,
@@ -121,6 +123,7 @@ private actor BridgePeer: NativeAppChannel {
         self.readQueue = reads
         self.launchQueue = launches
         self.holdRead = holdRead
+        self.stubbornRead = stubbornRead
         self.holdLaunchBeforeClaim = holdLaunchBeforeClaim
         self.holdLaunchAfterClaim = holdLaunchAfterClaim
         self.delayBeforeClaim = delayBeforeClaim
@@ -150,7 +153,8 @@ private actor BridgePeer: NativeAppChannel {
         if holdRead {
             holdingRead = true
             let end = ContinuousClock.now + .seconds(4)
-            while holdRead, !closed, !Task.isCancelled, ContinuousClock.now < end {
+            // A stubborn read ignores close and cancellation until released or its own limit.
+            while holdRead, stubbornRead || (!closed && !Task.isCancelled), ContinuousClock.now < end {
                 try? await Task.sleep(for: .milliseconds(5))
             }
             holdingRead = false
@@ -459,6 +463,26 @@ struct NativeBridgeHostUnitTests {
         // A refusal survives the cancel, so the owner offers Forget.
         #expect(await host.ending == (result == .pairingRejected ? .pairingRejected : .stopped))
         await host.stop()
+    }
+
+    /// Shutdown waits only briefly for a pending operation that ignores cancellation.
+    @Test(.timeLimit(.minutes(1)))
+    func shutdownIsBoundedWhenAnOperationIgnoresCancellation() async throws {
+        let peer = BridgePeer(holdRead: true, stubbornRead: true)
+        let coordinator = try await connectedCoordinator(peer: peer)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { await peer.holdingRead })
+        let started = ContinuousClock.now
+        await host.stop()
+        await host.waitUntilStopped()
+        // The peer holds for four seconds. The coordinator and the bridge each wait about one.
+        #expect(ContinuousClock.now - started < .milliseconds(3500))
+        #expect(await host.ending == .stopped)
+        await peer.release()
     }
 
     @Test(arguments: ["expired", "cancelled", "rejected"])

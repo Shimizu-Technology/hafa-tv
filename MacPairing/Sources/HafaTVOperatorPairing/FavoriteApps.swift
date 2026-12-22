@@ -214,7 +214,8 @@ package struct FavoriteAppsSource: Sendable {
         guard let acl else { return errno == ENOENT }
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
         var entry: acl_entry_t?
-        return acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) != 0
+        // Darwin reports an empty ACL as EINVAL. Any other answer, including an entry, fails.
+        return acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) != 0 && errno == EINVAL
     }
 
     /// A real folder owned by this account that no one else can write.

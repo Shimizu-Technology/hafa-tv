@@ -11,6 +11,8 @@ package enum NativeBridgeLimits {
     package static let maxSequence = 9_007_199_254_740_991
     /// Maximum per-request deadline window in milliseconds (10 seconds per spec.md).
     package static let maxTTLMs = 10_000
+    /// How long shutdown waits for a pending operation's result after the coordinator stopped.
+    package static let pendingResultGrace = Duration.seconds(1)
     /// Maximum distinct native launch attempts permitted in one bridge session.
     package static let maxAttemptsPerSession = 256
 }
@@ -791,9 +793,9 @@ package actor NativeBridgeHost {
         let connection = connection
         let task = Task { [weak self] in
             if let connection { await coordinator.stop(connection: connection) }
-            // The coordinator bounds the pending operation. Let its result land, so a refusal
-            // it reported is part of how this bridge ended.
-            await pending?.task.value
+            // Let a pending operation's result land, so a refusal it reported is part of how
+            // this bridge ended. Bounded: an operation that ignores cancellation is left behind.
+            if let pending { await firstOf(pending.task, orAfter: NativeBridgeLimits.pendingResultGrace) }
             // The coordinator bounds cancellation. A late callback has no active sequence.
             if case .childStop(let seq) = reason {
                 await self?.sendControl(.stopped(seq: seq, generation: generation))

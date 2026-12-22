@@ -1042,13 +1042,13 @@ struct SevenDuplexEndToEndTests {
 func favoritesStopWaitIsBoundedEitherWay() async {
     let quick = Task<Void, Never> {}
     var started = ContinuousClock.now
-    await FavoritesHost.first(quick, orAfter: .seconds(30))
+    await firstOf(quick, orAfter: .seconds(30))
     #expect(ContinuousClock.now - started < .seconds(5))
 
     let stalled = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
     defer { stalled.cancel() }
     started = ContinuousClock.now
-    await FavoritesHost.first(stalled, orAfter: .milliseconds(100))
+    await firstOf(stalled, orAfter: .milliseconds(100))
     #expect(ContinuousClock.now - started < .seconds(5))
 }
 
