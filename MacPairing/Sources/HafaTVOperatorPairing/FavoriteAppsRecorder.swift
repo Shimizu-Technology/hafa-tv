@@ -13,7 +13,7 @@ struct FavoriteAppsRecorder: View {
             Label("Favorite apps", systemImage: "square.grid.2x2").font(.headline)
             if let summary = model.favoriteApps {
                 if !summary.available {
-                    Text("This TV didn't report its software version, so no app can be recorded or opened. Jellyfin still works.")
+                    Text("This TV didn’t report its software version, so Hafa TV can’t record or open apps on it. Press Stop and disconnect, then check the TV again.")
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(Self.statusText(summary.status))
