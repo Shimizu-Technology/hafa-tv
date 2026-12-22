@@ -21,6 +21,15 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         return firmware
     }
 
+    /// The firmware read with the identity, before any credential. Pairing verifies it again.
+    var observedFirmware: String? {
+        switch state {
+        case .identified(_, let firmware), .waiting(_, _, _, let firmware), .issued(_, _, let firmware),
+             .authorized(_, _, let firmware): firmware
+        default: nil
+        }
+    }
+
     nonisolated let nativeApps: VerifiedNativeAppRegistry?
     private let leaf: Data
     private var state: State = .fresh

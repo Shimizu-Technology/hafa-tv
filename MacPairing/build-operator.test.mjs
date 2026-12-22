@@ -17,6 +17,10 @@ const fixedArgs = ['--fixed-rehearsal', identity]
 const jellyfinArgs = ['--jellyfin', identity]
 const jellyfinAssets = ['jellyfin-operator.mjs', 'integrated-host.mjs', 'integrated-trial.mjs',
   'jellyfin-session.mjs', 'jellyfin.mjs', 'trial-ui.mjs']
+const favoritesArgs = ['--favorites', identity]
+const favoritesAssets = ['favorites-operator.mjs', 'jellyfin-operator.mjs', 'integrated-host.mjs', 'integrated-trial.mjs',
+  'jellyfin-session.mjs', 'jellyfin.mjs', 'trial-ui.mjs', 'native-trial.mjs', 'native-bridge.mjs',
+  'supervised-favorites.mjs', 'duplex-pipe.mjs']
 const pairedProduct = 'HafaTVPairedOperatorApp'
 const releaseIdentifier = 'com.shimizutechnology.hafatv.pairedoperator'
 const resources = [
@@ -36,7 +40,7 @@ function fixture(t) {
   mkdirSync(path)
   const script = join(mac, 'build-operator.sh')
   copyFileSync(join(source, 'MacPairing', 'build-operator.sh'), script)
-  for (const resource of [...resources, ...jellyfinAssets, 'fixed-rehearsal.mjs']) copyFileSync(join(source, resource), join(root, resource))
+  for (const resource of new Set([...resources, ...jellyfinAssets, ...favoritesAssets, 'fixed-rehearsal.mjs'])) copyFileSync(join(source, resource), join(root, resource))
   for (const name of ['.env', 'settings.json', 'trial-cert.pem', 'trial-key.pem']) {
     writeFileSync(join(root, name), 'synthetic private settings')
   }
@@ -58,7 +62,7 @@ function fixture(t) {
         TEST_NODE: process.execPath, TEST_FAILURE: failure,
         LOCAL: '192.0.2.1', TV: '192.0.2.2', NAME: 'tv.example.test',
         CERT: join(root, 'trial-cert.pem'), KEY: join(root, 'trial-key.pem'), HOME: root,
-        HAFATV_JELLYFIN: '1', HAFATV_FIXED_REHEARSAL: '1', HAFATV_PAIRING_ENABLED: '1', HAFATV_RELEASE_CERT_SHA1: identity
+        HAFATV_JELLYFIN: '1', HAFATV_FIXED_REHEARSAL: '1', HAFATV_FAVORITES: '1', HAFATV_PAIRING_ENABLED: '1', HAFATV_RELEASE_CERT_SHA1: identity
       },
       encoding: 'utf8'
     })
@@ -73,11 +77,13 @@ function fixture(t) {
   }
 }
 
-function verifyBundle(output, { product, name, identifier, node, paired, fixed = false, jellyfin = false }) {
-  const assets = jellyfin ? [...resources, ...jellyfinAssets].sort() : fixed ? [...resources, 'fixed-rehearsal.mjs'].sort() : resources
+function verifyBundle(output, { product, name, identifier, node, paired, fixed = false, jellyfin = false, favorites = false }) {
+  const assets = favorites ? [...resources, ...favoritesAssets].sort()
+    : jellyfin ? [...resources, ...jellyfinAssets].sort() : fixed ? [...resources, 'fixed-rehearsal.mjs'].sort() : resources
   const builds = output.calls.filter(([command]) => command === 'swift')
   assert.equal(builds.length, 2)
   for (const args of builds) assert.equal(args.includes('-DHAFATV_JELLYFIN'), jellyfin)
+  for (const args of builds) assert.equal(args.includes('-DHAFATV_FAVORITES'), favorites)
   for (const args of builds) assert.equal(args.includes('-DHAFATV_FIXED_REHEARSAL'), fixed)
   assert.equal(output.status, 0, output.stderr)
   const executable = output.stdout.trim()
@@ -99,7 +105,10 @@ function verifyBundle(output, { product, name, identifier, node, paired, fixed =
     HafaTVNodePath: node,
     ...(fixed ? { HafaTVFixedRehearsal: true } : {}),
     ...(jellyfin ? { HafaTVJellyfin: true } : {}),
-    NSLocalNetworkUsageDescription: jellyfin
+    ...(favorites ? { HafaTVFavorites: true } : {}),
+    NSLocalNetworkUsageDescription: favorites
+      ? 'Pair with the selected TV, serve the launcher and Jellyfin web client on your home network, and open the favorite apps you recorded on this TV.'
+      : jellyfin
       ? 'Pair with the selected TV and serve the launcher and Jellyfin web client on your home network.'
       : fixed
       ? 'Pair with the selected TV and open the fixed launcher page. Tile choices are simulated.'
@@ -182,10 +191,24 @@ test('the Jellyfin build requires its own signer check, compile flag and exact r
   ])
 })
 
+test('the favorites build requires its own signer check, compile flag and exact resources', t => {
+  const output = fixture(t).run(favoritesArgs)
+  const identifier = 'com.shimizutechnology.hafatv.favorites'
+  const app = verifyBundle(output, {
+    product: pairedProduct, name: 'Hafa TV', identifier,
+    node: '/opt/homebrew/bin/node', paired: true, favorites: true
+  })
+  assert.deepEqual(signingCalls(output), [
+    ['--sign', identity, '--options', 'runtime', '--timestamp=none', app],
+    ['--verify', '--strict', '-R', '=identifier "' + identifier + '" and anchor apple generic and certificate leaf = H"' + identity + '"', app]
+  ])
+})
+
 test('invalid arguments fail before building or signing, including ad hoc and environment-only release identities', t => {
   const project = fixture(t)
   for (const args of [
     ['--jellyfin'], ['--jellyfin', '-'], [...jellyfinArgs, '--fixed-rehearsal'],
+    ['--favorites'], ['--favorites', '-'], [...favoritesArgs, '--jellyfin'],
     ['--fixed-rehearsal'], ['--fixed-rehearsal', '-'], ['--fixed-rehearsal', 'z'.repeat(40)], [...fixedArgs, '--paired'],
     ['--paired-release'], ['--paired-release', ''], ['--paired-release', '-'],
     ['--paired-release', 'Developer ID Application'], ['--paired-release', 'a'.repeat(39)],
@@ -201,7 +224,7 @@ test('invalid arguments fail before building or signing, including ad hoc and en
   assert.deepEqual(project.stages(), [])
 })
 
-for (const args of [releaseArgs, fixedArgs, jellyfinArgs]) for (const [failure, actions] of [['--sign', ['--sign']], ['--verify', ['--sign', '--verify']]]) {
+for (const args of [releaseArgs, fixedArgs, jellyfinArgs, favoritesArgs]) for (const [failure, actions] of [['--sign', ['--sign']], ['--verify', ['--sign', '--verify']]]) {
   test(args[0] + ' ' + failure + ' failure leaves no bundle and never falls back', t => {
     const project = fixture(t)
     const output = project.run(args, failure)
@@ -214,7 +237,7 @@ for (const args of [releaseArgs, fixedArgs, jellyfinArgs]) for (const [failure, 
   })
 }
 
-for (const [args, file] of [[jellyfinArgs, 'jellyfin-operator.mjs'], [releaseArgs, 'home.html'], [fixedArgs, 'fixed-rehearsal.mjs']]) {
+for (const [args, file] of [[favoritesArgs, 'native-bridge.mjs'], [jellyfinArgs, 'jellyfin-operator.mjs'], [releaseArgs, 'home.html'], [fixedArgs, 'fixed-rehearsal.mjs']]) {
   test('a symlink cannot substitute private data for ' + file, t => {
     const project = fixture(t)
     const asset = join(project.root, file)
@@ -238,7 +261,7 @@ test('preview still stops when its Node version check fails', t => {
   assert.deepEqual(project.stages(), [])
 })
 
-for (const args of [releaseArgs, fixedArgs, jellyfinArgs])
+for (const args of [releaseArgs, fixedArgs, jellyfinArgs, favoritesArgs])
 test(args[0] + ' requires a compatible system runtime before building', t => {
   const project = fixture(t)
   const output = project.run(args, 'node-version')
@@ -247,7 +270,7 @@ test(args[0] + ' requires a compatible system runtime before building', t => {
   assert.deepEqual(project.stages(), [])
 })
 
-for (const flag of ['HAFATV_FIXED_REHEARSAL', 'HAFATV_JELLYFIN'])
+for (const flag of ['HAFATV_FIXED_REHEARSAL', 'HAFATV_JELLYFIN', 'HAFATV_FAVORITES'])
 test(`only the paired entry point reads ${flag}`, () => {
   const root = join(source, 'MacPairing', 'Sources')
   const readers = readdirSync(root, { recursive: true }).filter(file =>

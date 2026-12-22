@@ -30,13 +30,22 @@ public enum PairingPresentation: Equatable, Sendable {
     case jellyfin
     /// A Stage B build whose signature, bundle flag, Jellyfin settings or review failed. Pairing stays off.
     case jellyfinUnavailable
+    /// Seven favorites: the fixed launcher page, the approved Jellyfin page confirmed on this Mac
+    /// and the apps recorded from this TV, each verified by the TV's own readback.
+    case favorites
+    /// A favorites build whose signature, bundle flag, Jellyfin settings or review failed. Pairing stays off.
+    case favoritesUnavailable
+
+    /// Builds whose sessions start only after the operator approves the verified TV.
+    var needsApproval: Bool { self == .jellyfin || self == .favorites }
 
     /// The operator panel's wording for this build.
     public var operatorPage: OperatorPage {
         switch self {
-        case .preview, .fixedRehearsalUnavailable, .jellyfinUnavailable: .simulated
+        case .preview, .fixedRehearsalUnavailable, .jellyfinUnavailable, .favoritesUnavailable: .simulated
         case .fixedRehearsal: .fixedPage
         case .jellyfin: .jellyfin
+        case .favorites: .favorites
         }
     }
 }
@@ -169,15 +178,45 @@ public final class PairingModel: ObservableObject {
 
     private func verified() {
         step = .verified
-        if presentation != .jellyfin, let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
+        if !presentation.needsApproval, let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
     }
 
     /// Bind the local decision to this inspection and the immutable launch settings.
     /// Ending the selection retires its only session and discards the approval.
     func approveJellyfin(for inspection: UUID) {
-        guard presentation == .jellyfin, step == .verified, inspected?.id == inspection,
-              !confirmingForget, rehearsal == nil, let endpoint = pairedEndpoint else { return }
+        guard presentation.needsApproval, step == .verified, inspected?.id == inspection,
+              !confirmingForget, rehearsal == nil, !recording, let endpoint = pairedEndpoint else { return }
         rehearsal = makeSession(endpoint) ?? OperatorSession(configuration: nil)
+    }
+
+    // MARK: Recording favorite apps (seven-favorite builds only)
+
+    @Published public private(set) var recording = false
+    @Published public private(set) var recordOutcome: FavoriteRecordOutcome?
+
+    /// The apps the current verification can open, and what was saved since it began.
+    public var favoriteApps: FavoriteAppsSummary? {
+        guard presentation == .favorites, step == .verified, let tv = inspected,
+              let adapter = adapter as? VizioPairingAdapter else { return nil }
+        return adapter.favoriteSummary(for: tv)
+    }
+
+    /// One read of the app the TV shows now, saved for `app` in the private apps file. Allowed
+    /// only before this TV is approved, so it never overlaps a launcher session.
+    public func record(_ app: String) {
+        guard presentation == .favorites, step == .verified, rehearsal == nil, !recording, !confirmingForget,
+              let native = NativeApp(rawValue: app), let tv = inspected,
+              let adapter = adapter as? VizioPairingAdapter else { return }
+        recording = true
+        recordOutcome = nil
+        let generation = generation
+        Task { [weak self] in
+            let outcome = await adapter.recordFavorite(native, for: tv)
+            guard let self else { return }
+            self.recording = false
+            guard self.generation == generation, self.inspected?.id == tv.id else { return }
+            self.recordOutcome = outcome
+        }
     }
 
     public func requestForget() {

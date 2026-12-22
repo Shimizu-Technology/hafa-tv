@@ -49,10 +49,13 @@ private final class CandidateProbe: NSObject, URLSessionTaskDelegate, Sendable {
 /// The coordinator rechecks identity and the stored pin before reusing a credential.
 public struct PairingCandidate: PrivateValue, Sendable {
     public let target: Target
+    /// The firmware the TV reported with its identity. Pairing must observe the same value again.
+    package let firmware: String?
     private let endpoint: PairingEndpoint
 
-    private init(target: Target, endpoint: PairingEndpoint) {
+    private init(target: Target, firmware: String?, endpoint: PairingEndpoint) {
         self.target = target
+        self.firmware = firmware
         self.endpoint = endpoint
     }
 
@@ -63,9 +66,10 @@ public struct PairingCandidate: PrivateValue, Sendable {
         let channel = VizioChannel(transport: PinnedTransport(endpoint))
         do {
             let target = try await channel.identity()
+            let firmware = await channel.observedFirmware
             await channel.close()
             try Task.checkCancellation()
-            return Self(target: target, endpoint: endpoint)
+            return Self(target: target, firmware: firmware, endpoint: endpoint)
         } catch {
             await channel.close()
             throw error

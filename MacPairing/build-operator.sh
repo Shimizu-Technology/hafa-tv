@@ -8,9 +8,10 @@ identifier=com.shimizutechnology.hafatv.rehearsal
 signing_identity=-
 fixed=false
 jellyfin=false
+favorites=false
 build=(swift build --package-path MacPairing -c release)
 usage() {
-    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1 | --fixed-rehearsal CERTIFICATE_SHA1 | --jellyfin CERTIFICATE_SHA1]' >&2
+    echo 'Usage: build-operator.sh [--paired | --paired-release CERTIFICATE_SHA1 | --fixed-rehearsal CERTIFICATE_SHA1 | --jellyfin CERTIFICATE_SHA1 | --favorites CERTIFICATE_SHA1]' >&2
     exit 2
 }
 case "$#:${1:-}" in
@@ -20,13 +21,18 @@ case "$#:${1:-}" in
         name='Hafa TV Pairing Preview'
         identifier=com.shimizutechnology.hafatv.pairingpreview
         ;;
-    2:--paired-release|2:--fixed-rehearsal|2:--jellyfin)
+    2:--paired-release|2:--fixed-rehearsal|2:--jellyfin|2:--favorites)
         [[ $2 =~ ^[0-9a-fA-F]{40}$ ]] || usage
         signing_identity=$2
         product=HafaTVPairedOperatorApp
         name='Hafa TV Paired Operator'
         identifier=com.shimizutechnology.hafatv.pairedoperator
-        if [[ $1 == --jellyfin ]]; then
+        if [[ $1 == --favorites ]]; then
+            favorites=true
+            name='Hafa TV'
+            identifier=com.shimizutechnology.hafatv.favorites
+            build+=(--scratch-path "$PWD/MacPairing/.build/favorites" -Xswiftc -DHAFATV_FAVORITES)
+        elif [[ $1 == --jellyfin ]]; then
             jellyfin=true
             name='Hafa TV Jellyfin'
             identifier=com.shimizutechnology.hafatv.jellyfin
@@ -67,6 +73,10 @@ if [[ $fixed == true ]]; then
 elif [[ $jellyfin == true ]]; then
     resources+=(jellyfin-operator.mjs integrated-host.mjs integrated-trial.mjs
                 jellyfin-session.mjs jellyfin.mjs trial-ui.mjs)
+elif [[ $favorites == true ]]; then
+    resources+=(favorites-operator.mjs jellyfin-operator.mjs integrated-host.mjs integrated-trial.mjs jellyfin-session.mjs
+                jellyfin.mjs trial-ui.mjs native-trial.mjs native-bridge.mjs supervised-favorites.mjs
+                duplex-pipe.mjs)
 fi
 for input in "$bin/$product" "${resources[@]}"; do
     if [[ ! -f $input || -L $input ]]; then
@@ -100,6 +110,9 @@ fi
 if [[ $fixed == true ]]; then
     plutil -insert HafaTVFixedRehearsal -json true "$plist"
     plutil -replace NSLocalNetworkUsageDescription -string 'Pair with the selected TV and open the fixed launcher page. Tile choices are simulated.' "$plist"
+elif [[ $favorites == true ]]; then
+    plutil -insert HafaTVFavorites -json true "$plist"
+    plutil -replace NSLocalNetworkUsageDescription -string 'Pair with the selected TV, serve the launcher and Jellyfin web client on your home network, and open the favorite apps you recorded on this TV.' "$plist"
 elif [[ $jellyfin == true ]]; then
     plutil -insert HafaTVJellyfin -json true "$plist"
     plutil -replace NSLocalNetworkUsageDescription -string 'Pair with the selected TV and serve the launcher and Jellyfin web client on your home network.' "$plist"

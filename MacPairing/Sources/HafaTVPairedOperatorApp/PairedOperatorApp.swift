@@ -35,8 +35,13 @@ private struct PairedWindow: View {
 
 @MainActor
 private final class PairedLifecycle: NSObject, NSApplicationDelegate {
-#if HAFATV_JELLYFIN && HAFATV_FIXED_REHEARSAL
-#error("Build one signed operator at a time: HAFATV_JELLYFIN or HAFATV_FIXED_REHEARSAL.")
+#if (HAFATV_JELLYFIN && HAFATV_FIXED_REHEARSAL) || (HAFATV_FAVORITES && (HAFATV_JELLYFIN || HAFATV_FIXED_REHEARSAL))
+#error("Build one signed operator at a time: HAFATV_FAVORITES, HAFATV_JELLYFIN or HAFATV_FIXED_REHEARSAL.")
+#elseif HAFATV_FAVORITES
+    // Seven favorites only. Also needs the signed bundle's HafaTVFavorites boolean and the approved
+    // JELLYFIN and JELLYFIN_REVIEW settings. Apps open only as recorded from the verified TV.
+    static let title = "Hafa TV"
+    let model = FavoritesOperator.model()
 #elseif HAFATV_JELLYFIN
     // Stage B only. Also needs the signed bundle's HafaTVJellyfin boolean and the operator's
     // approved JELLYFIN and JELLYFIN_REVIEW settings at launch. No page, IPC or child output can enable it.

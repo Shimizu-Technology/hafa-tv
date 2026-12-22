@@ -1,0 +1,221 @@
+import Foundation
+import HafaTVPairing
+
+/// What the private apps file holds for the TV the operator verified.
+package enum FavoriteAppsStatus: Equatable, Sendable {
+    /// No file yet, or nothing recorded for this TV.
+    case empty
+    /// Recorded apps for this TV and firmware. Others stay off.
+    case recorded
+    /// The file names another TV, or this TV with another certificate. Nothing from it is used.
+    case otherTV
+    /// The TV's firmware changed since recording. Record again.
+    case otherFirmware
+    /// The file could not be read or failed validation. Nothing from it is used.
+    case invalid
+}
+
+/// What one recording attempt found. Copy only: no identifier or address reaches the window.
+public enum FavoriteRecordOutcome: Equatable, Sendable {
+    /// Saved. `address` says the app opens through a fixed address the TV reported.
+    case recorded(String, address: Bool)
+    /// The TV reports no app open.
+    case noApp
+    /// The TV shows the launcher, Jellyfin or another page in the shared web runtime.
+    case launcher
+    /// The TV's answer was not one valid app. Nothing was saved.
+    case unreadable
+    /// The open app is already saved for another favorite. Nothing was saved.
+    case sameAs(String)
+    /// The read failed. The TV connection may have ended; check the TV again.
+    case readFailed
+    /// The pairing was refused. Forget and pair again.
+    case pairingEnded
+    /// This Mac could not save the private apps file.
+    case saveFailed
+}
+
+/// What the window may show about recorded apps. Names only.
+public struct FavoriteAppsSummary: Equatable, Sendable {
+    /// Apps the current verification can open.
+    public let active: [String]
+    /// Apps saved since this TV was checked. They take effect after checking the TV again.
+    public let saved: [String]
+    /// False when the TV reported no usable firmware. No app can be recorded or opened.
+    public let available: Bool
+    public let status: String
+}
+
+/// The verified TV's registry: recorded apps only, bound to its identity and firmware.
+package struct FavoriteAppsContext: Sendable, PrivateValue {
+    package let registry: VerifiedNativeAppRegistry
+    package let status: FavoriteAppsStatus
+    package var recorded: Set<NativeApp> { Set(NativeApp.allCases.filter { registry.mapping(for: $0) != nil }) }
+}
+
+/// The private file of apps recorded on this Mac from the TV's own readback.
+///
+/// Shape (one TV per file):
+/// `{"v":1,"tv":"<64 hex>","firmware":"<id>","apps":{"YouTube":{"appId":"…","namespace":5}, …}}`
+/// An app may also carry `"message"`, the fixed address the TV reported for it. Nothing here is
+/// typed by a person, read from a page or received from the child. Launch and readback use the
+/// recorded identifier. An app whose slot collides with the launcher runtime or another app stays off.
+package struct FavoriteAppsSource: Sendable {
+    package static let fileLimit = 16 * 1024
+    package let launcher: FixedLauncher
+    package let file: URL
+
+    package init(launcher: FixedLauncher, file: URL) {
+        self.launcher = launcher
+        self.file = file
+    }
+
+    /// `~/Library/Application Support/Hafa TV/Apps.json` for the effective account.
+    package static func defaultFile(home: URL) -> URL {
+        home.appendingPathComponent("Library/Application Support/Hafa TV/Apps.json")
+    }
+
+    /// The launcher's web runtime. It is never a recorded app.
+    package static func runtime() throws -> [VizioAppIdentifier] {
+        [try VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace)]
+    }
+
+    /// Nil only when the TV reported no usable firmware. Without it no app can be read or opened.
+    package func context(for candidate: PairingCandidate) -> FavoriteAppsContext? {
+        guard let firmware = candidate.firmware else { return nil }
+        return Self.context(target: candidate.target, firmware: firmware, data: try? read())
+    }
+
+    package static func context(target: Target, firmware: String, data: Data?) -> FavoriteAppsContext? {
+        guard let runtime = try? runtime() else { return nil }
+        let status: FavoriteAppsStatus
+        var apps: [NativeApp: VizioAppIdentifier] = [:]
+        if let data {
+            switch parse(data) {
+            case nil: status = .invalid
+            case let file? where file.tv != target.appsBinding: status = .otherTV
+            case let file? where file.firmware != firmware: status = .otherFirmware
+            case let file?:
+                apps = file.apps
+                status = apps.isEmpty ? .empty : .recorded
+            }
+        } else {
+            status = .empty
+        }
+        // Add apps one at a time in the fixed order, so a colliding entry only turns itself off.
+        var mappings: [NativeApp: VerifiedNativeAppMapping] = [:]
+        var registry = try? VerifiedNativeAppRegistry(target: target, firmware: firmware, runtime: runtime, mappings: [:])
+        for app in NativeApp.allCases {
+            guard let identifier = apps[app],
+                  let mapping = try? VerifiedNativeAppMapping(firmware: firmware, launch: identifier, readback: [identifier])
+            else { continue }
+            var next = mappings
+            next[app] = mapping
+            if let candidate = try? VerifiedNativeAppRegistry(target: target, firmware: firmware,
+                                                               runtime: runtime, mappings: next) {
+                mappings = next
+                registry = candidate
+            }
+        }
+        guard let registry else { return nil }
+        return FavoriteAppsContext(registry: registry, status: status)
+    }
+
+    /// The apps already saved for this TV and firmware.
+    package func recorded(target: Target, firmware: String) -> [NativeApp: VizioAppIdentifier] {
+        guard let data = try? read(), let file = Self.parse(data), file.tv == target.appsBinding,
+              file.firmware == firmware else { return [:] }
+        return file.apps
+    }
+
+    /// Records one app for this TV and firmware, keeping its other recorded apps. A file for a
+    /// different TV or firmware is replaced. Owner-only, written atomically.
+    package func save(_ app: NativeApp, as identifier: VizioAppIdentifier, target: Target, firmware: String) throws {
+        var apps: [NativeApp: VizioAppIdentifier] = [:]
+        if let data = try? read(), let file = Self.parse(data), file.tv == target.appsBinding, file.firmware == firmware {
+            apps = file.apps
+        }
+        apps[app] = identifier
+        let data = try Self.encode(tv: target.appsBinding, firmware: firmware, apps: apps)
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let temporary = directory.appendingPathComponent(".Apps.\(UUID().uuidString).json")
+        guard FileManager.default.createFile(atPath: temporary.path, contents: data,
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw PairingFailure.storageUnavailable
+        }
+        // rename(2) replaces the old file atomically, whether or not it exists.
+        guard rename(temporary.path, file.path) == 0 else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw PairingFailure.storageUnavailable
+        }
+    }
+
+    private func read() throws -> Data {
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              (values.fileSize ?? .max) <= Self.fileLimit else { throw PairingFailure.storageUnavailable }
+        return try Data(contentsOf: file)
+    }
+
+    struct File {
+        let tv: String
+        let firmware: String
+        let apps: [NativeApp: VizioAppIdentifier]
+    }
+
+    /// Strict: exact keys, plain ASCII with no escapes, valid identifiers and addresses, known apps only.
+    static func parse(_ data: Data) -> File? {
+        guard !data.isEmpty, data.count <= fileLimit,
+              data.allSatisfy({ ((0x20...0x7e).contains($0) && $0 != 0x5c) || $0 == 0x0a }),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              Set(root.keys) == ["v", "tv", "firmware", "apps"],
+              let version = root["v"] as? NSNumber, CFGetTypeID(version) == CFNumberGetTypeID(), version == 1,
+              let tv = root["tv"] as? String, tv.utf8.count == 64,
+              tv.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let firmware = root["firmware"] as? String,
+              let entries = root["apps"] as? [String: Any] else { return nil }
+        var apps: [NativeApp: VizioAppIdentifier] = [:]
+        for (name, value) in entries {
+            guard let app = NativeApp(rawValue: name), let fields = value as? [String: Any],
+                  Set(fields.keys).isSubset(of: ["appId", "namespace", "message"]),
+                  let appID = fields["appId"] as? String,
+                  let namespace = fields["namespace"] as? NSNumber, CFGetTypeID(namespace) == CFNumberGetTypeID(),
+                  let space = Int(exactly: namespace.doubleValue) else { return nil }
+            let message: String?
+            if fields.keys.contains("message") {
+                guard let text = fields["message"] as? String else { return nil }
+                message = text
+            } else {
+                message = nil
+            }
+            guard let identifier = try? VizioAppIdentifier(appID: appID, namespace: space, message: message) else {
+                return nil
+            }
+            apps[app] = identifier
+        }
+        return File(tv: tv, firmware: firmware, apps: apps)
+    }
+
+    private struct AppWire: Encodable {
+        let appId: String
+        let namespace: Int
+        let message: String?
+    }
+
+    private struct FileWire: Encodable {
+        let v: Int
+        let tv: String
+        let firmware: String
+        let apps: [String: AppWire]
+    }
+
+    static func encode(tv: String, firmware: String, apps: [NativeApp: VizioAppIdentifier]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes, .prettyPrinted]
+        var wire: [String: AppWire] = [:]
+        for (app, id) in apps { wire[app.rawValue] = AppWire(appId: id.appID, namespace: id.namespace, message: id.message) }
+        return try encoder.encode(FileWire(v: 1, tv: tv, firmware: firmware, apps: wire))
+    }
+}

@@ -220,6 +220,20 @@ public actor PairingCoordinator {
     /// Serialized under the same coordinator ownership as pairing and launches.
     /// Node owns baseline and transition verification; this returns only a typed read.
     package func readCurrentApp(on selected: Target, firmware: String, connection id: UUID? = nil) async -> CurrentAppRead {
+        guard let nativeApps else { return .failed(.unavailable) }
+        let result = await read(on: selected, firmware: firmware, connection: id)
+        guard case .reading(let reading) = result else { return result }
+        return .reading(nativeApps.canonical(reading))
+    }
+
+    /// Records what the TV reports while the operator has opened an app from Vizio Home.
+    /// The same guarded read as verification, returned as the TV reported it, address included.
+    /// The caller may show it only on this Mac and save it only to the private apps file.
+    package func recordCurrentApp(on selected: Target, firmware: String) async -> CurrentAppRead {
+        await read(on: selected, firmware: firmware, connection: nil)
+    }
+
+    private func read(on selected: Target, firmware: String, connection id: UUID?) async -> CurrentAppRead {
         if let id, connection != id { return .failed(.unconfirmed) }
         guard let nativeApps, nativeApps.firmware == firmware else { return .failed(.unavailable) }
         guard !closing, !working else { return .failed(.busy) }

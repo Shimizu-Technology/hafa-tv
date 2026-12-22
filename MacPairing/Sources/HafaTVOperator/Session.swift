@@ -72,11 +72,13 @@ public final class OperatorSession: ObservableObject {
 
     /// The combined host requires its own channel and a supervised launch callback.
     /// Never reinterpret a packaged rehearsal or Jellyfin entry as a favorites host.
+    /// Only the packaged favorites entry, or an unpackaged test fixture, qualifies.
     package convenience init(favoritesConfiguration configuration: HostConfiguration,
                              open: @escaping (HostConfiguration) -> any HostChannel,
                              now: @escaping () -> Instant = { ContinuousClock.now },
                              launch: @escaping @MainActor @Sendable () async -> LauncherReply) {
-        let packaged = HostEntry(rawValue: configuration.script.lastPathComponent) != nil
+        let entry = HostEntry(rawValue: configuration.script.lastPathComponent)
+        let packaged = entry != nil && entry != .favorites
         self.init(configuration: packaged ? nil : configuration, open: open, now: now,
                   launch: launch, favorites: !packaged)
     }

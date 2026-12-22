@@ -11,17 +11,30 @@ package enum NativeApp: String, CaseIterable, Hashable, Sendable {
     case peacock = "Peacock"
 }
 
-/// A Vizio SmartCast (APP_ID, NAME_SPACE) pair matching Node's `destination.mjs` bounds.
+/// A Vizio SmartCast (APP_ID, NAME_SPACE) pair matching Node's `destination.mjs` bounds, plus the
+/// optional fixed launch address that some Vizio apps carry in MESSAGE. An address is accepted only
+/// as the TV itself reported it for that app. It never comes from a page, the child or the network.
 package struct VizioAppIdentifier: Hashable, Sendable, PrivateValue {
     package let appID: String
     package let namespace: Int
+    package let message: String?
 
-    package init(appID: String, namespace: Int) throws {
-        guard Self.isValidIdentifier(appID), (0...99).contains(namespace) else {
+    package init(appID: String, namespace: Int, message: String? = nil) throws {
+        guard Self.isValidIdentifier(appID), (0...99).contains(namespace),
+              message.map(Self.isValidMessage) ?? true else {
             throw PairingFailure.unavailable
         }
         self.appID = appID
         self.namespace = namespace
+        self.message = message
+    }
+
+    /// The same app slot without its address. Two identifiers in one slot cannot be told apart in Node.
+    package var slot: Slot { Slot(appID: appID, namespace: namespace) }
+
+    package struct Slot: Hashable, Sendable {
+        let appID: String
+        let namespace: Int
     }
 
     static func isValidIdentifier(_ value: String) -> Bool {
@@ -29,6 +42,20 @@ package struct VizioAppIdentifier: Hashable, Sendable, PrivateValue {
             (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
                 byte == 45 || byte == 46 || byte == 95
         }
+    }
+
+    /// One absolute http or https address with a host, at most 512 visible ASCII bytes, no
+    /// credentials and none of the characters a JSON body, header or markup could reinterpret.
+    package static func isValidMessage(_ value: String) -> Bool {
+        let forbidden: Set<UInt8> = [0x22, 0x27, 0x3c, 0x3e, 0x5c, 0x5e, 0x60, 0x7b, 0x7c, 0x7d]
+        guard (1...512).contains(value.utf8.count),
+              value.utf8.allSatisfy({ (0x21...0x7e).contains($0) && !forbidden.contains($0) }),
+              value.hasPrefix("https://") || value.hasPrefix("http://"),
+              let components = URLComponents(string: value),
+              ["http", "https"].contains(components.scheme),
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil else { return false }
+        return true
     }
 }
 
@@ -42,7 +69,7 @@ package struct VerifiedNativeAppMapping: Equatable, Sendable, PrivateValue {
     package init(firmware: String, launch: VizioAppIdentifier, readback: [VizioAppIdentifier]) throws {
         guard VizioAppIdentifier.isValidIdentifier(firmware),
               (1...4).contains(readback.count),
-              Set(readback).count == readback.count else {
+              Set(readback.map(\.slot)).count == readback.count else {
             throw PairingFailure.unavailable
         }
         self.firmware = firmware
@@ -72,24 +99,28 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
               Set(runtime).count == runtime.count else {
             throw PairingFailure.unavailable
         }
-        var reserved = Set(runtime)
+        guard Set(runtime.map(\.slot)).count == runtime.count, runtime.allSatisfy({ $0.message == nil }) else {
+            throw PairingFailure.unavailable
+        }
+        var reserved = Set(runtime.map(\.slot))
         if let fixedRuntime = try? VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace) {
-            reserved.insert(fixedRuntime)
+            reserved.insert(fixedRuntime.slot)
         }
 
-        var claimed: Set<VizioAppIdentifier> = []
+        // Node sees only APP_ID and NAME_SPACE, so slots, not whole identifiers, must be disjoint.
+        var claimed: Set<VizioAppIdentifier.Slot> = []
         var bodies: [NativeApp: Data] = [:]
         var allowed: Set<Data> = []
 
         for app in NativeApp.allCases {
             guard let mapping = mappings[app] else { continue }
             guard mapping.firmware == firmware else { throw PairingFailure.unavailable }
-            let ownIdentifiers = Set([mapping.launch] + mapping.readback)
-            guard ownIdentifiers.isDisjoint(with: reserved),
-                  ownIdentifiers.isDisjoint(with: claimed) else {
+            let ownSlots = Set(([mapping.launch] + mapping.readback).map(\.slot))
+            guard ownSlots.isDisjoint(with: reserved),
+                  ownSlots.isDisjoint(with: claimed) else {
                 throw PairingFailure.unavailable
             }
-            claimed.formUnion(ownIdentifiers)
+            claimed.formUnion(ownSlots)
             let body = try NativeAppLaunch.body(for: mapping.launch)
             bodies[app] = body
             allowed.insert(body)
@@ -111,14 +142,35 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
         launchBodies[app]
     }
 
-    /// True only for the exact canonical empty-MESSAGE bytes of a verified mapping in this registry.
+    /// True only for the exact canonical bytes of a verified mapping in this registry.
     func acceptsLaunchBody(_ data: Data) -> Bool {
         allowedBodies.contains(data)
     }
+
+    /// The reading Node may compare. The launcher's web runtime is the runtime whatever page it
+    /// shows. A registered app's slot counts only with exactly its recorded address, otherwise
+    /// the reading is unknown. Any other app is reported without its address.
+    package func canonical(_ reading: CurrentAppReading) -> CurrentAppReading {
+        guard case .app(let observed) = reading else { return reading }
+        if let runtime = runtime.first(where: { $0.slot == observed.slot }) { return .app(runtime) }
+        if let fixed = try? VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace),
+           fixed.slot == observed.slot {
+            return .unknown
+        }
+        for mapping in mappings.values {
+            if let readback = mapping.readback.first(where: { $0.slot == observed.slot }) {
+                return readback == observed ? .app(readback) : .unknown
+            }
+        }
+        guard let plain = try? VizioAppIdentifier(appID: observed.appID, namespace: observed.namespace) else {
+            return .unknown
+        }
+        return .app(plain)
+    }
 }
 
-/// Typed readback from Vizio `GET /app/current`.
-/// Nonempty MESSAGE payloads are dropped and reported as `.unknown`.
+/// Typed readback from Vizio `GET /app/current`. A nonempty MESSAGE is kept only when it is one
+/// valid fixed address. The coordinator canonicalizes readings before Node sees them.
 package enum CurrentAppReading: Equatable, Sendable, PrivateValue {
     /// TV answered SUCCESS with no active app (missing, null, or empty VALUE).
     case none
@@ -156,12 +208,13 @@ enum NativeAppLaunch {
         let VALUE: Value
     }
 
-    /// Canonical native app launch body with empty MESSAGE only.
+    /// Canonical native app launch body. MESSAGE is empty or the recorded fixed address.
     static func body(for identifier: VizioAppIdentifier) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(
-            Body(VALUE: .init(APP_ID: identifier.appID, NAME_SPACE: identifier.namespace, MESSAGE: ""))
+            Body(VALUE: .init(APP_ID: identifier.appID, NAME_SPACE: identifier.namespace,
+                              MESSAGE: identifier.message ?? ""))
         )
     }
 
@@ -196,18 +249,22 @@ enum NativeAppLaunch {
             }
             guard let keyed = try? decoder.container(keyedBy: Keys.self),
                   let appID = try? keyed.decode(String.self, forKey: .APP_ID),
-                  let namespace = try? keyed.decode(Int.self, forKey: .NAME_SPACE),
-                  let identifier = try? VizioAppIdentifier(appID: appID, namespace: namespace) else {
+                  let namespace = try? keyed.decode(Int.self, forKey: .NAME_SPACE) else {
                 self = .unknown
                 return
             }
-            if keyed.contains(.MESSAGE) {
-                let isNull = (try? keyed.decodeNil(forKey: .MESSAGE)) ?? false
-                let isEmptyString = (try? keyed.decode(String.self, forKey: .MESSAGE)) == ""
-                guard isNull || isEmptyString else {
+            var message: String?
+            if keyed.contains(.MESSAGE), !((try? keyed.decodeNil(forKey: .MESSAGE)) ?? false) {
+                // A nonempty MESSAGE must be one valid fixed address. Anything else is unknown.
+                guard let text = try? keyed.decode(String.self, forKey: .MESSAGE) else {
                     self = .unknown
                     return
                 }
+                message = text.isEmpty ? nil : text
+            }
+            guard let identifier = try? VizioAppIdentifier(appID: appID, namespace: namespace, message: message) else {
+                self = .unknown
+                return
             }
             self = .app(identifier)
         }
