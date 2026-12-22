@@ -155,7 +155,13 @@ private actor BridgePeer: NativeAppChannel {
             let end = ContinuousClock.now + .seconds(4)
             // A stubborn read ignores close and cancellation until released or its own limit.
             while holdRead, stubbornRead || (!closed && !Task.isCancelled), ContinuousClock.now < end {
-                try? await Task.sleep(for: .milliseconds(5))
+                // A cancelled sleep returns at once, so a stubborn hold would spin and starve
+                // the shared pool. Sleep outside this task's cancellation instead.
+                if stubbornRead {
+                    await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value
+                } else {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
             }
             holdingRead = false
             if closed || Task.isCancelled { return onCloseRead }
