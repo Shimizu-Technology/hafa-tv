@@ -215,12 +215,11 @@ test('another app in a recorded slot between launch and readback never verifies 
   page.press('ArrowRight')
   page.press()
   await until(() => f.native.some(message => message.op === 'launch'))
-  for (let i = 0; i < 200 && f.last().state === 'nativePending'; i++) {
+  for (let i = 0; i < 200 && f.last().state !== 'warning'; i++) {
     f.advance(20)
     await new Promise(resolve => setTimeout(resolve, 5))
   }
-  assert.notEqual(f.last().state, 'nativeVerified')
-  assert.notEqual(f.last().state, 'nativePending')
+  assert.equal(f.last().state, 'warning')
   await f.send('stop')
   await until(() => f.exit !== null)
 })

@@ -993,11 +993,14 @@ struct SevenDuplexEndToEndTests {
         let (registry, _) = try buildFullSyntheticRegistry()
         // Never paired: no connection for the registry.
         let coordinator = PairingCoordinator(store: DuplexStore(), launcher: nil, nativeApps: registry)
+        let ends = EndRecorder()
         let host = FavoritesHost(configuration: configuration, coordinator: coordinator,
-                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1)
+                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1,
+                                 ended: ends.record)
         var outputs: [HostOutput] = []
         for await output in try host.launch() { outputs.append(output) }
         #expect(outputs == [.closed])
+        #expect(ends.values == [.failed])
         #expect(!host.send(Data("{\"action\":\"start\",\"revision\":0}\n".utf8)))
         await host.close()
         #expect(!host.exitedCleanly)
@@ -1017,8 +1020,10 @@ struct SevenDuplexEndToEndTests {
         let peer = DuplexPeer(registry: registry, reads: reads)
         let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
         try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
+        let ends = EndRecorder()
         let host = FavoritesHost(configuration: configuration, coordinator: coordinator,
-                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1)
+                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1,
+                                 ended: ends.record)
         let stream = try host.launch()
         // Before the operator channel exists: queued, not refused.
         #expect(host.send(Data("{\"action\":\"stop\",\"revision\":0}\n".utf8)))
@@ -1028,5 +1033,14 @@ struct SevenDuplexEndToEndTests {
         #expect(outputs.last == .closed)
         #expect(host.exitedCleanly)
         #expect(await peer.dispatchedLaunches.isEmpty)
+        #expect(await waitUntil { ends.values == [.stopped] })
     }
+}
+
+/// Collects a favorites host's bridge ends.
+private final class EndRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ends: [NativeBridgeEnd] = []
+    var values: [NativeBridgeEnd] { lock.withLock { ends } }
+    func record(_ end: NativeBridgeEnd) { lock.withLock { ends.append(end) } }
 }

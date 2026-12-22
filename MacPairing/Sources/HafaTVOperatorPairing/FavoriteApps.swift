@@ -154,6 +154,11 @@ package struct FavoriteAppsSource: Sendable {
         let directory = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        // Never write into a folder someone else owns or can write.
+        var folder = stat()
+        guard lstat(directory.path, &folder) == 0, Self.safeFolder(folder) else {
+            throw PairingFailure.storageUnavailable
+        }
         let temporary = directory.appendingPathComponent(".Apps.\(UUID().uuidString).json")
         guard FileManager.default.createFile(atPath: temporary.path, contents: data,
                                              attributes: [.posixPermissions: 0o600]) else {
@@ -173,12 +178,35 @@ package struct FavoriteAppsSource: Sendable {
         case failed
     }
 
+    /// Trusted only when this account owns the folder and the file, nobody else can write the
+    /// folder, and nobody else can read or write the file. Read through one no-follow descriptor,
+    /// so the checked file is the file read.
     func load() -> Loaded {
+        let directory = file.deletingLastPathComponent().path
+        var folder = stat()
+        if lstat(directory, &folder) != 0 { return errno == ENOENT ? .missing : .failed }
+        guard Self.safeFolder(folder) else { return .failed }
+        let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if descriptor < 0 { return errno == ENOENT ? .missing : .failed }
+        defer { close(descriptor) }
         var status = stat()
-        if lstat(file.path, &status) != 0 { return errno == ENOENT ? .missing : .failed }
-        guard (status.st_mode & S_IFMT) == S_IFREG, status.st_size <= Self.fileLimit,
-              let data = try? Data(contentsOf: file), data.count <= Self.fileLimit else { return .failed }
+        guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
+              status.st_uid == geteuid(), (status.st_mode & 0o077) == 0,
+              status.st_size <= Self.fileLimit else { return .failed }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count == 0 { break }
+            guard count > 0, data.count + count <= Self.fileLimit else { return .failed }
+            data.append(contentsOf: buffer[0..<count])
+        }
         return .data(data)
+    }
+
+    /// A real folder owned by this account that no one else can write.
+    static func safeFolder(_ status: stat) -> Bool {
+        (status.st_mode & S_IFMT) == S_IFDIR && status.st_uid == geteuid() && (status.st_mode & 0o022) == 0
     }
 
     struct File {

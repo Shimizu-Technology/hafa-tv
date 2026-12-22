@@ -240,7 +240,11 @@ public enum FixedRehearsal {
             let generations = GenerationCounter()
             session = OperatorSession(favoritesConfiguration: configuration, open: { configuration in
                 FavoritesHost(configuration: configuration, coordinator: coordinator, context: apps,
-                              generation: generations.next())
+                              generation: generations.next()) { [link, owner] end in
+                    Task { @MainActor in
+                        if let session = owner.session { link.model?.nativeBridgeEnded(end, from: session) }
+                    }
+                }
             }, now: now, launch: fixedLaunch)
         } else {
             session = OperatorSession(configuration: configuration, open: open, now: now, launch: fixedLaunch)

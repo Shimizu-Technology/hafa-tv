@@ -23,9 +23,13 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
     private var startup: Task<AsyncStream<HostOutput>?, Never>?
     private var forwarding: Task<Void, Never>?
     private var stopSent = false
+    private let ended: @Sendable (NativeBridgeEnd) -> Void
 
+    /// `ended` runs once, when the native bridge has ended for any reason. Every end disconnects
+    /// the coordinator, so the pairing owner must leave its verified state.
     init(configuration: HostConfiguration, coordinator: PairingCoordinator, context: FavoriteAppsContext,
-         generation: Int) {
+         generation: Int, ended: @escaping @Sendable (NativeBridgeEnd) -> Void = { _ in }) {
+        self.ended = ended
         duplex = SevenDuplexChannel(configuration: configuration)
         native = NativeBridgeHost(coordinator: coordinator, target: context.registry.target,
                                   registry: context.registry, generation: generation,
@@ -34,9 +38,18 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
 
     func launch() throws -> AsyncStream<HostOutput> {
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
-        let opened = Task { [duplex, native] () -> AsyncStream<HostOutput>? in
+        let opened = Task { [duplex, native, ended] () -> AsyncStream<HostOutput>? in
             do {
-                try await native.start()
+                do {
+                    try await native.start()
+                } catch {
+                    ended(await native.ending ?? .failed)
+                    throw error
+                }
+                Task {
+                    await native.waitUntilStopped()
+                    ended(await native.ending ?? .failed)
+                }
                 let operatorStream = try duplex.operatorChannel.launch()
                 // Deliver every accepted line, including a Stop queued before the channel opened,
                 // even when close() has already begun. close() waits for this step.
@@ -75,6 +88,9 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
     }
 
     func send(_ line: Data) -> Bool {
+        // A Stop withdraws native dispatch now, not when the child's own Stop arrives: a launch
+        // still waiting for its window must not leave the Mac in between.
+        if Self.isStop(line) { native.gate.revoke() }
         let ready: Bool? = lock.withLock {
             guard !closed, !failed else { return nil }
             if operatorReady { return true }
@@ -97,6 +113,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
             closed = true
             return startup
         }
+        native.gate.revoke()
         // Let startup finish first, so an accepted Stop reaches the child instead of being dropped.
         // Startup is bounded: the bridge needs only the coordinator's answer and one write.
         _ = await opening?.value

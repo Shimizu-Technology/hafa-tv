@@ -37,6 +37,47 @@ package enum NativeBridgeRefusal: Equatable, Sendable {
     case missingBaseline
     case staleBaseline
     case attemptLimit
+    case revoked
+}
+
+/// How a native bridge session ended, for the pairing owner. Every end disconnects the coordinator.
+package enum NativeBridgeEnd: Equatable, Sendable {
+    /// The operator or the child stopped it.
+    case stopped
+    /// The TV refused the saved pairing. Forget is required.
+    case pairingRejected
+    /// Startup, the connection, a timeout, the child or the protocol failed.
+    case failed
+}
+
+/// Dispatch authority the operator can withdraw synchronously, from any thread, the moment a
+/// Stop is accepted. A launch still waiting to claim its window then never leaves the Mac.
+package final class NativeDispatchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revoked = false
+    private var window: LaunchWindow?
+
+    package init() {}
+
+    package var isRevoked: Bool { lock.withLock { revoked } }
+
+    package func revoke() {
+        let pending: LaunchWindow? = lock.withLock {
+            revoked = true
+            defer { window = nil }
+            return window
+        }
+        _ = pending?.cancelBeforeSend()
+    }
+
+    /// Holds the window for revocation. False once revoked: the launch must not start.
+    func admit(_ launch: LaunchWindow) -> Bool {
+        lock.withLock {
+            guard !revoked else { return false }
+            window = launch
+            return true
+        }
+    }
 }
 
 /// Strictly allowlisted requests sent from the Node child to Swift over stdout.
@@ -402,6 +443,8 @@ package actor NativeBridgeHost {
     private let generation: Int
     private let channel: any NativeBridgeChannel
     private let now: @Sendable () -> ContinuousClock.Instant
+    /// Revoke this when Stop is accepted, before the child's own Stop reaches the bridge.
+    package nonisolated let gate = NativeDispatchGate()
 
     package private(set) var state: State = .idle
     package private(set) var violation: NativeBridgeViolation?
@@ -410,6 +453,9 @@ package actor NativeBridgeHost {
     package private(set) var launchRequests = 0
     package private(set) var cancelledBeforeSend = 0
     package private(set) var completedCleanly = false
+    /// Set when shutdown begins. Nil while the bridge has not ended.
+    package private(set) var ending: NativeBridgeEnd?
+    private var rejected = false
 
     private var lastSeq = 0
     private var baseline: Baseline?
@@ -563,11 +609,16 @@ package actor NativeBridgeHost {
             let requested = Duration.milliseconds(ttlMs)
             let effectiveTTL = min(requested, remainingBaseline)
             let opDeadline = currentTime + effectiveTTL
+            let window = LaunchWindow(deadline: ContinuousClock.now + effectiveTTL)
             // One-use dispatch window: consume the baseline and record the attempt before any await.
             baseline = nil
+            guard gate.admit(window) else {
+                refusals.append(.revoked)
+                sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+                return
+            }
             launchedAttempts.insert(attempt)
             launchRequests += 1
-            let window = LaunchWindow(deadline: ContinuousClock.now + effectiveTTL)
             let coordinator = coordinator
             let target = target
             let firmware = registry.firmware
@@ -628,6 +679,7 @@ package actor NativeBridgeHost {
         if expired {
             if baseline?.attempt == attempt { baseline = nil }
             let status: NativeBridgeCurrentStatus = read == .pairingRejected ? .pairingRejected : .failed
+            if read == .pairingRejected { rejected = true }
             sendControl(.currentResult(seq: seq, generation: generation, status: status, ended: ended))
             if ended { await beginShutdown(reason: .sessionEnded) }
             return
@@ -651,6 +703,7 @@ package actor NativeBridgeHost {
             if ended { await beginShutdown(reason: .sessionEnded) }
         case .pairingRejected:
             baseline = nil
+            rejected = true
             sendControl(.currentResult(seq: seq, generation: generation, status: .pairingRejected, ended: true))
             await beginShutdown(reason: .sessionEnded)
         }
@@ -685,6 +738,7 @@ package actor NativeBridgeHost {
         case .pairingRejected:
             status = .pairingRejected
             ended = true
+            rejected = true
         }
 
         sendControl(.launchResult(seq: seq, generation: generation, status: status, ended: ended))
@@ -704,6 +758,11 @@ package actor NativeBridgeHost {
         state = .stopped
         baseline = nil
         if case .violation(let v) = reason { violation = v }
+        ending = switch reason {
+        case _ where rejected: .pairingRejected
+        case .parentStop, .childStop: .stopped
+        default: .failed
+        }
 
         var sentTerminalResult = false
         let pending = active

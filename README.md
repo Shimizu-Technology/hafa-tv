@@ -209,10 +209,18 @@ page or received from the child. The file is bound to this TV's identity, certif
 firmware. A different TV or a firmware update means recording again. An app whose identifier
 matches the launcher's web runtime or another app stays off. Saved apps take effect after
 **Stop and disconnect**, then Search and Check this TV again. Approve the TV only after recording.
+The Mac trusts the file only when this account owns it and its folder, nobody else can read or
+write the file and nobody else can write the folder. A file that fails those checks, cannot be
+read or is a link is left untouched and no app opens; fix its permissions or move it aside first.
 
 Each Hafa TV tile still needs a signed choice after Match. The Mac reads the current app, opens
 the recorded app once and requires the TV to report it within ten seconds. Nothing is retried.
 An app already open is reported, not reopened. An unrecorded app's tile stays greyed out.
+If the TV shows a recorded app at a different address before the choice, nothing is sent.
+
+Stop ends the TV connection. Any end of the session, including a timeout, the child exiting or
+the TV refusing the pairing, returns the window to Search (or Forget, after a refusal). Check
+this TV and approve it again before the next Start.
 
 ### Offline supervised favorites
 

@@ -1,7 +1,7 @@
 // Offline composition. No transport, TV credentials, URLs from the page or driver callbacks.
 // A dispatch here only advances the journal. All observations come from the local simulator.
 import { choiceTrial } from './choice.mjs'
-import { favorites, recoveryTiles, currentKey } from './destination.mjs'
+import { favorites, recoveryTiles, currentKey, baselineKey } from './destination.mjs'
 import { recovery } from './recovery.mjs'
 
 export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
@@ -122,7 +122,7 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     simulate(id, baseline) {
       tick()
       if (state.status().attempt?.kind !== 'tile') return null
-      return state.dispatch(id, currentKey(baseline))
+      return state.dispatch(id, baselineKey(baseline))
     },
     cancelSimulation: id => state.notSent(id),
     readback: (id, reply) => state.observe(id, currentKey(reply)),

@@ -302,6 +302,32 @@ public final class PairingModel: ObservableObject {
         guard result.endsSession, step == .verified, let child = rehearsal, child === session else { return }
         begin()
         child.retireAfterLaunch(mayHaveReachedTV: result.mayHaveReachedTV)
+        let next: (PairingStep, PairingNotice) = switch result {
+        case .pairingRejected, .notSent(.forgetRequired): (.needsForget, .noLongerAccepted)
+        case .notSent(.storageUnavailable): (.idle, .storageUnavailable)
+        case .notSent(.reconfirmDevice): (.idle, .changedIdentity)
+        case .uncertain: (.idle, .launchUnconfirmed)
+        default: (.idle, .stopped)
+        }
+        leaveVerified(child, next: next)
+    }
+
+    /// The favorites session's native bridge ended. Every end closes the coordinator's
+    /// connection, so a later Start could not reach the TV: leave the verified state now.
+    /// Ends from a retired or replaced session are ignored.
+    package func nativeBridgeEnded(_ end: NativeBridgeEnd, from session: OperatorSession) {
+        guard presentation == .favorites, step == .verified, let child = rehearsal, child === session else { return }
+        begin()
+        child.retire()
+        let next: (PairingStep, PairingNotice) = switch end {
+        case .pairingRejected: (.needsForget, .noLongerAccepted)
+        case .stopped: (.idle, .stopped)
+        case .failed: (.idle, .unreachable)
+        }
+        leaveVerified(child, next: next)
+    }
+
+    private func leaveVerified(_ child: OperatorSession, next: (PairingStep, PairingNotice)) {
         rehearsal = nil
         confirmingForget = false
         step = .stopping
@@ -309,13 +335,6 @@ public final class PairingModel: ObservableObject {
         let adapter = adapter
         teardown = Task { @MainActor [weak self] in
             await child.stop()
-            let next: (PairingStep, PairingNotice) = switch result {
-            case .pairingRejected, .notSent(.forgetRequired): (.needsForget, .noLongerAccepted)
-            case .notSent(.storageUnavailable): (.idle, .storageUnavailable)
-            case .notSent(.reconfirmDevice): (.idle, .changedIdentity)
-            case .uncertain: (.idle, .launchUnconfirmed)
-            default: (.idle, .stopped)
-            }
             // Forget stays available for a refused pairing. Anything else needs a fresh selection.
             if next.0 == .idle { await adapter.stop() }
             guard let self else { return }

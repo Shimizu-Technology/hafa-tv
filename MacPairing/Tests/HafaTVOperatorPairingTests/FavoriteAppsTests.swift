@@ -126,6 +126,31 @@ struct FavoriteAppsTests {
         #expect(source.recorded(target: tvA, firmware: "synthetic-fw").keys.sorted { $0.rawValue < $1.rawValue } == [.youtube])
     }
 
+    /// A restored or shared file others can read or write, or a folder others can write, is never
+    /// trusted and never overwritten.
+    @Test(arguments: [(0o644, 0o700), (0o600, 0o770), (0o600, 0o777)])
+    func filesOthersCanReachAreNeverTrusted(file mode: Int, folder: Int) throws {
+        let dir = try scratch()
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        let folderPath = source.file.deletingLastPathComponent().path
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folderPath)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try source.save(.youtube, as: try VizioAppIdentifier(appID: "synthetic-1", namespace: 5),
+                        target: tvA, firmware: "synthetic-fw")
+        let saved = try Data(contentsOf: source.file)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: source.file.path)
+        try FileManager.default.setAttributes([.posixPermissions: folder], ofItemAtPath: folderPath)
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw").isEmpty)
+        guard case .failed = source.load() else { Issue.record("an unsafe file was trusted"); return }
+        #expect(throws: PairingFailure.self) {
+            try source.save(.netflix, as: try VizioAppIdentifier(appID: "synthetic-2", namespace: 3),
+                            target: tvA, firmware: "synthetic-fw")
+        }
+        #expect(try Data(contentsOf: source.file) == saved)
+    }
+
     @Test func outcomesNeverShowIdentifiers() {
         for outcome in [FavoriteRecordOutcome.recorded("YouTube", address: true), .recorded("Hulu", address: false),
                         .noApp, .launcher, .unreadable, .sameAs("Netflix"), .readFailed, .pairingEnded, .saveFailed] {

@@ -113,4 +113,24 @@ struct FavoriteRecordingModelTests {
         #expect(!adapter.calls.contains { $0.hasPrefix("record") })
         #expect(other.favoriteApps == nil)
     }
+
+    /// Every bridge end closed the coordinator's connection, so the approved TV never stays verified.
+    @Test(arguments: [(NativeBridgeEnd.failed, PairingStep.idle, PairingNotice.unreachable),
+                      (.stopped, .idle, .stopped),
+                      (.pairingRejected, .needsForget, .noLongerAccepted)])
+    func aNativeBridgeEndLeavesTheVerifiedState(end: NativeBridgeEnd, step: PairingStep,
+                                                notice: PairingNotice) async throws {
+        let adapter = RecordingAdapter()
+        let model = try await verified(adapter)
+        model.approveJellyfin(for: try #require(model.inspected?.id))
+        let session = try #require(model.rehearsal)
+        // A session that is not the model's own is ignored.
+        model.nativeBridgeEnded(end, from: OperatorSession(configuration: nil))
+        #expect(model.step == .verified)
+        model.nativeBridgeEnded(end, from: session)
+        try await until { model.step == step }
+        #expect(model.notice == notice)
+        #expect(model.rehearsal == nil)
+        #expect(adapter.calls.contains("stop") == (step == .idle))
+    }
 }

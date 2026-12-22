@@ -1071,6 +1071,32 @@ private struct NativeBridgeEndToEndTests {
             #expect(await !coordinator.isConnected)
         }
 
+        // 2b. A Stop accepted by the operator revokes dispatch at once, before any bridge stop:
+        // a launch still waiting for its window never leaves the Mac even when the wait ends.
+        try await withBridgeHome("hold-launch-stop") { home in
+            let store = BridgeStore()
+            let peer = BridgePeer(
+                reads: [.reading(.app(bridgeStartApp))],
+                launches: [.acceptedByTV],
+                holdLaunchBeforeClaim: true
+            )
+            let coordinator = try await connectedCoordinator(peer: peer, store: store)
+            let recorder = BridgePipeRecorder(try makeFixtureConfiguration(home: home, binding: bridgeAlpha.recoveryBinding))
+            let host = NativeBridgeHost(
+                coordinator: coordinator, target: bridgeAlpha, registry: bridgeRegistry, generation: 1, channel: recorder
+            )
+            try await host.start()
+            try #require(await eventually { await peer.holdingLaunch })
+            host.gate.revoke()
+            await peer.release()
+            try #require(await eventually { await !peer.holdingLaunch })
+            #expect(await peer.dispatchedLaunches.isEmpty)
+            await host.stop()
+            await host.waitUntilStopped()
+            #expect(await peer.dispatchedLaunches.isEmpty)
+            #expect(try readUnresolvedWarning(in: home) == nil)
+        }
+
         // 3. Parent stop during held launch AFTER window.claim() -> uncertain dispatch, warning persisted.
         try await withBridgeHome("hold-launch-stop") { home in
             let store = BridgeStore()

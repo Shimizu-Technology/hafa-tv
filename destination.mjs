@@ -85,6 +85,16 @@ export function currentKey(reply) {
   return reading.state === 'app' ? key(reading) : null
 }
 
+// The Mac reports a recorded app's slot showing any other address as this one reserved app.
+// Every such reading looks the same, so one can never be a baseline: a second, different
+// mismatch would compare equal to it and be missed. It still counts as an intervening app.
+export const OTHER_ADDRESS = Object.freeze({ appId: 'hafa-tv-other-address', namespace: 99 })
+
+export function baselineKey(reply) {
+  const k = currentKey(reply)
+  return k === key(OTHER_ADDRESS) ? null : k
+}
+
 export function recoveryTiles(registry) {
   return Object.fromEntries(registry.tiles.map(t => [t.name, t.state === 'manual'
     ? { manual: true } : t.enabled ? { readback: t.readback } : { disabled: t.reason }]))
