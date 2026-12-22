@@ -1,0 +1,227 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { favoritesOperator, favoritesSettings } from './favorites-operator.mjs'
+import { APPROVED_VERSION } from './jellyfin-operator.mjs'
+import { supervisedJournal } from './journal.mjs'
+import { vmGrid } from './served-grid.fixture.mjs'
+
+// Synthetic values only: RFC 1918 examples, .test names and clearly synthetic app IDs.
+const LOCAL = '10.0.0.10', TV = '10.0.0.20', JELLYFIN = '10.0.0.30'
+const NAME = 'launcher.example.test'
+const host = NAME + ':8754'
+const origin = 'https://' + host
+const TV_A = 'a'.repeat(64), TV_B = 'b'.repeat(64)
+const review = { launcherHost: NAME, frontendAddress: LOCAL, serverAddress: JELLYFIN, operatorApproved: true,
+  trustedLan: true, storageReviewed: true, provenanceVerified: true, licenseCompatible: true,
+  browserCompatible: true, tvLayoutVerified: true, approvedVersion: '10.11.6' }
+const runtime = [{ appId: '17', namespace: 4 }]
+const services = {
+  YouTube: [{ appId: 'synthetic-1', namespace: 5 }],
+  Netflix: [{ appId: 'synthetic-2', namespace: 3 }]
+}
+const settle = () => new Promise(setImmediate)
+
+async function until(predicate) {
+  const end = Date.now() + 3000
+  while (!predicate()) {
+    assert(Date.now() < end, 'fixture condition timed out')
+    await settle()
+  }
+}
+
+async function scratch(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'htv-favorites-operator-'))
+  t.after(() => rm(dir, { recursive: true }))
+  await writeFile(join(dir, 'cert.pem'), 'synthetic certificate')
+  await writeFile(join(dir, 'key.pem'), 'synthetic key')
+  return dir
+}
+
+function environment(dir, overrides = {}) {
+  return { LOCAL, TV, NAME, CERT: join(dir, 'cert.pem'), KEY: join(dir, 'key.pem'), HOME: dir,
+    JELLYFIN, JELLYFIN_REVIEW: JSON.stringify(review), TV_BINDING: TV_A, ...overrides }
+}
+
+function listener(calls, name) {
+  const server = new EventEmitter()
+  server.listening = false
+  server.listen = (port, address, done) => { calls.push([name + ' listen', port, address]); server.listening = true; done() }
+  server.close = done => { server.listening = false; calls.push(name + ' close'); done?.() }
+  server.closeAllConnections = () => {}
+  return server
+}
+
+// The Mac side of the shared pipe: N frames for the paired driver, O frames for the operator.
+async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
+  launch = () => 'accepted' } = {}) {
+  const dir = await scratch(t)
+  const calls = [], lines = [], native = []
+  let time = 0, tick = null, handler = null, store = null, current = runtime[0], exit = null
+  const input = new PassThrough(), output = new PassThrough()
+  const frontend = listener(calls, 'frontend'), launcher = listener(calls, 'launcher')
+  const reply = message => input.write('N' + JSON.stringify(message) + '\n')
+  let pending = ''
+  output.on('data', chunk => {
+    pending += chunk.toString()
+    let end
+    while ((end = pending.indexOf('\n')) !== -1) {
+      const frame = pending.slice(0, end)
+      pending = pending.slice(end + 1)
+      const body = JSON.parse(frame.slice(1))
+      if (frame[0] === 'O') {
+        lines.push(body)
+        continue
+      }
+      assert.equal(frame[0], 'N')
+      native.push(body)
+      if (body.op === 'current') {
+        reply({ op: 'currentResult', seq: body.seq, generation: body.generation, status: 'app',
+          appId: current.appId, namespace: current.namespace, ended: false })
+      } else if (body.op === 'launch') {
+        const result = launch(body.app)
+        if (result === 'accepted') current = readyServices[body.app][0]
+        reply({ op: 'launchResult', seq: body.seq, generation: body.generation, status: result,
+          ended: result !== 'accepted' && result !== 'notSent' })
+      } else if (body.op === 'stop') {
+        reply({ op: 'stopped', seq: body.seq, generation: body.generation })
+      }
+    }
+  })
+  if (sendReady) {
+    input.write('N' + JSON.stringify({ op: 'ready', generation: 1, binding: readyBinding, firmware: 'synthetic-fw',
+      runtime, services: readyServices }) + '\n')
+  }
+  const operator = favoritesOperator({
+    env: environment(dir, env), input, output, now: () => time, handshakeTimeoutMs: 1000,
+    schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
+    openJournal: binding => { calls.push('journal'); return store = supervisedJournal(dir, binding) },
+    fetchVersion: () => { calls.push('version'); return APPROVED_VERSION },
+    quickConnectEnabled: () => true,
+    createFrontend: () => { calls.push('frontend'); return frontend },
+    createLauncher(tls, serve) { calls.push('launcher'); handler = serve; return launcher }
+  })
+  operator.done.then(code => { exit = code })
+  t.after(() => { if (exit === null) input.end() })
+
+  async function http(path, { method = 'POST', body = null, signal } = {}) {
+    const res = new EventEmitter()
+    let code = 200, data
+    const headers = {}
+    res.setHeader = (key, value) => { headers[key.toLowerCase()] = value }
+    res.writeHead = value => { code = value }
+    res.end = value => { data = value }
+    const close = () => res.emit('close')
+    signal?.addEventListener('abort', close, { once: true })
+    try {
+      await handler({ method, url: path, socket: { remoteAddress: TV, encrypted: true },
+        headers: { host, origin, 'content-type': 'application/json' },
+        async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } }, res)
+    } finally {
+      signal?.removeEventListener('abort', close)
+    }
+    return { code, data, headers }
+  }
+  const last = () => lines.at(-1)
+  return {
+    calls, lines, native, input, http, origin,
+    get exit() { return exit },
+    get store() { return store },
+    now: () => time,
+    elapse(ms) { time += ms },
+    advance(ms) { time += ms; tick?.() },
+    last,
+    started: () => until(() => lines.length > 0),
+    send(action, revision = last().revision) {
+      const count = lines.length
+      input.write('O' + JSON.stringify({ action, revision }) + '\n')
+      return until(() => lines.length > count).then(last)
+    }
+  }
+}
+
+async function activate(f) {
+  assert.equal((await f.send('start')).state, 'launchPending')
+  assert.equal((await f.send('launchAccepted')).state, 'waiting')
+  const page = await vmGrid(f)
+  await until(() => page.comparing && /^Match on Mac: /.test(page.status))
+  f.advance(0)
+  assert.equal(f.last().state, 'comparing')
+  assert.equal((await f.send('match')).state, 'matchSaved')
+  const count = page.replies.length
+  page.advance(500)
+  await until(() => page.replies.length >= count + 2)
+  f.advance(0)
+  assert.equal(f.last().state, 'active')
+  return page
+}
+
+test('favorites settings require the full Jellyfin review, never the signed-out check', async t => {
+  const dir = await scratch(t)
+  assert.equal(favoritesSettings(environment(dir)).binding, TV_A)
+  const check = { ...review, browserCompatible: false, tvLayoutVerified: false, signedOutCheck: true }
+  assert.throws(() => favoritesSettings(environment(dir, { JELLYFIN_REVIEW: JSON.stringify(check) })))
+})
+
+test('a signed YouTube choice opens through the Mac by service name and is verified by readback', async t => {
+  const f = await fixture(t)
+  await f.started()
+  assert.equal(f.last().state, 'idle')
+  const page = await activate(f)
+  page.press('ArrowRight')
+  assert.equal(page.focused, 'YouTube')
+  page.press()
+  await until(() => f.native.some(message => message.op === 'launch'))
+  for (let i = 0; i < 100 && f.last().state !== 'nativeVerified'; i++) {
+    f.advance(100)
+    for (let j = 0; j < 10; j++) await settle()
+  }
+  assert.deepEqual(f.last(), { revision: f.last().revision, state: 'nativeVerified', tile: 'YouTube' })
+  const launches = f.native.filter(message => message.op === 'launch')
+  assert.deepEqual(launches.map(message => message.app), ['YouTube'])
+  // Only a service name crosses the pipe. No identifier, address or URL.
+  assert.deepEqual(Object.keys(launches[0]).sort(), ['app', 'attempt', 'generation', 'op', 'seq', 'ttlMs'])
+  assert.equal((await f.send('stop')).state, 'ended')
+  await until(() => f.exit !== null)
+  assert.equal(f.exit, 0)
+  assert(f.native.some(message => message.op === 'stop'))
+  assert(f.calls.includes('launcher close'))
+})
+
+test('a ready line for a different TV never opens a journal or listener', async t => {
+  const f = await fixture(t, { readyBinding: TV_B })
+  await f.started()
+  assert.equal(f.last().state, 'failed')
+  assert(!f.calls.includes('journal'))
+  assert(!f.calls.includes('launcher'))
+  f.input.write('O' + JSON.stringify({ action: 'stop', revision: f.last().revision }) + '\n')
+  await until(() => f.exit !== null)
+})
+
+test('the signed-out check review leaves the favorites host failed before the bridge', async t => {
+  const check = { ...review, browserCompatible: false, tvLayoutVerified: false, signedOutCheck: true }
+  const f = await fixture(t, { env: { JELLYFIN_REVIEW: JSON.stringify(check) } })
+  await f.started()
+  assert.equal(f.last().state, 'failed')
+  assert(!f.calls.includes('journal'))
+  assert(!f.calls.includes('version'))
+})
+
+test('a favorite with no recorded mapping stays unavailable and sends nothing', async t => {
+  const f = await fixture(t)
+  await f.started()
+  const page = await activate(f)
+  page.press('ArrowRight')
+  page.press('ArrowRight')
+  assert.equal(page.focused, 'Disney+')
+  page.press()
+  for (let i = 0; i < 5; i++) { f.advance(300); await settle() }
+  assert(!f.native.some(message => message.op === 'launch'))
+  assert.match(page.status, /not set up|unavailable/i)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})

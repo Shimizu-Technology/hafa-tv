@@ -1,0 +1,203 @@
+// Seven-favorite host for the signed Mac operator. One private stdin/stdout pipe carries
+// two framed channels (duplex-pipe.mjs): N for the native bridge to the Mac's paired
+// Vizio driver and O for the operator vocabulary in operator.mjs. After a deliberate
+// local Start or Relaunch the Mac opens the fixed HTTPS launcher. A signed Jellyfin choice
+// hands the TV to the approved Jellyfin page, which only the operator can confirm on the
+// Mac. A signed choice of one of the six other favorites asks the Mac to open that app by
+// service name only. Launch identifiers, any fixed Vizio launch address and the pairing
+// stay in the Mac. This child reads the current app only through the bridge and never
+// accepts a destination from the page.
+import { createServer } from 'node:https'
+import { pathToFileURL } from 'node:url'
+import { createDuplexPipe } from './duplex-pipe.mjs'
+import { bounded, jellyfinSettings } from './jellyfin-operator.mjs'
+import { enabledFlag, publicVersion } from './jellyfin-session.mjs'
+import { trial as staticFrontend } from './jellyfin.mjs'
+import { supervisedJournal } from './journal.mjs'
+import { createNativeBridge } from './native-bridge.mjs'
+import { channel, trackConnections } from './operator.mjs'
+import { photoSource } from './photos.mjs'
+import { gridHandler } from './proof.mjs'
+import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
+
+const quiet = () => {}
+
+// Resolves once an ended writer's readable side has emitted end, or after one second.
+function drained(stream) {
+  if (stream.readableEnded || stream.destroyed || !stream.writableEnded) return Promise.resolve()
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, 1000)
+    stream.once('end', () => { clearTimeout(timer); resolve() })
+  })
+}
+
+// Settings, review, bridge, version or preflight failed. No listener or journal is held. Only Stop remains.
+const unavailable = clean => Object.freeze({
+  snapshot: () => ({ state: 'failed' }),
+  line: async () => false,
+  tick() {},
+  async close() { if (!clean) throw Error('Shutdown incomplete') }
+})
+
+// The full Stage B review is required. The signed-out compatibility check stays in the
+// separate Jellyfin operator, because this host can open other apps.
+export function favoritesSettings(env) {
+  const config = jellyfinSettings(env)
+  if (config.review.signedOutCheck !== undefined) throw Error()
+  return config
+}
+
+// Returns { done, stop }. done resolves to the exit code: 0 only when the operator channel,
+// the native bridge, every listener and the journal closed cleanly. The Mac writes the
+// native ready line first. Any operator input before the operator channel exists ends
+// startup, and only a complete Stop line ends it cleanly.
+export function favoritesOperator({ env, input, output, openJournal = binding => supervisedJournal(undefined, binding),
+  fetchVersion = publicVersion, quickConnectEnabled = enabledFlag, createFrontend = staticFrontend,
+  createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600,
+  handshakeTimeoutMs = 5000 }) {
+  const startup = new AbortController()
+  const duplex = createDuplexPipe({ input, output })
+  const operatorIn = duplex.operator.input, operatorOut = duplex.operator.output
+  let session = null, bridge = null, code = 0, early = '', listenerFailed = false, quitting = false, finish
+  const done = new Promise(resolve => { finish = resolve })
+
+  function abort(value) {
+    if (startup.signal.aborted) return
+    code = value
+    startup.abort()
+  }
+  const data = chunk => {
+    early += chunk.toString('latin1')
+    const end = early.indexOf('\n')
+    if (end === -1 && early.length <= 128) return
+    let stop = false
+    try { stop = end !== -1 && JSON.parse(early.slice(0, end))?.action === 'stop' } catch {}
+    abort(stop ? 0 : 1)
+  }
+  const ended = () => abort(0), broken = () => abort(1)
+  operatorIn.on('data', data)
+  operatorIn.once('end', ended)
+  operatorIn.once('error', broken)
+  duplex.done.then(result => { if (!result.clean) abort(1) })
+  function detach() {
+    operatorIn.off('data', data)
+    operatorIn.off('end', ended)
+    operatorIn.off('error', broken)
+  }
+
+  // Ends the bridge (which sends its stop) and then the shared pipe.
+  async function release() {
+    let clean = true
+    if (bridge) {
+      try { clean = await bridge.mac.stop() !== false } catch { clean = false }
+      const result = await bridge.done
+      clean = clean && result.clean && !result.violation
+    }
+    // Both writers have ended their channel. Let the multiplexer see each end before closing.
+    await Promise.all([duplex.native.output, operatorOut].map(drained))
+    await duplex.close()
+    const pipe = await duplex.done
+    return clean && pipe.clean
+  }
+
+  // Startup ended before the operator channel. Report the end and exit.
+  function quit(clean = true) {
+    if (session || quitting) return
+    quitting = true
+    detach()
+    if (operatorOut.writable && !operatorOut.destroyed) {
+      operatorOut.end(JSON.stringify({ revision: 1, state: 'ended' }) + '\n')
+    }
+    release().then(ok => finish(clean && ok ? code : 1), () => finish(1))
+  }
+
+  function run(trial, shutdown = quiet) {
+    operatorIn.pause()
+    detach()
+    if (early) operatorIn.unshift(Buffer.from(early, 'latin1'))
+    session = channel({ trial, input: operatorIn, output: operatorOut, shutdown, schedule, cancel })
+    operatorIn.resume()
+    session.done.then(async result => {
+      const clean = await release().catch(() => false)
+      finish(result || listenerFailed || !clean ? 1 : 0)
+    })
+  }
+  const failed = (clean = true) => startup.signal.aborted ? quit(clean) : run(unavailable(clean))
+  const close = trial => trial.close().then(() => true, () => false)
+
+  async function begin() {
+    let config
+    try { config = favoritesSettings(env) } catch { return failed() }
+    const { local, tv, host, origin, tls, jellyfin, review, binding } = config
+
+    // The Mac's ready line names the verified TV. It must be the same TV as the journal binding.
+    try {
+      bridge = await createNativeBridge({ input: duplex.native.input, output: duplex.native.output,
+        expectedBinding: binding, now, handshakeTimeoutMs })
+    } catch { return failed() }
+    if (startup.signal.aborted) return quit()
+
+    const observedVersion = await bounded(fetchVersion, jellyfin, startup.signal, limit)
+    if (startup.signal.aborted) return quit()
+    if (observedVersion !== review.approvedVersion) return failed()
+
+    let store
+    try { store = openJournal(binding) } catch { return failed() }
+    if (store?.binding !== binding) {
+      try { store?.close?.() } catch { return failed(false) }
+      return failed()
+    }
+    let trial, server, shutdown
+    try {
+      trial = await supervisedFavoritesTrial({ origin, store, now, mac: bridge.mac, frontend: {
+        local, tv, jellyfin, review: { ...review, observedVersion }, createFrontend,
+        quickConnectEnabled: ({ jellyfin, signal }) =>
+          bounded(quickConnectEnabled, jellyfin, AbortSignal.any([signal, startup.signal]), limit) } })
+    } catch {
+      try { if (!store.closed) store.close() } catch {}
+      return failed(store.closed)
+    }
+    if (startup.signal.aborted || trial.snapshot().state === 'failed') return failed(await close(trial))
+
+    try {
+      server = createLauncher(tls, gridHandler(host, tv, trial.page, quiet,
+        { jellyfinLocal: local, combinedTrial: true, photos: photoSource(env.HOME) }))
+      shutdown = trackConnections(server)
+      await new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(8754, local, () => {
+          server.off('error', reject)
+          resolve()
+        })
+      })
+    } catch {
+      shutdown?.()
+      return failed(await close(trial))
+    }
+    if (startup.signal.aborted) {
+      shutdown()
+      return quit(await close(trial))
+    }
+    server.on('error', () => {
+      listenerFailed = true
+      session?.stop()
+    })
+    run(trial, shutdown)
+  }
+  begin().catch(() => { if (!session) failed(false) })
+
+  return Object.freeze({ done, stop: () => session ? session.stop() : abort(0) })
+}
+
+async function main() {
+  // Pipes only. The signed Mac operator is the intended parent.
+  if (process.stdin.isTTY || process.stdout.isTTY) throw Error()
+  const operator = favoritesOperator({ env: process.env, input: process.stdin, output: process.stdout })
+  process.once('SIGINT', operator.stop)
+  process.once('SIGTERM', operator.stop)
+  process.exitCode = await operator.done
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => { console.error('Favorites operator needs the signed Mac parent.'); process.exitCode = 1 })
+}

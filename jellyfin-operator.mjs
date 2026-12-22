@@ -80,7 +80,7 @@ export function jellyfinSettings(env) {
 }
 
 // Resolves null on abort, at the limit, or if a fetcher ignores its signal.
-async function bounded(fetch, jellyfin, abort, limit) {
+export async function bounded(fetch, jellyfin, abort, limit) {
   const signal = AbortSignal.any([abort, AbortSignal.timeout(limit)])
   let cancel
   const cancelled = new Promise(resolve => { cancel = () => resolve(null) })
