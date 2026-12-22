@@ -120,17 +120,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         // A delivered Stop lets the child close its bridge and exit on its own, which a slow
         // machine may take a few seconds to do. Wait for that, bounded, before forcing anything.
         let (stopping, forward) = lock.withLock { (stopSent, forwarding) }
-        if stopping, let forward {
-            let drained = Task { await forward.value }
-            let limit = Task { try? await Task.sleep(for: Self.stopDrain) }
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await drained.value }
-                group.addTask { await limit.value }
-                await group.next()
-                group.cancelAll()
-            }
-            limit.cancel()
-        }
+        if stopping, let forward { await Self.first(forward, orAfter: Self.stopDrain) }
         // The child's own Stop ends the native bridge first. The operator close waits up to the
         // handoff grace for that, then ends the process. A bridge still running is stopped here.
         await duplex.operatorChannel.close()
@@ -140,11 +130,54 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         lock.withLock { nativeClean = clean }
     }
 
+    /// Returns when `task` finishes or `limit` passes, whichever is first. Never waits for both.
+    static func first(_ task: Task<Void, Never>, orAfter limit: Duration) async {
+        let once = OnceResume()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            once.set(continuation)
+            let timer = Task {
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
+            Task {
+                await task.value
+                timer.cancel()
+                once.resume()
+            }
+        }
+    }
+
     private static func isStop(_ line: Data) -> Bool {
         (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["action"] as? String == "stop"
     }
 
     var exitedCleanly: Bool {
         lock.withLock { !failed && nativeClean } && duplex.exitedCleanly
+    }
+}
+
+/// Resumes one continuation at most once.
+final class OnceResume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var done = false
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) {
+        let resumeNow = lock.withLock { () -> Bool in
+            if done { return true }
+            self.continuation = continuation
+            return false
+        }
+        if resumeNow { continuation.resume() }
+    }
+
+    func resume() {
+        let pending: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard !done else { return nil }
+            done = true
+            defer { continuation = nil }
+            return continuation
+        }
+        pending?.resume()
     }
 }

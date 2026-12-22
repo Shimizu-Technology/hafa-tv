@@ -456,6 +456,8 @@ struct NativeBridgeHostUnitTests {
         #expect(await eventually { channel.exitedCleanly })
         #expect(try channel.decodedSent().last?["op"] as? String == "sessionEnded")
         #expect(await !coordinator.isConnected)
+        // A refusal survives the cancel, so the owner offers Forget.
+        #expect(await host.ending == (result == .pairingRejected ? .pairingRejected : .stopped))
         await host.stop()
     }
 
@@ -493,6 +495,12 @@ struct NativeBridgeHostUnitTests {
         #expect(store.isBlocked(bridgeAlpha) == (mode == "rejected"))
         #expect(await !coordinator.isConnected)
         #expect(await peer.reads.count == 1)
+        let expected: NativeBridgeEnd = switch mode {
+        case "rejected": .pairingRejected
+        case "cancelled": .stopped
+        default: .failed
+        }
+        #expect(await host.ending == expected)
         await host.stop()
     }
 
@@ -509,6 +517,25 @@ struct NativeBridgeHostUnitTests {
         channel.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"att-a","app":"YouTube","ttlMs":10000}"#)
         #expect(await eventually { channel.sent.count == 3 })
         #expect(await host.refusals == [.alreadyOpen])
+        #expect(await peer.dispatchedLaunches.isEmpty)
+        await host.stop()
+    }
+
+    /// A recorded slot at another address is forwarded as a reading but never becomes a baseline.
+    @Test func otherAddressReadingIsNeverABaseline() async throws {
+        let peer = BridgePeer(reads: [.reading(.app(VizioAppIdentifier.otherAddress))], launches: [.acceptedByTV])
+        let coordinator = try await connectedCoordinator(peer: peer, store: BridgeStore())
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(
+            coordinator: coordinator, target: bridgeAlpha, registry: bridgeRegistry, generation: 1, channel: channel
+        )
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"att-a","ttlMs":10000}"#)
+        #expect(await eventually { channel.sent.count == 2 })
+        #expect(String(decoding: channel.sent[1], as: UTF8.self).contains("hafa-tv-other-address"))
+        channel.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"att-a","app":"YouTube","ttlMs":10000}"#)
+        #expect(await eventually { channel.sent.count == 3 })
+        #expect(await host.refusals == [.missingBaseline])
         #expect(await peer.dispatchedLaunches.isEmpty)
         await host.stop()
     }

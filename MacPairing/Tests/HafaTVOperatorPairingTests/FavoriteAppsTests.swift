@@ -151,6 +151,31 @@ struct FavoriteAppsTests {
         #expect(try Data(contentsOf: source.file) == saved)
     }
 
+    /// An extended ACL can grant access the mode bits do not show, so any entry on the file or
+    /// its folder makes the file untrusted and never overwritten.
+    @Test(arguments: [false, true])
+    func extendedAccessIsNeverTrusted(onFolder: Bool) throws {
+        let dir = try scratch()
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        let folderPath = source.file.deletingLastPathComponent().path
+        let target = onFolder ? folderPath : source.file.path
+        defer {
+            _ = try? chmod(["-N", target])
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try source.save(.youtube, as: try VizioAppIdentifier(appID: "synthetic-1", namespace: 5),
+                        target: tvA, firmware: "synthetic-fw")
+        let saved = try Data(contentsOf: source.file)
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw").count == 1)
+        try #require(try chmod(["+a", "everyone allow read", target]) == 0)
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw").isEmpty)
+        #expect(throws: PairingFailure.self) {
+            try source.save(.netflix, as: try VizioAppIdentifier(appID: "synthetic-2", namespace: 3),
+                            target: tvA, firmware: "synthetic-fw")
+        }
+        #expect(try Data(contentsOf: source.file) == saved)
+    }
+
     @Test func outcomesNeverShowIdentifiers() {
         for outcome in [FavoriteRecordOutcome.recorded("YouTube", address: true), .recorded("Hulu", address: false),
                         .noApp, .launcher, .unreadable, .sameAs("Netflix"), .readFailed, .pairingEnded, .saveFailed] {
@@ -159,4 +184,13 @@ struct FavoriteAppsTests {
             #expect(!text.contains("synthetic"))
         }
     }
+}
+
+private func chmod(_ arguments: [String]) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+    process.arguments = arguments
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
 }

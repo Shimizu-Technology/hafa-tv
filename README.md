@@ -211,7 +211,8 @@ matches the launcher's web runtime or another app stays off. Saved apps take eff
 **Stop and disconnect**, then Search and Check this TV again. Approve the TV only after recording.
 The Mac trusts the file only when this account owns it and its folder, nobody else can read or
 write the file and nobody else can write the folder. A file that fails those checks, cannot be
-read or is a link is left untouched and no app opens; fix its permissions or move it aside first.
+read, is a link or carries an extended ACL is left untouched. Every recorded app stays off until its
+permissions are fixed or it is moved aside; the launcher page and Jellyfin are unaffected.
 
 Each Hafa TV tile still needs a signed choice after Match. The Mac reads the current app, opens
 the recorded app once and requires the TV to report it within ten seconds. Nothing is retried.

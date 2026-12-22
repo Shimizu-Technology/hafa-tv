@@ -666,6 +666,9 @@ package actor NativeBridgeHost {
         deadline: ContinuousClock.Instant,
         read: CurrentAppRead
     ) async {
+        // A refusal is kept even when Stop or a cancel already ended this operation: the
+        // coordinator has blocked the credential, so the owner must offer Forget.
+        if read == .pairingRejected || read == .failed(.forgetRequired) { noteRejection() }
         guard state == .running, active?.seq == seq else { return }
         let cancelled = active?.task.isCancelled == true
         active = nil
@@ -679,7 +682,6 @@ package actor NativeBridgeHost {
         if expired {
             if baseline?.attempt == attempt { baseline = nil }
             let status: NativeBridgeCurrentStatus = read == .pairingRejected ? .pairingRejected : .failed
-            if read == .pairingRejected { rejected = true }
             sendControl(.currentResult(seq: seq, generation: generation, status: status, ended: ended))
             if ended { await beginShutdown(reason: .sessionEnded) }
             return
@@ -687,8 +689,11 @@ package actor NativeBridgeHost {
 
         switch read {
         case .reading(.app(let id)):
-            if !launchedAttempts.contains(attempt) {
+            // Every recorded slot at another address reads alike, so it is never a baseline.
+            if !launchedAttempts.contains(attempt), id != VizioAppIdentifier.otherAddress {
                 baseline = Baseline(attempt: attempt, observed: id, expiresAt: deadline)
+            } else if baseline?.attempt == attempt {
+                baseline = nil
             }
             sendControl(.currentResult(seq: seq, generation: generation, status: .app(id), ended: false))
         case .reading(.none):
@@ -703,7 +708,6 @@ package actor NativeBridgeHost {
             if ended { await beginShutdown(reason: .sessionEnded) }
         case .pairingRejected:
             baseline = nil
-            rejected = true
             sendControl(.currentResult(seq: seq, generation: generation, status: .pairingRejected, ended: true))
             await beginShutdown(reason: .sessionEnded)
         }
@@ -714,6 +718,7 @@ package actor NativeBridgeHost {
         deadline: ContinuousClock.Instant,
         result: LauncherDispatch
     ) async {
+        if result == .pairingRejected || result == .notSent(.forgetRequired) { noteRejection() }
         guard state == .running, active?.seq == seq else { return }
         let cancelled = active?.task.isCancelled == true
         active = nil
@@ -738,7 +743,6 @@ package actor NativeBridgeHost {
         case .pairingRejected:
             status = .pairingRejected
             ended = true
-            rejected = true
         }
 
         sendControl(.launchResult(seq: seq, generation: generation, status: status, ended: ended))
@@ -787,6 +791,9 @@ package actor NativeBridgeHost {
         let connection = connection
         let task = Task { [weak self] in
             if let connection { await coordinator.stop(connection: connection) }
+            // The coordinator bounds the pending operation. Let its result land, so a refusal
+            // it reported is part of how this bridge ended.
+            await pending?.task.value
             // The coordinator bounds cancellation. A late callback has no active sequence.
             if case .childStop(let seq) = reason {
                 await self?.sendControl(.stopped(seq: seq, generation: generation))
@@ -796,6 +803,11 @@ package actor NativeBridgeHost {
         }
         shutdownTask = task
         await task.value
+    }
+
+    private func noteRejection() {
+        rejected = true
+        if ending != nil { ending = .pairingRejected }
     }
 
     private func finishShutdown() {

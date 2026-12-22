@@ -125,11 +125,11 @@ The Swift state machine drives a Node child over private pipes. An in-memory
 TV signs choices on the served grid. The test confirms Jellyfin separately
 and requires six changed readbacks. The driver and frontend are synthetic.
 
-Only the test enables the supervised favorites mode. A native choice blocks
+Outside the tests, only the separately signed Hafa TV app enables the supervised favorites mode. A native choice blocks
 Relaunch during verification. A verified switch, an app already open and
 a request never sent have distinct results. Uncertain openings still require
-the original TV's warning to be resolved. Only the separately signed Hafa TV app
-(`build-operator.sh --favorites`) enables this mode, through `FavoritesHost`. It starts the native
+the original TV's warning to be resolved. That app (`build-operator.sh --favorites`) runs it
+through `FavoritesHost`, which starts the native
 bridge for the verified TV before opening the operator channel. Run
 `swift test --filter packagedFavorites` with `HAFATV_E2E_NODE` set.
 

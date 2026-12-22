@@ -1037,6 +1037,21 @@ struct SevenDuplexEndToEndTests {
     }
 }
 
+/// close() waits for the child after a Stop for whichever comes first: its exit or the limit.
+@Test(.timeLimit(.minutes(1)))
+func favoritesStopWaitIsBoundedEitherWay() async {
+    let quick = Task<Void, Never> {}
+    var started = ContinuousClock.now
+    await FavoritesHost.first(quick, orAfter: .seconds(30))
+    #expect(ContinuousClock.now - started < .seconds(5))
+
+    let stalled = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+    defer { stalled.cancel() }
+    started = ContinuousClock.now
+    await FavoritesHost.first(stalled, orAfter: .milliseconds(100))
+    #expect(ContinuousClock.now - started < .seconds(5))
+}
+
 /// Collects a favorites host's bridge ends.
 private final class EndRecorder: @unchecked Sendable {
     private let lock = NSLock()

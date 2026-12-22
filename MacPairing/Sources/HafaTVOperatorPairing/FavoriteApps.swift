@@ -156,7 +156,8 @@ package struct FavoriteAppsSource: Sendable {
                                                 attributes: [.posixPermissions: 0o700])
         // Never write into a folder someone else owns or can write.
         var folder = stat()
-        guard lstat(directory.path, &folder) == 0, Self.safeFolder(folder) else {
+        guard lstat(directory.path, &folder) == 0, Self.safeFolder(folder),
+              Self.noExtendedAccess(acl_get_link_np(directory.path, ACL_TYPE_EXTENDED)) else {
             throw PairingFailure.storageUnavailable
         }
         let temporary = directory.appendingPathComponent(".Apps.\(UUID().uuidString).json")
@@ -185,14 +186,17 @@ package struct FavoriteAppsSource: Sendable {
         let directory = file.deletingLastPathComponent().path
         var folder = stat()
         if lstat(directory, &folder) != 0 { return errno == ENOENT ? .missing : .failed }
-        guard Self.safeFolder(folder) else { return .failed }
+        guard Self.safeFolder(folder), Self.noExtendedAccess(acl_get_link_np(directory, ACL_TYPE_EXTENDED)) else {
+            return .failed
+        }
         let descriptor = open(file.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if descriptor < 0 { return errno == ENOENT ? .missing : .failed }
         defer { close(descriptor) }
         var status = stat()
         guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG,
               status.st_uid == geteuid(), (status.st_mode & 0o077) == 0,
-              status.st_size <= Self.fileLimit else { return .failed }
+              status.st_size <= Self.fileLimit,
+              Self.noExtendedAccess(acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED)) else { return .failed }
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
@@ -202,6 +206,15 @@ package struct FavoriteAppsSource: Sendable {
             data.append(contentsOf: buffer[0..<count])
         }
         return .data(data)
+    }
+
+    /// True only when there is no extended ACL entry, which could grant access the mode bits
+    /// do not show. Any entry at all, or an unreadable ACL, fails.
+    static func noExtendedAccess(_ acl: acl_t?) -> Bool {
+        guard let acl else { return errno == ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        return acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) != 0
     }
 
     /// A real folder owned by this account that no one else can write.
