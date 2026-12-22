@@ -83,7 +83,11 @@ package struct FavoriteAppsSource: Sendable {
     /// Nil only when the TV reported no usable firmware. Without it no app can be read or opened.
     package func context(for candidate: PairingCandidate) -> FavoriteAppsContext? {
         guard let firmware = candidate.firmware else { return nil }
-        return Self.context(target: candidate.target, firmware: firmware, data: try? read())
+        switch load() {
+        case .missing: return Self.context(target: candidate.target, firmware: firmware, data: nil)
+        case .data(let data): return Self.context(target: candidate.target, firmware: firmware, data: data)
+        case .failed: return Self.context(target: candidate.target, firmware: firmware, data: Data("unreadable".utf8))
+        }
     }
 
     package static func context(target: Target, firmware: String, data: Data?) -> FavoriteAppsContext? {
@@ -102,7 +106,11 @@ package struct FavoriteAppsSource: Sendable {
         } else {
             status = .empty
         }
-        // Add apps one at a time in the fixed order, so a colliding entry only turns itself off.
+        // Apps that share a slot are ambiguous: every claimant stays off. Then add the rest one
+        // at a time, so an entry the registry refuses (for example the runtime's slot) turns only itself off.
+        var claims: [VizioAppIdentifier.Slot: Int] = [:]
+        for identifier in apps.values { claims[identifier.slot, default: 0] += 1 }
+        apps = apps.filter { claims[$0.value.slot] == 1 }
         var mappings: [NativeApp: VerifiedNativeAppMapping] = [:]
         var registry = try? VerifiedNativeAppRegistry(target: target, firmware: firmware, runtime: runtime, mappings: [:])
         for app in NativeApp.allCases {
@@ -123,7 +131,7 @@ package struct FavoriteAppsSource: Sendable {
 
     /// The apps already saved for this TV and firmware.
     package func recorded(target: Target, firmware: String) -> [NativeApp: VizioAppIdentifier] {
-        guard let data = try? read(), let file = Self.parse(data), file.tv == target.appsBinding,
+        guard case .data(let data) = load(), let file = Self.parse(data), file.tv == target.appsBinding,
               file.firmware == firmware else { return [:] }
         return file.apps
     }
@@ -132,8 +140,14 @@ package struct FavoriteAppsSource: Sendable {
     /// different TV or firmware is replaced. Owner-only, written atomically.
     package func save(_ app: NativeApp, as identifier: VizioAppIdentifier, target: Target, firmware: String) throws {
         var apps: [NativeApp: VizioAppIdentifier] = [:]
-        if let data = try? read(), let file = Self.parse(data), file.tv == target.appsBinding, file.firmware == firmware {
-            apps = file.apps
+        switch load() {
+        case .missing: break
+        // A file that cannot be read now is never overwritten. Its recorded apps may still be fine.
+        case .failed: throw PairingFailure.storageUnavailable
+        case .data(let data):
+            if let file = Self.parse(data), file.tv == target.appsBinding, file.firmware == firmware {
+                apps = file.apps
+            }
         }
         apps[app] = identifier
         let data = try Self.encode(tv: target.appsBinding, firmware: firmware, apps: apps)
@@ -152,11 +166,19 @@ package struct FavoriteAppsSource: Sendable {
         }
     }
 
-    private func read() throws -> Data {
-        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true,
-              (values.fileSize ?? .max) <= Self.fileLimit else { throw PairingFailure.storageUnavailable }
-        return try Data(contentsOf: file)
+    enum Loaded {
+        case missing
+        case data(Data)
+        /// Present but unreadable, oversized, not a regular file or a link. Never overwritten.
+        case failed
+    }
+
+    func load() -> Loaded {
+        var status = stat()
+        if lstat(file.path, &status) != 0 { return errno == ENOENT ? .missing : .failed }
+        guard (status.st_mode & S_IFMT) == S_IFREG, status.st_size <= Self.fileLimit,
+              let data = try? Data(contentsOf: file), data.count <= Self.fileLimit else { return .failed }
+        return .data(data)
     }
 
     struct File {

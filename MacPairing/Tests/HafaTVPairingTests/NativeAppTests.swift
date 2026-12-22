@@ -368,8 +368,15 @@ struct NativeAppRegistryTests {
         // The exact address is the app. Another address in the same slot is unknown.
         #expect(registry.canonical(.app(web)) == .app(web))
         let other = try VizioAppIdentifier(appID: "synthetic-web", namespace: 4, message: "https://example.invalid/other")
-        #expect(registry.canonical(.app(other)) == .unknown)
-        #expect(registry.canonical(.app(try VizioAppIdentifier(appID: "synthetic-web", namespace: 4))) == .unknown)
+        #expect(registry.canonical(.app(other)) == .app(VizioAppIdentifier.otherAddress))
+        #expect(registry.canonical(.app(try VizioAppIdentifier(appID: "synthetic-web", namespace: 4))) ==
+            .app(VizioAppIdentifier.otherAddress))
+        #expect(VizioAppIdentifier.otherAddress.slot != web.slot)
+        let reserved = VizioAppIdentifier.otherAddress
+        #expect(throws: PairingFailure.self) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: "synthetic-fw", runtime: [launcherRuntime],
+                mappings: [.hulu: try VerifiedNativeAppMapping(firmware: "synthetic-fw", launch: reserved, readback: [reserved])])
+        }
         // The launcher runtime is the runtime whatever page it shows.
         let page = try VizioAppIdentifier(appID: "17", namespace: 4, message: "https://launcher.example.test:8754/")
         #expect(registry.canonical(.app(page)) == .app(launcherRuntime))

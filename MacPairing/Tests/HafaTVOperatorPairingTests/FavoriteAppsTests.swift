@@ -59,7 +59,7 @@ struct FavoriteAppsTests {
         #expect(context.registry.target == tvA)
     }
 
-    @Test func aCollidingAppTurnsOnlyItselfOff() throws {
+    @Test func everyAppSharingASlotStaysOff() throws {
         let tv = tvA.appsBinding
         let json = """
         {"v":1,"tv":"\(tv)","firmware":"synthetic-fw","apps":{
@@ -69,7 +69,7 @@ struct FavoriteAppsTests {
         "Spotify":{"appId":"synthetic-3","namespace":4}}}
         """
         let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: Data(json.utf8)))
-        #expect(context.recorded == [.youtube, .spotify])
+        #expect(context.recorded == [.spotify])
     }
 
     @Test(arguments: [
@@ -99,6 +99,31 @@ struct FavoriteAppsTests {
         try FileManager.default.moveItem(at: source.file, to: real)
         try FileManager.default.createSymbolicLink(at: source.file, withDestinationURL: real)
         #expect(source.recorded(target: tvA, firmware: "synthetic-fw").isEmpty)
+        // A file that cannot be read is never replaced, so its other apps are not lost.
+        #expect(throws: PairingFailure.self) {
+            try source.save(.netflix, as: try VizioAppIdentifier(appID: "synthetic-2", namespace: 3),
+                            target: tvA, firmware: "synthetic-fw")
+        }
+        #expect(FavoriteAppsSource.parse(try Data(contentsOf: real))?.apps.keys.contains(.youtube) == true)
+    }
+
+    @Test func anUnreadableFileIsKeptAndTreatedAsInvalid() throws {
+        let dir = try scratch()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        try source.save(.youtube, as: try VizioAppIdentifier(appID: "synthetic-1", namespace: 5),
+                        target: tvA, firmware: "synthetic-fw")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: source.file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.file.path) }
+        #expect(throws: PairingFailure.self) {
+            try source.save(.netflix, as: try VizioAppIdentifier(appID: "synthetic-2", namespace: 3),
+                            target: tvA, firmware: "synthetic-fw")
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.file.path)
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw").keys.sorted { $0.rawValue < $1.rawValue } == [.youtube])
     }
 
     @Test func outcomesNeverShowIdentifiers() {

@@ -29,6 +29,11 @@ package struct VizioAppIdentifier: Hashable, Sendable, PrivateValue {
         self.message = message
     }
 
+    /// Reported to Node for a registered app's slot showing a different address. It is a positive
+    /// observation of some other app, so a launch in progress ends unconfirmed, never verified.
+    /// Reserved: no runtime or mapping may use this slot.
+    package static let otherAddress = try! VizioAppIdentifier(appID: "hafa-tv-other-address", namespace: 99)
+
     /// The same app slot without its address. Two identifiers in one slot cannot be told apart in Node.
     package var slot: Slot { Slot(appID: appID, namespace: namespace) }
 
@@ -102,7 +107,11 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
         guard Set(runtime.map(\.slot)).count == runtime.count, runtime.allSatisfy({ $0.message == nil }) else {
             throw PairingFailure.unavailable
         }
+        guard !runtime.contains(where: { $0.slot == VizioAppIdentifier.otherAddress.slot }) else {
+            throw PairingFailure.unavailable
+        }
         var reserved = Set(runtime.map(\.slot))
+        reserved.insert(VizioAppIdentifier.otherAddress.slot)
         if let fixedRuntime = try? VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace) {
             reserved.insert(fixedRuntime.slot)
         }
@@ -148,8 +157,9 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
     }
 
     /// The reading Node may compare. The launcher's web runtime is the runtime whatever page it
-    /// shows. A registered app's slot counts only with exactly its recorded address, otherwise
-    /// the reading is unknown. Any other app is reported without its address.
+    /// shows. A registered app's slot counts only with exactly its recorded address. Any other
+    /// address in that slot is reported as `otherAddress`, a distinct app, so it can never verify
+    /// a launch. Any other app is reported without its address.
     package func canonical(_ reading: CurrentAppReading) -> CurrentAppReading {
         guard case .app(let observed) = reading else { return reading }
         if let runtime = runtime.first(where: { $0.slot == observed.slot }) { return .app(runtime) }
@@ -159,7 +169,7 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
         }
         for mapping in mappings.values {
             if let readback = mapping.readback.first(where: { $0.slot == observed.slot }) {
-                return readback == observed ? .app(readback) : .unknown
+                return .app(readback == observed ? readback : VizioAppIdentifier.otherAddress)
             }
         }
         guard let plain = try? VizioAppIdentifier(appID: observed.appID, namespace: observed.namespace) else {

@@ -58,7 +58,7 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
   const startup = new AbortController()
   const duplex = createDuplexPipe({ input, output })
   const operatorIn = duplex.operator.input, operatorOut = duplex.operator.output
-  let session = null, bridge = null, code = 0, early = '', listenerFailed = false, quitting = false, finish
+  let session = null, bridge = null, bridgeFailed = false, code = 0, early = '', listenerFailed = false, quitting = false, finish
   const done = new Promise(resolve => { finish = resolve })
 
   function abort(value) {
@@ -108,7 +108,7 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
     if (operatorOut.writable && !operatorOut.destroyed) {
       operatorOut.end(JSON.stringify({ revision: 1, state: 'ended' }) + '\n')
     }
-    release().then(ok => finish(clean && ok ? code : 1), () => finish(1))
+    release().then(ok => finish(clean && ok && !bridgeFailed ? code : 1), () => finish(1))
   }
 
   function run(trial, shutdown = quiet) {
@@ -119,7 +119,7 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
     operatorIn.resume()
     session.done.then(async result => {
       const clean = await release().catch(() => false)
-      finish(result || listenerFailed || !clean ? 1 : 0)
+      finish(result || listenerFailed || bridgeFailed || !clean ? 1 : 0)
     })
   }
   const failed = (clean = true) => startup.signal.aborted ? quit(clean) : run(unavailable(clean))
@@ -134,7 +134,11 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
     try {
       bridge = await createNativeBridge({ input: duplex.native.input, output: duplex.native.output,
         expectedBinding: binding, now, handshakeTimeoutMs })
-    } catch { return failed() }
+    } catch {
+      // A missing or mismatched ready line is a protocol failure. The exit code says so.
+      bridgeFailed = true
+      return failed()
+    }
     if (startup.signal.aborted) return quit()
 
     const observedVersion = await bounded(fetchVersion, jellyfin, startup.signal, limit)

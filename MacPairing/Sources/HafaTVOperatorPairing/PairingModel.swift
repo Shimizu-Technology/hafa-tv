@@ -177,6 +177,7 @@ public final class PairingModel: ObservableObject {
     }
 
     private func verified() {
+        recordOutcome = nil
         step = .verified
         if !presentation.needsApproval, let endpoint = pairedEndpoint { rehearsal = makeSession(endpoint) }
     }
@@ -197,7 +198,7 @@ public final class PairingModel: ObservableObject {
     /// The apps the current verification can open, and what was saved since it began.
     public var favoriteApps: FavoriteAppsSummary? {
         guard presentation == .favorites, step == .verified, let tv = inspected,
-              let adapter = adapter as? VizioPairingAdapter else { return nil }
+              let adapter = adapter as? any FavoriteRecordingAdapter else { return nil }
         return adapter.favoriteSummary(for: tv)
     }
 
@@ -206,7 +207,7 @@ public final class PairingModel: ObservableObject {
     public func record(_ app: String) {
         guard presentation == .favorites, step == .verified, rehearsal == nil, !recording, !confirmingForget,
               let native = NativeApp(rawValue: app), let tv = inspected,
-              let adapter = adapter as? VizioPairingAdapter else { return }
+              let adapter = adapter as? any FavoriteRecordingAdapter else { return }
         recording = true
         recordOutcome = nil
         let generation = generation
@@ -214,8 +215,20 @@ public final class PairingModel: ObservableObject {
             let outcome = await adapter.recordFavorite(native, for: tv)
             guard let self else { return }
             self.recording = false
-            guard self.generation == generation, self.inspected?.id == tv.id else { return }
+            guard self.generation == generation, self.inspected?.id == tv.id, self.step == .verified,
+                  self.rehearsal == nil else { return }
             self.recordOutcome = outcome
+            switch outcome {
+            case .pairingEnded:
+                // The coordinator already closed the connection and blocked the credential.
+                self.step = .needsForget
+                self.notice = .noLongerAccepted
+            case .readFailed:
+                // The connection may have ended. Never leave a disconnected TV looking verified.
+                _ = self.end(notice: .unreachable)
+            default:
+                break
+            }
         }
     }
 
@@ -439,6 +452,7 @@ public final class PairingModel: ObservableObject {
     }
 
     private func reset(step: PairingStep, notice: PairingNotice?) {
+        recordOutcome = nil
         candidates = []
         selection = nil
         inspected = nil

@@ -1002,4 +1002,31 @@ struct SevenDuplexEndToEndTests {
         await host.close()
         #expect(!host.exitedCleanly)
     }
+
+    /// A Stop accepted while the bridge is still starting reaches the child and ends it cleanly.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func packagedFavoritesHostDeliversAStopQueuedDuringStartup() async throws {
+        let node = try #require(duplexNode)
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/seven-duplex.mjs").standardizedFileURL
+        let configuration = HostConfiguration(node: URL(fileURLWithPath: node), script: script,
+                                              environment: ["STOP_ON_BOOT": "immediate"])
+        let (registry, reads) = try buildFullSyntheticRegistry()
+        let store = DuplexStore()
+        let peer = DuplexPeer(registry: registry, reads: reads)
+        let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
+        try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
+        let host = FavoritesHost(configuration: configuration, coordinator: coordinator,
+                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1)
+        let stream = try host.launch()
+        // Before the operator channel exists: queued, not refused.
+        #expect(host.send(Data("{\"action\":\"stop\",\"revision\":0}\n".utf8)))
+        await host.close()
+        var outputs: [HostOutput] = []
+        for await output in stream { outputs.append(output) }
+        #expect(outputs.last == .closed)
+        #expect(host.exitedCleanly)
+        #expect(await peer.dispatchedLaunches.isEmpty)
+    }
 }

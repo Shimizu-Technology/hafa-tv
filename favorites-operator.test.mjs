@@ -58,7 +58,7 @@ function listener(calls, name) {
 
 // The Mac side of the shared pipe: N frames for the paired driver, O frames for the operator.
 async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
-  launch = () => 'accepted' } = {}) {
+  launch = () => 'accepted', afterLaunch = null } = {}) {
   const dir = await scratch(t)
   const calls = [], lines = [], native = []
   let time = 0, tick = null, handler = null, store = null, current = runtime[0], exit = null
@@ -80,11 +80,12 @@ async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = servi
       assert.equal(frame[0], 'N')
       native.push(body)
       if (body.op === 'current') {
+        if (afterLaunch?.length && native.some(message => message.op === 'launch')) current = afterLaunch.shift()
         reply({ op: 'currentResult', seq: body.seq, generation: body.generation, status: 'app',
           appId: current.appId, namespace: current.namespace, ended: false })
       } else if (body.op === 'launch') {
         const result = launch(body.app)
-        if (result === 'accepted') current = readyServices[body.app][0]
+        if (result === 'accepted' && !afterLaunch) current = readyServices[body.app][0]
         reply({ op: 'launchResult', seq: body.seq, generation: body.generation, status: result,
           ended: result !== 'accepted' && result !== 'notSent' })
       } else if (body.op === 'stop') {
@@ -201,6 +202,26 @@ test('a ready line for a different TV never opens a journal or listener', async 
   assert(!f.calls.includes('journal'))
   assert(!f.calls.includes('launcher'))
   f.input.write('O' + JSON.stringify({ action: 'stop', revision: f.last().revision }) + '\n')
+  await until(() => f.exit !== null)
+  assert.equal(f.exit, 1)
+})
+
+test('another app in a recorded slot between launch and readback never verifies the launch', async t => {
+  // The Mac reports a recorded slot showing a different address as this reserved app.
+  const other = { appId: 'hafa-tv-other-address', namespace: 99 }
+  const f = await fixture(t, { afterLaunch: [other, services.YouTube[0], services.YouTube[0], services.YouTube[0]] })
+  await f.started()
+  const page = await activate(f)
+  page.press('ArrowRight')
+  page.press()
+  await until(() => f.native.some(message => message.op === 'launch'))
+  for (let i = 0; i < 200 && f.last().state === 'nativePending'; i++) {
+    f.advance(20)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.notEqual(f.last().state, 'nativeVerified')
+  assert.notEqual(f.last().state, 'nativePending')
+  await f.send('stop')
   await until(() => f.exit !== null)
 })
 

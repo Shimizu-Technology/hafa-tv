@@ -43,9 +43,16 @@ public protocol PairingAdapter: AnyObject {
     func forget(_ tv: InspectedTV) async throws
 }
 
+/// Seven-favorite builds: one read of the open app, saved for a favorite, and a names-only summary.
+@MainActor
+protocol FavoriteRecordingAdapter: PairingAdapter {
+    func recordFavorite(_ app: NativeApp, for tv: InspectedTV) async -> FavoriteRecordOutcome
+    func favoriteSummary(for tv: InspectedTV) -> FavoriteAppsSummary?
+}
+
 /// Production adapter over the existing discovery, candidate and coordinator.
 @MainActor
-public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter {
+public final class VizioPairingAdapter: PairingAdapter, FixedLaunchAdapter, FavoriteRecordingAdapter {
     private let acquire: () throws -> PairingOwnership
     private var owner: PairingOwnership?
     private let discovery: VizioDiscovery
