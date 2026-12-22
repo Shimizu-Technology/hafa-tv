@@ -107,9 +107,9 @@ Run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path Mac
 
 ## Native favorites under development
 
-The package has an optional native app registry. Neither signed operator supplies one. Without it, the transport rejects current-app reads and native launches. A registry is scoped to one verified target and firmware. The firmware reported at identification and validation must agree. Missing or malformed versions leave native controls unavailable without disabling the fixed launcher.
+The package has an optional native app registry. The Stage A and Stage B operators never supply one. The Hafa TV favorites build supplies one built from the apps recorded on this Mac for the verified TV (see the repository README, "Hafa TV app · seven favorites"). Without it, the transport rejects current-app reads and native launches. A registry is scoped to one verified target and firmware. The firmware reported at identification and validation must agree. Missing or malformed versions leave native controls unavailable without disabling the fixed launcher.
 
-The channel accepts only registered service names and encodes a fixed empty message. Current-app readings with a nonempty message cannot prove a transition. The Swift tests use synthetic identities, transport responses and stores. The offline bridge connects the Node trial to the Swift coordinator through private pipes. Its child process launcher lives only in the tests. Neither signed build includes the Node bridge. Production wiring, signed packaging, firmware compatibility, message format and service mappings all need verification before live use.
+The channel accepts only registered service names. It sends the fixed address recorded for that app from this TV's own current-app reading, or an empty message when none was recorded. A reading in a recorded app's slot counts only with exactly its recorded address. Any other address reads as a reserved other app: it never verifies a launch and is never used as a baseline. So does any other app that reports an address, since two such apps can share a slot. The Swift tests use synthetic identities, transport responses and stores. The offline bridge connects the Node trial to the Swift coordinator through private pipes. Only the favorites build packages the Node bridge, as one child over the duplex pipe; Stage A and Stage B never include it. Firmware compatibility and the recorded mappings still need the supervised session on the TV before live use.
 
 From the repository root, run `HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --filter NativeBridge` on macOS with Node 22.13 or later. A disposable home holds each recovery journal. The tests use signed synthetic choices, an in-memory pairing store and a fake TV channel. The seven-tile test runs a simulated browser against the served grid and uses one Mac connection and recovery journal across all seven choices. It checks the Jellyfin handoff separately and expects exactly six native launches with independent readbacks. A smaller registry covers unmapped-service refusal. These tests simulate the initial launcher opening, the operator and the TV. They provide no evidence of physical openings or playback.
 
@@ -125,10 +125,13 @@ The Swift state machine drives a Node child over private pipes. An in-memory
 TV signs choices on the served grid. The test confirms Jellyfin separately
 and requires six changed readbacks. The driver and frontend are synthetic.
 
-Only the test enables the supervised favorites mode. A native choice blocks
+Outside the tests, only the separately signed Hafa TV app enables the supervised favorites mode. A native choice blocks
 Relaunch during verification. A verified switch, an app already open and
 a request never sent have distinct results. Uncertain openings still require
-the original TV's warning to be resolved. No installed app enables this mode.
+the original TV's warning to be resolved. That app (`build-operator.sh --favorites`) runs it
+through `FavoritesHost`, which starts the native
+bridge for the verified TV before opening the operator channel. Run
+`swift test --filter packagedFavorites` with `HAFATV_E2E_NODE` set.
 
 ### One child for operator and driver
 

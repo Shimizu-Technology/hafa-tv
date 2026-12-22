@@ -93,6 +93,7 @@ private actor BridgePeer: NativeAppChannel {
     private var readQueue: [CurrentAppRead]
     private var launchQueue: [LauncherDispatch]
     private var holdRead: Bool
+    private let stubbornRead: Bool
     private var holdLaunchBeforeClaim: Bool
     private var holdLaunchAfterClaim: Bool
     private let delayBeforeClaim: Duration?
@@ -111,6 +112,7 @@ private actor BridgePeer: NativeAppChannel {
         reads: [CurrentAppRead] = [.reading(.app(bridgeStartApp))],
         launches: [LauncherDispatch] = [.acceptedByTV],
         holdRead: Bool = false,
+        stubbornRead: Bool = false,
         holdLaunchBeforeClaim: Bool = false,
         holdLaunchAfterClaim: Bool = false,
         delayBeforeClaim: Duration? = nil,
@@ -121,6 +123,7 @@ private actor BridgePeer: NativeAppChannel {
         self.readQueue = reads
         self.launchQueue = launches
         self.holdRead = holdRead
+        self.stubbornRead = stubbornRead
         self.holdLaunchBeforeClaim = holdLaunchBeforeClaim
         self.holdLaunchAfterClaim = holdLaunchAfterClaim
         self.delayBeforeClaim = delayBeforeClaim
@@ -150,8 +153,15 @@ private actor BridgePeer: NativeAppChannel {
         if holdRead {
             holdingRead = true
             let end = ContinuousClock.now + .seconds(4)
-            while holdRead, !closed, !Task.isCancelled, ContinuousClock.now < end {
-                try? await Task.sleep(for: .milliseconds(5))
+            // A stubborn read ignores close and cancellation until released or its own limit.
+            while holdRead, stubbornRead || (!closed && !Task.isCancelled), ContinuousClock.now < end {
+                // A cancelled sleep returns at once, so a stubborn hold would spin and starve
+                // the shared pool. Sleep outside this task's cancellation instead.
+                if stubbornRead {
+                    await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value
+                } else {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
             }
             holdingRead = false
             if closed || Task.isCancelled { return onCloseRead }
@@ -456,7 +466,50 @@ struct NativeBridgeHostUnitTests {
         #expect(await eventually { channel.exitedCleanly })
         #expect(try channel.decodedSent().last?["op"] as? String == "sessionEnded")
         #expect(await !coordinator.isConnected)
+        // A refusal survives the cancel, so the owner offers Forget.
+        #expect(await host.ending == (result == .pairingRejected ? .pairingRejected : .stopped))
         await host.stop()
+    }
+
+    /// Shutdown waits only briefly for a pending operation that ignores cancellation.
+    @Test(.timeLimit(.minutes(1)))
+    func shutdownIsBoundedWhenAnOperationIgnoresCancellation() async throws {
+        let peer = BridgePeer(holdRead: true, stubbornRead: true)
+        let coordinator = try await connectedCoordinator(peer: peer)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { await peer.holdingRead })
+        let started = ContinuousClock.now
+        await host.stop()
+        await host.waitUntilStopped()
+        // The peer holds for four seconds. The coordinator and the bridge each wait about one.
+        #expect(ContinuousClock.now - started < .milliseconds(3500))
+        #expect(await host.ending == .stopped)
+        await peer.release()
+    }
+
+    /// A refusal that lands after the bounded shutdown corrects the end the owner already heard.
+    @Test(.timeLimit(.minutes(1)))
+    func lateRefusalAfterShutdownCorrectsTheReportedEnd() async throws {
+        let peer = BridgePeer(holdRead: true, stubbornRead: true, onCloseRead: .pairingRejected)
+        let coordinator = try await connectedCoordinator(peer: peer)
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
+            registry: bridgeRegistry, generation: 1, channel: channel)
+        let ends = BridgeEnds()
+        await host.observeEnd(ends.record)
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"a","ttlMs":10000}"#)
+        try #require(await eventually { await peer.holdingRead })
+        await host.stop()
+        await host.waitUntilStopped()
+        #expect(ends.values == [.stopped])
+        await peer.release()
+        #expect(await eventually { ends.values == [.stopped, .pairingRejected] })
+        #expect(await host.ending == .pairingRejected)
     }
 
     @Test(arguments: ["expired", "cancelled", "rejected"])
@@ -493,6 +546,12 @@ struct NativeBridgeHostUnitTests {
         #expect(store.isBlocked(bridgeAlpha) == (mode == "rejected"))
         #expect(await !coordinator.isConnected)
         #expect(await peer.reads.count == 1)
+        let expected: NativeBridgeEnd = switch mode {
+        case "rejected": .pairingRejected
+        case "cancelled": .stopped
+        default: .failed
+        }
+        #expect(await host.ending == expected)
         await host.stop()
     }
 
@@ -509,6 +568,25 @@ struct NativeBridgeHostUnitTests {
         channel.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"att-a","app":"YouTube","ttlMs":10000}"#)
         #expect(await eventually { channel.sent.count == 3 })
         #expect(await host.refusals == [.alreadyOpen])
+        #expect(await peer.dispatchedLaunches.isEmpty)
+        await host.stop()
+    }
+
+    /// A recorded slot at another address is forwarded as a reading but never becomes a baseline.
+    @Test func otherAddressReadingIsNeverABaseline() async throws {
+        let peer = BridgePeer(reads: [.reading(.app(VizioAppIdentifier.otherAddress))], launches: [.acceptedByTV])
+        let coordinator = try await connectedCoordinator(peer: peer, store: BridgeStore())
+        let channel = FakeBridgeChannel()
+        let host = NativeBridgeHost(
+            coordinator: coordinator, target: bridgeAlpha, registry: bridgeRegistry, generation: 1, channel: channel
+        )
+        try await host.start()
+        channel.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"att-a","ttlMs":10000}"#)
+        #expect(await eventually { channel.sent.count == 2 })
+        #expect(String(decoding: channel.sent[1], as: UTF8.self).contains("hafa-tv-other-address"))
+        channel.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"att-a","app":"YouTube","ttlMs":10000}"#)
+        #expect(await eventually { channel.sent.count == 3 })
+        #expect(await host.refusals == [.missingBaseline])
         #expect(await peer.dispatchedLaunches.isEmpty)
         await host.stop()
     }
@@ -1071,6 +1149,32 @@ private struct NativeBridgeEndToEndTests {
             #expect(await !coordinator.isConnected)
         }
 
+        // 2b. A Stop accepted by the operator revokes dispatch at once, before any bridge stop:
+        // a launch still waiting for its window never leaves the Mac even when the wait ends.
+        try await withBridgeHome("hold-launch-stop") { home in
+            let store = BridgeStore()
+            let peer = BridgePeer(
+                reads: [.reading(.app(bridgeStartApp))],
+                launches: [.acceptedByTV],
+                holdLaunchBeforeClaim: true
+            )
+            let coordinator = try await connectedCoordinator(peer: peer, store: store)
+            let recorder = BridgePipeRecorder(try makeFixtureConfiguration(home: home, binding: bridgeAlpha.recoveryBinding))
+            let host = NativeBridgeHost(
+                coordinator: coordinator, target: bridgeAlpha, registry: bridgeRegistry, generation: 1, channel: recorder
+            )
+            try await host.start()
+            try #require(await eventually { await peer.holdingLaunch })
+            host.gate.revoke()
+            await peer.release()
+            try #require(await eventually { await !peer.holdingLaunch })
+            #expect(await peer.dispatchedLaunches.isEmpty)
+            await host.stop()
+            await host.waitUntilStopped()
+            #expect(await peer.dispatchedLaunches.isEmpty)
+            #expect(try readUnresolvedWarning(in: home) == nil)
+        }
+
         // 3. Parent stop during held launch AFTER window.claim() -> uncertain dispatch, warning persisted.
         try await withBridgeHome("hold-launch-stop") { home in
             let store = BridgeStore()
@@ -1331,4 +1435,11 @@ final class NativeBridgeProcess: NativeBridgeChannel, @unchecked Sendable {
         }
         return true
     }
+}
+
+private final class BridgeEnds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ends: [NativeBridgeEnd] = []
+    var values: [NativeBridgeEnd] { lock.withLock { ends } }
+    func record(_ end: NativeBridgeEnd) { lock.withLock { ends.append(end) } }
 }

@@ -36,6 +36,14 @@ public struct Target: Equatable, Sendable, PrivateValue {
         SHA256.hash(data: Data("vizio:\(stableID)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Names this TV in the private favorite apps file. Opaque and domain-separated: never the
+    /// identity, the Keychain account or the recovery binding. A changed certificate changes it.
+    package var appsBinding: String {
+        let leaf = leafSHA256.map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data("hafa-tv.favorite-apps.v1\u{0}vizio\u{0}\(stableID)\u{0}\(leaf)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Ties an unresolved supervised launch to this TV across address changes, Forget and restart.
     /// Opaque and domain-separated: never the identity itself and never equal to the Keychain account.
     /// The NUL separators cannot occur in a stable ID.

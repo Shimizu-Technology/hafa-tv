@@ -2,7 +2,7 @@
 import { recovery } from './recovery.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ORDER, favorites, observe, currentKey, recoveryTiles } from './destination.mjs'
+import { ORDER, favorites, observe, currentKey, baselineKey, OTHER_ADDRESS, recoveryTiles } from './destination.mjs'
 
 const fw = 'synthetic-fw-1'
 const mapped = mappings => favorites(mappings, fw)
@@ -85,6 +85,30 @@ test('only a known transition verifies an enabled native favorite', async () => 
   assert.equal(m.dispatch(choice, currentKey(reading(web.appId, web.namespace))).target, 'YouTube')
   assert.equal(m.observe(choice, currentKey('invalid')), null)
   assert.equal(m.observe(choice, currentKey(reading('read-a'))).outcome, 'verified')
+})
+
+test('a recorded slot at another address is never a baseline but still breaks a later readback', async () => {
+  const other = reading(OTHER_ADDRESS.appId, OTHER_ADDRESS.namespace)
+  assert.equal(baselineKey(other), null)
+  assert.equal(baselineKey(reading(web.appId, web.namespace)), currentKey(reading(web.appId, web.namespace)))
+  const chosen = async () => {
+    const m = recovery({ store: { load: async () => null, save: async () => {} },
+      now: () => 0, tiles: recoveryTiles(full()) })
+    await m.load()
+    const start = (await m.start()).attempt
+    m.dispatch(start)
+    m.ready(start)
+    return { m, choice: (await m.choose(start, 'YouTube')).attempt }
+  }
+  // Two different mismatches would read alike; the first never becomes the baseline.
+  const first = await chosen()
+  assert.equal(first.m.dispatch(first.choice, baselineKey(other)), null)
+  assert.equal(first.m.outcomes().at(-1).outcome, 'not-sent')
+  // As an intervening reading it still ends the attempt unconfirmed.
+  const { m, choice: second } = await chosen()
+  assert.equal(m.dispatch(second, baselineKey(reading(web.appId, web.namespace))).target, 'YouTube')
+  assert.equal(m.observe(second, currentKey(other)).outcome, 'unconfirmed')
+  assert.equal(m.observe(second, currentKey(reading('read-a'))), null)
 })
 
 test('missing or changed observed firmware disables even internally consistent mappings', () => {

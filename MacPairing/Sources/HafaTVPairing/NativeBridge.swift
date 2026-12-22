@@ -11,6 +11,8 @@ package enum NativeBridgeLimits {
     package static let maxSequence = 9_007_199_254_740_991
     /// Maximum per-request deadline window in milliseconds (10 seconds per spec.md).
     package static let maxTTLMs = 10_000
+    /// How long shutdown waits for a pending operation's result after the coordinator stopped.
+    package static let pendingResultGrace = Duration.seconds(1)
     /// Maximum distinct native launch attempts permitted in one bridge session.
     package static let maxAttemptsPerSession = 256
 }
@@ -37,6 +39,47 @@ package enum NativeBridgeRefusal: Equatable, Sendable {
     case missingBaseline
     case staleBaseline
     case attemptLimit
+    case revoked
+}
+
+/// How a native bridge session ended, for the pairing owner. Every end disconnects the coordinator.
+package enum NativeBridgeEnd: Equatable, Sendable {
+    /// The operator or the child stopped it.
+    case stopped
+    /// The TV refused the saved pairing. Forget is required.
+    case pairingRejected
+    /// Startup, the connection, a timeout, the child or the protocol failed.
+    case failed
+}
+
+/// Dispatch authority the operator can withdraw synchronously, from any thread, the moment a
+/// Stop is accepted. A launch still waiting to claim its window then never leaves the Mac.
+package final class NativeDispatchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revoked = false
+    private var window: LaunchWindow?
+
+    package init() {}
+
+    package var isRevoked: Bool { lock.withLock { revoked } }
+
+    package func revoke() {
+        let pending: LaunchWindow? = lock.withLock {
+            revoked = true
+            defer { window = nil }
+            return window
+        }
+        _ = pending?.cancelBeforeSend()
+    }
+
+    /// Holds the window for revocation. False once revoked: the launch must not start.
+    func admit(_ launch: LaunchWindow) -> Bool {
+        lock.withLock {
+            guard !revoked else { return false }
+            window = launch
+            return true
+        }
+    }
 }
 
 /// Strictly allowlisted requests sent from the Node child to Swift over stdout.
@@ -402,6 +445,8 @@ package actor NativeBridgeHost {
     private let generation: Int
     private let channel: any NativeBridgeChannel
     private let now: @Sendable () -> ContinuousClock.Instant
+    /// Revoke this when Stop is accepted, before the child's own Stop reaches the bridge.
+    package nonisolated let gate = NativeDispatchGate()
 
     package private(set) var state: State = .idle
     package private(set) var violation: NativeBridgeViolation?
@@ -410,6 +455,10 @@ package actor NativeBridgeHost {
     package private(set) var launchRequests = 0
     package private(set) var cancelledBeforeSend = 0
     package private(set) var completedCleanly = false
+    /// Set when shutdown begins. Nil while the bridge has not ended.
+    package private(set) var ending: NativeBridgeEnd?
+    private var rejected = false
+    private var endObserver: (@Sendable (NativeBridgeEnd) -> Void)?
 
     private var lastSeq = 0
     private var baseline: Baseline?
@@ -563,11 +612,16 @@ package actor NativeBridgeHost {
             let requested = Duration.milliseconds(ttlMs)
             let effectiveTTL = min(requested, remainingBaseline)
             let opDeadline = currentTime + effectiveTTL
+            let window = LaunchWindow(deadline: ContinuousClock.now + effectiveTTL)
             // One-use dispatch window: consume the baseline and record the attempt before any await.
             baseline = nil
+            guard gate.admit(window) else {
+                refusals.append(.revoked)
+                sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+                return
+            }
             launchedAttempts.insert(attempt)
             launchRequests += 1
-            let window = LaunchWindow(deadline: ContinuousClock.now + effectiveTTL)
             let coordinator = coordinator
             let target = target
             let firmware = registry.firmware
@@ -615,6 +669,9 @@ package actor NativeBridgeHost {
         deadline: ContinuousClock.Instant,
         read: CurrentAppRead
     ) async {
+        // A refusal is kept even when Stop or a cancel already ended this operation: the
+        // coordinator has blocked the credential, so the owner must offer Forget.
+        if read == .pairingRejected || read == .failed(.forgetRequired) { noteRejection() }
         guard state == .running, active?.seq == seq else { return }
         let cancelled = active?.task.isCancelled == true
         active = nil
@@ -635,8 +692,11 @@ package actor NativeBridgeHost {
 
         switch read {
         case .reading(.app(let id)):
-            if !launchedAttempts.contains(attempt) {
+            // Every recorded slot at another address reads alike, so it is never a baseline.
+            if !launchedAttempts.contains(attempt), id != VizioAppIdentifier.otherAddress {
                 baseline = Baseline(attempt: attempt, observed: id, expiresAt: deadline)
+            } else if baseline?.attempt == attempt {
+                baseline = nil
             }
             sendControl(.currentResult(seq: seq, generation: generation, status: .app(id), ended: false))
         case .reading(.none):
@@ -661,6 +721,7 @@ package actor NativeBridgeHost {
         deadline: ContinuousClock.Instant,
         result: LauncherDispatch
     ) async {
+        if result == .pairingRejected || result == .notSent(.forgetRequired) { noteRejection() }
         guard state == .running, active?.seq == seq else { return }
         let cancelled = active?.task.isCancelled == true
         active = nil
@@ -704,6 +765,11 @@ package actor NativeBridgeHost {
         state = .stopped
         baseline = nil
         if case .violation(let v) = reason { violation = v }
+        ending = switch reason {
+        case _ where rejected: .pairingRejected
+        case .parentStop, .childStop: .stopped
+        default: .failed
+        }
 
         var sentTerminalResult = false
         let pending = active
@@ -728,6 +794,9 @@ package actor NativeBridgeHost {
         let connection = connection
         let task = Task { [weak self] in
             if let connection { await coordinator.stop(connection: connection) }
+            // Let a pending operation's result land, so a refusal it reported is part of how
+            // this bridge ended. Bounded: an operation that ignores cancellation is left behind.
+            if let pending { await firstOf(pending.task, orAfter: NativeBridgeLimits.pendingResultGrace) }
             // The coordinator bounds cancellation. A late callback has no active sequence.
             if case .childStop(let seq) = reason {
                 await self?.sendControl(.stopped(seq: seq, generation: generation))
@@ -739,11 +808,26 @@ package actor NativeBridgeHost {
         await task.value
     }
 
+    private func noteRejection() {
+        rejected = true
+        guard let current = ending, current != .pairingRejected else { return }
+        ending = .pairingRejected
+        // A refusal that lands after the owner heard the end corrects it.
+        if shutdownComplete { endObserver?(.pairingRejected) }
+    }
+
+    /// Called once when the bridge ends, and again if a late refusal changes how it ended.
+    /// Set before start().
+    package func observeEnd(_ observer: @escaping @Sendable (NativeBridgeEnd) -> Void) {
+        endObserver = observer
+    }
+
     private func finishShutdown() {
         completedCleanly = violation == nil && channel.exitedCleanly
         readerTask?.cancel()
         readerTask = nil
         shutdownComplete = true
+        endObserver?(ending ?? .failed)
         let waiters = stopWaiters
         stopWaiters.removeAll()
         for waiter in waiters { waiter.resume() }

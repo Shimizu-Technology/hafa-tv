@@ -318,7 +318,7 @@ private func buildFullSyntheticRegistry() throws -> (VerifiedNativeAppRegistry, 
 // MARK: - Always-On Adapter & LineReader Unit Tests (No Node Required)
 
 struct SevenDuplexAdapterUnitTests {
-    @Test(arguments: HostEntry.allCases) @MainActor
+    @Test(arguments: HostEntry.allCases.filter { $0 != .favorites }) @MainActor
     func favoritesRejectsPackagedHosts(_ entry: HostEntry) {
         let config = HostConfiguration(node: URL(fileURLWithPath: "/synthetic/node"),
                                        script: URL(fileURLWithPath: "/synthetic/" + entry.rawValue),
@@ -911,4 +911,151 @@ struct SevenDuplexEndToEndTests {
         #expect(verified == Tile.allCases)
         try await run.checkCompletion()
     }
+
+    /// The packaged path: FavoritesHost starts the bridge before the operator channel, and the
+    /// operator session drives all seven signed choices through one child, then stops cleanly.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func packagedFavoritesHostDrivesAllSevenAndStopsCleanly() async throws {
+        let node = try #require(duplexNode)
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/seven-duplex.mjs").standardizedFileURL
+        let configuration = HostConfiguration(node: URL(fileURLWithPath: node), script: script, environment: [:])
+        let (registry, reads) = try buildFullSyntheticRegistry()
+        let store = DuplexStore()
+        let peer = DuplexPeer(registry: registry, reads: reads)
+        let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
+        try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
+        let context = FavoriteAppsContext(registry: registry, status: .recorded)
+        let clock = DuplexSessionClock()
+        let launchCounter = DuplexLaunchCounter()
+        var hosts: [FavoritesHost] = []
+        let session = OperatorSession(favoritesConfiguration: configuration, open: { configuration in
+            let host = FavoritesHost(configuration: configuration, coordinator: coordinator, context: context,
+                                     generation: hosts.count + 1)
+            hosts.append(host)
+            return host
+        }, now: { clock.now }, launch: {
+            launchCounter.record()
+            return .accepted
+        })
+
+        var verified: [Tile] = []
+        do {
+            session.perform(.start)
+            for (index, expectedTile) in Tile.allCases.enumerated() {
+                let previousRevision = session.machine.event?.revision ?? -1
+                if index > 0 {
+                    try #require(await waitUntil { session.allows(.relaunch) })
+                    session.perform(.relaunch)
+                }
+                try #require(await waitUntil {
+                    launchCounter.calls == index + 1 && session.machine.state == .comparing
+                        && (session.machine.event?.revision ?? -1) > previousRevision
+                })
+                clock.advance(.seconds(1))
+                session.perform(.match)
+                if expectedTile == .jellyfin {
+                    try #require(await waitUntil { session.machine.state == .confirmingJellyfin })
+                    clock.advance(.seconds(1))
+                    session.perform(.confirmJellyfin)
+                    try #require(await waitUntil { session.machine.state == .confirmedJellyfin })
+                } else {
+                    try #require(await waitUntil {
+                        session.machine.state == .nativeVerified && session.machine.event?.tile == expectedTile
+                    })
+                }
+                verified.append(expectedTile)
+            }
+            await session.stop()
+        } catch {
+            await session.stop()
+            throw error
+        }
+        #expect(hosts.count == 1)
+        #expect(verified == Tile.allCases)
+        #expect(session.notice == .stopped)
+        #expect(!session.cleanupFailed)
+        #expect(hosts.first?.exitedCleanly == true)
+        #expect(await peer.dispatchedLaunches.map(\.0) == NativeApp.allCases)
+        #expect(await !coordinator.isConnected)
+        #expect(store.hasCredential(duplexAlpha))
+    }
+
+    /// Without a live native connection the host never opens the operator channel or sends anything.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func packagedFavoritesHostFailsClosedWithoutTheVerifiedConnection() async throws {
+        let node = try #require(duplexNode)
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/seven-duplex.mjs").standardizedFileURL
+        let configuration = HostConfiguration(node: URL(fileURLWithPath: node), script: script, environment: [:])
+        let (registry, _) = try buildFullSyntheticRegistry()
+        // Never paired: no connection for the registry.
+        let coordinator = PairingCoordinator(store: DuplexStore(), launcher: nil, nativeApps: registry)
+        let ends = EndRecorder()
+        let host = FavoritesHost(configuration: configuration, coordinator: coordinator,
+                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1,
+                                 ended: ends.record)
+        var outputs: [HostOutput] = []
+        for await output in try host.launch() { outputs.append(output) }
+        #expect(outputs == [.closed])
+        #expect(ends.values == [.failed])
+        #expect(!host.send(Data("{\"action\":\"start\",\"revision\":0}\n".utf8)))
+        await host.close()
+        #expect(!host.exitedCleanly)
+    }
+
+    /// A Stop accepted while the bridge is still starting reaches the child and ends it cleanly.
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func packagedFavoritesHostDeliversAStopQueuedDuringStartup() async throws {
+        let node = try #require(duplexNode)
+        let script = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/seven-duplex.mjs").standardizedFileURL
+        let configuration = HostConfiguration(node: URL(fileURLWithPath: node), script: script,
+                                              environment: ["STOP_ON_BOOT": "immediate"])
+        let (registry, reads) = try buildFullSyntheticRegistry()
+        let store = DuplexStore()
+        let peer = DuplexPeer(registry: registry, reads: reads)
+        let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
+        try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
+        let ends = EndRecorder()
+        let host = FavoritesHost(configuration: configuration, coordinator: coordinator,
+                                 context: FavoriteAppsContext(registry: registry, status: .recorded), generation: 1,
+                                 ended: ends.record)
+        let stream = try host.launch()
+        // Before the operator channel exists: queued, not refused.
+        #expect(host.send(Data("{\"action\":\"stop\",\"revision\":0}\n".utf8)))
+        await host.close()
+        var outputs: [HostOutput] = []
+        for await output in stream { outputs.append(output) }
+        #expect(outputs.last == .closed)
+        #expect(host.exitedCleanly)
+        #expect(await peer.dispatchedLaunches.isEmpty)
+        #expect(await waitUntil { ends.values == [.stopped] })
+    }
+}
+
+/// close() waits for the child after a Stop for whichever comes first: its exit or the limit.
+@Test(.timeLimit(.minutes(1)))
+func favoritesStopWaitIsBoundedEitherWay() async {
+    let quick = Task<Void, Never> {}
+    var started = ContinuousClock.now
+    await firstOf(quick, orAfter: .seconds(30))
+    #expect(ContinuousClock.now - started < .seconds(5))
+
+    let stalled = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+    defer { stalled.cancel() }
+    started = ContinuousClock.now
+    await firstOf(stalled, orAfter: .milliseconds(100))
+    #expect(ContinuousClock.now - started < .seconds(5))
+}
+
+/// Collects a favorites host's bridge ends.
+private final class EndRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ends: [NativeBridgeEnd] = []
+    var values: [NativeBridgeEnd] { lock.withLock { ends } }
+    func record(_ end: NativeBridgeEnd) { lock.withLock { ends.append(end) } }
 }

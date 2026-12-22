@@ -12,6 +12,12 @@ protocol FixedLaunchAdapter: PairingAdapter {
     func fixedLaunch(for tv: InspectedTV) -> FixedLaunch?
     /// Target.recoveryBinding for the inspected TV, or nil when it is not the current one.
     func recoveryBinding(for tv: InspectedTV) -> String?
+    /// Seven-favorite builds only: the verified TV's coordinator and recorded apps.
+    func favoritesSession(for tv: InspectedTV) -> (PairingCoordinator, FavoriteAppsContext)?
+}
+
+extension FixedLaunchAdapter {
+    func favoritesSession(for tv: InspectedTV) -> (PairingCoordinator, FavoriteAppsContext)? { nil }
 }
 
 extension LauncherDispatch {
@@ -29,13 +35,14 @@ extension LauncherDispatch {
 /// A separately signed paired operator that opens only the fixed HTTPS launcher. Each build
 /// compiles in at most one. Stage A simulates every tile. Stage B adds the approved Jellyfin page.
 enum SignedOperator: Sendable, CaseIterable {
-    case fixedRehearsal, jellyfin
+    case fixedRehearsal, jellyfin, favorites
 
     /// The signed Info.plist boolean that must be true.
     var flagKey: String {
         switch self {
         case .fixedRehearsal: FixedRehearsal.flagKey
         case .jellyfin: JellyfinOperator.flagKey
+        case .favorites: FavoritesOperator.flagKey
         }
     }
 
@@ -44,6 +51,7 @@ enum SignedOperator: Sendable, CaseIterable {
         switch self {
         case .fixedRehearsal: "com.shimizutechnology.hafatv.fixedrehearsal"
         case .jellyfin: "com.shimizutechnology.hafatv.jellyfin"
+        case .favorites: "com.shimizutechnology.hafatv.favorites"
         }
     }
 
@@ -52,6 +60,7 @@ enum SignedOperator: Sendable, CaseIterable {
         switch self {
         case .fixedRehearsal: "fixed-rehearsal"
         case .jellyfin: "jellyfin-operator"
+        case .favorites: "favorites-operator"
         }
     }
 
@@ -59,6 +68,7 @@ enum SignedOperator: Sendable, CaseIterable {
         switch self {
         case .fixedRehearsal: .fixedRehearsal
         case .jellyfin: .jellyfin
+        case .favorites: .favorites
         }
     }
 
@@ -66,6 +76,7 @@ enum SignedOperator: Sendable, CaseIterable {
         switch self {
         case .fixedRehearsal: .fixedRehearsal
         case .jellyfin: .jellyfin
+        case .favorites: .favorites
         }
     }
 
@@ -73,6 +84,7 @@ enum SignedOperator: Sendable, CaseIterable {
         switch self {
         case .fixedRehearsal: .fixedRehearsalUnavailable
         case .jellyfin: .jellyfinUnavailable
+        case .favorites: .favoritesUnavailable
         }
     }
 }
@@ -101,6 +113,9 @@ struct FixedRehearsalSetup: Sendable, PrivateValue {
             settings[key] = value
         }
         if mode == .jellyfin, !JellyfinSettings.valid(settings) { return nil }
+        if mode == .favorites, !JellyfinSettings.valid(settings) || JellyfinSettings.signedOutCheck(settings) {
+            return nil
+        }
         self.launcher = launcher
         self.node = node
         self.script = script
@@ -135,6 +150,12 @@ public enum FixedRehearsal {
         guard let setup else { return unavailable(mode) }
         guard ["/opt/homebrew/bin/node", "/usr/local/bin/node"].contains(setup.node),
               FileManager.default.isExecutableFile(atPath: setup.node) else { return unavailable(mode) }
+        if mode == .favorites {
+            guard let home = setup.settings["HOME"] else { return unavailable(mode) }
+            let apps = FavoriteAppsSource(launcher: setup.launcher,
+                                          file: FavoriteAppsSource.defaultFile(home: URL(fileURLWithPath: home)))
+            return model(setup: setup, adapter: VizioPairingAdapter(favorites: setup.launcher, apps: apps))
+        }
         let coordinator = PairingCoordinator(launcher: setup.launcher)
         return model(setup: setup, adapter: VizioPairingAdapter(coordinator: coordinator))
     }
@@ -203,7 +224,7 @@ public enum FixedRehearsal {
         let owner = SessionLink()
         // Record the result with the model before the session sees the reply. The model
         // ignores results for a session that Stop, Forget or a new verification replaced.
-        let session = OperatorSession(configuration: configuration, open: open, now: now) { [link, owner] in
+        let fixedLaunch: @MainActor @Sendable () async -> LauncherReply = { [link, owner] in
             guard let deadline = owner.session?.machine.deadline else { return .notSent }
             let window = LaunchWindow(deadline: deadline)
             owner.session?.trackPreflight { window.cancelBeforeSend() }
@@ -211,8 +232,46 @@ public enum FixedRehearsal {
             if let session = owner.session { link.model?.launcherReturned(result, from: session) }
             return result.reply
         }
+        let session: OperatorSession
+        if setup.mode == .favorites {
+            // Each Start opens a fresh child bound to this TV's coordinator and recorded apps.
+            guard let (coordinator, apps) = adapter.favoritesSession(for: tv),
+                  apps.registry.target.recoveryBinding == binding else { return OperatorSession(configuration: nil) }
+            let generations = GenerationCounter()
+            session = OperatorSession(favoritesConfiguration: configuration, open: { configuration in
+                FavoritesHost(configuration: configuration, coordinator: coordinator, context: apps,
+                              generation: generations.next()) { [link, owner] end in
+                    Task { @MainActor in
+                        if let session = owner.session { link.model?.nativeBridgeEnded(end, from: session) }
+                    }
+                }
+            }, now: now, launch: fixedLaunch)
+        } else {
+            session = OperatorSession(configuration: configuration, open: open, now: now, launch: fixedLaunch)
+        }
         owner.session = session
         return session
+    }
+}
+
+/// A fresh native generation for each child of one session.
+final class GenerationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func next() -> Int { lock.withLock { value = value % 1_000_000 + 1; return value } }
+}
+
+/// Seven favorites: the signed paired operator for the fixed launcher, the approved Jellyfin page
+/// and the apps recorded from this TV. Reached only from the compile-time favorites branch of the
+/// paired app. Needs the signed bundle's HafaTVFavorites boolean and the approved JELLYFIN and
+/// JELLYFIN_REVIEW settings. No page, IPC, child output or default can enable it.
+@MainActor
+public enum FavoritesOperator {
+    public nonisolated static let flagKey = "HafaTVFavorites"
+
+    public static func model(bundle: Bundle = .main,
+                             environment: [String: String] = ProcessInfo.processInfo.environment) -> PairingModel {
+        FixedRehearsal.signedModel(.favorites, bundle: bundle, environment: environment)
     }
 }
 

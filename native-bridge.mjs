@@ -1,5 +1,5 @@
 // Offline private-pipe adapter between native-trial.mjs and Swift HafaTVPairing.
-// Dedicated to separate opt-in fixtures only. Never packaged in Stage A/B bundles.
+// Packaged only in the separately signed Hafa TV favorites app, never in Stage A/B bundles.
 // No arbitrary commands, destination URLs, launch IDs, or pairing operations cross this pipe.
 import { BINDING } from './recovery.mjs'
 

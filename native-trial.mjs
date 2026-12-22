@@ -1,7 +1,8 @@
 // Offline native and combined seven-favorites trial. The Mac fixture owns the
 // verified selection, native mappings and transport. An explicit synthetic
 // frontend fixture may opt into combined mode with Jellyfin handoff; there is
-// no default frontend and no packaged entry supplies native IDs.
+// no default frontend and no Node entry supplies native IDs. The signed Hafa TV app's
+// Swift parent keeps them and sends readback IDs only.
 import { simulation } from './supervisor.mjs'
 import { BINDING } from './recovery.mjs'
 import { jellyfinSession } from './jellyfin-session.mjs'

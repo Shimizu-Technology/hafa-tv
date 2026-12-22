@@ -5,8 +5,8 @@ import Foundation
 public struct FixedLauncher: Equatable, Sendable, PrivateValue {
     static let path = "/app/launch"
     // Conjure web runtime from public SmartCast precedents. Unverified on the V655-G9.
-    static let appID = "17"
-    static let namespace = 4
+    package static let appID = "17"
+    package static let namespace = 4
     static let port = 8754
     let host: String
 

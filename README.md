@@ -166,8 +166,8 @@ Run `node --test integrated-host.test.mjs` with Node 22. The test supplies
 a simulated Mac selection and synthetic IDs for all six native favorites.
 Run `node --test native-bridge.test.mjs` to exercise the pipe protocol for
 all six services. The [Mac tests](MacPairing/README.md) also run a separate
-Node child against a synthetic paired TV. Neither packaged operator starts
-this trial. Real app availability and transitions still need a TV check.
+Node child against a synthetic paired TV. The separately signed Hafa TV app
+(below) packages this trial. Real app availability and transitions still need a TV check.
 
 Run `node --test combined-favorites.test.mjs combined-grid.test.mjs` for the
 seven-tile rehearsal. The served HTML and the enrollment reply must both opt
@@ -189,6 +189,41 @@ Before enabling a tile, verify its stock launch and record its launch and
 readback IDs separately for that TV and firmware. Test a transition from
 a different app and confirm the visible destination. Leave any unproven,
 ambiguous or stale mapping disabled.
+
+### Hafa TV app · seven favorites
+
+`MacPairing/build-operator.sh --favorites CERTIFICATE_SHA1` packages the signed **Hafa TV** app
+(`com.shimizutechnology.hafatv.favorites`). It needs the same six launch settings and the approved
+`JELLYFIN` and `JELLYFIN_REVIEW` values as the Jellyfin build. The signed-out check stays in that
+build. The child is `favorites-operator.mjs`. One private pipe carries the native bridge and the
+operator vocabulary. Run `node --test favorites-operator.test.mjs` for the Node host and
+`swift test --package-path MacPairing --filter packagedFavorites` (with `HAFATV_E2E_NODE`) for the packaged Swift path.
+
+Apps open only as recorded from the TV itself. After you check the TV, the window lists the six
+other favorites. On the TV, press Home, open one app with the remote and wait for it to finish
+opening. Choose it on the Mac and press **Record**. The Mac reads which app the TV reports and
+saves it in `~/Library/Application Support/Hafa TV/Apps.json` (owner-only). Nothing else is sent
+to the TV. Some Vizio apps open through a fixed web address that the TV reports with the app.
+That exact address is kept and reused only for that app. No address is typed in, taken from the
+page or received from the child. The file is bound to this TV's identity, certificate and
+firmware. A different TV or a firmware update means recording again. An app whose identifier
+matches the launcher's web runtime or another app stays off. Saved apps take effect after
+**Stop and disconnect**, then Search and Check this TV again. Approve the TV only after recording.
+The Mac trusts the file only when this account owns it and its folder, nobody else can read or
+write the file and nobody else can write the folder. A file that fails those checks, cannot be
+read, is a link or carries an extended ACL is left untouched. Every recorded app stays off until its
+permissions are fixed or it is moved aside; the launcher page and Jellyfin are unaffected.
+
+Each Hafa TV tile still needs a signed choice after Match. The Mac reads the current app, opens
+the recorded app once and requires the TV to report it within ten seconds. Nothing is retried.
+An app already open is reported, not reopened. An unrecorded app's tile stays greyed out.
+If the TV shows a recorded app at a different address, or any other app that reports an
+address, before the choice, nothing is sent: press Home first.
+
+Stop ends the TV connection. Any end of the session, including a timeout, the child exiting or
+the TV refusing the pairing, returns the window to Search (or Forget, after a refusal). Check
+this TV and approve it again before the next Start. If an earlier TV request is still finishing,
+Check reports the TV busy; try again in a moment.
 
 ### Offline supervised favorites
 
