@@ -6,7 +6,7 @@ import SwiftUI
 struct FavoriteAppsRecorder: View {
     @ObservedObject var model: PairingModel
     @State private var choice = "YouTube"
-    static let apps = ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"]
+    nonisolated static let apps = ["YouTube", "Disney+", "Netflix", "Hulu", "Spotify", "Peacock"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -61,7 +61,7 @@ struct FavoriteAppsRecorder: View {
         .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    static func statusText(_ status: String) -> String {
+    nonisolated static func statusText(_ status: String) -> String {
         switch status {
         case "recorded": "Apps marked Ready open from the Hafa TV home screen. Record any app again if it stops opening."
         case "otherTV": "The saved apps belong to a different TV or certificate. Record each app for this TV."
@@ -71,7 +71,7 @@ struct FavoriteAppsRecorder: View {
         }
     }
 
-    static func outcomeText(_ outcome: FavoriteRecordOutcome) -> String {
+    nonisolated static func outcomeText(_ outcome: FavoriteRecordOutcome) -> String {
         switch outcome {
         case .recorded(let app, let address):
             address ? "Saved \(app). It opens through the fixed address the TV reported." : "Saved \(app)."
@@ -85,7 +85,7 @@ struct FavoriteAppsRecorder: View {
         }
     }
 
-    static func outcomeSymbol(_ outcome: FavoriteRecordOutcome) -> String {
+    nonisolated static func outcomeSymbol(_ outcome: FavoriteRecordOutcome) -> String {
         if case .recorded = outcome { return "checkmark.circle" }
         return "exclamationmark.triangle"
     }

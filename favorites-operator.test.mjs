@@ -176,9 +176,11 @@ test('a signed YouTube choice opens through the Mac by service name and is verif
   assert.equal(page.focused, 'YouTube')
   page.press()
   await until(() => f.native.some(message => message.op === 'launch'))
-  for (let i = 0; i < 100 && f.last().state !== 'nativeVerified'; i++) {
-    f.advance(100)
-    for (let j = 0; j < 10; j++) await settle()
+  // Small synthetic steps with real pauses, so a slow runner never outruns the
+  // ten-second readback window before the journal write and reply land.
+  for (let i = 0; i < 200 && f.last().state !== 'nativeVerified'; i++) {
+    f.advance(20)
+    await new Promise(resolve => setTimeout(resolve, 5))
   }
   assert.deepEqual(f.last(), { revision: f.last().revision, state: 'nativeVerified', tile: 'YouTube' })
   const launches = f.native.filter(message => message.op === 'launch')
