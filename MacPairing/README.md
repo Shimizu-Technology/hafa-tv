@@ -128,7 +128,10 @@ and requires six changed readbacks. The driver and frontend are synthetic.
 Only the test enables the supervised favorites mode. A native choice blocks
 Relaunch during verification. A verified switch, an app already open and
 a request never sent have distinct results. Uncertain openings still require
-the original TV's warning to be resolved. No installed app enables this mode.
+the original TV's warning to be resolved. Only the separately signed Hafa TV app
+(`build-operator.sh --favorites`) enables this mode, through `FavoritesHost`. It starts the native
+bridge for the verified TV before opening the operator channel. Run
+`swift test --filter packagedFavorites` with `HAFATV_E2E_NODE` set.
 
 ### One child for operator and driver
 

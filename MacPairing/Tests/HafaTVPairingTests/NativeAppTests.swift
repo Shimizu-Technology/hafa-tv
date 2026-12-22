@@ -338,7 +338,59 @@ struct NativeAppRegistryTests {
         }
     }
 
-    @Test func currentAppDecodingDropsNonemptyMessagesAndMalformedPayloads() {
+    @Test func currentAppDecodingKeepsOnlyOneValidFixedAddress() throws {
+        let withAddress = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":"https://example.invalid/tv/index.html"}}}"#
+        #expect(NativeAppLaunch.decodeCurrentApp(Data(withAddress.utf8)) ==
+            .app(try VizioAppIdentifier(appID: "synthetic-start", namespace: 2, message: "https://example.invalid/tv/index.html")))
+        for rejected in [
+            "javascript:alert(1)", "ftp://example.invalid/", "https://", "https://user:pw@example.invalid/",
+            "https://example.invalid/<x>", "https://example.invalid/ space", "https://example.invalid/\\u0022",
+            "https://example.invalid/" + String(repeating: "a", count: 512)
+        ] {
+            let body = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":"\#(rejected)"}}}"#
+            #expect(NativeAppLaunch.decodeCurrentApp(Data(body.utf8)) == .unknown)
+            #expect((try? VizioAppIdentifier(appID: "synthetic-start", namespace: 2, message: rejected)) == nil)
+        }
+    }
+
+    @Test func recordedAddressLaunchesAndReadsBackOnlyExactly() throws {
+        let launcherRuntime = try VizioAppIdentifier(appID: "17", namespace: 4)
+        let address = "https://example.invalid/app/index.html"
+        let web = try VizioAppIdentifier(appID: "synthetic-web", namespace: 4, message: address)
+        let registry = try VerifiedNativeAppRegistry(
+            target: alpha, firmware: "synthetic-fw", runtime: [launcherRuntime],
+            mappings: [.disneyPlus: try VerifiedNativeAppMapping(firmware: "synthetic-fw", launch: web, readback: [web])])
+        let body = try #require(registry.launchBody(for: .disneyPlus))
+        #expect(String(decoding: body, as: UTF8.self) ==
+            #"{"VALUE":{"APP_ID":"synthetic-web","MESSAGE":"https:\/\/example.invalid\/app\/index.html","NAME_SPACE":4}}"#
+                .replacingOccurrences(of: "\\/", with: "/"))
+        #expect(registry.acceptsLaunchBody(body))
+        // The exact address is the app. Another address in the same slot is unknown.
+        #expect(registry.canonical(.app(web)) == .app(web))
+        let other = try VizioAppIdentifier(appID: "synthetic-web", namespace: 4, message: "https://example.invalid/other")
+        #expect(registry.canonical(.app(other)) == .unknown)
+        #expect(registry.canonical(.app(try VizioAppIdentifier(appID: "synthetic-web", namespace: 4))) == .unknown)
+        // The launcher runtime is the runtime whatever page it shows.
+        let page = try VizioAppIdentifier(appID: "17", namespace: 4, message: "https://launcher.example.test:8754/")
+        #expect(registry.canonical(.app(page)) == .app(launcherRuntime))
+        // Unrelated apps lose their address before Node sees them.
+        let unrelated = try VizioAppIdentifier(appID: "synthetic-other", namespace: 4, message: address)
+        #expect(registry.canonical(.app(unrelated)) == .app(try VizioAppIdentifier(appID: "synthetic-other", namespace: 4)))
+        // A slot shared with the runtime or another app can never be registered.
+        let clash = try VizioAppIdentifier(appID: "17", namespace: 4, message: address)
+        #expect(throws: PairingFailure.self) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: "synthetic-fw", runtime: [launcherRuntime],
+                mappings: [.peacock: try VerifiedNativeAppMapping(firmware: "synthetic-fw", launch: clash, readback: [clash])])
+        }
+        let twin = try VizioAppIdentifier(appID: "synthetic-web", namespace: 4, message: "https://example.invalid/twin")
+        #expect(throws: PairingFailure.self) {
+            try VerifiedNativeAppRegistry(target: alpha, firmware: "synthetic-fw", runtime: [launcherRuntime], mappings: [
+                .disneyPlus: try VerifiedNativeAppMapping(firmware: "synthetic-fw", launch: web, readback: [web]),
+                .peacock: try VerifiedNativeAppMapping(firmware: "synthetic-fw", launch: twin, readback: [twin])])
+        }
+    }
+
+    @Test func currentAppDecodingDropsInvalidMessagesAndMalformedPayloads() {
         #expect(NativeAppLaunch.decodeCurrentApp(Data(currentStartReply.utf8)) == .app(startingApp))
         #expect(NativeAppLaunch.decodeCurrentApp(Data(currentYouTubeReply.utf8)) == .app(ytReadback))
         let noMessage = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2}}}"#
@@ -351,7 +403,7 @@ struct NativeAppRegistryTests {
             #expect(NativeAppLaunch.decodeCurrentApp(Data(empty.utf8)) == .none)
         }
         for unknown in [
-            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":"https://example.invalid/"}}}"#,
+            #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":"not an address"}}}"#,
             #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":2,"MESSAGE":123}}}"#,
             #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":true,"MESSAGE":""}}}"#,
             #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-start","NAME_SPACE":100,"MESSAGE":""}}}"#,

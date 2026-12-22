@@ -1,0 +1,112 @@
+import Foundation
+import Testing
+@testable import HafaTVOperator
+@testable import HafaTVPairing
+@testable import HafaTVOperatorPairing
+
+// Synthetic identities, firmware, app IDs and documentation addresses only.
+private let tvA = try! Target(stableID: "synthetic-apps-A", model: "V655-G9", leafSHA256: Data(repeating: 3, count: 32))
+private let tvB = try! Target(stableID: "synthetic-apps-B", model: "V655-G9", leafSHA256: Data(repeating: 4, count: 32))
+private let tvANewLeaf = try! Target(stableID: "synthetic-apps-A", model: "V655-G9", leafSHA256: Data(repeating: 5, count: 32))
+private let launcher = try! FixedLauncher(host: "launcher.example.test")
+
+private func scratch() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("htv-apps-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
+struct FavoriteAppsTests {
+    @Test func savedAppsRoundTripForTheSameTVAndFirmwareOnly() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        let youtube = try VizioAppIdentifier(appID: "synthetic-1", namespace: 5)
+        let disney = try VizioAppIdentifier(appID: "synthetic-2", namespace: 4, message: "https://example.invalid/app/")
+        try source.save(.youtube, as: youtube, target: tvA, firmware: "synthetic-fw")
+        try source.save(.disneyPlus, as: disney, target: tvA, firmware: "synthetic-fw")
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: source.file.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let text = try String(contentsOf: source.file, encoding: .utf8)
+        #expect(!text.contains("synthetic-apps-A"))
+
+        let data = try Data(contentsOf: source.file)
+        let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: data))
+        #expect(context.status == .recorded)
+        #expect(context.recorded == [.youtube, .disneyPlus])
+        #expect(context.registry.mapping(for: .disneyPlus)?.launch == disney)
+        #expect(context.registry.launchBody(for: .disneyPlus) != nil)
+
+        for (target, firmware, status) in [(tvB, "synthetic-fw", FavoriteAppsStatus.otherTV),
+                                           (tvANewLeaf, "synthetic-fw", .otherTV),
+                                           (tvA, "synthetic-fw-2", .otherFirmware)] {
+            let other = try #require(FavoriteAppsSource.context(target: target, firmware: firmware, data: data))
+            #expect(other.status == status)
+            #expect(other.recorded.isEmpty)
+        }
+        // Recording for another TV replaces the file instead of mixing two TVs.
+        try source.save(.netflix, as: youtube, target: tvB, firmware: "synthetic-fw")
+        let replaced = try Data(contentsOf: source.file)
+        #expect(FavoriteAppsSource.context(target: tvB, firmware: "synthetic-fw", data: replaced)?.recorded == [.netflix])
+        #expect(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: replaced)?.status == .otherTV)
+    }
+
+    @Test func emptyOrMissingFileStillAllowsRecordingReads() throws {
+        let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: nil))
+        #expect(context.status == .empty)
+        #expect(context.recorded.isEmpty)
+        #expect(context.registry.target == tvA)
+    }
+
+    @Test func aCollidingAppTurnsOnlyItselfOff() throws {
+        let tv = tvA.appsBinding
+        let json = """
+        {"v":1,"tv":"\(tv)","firmware":"synthetic-fw","apps":{
+        "YouTube":{"appId":"synthetic-1","namespace":5},
+        "Netflix":{"appId":"synthetic-1","namespace":5},
+        "Hulu":{"appId":"17","namespace":4,"message":"https://example.invalid/x"},
+        "Spotify":{"appId":"synthetic-3","namespace":4}}}
+        """
+        let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: Data(json.utf8)))
+        #expect(context.recorded == [.youtube, .spotify])
+    }
+
+    @Test(arguments: [
+        #"{"v":2,"tv":"TV","firmware":"synthetic-fw","apps":{}}"#,
+        #"{"v":1,"tv":"TV","firmware":"synthetic-fw","apps":{"Unknown":{"appId":"a","namespace":1}}}"#,
+        #"{"v":1,"tv":"TV","firmware":"synthetic-fw","apps":{"YouTube":{"appId":"a","namespace":1,"extra":1}}}"#,
+        #"{"v":1,"tv":"TV","firmware":"synthetic-fw","apps":{"YouTube":{"appId":"a","namespace":"1"}}}"#,
+        #"{"v":1,"tv":"TV","firmware":"synthetic-fw","apps":{"YouTube":{"appId":"a","namespace":1,"message":"javascript:x"}}}"#,
+        #"{"v":1,"tv":"TV","firmware":"synthetic-fw","apps":{"YouTube":{"appId":"a\u0020","namespace":1}}}"#,
+        #"{"v":1,"tv":"TV","firmware":"synthetic-fw","apps":{},"more":true}"#,
+        "not json"
+    ])
+    func invalidFilesUseNothing(_ template: String) throws {
+        let json = template.replacingOccurrences(of: "\"TV\"", with: "\"\(tvA.appsBinding)\"")
+        let context = try #require(FavoriteAppsSource.context(target: tvA, firmware: "synthetic-fw", data: Data(json.utf8)))
+        #expect(context.status == .invalid)
+        #expect(context.recorded.isEmpty)
+    }
+
+    @Test func aSymlinkedFileIsNeverRead() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = FavoriteAppsSource(launcher: launcher, file: FavoriteAppsSource.defaultFile(home: dir))
+        let real = dir.appendingPathComponent("elsewhere.json")
+        try source.save(.youtube, as: try VizioAppIdentifier(appID: "synthetic-1", namespace: 5),
+                        target: tvA, firmware: "synthetic-fw")
+        try FileManager.default.moveItem(at: source.file, to: real)
+        try FileManager.default.createSymbolicLink(at: source.file, withDestinationURL: real)
+        #expect(source.recorded(target: tvA, firmware: "synthetic-fw").isEmpty)
+    }
+
+    @Test func outcomesNeverShowIdentifiers() {
+        for outcome in [FavoriteRecordOutcome.recorded("YouTube", address: true), .recorded("Hulu", address: false),
+                        .noApp, .launcher, .unreadable, .sameAs("Netflix"), .readFailed, .pairingEnded, .saveFailed] {
+            let text = FavoriteAppsRecorder.outcomeText(outcome)
+            #expect(!text.contains("http"))
+            #expect(!text.contains("synthetic"))
+        }
+    }
+}
