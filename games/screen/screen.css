@@ -1,0 +1,1232 @@
+/* Hafa TV big screen — built for 1920x1080 from 3 m and readable at 1280x720.
+ * TV-safe rules: no flex gap, no inset, no position: fixed, animate only transform & opacity.
+ */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #08131c;
+  color: #ffffff;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.stage {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #08131c radial-gradient(120% 90% at 85% -10%, #173a52 0%, #0b1d2a 48%, #070f16 100%);
+}
+
+/* Top bar */
+.topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8.5vh;
+  padding: 2vh 3.2vw 0 3.2vw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 5;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  font-size: 1.5vw;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #9ff3dc;
+}
+
+.brand-mark {
+  width: 2.3vw;
+  height: 1.9vw;
+  margin-right: 0.65vw;
+  display: block;
+}
+
+.brand-sep {
+  margin: 0 0.6vw;
+  opacity: 0.45;
+  color: #ffffff;
+}
+
+.header-context {
+  color: rgba(255, 255, 255, 0.88);
+  font-weight: 600;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+}
+
+.round-pill {
+  padding: 0.7vh 1.4vw;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.14);
+  border: 0.14vw solid rgba(159, 243, 220, 0.35);
+  color: #9ff3dc;
+  font-size: 1.35vw;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin-right: 1vw;
+}
+
+.end-game-btn {
+  padding: 0.85vh 1.5vw;
+  border-radius: 999px;
+  border: 0.14vw solid rgba(255, 255, 255, 0.32);
+  background: rgba(8, 19, 28, 0.78);
+  color: #ffffff;
+  font: inherit;
+  font-size: 1.2vw;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-0.4vh);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.stage.controls-visible .end-game-btn,
+.end-game-btn:focus {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.end-game-btn:focus {
+  outline: 0.22vw solid #9ff3dc;
+  outline-offset: 0.18vw;
+}
+
+/* Reconnecting banner */
+.reconnect-banner {
+  position: absolute;
+  top: 2.1vh;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  padding: 1vh 2vw;
+  border-radius: 999px;
+  background: rgba(11, 29, 42, 0.94);
+  border: 0.16vw solid #ffd13b;
+  color: #fff6e5;
+  font-size: 1.45vw;
+  font-weight: 700;
+  box-shadow: 0 1vh 3vh rgba(0, 0, 0, 0.48);
+}
+
+.reconnect-dot {
+  width: 0.9vw;
+  height: 0.9vw;
+  border-radius: 50%;
+  background: #ffd13b;
+  margin-right: 0.75vw;
+  animation: pulse-opacity 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse-opacity {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.82); }
+}
+
+/* Main stage area */
+.screen-root {
+  position: absolute;
+  top: 8.5vh;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1.2vh 3.2vw 3vh 3.2vw;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Corner QR during play (12vw, hidden when room full) */
+.corner-qr {
+  position: absolute;
+  top: 9.5vh;
+  right: 2.6vw;
+  z-index: 6;
+  width: 12vw;
+  text-align: center;
+  pointer-events: none;
+}
+
+.corner-qr-frame {
+  width: 12vw;
+  height: 12vw;
+  background: #ffffff;
+  border-radius: 1vw;
+  padding: 0.45vw;
+  box-shadow: 0 1.2vh 3vh rgba(0, 0, 0, 0.45);
+}
+
+.corner-qr-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.corner-qr-code {
+  margin-top: 0.65vh;
+  padding: 0.35vh 0.6vw;
+  border-radius: 0.6vw;
+  background: rgba(8, 19, 28, 0.82);
+  border: 0.12vw solid rgba(159, 243, 220, 0.35);
+  color: #9ff3dc;
+  font-size: 1.55vw;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
+}
+
+/* Centered message states (connecting, closed) */
+.center-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.center-title {
+  margin: 0;
+  font-size: 4.5vw;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.center-sub {
+  margin: 2vh 0 0 0;
+  font-size: 2vw;
+  color: #9ff3dc;
+  font-weight: 600;
+}
+
+/* Shared QR card (24vw in lobby and results) */
+.qr-panel {
+  flex: 0 0 auto;
+  width: 31vw;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2.6vh 2vw;
+  border-radius: 2vw;
+  background: rgba(15, 36, 52, 0.82);
+  border: 0.16vw solid rgba(159, 243, 220, 0.26);
+  box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.38);
+}
+
+.qr-frame-lg {
+  width: 24vw;
+  height: 24vw;
+  background: #ffffff;
+  border-radius: 1.4vw;
+  padding: 0.8vw;
+  box-shadow: 0 1.4vh 3.5vh rgba(0, 0, 0, 0.35);
+}
+
+.qr-canvas-lg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.room-code-lg {
+  margin-top: 2vh;
+  font-size: 4.4vw;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: 0.24em;
+  text-indent: 0.24em;
+  color: #9ff3dc;
+}
+
+.room-address {
+  margin-top: 1.4vh;
+  font-size: 1.35vw;
+  font-weight: 600;
+  color: #e5f1f8;
+  word-break: break-all;
+  text-align: center;
+}
+
+.wifi-note {
+  margin-top: 1vh;
+  font-size: 1.2vw;
+  color: rgba(255, 255, 255, 0.72);
+  text-align: center;
+}
+
+/* Lobby layout */
+.lobby-layout {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+}
+
+.lobby-roster {
+  flex: 1;
+  margin-left: 3vw;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.lobby-layout.is-full .lobby-roster {
+  margin-left: 0;
+}
+
+.lobby-heading {
+  margin: 0 0 1.2vh 0;
+  font-size: 3.1vw;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.lobby-sub {
+  margin: 0 0 3vh 0;
+  font-size: 1.55vw;
+  color: #9ff3dc;
+  font-weight: 600;
+}
+
+.lobby-empty {
+  padding: 5vh 3vw;
+  border-radius: 1.8vw;
+  border: 0.18vw dashed rgba(159, 243, 220, 0.32);
+  background: rgba(11, 29, 42, 0.45);
+  text-align: center;
+}
+
+.lobby-empty-title {
+  margin: 0;
+  font-size: 2.3vw;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.lobby-empty-sub {
+  margin: 1.2vh 0 0 0;
+  font-size: 1.45vw;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.lobby-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -1vh -0.9vw;
+}
+
+.lobby-player {
+  position: relative;
+  width: 22.8%;
+  margin: 1vh 0.9vw;
+  padding: 2vh 1vw 1.8vh 1vw;
+  border-radius: 1.6vw;
+  background: rgba(20, 48, 68, 0.86);
+  border: 0.16vw solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  box-shadow: 0 1.4vh 3vh rgba(0, 0, 0, 0.28);
+  animation: pop-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lobby-player.is-host {
+  border-color: rgba(255, 209, 59, 0.78);
+  background: rgba(27, 57, 79, 0.92);
+}
+
+.lobby-player.is-away {
+  opacity: 0.45;
+}
+
+.lobby-avatar {
+  width: 9.2vw;
+  height: 9.2vw;
+  display: block;
+}
+
+.lobby-layout.is-full .lobby-avatar {
+  width: 10.5vw;
+  height: 10.5vw;
+}
+
+.lobby-player-name {
+  margin-top: 1.2vh;
+  max-width: 100%;
+  font-size: 1.5vw;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crown-badge {
+  position: absolute;
+  top: -1.4vh;
+  right: 0.9vw;
+  width: 3vw;
+  height: 2.6vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crown-badge svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.away-tag {
+  margin-top: 0.5vh;
+  padding: 0.25vh 0.7vw;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #e2edf4;
+  font-size: 1vw;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+@keyframes pop-in {
+  0% { opacity: 0; transform: scale(0.76); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Shrinking timer bar (animates transform: scaleX only) */
+.timer-track {
+  width: 100%;
+  height: 1.45vh;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.timer-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: #9ff3dc;
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+.timer-fill.is-low {
+  background: #ffd13b;
+}
+
+/* Countdown screen (match get-ready) */
+.countdown-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.countdown-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.countdown-label {
+  font-size: 2.2vw;
+  font-weight: 700;
+  color: #9ff3dc;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.countdown-num {
+  margin-top: 1.5vh;
+  font-size: 24vh;
+  font-weight: 900;
+  line-height: 0.95;
+  color: #ffffff;
+  text-shadow: 0 1.4vh 4vh rgba(0, 0, 0, 0.45);
+  animation: countdown-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes countdown-pop {
+  0% { opacity: 0.3; transform: scale(0.75); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Picture Match-Up (question + reveal) */
+.match-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-right: 13.5vw;
+}
+
+.match-layout.is-full {
+  padding-right: 0;
+}
+
+.match-top {
+  width: 100%;
+}
+
+.match-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 1.5vh 0;
+}
+
+.prompt-card {
+  width: 50vh;
+  height: 50vh;
+  border-radius: 3.4vh;
+  background: #fffdf8;
+  border: 0.45vh solid rgba(159, 243, 220, 0.55);
+  box-shadow: 0 2.5vh 6vh rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3.2vh;
+  position: relative;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+}
+
+.prompt-card.is-reveal {
+  border-color: #9ff3dc;
+  box-shadow: 0 0 0 0.8vh rgba(159, 243, 220, 0.38), 0 2.5vh 6vh rgba(0, 0, 0, 0.5);
+  transform: scale(1.04);
+}
+
+.prompt-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.reveal-check {
+  position: absolute;
+  top: -1.8vh;
+  right: -1.8vh;
+  width: 7vh;
+  height: 7vh;
+  border-radius: 50%;
+  background: #43c667;
+  border: 0.45vh solid #08131c;
+  color: #ffffff;
+  font-size: 4vh;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0.8vh 2vh rgba(0, 0, 0, 0.4);
+}
+
+.reveal-word-banner {
+  margin-left: 3vw;
+  max-width: 28vw;
+}
+
+.reveal-word-label {
+  font-size: 1.4vw;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #9ff3dc;
+}
+
+.reveal-word-text {
+  margin-top: 1vh;
+  font-size: 4.2vw;
+  font-weight: 900;
+  color: #ffffff;
+  line-height: 1.08;
+  word-wrap: break-word;
+}
+
+/* Bottom player strip (Match-Up + Countdown + Draw Ready) */
+.player-strip {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  padding-top: 1vh;
+}
+
+.strip-player {
+  position: relative;
+  flex: 0 1 11vw;
+  min-width: 0;
+  margin: 0 0.45vw;
+  padding: 1.1vh 0.6vw;
+  border-radius: 1.3vw;
+  background: rgba(18, 44, 64, 0.88);
+  border: 0.15vw solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+.strip-player.is-done {
+  border-color: #9ff3dc;
+  background: rgba(23, 66, 76, 0.94);
+  transform: translateY(-0.5vh);
+}
+
+.strip-player.is-away {
+  opacity: 0.38;
+}
+
+.strip-avatar {
+  width: 5.8vw;
+  height: 5.8vw;
+  max-width: 9.5vh;
+  max-height: 9.5vh;
+  display: block;
+}
+
+.strip-name {
+  margin-top: 0.55vh;
+  max-width: 100%;
+  font-size: 1.15vw;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.strip-score {
+  margin-top: 0.25vh;
+  font-size: 1.15vw;
+  font-weight: 800;
+  color: #9ff3dc;
+}
+
+.strip-tick {
+  position: absolute;
+  top: -1.1vh;
+  right: -0.4vw;
+  width: 3.4vh;
+  height: 3.4vh;
+  border-radius: 50%;
+  background: #43c667;
+  border: 0.28vh solid #08131c;
+  color: #ffffff;
+  font-size: 2vh;
+  font-weight: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.strip-points {
+  position: absolute;
+  top: -1.6vh;
+  right: -0.4vw;
+  padding: 0.35vh 0.7vw;
+  border-radius: 999px;
+  background: #ffd13b;
+  color: #1a2332;
+  font-size: 1.25vw;
+  font-weight: 900;
+  box-shadow: 0 0.5vh 1.4vh rgba(0, 0, 0, 0.4);
+  animation: pop-in 0.26s ease both;
+}
+
+.strip-crown {
+  position: absolute;
+  top: -1.1vh;
+  left: -0.3vw;
+  width: 2.2vw;
+  height: 1.9vw;
+}
+
+.strip-crown svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.strip-away {
+  margin-top: 0.25vh;
+  font-size: 0.88vw;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+/* Draw and Guess: Ready ("Drawing next") */
+.draw-ready-layout {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-right: 13.5vw;
+}
+
+.draw-ready-layout.is-full {
+  padding-right: 0;
+}
+
+.draw-ready-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.draw-ready-heading {
+  margin: 0;
+  font-size: 3.4vw;
+  font-weight: 800;
+  color: #9ff3dc;
+  letter-spacing: 0.01em;
+}
+
+.draw-ready-avatar-wrap {
+  margin-top: 2.5vh;
+  width: 34vh;
+  height: 34vh;
+  border-radius: 50%;
+  background: rgba(25, 58, 82, 0.9);
+  border: 0.55vh solid #9ff3dc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3.5vh;
+  box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.42);
+  animation: pop-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.draw-ready-avatar {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.draw-ready-name {
+  margin-top: 2vh;
+  font-size: 3.2vw;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+/* Draw and Guess: Active drawing & reveal (80vh square canvas) */
+.draw-play-layout {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-height: 0;
+}
+
+.canvas-column {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tv-canvas-frame {
+  width: 80vh;
+  height: 80vh;
+  border-radius: 2.4vh;
+  background: #ffffff;
+  border: 0.5vh solid rgba(159, 243, 220, 0.45);
+  box-shadow: 0 2.5vh 6vh rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  position: relative;
+}
+
+.tv-draw-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.draw-sidebar {
+  flex: 1;
+  height: 80vh;
+  margin-left: 2.6vw;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.draw-sidebar-top {
+  padding-right: 13.5vw;
+}
+
+.draw-play-layout.is-full .draw-sidebar-top {
+  padding-right: 0;
+}
+
+.draw-phase-title {
+  margin: 1.4vh 0 0 0;
+  font-size: 2.2vw;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.drawer-chip {
+  margin-top: 1.4vh;
+  display: flex;
+  align-items: center;
+  padding: 1vh 1.2vw;
+  border-radius: 1.2vw;
+  background: rgba(20, 48, 68, 0.9);
+  border: 0.14vw solid rgba(159, 243, 220, 0.35);
+}
+
+.drawer-chip-avatar {
+  width: 4.6vw;
+  height: 4.6vw;
+  max-width: 7.5vh;
+  max-height: 7.5vh;
+  margin-right: 1vw;
+  display: block;
+}
+
+.drawer-chip-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.drawer-chip-role {
+  font-size: 1vw;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #9ff3dc;
+}
+
+.drawer-chip-name {
+  margin-top: 0.25vh;
+  font-size: 1.65vw;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Draw reveal answer card */
+.draw-answer-box {
+  margin-top: 1.8vh;
+  padding: 1.6vh 1.4vw;
+  border-radius: 1.6vw;
+  background: rgba(20, 56, 70, 0.94);
+  border: 0.24vw solid #9ff3dc;
+  display: flex;
+  align-items: center;
+  animation: pop-in 0.28s ease both;
+}
+
+.draw-answer-pic {
+  width: 14vh;
+  height: 14vh;
+  flex: 0 0 auto;
+  border-radius: 1.6vh;
+  background: #fffdf8;
+  padding: 1.2vh;
+  margin-right: 1.4vw;
+}
+
+.draw-answer-pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.draw-answer-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.draw-answer-tag {
+  display: inline-block;
+  padding: 0.3vh 0.8vw;
+  border-radius: 999px;
+  background: #43c667;
+  color: #ffffff;
+  font-size: 1.1vw;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.draw-answer-tag.is-skipped {
+  background: #ffd13b;
+  color: #1a2332;
+}
+
+.draw-answer-word {
+  margin-top: 0.8vh;
+  font-size: 2.4vw;
+  font-weight: 900;
+  color: #ffffff;
+  line-height: 1.1;
+  word-wrap: break-word;
+}
+
+/* Compact player grid in Draw sidebar */
+.draw-players-grid {
+  margin-top: auto;
+  padding-top: 1.8vh;
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: -0.5vw;
+  margin-right: -0.5vw;
+}
+
+.draw-player-row {
+  position: relative;
+  width: 47.2%;
+  margin: 0.6vh 0.5vw;
+  padding: 0.9vh 0.9vw;
+  border-radius: 1.1vw;
+  background: rgba(18, 44, 64, 0.86);
+  border: 0.14vw solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.draw-player-row.is-done {
+  border-color: #9ff3dc;
+  background: rgba(23, 66, 76, 0.94);
+}
+
+.draw-player-row.is-away {
+  opacity: 0.4;
+}
+
+.draw-player-avatar {
+  width: 4.8vh;
+  height: 4.8vh;
+  flex: 0 0 auto;
+  margin-right: 0.7vw;
+  display: block;
+}
+
+.draw-player-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.draw-player-name {
+  font-size: 1.2vw;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.draw-player-score {
+  font-size: 1.1vw;
+  font-weight: 800;
+  color: #9ff3dc;
+}
+
+.draw-player-badge {
+  flex: 0 0 auto;
+  margin-left: 0.5vw;
+  padding: 0.3vh 0.65vw;
+  border-radius: 999px;
+  font-size: 1.15vw;
+  font-weight: 900;
+}
+
+.draw-player-badge.is-tick {
+  background: #43c667;
+  color: #ffffff;
+}
+
+.draw-player-badge.is-pts {
+  background: #ffd13b;
+  color: #1a2332;
+}
+
+/* Results screen */
+.results-layout {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.results-main {
+  flex: 1;
+  margin-right: 3vw;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.results-layout.is-full .results-main {
+  margin-right: 0;
+  max-width: 72vw;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.results-heading {
+  margin: 0 0 1vh 0;
+  font-size: 3.3vw;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.results-note {
+  margin: 0 0 2vh 0;
+  font-size: 1.55vw;
+  font-weight: 700;
+  color: #ffd13b;
+}
+
+.standings-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.standing-row {
+  display: flex;
+  align-items: center;
+  padding: 1.15vh 1.6vw;
+  margin-bottom: 1vh;
+  border-radius: 1.4vw;
+  background: rgba(18, 44, 64, 0.88);
+  border: 0.16vw solid rgba(255, 255, 255, 0.14);
+  animation: pop-in 0.28s ease both;
+}
+
+.standing-row.is-first {
+  padding: 1.6vh 1.8vw;
+  background: rgba(28, 66, 86, 0.96);
+  border-color: #ffd13b;
+  box-shadow: 0 1.2vh 3vh rgba(0, 0, 0, 0.35);
+}
+
+.standing-row.is-compact {
+  padding: 0.72vh 1.3vw;
+  margin-bottom: 0.7vh;
+}
+
+.standing-place {
+  width: 4.5vw;
+  flex: 0 0 auto;
+  font-size: 2.1vw;
+  font-weight: 900;
+  color: #9ff3dc;
+}
+
+.standing-row.is-first .standing-place {
+  color: #ffd13b;
+  font-size: 2.5vw;
+}
+
+.standing-row.is-compact .standing-place {
+  font-size: 1.6vw;
+  width: 3.6vw;
+}
+
+.standing-avatar {
+  width: 6.8vh;
+  height: 6.8vh;
+  flex: 0 0 auto;
+  margin-right: 1.3vw;
+  display: block;
+}
+
+.standing-row.is-first .standing-avatar {
+  width: 8.4vh;
+  height: 8.4vh;
+}
+
+.standing-row.is-compact .standing-avatar {
+  width: 5.4vh;
+  height: 5.4vh;
+}
+
+.standing-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 2vw;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.standing-row.is-compact .standing-name {
+  font-size: 1.55vw;
+}
+
+.standing-crown {
+  width: 2.2vw;
+  height: 1.9vw;
+  margin-right: 0.8vw;
+  flex: 0 0 auto;
+}
+
+.standing-crown svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.standing-score {
+  flex: 0 0 auto;
+  margin-left: 1.5vw;
+  font-size: 2.2vw;
+  font-weight: 900;
+  color: #9ff3dc;
+}
+
+.standing-row.is-first .standing-score {
+  color: #ffd13b;
+  font-size: 2.6vw;
+}
+
+.standing-row.is-compact .standing-score {
+  font-size: 1.75vw;
+}
+
+/* End game confirmation modal */
+.modal-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  background: rgba(4, 11, 17, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-card {
+  width: 38vw;
+  padding: 4vh 3vw;
+  border-radius: 2vw;
+  background: #102637;
+  border: 0.2vw solid rgba(159, 243, 220, 0.45);
+  box-shadow: 0 3vh 8vh rgba(0, 0, 0, 0.6);
+  text-align: center;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 2.8vw;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.modal-copy {
+  margin: 1.6vh 0 3.4vh 0;
+  font-size: 1.45vw;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: center;
+}
+
+.modal-btn {
+  padding: 1.6vh 2.4vw;
+  margin: 0 0.8vw;
+  border-radius: 1vw;
+  border: 0.18vw solid transparent;
+  font: inherit;
+  font-size: 1.45vw;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.modal-btn:focus {
+  outline: 0.26vw solid #ffffff;
+  outline-offset: 0.22vw;
+}
+
+.modal-btn-primary {
+  background: #9ff3dc;
+  color: #08131c;
+}
+
+.modal-btn-danger {
+  background: rgba(239, 75, 76, 0.22);
+  border-color: #ef4b4c;
+  color: #ffd5d5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lobby-player,
+  .countdown-num,
+  .strip-points,
+  .draw-ready-avatar-wrap,
+  .draw-answer-box,
+  .standing-row,
+  .reconnect-dot {
+    animation: none !important;
+  }
+  .end-game-btn,
+  .prompt-card,
+  .strip-player {
+    transition: none !important;
+  }
+  .prompt-card.is-reveal,
+  .strip-player.is-done {
+    transform: none !important;
+  }
+}
