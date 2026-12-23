@@ -704,15 +704,21 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null } = {}) {
   return {
     images, layers, events, buttons, document, elements,
     get time() { return time },
+    hasTimerAt: at => [...timers.values()].some(tm => tm.at === at),
     jump(ms) { time += ms },
     advance, until,
     setPlan(fn) { responsePlan = fn },
     shown: () => layers.filter(n => n.className === 'on'),
     press(key) { emit('keydown', { key }); emit('keyup', { key }) },
+    async heartbeat(ms = 2000) {
+      advance(ms)
+      await until(() => [...timers.values()].some(tm => tm.at === time + 2000))
+    },
     async activate() {
       await until(() => events.includes('focus') && [...timers.values()].some(tm => tm.at === 500))
       advance(500)
-      await until(() => elements.check.textContent?.includes('Test only'))
+      await until(() => elements.check.textContent?.includes('Test only') &&
+        [...timers.values()].some(tm => tm.at === time + 2000))
     }
   }
 }
@@ -741,14 +747,14 @@ test('page enforces 8s photo lease from heartbeat send time: late reply, hanging
 
   // 1. Reply delayed 5s from send time keeps photos only until sendTime + 8000 (3s after arrival), not arrival + 8000.
   mode = 'delay-5s'
-  await b.until(() => b.events.includes('focus') && b.time === 0)
+  await b.until(() => b.events.includes('focus') && b.hasTimerAt(500))
   b.advance(500) // sends first pulse at t=500 -> lease ends at t=8500
   await b.until(() => releaseLate !== null)
   b.advance(5000) // t=5500
   mode = 'hang'
   releaseLate()
   releaseLate = null
-  await b.until(() => b.images.length === 1)
+  await b.until(() => b.images.length === 1 && b.hasTimerAt(7500))
   b.images[0].onload()
   assert.equal(b.shown().length, 1, 'photo shows while inside lease')
 
@@ -790,14 +796,13 @@ test('page enforces 8s photo lease from heartbeat send time: late reply, hanging
       return { key: K2, count: 2 }
     }
   })
-  await b2.until(() => b2.events.includes('focus'))
-  await new Promise(resolve => setImmediate(resolve))
+  await b2.until(() => b2.events.includes('focus') && b2.hasTimerAt(500))
   b2.advance(500) // focus reply was at t=0, pulse sent at t=500 -> lease ends at t=8500, watchdog at 9000
   await b2.until(() => releaseLate2 !== null)
   b2.advance(8100) // t=8600 (> 8500 lease end, < 9000 contact+9000 watchdog!)
   releaseLate2()
   releaseLate2 = null
-  await b2.until(() => b2.elements.check.textContent?.includes('Test only'))
+  await b2.until(() => b2.elements.check.textContent?.includes('Test only') && b2.hasTimerAt(10600))
   assert.equal(b2.images.length, 0, 'expired reply refused before reaching backdrop')
   assert.equal(b2.layers.length, 0)
   // Launcher tiles are still usable, and the next timely heartbeat restores photos!
@@ -840,26 +845,26 @@ test('page checks deadline and key on decode, handles hiding during fade/preload
 
   // 2. Hiding during a fade AND during a preload drops retiring, front, and next immediately.
   plan = { key: K1, count: 3 }
-  const b2 = browserHarness({ rotate: 8000, onEvent: async () => plan })
+  const b2 = browserHarness({ rotate: 5000, onEvent: async () => plan })
   await b2.activate()
   b2.images[0].onload()
   b2.images[1].onload()
-  // Advance 8s keeping heartbeats alive so photo 1 starts fading over photo 0 (front=img1, retiring=img0).
-  for (let i = 0; i < 4; i++) {
-    b2.advance(2000)
-    await new Promise(resolve => setImmediate(resolve))
-  }
+  // Advance to t=4500 with live heartbeats (next heartbeat at t=6500), then advance 1000ms to t=5500
+  // where photo 1 starts fading over photo 0 (cleanup at t=6700).
+  await b2.heartbeat(2000) // t=2500
+  await b2.heartbeat(2000) // t=4500
+  b2.advance(1000) // t=5500 -> fade in progress (5500..6700)
   assert.equal(b2.layers.length, 2, 'fade in progress: front and retiring in DOM')
-  // Hide during the fade!
+  assert.equal(b2.shown()[0], b2.images[1], 'photo 1 is fading in')
+  // Hide RIGHT IN THE MIDDLE OF THE FADE at t=6500 (200ms before fade cleanup at t=6700)!
   plan = { key: K2, count: 1 }
-  b2.advance(200) // mid-fade (fade is 1200ms) -> wait for next heartbeat at +1800ms or trigger heartbeat
-  b2.advance(1800)
+  await b2.heartbeat(1000) // t=6500
   await b2.until(() => b2.images.some(img => img.src && img.src.startsWith('/photos/' + K2 + '/')))
-  assert.equal(b2.images[0].src, undefined, 'retiring photo cleared')
-  assert.equal(b2.images[1].src, undefined, 'front photo cleared')
+  assert.equal(b2.images[0].src, undefined, 'retiring photo cleared mid-fade')
+  assert.equal(b2.images[1].src, undefined, 'front photo cleared mid-fade')
   // Also hide during preload of K2's photo -> count drops to 0 (last photo removed)!
   plan = { key: K3, count: 0 }
-  b2.advance(2000)
+  await b2.heartbeat(2000)
   await b2.until(() => b2.layers.length === 0)
   assert.ok(b2.images.every(img => !img.src), 'preloaded photo cleared when count hits 0')
   // Launcher still works with 0 photos!
@@ -867,7 +872,7 @@ test('page checks deadline and key on decode, handles hiding during fade/preload
   assert.equal(b2.document.activeElement, b2.buttons[1])
   // Adding photos back restores backdrop without restart!
   plan = { key: '4'.repeat(32), count: 2 }
-  b2.advance(2000)
+  await b2.heartbeat(2000)
   await b2.until(() => b2.images.some(img => img.src && img.src.startsWith('/photos/' + '4'.repeat(32) + '/')))
   b2.images.at(-1).onload()
   assert.equal(b2.shown().length, 1)
@@ -886,7 +891,7 @@ test('page checks deadline and key on decode, handles hiding during fade/preload
     assert.equal(bs.shown().length, 1)
     // Normal heartbeat removes it in <= 2s (well under 10s).
     speedPlan = { key: K2, count: 1 }
-    bs.advance(2000)
+    await bs.heartbeat(2000)
     await bs.until(() => bs.images.some(img => img.src && img.src.startsWith('/photos/' + K2 + '/')))
     assert.equal(bs.images[0].src, undefined, `rotate=${rotate}: old photo cleared on key change`)
     bs.images.at(-1).onload()
@@ -901,7 +906,7 @@ test('page checks deadline and key on decode, handles hiding during fade/preload
   const bBad = browserHarness({
     onEvent: async () => ({ key: K1, count: 3, rawReply: { state: 'active' } }) // missing challenge
   })
-  await bBad.until(() => bBad.events.includes('focus'))
+  await bBad.until(() => bBad.events.includes('focus') && bBad.hasTimerAt(500))
   bBad.advance(500)
   await bBad.until(() => bBad.elements.status.textContent?.includes('unconfirmed'))
   assert.equal(bBad.images.length, 0, 'invalid heartbeat body must not grant photos')
