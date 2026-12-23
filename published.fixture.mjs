@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, renameSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  isPhotoId, MANIFEST_FILENAME, manifestSetId, PHOTOS_SUBDIR,
+  isPhotoId, MANIFEST_FILENAME, manifestPhotosId, manifestSetId, PHOTOS_SUBDIR,
   serializeManifest, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from './published-manifest.mjs'
 
@@ -52,6 +52,8 @@ function writeAtomic(dir, filename, bytes) {
 export function createPublishedFixture({
   photos = [],
   revision = 1,
+  seconds,
+  message,
   withStatus = false,
   ownerUid = process.geteuid(),
   groupGid = process.getegid()
@@ -81,10 +83,18 @@ export function createPublishedFixture({
     groupGid,
     revision: 0,
     photos: [],
-    setId: ''
+    seconds: undefined,
+    message: undefined,
+    setId: '',
+    photosId: ''
   }
 
-  function publish(nextPhotos, { revision: nextRevision = state.revision + 1, prune = false } = {}) {
+  function publish(nextPhotos, {
+    revision: nextRevision = state.revision + 1,
+    seconds: nextSeconds,
+    message: nextMessage,
+    prune = false
+  } = {}) {
     const ids = []
     for (const entry of nextPhotos) {
       const id = typeof entry === 'string' ? entry : entry.id
@@ -93,7 +103,12 @@ export function createPublishedFixture({
       writeAtomic(photosDir, id + '.jpg', data)
       ids.push(id)
     }
-    const bytes = serializeManifest({ revision: nextRevision, photos: ids })
+    const bytes = serializeManifest({
+      revision: nextRevision,
+      photos: ids,
+      ...(nextSeconds !== undefined ? { seconds: nextSeconds } : {}),
+      ...(nextMessage !== undefined && nextMessage !== null ? { message: nextMessage } : {})
+    })
     writeAtomic(dir, MANIFEST_FILENAME, bytes)
     if (prune) {
       const keep = new Set(ids.map(id => id + '.jpg'))
@@ -103,11 +118,22 @@ export function createPublishedFixture({
     }
     state.revision = nextRevision
     state.photos = ids
+    state.seconds = nextSeconds
+    state.message = nextMessage ?? null
     state.setId = manifestSetId(bytes)
-    return { revision: state.revision, photos: [...ids], setId: state.setId, bytes }
+    state.photosId = manifestPhotosId(ids)
+    return {
+      revision: state.revision,
+      photos: [...ids],
+      seconds: state.seconds,
+      message: state.message,
+      setId: state.setId,
+      photosId: state.photosId,
+      bytes
+    }
   }
 
-  publish(photos, { revision })
+  publish(photos, { revision, seconds, message })
 
   return Object.assign(state, {
     publish,
