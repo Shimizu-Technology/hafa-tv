@@ -292,7 +292,10 @@ test('Back stays on the unattended launcher and sends nothing', async t => {
   assert.equal(page.label, 'Jellyfin')
   const before = page.packets.length
   const state = f.last().state
-  for (const key of ['Backspace', 'Escape', 'GoBack', 'BrowserBack']) page.press(key)
+  for (const key of ['Backspace', 'Escape', 'GoBack', 'BrowserBack', 'Back', 461, 10009, 4, 8, 27]) {
+    assert.equal(page.press(key), true, String(key) + ' must cancel browser navigation')
+  }
+  assert.equal(page.press('Home'), false)
   f.advance(0)
   page.advance(0)
   assert(!page.packets.slice(before).some(packet => packet[0] === 'Vizio Home'))

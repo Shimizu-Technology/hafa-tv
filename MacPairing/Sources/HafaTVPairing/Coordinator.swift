@@ -18,6 +18,7 @@ public actor PairingCoordinator {
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
+    package private(set) var rejectionMarkerWriteFailed = false
     /// No operation, close or native drain is still running, so nothing can write back.
     package var isSettled: Bool { !closing && !drainingNativeOperation && !working }
 
@@ -74,6 +75,7 @@ public actor PairingCoordinator {
                          body: () async throws -> Void) async throws {
         guard deleting == 0, !closing, !working, channel == nil else { throw PairingFailure.busy }
         working = true
+        rejectionMarkerWriteFailed = false
         channel = peer
         defer { working = false }
         do {
@@ -138,7 +140,12 @@ public actor PairingCoordinator {
                 try settle(selected, saved: saved, denied: false)
                 throw error
             }
-            try settle(selected, saved: saved, denied: result == .explicitlyRejected)
+            do { try settle(selected, saved: saved, denied: result == .explicitlyRejected) }
+            catch where result == .explicitlyRejected {
+                // A storage outage cannot turn a refusal into a retryable failure.
+                rejectionMarkerWriteFailed = true
+                throw PairingFailure.forgetRequired
+            }
             guard result == .accepted else { throw PairingFailure.forgetRequired }
             try check()
         }

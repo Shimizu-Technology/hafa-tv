@@ -63,11 +63,13 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     } }))
   function emit(name, data = {}) {
     let stopped = false
-    const event = { ...data, preventDefault() {}, stopImmediatePropagation() { stopped = true } }
+    const event = { ...data, defaultPrevented: false, preventDefault() { this.defaultPrevented = true },
+      stopImmediatePropagation() { stopped = true } }
     for (const fn of handlers[name] ?? []) {
       fn(event)
       if (stopped) break
     }
+    return event.defaultPrevented
   }
   const context = {
     Image: class {
@@ -112,7 +114,12 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     get label() { return elements.focused.textContent },
     get status() { return elements.status.textContent },
     get comparing() { return [...timers.values()].some(timer => timer.at === f.now() + (f.unattended ? 100 : 500)) },
-    press(key = 'Enter') { emit('keydown', { key }); emit('keyup', { key }) },
+    press(key = 'Enter') {
+      const data = typeof key === 'number' ? { keyCode: key } : { key }
+      const prevented = emit('keydown', data)
+      emit('keyup', data)
+      return prevented
+    },
     hide() { emit('pagehide') },
     advance(ms) {
       f.elapse(ms)

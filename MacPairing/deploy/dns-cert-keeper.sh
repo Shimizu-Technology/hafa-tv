@@ -55,17 +55,18 @@ api() { # method path [json]
 
 if [ -n "$ip" ]; then
   rec="$(api GET "/dns_records?type=A&name=$HOST")" || { log "DNS lookup failed"; exit 1; }
-  read -r count rid current < <(printf '%s' "$rec" | /usr/bin/python3 -c '
+  read -r count rid current proxy < <(printf '%s' "$rec" | /usr/bin/python3 -c '
 import json,sys
 r=json.load(sys.stdin)["result"]
-print(len(r), r[0]["id"] if r else "-", r[0]["content"] if r else "-")')
+print(len(r), r[0]["id"] if r else "-", r[0]["content"] if r else "-",
+      "off" if r and r[0].get("proxied") is False else "unknown-or-on")')
   body="{\"type\":\"A\",\"name\":\"$HOST\",\"content\":\"$ip\",\"ttl\":60,\"proxied\":false,\"comment\":\"Hafa TV launcher (LAN only)\"}"
   if [ "$count" = 0 ]; then
     api POST "/dns_records" "$body" >/dev/null || { log "DNS create failed"; exit 1; }
     log "created A record"
-  elif [ "$count" = 1 ] && [ "$current" != "$ip" ]; then
+  elif [[ "$count" = 1 && ( "$current" != "$ip" || "$proxy" != off ) ]]; then
     api PUT "/dns_records/$rid" "$body" >/dev/null || { log "DNS update failed"; exit 1; }
-    log "updated A record to the current LAN address"
+    log "updated unproxied A record"
   elif [ "$count" != 1 ]; then
     log "found $count A records for the host; not touching them"
   fi
@@ -73,13 +74,37 @@ fi
 
 mkdir -p "$CERTS"; chmod 700 "$CERTS"
 crt="$CERTS/certificates/$HOST.crt"
-if [ -f "$crt" ] && openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
-  exit 0  # more than 30 days left: no ACME traffic
-fi
-log "certificate missing or within 30 days of expiry; running ACME"
+key="$CERTS/certificates/$HOST.key"
+resource="$CERTS/certificates/$HOST.json"
+
+pair_matches() {
+  local public cert_public
+  [[ -f "$crt" && -f "$key" ]] || return 1
+  cert_public=$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null) || return 1
+  public=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null) || return 1
+  [[ -n "$public" && "$public" = "$cert_public" ]]
+}
+
 # Provider errors can contain the hostname or account details. Keep only the exit status.
-args=(run --renew-days 30 --accept-tos --dns cloudflare --domains "$HOST" --key-type RSA2048
+args=(run --accept-tos --dns cloudflare --domains "$HOST" --key-type RSA2048
       --path "$CERTS" --log.format text --log.level warn)
+if pair_matches; then
+  if openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
+    exit 0
+  fi
+  log "certificate due for renewal"
+  args+=(--renew-days 30)
+else
+  # lego 5 reads the old certificate before checking --renew-force if
+  # resource metadata exists. Preserve orphaned metadata and obtain anew.
+  if [[ -f "$resource" ]] && ! openssl x509 -in "$crt" -noout >/dev/null 2>&1; then
+    backup=$(mktemp "$resource.interrupted.XXXXXX" 2>/dev/null) || { log "metadata backup failed"; exit 1; }
+    mv "$resource" "$backup" 2>/dev/null || { log "metadata backup failed"; exit 1; }
+  fi
+  log "certificate or key missing or mismatched; requesting a new pair"
+  args+=(--renew-force)
+fi
 if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
 "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "ACME failed ($status)"; exit "$status"; }
+pair_matches || { log "ACME left an incomplete certificate pair"; exit 1; }
 log "certificate checked or renewed"

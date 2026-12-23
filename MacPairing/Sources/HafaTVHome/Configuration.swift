@@ -154,8 +154,8 @@ extension Configuration {
         let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: base.firmware,
             runtime: base.runtime, mappings: base.mappings, recordedHome: home)
         let coordinator = store.coordinator(launcher: launcher, registry: registry)
-        try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
         do {
+            try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
@@ -163,6 +163,9 @@ extension Configuration {
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
                               home: home, coordinator: coordinator, reader: reader)
         } catch {
+            if await coordinator.rejectionMarkerWriteFailed {
+                log("Could not save the pairing rejection. Check private storage before restarting.")
+            }
             await coordinator.stop()
             throw error
         }

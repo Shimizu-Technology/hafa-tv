@@ -304,3 +304,25 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     }
     #expect(await retry.events == ["identity", "close"])
 }
+
+@Test func validationDenialWinsWhenTheFileStoreCannotSaveItsMarker() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = FilePairingStore(try PrivateDirectory(url.path))
+    let coordinator = store.coordinator()
+    try await coordinator.pair(selected: first, confirmed: true, peer: Peer()) { syntheticPIN }
+    await coordinator.stop()
+    let gate = Gate()
+    let peer = Peer(result: .explicitlyRejected, gate: gate)
+    let resume = Task { try await coordinator.resume(selected: first, peer: peer) }
+    try await gate.started()
+    // Simulate storage disappearing after reservation but before the TV responds.
+    try FileManager.default.removeItem(at: url.appendingPathComponent("Pairing.json"))
+    await gate.release()
+    await #expect(throws: PairingFailure.forgetRequired) { try await resume.value }
+    #expect(await coordinator.rejectionMarkerWriteFailed)
+    #expect(await !coordinator.isConnected)
+    #expect(await peer.events == ["identity", "validate", "close"])
+}

@@ -334,8 +334,10 @@ script at `$state/bin/dns-cert-keeper.sh`, set `HAFA_TV_HOST` to the same name
 as the launcher in the existing agent-owned 0600 `$state/secrets/cloudflare.env`
 alongside `CF_DNS_API_TOKEN` and `CF_ZONE_ID`. Keep those values out of the
 plist. The keeper checks the LAN address on `en0`, maintains one unproxied A
-record and runs `$HOME/.local/bin/lego` for a missing certificate or one with
-30 days or less remaining. It writes redacted events to `$state/logs/dns-cert.log`.
+record even when only the proxy setting changed, and checks that the certificate
+and private key match. A missing or mismatched pair triggers immediate repair
+with `lego run --renew-force` (lego 5.10.3). Matching pairs renew normally
+with 30 days or less remaining. It writes redacted events to `$state/logs/dns-cert.log`.
 The daemon watches the resulting certificate files independently.
 
 ### Pair and record before loading
@@ -464,10 +466,11 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.
 ```
 
 **Hardware acceptance is still required.** Verify Home's app ID and namespace
-across power cycles and returns from other apps. Check that a changed
-`MESSAGE` in the recorded slot returns to ordinary Home before launcher
-dispatch. Aim for about 1.5 seconds from stock Home appearing to visible
-tiles. The private log measures the first Home poll, child handoff, final
+across power cycles and returns from other apps. A matching Home slot
+with a different `MESSAGE` is `bootHome`. Verify that the daemon reopens
+the recorded Home first and waits for its recorded reading before launching
+Hafa TV. Aim for about 1.5 seconds from stock Home appearing to visible tiles.
+The private log measures the first Home poll, child handoff, final
 recheck, TV response and signed focus. Only the viewer can confirm first
 paint. Confirm that the launcher reports its exact URL
 before activation. Check the recorded Home return,
