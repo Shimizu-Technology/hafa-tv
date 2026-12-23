@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Connecting to Hafa TV</title>
+  <link rel="stylesheet" href="/control.css">
+  <script type="module" src="/control.js"></script>
+</head>
+<body>
+  <header>
+    <span class="brand"><span class="tv" aria-hidden="true"></span>Hafa TV</span>
+    <nav aria-label="Control page" hidden>
+      <a href="/">Photos</a>
+      <a href="/devices">Devices</a>
+    </nav>
+  </header>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <main id="main" aria-busy="true">
+    <section class="panel stack entry">
+      <h1>Connecting to Hafa TV</h1>
+      <button type="button" id="reload">Reload page</button>
+    </section>
+    <noscript><p>Turn on JavaScript in your browser, then reload the page.</p></noscript>
+  </main>
+  <dialog aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

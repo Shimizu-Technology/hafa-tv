@@ -1,0 +1,499 @@
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:https'
+import { METHODS } from 'node:http'
+import { types } from 'node:util'
+import { ControlError, hash, isToken, token } from './devices.mjs'
+
+const json = 'application/json'
+const cookieName = '__Host-hafa'
+const participant = ['signed-out', 'waiting', 'declined', 'cancelled', 'expired', 'removed']
+const sessionRoles = [...participant, 'member', 'owner']
+const owner = ['owner']
+const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
+const noBody = { kind: 'none', size: 0 }
+const jsonBody = { kind: 'json', size: 2048 }
+const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'param'])
+const headerDeadline = 10_000
+const requestDeadline = 15_000
+export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
+const socketLimit = 128
+const peerLimit = 32
+const headers = {
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin'
+}
+
+function readAsset(file, type) {
+  const bytes = readFileSync(new URL(`./public/${file}`, import.meta.url))
+  return { method: 'GET', public: true, body: noBody, type, handler: () => bytes }
+}
+
+function read(roles, handler) {
+  return { method: 'GET', roles, body: noBody, type: json, handler }
+}
+
+function write(roles, handler) {
+  return { method: 'POST', roles, body: jsonBody, type: json, handler }
+}
+
+const shell = readAsset('index.html', 'text/html; charset=utf-8')
+export const controlRoutes = new Map(Object.entries({
+  '/': shell,
+  '/join': shell,
+  '/devices': shell,
+  '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
+  '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
+  '/api/session': read(sessionRoles, ({ identity }) => {
+    if (identity.state !== 'active') return identity
+    const { id, name, role, state } = identity
+    return { id, name, role, state }
+  }),
+  '/api/join-cookie': write(participant, ({ identity, session }) => {
+    if (!session.token || (identity.state !== 'signed-out' && identity.state !== 'waiting')) {
+      session.token = token()
+    }
+    return {}
+  }),
+  '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
+  '/api/devices': read(owner, ({ store }) => store.overview()),
+  '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id)),
+  '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
+  '/api/joins/confirm': write(owner, ({ data, identity, store }) =>
+    store.confirm(id(data), data.code, data.name, identity.id)),
+  '/api/devices/rename': write(owner, ({ data, identity, store }) => store.rename(id(data), data.name, identity.id)),
+  '/api/devices/remove': {
+    ...write(owner, ({ data, identity, store }) => store.remove(id(data), identity.id)),
+    allowSelfRemoval: true
+  }
+}))
+
+function validateRoutes(routes) {
+  const exact = new Map()
+  const parameterized = []
+  const segment = /^[-a-zA-Z0-9_~.]+$/
+  for (const [path, route] of routes) {
+    if (typeof path !== 'string') throw Error('invalid-route')
+    const segments = path.split('/').slice(1)
+    const idIndex = segments.indexOf(':id')
+    const takesId = idIndex !== -1
+    const validPath = path.startsWith('/') && (path === '/' ||
+      segments.every((part, index) => (index === idIndex || segment.test(part)) && part !== '.' && part !== '..'))
+    if (!route || Object.keys(route).some(key => !routeKeys.has(key)) ||
+        !validPath || !methods.has(route.method) ||
+        (takesId ? !(route.param instanceof RegExp) || !['', 'u'].includes(route.param.flags) : 'param' in route) ||
+        typeof route.handler !== 'function' ||
+        typeof route.type !== 'string' || !mediaType.test(route.type.split(';')[0]) || /[^ -~]/.test(route.type) ||
+        ('visible' in route && typeof route.visible !== 'function') ||
+        (route.public !== true && route.type !== json && !route.visible) ||
+        ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET'))) {
+      throw Error('invalid-route')
+    }
+    if ('public' in route
+      ? route.public !== true || 'roles' in route
+      : !Array.isArray(route.roles) || !route.roles.length || [...route.roles].some(role => !sessionRoles.includes(role))) {
+      throw Error('invalid-route-access')
+    }
+    const rule = route.body
+    const deadlineKeys = Object.keys(uploadDeadlines)
+    if (!rule || !Number.isSafeInteger(rule.size) || !['none', 'json', 'raw'].includes(rule.kind) ||
+        Object.keys(rule).some(key => !['kind', 'size', ...(rule.kind === 'raw' ? ['type', 'read', ...deadlineKeys] : [])].includes(key)) ||
+        (rule.kind === 'none' ? rule.size !== 0 : rule.size <= 0 || route.method === 'GET') ||
+        (rule.kind === 'raw' && (typeof rule.read !== 'function' || typeof rule.type !== 'string' || !mediaType.test(rule.type) ||
+          deadlineKeys.some(key => !Number.isInteger(rule[key]) || rule[key] <= 0 || rule[key] > 2 ** 31 - 1)))) {
+      throw Error('invalid-route-body')
+    }
+    if (takesId) parameterized.push({ route, segments, idIndex })
+    else exact.set(path, route)
+  }
+  return path => {
+    const literal = exact.get(path)
+    if (literal) return { route: literal }
+    if (!path.startsWith('/')) throw new ControlError(404, 'not-found')
+    const parts = path.split('/').slice(1)
+    let match
+    for (const { route, segments, idIndex } of parameterized) {
+      const id = parts[idIndex]
+      if (parts.length !== segments.length || !segment.test(id) || id === '.' || id === '..' ||
+          !segments.every((part, index) => index === idIndex || parts[index] === part) || route.param.exec(id)?.[0] !== id) continue
+      if (match) throw new ControlError(404, 'not-found')
+      match = { route, id }
+    }
+    if (match) return match
+    throw new ControlError(404, 'not-found')
+  }
+}
+
+function id(data) {
+  if (typeof data.id !== 'string' || !/^[0-9a-f-]{36}$/.test(data.id)) {
+    throw new ControlError(400, 'invalid-id')
+  }
+  return data.id
+}
+
+function authorize(route, identity) {
+  if (route.public === true) return
+  const role = identity.state === 'active' ? identity.role : identity.state
+  if (route.roles.includes(role)) return
+  if (route.roles === participant && identity.state === 'active') throw new ControlError(409, 'already-approved')
+  throw new ControlError(403, 'access-denied')
+}
+
+function sessionCookie(req) {
+  const values = (req.headers.cookie ?? '').split(';').map(part => part.trim())
+    .filter(part => part.startsWith(`${cookieName}=`))
+  const raw = values.length === 1 ? values[0].slice(cookieName.length + 1) : null
+  return isToken(raw) ? { token: raw, hash: hash(raw) } : { token: null, hash: null }
+}
+
+function setCookie(response, raw) {
+  response.setHeader('Set-Cookie', `${cookieName}=${raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=34560000`)
+}
+
+function checkBody(req, rule) {
+  const length = req.headers['content-length']
+  if (rule.kind === 'none') {
+    if (req.headers['transfer-encoding'] || Number(length) > 0) throw new ControlError(400, 'unexpected-body')
+    return
+  }
+  const contentType = req.headers['content-type'] ?? ''
+  const compatible = rule.kind === 'json'
+    ? /^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(contentType)
+    : contentType.toLowerCase() === rule.type.toLowerCase()
+  if (!compatible || req.headers['content-encoding']) {
+    throw new ControlError(415, rule.kind === 'json' ? 'json-required' : 'unsupported-content-type')
+  }
+  if (length && Number(length) > rule.size) throw new ControlError(413, 'body-too-large')
+}
+
+async function* bodyChunks(req, limit, progress) {
+  let length = 0
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    length += chunk.length
+    if (length > limit) {
+      progress.exceeded = true
+      throw new ControlError(413, 'body-too-large')
+    }
+    yield chunk
+  }
+}
+
+async function discard(chunks, signal) {
+  signal.throwIfAborted()
+  for await (const _ of chunks) signal.throwIfAborted()
+}
+
+function errorBody(error) {
+  if (!(error instanceof ControlError)) return JSON.stringify({ error: 'try-again' })
+  try { return JSON.stringify({ ...error.details, error: error.message }) } catch {
+    return JSON.stringify({ error: error.message })
+  }
+}
+
+async function readBody(req, rule, onCleanup, signal, identity) {
+  if (rule.kind === 'none') return null
+  const progress = { exceeded: false }
+  const chunks = bodyChunks(req, rule.size, progress)
+  if (rule.kind === 'raw') {
+    // Keep ownership of the iterator so returning early from a reader cannot bypass the ceiling.
+    const stream = { [Symbol.asyncIterator]: () => ({ next: () => chunks.next() }) }
+    let result
+    try { result = await rule.read(stream, onCleanup, signal, identity) } catch (error) {
+      // Browsers can miss an answer sent while they are still uploading.
+      if (error instanceof ControlError) {
+        try { await discard(chunks, signal) } catch { /* keep the reader's reason */ }
+      }
+      throw error
+    }
+    signal.throwIfAborted()
+    await discard(chunks, signal)
+    if (progress.exceeded) throw new ControlError(413, 'body-too-large')
+    if (!req.complete) throw new ControlError(400, 'incomplete-body')
+    return result
+  }
+  const parts = []
+  for await (const chunk of chunks) parts.push(chunk)
+  try {
+    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)))
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch {
+    throw new ControlError(400, 'invalid-json')
+  }
+  throw new ControlError(400, 'invalid-json')
+}
+
+function requestBudget(req, rule, timeout) {
+  const controller = new AbortController()
+  const { signal } = controller
+  const expire = () => controller.abort(new ControlError(408, 'request-timeout'))
+  let deadline = setTimeout(expire, rule.kind === 'raw' ? rule.receiveMs : timeout)
+  let idle
+  let receiving = rule.kind === 'raw'
+  function progress() {
+    if (!receiving) return
+    clearTimeout(idle)
+    if (req.complete) {
+      // The parser can finish while the reader is still handling a buffered chunk.
+      receiving = false
+      clearTimeout(deadline)
+      deadline = setTimeout(expire, rule.processMs)
+    } else {
+      idle = setTimeout(expire, rule.idleMs)
+    }
+  }
+  if (receiving) {
+    req.on('readable', progress)
+    req.once('end', progress)
+    progress()
+  }
+  // A queued pipelined response emits no close event, so follow the connection.
+  req.socket.once('close', expire)
+  return {
+    signal,
+    async wait(pending) {
+      const abort = Promise.withResolvers()
+      const cancel = () => abort.reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once: true })
+      if (signal.aborted) cancel()
+      try { return await Promise.race([abort.promise, pending]) } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+    },
+    clear() {
+      clearTimeout(deadline)
+      clearTimeout(idle)
+      req.off('readable', progress)
+      req.off('end', progress)
+      req.socket.off('close', expire)
+    }
+  }
+}
+
+function rateLimits(now) {
+  const minute = 60_000
+  const counts = new Map()
+  let nextSweep = 0
+  function recent(key) {
+    const time = now()
+    if (time >= nextSweep) {
+      for (const [entry, hits] of counts) if (hits.at(-1) <= time - minute) counts.delete(entry)
+      nextSweep = time + minute
+    }
+    return (counts.get(key) ?? []).filter(hit => hit > time - minute)
+  }
+  return {
+    check(key, limit) {
+      if (recent(key).length >= limit) throw new ControlError(429, 'slow-down')
+    },
+    take(key) {
+      counts.set(key, [...recent(key), now()])
+    }
+  }
+}
+
+function runHandler(handler, context) {
+  if (types.isAsyncFunction(handler)) throw Error('invalid-handler')
+  let running = true
+  const store = new Proxy(context.store, {
+    get(target, key) {
+      const value = Reflect.get(target, key)
+      if (typeof value !== 'function') return value
+      return (...args) => {
+        if (!running) throw Error('store-used-after-handler')
+        return Reflect.apply(value, target, args)
+      }
+    }
+  })
+  try {
+    const result = handler({ ...context, store })
+    if (typeof result?.then === 'function') {
+      if (types.isPromise(result)) Promise.prototype.then.call(result, undefined, () => {})
+      throw Error('invalid-handler-result')
+    }
+    return result
+  } finally {
+    running = false
+  }
+}
+
+export function controlHTTP({
+  tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
+  routes = controlRoutes, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
+}) {
+  const matchRoute = validateRoutes(routes)
+  const limits = rateLimits(now)
+  const pending = new WeakMap()
+
+  function gate(req) {
+    const origin = getOrigin()
+    if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
+    if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
+    const { route, id } = matchRoute(req.url)
+    if (req.method !== route.method) throw new ControlError(405, 'method-denied')
+    const session = sessionCookie(req)
+    const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
+    authorize(route, identity)
+    const site = req.headers['sec-fetch-site']
+    if (!route.public && site !== undefined && site !== 'same-origin') {
+      throw new ControlError(403, 'site-denied')
+    }
+    if (req.method !== 'GET' && req.headers.origin !== origin.origin) throw new ControlError(403, 'origin-denied')
+    checkBody(req, route.body)
+    return { route, session, id, identity }
+  }
+
+  function checkVisibility(route, context) {
+    if (route.visible && route.visible(context) !== true) {
+      throw context.id === undefined ? new ControlError(403, 'access-denied') : new ControlError(404, 'not-found')
+    }
+  }
+
+  function mutate(req, route, session, data, id) {
+    return transaction(() => {
+      const identity = store.identity(session.hash)
+      authorize(route, identity)
+      const peer = req.socket.remoteAddress
+      const joining = req.url === '/api/join'
+      if (joining) {
+        if (!session.hash) throw new ControlError(409, 'cookie-required')
+        const state = store.joinInviteState(data.secret)
+        if (state === 'invalid-invite') {
+          limits.check(`failed:${peer}`, 5)
+          limits.take(`failed:${peer}`)
+          throw new ControlError(404, state)
+        }
+        if (state === 'open') {
+          limits.check(`join:${peer}`, 10)
+          limits.check('join-all', 30)
+          limits.take(`join:${peer}`)
+          limits.take('join-all')
+        }
+      }
+      if (identity.state === 'active') {
+        const bucket = `device:${identity.id}`
+        limits.check(bucket, 120)
+        limits.take(bucket)
+      }
+      const context = { identity, session, data, store, id }
+      checkVisibility(route, context)
+      const result = runHandler(route.handler, context)
+      if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
+      return { result, selfRemoval: route.allowSelfRemoval && identity.id === data?.id }
+    })
+  }
+
+  async function handle(req, response, expect = false) {
+    const socket = req.socket
+    pending.set(socket, (pending.get(socket) ?? 0) + 1)
+    const cleanup = []
+    let budget
+    async function dispose(job) {
+      try { await job() } catch { report('controlRequestCleanupFailed') }
+    }
+    for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
+    try {
+      const { route, session, id, identity: sender } = gate(req)
+      budget = requestBudget(req, route.body, timeout)
+      if (expect) response.writeContinue()
+      const data = await budget.wait(readBody(req, route.body, job => {
+        if (budget.signal.aborted) void dispose(job)
+        else cleanup.push(job)
+      }, budget.signal, sender))
+      budget.signal.throwIfAborted()
+      if (response.destroyed || socket.destroyed) return
+      const result = req.method !== 'GET' ? mutate(req, route, session, data, id) : null
+
+      if (beforeReply) await budget.wait(beforeReply(req.url))
+      budget.signal.throwIfAborted()
+      if (response.destroyed || socket.destroyed) return
+      let identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
+      if (result?.selfRemoval && identity.state === 'removed') {
+        response.writeHead(204)
+        response.end()
+        return
+      }
+      authorize(route, identity)
+      if (req.method === 'GET' && identity.state === 'active' && identity.last_seen <= now() - 60_000) {
+        transaction(() => {
+          const current = store.identity(session.hash)
+          authorize(route, current)
+          if (current.state === 'active') store.touch(current.id)
+        })
+        identity = store.identity(session.hash)
+        authorize(route, identity)
+      }
+      // Both reads and serialization are synchronous after this check.
+      const context = { identity, session, store, data, id }
+      // A write checked this inside its transaction and may have deleted the item since.
+      if (id !== undefined && !result) checkVisibility(route, context)
+      let payload = result ? result.result : runHandler(route.handler, context)
+      if (req.url === '/api/join') payload = identity
+      if (id === undefined) checkVisibility(route, { ...context, payload })
+      if (!route.public && session.token && (identity.state === 'active' || identity.state === 'waiting' ||
+        req.url === '/api/join-cookie' || req.url === '/api/join')) setCookie(response, session.token)
+      if (route.type !== json && !Buffer.isBuffer(payload)) throw Error('invalid-byte-response')
+      response.setHeader('Content-Type', route.type)
+      response.end(route.type === json ? JSON.stringify(payload) : payload)
+    } catch (error) {
+      if (response.destroyed || socket.destroyed) return
+      const known = error instanceof ControlError
+      if (!known) report('controlRequestFailed')
+      const status = known ? error.status : 500
+      if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
+      response.writeHead(status, { 'Content-Type': json })
+      response.end(errorBody(error),
+        status === 400 ? () => req.socket.destroy() : undefined)
+    } finally {
+      budget?.clear()
+      const left = pending.get(socket) - 1
+      if (left) pending.set(socket, left)
+      else pending.delete(socket)
+      for (const job of cleanup.reverse()) await dispose(job)
+    }
+  }
+
+  const server = createServer({
+    ...tls, handshakeTimeout: headerDeadline, requestTimeout: 0,
+    headersTimeout: headerDeadline, connectionsCheckingInterval: 250
+  }, handle)
+  const peers = new Map()
+  server.prependListener('connection', socket => {
+    const peer = socket.remoteAddress
+    const count = peers.get(peer) ?? 0
+    if (!allowedPeer(peer) || count >= peerLimit || sockets.size >= socketLimit) {
+      socket.destroy()
+      return
+    }
+    sockets.add(socket)
+    peers.set(peer, count + 1)
+    socket.once('close', () => {
+      sockets.delete(socket)
+      const remaining = peers.get(peer) - 1
+      if (remaining) peers.set(peer, remaining)
+      else peers.delete(peer)
+    })
+  })
+  server.setTimeout(socketIdle, socket => {
+    if (!pending.has(socket)) socket.destroy()
+  })
+  server.on('checkContinue', (req, response) => void handle(req, response, true))
+  server.on('checkExpectation', (_req, response) => {
+    response.writeHead(417, { ...headers, Connection: 'close' })
+    response.end()
+  })
+  server.on('tlsClientError', (_error, socket) => socket.destroy())
+  server.on('clientError', (error, socket) => {
+    const fields = Object.entries(headers).map(([key, value]) => `${key}: ${value}\r\n`).join('')
+    const status = error.code === 'ERR_HTTP_REQUEST_TIMEOUT' ? '408 Request Timeout' : '400 Bad Request'
+    if (!socket.writable || socket.writableEnded) {
+      socket.destroy()
+      return
+    }
+    socket.end(`HTTP/1.1 ${status}\r\n${fields}Connection: close\r\nContent-Length: 0\r\n\r\n`,
+      () => socket.destroy())
+  })
+  return server
+}
