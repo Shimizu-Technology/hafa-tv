@@ -38,6 +38,55 @@ enum ControlSocketError: Error, Equatable, Sendable {
     case alreadyStarted
 }
 
+/// Rate-limits repeated fixed event words to at most once per window, reporting
+/// the number skipped on the next emitted line. Real send lines (`phoneGo…`) always emit.
+final class EventLogLimiter: @unchecked Sendable {
+    private struct Bucket {
+        var lastEmittedAt: ContinuousClock.Instant
+        var skipped: Int
+    }
+
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let interval: Duration
+    private let emit: @Sendable (String) -> Void
+    private let buckets = OSAllocatedUnfairLock<[String: Bucket]>(initialState: [:])
+
+    init(
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        interval: Duration = .seconds(10),
+        emit: @escaping @Sendable (String) -> Void
+    ) {
+        self.now = now
+        self.interval = interval
+        self.emit = emit
+    }
+
+    func log(_ word: String) {
+        if word.hasPrefix("phoneGo") {
+            emit(word)
+            return
+        }
+        let current = now()
+        let lineToEmit: String? = buckets.withLock { map in
+            if var bucket = map[word] {
+                if current < bucket.lastEmittedAt + interval {
+                    bucket.skipped += 1
+                    map[word] = bucket
+                    return nil
+                }
+                let skipped = bucket.skipped
+                map[word] = Bucket(lastEmittedAt: current, skipped: 0)
+                return skipped > 0 ? "\(word) skipped=\(skipped)" : word
+            }
+            map[word] = Bucket(lastEmittedAt: current, skipped: 0)
+            return word
+        }
+        if let lineToEmit {
+            emit(lineToEmit)
+        }
+    }
+}
+
 /// Private local Unix socket serving strict single-line JSON commands from the control account.
 final class ControlSocket: @unchecked Sendable {
     private static let umaskLock = NSLock()
@@ -56,10 +105,11 @@ final class ControlSocket: @unchecked Sendable {
     private let config: ControlSocketConfig
     private let schedule: TurnTimerScheduler
     private let peerUID: PeerUIDResolver
-    private let emitLog: @Sendable (String) -> Void
+    private let logLimiter: EventLogLimiter
     private let handler: CommandHandler
 
-    private let queue = DispatchQueue(label: "hafa.tv.control-socket", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "hafa.tv.control-socket", qos: .utility)
+    private let stoppingFlag = OSAllocatedUnfairLock<Bool>(initialState: false)
     private var started = false
     private var stopped = false
     private var listenFD: Int32 = -1
@@ -69,6 +119,7 @@ final class ControlSocket: @unchecked Sendable {
 
     init(
         config: ControlSocketConfig,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
         peerUID: @escaping PeerUIDResolver = ControlSocket.defaultPeerUID,
         log: @escaping @Sendable (String) -> Void = log,
@@ -78,8 +129,12 @@ final class ControlSocket: @unchecked Sendable {
         self.socketPath = config.statusDir + "/" + ControlSocketLimits.socketName
         self.schedule = schedule
         self.peerUID = peerUID
-        self.emitLog = log
+        self.logLimiter = EventLogLimiter(now: now, emit: log)
         self.handler = handler
+    }
+
+    private func emitLog(_ word: String) {
+        logLimiter.log(word)
     }
 
     deinit {
@@ -111,6 +166,7 @@ final class ControlSocket: @unchecked Sendable {
     }
 
     func stop() {
+        stoppingFlag.withLock { $0 = true }
         queue.sync {
             guard !stopped else { return }
             stopped = true
@@ -145,13 +201,15 @@ final class ControlSocket: @unchecked Sendable {
 
     static func parseCommand(_ line: Data) -> SocketCommand? {
         guard !line.isEmpty, line.count <= ControlSocketLimits.maxRequestBytes else { return nil }
-        guard line.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
+        // Printable ASCII only, and refuse any backslash so JSON escapes cannot sneak past strict matching.
+        guard line.allSatisfy({ (0x20...0x7e).contains($0) && $0 != 0x5c }) else { return nil }
         guard let object = try? JSONSerialization.jsonObject(with: line),
-              let fields = object as? [String: Any] else {
+              let fields = object as? [String: Any],
+              !fields.isEmpty else {
             return nil
         }
-        // Reject duplicate keys or nested structures in flat command objects.
-        guard countTopLevelColons(in: line) == fields.count else { return nil }
+        // Reject duplicate keys, trailing commas, and nested structures in flat command objects.
+        guard validateFlatObjectStructure(in: line, expectedKeys: fields.count) else { return nil }
         guard let command = fields["command"] as? String else { return nil }
 
         switch command {
@@ -195,38 +253,51 @@ final class ControlSocket: @unchecked Sendable {
         }
     }
 
-    private static func countTopLevelColons(in data: Data) -> Int? {
+    private static func validateFlatObjectStructure(in data: Data, expectedKeys: Int) -> Bool {
         var inString = false
-        var escaped = false
         var depth = 0
+        var sawOpen = false
+        var closedTop = false
         var colons = 0
+        var commas = 0
+        var lastNonSpace: UInt8?
         for byte in data {
             if inString {
-                if escaped {
-                    escaped = false
-                } else if byte == 0x5c { // backslash
-                    escaped = true
-                } else if byte == 0x22 { // quote
+                if byte == 0x22 { // quote (backslashes already rejected)
                     inString = false
+                    lastNonSpace = byte
                 }
                 continue
             }
+            if byte == 0x20 { continue } // space
+            if closedTop { return false }
             switch byte {
-            case 0x22:
+            case 0x22: // "
+                guard depth == 1 else { return false }
                 inString = true
-            case 0x7b, 0x5b: // { [
-                depth += 1
-                if depth > 1 { return nil }
-            case 0x7d, 0x5d: // } ]
-                depth -= 1
-                if depth < 0 { return nil }
-            case 0x3a where depth == 1: // :
+            case 0x7b: // {
+                guard !sawOpen, depth == 0 else { return false }
+                sawOpen = true
+                depth = 1
+            case 0x7d: // }
+                guard depth == 1, lastNonSpace != 0x2c else { return false }
+                depth = 0
+                closedTop = true
+            case 0x5b, 0x5d: // [ ]
+                return false
+            case 0x3a: // :
+                guard depth == 1 else { return false }
                 colons += 1
+            case 0x2c: // ,
+                guard depth == 1, lastNonSpace != 0x7b, lastNonSpace != 0x2c else { return false }
+                commas += 1
             default:
-                break
+                guard depth == 1 else { return false }
             }
+            lastNonSpace = byte
         }
-        return (!inString && depth == 0) ? colons : nil
+        return !inString && sawOpen && closedTop && depth == 0 &&
+            colons == expectedKeys && commas == expectedKeys - 1
     }
 
     // MARK: - Socket Directory Checks & Bind
@@ -386,12 +457,14 @@ final class ControlSocket: @unchecked Sendable {
 
     private func acceptPending() {
         guard started, !stopped, listenFD >= 0 else { return }
-        while true {
+        var accepted = 0
+        while accepted < 16 && !stoppingFlag.withLock({ $0 }) {
             let clientFD = Darwin.accept(listenFD, nil, nil)
             if clientFD < 0 {
                 if errno == EINTR { continue }
                 return
             }
+            accepted += 1
 
             guard Self.configureSocketOptions(clientFD) else {
                 Darwin.close(clientFD)
@@ -567,7 +640,7 @@ final class ControlSocket: @unchecked Sendable {
             }
 
             let commandHandler = handler
-            handlerTask = Task { [weak self] in
+            handlerTask = Task(priority: .utility) { [weak self] in
                 let response = await commandHandler(command)
                 let encoded = try? response.encodedLine()
                 guard let self else { return }
