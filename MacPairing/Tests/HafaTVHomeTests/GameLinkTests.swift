@@ -1060,6 +1060,44 @@ private final class AttemptSequence: @unchecked Sendable {
     #expect(countSandboxFDs(for: sandbox) == 0)
 }
 
+@Test(.timeLimit(.minutes(1))) func stoppingClosesTheEventLoopDescriptor() throws {
+    // A closed number is used again, so 200 leaked ones would all be different.
+    var numbers = Set<Int32>()
+    for _ in 0..<200 {
+        let sandbox = try SocketSandbox()
+        defer { sandbox.cleanup() }
+        let link = GameLink(sandbox.config())
+        _ = try link.start()
+        numbers.insert(try #require(link.kqueueDescriptor))
+        link.stop()
+    }
+    #expect(numbers.count < 150)
+}
+
+@Test(.timeLimit(.minutes(1))) func everyWaitingReaderEndsOnStop() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let link = GameLink(sandbox.config())
+    let events = try link.start()
+    defer { link.stop() }
+    let readers = (0..<3).map { _ in
+        Task {
+            var seen: [GameLinkEvent] = []
+            for await event in events { seen.append(event) }
+            return seen
+        }
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    try await Task.sleep(for: .milliseconds(100))
+    link.stop()
+    var seen: [GameLinkEvent] = []
+    for reader in readers { seen += await reader.value }
+    #expect(seen.count == 2)
+    #expect(seen.contains(.ready) && seen.contains(.down))
+}
+
 @Test(.timeLimit(.minutes(1))) func lateShownOfOlderAttemptIgnoredAfterNewAttemptArmed() async throws {
     let sandbox = try SocketSandbox()
     defer { sandbox.cleanup() }

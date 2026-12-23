@@ -65,7 +65,9 @@ enum GameLinkEvent: Equatable, Sendable {
 }
 
 /// Small interface the daemon uses inside a turn to coordinate with the game server.
-/// Callers must call `stop()` after a successful `start()`.
+/// Callers must call `stop()` after a successful `start()`, and one task must read the
+/// events for as long as the link runs: unread events fill up and close the connection,
+/// and cancelling that task (a timeout around one read does too) ends the events for good.
 protocol GameLinkClient: AnyObject, Sendable {
     func start() throws -> AsyncStream<GameLinkEvent>
     var isReady: Bool { get }
@@ -178,12 +180,12 @@ enum GameInboundMessage: Equatable, Sendable {
     }
 }
 
+/// Readers to wake once every lock is released.
 private struct PendingResume {
-    let continuation: CheckedContinuation<GameLinkEvent?, Never>
-    let value: GameLinkEvent?
+    let readers: [(continuation: CheckedContinuation<GameLinkEvent?, Never>, value: GameLinkEvent?)]
 
     func run() {
-        continuation.resume(returning: value)
+        for reader in readers { reader.continuation.resume(returning: reader.value) }
     }
 }
 
@@ -192,7 +194,7 @@ private final class BoundedEventQueue: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer: [GameLinkEvent] = []
     private var head = 0
-    private var waiter: CheckedContinuation<GameLinkEvent?, Never>?
+    private var waiters: [CheckedContinuation<GameLinkEvent?, Never>] = []
     private var finished = false
     private var cancelled = false
 
@@ -203,44 +205,29 @@ private final class BoundedEventQueue: @unchecked Sendable {
 
     func tryEnqueue(_ event: GameLinkEvent) -> (accepted: Bool, resume: PendingResume?) {
         lock.withLock {
-            guard !finished, !cancelled else { return (false, nil) }
-            if let cont = waiter {
-                waiter = nil
-                return (true, PendingResume(continuation: cont, value: event))
-            }
-            guard (buffer.count - head) < capacity else {
+            guard !finished, !cancelled, (buffer.count - head) < capacity else {
                 return (false, nil)
             }
             buffer.append(event)
-            return (true, nil)
+            return (true, wakeLocked())
         }
     }
 
     func enqueueDisconnect(ended: GameAttemptID?) -> PendingResume? {
         lock.withLock {
             guard !finished, !cancelled else { return nil }
-            if let cont = waiter {
-                waiter = nil
-                if let ended {
-                    buffer.append(.down)
-                    return PendingResume(continuation: cont, value: .ended(ended))
-                }
-                return PendingResume(continuation: cont, value: .down)
-            }
             if let ended {
                 buffer.append(.ended(ended))
             }
             buffer.append(.down)
-            return nil
+            return wakeLocked()
         }
     }
 
     func finish() -> PendingResume? {
         lock.withLock {
             finished = true
-            guard let cont = waiter else { return nil }
-            waiter = nil
-            return PendingResume(continuation: cont, value: nil)
+            return wakeLocked()
         }
     }
 
@@ -249,41 +236,43 @@ private final class BoundedEventQueue: @unchecked Sendable {
             cancelled = true
             buffer.removeAll(keepingCapacity: false)
             head = 0
-            guard let cont = waiter else { return nil }
-            waiter = nil
-            return PendingResume(continuation: cont, value: nil)
+            return wakeLocked()
         }
         pending?.run()
     }
 
     func next() async -> GameLinkEvent? {
         await withCheckedContinuation { cont in
-            let immediate: (ready: Bool, value: GameLinkEvent?) = lock.withLock {
-                if cancelled {
-                    return (true, nil)
-                }
-                if head < buffer.count {
-                    let item = buffer[head]
-                    head += 1
-                    if head == buffer.count {
-                        buffer.removeAll(keepingCapacity: true)
-                        head = 0
-                    } else if head >= 32 && head * 2 >= buffer.count {
-                        buffer.removeFirst(head)
-                        head = 0
-                    }
-                    return (true, item)
-                }
-                if finished {
-                    return (true, nil)
-                }
-                waiter = cont
-                return (false, nil)
+            let pending: PendingResume? = lock.withLock {
+                waiters.append(cont)
+                return wakeLocked()
             }
-            if immediate.ready {
-                cont.resume(returning: immediate.value)
-            }
+            pending?.run()
         }
+    }
+
+    /// Gives waiting readers the oldest events, and ends them all when no more can come.
+    private func wakeLocked() -> PendingResume? {
+        let ending = finished || cancelled
+        let count = ending ? waiters.count : min(waiters.count, buffer.count - head)
+        guard count > 0 else { return nil }
+        let readers = waiters.prefix(count).map { (continuation: $0, value: takeLocked()) }
+        waiters.removeFirst(count)
+        return PendingResume(readers: readers)
+    }
+
+    private func takeLocked() -> GameLinkEvent? {
+        guard head < buffer.count else { return nil }
+        let event = buffer[head]
+        head += 1
+        if head == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 32 && head * 2 >= buffer.count {
+            buffer.removeFirst(head)
+            head = 0
+        }
+        return event
     }
 }
 
@@ -371,6 +360,8 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
     private var boundSocketMode: mode_t?
 
     var boundMode: mode_t? { lock.withLock { boundSocketMode } }
+
+    var kqueueDescriptor: Int32? { lock.withLock { kq >= 0 ? kq : nil } }
 
     var clientNoSigPipe: Bool? {
         lock.withLock {
@@ -475,6 +466,7 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
         let claimed: Bool = lock.withLock {
             guard !started, !stopped else { return false }
             started = true
+            loopGroup.enter()
             kq = kqFD
             eventQueue = queue
             boundSocketMode = initialMode
@@ -487,7 +479,6 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
             throw GameLinkError.alreadyStarted
         }
 
-        loopGroup.enter()
         let thread = Thread { [self] in
             defer { self.loopGroup.leave() }
             self.runLoop(kqFD: kqFD, dirFD: dirFD, listenFD: listenFD,
