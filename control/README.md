@@ -4,6 +4,7 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 
 | Environment variable | Value |
 | --- | --- |
+| `HAFA_CONTROL_CONVERTER` | Absolute path to the `hafa-photo-convert` executable from this repository |
 | `HAFA_CONTROL_STATE` | Absolute path to the service's private data directory |
 | `HAFA_CONTROL_NAME` | DNS name for the control page |
 | `HAFA_CONTROL_PORT` | HTTPS port used in invite links |
@@ -36,3 +37,30 @@ chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
 ```
 
 If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.
+
+## Photo library
+
+Set `HAFA_CONTROL_PUBLISHED` to the absolute path of the published directory and
+`HAFA_CONTROL_SHARED_GID` to its numeric group ID. The directory must belong to
+the control service account and use mode `0750`. The server creates its photo
+subdirectory, writes shared files with mode `0640`, and reconciles the library
+before opening its listeners. Set `HAFA_CONTROL_STATUS` and
+`HAFA_CONTROL_STATUS_UID` to enable the TV's current-photo indicator.
+
+The local import command takes absolute paths. The expected-hidden file
+contains one basename per line.
+
+```sh
+node control/cli.mjs import --shown "$shown" --hidden "$hidden" --expect-hidden "$list"
+```
+
+If an expected file is known to be gone, pass `--accept-missing-hidden LIST`
+with those basenames. The command refuses shown files with those names.
+It skips dot files and lists the names and reasons for refused entries. Any
+hidden-side failure or unaccepted missing file blocks the entire shown side.
+Any failure exits with status 1.
+
+The server uses the configured converter for uploads and import. Set
+`HAFA_CONTROL_CONVERTER` before starting the daemon. With no converter, the
+server still serves the existing photo library and reports that new photos
+cannot be prepared.

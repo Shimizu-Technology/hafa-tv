@@ -999,7 +999,8 @@ struct PhotoConverter: Sendable {
 
     private func readInputFile(_ path: String) throws(ConvertFailure) -> Data {
         guard !path.isEmpty, !path.utf8.contains(0) else { throw .cannotRead }
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = path == "--input-fd" ? STDIN_FILENO :
+            Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw .cannotRead }
         defer { Darwin.close(fd) }
 
