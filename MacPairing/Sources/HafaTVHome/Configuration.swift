@@ -14,6 +14,7 @@ struct Settings: Decodable, PrivateValue {
     let publishedOwner: String?
     let sharedGroup: String?
     let statusDir: String?
+    let phoneActions: [String]?
 
     static func load(file: URL) throws -> Settings {
         let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
@@ -32,6 +33,7 @@ struct Configuration: Sendable, PrivateValue {
     let assets: URL
     let publishedUID: uid_t?
     let sharedGID: gid_t?
+    let phoneActions: [PhoneAction]
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -100,6 +102,15 @@ struct Configuration: Sendable, PrivateValue {
             publishedUID = nil
             sharedGID = nil
         }
+        var parsedActions: [PhoneAction] = []
+        var seenActions: Set<PhoneAction> = []
+        for raw in values.phoneActions ?? [] {
+            guard let action = PhoneAction(rawValue: raw), seenActions.insert(action).inserted else {
+                throw HomeError.config
+            }
+            parsedActions.append(action)
+        }
+        phoneActions = parsedActions
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
@@ -185,12 +196,31 @@ struct Configuration: Sendable, PrivateValue {
         )
     }
 
+    var controlSocketConfig: ControlSocketConfig? {
+        guard let statusDir = settings.statusDir, let allowedUID = publishedUID, let sharedGID else {
+            return nil
+        }
+        return ControlSocketConfig(statusDir: statusDir, allowedUID: allowedUID, sharedGID: sharedGID)
+    }
+
     func pause(_ minutes: Int) throws {
-        try state.save(Date().addingTimeInterval(Double(minutes) * 60), to: "Pause.json")
+        try setPause(Date().addingTimeInterval(Double(minutes) * 60))
+    }
+
+    func setPause(_ until: Date) throws {
+        try state.save(until, to: "Pause.json")
+    }
+
+    func clearPause() throws {
+        try state.remove("Pause.json")
+    }
+
+    func pauseUntil() throws -> Date? {
+        try state.load("Pause.json", as: Date.self)
     }
 
     func paused(at now: Date = Date()) throws -> Bool {
-        try (state.load("Pause.json", as: Date.self) ?? .distantPast) > now
+        try (pauseUntil() ?? .distantPast) > now
     }
 }
 
@@ -273,11 +303,13 @@ extension Configuration {
             try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
             let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
+            let phoneReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
-                              home: home, coordinator: coordinator, reader: reader, tileReader: tileReader)
+                              home: home, coordinator: coordinator, reader: reader,
+                              tileReader: tileReader, phoneReader: phoneReader)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -295,6 +327,7 @@ struct Connection: Sendable {
     let coordinator: PairingCoordinator
     let reader: PanelReader
     let tileReader: PanelReader?
+    let phoneReader: PanelReader?
     var target: Target { context.registry.target }
 
     init(
@@ -303,7 +336,8 @@ struct Connection: Sendable {
         home: VizioAppIdentifier?,
         coordinator: PairingCoordinator,
         reader: PanelReader,
-        tileReader: PanelReader? = nil
+        tileReader: PanelReader? = nil,
+        phoneReader: PanelReader? = nil
     ) {
         self.location = location
         self.context = context
@@ -311,11 +345,13 @@ struct Connection: Sendable {
         self.coordinator = coordinator
         self.reader = reader
         self.tileReader = tileReader
+        self.phoneReader = phoneReader
     }
 
     func close() async {
         await reader.close()
         if let tileReader { await tileReader.close() }
+        if let phoneReader { await phoneReader.close() }
         await coordinator.stop()
     }
 
