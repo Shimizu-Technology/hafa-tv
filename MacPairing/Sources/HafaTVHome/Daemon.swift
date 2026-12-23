@@ -173,6 +173,7 @@ final class Daemon {
     private var report: Report?
     private var lastMessage = ""
     private var storageBlockedLogged = false
+    private var seenAutomaticResets: UInt64 = 0
 
     convenience init(_ config: Configuration) {
         let gate = config.makeTurnGate()
@@ -228,6 +229,9 @@ final class Daemon {
     }
 
     func run() async {
+        let startupSnap = await gate.snapshot()
+        seenAutomaticResets = startupSnap.automaticResetCount
+        watcher.applyRestoredAutomaticTries(startupSnap.spentAutomaticTries, at: elapsed())
         while !Task.isCancelled {
             do { try await session() }
             catch {
@@ -356,8 +360,9 @@ final class Daemon {
                             result = await tv.coordinator.openLauncher(on: tv.target, window: pass)
                             claimed = pass.wasClaimed
                             if claimed {
-                                watcher.recordAutomaticSent(at: elapsed())
                                 _ = await gate.tvAnswered(for: handle)
+                                let spent = await gate.snapshot().spentAutomaticTries
+                                watcher.recordAutomaticSent(spent: spent, at: elapsed())
                             } else {
                                 let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
                                 _ = await gate.refuse(for: handle, reason: reason)
@@ -391,6 +396,7 @@ final class Daemon {
                             }
                         }
                         await gate.resetAutomaticTries()
+                        seenAutomaticResets = await gate.snapshot().automaticResetCount
                         watcher.activated()
                         if let accepted { log("Signed launcher active \(ms(accepted, elapsed())) ms after acceptance.") }
                         accepted = nil
@@ -435,6 +441,12 @@ final class Daemon {
                         await gate.resetAutomaticTries()
                     }
 
+                    let gateSnap = await gate.snapshot()
+                    if gateSnap.automaticResetCount != seenAutomaticResets {
+                        seenAutomaticResets = gateSnap.automaticResetCount
+                        watcher.resetAutomaticWait()
+                    }
+
                     // Never let a read started in a previous revision verify a
                     // newer handoff or dispatch a stale launcher request.
                     guard revision == feed.event?.revision, !feed.failed else { continue }
@@ -454,7 +466,10 @@ final class Daemon {
                         let onHome = screen == .home || screen == .bootHome
                         if !onHome || blocked { firstHomePoll = nil }
                         else if firstHomePoll == nil { firstHomePoll = pollStart }
-                        let launch = watcher.shouldLaunch(screen, at: pollStart, paused: blocked)
+                        let launch = watcher.shouldLaunch(
+                            screen, at: pollStart, paused: blocked,
+                            spentTries: gateSnap.spentAutomaticTries
+                        )
                         nextPoll = pollStart + (confirmingPowerOnTurn != nil ? 0.25 : watcher.interval)
 
                         if watcher.shouldNormalize(screen, at: elapsed(), paused: blocked) {

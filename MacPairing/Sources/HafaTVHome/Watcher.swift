@@ -27,7 +27,6 @@ struct Watcher {
     private var lastNormalize: TimeInterval = -.infinity
     private var normalizations = 0
     private var waking = false
-    private var sentAttempts = 0
     private var nextAttempt: TimeInterval = 0
     private(set) var repair = false
     private(set) var interval: TimeInterval = awake
@@ -39,9 +38,13 @@ struct Watcher {
         }
     }
 
+    static func retryDelay(afterSentTries spent: Int) -> TimeInterval {
+        guard spent > 0 else { return 0 }
+        return retryDelays[min(spent - 1, retryDelays.count - 1)]
+    }
+
     mutating func stopForRepair() { repair = true }
     mutating func activated() {
-        sentAttempts = 0
         nextAttempt = 0
         normalizations = 0
         since = nil
@@ -64,19 +67,29 @@ struct Watcher {
         since = nil
     }
 
+    /// Starts the retry wait at start-up when TurnGate restores one or more spent automatic tries.
+    mutating func applyRestoredAutomaticTries(_ spent: Int, at now: TimeInterval) {
+        guard spent > 0 else { return }
+        nextAttempt = max(nextAttempt, now + Self.retryDelay(afterSentTries: spent))
+    }
+
+    /// Clears the automatic retry wait and normalization budget after TurnGate resets automatic tries.
+    mutating func resetAutomaticWait() {
+        nextAttempt = 0
+        normalizations = 0
+    }
+
     /// Records a sent automatic return so subsequent tries wait 15 s, then 60 s.
-    /// Refused checks never call this; they retry after TurnGate's 5 s refusal cooldown.
-    mutating func recordAutomaticSent(at now: TimeInterval) {
-        let delay = Self.retryDelays[min(sentAttempts, Self.retryDelays.count - 1)]
-        nextAttempt = now + delay
-        sentAttempts += 1
+    /// TurnGate owns the spent try count; refused checks never call this.
+    mutating func recordAutomaticSent(spent: Int, at now: TimeInterval) {
+        nextAttempt = now + Self.retryDelay(afterSentTries: spent)
         waking = false
         since = nil
     }
 
     /// Monotonic time. One power edge can skip dwell, never the input or
-    /// recorded Home checks. Sent tries wait 15 s then 60 s and stop at three.
-    mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
+    /// recorded Home checks. Sent tries are counted in TurnGate and wait 15 s then 60 s.
+    mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool, spentTries: Int = 0) -> Bool {
         switch screen {
         case .off: interval = 1.5 // Just the power read in standby.
         case .unreachable: interval = min(6, max(1.5, interval * 2))
@@ -86,7 +99,6 @@ struct Watcher {
         if screen == .off {
             since = nil
             normalizations = 0
-            sentAttempts = 0
             nextAttempt = 0
             waking = !repair && !paused
             return false
@@ -95,7 +107,6 @@ struct Watcher {
             since = nil
             waking = false
             normalizations = 0
-            sentAttempts = 0
             nextAttempt = 0
             return false
         }
@@ -106,7 +117,7 @@ struct Watcher {
             return false
         }
         since = since ?? now
-        guard sentAttempts < 3, now >= nextAttempt else { return false }
+        guard spentTries < TurnLimits.maxAutomaticTries, now >= nextAttempt else { return false }
         if !waking, let since, now < since + Self.dwell {
             interval = Self.dwell
             return false

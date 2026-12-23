@@ -427,6 +427,11 @@ package actor NativeBridgeHost {
         case idle, starting, running, stopped
     }
 
+    package enum GatedCurrentCheckpoint: Sendable {
+        case afterTake
+        case afterBeginSending
+    }
+
     private struct Baseline {
         let attempt: String
         let observed: VizioAppIdentifier
@@ -472,6 +477,8 @@ package actor NativeBridgeHost {
     private let turnGate: TurnGate?
     private let expectedLauncher: String?
     private let tileAppReader: (@Sendable () async -> TileAppRead)?
+    private let gatedCurrentCheckpoint: (@Sendable (GatedCurrentCheckpoint) async -> Void)?
+    private let beforeCancelRefuse: (@Sendable () async -> Void)?
     private let now: @Sendable () -> ContinuousClock.Instant
     private let schedule: TurnTimerScheduler
     /// Revoke this when Stop is accepted, before the child's own Stop reaches the bridge.
@@ -498,11 +505,16 @@ package actor NativeBridgeHost {
     private var externalTimerToken: UInt64 = 0
     private var externalTimer: (any TurnTimerHandle)?
     private var connection: UUID?
-    private var active: ActiveOperation?
+    private var active: ActiveOperation? {
+        didSet {
+            if active == nil { releaseIdleWaiters() }
+        }
+    }
     private var readerTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
     private var shutdownComplete = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     package init(
         coordinator: PairingCoordinator,
@@ -513,6 +525,8 @@ package actor NativeBridgeHost {
         turnGate: TurnGate? = nil,
         expectedLauncher: String? = nil,
         tileAppReader: (@Sendable () async -> TileAppRead)? = nil,
+        gatedCurrentCheckpoint: (@Sendable (GatedCurrentCheckpoint) async -> Void)? = nil,
+        beforeCancelRefuse: (@Sendable () async -> Void)? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler
     ) {
@@ -524,6 +538,8 @@ package actor NativeBridgeHost {
         self.turnGate = turnGate
         self.expectedLauncher = expectedLauncher
         self.tileAppReader = tileAppReader
+        self.gatedCurrentCheckpoint = gatedCurrentCheckpoint
+        self.beforeCancelRefuse = beforeCancelRefuse
         self.now = now
         self.schedule = schedule
     }
@@ -566,6 +582,17 @@ package actor NativeBridgeHost {
     package func waitUntilStopped() async {
         if shutdownComplete { return }
         await withCheckedContinuation { stopWaiters.append($0) }
+    }
+
+    package func waitUntilIdle() async {
+        if active == nil { return }
+        await withCheckedContinuation { idleWaiters.append($0) }
+    }
+
+    private func releaseIdleWaiters() {
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     private func handle(_ output: NativeBridgeOutput) async {
@@ -694,6 +721,7 @@ package actor NativeBridgeHost {
                 sendControl(.launchResult(seq: targetSeq, generation: generation, status: .notSent, ended: false))
                 if let turnGate, let tile = tileTurn, tile.attempt == op.attempt {
                     tileTurn = nil
+                    if let beforeCancelRefuse { await beforeCancelRefuse() }
                     _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
                 }
             } else if case .current = op.kind {
@@ -896,6 +924,7 @@ package actor NativeBridgeHost {
                 _ = await turnGate.refuse(for: handle, reason: .cancelled)
                 return
             }
+            if let checkpoint = self.gatedCurrentCheckpoint { await checkpoint(.afterTake) }
             let attached = await self.attachInFlightTileHandle(handle, seq: seq)
             guard attached, !Task.isCancelled else {
                 await self.finishGatedFirstCurrent(
@@ -916,6 +945,7 @@ package actor NativeBridgeHost {
                 )
                 return
             }
+            if let checkpoint = self.gatedCurrentCheckpoint { await checkpoint(.afterBeginSending) }
             guard !Task.isCancelled else {
                 await self.finishGatedFirstCurrent(
                     seq: seq, attempt: attempt, deadline: opDeadline,

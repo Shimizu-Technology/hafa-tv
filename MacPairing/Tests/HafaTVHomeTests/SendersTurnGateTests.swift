@@ -60,6 +60,8 @@ private final class TestClock: @unchecked Sendable {
     private var wall: Date
     private var nextID: UInt64 = 0
     private var entries: [Entry] = []
+    private var activeSleeps = 0
+    private var sleepWaiters: [@Sendable () -> Void] = []
 
     init(
         start: ContinuousClock.Instant = ContinuousClock.now,
@@ -94,6 +96,13 @@ private final class TestClock: @unchecked Sendable {
                         return true
                     }
                     s.continuation = cont
+                    let waiters: [@Sendable () -> Void] = self.lock.withLock {
+                        self.activeSleeps += 1
+                        let w = self.sleepWaiters
+                        self.sleepWaiters.removeAll()
+                        return w
+                    }
+                    for w in waiters { w() }
                     s.handle = self.schedule(after: duration) {
                         let c: CheckedContinuation<Void, Never>? = state.withLock { s in
                             guard !s.done else { return nil }
@@ -102,6 +111,7 @@ private final class TestClock: @unchecked Sendable {
                             defer { s.continuation = nil }
                             return s.continuation
                         }
+                        if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
                         c?.resume()
                     }
                     return false
@@ -118,9 +128,54 @@ private final class TestClock: @unchecked Sendable {
                 s.continuation = nil
                 return (h, c)
             }
+            if cont != nil { self.lock.withLock { self.activeSleeps -= 1 } }
             handle?.cancel()
             cont?.resume()
         }
+    }
+
+    func waitUntilSleeping(fallback: Duration = .milliseconds(5)) async {
+        let alreadySleeping = lock.withLock { activeSleeps > 0 }
+        if alreadySleeping { return }
+        let gate = OSAllocatedUnfairLock<(done: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
+        let resumeOnce: @Sendable () -> Void = {
+            let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
+                guard !g.done else { return nil }
+                g.done = true
+                defer { g.cont = nil }
+                return g.cont
+            }
+            c?.resume()
+        }
+        let timeoutTask = Task {
+            try? await Task.sleep(for: fallback)
+            resumeOnce()
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeNow: Bool = lock.withLock {
+                if activeSleeps > 0 { return true }
+                let registered: Bool = gate.withLock { g in
+                    guard !g.done else { return false }
+                    g.cont = cont
+                    return true
+                }
+                if registered {
+                    sleepWaiters.append(resumeOnce)
+                    return false
+                }
+                return true
+            }
+            if resumeNow {
+                let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
+                    guard !g.done else { return nil }
+                    g.done = true
+                    g.cont = nil
+                    return cont
+                }
+                c?.resume()
+            }
+        }
+        timeoutTask.cancel()
     }
 
     private func schedule(after delay: Duration, action: @escaping @Sendable () async -> Void) -> any TurnTimerHandle {
@@ -157,7 +212,8 @@ private final class TestClock: @unchecked Sendable {
             }
             guard let due = next else { break }
             await due.action()
-            await drainActors()
+            await MainActor.run {}
+            await waitUntilSleeping()
         }
         lock.withLock {
             let remaining = current.duration(to: target)
@@ -165,21 +221,75 @@ private final class TestClock: @unchecked Sendable {
             let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
             wall = wall.addingTimeInterval(seconds)
         }
-        await drainActors()
+        await MainActor.run {}
+        await waitUntilSleeping()
     }
 }
 
-private func drainActors(_ rounds: Int = 25) async {
-    for _ in 0..<rounds { await Task.yield() }
+/// Continuation-backed pause/release gate so tests wait for the exact event instead of fixed yield loops.
+private final class HoldGate: @unchecked Sendable {
+    private let state = OSAllocatedUnfairLock<(
+        entered: Bool,
+        released: Bool,
+        enteredWaiters: [CheckedContinuation<Void, Never>],
+        releaseCont: CheckedContinuation<Void, Never>?
+    )>(initialState: (false, false, [], nil))
+
+    func enterAndWait() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (resumeSelf, waiters): (Bool, [CheckedContinuation<Void, Never>]) = state.withLock { s in
+                s.entered = true
+                let w = s.enteredWaiters
+                s.enteredWaiters.removeAll()
+                if s.released { return (true, w) }
+                s.releaseCont = cont
+                return (false, w)
+            }
+            for w in waiters { w.resume() }
+            if resumeSelf { cont.resume() }
+        }
+    }
+
+    func enterAndWaitUntilCancelled() async {
+        await withTaskCancellationHandler {
+            await enterAndWait()
+        } onCancel: {
+            self.release()
+        }
+    }
+
+    func waitEntered() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let alreadyEntered: Bool = state.withLock { s in
+                if s.entered { return true }
+                s.enteredWaiters.append(cont)
+                return false
+            }
+            if alreadyEntered { cont.resume() }
+        }
+    }
+
+    func release() {
+        let cont: CheckedContinuation<Void, Never>? = state.withLock { s in
+            s.released = true
+            defer { s.releaseCont = nil }
+            return s.releaseCont
+        }
+        cont?.resume()
+    }
 }
 
-private func waitActors(
-    maxRounds: Int = 2000,
+private func waitCondition(
+    timeout: Duration = .seconds(5),
     condition: @Sendable () async -> Bool
 ) async -> Bool {
-    for _ in 0..<maxRounds {
-        if await condition() { return true }
+    if await condition() { return true }
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
         await Task.yield()
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+        if await condition() { return true }
     }
     return await condition()
 }
@@ -190,10 +300,12 @@ private func stepUntil(
     maxSteps: Int = 300,
     condition: @Sendable () async -> Bool
 ) async -> Bool {
-    if await waitActors(maxRounds: 40, condition: condition) { return true }
+    if await condition() { return true }
+    await clock.waitUntilSleeping()
+    if await condition() { return true }
     for _ in 0..<maxSteps {
         await clock.advance(by: step)
-        if await waitActors(maxRounds: 40, condition: condition) { return true }
+        if await condition() { return true }
     }
     return false
 }
@@ -307,7 +419,7 @@ private actor FakeTV: LaunchTransport {
     private var beforeDispatch: (@Sendable () async -> Void)?
     private var afterDispatch: (@Sendable () async -> Void)?
     private var scriptedDispatches: [FakeTVDispatchBehavior] = []
-    private var holdNextPowerRead = false
+    private let powerHoldFlag = OSAllocatedUnfairLock<Bool>(initialState: false)
     private var powerHoldCont: CheckedContinuation<Void, Never>?
     private var powerHoldWaiter: CheckedContinuation<Void, Never>?
 
@@ -324,7 +436,10 @@ private actor FakeTV: LaunchTransport {
     func setBeforeDispatch(_ hook: (@Sendable () async -> Void)?) { beforeDispatch = hook }
     func setAfterDispatch(_ hook: (@Sendable () async -> Void)?) { afterDispatch = hook }
 
-    func armPowerReadHold() { holdNextPowerRead = true }
+    /// Synchronously arms the next power-read hold so callers inside sync callbacks
+    /// (such as `onStartOrRelaunch`) guarantee the hold is in place before Daemon reads.
+    nonisolated func armPowerReadHoldNow() { powerHoldFlag.withLock { $0 = true } }
+    func armPowerReadHold() { powerHoldFlag.withLock { $0 = true } }
     var isHoldingPowerRead: Bool { powerHoldCont != nil }
 
     func waitForPowerReadHeld() async {
@@ -354,8 +469,12 @@ private actor FakeTV: LaunchTransport {
             return Data(body.utf8)
         }
         if request.path == PanelReader.powerPath {
-            if holdNextPowerRead {
-                holdNextPowerRead = false
+            let shouldHold = powerHoldFlag.withLock { flag -> Bool in
+                guard flag else { return false }
+                flag = false
+                return true
+            }
+            if shouldHold {
                 await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
                     powerHoldCont = cont
                     let w = powerHoldWaiter
@@ -495,6 +614,7 @@ private final class FakeNativeChannel: NativeBridgeChannel, @unchecked Sendable 
     private let lock = NSLock()
     private var continuation: AsyncStream<NativeBridgeOutput>.Continuation?
     private var sentLines: [Data] = []
+    private var replyWaiters: [Int: [CheckedContinuation<Data, Never>]] = [:]
     private var isClosed = false
     private var closeCalls = 0
 
@@ -507,12 +627,37 @@ private final class FakeNativeChannel: NativeBridgeChannel, @unchecked Sendable 
         return stream
     }
 
+    private static func decodeLine(_ data: Data) -> [String: Any]? {
+        let trimmed = data.last == 0x0a ? Data(data.dropLast()) : data
+        return try? JSONSerialization.jsonObject(with: trimmed) as? [String: Any]
+    }
+
     func send(_ line: Data) -> Bool {
-        lock.withLock {
-            guard !isClosed else { return false }
+        let seq = Self.decodeLine(line)?["seq"] as? Int
+        let (accepted, waiters): (Bool, [CheckedContinuation<Data, Never>]) = lock.withLock {
+            guard !isClosed else { return (false, []) }
             sentLines.append(line)
-            return true
+            if let seq, let pending = replyWaiters.removeValue(forKey: seq) {
+                return (true, pending)
+            }
+            return (true, [])
         }
+        for w in waiters { w.resume(returning: line) }
+        return accepted
+    }
+
+    func waitForReply(seq: Int) async -> [String: Any] {
+        let data: Data = await withCheckedContinuation { cont in
+            let existing: Data? = lock.withLock {
+                if let match = sentLines.first(where: { (Self.decodeLine($0)?["seq"] as? Int) == seq }) {
+                    return match
+                }
+                replyWaiters[seq, default: []].append(cont)
+                return nil
+            }
+            if let existing { cont.resume(returning: existing) }
+        }
+        return Self.decodeLine(data) ?? [:]
     }
 
     func sendChildJSON(_ text: String) {
@@ -539,10 +684,7 @@ private final class FakeNativeChannel: NativeBridgeChannel, @unchecked Sendable 
     }
 
     func decodedSent() -> [[String: Any]] {
-        lock.withLock { sentLines }.compactMap { data in
-            let trimmed = data.last == 0x0a ? Data(data.dropLast()) : data
-            return try? JSONSerialization.jsonObject(with: trimmed) as? [String: Any]
-        }
+        lock.withLock { sentLines }.compactMap(Self.decodeLine)
     }
 }
 
@@ -550,7 +692,10 @@ private final class FakeNativeChannel: NativeBridgeChannel, @unchecked Sendable 
 /// and tile bridge sends share the exact same `TurnGate`, `PairingCoordinator`, and `FakeTV`.
 private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
     private let lock = NSLock()
-    private var opCont: AsyncStream<HostOutput>.Continuation?
+    private var streamItems: [(HostOutput, CheckedContinuation<Void, Never>?)] = []
+    private var streamPullWaiter: CheckedContinuation<HostOutput?, Never>?
+    private var pendingConsumed: CheckedContinuation<Void, Never>?
+    private var streamClosed = false
     private var revision = 0
     private var receivedActions: [String] = []
     private let clock: TestClock
@@ -603,13 +748,39 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
     }
 
     func launch() throws -> AsyncStream<HostOutput> {
-        let (stream, cont) = AsyncStream.makeStream(of: HostOutput.self)
-        lock.withLock { opCont = cont }
+        let stream = AsyncStream<HostOutput> { [weak self] in
+            guard let self else { return nil }
+            return await self.nextOutput()
+        }
         Task { [nativeBridge] in
             try? await nativeBridge.start()
             self.emit(#"{"revision":1,"state":"idle"}"#)
         }
         return stream
+    }
+
+    private func nextOutput() async -> HostOutput? {
+        // Reaching nextOutput() again proves the consumer (`Daemon.serve`'s `HostFeed.consume`)
+        // finished processing the previously yielded line on `@MainActor`.
+        let consumed: CheckedContinuation<Void, Never>? = lock.withLock {
+            defer { pendingConsumed = nil }
+            return pendingConsumed
+        }
+        consumed?.resume()
+
+        return await withCheckedContinuation { cont in
+            let immediate: (ready: Bool, output: HostOutput?) = lock.withLock {
+                if !streamItems.isEmpty {
+                    let (out, c) = streamItems.removeFirst()
+                    pendingConsumed = c
+                    return (true, out)
+                }
+                if streamClosed { return (true, nil) }
+                streamPullWaiter = cont
+                return (false, nil)
+            }
+            if immediate.ready { cont.resume(returning: immediate.output) }
+        }
     }
 
     func emitState(_ state: String, extra: String = "") {
@@ -620,25 +791,59 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
         emit("{\"revision\":\(rev),\"state\":\"\(state)\"\(extra)}")
     }
 
-    private func emit(_ json: String) {
-        let cont = lock.withLock { () -> AsyncStream<HostOutput>.Continuation? in
-            if revision == 0 { revision = 1 }
-            return opCont
+    /// Emits a host state line and suspends until Daemon's HostFeed has finished consuming it.
+    func emitStateAndWaitConsumed(_ state: String, extra: String = "") async {
+        let rev: Int = lock.withLock {
+            revision += 1
+            return revision
         }
-        cont?.yield(.line(Data(json.utf8)))
+        let json = "{\"revision\":\(rev),\"state\":\"\(state)\"\(extra)}"
+        await withCheckedContinuation { cont in
+            enqueueOutput(.line(Data(json.utf8)), onConsumed: cont)
+        }
+    }
+
+    private func emit(_ json: String) {
+        lock.withLock { if revision == 0 { revision = 1 } }
+        enqueueOutput(.line(Data(json.utf8)), onConsumed: nil)
+    }
+
+    private func enqueueOutput(_ output: HostOutput, onConsumed: CheckedContinuation<Void, Never>?) {
+        let waiter: CheckedContinuation<HostOutput?, Never>? = lock.withLock {
+            if streamClosed { return nil }
+            if let pull = streamPullWaiter {
+                streamPullWaiter = nil
+                pendingConsumed = onConsumed
+                return pull
+            }
+            streamItems.append((output, onConsumed))
+            return nil
+        }
+        if let waiter {
+            waiter.resume(returning: output)
+        } else if lock.withLock({ streamClosed }) {
+            onConsumed?.resume()
+        }
+    }
+
+    func setAutoActivate(_ enabled: Bool) {
+        lock.withLock { autoActivateOnLaunchAccepted = enabled }
     }
 
     func send(_ line: Data) -> Bool {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let action = obj["action"] as? String else { return false }
-        lock.withLock { receivedActions.append(action) }
+        let autoActivate = lock.withLock {
+            receivedActions.append(action)
+            return autoActivateOnLaunchAccepted
+        }
         switch action {
         case "start", "relaunch":
             onStartOrRelaunch?()
             emitState("launchPending")
         case "launchAccepted":
             emitState("waiting")
-            if autoActivateOnLaunchAccepted {
+            if autoActivate {
                 _ = clock.scheduler()(.milliseconds(10)) { [weak self] in
                     self?.emitState("comparing", extra: ",\"comparison\":\"abcdef012345\"")
                 }
@@ -665,11 +870,23 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
     func close() async {
         await nativeBridge.stop()
         await nativeBridge.waitUntilStopped()
-        let cont: AsyncStream<HostOutput>.Continuation? = lock.withLock {
-            defer { opCont = nil }
-            return opCont
+        let (pull, consumed, queued): (
+            CheckedContinuation<HostOutput?, Never>?,
+            CheckedContinuation<Void, Never>?,
+            [CheckedContinuation<Void, Never>]
+        ) = lock.withLock {
+            streamClosed = true
+            let p = streamPullWaiter
+            streamPullWaiter = nil
+            let c = pendingConsumed
+            pendingConsumed = nil
+            let q = streamItems.compactMap { $0.1 }
+            streamItems.removeAll()
+            return (p, c, q)
         }
-        cont?.finish()
+        pull?.resume(returning: nil)
+        consumed?.resume()
+        for c in queued { c.resume() }
     }
 
     func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
@@ -694,6 +911,10 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
 
     func tileReply(seq: Int) -> [String: Any]? {
         nativeChannel.decodedSent().first { ($0["seq"] as? Int) == seq }
+    }
+
+    func waitTileReply(seq: Int) async -> [String: Any] {
+        await nativeChannel.waitForReply(seq: seq)
     }
 }
 
@@ -1100,13 +1321,11 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq1 = host.sendTileCurrent(attempt: "tile-drop-1")
-            #expect(await waitActors { host.tileReply(seq: seq1)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: seq1)["status"] as? String == "app")
 
             let seq2 = host.sendTileLaunch(attempt: "tile-drop-1", app: .youtube)
-            #expect(await waitActors {
-                let sends = await tv.sendCount
-                return sends == 1 && host.tileReply(seq: seq2)?["status"] as? String == "uncertain"
-            })
+            #expect(await host.waitTileReply(seq: seq2)["status"] as? String == "uncertain")
+            #expect(await tv.sendCount == 1)
             // User presses Home immediately while TV dropped connection; Daemon reconnects.
             await tv.setScreen(.home)
             #expect(await stepUntil(clock: clock) { state.connectionCount >= 2 })
@@ -1150,7 +1369,7 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let s1 = host.sendTileCurrent(attempt: "app-within-1s")
-            #expect(await waitActors { host.tileReply(seq: s1)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: s1)["status"] as? String == "app")
             // Gate must NOT have called markExternalSend yet!
             #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
 
@@ -1158,7 +1377,7 @@ struct SendersTurnGateTests {
             #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
 
             let s2 = host.sendTileLaunch(attempt: "app-within-1s", app: .youtube)
-            #expect(await waitActors { host.tileReply(seq: s2)?["status"] as? String == "accepted" })
+            #expect(await host.waitTileReply(seq: s2)["status"] as? String == "accepted")
             #expect(await tv.sendCount == 1)
             runTask.cancel()
             await runTask.value
@@ -1177,7 +1396,7 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq = host.sendTileCurrent(attempt: "jf-silent-1")
-            #expect(await waitActors { host.tileReply(seq: seq)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: seq)["status"] as? String == "app")
             #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
 
             // Generic .web must NOT close the turn early.
@@ -1214,13 +1433,13 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq = host.sendTileCurrent(attempt: "late-app-tile")
-            #expect(await waitActors { host.tileReply(seq: seq)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: seq)["status"] as? String == "app")
             await clock.advance(by: .milliseconds(1_100))
             #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
 
             // Late launch proves it was an app tile (never navigated) -> closes notSent immediately.
             let lateSeq = host.sendTileLaunch(attempt: "late-app-tile", app: .youtube)
-            #expect(await waitActors { host.tileReply(seq: lateSeq)?["status"] as? String == "notSent" })
+            #expect(await host.waitTileReply(seq: lateSeq)["status"] as? String == "notSent")
             #expect(await tv.sendCount == 0)
             let snap = await gate.snapshot()
             #expect(snap.activeTurn == nil)
@@ -1229,9 +1448,9 @@ struct SendersTurnGateTests {
 
             // Gate is free right away without waiting 12 more seconds: a fresh tile succeeds!
             let nextCur = host.sendTileCurrent(attempt: "fresh-app-tile")
-            #expect(await waitActors { host.tileReply(seq: nextCur)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: nextCur)["status"] as? String == "app")
             let nextLaunch = host.sendTileLaunch(attempt: "fresh-app-tile", app: .youtube)
-            #expect(await waitActors { host.tileReply(seq: nextLaunch)?["status"] as? String == "accepted" })
+            #expect(await host.waitTileReply(seq: nextLaunch)["status"] as? String == "accepted")
             #expect(await tv.sendCount == 1)
             runTask.cancel()
             await runTask.value
@@ -1250,7 +1469,7 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq = host.sendTileCurrent(attempt: "jf-dead-before-1s")
-            #expect(await waitActors { host.tileReply(seq: seq)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: seq)["status"] as? String == "app")
             await clock.advance(by: .milliseconds(200))
             #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
 
@@ -1283,7 +1502,7 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq = host.sendTileCurrent(attempt: "jf-proof")
-            #expect(await waitActors { host.tileReply(seq: seq)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: seq)["status"] as? String == "app")
 
             await tv.setScreen(.jellyfin)
             #expect(await stepUntil(clock: clock, maxSteps: 60) {
@@ -1338,10 +1557,10 @@ struct SendersTurnGateTests {
         // Attempt 1: slow 1.5 s TV read arrives at t=1.5 s.
         // Launch arrives 500 ms after reply arrived (t=2.0 s: 0.5 s after obs.arrivedAt) -> MUST SUCCEED!
         nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"slow-ok-1","ttlMs":10000}"#)
-        #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 1 && ($0["status"] as? String) == "app" } })
+        #expect(await nativeCh.waitForReply(seq: 1)["status"] as? String == "app")
         await clock.advance(by: .milliseconds(500))
         nativeCh.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"slow-ok-1","app":"YouTube","ttlMs":10000}"#)
-        #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 2 && ($0["status"] as? String) == "accepted" } })
+        #expect(await nativeCh.waitForReply(seq: 2)["status"] as? String == "accepted")
         #expect(await tv.sendCount == 1)
 
         // Confirm attempt 1 opened so attempt 2 can take a fresh turn.
@@ -1356,10 +1575,10 @@ struct SendersTurnGateTests {
         // Launch arrives 1.1 s AFTER reply arrived -> MUST REFUSE and close immediately via externalNotReleased!
         readDelay.withLock { $0 = .milliseconds(600) }
         nativeCh.sendChildJSON(#"{"op":"current","seq":3,"generation":1,"attempt":"slow-late-2","ttlMs":10000}"#)
-        #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 3 && ($0["status"] as? String) == "app" } })
+        #expect(await nativeCh.waitForReply(seq: 3)["status"] as? String == "app")
         await clock.advance(by: .milliseconds(1100))
         nativeCh.sendChildJSON(#"{"op":"launch","seq":4,"generation":1,"attempt":"slow-late-2","app":"YouTube","ttlMs":10000}"#)
-        #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 4 && ($0["status"] as? String) == "notSent" } })
+        #expect(await nativeCh.waitForReply(seq: 4)["status"] as? String == "notSent")
         #expect(await tv.sendCount == 1)
         #expect(await gate.snapshot().activeTurn == nil)
         #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
@@ -1395,12 +1614,12 @@ struct SendersTurnGateTests {
 
         // While daemon poll is STILL suspended inside power_mode, tile completes on its own reader!
         let tileSeq = host.sendTileCurrent(attempt: "tile-during-poll")
-        #expect(await waitActors { host.tileReply(seq: tileSeq)?["status"] as? String == "app" })
+        #expect(await host.waitTileReply(seq: tileSeq)["status"] as? String == "app")
         #expect(await tv.isHoldingPowerRead) // Poll is still held; tile did not contend with it!
 
         await tv.releasePowerReadHold()
         let launchSeq = host.sendTileLaunch(attempt: "tile-during-poll", app: .youtube)
-        #expect(await waitActors { host.tileReply(seq: launchSeq)?["status"] as? String == "accepted" })
+        #expect(await host.waitTileReply(seq: launchSeq)["status"] as? String == "accepted")
         #expect(await tv.sendCount == 1)
         for transport in state.allTransports {
             #expect(await transport.busyErrors == 0)
@@ -1428,23 +1647,23 @@ struct SendersTurnGateTests {
 
         // Step A: Home pressed BEFORE tile's last look -> current fails, turn refused, 0 sends.
         let s1 = host.sendTileCurrent(attempt: "home-before-look")
-        #expect(await waitActors { host.tileReply(seq: s1)?["status"] as? String == "failed" })
+        #expect(await host.waitTileReply(seq: s1)["status"] as? String == "failed")
         #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
         #expect(await tv.sendCount == 0)
 
         // Also Jellyfin URL (not Hafa TV URL) in runtime slot must fail tile's last look!
         await tv.setScreen(.jellyfin)
         let s1b = host.sendTileCurrent(attempt: "jellyfin-not-hafa")
-        #expect(await waitActors { host.tileReply(seq: s1b)?["status"] as? String == "failed" })
+        #expect(await host.waitTileReply(seq: s1b)["status"] as? String == "failed")
         #expect(await tv.sendCount == 0)
 
         // Step B: Claim delayed past 1 s (1.1 s) -> LaunchWindow rejects, 0 sends, turn closes notSent.
         await tv.setScreen(.launcher)
         await tv.setDispatchBehavior(.advanceBeforeClaim(.milliseconds(1100)))
         let s2 = host.sendTileCurrent(attempt: "late-claim")
-        #expect(await waitActors { host.tileReply(seq: s2)?["status"] as? String == "app" })
+        #expect(await host.waitTileReply(seq: s2)["status"] as? String == "app")
         let s2Launch = host.sendTileLaunch(attempt: "late-claim", app: .youtube)
-        #expect(await waitActors { host.tileReply(seq: s2Launch)?["status"] as? String == "notSent" })
+        #expect(await host.waitTileReply(seq: s2Launch)["status"] as? String == "notSent")
         #expect(await tv.sendCount == 0)
         #expect(await gate.snapshot().activeTurn == nil)
 
@@ -1452,9 +1671,9 @@ struct SendersTurnGateTests {
         //         then automatic return brings Hafa TV back!
         await tv.setDispatchBehavior(.accept(switchTo: .home))
         let s3 = host.sendTileCurrent(attempt: "home-after-send")
-        #expect(await waitActors { host.tileReply(seq: s3)?["status"] as? String == "app" })
+        #expect(await host.waitTileReply(seq: s3)["status"] as? String == "app")
         let s3Launch = host.sendTileLaunch(attempt: "home-after-send", app: .youtube)
-        #expect(await waitActors { host.tileReply(seq: s3Launch)?["status"] as? String == "accepted" })
+        #expect(await host.waitTileReply(seq: s3Launch)["status"] as? String == "accepted")
         #expect(await tv.sendCount == 1)
 
         // Unpause automatic return while TV is on Home; during the 10 s tile window, auto return MUST wait!
@@ -1525,11 +1744,11 @@ struct SendersTurnGateTests {
         #expect(await tv.sendCount == 0)
         // A second tile at the same moment is also refused!
         let secondTileSeq = host.sendTileCurrent(attempt: "race-tile-2")
-        #expect(await waitActors { host.tileReply(seq: secondTileSeq)?["status"] as? String == "failed" })
+        #expect(await host.waitTileReply(seq: secondTileSeq)["status"] as? String == "failed")
 
         // Release held save -> tile reads Home (wrong screen!) -> refused -> 0 tile sends!
         await probe2.releaseHeld(succeeding: true)
-        #expect(await waitActors { host.tileReply(seq: tileSeq)?["status"] as? String == "failed" })
+        #expect(await host.waitTileReply(seq: tileSeq)["status"] as? String == "failed")
         #expect(await liveGate.snapshot().lastTurn?.outcome == .notSent)
 
         runTask.cancel()
@@ -1687,8 +1906,15 @@ struct SendersTurnGateTests {
             let runTask = Task { await daemon.run() }
             defer { runTask.cancel() }
             taskBox.withLock { $0 = runTask }
-            if expectedAttempt > 1 {
-                await clock.advance(by: .seconds(9))
+            if expectedAttempt == 2 {
+                // Restored 1 try -> must wait 15 s at start-up before attempt 2!
+                for _ in 0..<28 { await clock.advance(by: .milliseconds(500)) }
+                #expect(await probe.requests.isEmpty)
+                #expect(await tv.sendCount == 0)
+            } else if expectedAttempt == 3 {
+                // Restored 2 tries -> must wait 60 s at start-up before attempt 3!
+                for _ in 0..<118 { await clock.advance(by: .milliseconds(500)) }
+                #expect(await probe.requests.isEmpty)
                 #expect(await tv.sendCount == 0)
             }
             #expect(await stepUntil(clock: clock, maxSteps: 300) {
@@ -1791,7 +2017,7 @@ struct SendersTurnGateTests {
             // Tile while storageBlocked -> fails cleanly, 0 extra sends!
             let host = try await waitForReadyHost(clock: clock, state: state)
             let blockedSeq = host.sendTileCurrent(attempt: "blocked-tile")
-            #expect(await waitActors { host.tileReply(seq: blockedSeq)?["status"] as? String == "failed" })
+            #expect(await host.waitTileReply(seq: blockedSeq)["status"] as? String == "failed")
             #expect(await tv.sendCount == 1)
 
             // After 5 s retry succeeds, gate opens and next tile launches and confirms on YouTube readback!
@@ -1800,21 +2026,20 @@ struct SendersTurnGateTests {
                 await gate.snapshot().storageBlocked == false
             })
             let okSeq = host.sendTileCurrent(attempt: "ok-tile")
-            #expect(await waitActors { host.tileReply(seq: okSeq)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: okSeq)["status"] as? String == "app")
             let launchSeq = host.sendTileLaunch(attempt: "ok-tile", app: .youtube)
-            #expect(await waitActors { host.tileReply(seq: launchSeq)?["status"] as? String == "accepted" })
+            #expect(await host.waitTileReply(seq: launchSeq)["status"] as? String == "accepted")
             // A readback at the same instant as the send (arrivedAt == sentAt) must NOT confirm opened.
             let staleReadbackSeq = host.sendTileCurrent(attempt: "ok-tile")
-            #expect(await waitActors { host.tileReply(seq: staleReadbackSeq)?["status"] as? String == "app" })
+            #expect(await host.waitTileReply(seq: staleReadbackSeq)["status"] as? String == "app")
             #expect(await gate.snapshot().activeTurn != nil)
             // A fresh readback strictly after sentAt confirms opened!
             await clock.advance(by: .milliseconds(50))
             let readbackSeq = host.sendTileCurrent(attempt: "ok-tile")
-            #expect(await waitActors {
-                let status = host.tileReply(seq: readbackSeq)?["status"] as? String
-                let snap = await gate.snapshot()
-                return status == "app" && snap.activeTurn == nil && snap.lastTurn?.outcome == .opened
-            })
+            #expect(await host.waitTileReply(seq: readbackSeq)["status"] as? String == "app")
+            let confirmedSnap = await gate.snapshot()
+            #expect(confirmedSnap.activeTurn == nil)
+            #expect(confirmedSnap.lastTurn?.outcome == .opened)
             #expect(await tv.sendCount == 2)
             runTask.cancel()
             await runTask.value
@@ -2073,7 +2298,7 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq = host.sendTileCurrent(attempt: "incomplete-tile-1")
-            #expect(await waitActors { host.tileReply(seq: seq)?["status"] as? String == "failed" })
+            #expect(await host.waitTileReply(seq: seq)["status"] as? String == "failed")
             let snap = await gate.snapshot()
             #expect(snap.activeTurn == nil)
             #expect(snap.lastTurn?.outcome == .notSent)
@@ -2096,14 +2321,14 @@ struct SendersTurnGateTests {
 
             let host = try await waitForReadyHost(clock: clock, state: state)
             let seq1 = host.sendTileCurrent(attempt: "one-read-only")
-            #expect(await waitActors { host.tileReply(seq: seq1)?["status"] as? String == "failed" })
+            #expect(await host.waitTileReply(seq: seq1)["status"] as? String == "failed")
             let turnsAfterFirst = await gate.snapshot().turnCount
             let readsAfterFirst = await host.nativeBridge.readRequests
 
             // Screen is now launcher, but repeating the SAME unlaunched attempt must not take another turn!
             await tv.setScreen(.launcher)
             let seq2 = host.sendTileCurrent(attempt: "one-read-only")
-            #expect(await waitActors { host.tileReply(seq: seq2)?["status"] as? String == "failed" })
+            #expect(await host.waitTileReply(seq: seq2)["status"] as? String == "failed")
             #expect(await gate.snapshot().turnCount == turnsAfterFirst)
             #expect(await host.nativeBridge.readRequests == readsAfterFirst)
             runTask.cancel()
@@ -2121,7 +2346,7 @@ struct SendersTurnGateTests {
             let channel = VizioChannel(transport: tv, nativeApps: testRegistry)
             try await coordinator.resume(selected: testTarget, peer: channel)
 
-            let holdState = OSAllocatedUnfairLock<(entered: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
+            let readHold = HoldGate()
             let nativeCh = FakeNativeChannel()
             let bridge = NativeBridgeHost(
                 coordinator: coordinator,
@@ -2132,9 +2357,7 @@ struct SendersTurnGateTests {
                 turnGate: gate,
                 expectedLauncher: testLauncherURL,
                 tileAppReader: {
-                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                        holdState.withLock { $0.entered = true; $0.cont = cont }
-                    }
+                    await readHold.enterAndWait()
                     let id = try! VizioAppIdentifier(appID: "17", namespace: 4, message: testLauncherURL)
                     return .observation(PanelObservation(reading: .smartCast(.app(id)),
                                                          identity: ReadingIdentity(sha256: "synthetic-hafa-id"),
@@ -2145,14 +2368,14 @@ struct SendersTurnGateTests {
             )
             try await bridge.start()
             nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"disconnect-mid-read","ttlMs":10000}"#)
-            #expect(await waitActors { holdState.withLock { $0.entered } })
+            await readHold.waitEntered()
 
             // Disconnect coordinator while bridge is still running and tileAppReader is suspended!
             await coordinator.stop()
             #expect(await coordinator.isConnected == false)
-            holdState.withLock { let c = $0.cont; $0.cont = nil; return c }?.resume()
+            readHold.release()
 
-            #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 1 && ($0["status"] as? String) == "failed" } })
+            #expect(await nativeCh.waitForReply(seq: 1)["status"] as? String == "failed")
             #expect(await gate.snapshot().activeTurn == nil)
             #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
             await bridge.stop()
@@ -2171,7 +2394,8 @@ struct SendersTurnGateTests {
             let channel = VizioChannel(transport: tv, nativeApps: testRegistry)
             try await coordinator.resume(selected: testTarget, peer: channel)
 
-            let holdState = OSAllocatedUnfairLock<(holdNext: Bool, entered: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (true, false, nil))
+            let holdFirst = OSAllocatedUnfairLock<Bool>(initialState: true)
+            let readHold = HoldGate()
             let nativeCh = FakeNativeChannel()
             let bridge = NativeBridgeHost(
                 coordinator: coordinator,
@@ -2182,16 +2406,12 @@ struct SendersTurnGateTests {
                 turnGate: gate,
                 expectedLauncher: testLauncherURL,
                 tileAppReader: {
-                    let shouldHold = holdState.withLock { s -> Bool in
-                        guard s.holdNext else { return false }
-                        s.holdNext = false
+                    let shouldHold = holdFirst.withLock { flag -> Bool in
+                        guard flag else { return false }
+                        flag = false
                         return true
                     }
-                    if shouldHold {
-                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                            holdState.withLock { $0.entered = true; $0.cont = cont }
-                        }
-                    }
+                    if shouldHold { await readHold.enterAndWait() }
                     let id = try! VizioAppIdentifier(appID: "17", namespace: 4, message: testLauncherURL)
                     return .observation(PanelObservation(reading: .smartCast(.app(id)),
                                                          identity: ReadingIdentity(sha256: "synthetic-hafa-id"),
@@ -2202,41 +2422,42 @@ struct SendersTurnGateTests {
             )
             try await bridge.start()
             nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"cancel-mid-read","ttlMs":10000}"#)
-            #expect(await waitActors { holdState.withLock { $0.entered } })
+            await readHold.waitEntered()
             #expect(await gate.snapshot().activeTurn != nil)
 
             // Cancel while tileAppReader is STILL suspended -> TurnGate MUST be refused immediately!
             nativeCh.sendChildJSON(#"{"op":"cancel","seq":2,"generation":1,"targetSeq":1}"#)
-            #expect(await waitActors {
+            #expect(await waitCondition {
                 let snap = await gate.snapshot()
                 return snap.activeTurn == nil && snap.lastTurn?.outcome == .notSent && snap.lastTurn?.reason == .cancelled
             })
 
-            // Release the held read -> no reply for seq 1, and next tile succeeds!
-            holdState.withLock { let c = $0.cont; $0.cont = nil; return c }?.resume()
-            await drainActors(30)
+            // Release the held read and wait for active to clear -> no reply for seq 1, and next tile succeeds!
+            readHold.release()
+            await bridge.waitUntilIdle()
             #expect(!nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 1 })
 
             nativeCh.sendChildJSON(#"{"op":"current","seq":3,"generation":1,"attempt":"after-read-cancel","ttlMs":10000}"#)
-            #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 3 && ($0["status"] as? String) == "app" } })
+            #expect(await nativeCh.waitForReply(seq: 3)["status"] as? String == "app")
             await bridge.stop()
             await coordinator.stop()
             await gate.shutdown()
         }
 
-        // Part D2: Cancel right after choosing a tile (while beginSending is awaiting save) clears `active`
-        //          through finishGatedFirstCurrent so later tiles are NOT permanently blocked!
+        // Part D2a: Cancel BEFORE the turn is attached (at .afterTake) -> exits via `guard attached, !Task.isCancelled`
+        //           through finishGatedFirstCurrent so active is cleared and the next tile works!
         do {
             let clock = TestClock()
             let tv = FakeTV(clock: clock, screen: .launcher)
             let probe = TurnSaveProbe()
-            await probe.script([.hold, .succeed, .succeed])
             let gate = TurnGate(now: clock.nowClosure(), wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe.function())
             let store = TestPairingStore()
             let coordinator = PairingCoordinator(store: store, launcher: testLauncher, nativeApps: testRegistry, gate: gate)
             let channel = VizioChannel(transport: tv, nativeApps: testRegistry)
             try await coordinator.resume(selected: testTarget, peer: channel)
 
+            let holdFirst = OSAllocatedUnfairLock<Bool>(initialState: true)
+            let beforeAttachHold = HoldGate()
             let nativeCh = FakeNativeChannel()
             let bridge = NativeBridgeHost(
                 coordinator: coordinator,
@@ -2252,38 +2473,110 @@ struct SendersTurnGateTests {
                                                          identity: ReadingIdentity(sha256: "synthetic-hafa-id"),
                                                          arrivedAt: clock.now))
                 },
+                gatedCurrentCheckpoint: { point in
+                    guard point == .afterTake else { return }
+                    let shouldHold = holdFirst.withLock { flag -> Bool in
+                        guard flag else { return false }
+                        flag = false
+                        return true
+                    }
+                    if shouldHold { await beforeAttachHold.enterAndWaitUntilCancelled() }
+                },
                 now: clock.nowClosure(),
                 schedule: clock.scheduler()
             )
             try await bridge.start()
-            nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"cancel-during-save","ttlMs":10000}"#)
-            _ = await probe.waitForHeldSave()
+            nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"cancel-before-attach","ttlMs":10000}"#)
+            await beforeAttachHold.waitEntered()
 
-            // Cancel while beginSending is suspended -> release save -> active MUST be cleared!
+            // Cancel before attachInFlightTileHandle runs -> cancels task, which wakes beforeAttachHold
+            // and hits the `guard attached, !Task.isCancelled` exit before any save runs!
             nativeCh.sendChildJSON(#"{"op":"cancel","seq":2,"generation":1,"targetSeq":1}"#)
-            await drainActors(30)
-            await probe.releaseHeld(succeeding: true)
-            await drainActors(30)
-            #expect(await gate.snapshot().activeTurn == nil)
+            #expect(await waitCondition {
+                let snap = await gate.snapshot()
+                return snap.activeTurn == nil && snap.lastTurn?.outcome == .notSent && snap.lastTurn?.reason == .cancelled
+            })
+            // Proves exit happened before beginSending (no .sending record was ever written).
+            #expect(await probe.requests.allSatisfy { TurnFile.decoded(from: $0.payload)?.turn?.step != .sending })
 
-            // Next tile MUST succeed (would fail with .busy if active stayed stuck!).
-            nativeCh.sendChildJSON(#"{"op":"current","seq":3,"generation":1,"attempt":"after-save-cancel","ttlMs":10000}"#)
-            #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 3 && ($0["status"] as? String) == "app" } })
+            // Next tile MUST succeed (if active were never cleared, this fails immediately with .busy / "failed").
+            nativeCh.sendChildJSON(#"{"op":"current","seq":3,"generation":1,"attempt":"after-before-attach-cancel","ttlMs":10000}"#)
+            #expect(await nativeCh.waitForReply(seq: 3)["status"] as? String == "app")
             await bridge.stop()
             await coordinator.stop()
             await gate.shutdown()
         }
 
-        // Part E: Cancelling a launch before claim emits EXACTLY ONE launchResult (never two)!
+        // Part D2b: Cancel JUST AFTER beginSending returns .ready (at .afterBeginSending) -> exits via
+        //           `guard !Task.isCancelled` through finishGatedFirstCurrent so active is cleared and the next tile works!
+        do {
+            let clock = TestClock()
+            let tv = FakeTV(clock: clock, screen: .launcher)
+            let probe = TurnSaveProbe()
+            let gate = TurnGate(now: clock.nowClosure(), wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe.function())
+            let store = TestPairingStore()
+            let coordinator = PairingCoordinator(store: store, launcher: testLauncher, nativeApps: testRegistry, gate: gate)
+            let channel = VizioChannel(transport: tv, nativeApps: testRegistry)
+            try await coordinator.resume(selected: testTarget, peer: channel)
+
+            let holdFirst = OSAllocatedUnfairLock<Bool>(initialState: true)
+            let afterSaveHold = HoldGate()
+            let nativeCh = FakeNativeChannel()
+            let bridge = NativeBridgeHost(
+                coordinator: coordinator,
+                target: testTarget,
+                registry: testRegistry,
+                generation: 1,
+                channel: nativeCh,
+                turnGate: gate,
+                expectedLauncher: testLauncherURL,
+                tileAppReader: {
+                    let id = try! VizioAppIdentifier(appID: "17", namespace: 4, message: testLauncherURL)
+                    return .observation(PanelObservation(reading: .smartCast(.app(id)),
+                                                         identity: ReadingIdentity(sha256: "synthetic-hafa-id"),
+                                                         arrivedAt: clock.now))
+                },
+                gatedCurrentCheckpoint: { point in
+                    guard point == .afterBeginSending else { return }
+                    let shouldHold = holdFirst.withLock { flag -> Bool in
+                        guard flag else { return false }
+                        flag = false
+                        return true
+                    }
+                    if shouldHold { await afterSaveHold.enterAndWaitUntilCancelled() }
+                },
+                now: clock.nowClosure(),
+                schedule: clock.scheduler()
+            )
+            try await bridge.start()
+            nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"cancel-after-save","ttlMs":10000}"#)
+            await afterSaveHold.waitEntered()
+            #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
+
+            // Cancel after beginSending returned .ready -> wakes afterSaveHold and hits `guard !Task.isCancelled`!
+            nativeCh.sendChildJSON(#"{"op":"cancel","seq":2,"generation":1,"targetSeq":1}"#)
+            #expect(await waitCondition {
+                let snap = await gate.snapshot()
+                return snap.activeTurn == nil && snap.lastTurn?.outcome == .notSent && snap.lastTurn?.reason == .cancelled
+            })
+
+            // Next tile MUST succeed (if active were never cleared, this fails immediately with .busy / "failed").
+            nativeCh.sendChildJSON(#"{"op":"current","seq":3,"generation":1,"attempt":"after-save-ready-cancel","ttlMs":10000}"#)
+            #expect(await nativeCh.waitForReply(seq: 3)["status"] as? String == "app")
+            await bridge.stop()
+            await coordinator.stop()
+            await gate.shutdown()
+        }
+
+        // Part E: Cancelling a launch lets the launch finish while the gate's refusal is still pending,
+        //         and MUST emit EXACTLY ONE launchResult (never two)!
         do {
             let clock = TestClock()
             let tv = FakeTV(clock: clock, screen: .launcher)
             await tv.setDispatchBehavior(.accept(switchTo: .native(.youtube)))
-            let dispatchHold = OSAllocatedUnfairLock<(entered: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
+            let dispatchHold = HoldGate()
             await tv.setBeforeDispatch {
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    dispatchHold.withLock { $0.entered = true; $0.cont = cont }
-                }
+                await dispatchHold.enterAndWait()
             }
             let probe = TurnSaveProbe()
             let gate = TurnGate(now: clock.nowClosure(), wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe.function())
@@ -2292,6 +2585,7 @@ struct SendersTurnGateTests {
             let channel = VizioChannel(transport: tv, nativeApps: testRegistry)
             try await coordinator.resume(selected: testTarget, peer: channel)
 
+            let refuseHold = HoldGate()
             let nativeCh = FakeNativeChannel()
             let bridge = NativeBridgeHost(
                 coordinator: coordinator,
@@ -2307,34 +2601,42 @@ struct SendersTurnGateTests {
                                                          identity: ReadingIdentity(sha256: "synthetic-hafa-id"),
                                                          arrivedAt: clock.now))
                 },
+                beforeCancelRefuse: {
+                    // Hold case .cancel right before turnGate.refuse so finishLaunch runs to completion in between!
+                    await refuseHold.enterAndWait()
+                },
                 now: clock.nowClosure(),
                 schedule: clock.scheduler()
             )
             try await bridge.start()
             nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"cancel-launch","ttlMs":10000}"#)
-            #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 1 && ($0["status"] as? String) == "app" } })
+            #expect(await nativeCh.waitForReply(seq: 1)["status"] as? String == "app")
             nativeCh.sendChildJSON(#"{"op":"launch","seq":2,"generation":1,"attempt":"cancel-launch","app":"YouTube","ttlMs":10000}"#)
-            #expect(await waitActors { dispatchHold.withLock { $0.entered } })
+            await dispatchHold.waitEntered()
 
-            // Cancel while launch is held before claim; wait until cancel emits the pre-send notSent reply,
-            // then resume dispatch so finishLaunch runs afterward and must NOT send a duplicate reply!
+            // Send cancel and wait until case .cancel is paused with its gate refusal still pending.
             nativeCh.sendChildJSON(#"{"op":"cancel","seq":3,"generation":1,"targetSeq":2}"#)
-            #expect(await waitActors {
-                nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 2 && ($0["status"] as? String) == "notSent" }
-            })
-            dispatchHold.withLock { let c = $0.cont; $0.cont = nil; return c }?.resume()
+            await refuseHold.waitEntered()
 
-            #expect(await waitActors {
-                let snap = await gate.snapshot()
-                return snap.activeTurn == nil && snap.lastTurn?.outcome == .notSent
-            })
-            await drainActors(50)
+            // While case .cancel's gate refusal is STILL pending, let FakeTV.dispatch and finishLaunch finish!
+            dispatchHold.release()
+            await bridge.waitUntilIdle()
+
+            // Now let case .cancel finish its gate refusal, then synchronize past seq 3 via a sequential
+            // stop (seq 4) so any late duplicate reply from case .cancel has definitely been written.
+            refuseHold.release()
+            nativeCh.sendChildJSON(#"{"op":"stop","seq":4,"generation":1}"#)
+            #expect(await nativeCh.waitForReply(seq: 4)["op"] as? String == "stopped")
+            await bridge.waitUntilStopped()
+
+            let snap = await gate.snapshot()
+            #expect(snap.activeTurn == nil)
+            #expect(snap.lastTurn?.outcome == .notSent)
             let repliesForLaunch = nativeCh.decodedSent().filter { ($0["seq"] as? Int) == 2 }
             #expect(repliesForLaunch.count == 1)
             #expect(repliesForLaunch.first?["status"] as? String == "notSent")
             #expect(await tv.sendCount == 0)
 
-            await bridge.stop()
             await coordinator.stop()
             await gate.shutdown()
         }
@@ -2372,7 +2674,7 @@ struct SendersTurnGateTests {
             await bridge.observeEnd { _ in endCount.withLock { $0 += 1 } }
             try await bridge.start()
             nativeCh.sendChildJSON(#"{"op":"current","seq":1,"generation":1,"attempt":"shutdown-once","ttlMs":10000}"#)
-            #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 1 && ($0["status"] as? String) == "app" } })
+            #expect(await nativeCh.waitForReply(seq: 1)["status"] as? String == "app")
 
             // Race parent stop, second parent stop, and child EOF concurrently while tileTurn needs markExternalSend!
             await withTaskGroup(of: Void.self) { group in
@@ -2399,25 +2701,25 @@ struct SendersTurnGateTests {
             await tv.setDispatchBehavior(.accept(switchTo: .launcher))
             let probe = TurnSaveProbe()
             let state = HarnessState()
+            // Synchronously arm the power-read hold BEFORE emitState("launchPending") so Daemon cannot read past it.
             state.onStartOrRelaunch = {
-                Task { await tv.armPowerReadHold() }
+                tv.armPowerReadHoldNow()
             }
             let (daemon, gate, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, state: state)
             let runTask = Task { await daemon.run() }
             defer { runTask.cancel() }
 
-            // Wait until launchPending's last look is suspended inside power_mode.
+            // Advance the injected clock until launchPending's last look suspends inside power_mode.
             #expect(await stepUntil(clock: clock, step: .milliseconds(50), maxSteps: 80) {
                 await tv.isHoldingPowerRead && state.latestHost?.actions.contains("start") == true
             })
-            // While suspended, child emits a newer valid state (ended) so feed.event != event while !feed.failed!
+            // While suspended, emit "ended" and wait until Daemon's HostFeed has finished consuming it.
             let host = try #require(state.latestHost)
-            host.emitState("ended")
-            await drainActors(30)
+            await host.emitStateAndWaitConsumed("ended")
 
             // Release the held last look (screen is still .home!) -> Daemon MUST refuse and send 0 PUTs!
             await tv.releasePowerReadHold()
-            #expect(await waitActors {
+            #expect(await waitCondition {
                 let last = await gate.snapshot().lastTurn
                 return last?.kind == .automaticReturn(attempt: 1) && last?.outcome == .notSent
             })
@@ -2444,6 +2746,99 @@ struct SendersTurnGateTests {
             #expect(await gate.take(.tile) == .refused(.busy))
             await clock.advance(by: .seconds(20))
             #expect(await probe.requests.count == savesBeforeCancel)
+        }
+    }
+
+    // 18. Restored spent tries enforce the 60 s wait at start-up without new Turn.json fields,
+    //     and calling gate.resetAutomaticTries() after three failed returns allows a new return.
+    @Test
+    func restoredAutomaticTriesEnforceWaitAndGateResetAllowsNewReturn() async throws {
+        // Part A: Two tries restored from Turn.json -> nothing goes out before 60 s, then attempt 3 opens!
+        do {
+            let clock = TestClock()
+            let tv = FakeTV(clock: clock, screen: .home)
+            await tv.setDispatchBehavior(.accept(switchTo: .launcher))
+            let savedTurn = TurnRecord(
+                id: "crashed-auto-2",
+                turnNumber: 4,
+                kind: .automaticReturn(attempt: 2),
+                step: .sending,
+                outcome: nil,
+                reason: nil,
+                pauseEnded: false,
+                updatedAt: clock.wallNow
+            )
+            let bytes = try TurnFile(turn: savedTurn, lastPhoneAction: nil).encoded()
+            let probe = TurnSaveProbe(initialBytes: bytes)
+            let (daemon, gate, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, load: { bytes })
+            #expect(await gate.snapshot().spentAutomaticTries == 2)
+            let runTask = Task { await daemon.run() }
+            defer { runTask.cancel() }
+
+            // Even well past the 10 s restart hold (up to 59 s), nothing goes out before 60 s!
+            for _ in 0..<118 { await clock.advance(by: .milliseconds(500)) } // 59.0 s
+            #expect(await tv.sendCount == 0)
+
+            // Past 60 s: attempt 3 sends once and confirms opened!
+            #expect(await stepUntil(clock: clock, step: .milliseconds(50), maxSteps: 120) {
+                let sends = await tv.sendCount
+                let snap = await gate.snapshot()
+                return sends == 1 && snap.activeTurn == nil &&
+                    snap.lastTurn?.kind == .automaticReturn(attempt: 3) &&
+                    snap.lastTurn?.outcome == .opened
+            })
+            runTask.cancel()
+            await runTask.value
+        }
+
+        // Part B: Three failed automatic returns stop at 3; calling gate.resetAutomaticTries()
+        //         directly (without leaving .home) immediately allows a fresh automatic return!
+        do {
+            let clock = TestClock()
+            let tv = FakeTV(clock: clock, screen: .home)
+            await tv.setDispatchBehavior(.accept(switchTo: nil))
+            let probe = TurnSaveProbe()
+            let state = HarnessState()
+            state.autoActivateOnLaunchAccepted = false
+            let (daemon, gate, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, state: state)
+            let runTask = Task { await daemon.run() }
+            defer { runTask.cancel() }
+
+            // Run through all 3 unconfirmed automatic returns (0 s, +15 s, +60 s).
+            #expect(await stepUntil(clock: clock, step: .milliseconds(50), maxSteps: 100) {
+                let sends = await tv.sendCount
+                let accepted = state.latestHost?.actions.filter { $0 == "launchAccepted" }.count ?? 0
+                return sends == 1 && accepted == 1
+            })
+            for _ in 0..<26 { await clock.advance(by: .milliseconds(500)) }
+            #expect(await stepUntil(clock: clock, step: .milliseconds(50), maxSteps: 120) {
+                let sends = await tv.sendCount
+                let accepted = state.latestHost?.actions.filter { $0 == "launchAccepted" }.count ?? 0
+                return sends == 2 && accepted == 2
+            })
+            for _ in 0..<110 { await clock.advance(by: .milliseconds(500)) }
+            #expect(await stepUntil(clock: clock, step: .milliseconds(50), maxSteps: 400) {
+                let sends = await tv.sendCount
+                let snap = await gate.snapshot()
+                return sends == 3 && snap.spentAutomaticTries == 3 && snap.activeTurn == nil
+            })
+            // 4th attempt is blocked while all 3 tries are spent.
+            for _ in 0..<20 { await clock.advance(by: .milliseconds(500)) }
+            #expect(await tv.sendCount == 3)
+
+            // Reset tries on TurnGate directly while still on .home -> next return is allowed right away!
+            await tv.setDispatchBehavior(.accept(switchTo: .launcher))
+            state.latestHost?.setAutoActivate(true)
+            await gate.resetAutomaticTries()
+            #expect(await stepUntil(clock: clock, step: .milliseconds(50), maxSteps: 100) {
+                let sends = await tv.sendCount
+                let snap = await gate.snapshot()
+                return sends == 4 && snap.activeTurn == nil &&
+                    snap.lastTurn?.kind == .automaticReturn(attempt: 1) &&
+                    snap.lastTurn?.outcome == .opened
+            })
+            runTask.cancel()
+            await runTask.value
         }
     }
 }
