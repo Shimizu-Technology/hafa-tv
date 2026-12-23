@@ -117,7 +117,7 @@ function closeServer(server, sockets) {
 
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
-  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos
 } = {}) {
   const path = socketPath(config.state)
   const initial = config.private ? null : address(config.interface)
@@ -238,7 +238,7 @@ export async function startControl(config, {
     store = deviceStore(db, now)
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
-      readSettings: time => settings.forManifest(time)
+      readSettings: time => settings.forManifest(time), maxPhotos
     }))
     settings = settingsStore(db, config, now, {
       markChanged: () => photos.markChanged(),

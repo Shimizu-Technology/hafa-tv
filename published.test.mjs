@@ -64,9 +64,12 @@ test('manifest serialization and parsing validate schema, ignore unknown fields,
   assert.equal(parsedFuture.setId, manifestSetId(future))
   assert.equal(parsedFuture.photosId, manifestPhotosId([ID1]))
 
-  // Max photos (150) succeeds; 151 fails.
+  // The most photos allowed succeeds, with room for the longest message. One more fails.
   const maxIds = Array.from({ length: MAX_PHOTOS }, (_, i) => syntheticPhotoId(i + 1))
-  assert.equal(parseManifest(serializeManifest({ revision: 1, photos: maxIds })).photos.length, MAX_PHOTOS)
+  assert.equal(MAX_PHOTOS, 5000)
+  const fullest = { revision: Number.MAX_SAFE_INTEGER, photos: maxIds, seconds: 60,
+    message: { text: '\u{1f384}'.repeat(MAX_MESSAGE_LENGTH), until: Number.MAX_SAFE_INTEGER } }
+  assert.equal(parseManifest(serializeManifest(fullest)).photos.length, MAX_PHOTOS)
   assert.throws(() => serializeManifest({ revision: 1, photos: [...maxIds, syntheticPhotoId(MAX_PHOTOS + 1)] }))
 
   // Invalid manifests return null.
@@ -85,7 +88,7 @@ test('manifest serialization and parsing validate schema, ignore unknown fields,
     Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: ['A'.repeat(32)] })),
     Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: ['../' + ID1] })),
     Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: ['short'] })),
-    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [...maxIds, syntheticPhotoId(999)] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [...maxIds, syntheticPhotoId(MAX_PHOTOS + 1)] })),
     Buffer.concat([Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [] })), Buffer.alloc(MAX_MANIFEST_BYTES, 0x20)])
   ]
   for (const bad of badInputs) assert.equal(parseManifest(bad), null)
@@ -349,7 +352,7 @@ test('published reader validates owner, group, mode, symlinks, hard links, size 
   })
   assert.equal(await ancestorReader.readManifest(), null, 'ancestor symlink rejected')
 
-  // Oversized manifest (> 64 KiB) and oversized photo (> 4 MiB) and non-JPEG rejected.
+  // Oversized manifest (> 256 KiB) and oversized photo (> 4 MiB) and non-JPEG rejected.
   writeFileSync(fx.manifestPath, Buffer.concat([
     Buffer.from('{"v":1,"revision":9,"photos":[],"pad":"'),
     Buffer.alloc(MAX_MANIFEST_BYTES, 0x61),
@@ -774,6 +777,29 @@ test('host reads manifest live, ignores legacy photos, signals published mode, r
   assert.equal((await h.photo(restored.key, 0)).status, 404)
 })
 
+test('photos past the first thousand reach the screen through the real host and page', async t => {
+  const ids = Array.from({ length: 1200 }, (_, i) => syntheticPhotoId(i + 1))
+  const h = hostHarness(t, { photos: ids })
+  const b = browserHarness({
+    random: () => 0.9999,
+    onEvent: (name, key) => {
+      h.now = b.time
+      h.wall = b.wall
+      return h.event(name, key)
+    }
+  })
+  await b.activate()
+  const [, , key, index] = b.images[0].src.split('/')
+  assert.equal(index, '1199')
+  const reply = await h.photo(key, index)
+  assert.equal(reply.status, 200)
+  assert.ok(reply.body.equals(syntheticJpeg(ids[1199])))
+  assert.deepEqual((await h.readNow()).photos, [ids[1199]])
+  b.images[0].onload()
+  assert.equal(b.shown().length, 1)
+  for (const wrong of [1200, 4999, '0999', 10000]) assert.equal((await h.photo(key, wrong)).status, 404)
+})
+
 test('revision, expiry, or session changing during a photo disk read blocks sending bytes', async t => {
   let pausePhoto = null
   const h = hostHarness(t, {
@@ -1178,7 +1204,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
 
 // --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
 
-function browserHarness({ rotate = 8000, decode = null, onEvent = null, published = true } = {}) {
+function browserHarness({ rotate = 8000, decode = null, onEvent = null, published = true, random = () => 0 } = {}) {
   const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   const origin = 'https://tv.example.test:8754'
@@ -1276,7 +1302,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
   const ctx = {
     window: win, document, Image: FakeImage, location: { origin }, Date: FakeDate,
     btoa, TextEncoder, fetch, performance: { now: () => mono },
-    Math: Object.assign(Object.create(Math), { random: () => 0 }),
+    Math: Object.assign(Object.create(Math), { random }),
     setTimeout(fn, ms) { timers.set(++seq, { fn, at: timerClock + ms }); return seq },
     clearTimeout(n) { timers.delete(n) }, setInterval() {}
   }

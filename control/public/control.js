@@ -1597,6 +1597,9 @@ function inviteForm() {
     const generation = screenGeneration
     const invitation = await api('/api/invites', { role: select.value })
     if (generation !== screenGeneration) return
+    select.value = 'member' // The next invite shouldn't make an owner by accident.
+    saveDraft(draft, select.value)
+    explain()
     inviteLink = { id: invitation.id, url: location.origin + '/join#' + invitation.secret }
     devicesView.share.replaceChildren(sharePanel())
     if (!dialog.open && (document.activeElement === document.body || form.contains(document.activeElement))) {
@@ -2081,6 +2084,24 @@ window.addEventListener('pageshow', event => {
   main.hidden = false
   if (event.persisted) void load()
 })
+// The second tap of a double tap can land on a button that has just appeared there. Ignore it.
+let lastTap = { time: -Infinity }
+document.addEventListener('click', event => {
+  const control = event.target.closest('button, a')
+  if (!control || !event.detail) return // Keyboards and screen readers have no detail.
+  const time = performance.now()
+  const near = Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40
+  if (time - lastTap.time < 700 && near && control !== lastTap.control) {
+    lastTap.time = time
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    return
+  }
+  lastTap = { time, x: event.clientX, y: event.clientY, control }
+}, true)
+document.addEventListener('keydown', event => {
+  if (event.repeat && event.key === 'Enter' && event.target.closest('button')) event.preventDefault()
+}, true)
 document.querySelector('#reload').addEventListener('click', () => location.reload())
 focusHeading(main.querySelector('h1'))
 void load()

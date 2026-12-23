@@ -2117,7 +2117,7 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   for (const count of [149, 150, 151, 240]) {
     const config = photoConfiguration()
     const rows = await seedPhotos(config, { count, owner, now })
-    const control = await startControl(config, { now })
+    const control = await startControl(config, { now, maxPhotos: 150 })
     try {
       const f = client(control)
       const request = () => f.http('/api/photos', { cookie: owner.browser })
@@ -2156,6 +2156,24 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
   }
 })
 
+test('every shown photo is on the TV', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const rows = await seedPhotos(config, { count: 1000, hidden: 1, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const shown = rows.slice(0, 1000).reverse()
+  assert.deepEqual(published(config).photos, shown.map(row => row.id))
+  assert.equal((await change(f, owner, shown[500], 'hide')).status, 200)
+  assert.equal((await change(f, owner, rows[1000], 'restore')).status, 200)
+  const wanted = [rows[1000], ...shown].filter(row => row !== shown[500]).map(row => row.id)
+  assert.deepEqual(published(config).photos, wanted)
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(), wanted.map(id => id + '.jpg').sort())
+  const { shown: listed } = (await f.http('/api/photos', { cookie: owner.browser })).data
+  assert.ok(listed.length === 1000 && listed.every(photo => photo.inRotation))
+})
+
 async function crashServer(t, config, step, afterWrites) {
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { startControl } from './control/server.mjs'
@@ -2163,6 +2181,7 @@ async function crashServer(t, config, step, afterWrites) {
     const writes = Number(process.argv[3])
     let change = 0
     const control = await startControl(JSON.parse(process.argv[1]), {
+      maxPhotos: 150,
       photoCheckpoint(step) {
         if (step === 1) change++
         if (change === writes && step === marker) process.kill(process.pid, 'SIGKILL')
@@ -2193,7 +2212,7 @@ test('SIGKILL at each publish step preserves committed hides and keeps uncommitt
     for (const scenario of ['hide', 'restore', 'backfill']) {
       const baseline = photoConfiguration()
       const rows = await seedPhotos(baseline, { count: scenario === 'backfill' ? 152 : 1, hidden: 1, owner })
-      const control = await startControl(baseline)
+      const control = await startControl(baseline, { maxPhotos: 150 })
       await control.close()
       const original = published(baseline).photos
       const primary = rows.find(row => row.id === original[0])
@@ -2230,7 +2249,7 @@ test('SIGKILL at each publish step preserves committed hides and keeps uncommitt
             ? committed ? 'shown' : 'hidden'
             : committed ? 'hidden' : 'shown')
 
-          const resumed = await startControl(config)
+          const resumed = await startControl(config, { maxPhotos: 150 })
           try {
             const healed = published(config)
             assert.equal(healed.photos.includes(target.id),

@@ -313,7 +313,9 @@ account and group names):
   Keep the entire directory private, including backups. Copy prepared JPEGs
   from the existing photo collection into `photosDir` before starting. Use
   mode 0600 and keep the generated names (16 lowercase hexadecimal digits
-  followed by `.jpg`). The mini serves up to 150 photos, each at most 4 MiB.
+  followed by `.jpg`). The mini serves up to 150 photos from this folder, each at
+  most 4 MiB. A set published by the control server can hold 5,000, and the TV
+  plays every one before it repeats any.
 - Run `MacPairing/deploy/install-mini.sh` as `agent`. It builds the release
   product, installs the binary and a fixed asset list, validates the config and
   prints the administrator commands. It never invokes sudo. Check again with
