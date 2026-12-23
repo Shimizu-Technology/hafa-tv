@@ -114,13 +114,13 @@ finish() {
     # Whatever was half done, the start command needs a version and a photo folder.
     mend "$TV_USER" "$TV_LIB"
     tv test -d "$SHOWN" || tv mkdir -m 700 "$SHOWN"
-    warn "THE TV SERVICE IS NOT RUNNING NORMALLY. This starts it again:"
+    warn "THE TV SERVICE IS NOT RUNNING NORMALLY. Run 'rollback', or start it again:"
+    warn "  sudo $0 rollback"
     if loaded "$TV_JOB"; then
       warn "  sudo launchctl kickstart -k system/$TV_JOB"
     else
       warn "  sudo launchctl bootstrap system $TV_PLIST"
     fi
-    warn "Or run the 'rollback' step."
   fi
   exit "$code"
 }
@@ -436,7 +436,13 @@ stop_job() { # LABEL PROCESS LSOF-PORT...
 
 stop_tv() {
   local lib=${TV_LIB//./\\.}
-  [ -n "$DRY" ] || TV_STOPPED=1
+  if [ -z "$DRY" ]; then
+    warn "Stopping the TV service. Way back if it stops halfway:"
+    warn "  sudo $0 $STEP"
+    warn "  sudo $0 rollback"
+    warn "  sudo launchctl bootstrap system $TV_PLIST"
+    TV_STOPPED=1
+  fi
   stop_job "$TV_JOB" "^$lib/hafa-tv-home run\$|$lib/assets/favorites-operator\\.mjs" -iTCP:8753 -iTCP:8754
 }
 

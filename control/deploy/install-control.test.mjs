@@ -317,7 +317,8 @@ describe('switching', base, () => {
     assert.deepEqual(mac.showing(), ['photo a', 'photo b', 'photo c'])
     assert.ok(!existsSync(mac.archive))
     mac.release('one')
-    await works(mac, 'switch')
+    const switched = await works(mac, 'switch')
+    assert.match(switched.text, /Stopping the TV service\.[^]*sudo \S+ switch[^]*sudo \S+ rollback[^]*sudo launchctl bootstrap system .*com\.shimizu\.hafa-tv-home\.plist/)
     check(mac, { tv: 'one', shown: ['a', 'b', 'c'] })
   })
 
@@ -392,7 +393,7 @@ describe('going back', base, () => {
     mac.release('one', { tv: 'crashes' })
     // The old service is killed, so a status that says "listening" is left behind.
     const { text } = await fails(mac, 'switch', /hasn't said it's listening after 90 seconds/)
-    assert.match(text, /sudo launchctl kickstart -k/)
+    assert.match(text, /THE TV SERVICE IS NOT RUNNING NORMALLY[^]*sudo \S+ rollback[^]*sudo launchctl kickstart -k/)
     await works(mac, 'rollback')
     check(mac, old)
 

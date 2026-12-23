@@ -671,7 +671,7 @@ export class FakeMac {
 
   // Types the start command the installer printed.
   follow(text) {
-    const command = text.match(/^ {2}sudo launchctl (.+)$/m)?.[1]
+    const command = [...text.matchAll(/^ {2}sudo launchctl (.+)$/gm)].at(-1)?.[1]
     if (!command) return false
     const [verb, ...rest] = command.split(' ')
     const { code = 0 } = this.launchctl(verb === 'kickstart' ? [verb, rest[1]] : [verb, ...rest])
