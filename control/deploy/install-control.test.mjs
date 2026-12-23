@@ -297,6 +297,14 @@ describe('staging', base, () => {
     await fails(mac, 'stage', /z\.jpg damaged[^]*The import isn't complete/)
   })
 
+  test('stages a library of more than 150 photos', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    for (let i = 0; i < 160; i++) mac.write(join(mac.photos, `more-${i}.jpg`), `photo more ${i}`, 0o600)
+    mac.sweep()
+    assert.match((await works(mac, 'stage')).text, /Published photos: 163/)
+  })
+
   test('imports nothing when a photo is added during the copy', async t => {
     const mac = await FakeMac.create(t)
     await mac.setup(...installed)

@@ -829,3 +829,118 @@ test('an old Start refusal cannot clear a newer Relaunch after frontend loss', a
   assert.equal(await c.session.done, 0)
   assert.equal(await saved(dir), null)
 })
+
+test('unattended Jellyfin releases only within 3 s of asking and 1 s of getting the reading, rechecked at release', async t => {
+  async function runCase({ readDelayMs, releaseDelayMs, currentReply = reading(0), expectRelease }) {
+    const dir = await scratch(t)
+    let time = 0
+    const calls = [], reads = [], launches = []
+    const selection = { generation: 1, authenticated: true, binding, firmware, mappings: allNativeMappings() }
+    const mac = {
+      snapshot: () => selection,
+      async current(request) {
+        reads.push(request)
+        time += readDelayMs
+        return currentReply
+      },
+      launch(name, request) {
+        launches.push({ name, request })
+        return 'accepted'
+      },
+      stop() { calls.push('stop') },
+      forget() { calls.push('forget'); return true }
+    }
+    const { frontend } = makeFrontend({ calls })
+    const disk = journal(dir)
+    disk.binding = binding
+    const store = slow(disk)
+    const trial = await supervisedFavoritesTrial({ origin, store, mac, frontend, unattended: true, now: () => time })
+    const f = { trial, store, selection, calls, reads, launches, elapse(ms) { time += ms } }
+    const c = connect(f)
+    const v = await openAndActivate(c, trial.page, 'start')
+
+    const releases = []
+    const delayedRelease = (payload, dispatch) => {
+      time += releaseDelayMs
+      const grant = dispatch()
+      if (!grant) return false
+      releases.push({ payload, grant })
+      return true
+    }
+    const reply = await v.submit('Jellyfin', undefined, delayedRelease)
+    assert.equal(reply, null)
+    assert.equal(reads.length, 1)
+    assert.equal(launches.length, 0)
+    assert.equal(releases.length, expectRelease ? 1 : 0)
+    c.advance(0)
+    assert.equal(c.last().state, expectRelease ? 'waiting' : 'pageEnded')
+    await c.send('stop')
+    assert.equal(await c.session.done, 0)
+  }
+
+  // Just under both limits -> released.
+  await runCase({ readDelayMs: 2000, releaseDelayMs: 999, expectRelease: true })
+  // 3000 ms from asking (even though only 500 ms since getting reading) -> refused at release.
+  await runCase({ readDelayMs: 2500, releaseDelayMs: 500, expectRelease: false })
+  // 1000 ms from getting reading (even though only 1500 ms since asking) -> refused at release.
+  await runCase({ readDelayMs: 500, releaseDelayMs: 1000, expectRelease: false })
+  // Reading itself took 3000 ms -> refused.
+  await runCase({ readDelayMs: 3000, releaseDelayMs: 0, expectRelease: false })
+  // Wrong screen (not runtime) -> refused.
+  await runCase({ readDelayMs: 100, releaseDelayMs: 0, currentReply: reading(1), expectRelease: false })
+})
+
+test('unattended app tile does not send if 1 s elapses before launch and never emits vizioHome', async t => {
+  const dir = await scratch(t)
+  let time = 0
+  let ticksAfterRead = 0
+  const calls = [], reads = [], launches = []
+  const selection = { generation: 1, authenticated: true, binding, firmware, mappings: allNativeMappings() }
+  const mac = {
+    snapshot: () => selection,
+    async current(request) {
+      reads.push(request)
+      return reading(0)
+    },
+    launch(name, request) {
+      launches.push({ name, request })
+      return 'accepted'
+    },
+    stop() { calls.push('stop') },
+    forget() { calls.push('forget'); return true }
+  }
+  const { frontend } = makeFrontend({ calls })
+  const disk = journal(dir)
+  disk.binding = binding
+  const store = slow(disk)
+  const trial = await supervisedFavoritesTrial({
+    origin, store, mac, frontend, unattended: true,
+    now: () => {
+      if (ticksAfterRead > 0) {
+        ticksAfterRead--
+        if (ticksAfterRead === 0) time += 1000
+      }
+      return time
+    }
+  })
+  const f = { trial, store, selection, calls, reads, launches, elapse(ms) { time += ms } }
+  const c = connect(f)
+  const v = await openAndActivate(c, trial.page, 'start')
+
+  // Simulate 1000 ms elapsing after gotAt is recorded before the send check.
+  const origCurrent = mac.current
+  mac.current = async req => {
+    const res = await origCurrent(req)
+    ticksAfterRead = 2
+    return res
+  }
+  const reply = await v.submit('YouTube')
+  assert.deepEqual(reply, { state: 'preDispatchFailed' })
+  assert.equal(launches.length, 0)
+  await f.store.drain()
+  c.advance(0)
+  assert.deepEqual(c.last(), { revision: c.last().revision, state: 'nativeNotSent', tile: 'YouTube' })
+  assert(!c.lines.some(line => line.state === 'vizioHome'))
+  await c.send('stop')
+  assert.equal(await c.session.done, 0)
+})

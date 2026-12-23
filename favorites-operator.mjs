@@ -22,6 +22,24 @@ import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
 const quiet = () => {}
 
+function memoryJournal(binding) {
+  let closed = false
+  let record = null
+  return {
+    binding,
+    get closed() { return closed },
+    close() { closed = true },
+    async load() {
+      if (closed) throw Error('Journal unavailable')
+      return record === null ? null : structuredClone(record)
+    },
+    async save(value) {
+      if (closed) throw Error('Journal unavailable')
+      record = structuredClone(value)
+    }
+  }
+}
+
 function parseId(value) {
   if (typeof value !== 'string' || !/^(0|[1-9]\d{0,9})$/.test(value)) return null
   const id = Number(value)
@@ -58,7 +76,7 @@ export function favoritesSettings(env, validatedTLS) {
 // native ready line first. Any operator input before the operator channel exists ends
 // startup, and only a complete Stop line ends it cleanly.
 export function favoritesOperator({ env, input, output, unattended = false,
-  openJournal = binding => supervisedJournal(unattended ? env.HOME : undefined, binding),
+  openJournal = binding => unattended ? memoryJournal(binding) : supervisedJournal(undefined, binding),
   fetchVersion = publicVersion, quickConnectEnabled = enabledFlag, createFrontend = staticFrontend,
   createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600,
   handshakeTimeoutMs = 5000, readTLS }) {

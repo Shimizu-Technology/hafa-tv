@@ -21,6 +21,7 @@ import HafaTVOperator
     #expect(watcher.interval == 1.5)
     #expect(watcher.shouldLaunch(.unknown, at: 8, paused: false) == false)
     #expect(watcher.shouldLaunch(.home, at: 10, paused: false) == true)
+    watcher.noteAutomaticLaunchStarted()
     #expect(watcher.shouldLaunch(.home, at: 12, paused: false) == false)
     #expect(watcher.shouldLaunch(.off, at: 16, paused: false) == false)
     #expect(watcher.shouldLaunch(.otherInput, at: 26, paused: false) == false)
@@ -41,17 +42,34 @@ import HafaTVOperator
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
     #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == true)
-    #expect(watcher.shouldLaunch(.home, at: 16, paused: false) == false)
-    #expect(watcher.shouldLaunch(.home, at: 17, paused: false) == true)
-    #expect(watcher.shouldLaunch(.home, at: 76, paused: false) == false)
-    #expect(watcher.shouldLaunch(.home, at: 77, paused: false) == true)
-    #expect(watcher.shouldLaunch(.home, at: 9000, paused: false) == false)
+    // A refused launch does not call recordAutomaticSent, so it spends no try and sets no 15 s wait.
+    watcher.noteAutomaticLaunchStarted()
+    #expect(watcher.shouldLaunch(.home, at: 7, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 8, paused: false) == true)
+    // Sent try 1 waits 15 s; sent try 2 waits 60 s; sent try 3 stops further automatic retries.
+    watcher.recordAutomaticSent(spent: 1, at: 8)
+    #expect(watcher.shouldLaunch(.home, at: 22, paused: false, spentTries: 1) == false)
+    #expect(watcher.shouldLaunch(.home, at: 23, paused: false, spentTries: 1) == true)
+    watcher.recordAutomaticSent(spent: 2, at: 23)
+    #expect(watcher.shouldLaunch(.home, at: 82, paused: false, spentTries: 2) == false)
+    #expect(watcher.shouldLaunch(.home, at: 83, paused: false, spentTries: 2) == true)
+    watcher.recordAutomaticSent(spent: 3, at: 83)
+    #expect(watcher.shouldLaunch(.home, at: 9000, paused: false, spentTries: 3) == false)
+    // Restored tries start their wait at start-up; resetAutomaticWait clears it.
+    var restored = Watcher()
+    restored.applyRestoredAutomaticTries(2, at: 0)
+    #expect(restored.shouldLaunch(.home, at: 0, paused: false, spentTries: 2) == false)
+    #expect(restored.shouldLaunch(.home, at: 59, paused: false, spentTries: 2) == false)
+    #expect(restored.shouldLaunch(.home, at: 60, paused: false, spentTries: 2) == true)
+    restored.resetAutomaticWait()
+    #expect(restored.shouldLaunch(.home, at: 61, paused: false, spentTries: 0) == true)
     for i in 1...10 { _ = watcher.shouldLaunch(.unreachable, at: 9000 + Double(i), paused: false) }
     #expect(watcher.interval == 6)
     watcher.stopForRepair()
     for (i, screen) in [Screen.off, .home, .home, .home].enumerated() {
         #expect(watcher.shouldLaunch(screen, at: 10000 + Double(i * 10), paused: false) == false)
     }
+    #expect(watcher.shouldNormalize(.bootHome, at: 10100, paused: false) == false)
 }
 
 @Test func commandVocabulary() throws {
@@ -94,28 +112,22 @@ import HafaTVOperator
 }
 
 @MainActor
-@Test func tlsNoticesCannotGrantAnEscape() {
+@Test func tlsNoticesDoNotAdvanceRevisionAndVizioHomeEscapeFailsClosed() {
     let feed = HostFeed()
     feed.consume(.line(Data(#"{"notice":"tlsRetained"}"#.utf8)))
-    #expect(!feed.failed && feed.escape == nil)
+    #expect(!feed.failed && feed.event == nil)
     feed.consume(.line(Data(#"{"revision":1,"state":"active"}"#.utf8)))
+    #expect(!feed.failed && feed.event?.state == .active)
     feed.consume(.line(Data(#"{"revision":2,"state":"vizioHome"}"#.utf8)))
-    #expect(feed.escape == 2)
-    feed.consume(.line(Data(#"{"revision":2,"state":"vizioHome"}"#.utf8)))
-    #expect(!feed.failed && feed.escape == 2)
-    feed.consume(.line(Data(#"{"revision":2,"state":"active"}"#.utf8)))
     #expect(feed.failed)
 }
 
-@Test func freshHomeVisitDoesNotInheritAnOldCooldown() {
-    for previous in [Screen.off, .otherInput, .native, .jellyfin, .launcher] {
-        var watcher = Watcher()
-        _ = watcher.shouldLaunch(.home, at: 0, paused: false)
-        #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == true)
-        _ = watcher.shouldLaunch(previous, at: 3, paused: false)
-        if previous == .launcher { watcher.activated() }
-        if previous != .off { _ = watcher.shouldLaunch(.home, at: 4, paused: false) }
-        #expect(watcher.shouldLaunch(.home, at: 6, paused: false) == true)
+@Test func screenAndPowerChangesSignalAutomaticTryReset() {
+    for screen in [Screen.off, .otherInput, .native, .jellyfin] {
+        #expect(Watcher.resetsAutomaticTries(for: screen) == true)
+    }
+    for screen in [Screen.home, .bootHome, .unknown, .unreachable, .web, .launcher] {
+        #expect(Watcher.resetsAutomaticTries(for: screen) == false)
     }
 }
 
@@ -164,6 +176,9 @@ import HafaTVOperator
         let status = Report(screen: .unreachable, mode: mode, listening: false)
         #expect(status.takeover(live: false, paused: false) == mode.rawValue)
     }
+    let blocked = Report(screen: .home, mode: .storageBlocked, listening: true)
+    #expect(blocked.takeover(live: true, paused: false) == "storageBlocked")
+    #expect(blocked.takeover(live: false, paused: false) == "stopped")
 }
 
 @Test func powerOnHomeNeverCountsAsALaunchAndKeepsTheWakeEdge() {
@@ -176,31 +191,6 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 42, paused: false) == true)
 }
 
-@Test func backEscapeEndsWhenTheViewerLeavesVizioHome() {
-    var escape = EscapePause()
-    func step(_ screen: Screen) -> Bool { escape.shouldResume(after: screen) }
-    var r = step(.native); #expect(!r) // manual pause is never cut short
-    escape.requested()
-    r = step(.launcher); #expect(!r) // still leaving the launcher
-    for screen in [Screen.home, .unknown, .unreachable, .bootHome] {
-        r = step(screen); #expect(!r)
-    }
-    r = step(.native); #expect(r)
-    r = step(.home); #expect(!r) // only once
-    r = step(.native); #expect(!r)
-    for left in [Screen.otherInput, .off, .jellyfin, .launcher, .web] {
-        var e = EscapePause()
-        e.requested()
-        _ = e.shouldResume(after: .home)
-        let resumed = e.shouldResume(after: left)
-        #expect(resumed)
-    }
-    escape.requested()
-    escape.clear()
-    _ = step(.home)
-    r = step(.native); #expect(!r)
-}
-
 @Test func fastTakeoverKeepsTheConfirmingSampleAndBacksOffWhenOffline() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.native, at: 0, paused: false) == false)
@@ -208,6 +198,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 0.75, paused: false) == false)
     #expect(watcher.interval == 0.5)
     #expect(watcher.shouldLaunch(.home, at: 1.25, paused: false) == true)
+    watcher.noteAutomaticLaunchStarted()
     #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == false)
     for (i, delay) in [1.5, 3, 6, 6].enumerated() {
         _ = watcher.shouldLaunch(.unreachable, at: Double(i + 3), paused: false)
@@ -215,20 +206,27 @@ import HafaTVOperator
     }
 }
 
-@Test func normalizationIsBoundedAndReadyHomeCanLaunchImmediately() {
+@Test func normalizationIsBoundedBySentTriesAndReadyHomeCanLaunchImmediately() {
     var watcher = Watcher()
     for screen in [Screen.native, .otherInput, .web, .jellyfin, .launcher, .unknown, .off, .home] {
         #expect(watcher.shouldNormalize(screen, at: 0, paused: false) == false)
     }
     #expect(watcher.shouldNormalize(.bootHome, at: 0, paused: true) == false)
-    #expect(watcher.shouldNormalize(.bootHome, at: 0, paused: false) == true)
+    // Checking without sending does not spend a normalization try.
+    for _ in 0..<5 {
+        #expect(watcher.shouldNormalize(.bootHome, at: 0, paused: false) == true)
+    }
+    watcher.recordNormalizationSent(at: 0)
     #expect(watcher.shouldLaunch(.bootHome, at: 0.1, paused: false) == false)
     #expect(watcher.interval == 0.25)
     #expect(watcher.shouldNormalize(.bootHome, at: 9.9, paused: false) == false)
     #expect(watcher.shouldNormalize(.bootHome, at: 10, paused: false) == true)
+    watcher.recordNormalizationSent(at: 10)
     #expect(watcher.shouldNormalize(.bootHome, at: 20, paused: false) == true)
+    watcher.recordNormalizationSent(at: 20)
     #expect(watcher.shouldNormalize(.bootHome, at: 60, paused: false) == false)
     #expect(watcher.shouldLaunch(.home, at: 61, paused: false) == true)
+    watcher.noteAutomaticLaunchStarted()
     #expect(watcher.shouldLaunch(.otherInput, at: 62, paused: false) == false)
     #expect(watcher.shouldNormalize(.bootHome, at: 63, paused: false) == true)
     #expect(watcher.shouldLaunch(.jellyfin, at: 64, paused: false) == false)
