@@ -234,6 +234,19 @@ describe('folders, access and releases', base, () => {
     mac.acls.set(mac.key(installedFile), ['0: user:agent allow write'])
     await fails(mac, 'verify', /access rule that allows access/)
   })
+
+  test('checks the folder above CODE before repairing a half-replaced install', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    renameSync(mac.code, mac.code + '.previous')
+    const parent = mac.path('usr/local/lib')
+    chmodSync(parent, 0o775)
+    for (const step of ['switch', 'update', 'rollback']) {
+      await fails(mac, step, /Only root may own or change .*usr\/local\/lib/)
+      assert.equal(mac.changes, 0, step + ' changed nothing')
+      assert.ok(!existsSync(mac.code) && existsSync(mac.code + '.previous'), step + ' did not mend')
+    }
+  })
 })
 
 describe('staging', base, () => {

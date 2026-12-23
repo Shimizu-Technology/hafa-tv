@@ -662,6 +662,7 @@ empty_photos() { # Leaves an empty photo folder, with whatever it held set aside
 
 step_switch() {
   local mode
+  root_path "${CODE%/*}"
   mend root "$CODE"
   mend "$TV_USER" "$TV_LIB"
   ready
@@ -712,6 +713,7 @@ same_release() {
 
 step_update() {
   local mode
+  root_path "${CODE%/*}"
   mend root "$CODE"
   mend "$TV_USER" "$TV_LIB"
   ready
@@ -742,6 +744,7 @@ step_update() {
 step_rollback() {
   local restore_tv= restore_code= interrupted= mode
   root_path "$TV_PLIST"
+  root_path "${CODE%/*}"
   mend root "$CODE"
   mend "$TV_USER" "$TV_LIB"
   ! tv test -d "$TV_LIB.previous" || restore_tv=1
