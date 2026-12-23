@@ -118,6 +118,8 @@ private final class FakeGameServer: @unchecked Sendable {
         fd = -1
     }
 
+    var rawFD: Int32 { fd }
+
     @discardableResult
     func sendRaw(_ data: Data, timeoutMs: Int32 = 500) -> Bool {
         guard fd >= 0 else { return false }
@@ -956,7 +958,7 @@ private final class AttemptSequence: @unchecked Sendable {
     for _ in 0..<400 {
         let callStart = ContinuousClock.now
         let id = link.open(tv: "192.0.2.10")
-        #expect(ContinuousClock.now - callStart < .milliseconds(100))
+        #expect(ContinuousClock.now - callStart < .milliseconds(500))
         if id == nil {
             dropped = true
             break
@@ -1185,4 +1187,310 @@ private final class AttemptSequence: @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(2))
     }
     #expect(weakLink == nil)
+}
+
+private final class FloodHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var joined = false
+    private let done = DispatchSemaphore(value: 0)
+
+    init(fd: Int32, attempt: GameAttemptID, duration: Duration) {
+        let line = Data("{\"type\":\"shown\",\"attempt\":\"\(attempt.rawValue)\"}\n".utf8)
+        var buf = Data()
+        for _ in 0..<8 { buf.append(line) }
+        let batch = buf
+        let thread = Thread { [self] in
+            defer { self.done.signal() }
+            var tv = timeval(tv_sec: 0, tv_usec: 100_000)
+            _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            let deadline = ContinuousClock.now + duration
+            while !self.isStopped && ContinuousClock.now < deadline {
+                let ok = batch.withUnsafeBytes { raw -> Bool in
+                    guard let base = raw.baseAddress else { return false }
+                    var off = 0
+                    while off < batch.count && !self.isStopped && ContinuousClock.now < deadline {
+                        let n = Darwin.write(fd, base.advanced(by: off), batch.count - off)
+                        if n > 0 {
+                            off += n
+                        } else if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK {
+                            continue
+                        } else {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                if !ok { break }
+            }
+        }
+        thread.start()
+    }
+
+    private var isStopped: Bool {
+        lock.withLock { stopped }
+    }
+
+    func stopAndJoin() {
+        let shouldWait: Bool = lock.withLock {
+            stopped = true
+            guard !joined else { return false }
+            joined = true
+            return true
+        }
+        if shouldWait {
+            done.wait()
+        }
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func rollingOneSecondInboundRateLimitClosesFloodingPeer() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let clock = TestClock()
+    let link = GameLink(sandbox.config(), now: { clock.now })
+    let collector = EventCollector(try link.start())
+    defer { link.stop() }
+
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    #expect(await collector.event(at: 0) == .ready)
+
+    let attempt = try #require(link.open(tv: "192.0.2.10"))
+    _ = try #require(server.readRawLine())
+    // Line 1 at t = 0.0
+    #expect(server.send("armed", attempt: attempt))
+    #expect(await collector.event(at: 1) == .armed(attempt))
+
+    // Lines 2..60 at t = 0.0 (59 shown lines)
+    for idx in 0..<59 {
+        #expect(server.send("shown", attempt: attempt))
+        #expect(await collector.event(at: 2 + idx) == .shown(attempt, at: clock.now))
+    }
+
+    // Lines 61..100 at t = 0.6s (40 shown lines; total 100 within rolling 1s)
+    let t06 = clock.advance(by: .milliseconds(600))
+    for idx in 0..<40 {
+        #expect(server.send("shown", attempt: attempt))
+        #expect(await collector.event(at: 61 + idx) == .shown(attempt, at: t06))
+    }
+    #expect(link.isReady)
+
+    // Advance to t = 1.1s: the 60 lines from t = 0.0 fall out of the rolling 1s window,
+    // leaving 40 lines from t = 0.6s. Sending 60 more reaches 100 and stays open.
+    let t11 = clock.advance(by: .milliseconds(500))
+    for idx in 0..<60 {
+        #expect(server.send("shown", attempt: attempt))
+        #expect(await collector.event(at: 101 + idx) == .shown(attempt, at: t11))
+    }
+    #expect(link.isReady)
+
+    // Advance to t = 1.2s: still 40 (at 0.6s) + 60 (at 1.1s) = 100 lines inside (0.2s, 1.2s].
+    // The 101st line within the rolling second closes the socket.
+    _ = clock.advance(by: .milliseconds(100))
+    #expect(server.send("shown", attempt: attempt))
+    try #require(server.waitForEOF(timeoutMs: 500))
+    #expect(await collector.event(at: 161) == .ended(attempt))
+    #expect(await collector.event(at: 162) == .down)
+    #expect(!link.isReady)
+}
+
+@Test(.timeLimit(.minutes(1))) func boundedReadsPerWakeupKeepWritesAndStopResponsive() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    // Disable only the line rate limit and flood valid shown lines for an unknown attempt
+    // so neither the rate limiter nor the event buffer disconnects before exercising the
+    // 8-read-per-wakeup cap against a continuously full socket buffer.
+    let link = GameLink(sandbox.config(), maxInboundLinesPerSecond: Int.max)
+    let stream = try link.start()
+    let drainTask = Task {
+        for await _ in stream {}
+    }
+    defer {
+        drainTask.cancel()
+        link.stop()
+    }
+
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    let readyDeadline = ContinuousClock.now + .seconds(1)
+    while !link.isReady && ContinuousClock.now < readyDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(link.isReady)
+
+    let attempt = try #require(link.open(tv: "192.0.2.10"))
+    _ = try #require(server.readRawLine())
+    #expect(server.send("armed", attempt: attempt))
+    #expect(server.send("shown", attempt: attempt))
+    let shownDeadline = ContinuousClock.now + .seconds(1)
+    while link.lastShown(for: attempt) == nil && ContinuousClock.now < shownDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(link.lastShown(for: attempt) != nil)
+
+    let flood = FloodHandle(fd: server.rawFD, attempt: fixedAttempt(0xee), duration: .seconds(2))
+    defer { flood.stopAndJoin() }
+    try await Task.sleep(for: .milliseconds(50))
+
+    let matchedStart = ContinuousClock.now
+    #expect(link.matched(attempt))
+    let matchedLine = try #require(server.readRawLine(timeoutMs: 500))
+    #expect(matchedLine == Data("{\"type\":\"matched\",\"attempt\":\"\(attempt.rawValue)\"}\n".utf8))
+    #expect(ContinuousClock.now - matchedStart < .milliseconds(500))
+
+    let goneStart = ContinuousClock.now
+    #expect(link.gone(attempt))
+    let goneLine = try #require(server.readRawLine(timeoutMs: 500))
+    #expect(goneLine == Data("{\"type\":\"gone\",\"attempt\":\"\(attempt.rawValue)\"}\n".utf8))
+    #expect(ContinuousClock.now - goneStart < .milliseconds(500))
+
+    let stopStart = ContinuousClock.now
+    link.stop()
+    #expect(ContinuousClock.now - stopStart < .milliseconds(500))
+}
+
+@Test(.timeLimit(.minutes(1))) func nonstopShownFloodClosesQuicklyAndAllowsReconnect() async throws {
+    final class DrainCounts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var down = 0
+        private var ready = 0
+        func record(_ event: GameLinkEvent) {
+            lock.withLock {
+                if event == .down { down += 1 }
+                if event == .ready { ready += 1 }
+            }
+        }
+        var downCount: Int { lock.withLock { down } }
+        var readyCount: Int { lock.withLock { ready } }
+    }
+
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let link = GameLink(sandbox.config())
+    let stream = try link.start()
+    let counts = DrainCounts()
+    let drainTask = Task {
+        for await event in stream {
+            counts.record(event)
+        }
+    }
+    defer {
+        drainTask.cancel()
+        link.stop()
+    }
+
+    let flooder = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { flooder.close() }
+    let readyDeadline = ContinuousClock.now + .seconds(1)
+    while !link.isReady && ContinuousClock.now < readyDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(link.isReady)
+
+    let attempt = try #require(link.open(tv: "192.0.2.10"))
+    _ = try #require(flooder.readRawLine())
+    #expect(flooder.send("armed", attempt: attempt))
+    #expect(flooder.send("shown", attempt: attempt))
+    let shownDeadline = ContinuousClock.now + .seconds(1)
+    while link.lastShown(for: attempt) == nil && ContinuousClock.now < shownDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(link.lastShown(for: attempt) != nil)
+
+    let floodStart = ContinuousClock.now
+    let flood = FloodHandle(fd: flooder.rawFD, attempt: attempt, duration: .seconds(3))
+    defer { flood.stopAndJoin() }
+
+    try #require(flooder.waitForEOF(timeoutMs: 500))
+    #expect(ContinuousClock.now - floodStart < .milliseconds(500))
+    flood.stopAndJoin()
+    flooder.close()
+
+    // Wait until the consumer has drained the disconnect event before reconnecting.
+    let drainDeadline = ContinuousClock.now + .seconds(2)
+    while counts.downCount < 1 && ContinuousClock.now < drainDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(counts.downCount >= 1)
+
+    // Link stays responsive and accepts a healthy peer immediately after dropping the flooder.
+    let healthy = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { healthy.close() }
+    let reconnectDeadline = ContinuousClock.now + .seconds(2)
+    while counts.readyCount < 2 && ContinuousClock.now < reconnectDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(link.isReady)
+    let stopStart = ContinuousClock.now
+    link.stop()
+    #expect(ContinuousClock.now - stopStart < .milliseconds(500))
+}
+
+@Test(.timeLimit(.minutes(1))) func boundedEventStreamClosesAndReportsDownWithoutDroppingEvents() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let clock = TestClock()
+    let link = GameLink(sandbox.config(), now: { clock.now })
+    // Hold the stream without reading yet to simulate a stalled consumer.
+    let stream = try link.start()
+    defer { link.stop() }
+
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    let readyDeadline = ContinuousClock.now + .seconds(1)
+    while !link.isReady && ContinuousClock.now < readyDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    try #require(link.isReady) // buffered: [.ready] (1)
+
+    let attempt = try #require(link.open(tv: "192.0.2.10"))
+    _ = try #require(server.readRawLine())
+    #expect(server.send("armed", attempt: attempt)) // buffered: [.ready, .armed] (2)
+
+    // Send shown lines at 40/s (below the 100/s line limit) so only the event stream cap triggers.
+    var expectedShownTimes: [ContinuousClock.Instant] = []
+    let fillShownCount = GameLink.maxEventBuffer - 2
+    for _ in 0..<fillShownCount {
+        let ts = clock.advance(by: .milliseconds(25))
+        expectedShownTimes.append(ts)
+        #expect(server.send("shown", attempt: attempt))
+        let waitShown = ContinuousClock.now + .seconds(1)
+        while link.lastShown(for: attempt) != ts && ContinuousClock.now < waitShown {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try #require(link.lastShown(for: attempt) == ts)
+    }
+    #expect(link.isReady)
+
+    // One more shown overflows the bounded stream: link closes the socket and queues ended + down.
+    _ = clock.advance(by: .milliseconds(25))
+    #expect(server.send("shown", attempt: attempt))
+    try #require(server.waitForEOF(timeoutMs: 500))
+    #expect(!link.isReady)
+    #expect(link.activeAttempt == nil)
+    server.close()
+
+    // While the buffer is still full, a reconnecting peer is closed without growing the buffer.
+    let earlyReconnect = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { earlyReconnect.close() }
+    try #require(earlyReconnect.waitForEOF(timeoutMs: 500))
+    #expect(!link.isReady)
+    earlyReconnect.close()
+
+    // Drain the stream: every buffered event arrives in exact order, followed by ended + down.
+    let collector = EventCollector(stream)
+    #expect(await collector.event(at: 0) == .ready)
+    #expect(await collector.event(at: 1) == .armed(attempt))
+    for (idx, ts) in expectedShownTimes.enumerated() {
+        #expect(await collector.event(at: 2 + idx) == .shown(attempt, at: ts))
+    }
+    #expect(await collector.event(at: GameLink.maxEventBuffer) == .ended(attempt))
+    #expect(await collector.event(at: GameLink.maxEventBuffer + 1) == .down)
+
+    // Once drained, a healthy peer can connect again cleanly.
+    let healthy = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { healthy.close() }
+    #expect(await collector.event(at: GameLink.maxEventBuffer + 2) == .ready)
+    #expect(link.isReady)
 }

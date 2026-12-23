@@ -178,6 +178,150 @@ enum GameInboundMessage: Equatable, Sendable {
     }
 }
 
+private struct PendingResume {
+    let continuation: CheckedContinuation<GameLinkEvent?, Never>
+    let value: GameLinkEvent?
+
+    func run() {
+        continuation.resume(returning: value)
+    }
+}
+
+private final class BoundedEventQueue: @unchecked Sendable {
+    let capacity: Int
+    private let lock = NSLock()
+    private var buffer: [GameLinkEvent] = []
+    private var head = 0
+    private var waiter: CheckedContinuation<GameLinkEvent?, Never>?
+    private var finished = false
+    private var cancelled = false
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+        self.buffer.reserveCapacity(min(self.capacity + 2, 256))
+    }
+
+    func tryEnqueue(_ event: GameLinkEvent) -> (accepted: Bool, resume: PendingResume?) {
+        lock.withLock {
+            guard !finished, !cancelled else { return (false, nil) }
+            if let cont = waiter {
+                waiter = nil
+                return (true, PendingResume(continuation: cont, value: event))
+            }
+            guard (buffer.count - head) < capacity else {
+                return (false, nil)
+            }
+            buffer.append(event)
+            return (true, nil)
+        }
+    }
+
+    func enqueueDisconnect(ended: GameAttemptID?) -> PendingResume? {
+        lock.withLock {
+            guard !finished, !cancelled else { return nil }
+            if let cont = waiter {
+                waiter = nil
+                if let ended {
+                    buffer.append(.down)
+                    return PendingResume(continuation: cont, value: .ended(ended))
+                }
+                return PendingResume(continuation: cont, value: .down)
+            }
+            if let ended {
+                buffer.append(.ended(ended))
+            }
+            buffer.append(.down)
+            return nil
+        }
+    }
+
+    func finish() -> PendingResume? {
+        lock.withLock {
+            finished = true
+            guard let cont = waiter else { return nil }
+            waiter = nil
+            return PendingResume(continuation: cont, value: nil)
+        }
+    }
+
+    func cancel() {
+        let pending: PendingResume? = lock.withLock {
+            cancelled = true
+            buffer.removeAll(keepingCapacity: false)
+            head = 0
+            guard let cont = waiter else { return nil }
+            waiter = nil
+            return PendingResume(continuation: cont, value: nil)
+        }
+        pending?.run()
+    }
+
+    func next() async -> GameLinkEvent? {
+        await withCheckedContinuation { cont in
+            let immediate: (ready: Bool, value: GameLinkEvent?) = lock.withLock {
+                if cancelled {
+                    return (true, nil)
+                }
+                if head < buffer.count {
+                    let item = buffer[head]
+                    head += 1
+                    if head == buffer.count {
+                        buffer.removeAll(keepingCapacity: true)
+                        head = 0
+                    } else if head >= 32 && head * 2 >= buffer.count {
+                        buffer.removeFirst(head)
+                        head = 0
+                    }
+                    return (true, item)
+                }
+                if finished {
+                    return (true, nil)
+                }
+                waiter = cont
+                return (false, nil)
+            }
+            if immediate.ready {
+                cont.resume(returning: immediate.value)
+            }
+        }
+    }
+}
+
+private struct InboundRateLimiter {
+    let maxLines: Int
+    let window: Duration
+    private var timestamps: [ContinuousClock.Instant] = []
+    private var head = 0
+
+    init(maxLines: Int, window: Duration) {
+        self.maxLines = max(1, maxLines)
+        self.window = window
+    }
+
+    mutating func reset() {
+        timestamps.removeAll(keepingCapacity: true)
+        head = 0
+    }
+
+    mutating func record(at now: ContinuousClock.Instant) -> Bool {
+        while head < timestamps.count && (now - timestamps[head]) >= window {
+            head += 1
+        }
+        if head == timestamps.count {
+            timestamps.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 64 && head * 2 >= timestamps.count {
+            timestamps.removeFirst(head)
+            head = 0
+        }
+        guard (timestamps.count - head) < maxLines else {
+            return false
+        }
+        timestamps.append(now)
+        return true
+    }
+}
+
 /// Daemon side of the local Unix domain socket connecting `hafa-tv-home` and `hafa-games`.
 ///
 /// The owner must call `stop()` after a successful `start()`. While running, the
@@ -185,6 +329,10 @@ enum GameInboundMessage: Equatable, Sendable {
 final class GameLink: GameLinkClient, @unchecked Sendable {
     static let lineLimit = 256
     static let maxWriteBuffer = 4096
+    static let maxReadsPerWakeup = 8
+    static let maxInboundLinesPerSecond = 100
+    static let inboundRateWindow: Duration = .seconds(1)
+    static let maxEventBuffer = 64
     private static let wakeupIdent: UInt = 1
     private static let umaskLock = NSLock()
 
@@ -205,6 +353,9 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
     let configuration: GameLinkConfiguration
     private let now: @Sendable () -> ContinuousClock.Instant
     private let makeAttemptID: @Sendable () -> GameAttemptID
+    private let readsPerWakeupLimit: Int
+    private let inboundLinesPerSecondLimit: Int
+    private let eventBufferLimit: Int
 
     private let lock = NSLock()
     private let loopGroup = DispatchGroup()
@@ -216,7 +367,7 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
     private var dropClient = false
     private var writeQueue = Data()
     private var attempt: ActiveAttempt?
-    private var continuation: AsyncStream<GameLinkEvent>.Continuation?
+    private var eventQueue: BoundedEventQueue?
     private var boundSocketMode: mode_t?
 
     var boundMode: mode_t? { lock.withLock { boundSocketMode } }
@@ -241,10 +392,16 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
 
     init(_ configuration: GameLinkConfiguration,
          now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
-         makeAttemptID: @escaping @Sendable () -> GameAttemptID = GameAttemptID.random) {
+         makeAttemptID: @escaping @Sendable () -> GameAttemptID = GameAttemptID.random,
+         maxReadsPerWakeup: Int = GameLink.maxReadsPerWakeup,
+         maxInboundLinesPerSecond: Int = GameLink.maxInboundLinesPerSecond,
+         maxEventBuffer: Int = GameLink.maxEventBuffer) {
         self.configuration = configuration
         self.now = now
         self.makeAttemptID = makeAttemptID
+        self.readsPerWakeupLimit = max(1, maxReadsPerWakeup)
+        self.inboundLinesPerSecondLimit = max(1, maxInboundLinesPerSecond)
+        self.eventBufferLimit = max(1, maxEventBuffer)
     }
 
     static func isValidIPv4(_ value: String) -> Bool {
@@ -306,17 +463,25 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
             throw GameLinkError.systemFailure
         }
 
-        let (stream, cont) = AsyncStream.makeStream(of: GameLinkEvent.self)
+        let queue = BoundedEventQueue(capacity: eventBufferLimit)
+        let stream = AsyncStream<GameLinkEvent>(
+            unfolding: { [queue] in
+                await queue.next()
+            },
+            onCancel: { [queue] in
+                queue.cancel()
+            }
+        )
         let claimed: Bool = lock.withLock {
             guard !started, !stopped else { return false }
             started = true
             kq = kqFD
-            continuation = cont
+            eventQueue = queue
             boundSocketMode = initialMode
             return true
         }
         guard claimed else {
-            cont.finish()
+            queue.finish()?.run()
             close(kqFD)
             cleanupBoundSocket(dirFD: dirFD, listenFD: listenFD, dev: socketDev, ino: socketIno)
             throw GameLinkError.alreadyStarted
@@ -612,8 +777,8 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
         _ = kevent(kqFD, &ev, 1, nil, 0, nil)
     }
 
-    private func closeClientLocked() {
-        guard clientFD >= 0 else { return }
+    private func closeClientLocked() -> PendingResume? {
+        guard clientFD >= 0 else { return nil }
         let fd = clientFD
         clientFD = -1
         dropClient = false
@@ -621,21 +786,34 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
         let endedAttempt = attempt?.id
         attempt = nil
         close(fd)
-        if let endedAttempt {
-            continuation?.yield(.ended(endedAttempt))
+        return eventQueue?.enqueueDisconnect(ended: endedAttempt)
+    }
+
+    private func closeClientAndReset(fd: Int32, readBuffer: inout Data,
+                                     writeFilterActive: inout Bool,
+                                     rateLimiter: inout InboundRateLimiter) {
+        let pending: PendingResume? = lock.withLock {
+            guard clientFD == fd else { return nil }
+            return closeClientLocked()
         }
-        continuation?.yield(.down)
+        pending?.run()
+        readBuffer.removeAll(keepingCapacity: false)
+        writeFilterActive = false
+        rateLimiter.reset()
     }
 
     private func runLoop(kqFD: Int32, dirFD: Int32, listenFD: Int32, socketDev: dev_t, socketIno: ino_t) {
         var readBuffer = Data()
         var writeFilterActive = false
+        var rateLimiter = InboundRateLimiter(maxLines: inboundLinesPerSecondLimit,
+                                             window: Self.inboundRateWindow)
         var events = Array<Darwin.kevent>(repeating: Darwin.kevent(), count: 8)
 
         while true {
             var shouldStop = false
             var activeFD: Int32 = -1
             var pendingWrite = Data()
+            var pendingResume: PendingResume?
 
             lock.withLock {
                 if stopping {
@@ -643,21 +821,24 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
                     return
                 }
                 if dropClient {
-                    closeClientLocked()
+                    pendingResume = closeClientLocked()
                     readBuffer.removeAll(keepingCapacity: false)
                     writeFilterActive = false
+                    rateLimiter.reset()
                 }
                 activeFD = clientFD
                 if activeFD >= 0 && !writeQueue.isEmpty {
                     pendingWrite = writeQueue
                 }
             }
+            pendingResume?.run()
             if shouldStop { break }
 
             if activeFD >= 0 && !pendingWrite.isEmpty {
                 let wrote = flushWrites(fd: activeFD, kqFD: kqFD, writeFilterActive: &writeFilterActive)
                 if !wrote {
                     readBuffer.removeAll(keepingCapacity: false)
+                    rateLimiter.reset()
                 }
             } else if activeFD >= 0 && writeFilterActive {
                 setWriteFilter(kqFD: kqFD, fd: activeFD, enabled: false)
@@ -674,34 +855,40 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
                 if ev.filter == Int16(EVFILT_USER) { continue }
                 if ev.ident == UInt(listenFD) && ev.filter == Int16(EVFILT_READ) {
                     handleAccept(kqFD: kqFD, listenFD: listenFD,
-                                 readBuffer: &readBuffer, writeFilterActive: &writeFilterActive)
+                                 readBuffer: &readBuffer, writeFilterActive: &writeFilterActive,
+                                 rateLimiter: &rateLimiter)
                     continue
                 }
                 let currentFD = lock.withLock { clientFD }
                 guard currentFD >= 0, ev.ident == UInt(currentFD) else { continue }
                 if ev.filter == Int16(EVFILT_READ) {
-                    handleRead(fd: currentFD, readBuffer: &readBuffer, writeFilterActive: &writeFilterActive)
+                    handleRead(fd: currentFD, readBuffer: &readBuffer,
+                               writeFilterActive: &writeFilterActive,
+                               rateLimiter: &rateLimiter)
                 } else if ev.filter == Int16(EVFILT_WRITE) {
                     let ok = flushWrites(fd: currentFD, kqFD: kqFD, writeFilterActive: &writeFilterActive)
                     if !ok {
                         readBuffer.removeAll(keepingCapacity: false)
+                        rateLimiter.reset()
                     }
                 }
             }
         }
 
-        let kqToClose: Int32 = lock.withLock {
-            closeClientLocked()
+        let shutdown: (kq: Int32, disconnectResume: PendingResume?, finishResume: PendingResume?) = lock.withLock {
+            let disc = closeClientLocked()
             let savedKQ = kq
             kq = -1
             stopped = true
-            continuation?.finish()
-            continuation = nil
-            return savedKQ
+            let fin = eventQueue?.finish()
+            eventQueue = nil
+            return (savedKQ, disc, fin)
         }
+        shutdown.disconnectResume?.run()
+        shutdown.finishResume?.run()
         cleanupBoundSocket(dirFD: dirFD, listenFD: listenFD, dev: socketDev, ino: socketIno)
-        if kqToClose >= 0 {
-            close(kqToClose)
+        if shutdown.kq >= 0 {
+            close(shutdown.kq)
         }
     }
 
@@ -747,18 +934,19 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
                     return true
                 }
             }
-            lock.withLock {
-                if clientFD == fd {
-                    closeClientLocked()
-                }
+            let pending: PendingResume? = lock.withLock {
+                guard clientFD == fd else { return nil }
+                return closeClientLocked()
             }
+            pending?.run()
             writeFilterActive = false
             return false
         }
     }
 
     private func handleAccept(kqFD: Int32, listenFD: Int32,
-                              readBuffer: inout Data, writeFilterActive: inout Bool) {
+                              readBuffer: inout Data, writeFilterActive: inout Bool,
+                              rateLimiter: inout InboundRateLimiter) {
         while true {
             let accepted = Darwin.accept(listenFD, nil, nil)
             if accepted < 0 {
@@ -788,13 +976,14 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
                     close(accepted)
                     continue
                 }
-                lock.withLock {
-                    if clientFD == existingFD {
-                        closeClientLocked()
-                    }
+                let disc: PendingResume? = lock.withLock {
+                    guard clientFD == existingFD else { return nil }
+                    return closeClientLocked()
                 }
+                disc?.run()
                 readBuffer.removeAll(keepingCapacity: false)
                 writeFilterActive = false
+                rateLimiter.reset()
             }
 
             var ev = kevent(ident: UInt(accepted), filter: Int16(EVFILT_READ),
@@ -804,99 +993,140 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
                 continue
             }
 
-            readBuffer.removeAll(keepingCapacity: false)
-            writeFilterActive = false
-            lock.withLock {
+            let (installed, readyResume): (Bool, PendingResume?) = lock.withLock {
+                guard !stopping, !stopped, clientFD < 0,
+                      let queue = eventQueue else {
+                    close(accepted)
+                    return (false, nil)
+                }
+                let (ok, pending) = queue.tryEnqueue(.ready)
+                guard ok else {
+                    close(accepted)
+                    return (false, nil)
+                }
                 clientFD = accepted
                 dropClient = false
                 writeQueue.removeAll(keepingCapacity: false)
-                continuation?.yield(.ready)
+                return (true, pending)
+            }
+            if installed {
+                readBuffer.removeAll(keepingCapacity: false)
+                writeFilterActive = false
+                rateLimiter.reset()
+                readyResume?.run()
             }
         }
     }
 
-    private func handleRead(fd: Int32, readBuffer: inout Data, writeFilterActive: inout Bool) {
+    private func handleRead(fd: Int32, readBuffer: inout Data, writeFilterActive: inout Bool,
+                            rateLimiter: inout InboundRateLimiter) {
         var scratch = [UInt8](repeating: 0, count: 512)
-        while true {
+        var reads = 0
+        while reads < readsPerWakeupLimit {
             let n = Darwin.read(fd, &scratch, scratch.count)
             if n > 0 {
+                reads += 1
                 readBuffer.append(contentsOf: scratch.prefix(n))
                 while let newline = readBuffer.firstIndex(of: 0x0a) {
                     let line = Data(readBuffer[readBuffer.startIndex..<newline])
                     readBuffer.removeSubrange(readBuffer.startIndex...newline)
                     guard line.count < Self.lineLimit,
                           let message = GameInboundMessage.parse(line: line) else {
-                        lock.withLock {
-                            if clientFD == fd { closeClientLocked() }
-                        }
-                        readBuffer.removeAll(keepingCapacity: false)
-                        writeFilterActive = false
+                        closeClientAndReset(fd: fd, readBuffer: &readBuffer,
+                                            writeFilterActive: &writeFilterActive,
+                                            rateLimiter: &rateLimiter)
                         return
                     }
-                    handleInboundMessage(message)
+                    let arrival = now()
+                    guard rateLimiter.record(at: arrival) else {
+                        closeClientAndReset(fd: fd, readBuffer: &readBuffer,
+                                            writeFilterActive: &writeFilterActive,
+                                            rateLimiter: &rateLimiter)
+                        return
+                    }
+                    if !handleInboundMessage(message, fd: fd, at: arrival) {
+                        readBuffer.removeAll(keepingCapacity: false)
+                        writeFilterActive = false
+                        rateLimiter.reset()
+                        return
+                    }
                 }
                 if readBuffer.count >= Self.lineLimit {
-                    lock.withLock {
-                        if clientFD == fd { closeClientLocked() }
-                    }
-                    readBuffer.removeAll(keepingCapacity: false)
-                    writeFilterActive = false
+                    closeClientAndReset(fd: fd, readBuffer: &readBuffer,
+                                        writeFilterActive: &writeFilterActive,
+                                        rateLimiter: &rateLimiter)
                     return
                 }
                 continue
             }
             if n == 0 {
-                lock.withLock {
-                    if clientFD == fd { closeClientLocked() }
-                }
-                readBuffer.removeAll(keepingCapacity: false)
-                writeFilterActive = false
+                closeClientAndReset(fd: fd, readBuffer: &readBuffer,
+                                    writeFilterActive: &writeFilterActive,
+                                    rateLimiter: &rateLimiter)
                 return
             }
-            if errno == EINTR { continue }
-            if errno == EAGAIN || errno == EWOULDBLOCK { return }
-            lock.withLock {
-                if clientFD == fd { closeClientLocked() }
+            if errno == EINTR {
+                reads += 1
+                continue
             }
-            readBuffer.removeAll(keepingCapacity: false)
-            writeFilterActive = false
+            if errno == EAGAIN || errno == EWOULDBLOCK { return }
+            closeClientAndReset(fd: fd, readBuffer: &readBuffer,
+                                writeFilterActive: &writeFilterActive,
+                                rateLimiter: &rateLimiter)
             return
         }
     }
 
-    private func handleInboundMessage(_ message: GameInboundMessage) {
-        lock.withLock {
-            guard var current = attempt else { return }
+    private func handleInboundMessage(_ message: GameInboundMessage, fd: Int32,
+                                      at arrival: ContinuousClock.Instant) -> Bool {
+        let (keepOpen, pending): (Bool, PendingResume?) = lock.withLock {
+            guard clientFD == fd, !stopping, !dropClient else { return (false, nil) }
+            guard var current = attempt else { return (true, nil) }
             switch message {
             case .armed(let id):
-                guard id == current.id, current.phase == .opening else { return }
+                guard id == current.id, current.phase == .opening else { return (true, nil) }
+                let (ok, resume) = eventQueue?.tryEnqueue(.armed(id)) ?? (false, nil)
+                guard ok else {
+                    return (false, closeClientLocked())
+                }
                 current.phase = .armed
                 attempt = current
-                continuation?.yield(.armed(id))
+                return (true, resume)
             case .shown(let id):
-                guard id == current.id else { return }
+                guard id == current.id else { return (true, nil) }
                 switch current.phase {
                 case .opening:
-                    return
+                    return (true, nil)
                 case .armed:
-                    let timestamp = now()
+                    let (ok, resume) = eventQueue?.tryEnqueue(.shown(id, at: arrival)) ?? (false, nil)
+                    guard ok else {
+                        return (false, closeClientLocked())
+                    }
                     current.phase = .shown
-                    current.lastShown = timestamp
+                    current.lastShown = arrival
                     attempt = current
-                    continuation?.yield(.shown(id, at: timestamp))
+                    return (true, resume)
                 case .shown, .matched, .finishing:
-                    let timestamp = now()
-                    current.lastShown = timestamp
+                    let (ok, resume) = eventQueue?.tryEnqueue(.shown(id, at: arrival)) ?? (false, nil)
+                    guard ok else {
+                        return (false, closeClientLocked())
+                    }
+                    current.lastShown = arrival
                     attempt = current
-                    continuation?.yield(.shown(id, at: timestamp))
+                    return (true, resume)
                 }
             case .finish(let id):
-                guard id == current.id, current.phase == .matched else { return }
-                let timestamp = now()
+                guard id == current.id, current.phase == .matched else { return (true, nil) }
+                let (ok, resume) = eventQueue?.tryEnqueue(.finish(id, at: arrival)) ?? (false, nil)
+                guard ok else {
+                    return (false, closeClientLocked())
+                }
                 current.phase = .finishing
                 attempt = current
-                continuation?.yield(.finish(id, at: timestamp))
+                return (true, resume)
             }
         }
+        pending?.run()
+        return keepOpen
     }
 }
