@@ -831,10 +831,10 @@ private final class FakePhoneDaemonHost: DaemonHostChannel, @unchecked Sendable 
         return true
     }
 
-    func requestTileCurrent(attempt: String, ttlMs: Int = 5000) async -> [String: Any] {
+    func requestTileCurrent(attempt: String, ttlMs: Int = 5000) async -> String? {
         let seq: Int = lock.withLock { nextSeq += 1; return nextSeq }
         nativeChannel.sendChildJSON("{\"op\":\"current\",\"seq\":\(seq),\"generation\":1,\"attempt\":\"\(attempt)\",\"ttlMs\":\(ttlMs)}")
-        return await nativeChannel.waitForReply(seq: seq)
+        return await nativeChannel.waitForReply(seq: seq)["status"] as? String
     }
 
     func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
@@ -2040,7 +2040,7 @@ struct PhoneActionsTests {
             let host = try #require(h.host())
             #expect(await waitFor { await host.nativeBridge.state == .running })
             let tileCurrent = await host.requestTileCurrent(attempt: "tile-1")
-            #expect(tileCurrent["status"] as? String == "app")
+            #expect(tileCurrent == "app")
 
             // While tile holds turn: phone ask -> busy, phone go -> busy.
             await clock.advance(by: .milliseconds(500))
@@ -2066,7 +2066,7 @@ struct PhoneActionsTests {
             }
             _ = await h.daemon.phoneActions.handle(.go(ticket: phoneTicket2.id))
             let refusedTile = await host.requestTileCurrent(attempt: "tile-2")
-            #expect(refusedTile["status"] as? String == "failed")
+            #expect(refusedTile == "failed")
             await h.stop()
         }
 
