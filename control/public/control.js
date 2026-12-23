@@ -523,7 +523,9 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     closeOrigin()
     updatePhoto(view, result)
     view.changes.delete(photo.id)
-    if (!undo && action !== 'delete' && view.epoch === epoch) view.changes.set(photo.id, result.version)
+    if (!undo && action !== 'delete' && view.epoch === epoch && findPhoto(view, photo.id)?.version === result.version) {
+      view.changes.set(photo.id, result.version)
+    }
   } catch (error) {
     if (view !== photosView || viewer.role !== 'owner') return
     closeOrigin()
@@ -567,7 +569,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
 }
 
 function renderPhotoActions(view, parent, photo, description, full) {
-  const key = JSON.stringify([photo.id, photo.state, photo.fileMissing, viewer.role, view.pending.get(photo.id),
+  const key = JSON.stringify([photo.id, photo.state, photo.version, photo.fileMissing, viewer.role, view.pending.get(photo.id),
     view.changes.has(photo.id), view.filter, description])
   if (parent.dataset.actions === key) return
   parent.dataset.actions = key
@@ -638,6 +640,12 @@ function renderPhotos(view, navigate = false) {
   view.count.textContent = !photos.length ? '' : view.filter === 'hidden' ? count + ' hidden' :
     count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
 
+  if (view.tiles.size && ![...view.tiles.keys()].some(id => visible.has(id))) {
+    // Every photo that was here is gone, so there's nothing left to keep in place.
+    if (view.grid.contains(document.activeElement) && !dialog.open) view.refreshButton.focus({ preventScroll: true })
+    view.tiles.clear()
+    view.grid.replaceChildren()
+  }
   for (const item of photos) {
     if (view.tiles.has(item.id)) continue
     const entry = node('article', '', 'photo-tile')

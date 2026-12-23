@@ -2044,6 +2044,39 @@ test('missing or damaged private renditions stay out of the rotation after resta
   assert.deepEqual(readRows(config).map(photo => photo.id), [kept.id])
 })
 
+test('a photo whose file is put back returns to the TV by itself, and an import names a missing one', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  await seedPhotos(config, { count: 0, owner })
+  const staging = mkdtempSync(join(root, 'staging-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const expected = join(staging, 'expected.txt')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(expected, '')
+  writeFileSync(join(shown, 'one.jpg'), cleanJpeg(1))
+  const options = { convertPhoto: () => ({ ok: true, photo: cleanJpeg(100), thumbnail: cleanJpeg() }) }
+  const run = () => cliRequest(cliEnv(config), 'import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected)
+  const initial = await startControl(config, options)
+  assert.equal((await run()).code, 0)
+  const [id] = published(config).photos
+  await initial.close()
+  const file = join(config.state, 'photos', id + '.jpg')
+  const bytes = readFileSync(file)
+  rmSync(file)
+
+  const control = await startControl(config, options)
+  t.after(() => control.close())
+  assert.deepEqual(published(config).photos, [])
+  const reply = await run()
+  assert.equal(reply.code, 1)
+  assert.deepEqual(JSON.parse(reply.stdout).shown.failed, [{ name: 'one.jpg', reason: 'stored-file-missing' }])
+  writeFileSync(file, bytes, { mode: 0o600 })
+  for (let tries = 0; tries < 50 && !published(config).photos.length; tries++) await delay(100)
+  assert.deepEqual(published(config).photos, [id])
+})
+
 test('metadata checks reject valid JPEGs with EXIF, XMP, IPTC or a comment in either rendition', () => {
   const jpeg = cleanJpeg()
   for (const [marker, body] of [[0xe1, 'Exif\0\0'], [0xe1, 'http://ns.adobe.com/xap/1.0/\0'],

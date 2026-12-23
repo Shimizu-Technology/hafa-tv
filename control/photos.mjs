@@ -76,7 +76,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const signature = [dev, ino, size, ctimeMs, mtimeMs, uid, mode, nlink].join(':')
       const previous = checkedAssets.get(name)
       if (previous?.signature === signature) return previous.valid
-      const valid = preparedJpeg(readPhotoFile(path, privateFile))
+      const bytes = readPhotoFile(path, privateFile)
+      if (!bytes) throw Error('unreadable') // It may be readable next time, so don't remember it.
+      const valid = preparedJpeg(bytes)
       checkedAssets.set(name, { signature, valid })
       return valid
     } catch {
@@ -95,6 +97,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let revision = manifest?.revision ?? -1
   let publishedDate
   let purgeDate
+  let leftOut = [] // Shown photos whose files couldn't be used last time.
   let renamed = false
   let changed = false
   const sameSet = photos => manifest?.photos.length === photos.length &&
@@ -121,7 +124,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const time = now()
     const today = date.format(time)
     if (publishedDir) {
-      const usable = shown.all().filter(({ id }) => available(id))
+      const all = shown.all()
+      const usable = all.filter(({ id }) => available(id))
       let selected
       for (;;) {
         selected = tvSet(usable, today)
@@ -149,6 +153,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
           if (unavailable.has(usable[i].id)) usable.splice(i, 1)
         }
       }
+      leftOut = all.filter(photo => !usable.includes(photo)).map(({ id }) => id)
       // A previous attempt may have renamed a JPEG or manifest before its directory sync failed.
       if (recovering || starting) syncDirectory(output)
       if (!sameSet(selected)) publish(selected)
@@ -201,7 +206,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     begin() { renamed = changed = false },
     get renamed() { return renamed },
     get changed() { return changed },
-    needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)),
+    needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)) ||
+      leftOut.some(available),
     beforeCommit() {
       if (!changed) return
       checkpoint(1)
@@ -265,7 +271,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         const states = existing.map(row => row.photo && select.get(row.photo)?.state)
         return {
           duplicate: true,
-          hidden: states.includes('hidden'), shown: states.includes('shown'), deleted: states.includes(null)
+          hidden: states.includes('hidden'), shown: states.includes('shown'), deleted: states.includes(null),
+          fileMissing: existing.some(row => row.photo && !available(row.photo))
         }
       }
       const id = randomBytes(16).toString('hex')
@@ -401,6 +408,7 @@ export async function importPhotos(args, convert, insert) {
         const receipt = await insert(sourceHash, photo, thumbnail, state)
         if (receipt.duplicate) {
           result[state].duplicate++
+          if (receipt.fileMissing) failed.push({ name, reason: 'stored-file-missing' })
           if (state === 'hidden' && receipt.shown) failed.push({ name, reason: 'already-shown' })
           // It matches two photos, and the shown one is still on the TV. A person has to look.
           if (state === 'shown' && receipt.shown && (receipt.hidden || receipt.deleted)) {

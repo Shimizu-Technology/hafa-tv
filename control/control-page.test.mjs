@@ -534,6 +534,35 @@ test('background refresh clears inaccessible member tiles in place and removes a
   assert.equal(screen.main.querySelector('img'), undefined)
 })
 
+test('a member sees the empty message once every photo is gone, and new photos after that', async () => {
+  const a = photo(1)
+  const f = gallery([a], { role: { ...tablet, state: 'active' } })
+  const { screen } = f
+  await setImmediate()
+  f.library.delete(a.id)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(grid(screen).children.length, 1)
+  assert.match(grid(screen).textContent, /No photos are shown yet/)
+  f.library.set(photo(2).id, photo(2))
+  screen.tick(3000)
+  await setImmediate()
+  assert.ok(grid(screen).querySelector('img'))
+  assert.doesNotMatch(grid(screen).textContent, /No photos are shown yet/)
+})
+
+test('after someone else changes a photo and changes it back, the next tap uses the new version', async () => {
+  const a = photo(1)
+  const f = gallery([a, photo(2)])
+  const { screen } = f
+  await setImmediate()
+  f.library.set(a.id, { ...a, version: 3 })
+  screen.tick(3000)
+  await setImmediate()
+  toggle(screen, a).fire('click')
+  assert.equal(screen.calls.findLast(call => call.path === photoPath(a, 'hide')).data.version, 3)
+})
+
 test('the first photo load shows a retry and a later failed refresh keeps the last successful list', async () => {
   const f = gallery([photo(1)])
   const { screen } = f
