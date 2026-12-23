@@ -3947,6 +3947,107 @@ test('owner GET /api/photos checks each photo file once per request', async t =>
   ].sort()))
 })
 
+test('startup warm-up checks remaining shown and hidden photos in batches without delaying publish, lets hide through mid-warmup, and stops cleanly on close', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const rows = await seedPhotos(config, { count: 12, hidden: 3, owner })
+  const p1 = rows[0]
+  const remainingIds = new Set(rows.slice(1).map(r => r.id))
+
+  const setup = await startControl(config)
+  const sf = client(setup)
+  const albumA = (await sf.post('/api/albums/create', { name: 'Chosen' }, owner.browser)).data.albums[0]
+  await sf.post(`/api/albums/${albumA.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)
+  await sf.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  assert.deepEqual(published(config).photos, [p1.id])
+  await setup.close()
+
+  const assetsDir = join(realpathSync(config.state), 'photos')
+  const opened = []
+  overrideFileOperation(t, 'openSync', original => (path, ...rest) => {
+    if (typeof path === 'string' && path.startsWith(assetsDir + '/')) {
+      opened.push(path.slice(assetsDir.length + 1))
+    }
+    return original(path, ...rest)
+  })
+
+  // Restart with a chosen album: first publish finishes before warm-up reads any unchosen photo,
+  // and a hide sent mid-warmup completes before warm-up finishes.
+  let steps = 0
+  const midWarmUp = Promise.withResolvers()
+  const releaseWarmUp = Promise.withResolvers()
+  const finalStepSeen = Promise.withResolvers()
+  let warmUpEnded = false
+  const control = await startControl(config, {
+    async warmUpStep(signal) {
+      steps++
+      await new Promise(resolve => setImmediate(resolve))
+      if (steps === 2) {
+        midWarmUp.resolve()
+        await releaseWarmUp.promise
+        if (!signal?.aborted) warmUpEnded = true
+      } else if (steps === 3) {
+        finalStepSeen.resolve()
+      }
+    }
+  })
+  t.after(() => control.close())
+
+  // First publish did not wait for or read any of the 14 remaining shown/hidden photos.
+  assert.deepEqual(published(config).photos, [p1.id])
+  assert.equal(opened.some(name => remainingIds.has(name.split('.')[0])), false)
+
+  await midWarmUp.promise
+  assert.equal(warmUpEnded, false)
+  // Batch 1 checked 10 files (5 photos), leaving 18 files still unchecked.
+  const openedDuringFirstBatch = opened.filter(name => remainingIds.has(name.split('.')[0]))
+  assert.equal(openedDuringFirstBatch.length, 10)
+
+  // A hide arrives mid-warmup and completes before warm-up resumes.
+  const f = client(control)
+  const hidden = await change(f, owner, p1, 'hide')
+  assert.equal(hidden.status, 200)
+  assert.deepEqual(published(config).photos, [])
+  assert.equal(warmUpEnded, false)
+
+  // Resume warm-up and wait until all remaining shown and hidden photos are cached.
+  releaseWarmUp.resolve()
+  await finalStepSeen.promise
+  // Give the last synchronous batch one turn to complete after step 3 resolves.
+  await new Promise(resolve => setImmediate(resolve))
+  const allWarmed = opened.filter(name => remainingIds.has(name.split('.')[0]))
+  assert.equal(allWarmed.length, 28)
+
+  // Owner GET /api/photos now hits the cache and opens zero files from disk.
+  const beforeList = opened.length
+  const list = await f.http('/api/photos', { cookie: owner.browser })
+  assert.equal(list.status, 200)
+  assert.equal(list.data.shown.length, 11)
+  assert.equal(list.data.hidden.length, 4)
+  assert.equal(opened.length, beforeList)
+  await control.close()
+
+  // Closing mid-warmup stops cleanly without hanging or reading more files afterward.
+  let closeSteps = 0
+  const pausedForClose = Promise.withResolvers()
+  const neverResolves = new Promise(() => {})
+  const control2 = await startControl(config, {
+    async warmUpStep() {
+      closeSteps++
+      await new Promise(resolve => setImmediate(resolve))
+      if (closeSteps === 2) {
+        pausedForClose.resolve()
+        await neverResolves
+      }
+    }
+  })
+  await pausedForClose.promise
+  const openedBeforeClose = opened.length
+  await control2.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(opened.length, openedBeforeClose)
+})
+
 test('SIGKILL at each publish step when a chosen album is dropped, removed or loses a photo never leaves outside photos after commit',
   { timeout: 60_000 }, async t => {
     const owner = photoActor()

@@ -117,7 +117,7 @@ function closeServer(server, sockets) {
 
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
-  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep
 } = {}) {
   const path = socketPath(config.state)
   const initial = config.private ? null : address(config.interface)
@@ -126,7 +126,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing, uploads
+  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -137,6 +137,7 @@ export async function startControl(config, {
       clearInterval(photoTimer)
       await Promise.all([closeServer(server, sockets), admin?.close(), uploads?.close()])
       await importing?.catch(() => {})
+      await warming?.catch(() => {})
       db?.close()
     })()
     return closing
@@ -336,6 +337,8 @@ export async function startControl(config, {
         }
       }, 1_000)
     }
+    warming = photos.warmUp(stopped.signal, warmUpStep)
+    void warming.catch(() => {})
     return { close, origin: origin.origin, port: server?.address().port ?? null, socket: path }
   } catch (error) {
     await close()
