@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import {
   chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync
+  readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,7 +19,7 @@ function currentGroup() {
 }
 
 function fixture(t, { withControl = false, extraEnv = {} } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'synthetic-keeper-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'synthetic-keeper-'))) // macOS keeps it behind a link.
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const folder = join(root, 'acme/certificates')
   const controlTlsDir = join(root, 'shared/control-tls')

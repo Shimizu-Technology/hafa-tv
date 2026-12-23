@@ -515,6 +515,11 @@ test('stages into the real control server', {
   for (const [i, name] of ['a', 'b', 'c'].entries()) mac.write(join(mac.photos, name + '.jpg'), picture([80 * i, 40, 200]), 0o600)
   for (const [i, name] of ['x', 'y'].entries()) mac.write(join(mac.hiddenPhotos, name + '.jpg'), picture([250, 90 * i, 10]), 0o600)
   await mac.setup(...installed)
+  for (const folder of ['control', 'control/public']) {
+    const wanted = readdirSync(join(process.env.HAFATV_CONTROL_RELEASE, folder)).filter(name => /\.(mjs|js|html|css)$/.test(name) && !/\.(test|fixture)\./.test(name))
+    const have = readdirSync(join(mac.code, folder))
+    assert.deepEqual(wanted.filter(name => !have.includes(name)), [], 'everything in ' + folder)
+  }
   const { text } = await works(mac, 'stage')
   t.diagnostic(text.trim().replaceAll('\n', ' | '))
   assert.match(text, /shown: 3 in the folder, 3 added/)
