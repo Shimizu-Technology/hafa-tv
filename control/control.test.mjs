@@ -167,6 +167,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/review.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -190,6 +191,15 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/albums/:id/remove': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/albums/:id/photos': { method: 'POST', body: { add: [], remove: [] }, status: [403, 403, 403, 403, 403, 404] },
     '/api/tv-choice': { method: 'POST', body: { version: 1, mode: 'all', albums: [] }, status: [403, 403, 403, 403, 403, 200] },
+    '/api/review': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
+    '/api/review/skipped': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
+    '/api/review/skipped/:id': { method: 'GET', id: `1-${idMissing}`, status: [403, 403, 403, 403, 403, 200] },
+    '/api/review/:id/preview': { method: 'GET', id: idMissing, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/thumb': { method: 'GET', id: idMissing, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/approve': { method: 'POST', id: idMissing, body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/skip': { method: 'POST', id: idMissing, body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/:id/back': { method: 'POST', id: idMissing, body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/review/check': { method: 'POST', body: {}, status: [403, 403, 403, 403, 403, 200] },
     '/api/settings': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
     '/api/settings/speed': { method: 'POST', body: { seconds: 8, version: 1 }, status: [403, 403, 403, 403, 403, 200] },
     '/api/settings/message': { method: 'POST', body: { text: 'Test', expiry: 'midnight', version: 1 }, status: [403, 403, 403, 403, 200, 409] },
@@ -205,9 +215,9 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
   for (const [index, cookie] of browsers.entries()) {
     const before = await f.http('/api/devices', { cookie: owner.browser })
     for (const [path, route] of controlRoutes) {
-      const { method, body, headers, status } = checks[path]
+      const { method, body, headers, status, id } = checks[path]
       assert.equal(route.method, method, path)
-      const reply = await f.http(path.replace(':id', syntheticPhotoId(0)), { cookie, method, body, headers })
+      const reply = await f.http(path.replace(':id', id ?? syntheticPhotoId(0)), { cookie, method, body, headers })
       assert.equal(reply.status, status[index], `${method} ${path}: ${index}`)
       if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       if (reply.status === 403) assert.deepEqual(reply.data, { error: 'access-denied' })
@@ -485,6 +495,13 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ body: { kind: 'raw', size: 4, type: 'image/jpeg', read() {}, ...uploadDeadlines, idleMs: 0 } }, 'invalid-route-body'],
     [{ param: /[a-f]+/ }, 'invalid-route'],
     [{ type: 'image/jpeg' }, 'invalid-route'],
+    [{ type: [] }, 'invalid-route'],
+    [{ type: ['image/png'], visible: () => true }, 'invalid-route'],
+    [{ type: ['image/jpeg', 'image/jpeg'], visible: () => true }, 'invalid-route'],
+    [{ type: ['image/jpeg', 'image/webp'] }, 'invalid-route'],
+    [{ method: 'GET', prepare: 'not-a-function', visible: () => true }, 'invalid-route'],
+    [{ method: 'GET', prepare: () => {} }, 'invalid-route'],
+    [{ method: 'POST', prepare: () => {}, visible: () => true }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])

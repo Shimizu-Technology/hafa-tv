@@ -1158,7 +1158,7 @@ export function reviewStore(db, {
         if (pausedReason === 'no-converter') pausedReason = null
 
         try {
-          converted = await convert(downloadPath)
+          converted = await convert(downloadPath, { signal: itemSignal })
         } catch {
           converted = { ok: false, reason: 'other' }
         }
@@ -1649,7 +1649,7 @@ export function reviewStore(db, {
         handleClientError(err)
       }
 
-      if (callerAborted || signal?.aborted) {
+      if (closed || callerAborted || signal?.aborted) {
         throw new ControlError(503, 'picture-unavailable')
       }
       if (typeof actor !== 'string' || !actor || !isOwner(actor)) {
