@@ -37,6 +37,30 @@ package final class FavoritesHost: HostChannel, @unchecked Sendable {
                                   channel: duplex.nativeChannel)
     }
 
+    package init(configuration: HostConfiguration, coordinator: PairingCoordinator, context: FavoriteAppsContext,
+         generation: Int,
+         turnGate: TurnGate,
+         expectedLauncher: String,
+         tileAppReader: @escaping @Sendable () async -> TileAppRead,
+         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+         schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
+         ended: @escaping @Sendable (NativeBridgeEnd) -> Void = { _ in }) {
+        self.ended = ended
+        duplex = SevenDuplexChannel(configuration: configuration)
+        native = NativeBridgeHost(coordinator: coordinator, target: context.registry.target,
+                                  registry: context.registry, generation: generation,
+                                  channel: duplex.nativeChannel,
+                                  turnGate: turnGate,
+                                  expectedLauncher: expectedLauncher,
+                                  tileAppReader: tileAppReader,
+                                  now: now,
+                                  schedule: schedule)
+    }
+
+    package func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
+        await native.observeTileProof(observation, jellyfin: jellyfin)
+    }
+
     package func launch() throws -> AsyncStream<HostOutput> {
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
         let opened = Task { [duplex, native, ended] () -> AsyncStream<HostOutput>? in
