@@ -29,6 +29,7 @@ const PAUSE_OPTIONS = [
 ]
 
 const TV_UNAVAILABLE_TEXT = "The TV service isn't answering. Photos and messages still work."
+const TV_SERVER_DOWN_TEXT = "The TV service isn't answering."
 const TV_NO_ACTIONS_TEXT = 'No TV actions are ready yet. Use the TV remote.'
 const TV_JELLYFIN_TEXT = 'Open Jellyfin with the TV remote.'
 const TV_STALE_READING_TEXT = "Can't tell what's on right now."
@@ -570,6 +571,8 @@ export function tvScreen({
     tv: {
       loaded: false,
       available: false,
+      everHadActions: false,
+      serverDown: false,
       state: null,
       stateAge: 0,
       fetchedAt: performance.now(),
@@ -636,14 +639,24 @@ export function tvScreen({
     }
   }
 
-  function setSelfMessage({ text, tone = 'error', claim = { kind: 'transient' }, inProgress = false, resultId = null, originAgeMs = 0 }) {
+  function setSelfMessage({ text, tone = 'error', claim = { kind: 'transient' }, inProgress = false, resultId = null, originAgeMs = 0, stateAt }) {
     const now = performance.now()
     const currentLast = view.tv.state?.last
     if (currentLast && currentLast.outcome === 'unconfirmed' && currentLast.id !== resultId) {
       view.tv.supersededUnconfirmedId = currentLast.id
     }
     view.tv.lastSelfMessageAt = now
-    view.tv.message = { owner: 'self', at: now, text, tone, claim, inProgress, resultId, originAgeMs }
+    view.tv.message = {
+      owner: 'self',
+      at: now,
+      stateAt: stateAt ?? now,
+      text,
+      tone,
+      claim,
+      inProgress,
+      resultId,
+      originAgeMs
+    }
     scheduleMessageTimer()
   }
 
@@ -656,9 +669,11 @@ export function tvScreen({
     if (!text) {
       view.tv.pauseMessage = null
     } else {
+      const now = performance.now()
       view.tv.pauseMessage = {
         owner: 'self',
-        at: performance.now(),
+        at: now,
+        stateAt: now,
         text,
         tone: 'error',
         claim,
@@ -693,6 +708,7 @@ export function tvScreen({
     view.tv.message = {
       owner: 'other',
       at: now,
+      stateAt: sentAt,
       text: tvResultText(last),
       tone: 'error',
       claim: { kind: 'unconfirmed', resultId: last.id },
@@ -705,26 +721,27 @@ export function tvScreen({
 
   function shouldExpireMessage(msg, now, live) {
     if (!msg || msg.inProgress) return false
+    const msgStateAt = msg.stateAt ?? msg.at
     if (msg.claim?.kind === 'unconfirmed') {
       if (msg.originAgeMs + Math.max(0, now - msg.at) >= HOUR_MS) return true
-      if (live && view.tv.stateSentAt >= msg.at) {
+      if (live && view.tv.stateSentAt >= msgStateAt) {
         return isTvClaimContradicted(msg.claim, {
           live: Boolean(live),
           state: live.state,
           readingAge: live.readingAge,
-          serverReachable: view.tv.lastServerAnswerAt >= msg.at
+          serverReachable: view.tv.lastServerAnswerAt >= msgStateAt
         })
       }
       return false
     }
     if (now - msg.at >= TV_MESSAGE_TTL_MS) return true
-    if (msg.claim?.kind === 'server-down' && view.tv.lastServerAnswerAt >= msg.at) return true
-    if (view.tv.stateSentAt >= msg.at) {
+    if (msg.claim?.kind === 'server-down' && view.tv.lastServerAnswerAt >= msgStateAt) return true
+    if (view.tv.stateSentAt >= msgStateAt) {
       return isTvClaimContradicted(msg.claim, {
         live: Boolean(live),
         state: live?.state ?? null,
         readingAge: live?.readingAge ?? null,
-        serverReachable: view.tv.lastServerAnswerAt >= msg.at
+        serverReachable: view.tv.lastServerAnswerAt >= msgStateAt
       })
     }
     return false
@@ -836,11 +853,16 @@ export function tvScreen({
 
   function unmountPauseSection() {
     if (!pauseSection) return
+    const hadFocus = pauseSection.contains(document.activeElement)
     for (const control of pauseButtons.values()) guard.unregister(control)
     guard.unregister(resumeButton)
     pauseSection.remove()
     pauseSection = pauseButtons = resumeButton = resumeActions = pauseErrorLine = null
     setPauseMessage('')
+    if (hadFocus) {
+      const target = (!returnButton.hidden && returnButton.isConnected) ? returnButton : refreshButton
+      target.focus({ preventScroll: true })
+    }
   }
 
   const tvControlPanel = panel(
@@ -1019,7 +1041,24 @@ export function tvScreen({
   function setInline(element, text) {
     if (!element) return
     element.hidden = !text
-    element.textContent = text || ''
+    if (element.textContent !== (text || '')) element.textContent = text || ''
+  }
+
+  function setTextIfChanged(element, text) {
+    if (!element) return
+    const next = text ?? ''
+    if (element.textContent !== next) element.textContent = next
+  }
+
+  function setAriaDisabled(control, disabled) {
+    if (!control) return
+    if (disabled) control.setAttribute('aria-disabled', 'true')
+    else control.removeAttribute('aria-disabled')
+  }
+
+  function invalidateTvPolls() {
+    view.tv.sequence += 1
+    view.tv.refreshing = false
   }
 
   function serverNow() {
@@ -1051,11 +1090,14 @@ export function tvScreen({
 
   function isTvActionBusy() {
     return view.tv.asking || view.tv.sending || view.tv.reconciling ||
-      view.tv.tracked?.outcome === 'working'
+      Boolean(view.tv.tracked && !view.tv.tracked.settled && view.tv.tracked.outcome === 'working')
   }
 
-  function clearConfirmHash() {
-    if (location.hash === TV_CONFIRM_HASH) {
+  function closeQuestionHistory(question, { fromHistory = false } = {}) {
+    if (fromHistory) return
+    if (question?.pushedHistory && location.hash === TV_CONFIRM_HASH) {
+      history.back()
+    } else if (location.hash === TV_CONFIRM_HASH) {
       history.replaceState(null, '', '/tv')
     }
   }
@@ -1068,19 +1110,22 @@ export function tvScreen({
   function updateQuestionExpiry() {
     const question = view.tv.question
     if (!question) return
-    const elapsed = Math.max(0, Math.round(performance.now() - question.openedAt))
+    const elapsed = Math.max(0, Math.round(performance.now() - question.askSentAt))
     const remaining = question.ticket.left - elapsed
     if (remaining <= TV_SWITCH_CUTOFF_MS && !question.timedOut) {
       question.timedOut = true
+      if (document.activeElement === question.switchBtn) {
+        question.cancelBtn.focus({ preventScroll: true })
+      }
       question.switchBtn.disabled = true
       question.switchBtn.hidden = true
-      question.expiredNote.textContent = 'That question ran out. Nothing was sent.'
+      setTextIfChanged(question.expiredNote, 'That question ran out. Nothing was sent.')
       clearQuestionTimer()
       guard.syncAll()
     }
   }
 
-  function discardQuestion({ closeDialog = true } = {}) {
+  function discardQuestion({ closeDialog = true, fromHistory = false } = {}) {
     clearQuestionTimer()
     const question = view.tv.question
     if (!question) return
@@ -1088,12 +1133,12 @@ export function tvScreen({
     guard.unregister(question.switchBtn)
     guard.unregister(question.cancelBtn)
     view.tv.epoch += 1
-    clearConfirmHash()
     if (closeDialog && closeModal) closeModal(question.content)
+    closeQuestionHistory(question, { fromHistory })
     guard.resetAll()
   }
 
-  function openQuestion(ticket, opener, epoch) {
+  function openQuestion(ticket, opener, epoch, askSentAt = performance.now()) {
     discardQuestion()
     const title = node('h2', 'Switch the TV?')
     title.id = 'dialog-title'
@@ -1117,11 +1162,18 @@ export function tvScreen({
     actions.append(cancelBtn, switchBtn)
     const contentBox = box(title, prompt, onNowLine, expiredNote, actions)
 
+    let pushedHistory = false
+    if (location.hash !== TV_CONFIRM_HASH) {
+      history.pushState({ tvConfirm: true }, '', '/tv' + TV_CONFIRM_HASH)
+      pushedHistory = true
+    }
+
     const questionState = {
       ticket,
       opener,
       epoch,
-      openedAt: performance.now(),
+      askSentAt,
+      pushedHistory,
       timedOut: false,
       content: contentBox,
       switchBtn,
@@ -1142,8 +1194,8 @@ export function tvScreen({
         view.tv.question = null
         guard.unregister(switchBtn)
         guard.unregister(cancelBtn)
-        clearConfirmHash()
         closeModal?.(contentBox)
+        closeQuestionHistory(questionState, { fromHistory: false })
         guard.resetAll()
         void sendGo(chosenTicket, chosenEpoch)
       }
@@ -1158,7 +1210,8 @@ export function tvScreen({
       }
     })
 
-    const cutoffDelay = Math.max(0, ticket.left - TV_SWITCH_CUTOFF_MS)
+    const elapsedSinceAsk = Math.max(0, Math.round(performance.now() - askSentAt))
+    const cutoffDelay = Math.max(0, ticket.left - TV_SWITCH_CUTOFF_MS - elapsedSinceAsk)
     if (cutoffDelay === 0) {
       updateQuestionExpiry()
     } else {
@@ -1166,10 +1219,6 @@ export function tvScreen({
         if (!view.active || view.tv.question !== questionState) return
         updateQuestionExpiry()
       }, cutoffDelay)
-    }
-
-    if (location.hash !== TV_CONFIRM_HASH) {
-      history.pushState({ tvConfirm: true }, '', '/tv' + TV_CONFIRM_HASH)
     }
 
     openModal?.(opener, contentBox, {
@@ -1183,7 +1232,7 @@ export function tvScreen({
     guard.resetAll()
   }
 
-  function applyActionResult(result, { render = true, resultAgeMs = result.age ?? 0 } = {}) {
+  function applyActionResult(result, { render = true, resultAgeMs = result.age ?? 0, stateAt } = {}) {
     const text = tvResultText(result)
     const tone = tvResultTone(result.outcome)
     const claim = tvResultClaim(result)
@@ -1197,13 +1246,15 @@ export function tvScreen({
           lostReply: false,
           checkedGoOnce: true,
           sawInState: false,
+          sawUnavailable: false,
+          goSentAt: performance.now(),
           prevLastId: view.tv.state?.last?.id ?? null
         }
       } else {
         view.tv.tracked.outcome = 'working'
         view.tv.tracked.settled = false
       }
-      setSelfMessage({ text, tone, claim, inProgress: true, resultId: result.id })
+      setSelfMessage({ text, tone, claim, inProgress: true, resultId: result.id, stateAt })
     } else {
       const wasWorking = Boolean(view.tv.tracked && !view.tv.tracked.settled)
       view.tv.tracked = {
@@ -1214,6 +1265,8 @@ export function tvScreen({
         lostReply: false,
         checkedGoOnce: true,
         sawInState: Boolean(view.tv.tracked?.sawInState),
+        sawUnavailable: Boolean(view.tv.tracked?.sawUnavailable),
+        goSentAt: view.tv.tracked?.goSentAt ?? performance.now(),
         prevLastId: view.tv.tracked?.prevLastId ?? (view.tv.state?.last?.id ?? null)
       }
       setSelfMessage({
@@ -1222,7 +1275,8 @@ export function tvScreen({
         claim,
         inProgress: false,
         resultId: result.id,
-        originAgeMs: result.outcome === 'unconfirmed' ? resultAgeMs : 0
+        originAgeMs: result.outcome === 'unconfirmed' ? resultAgeMs : 0,
+        stateAt
       })
       if (wasWorking) guard.resetAll()
     }
@@ -1231,6 +1285,8 @@ export function tvScreen({
 
   async function sendGo(ticket, epoch) {
     if (!view.active || view.tv.epoch !== epoch) return
+    const goSentAt = performance.now()
+    invalidateTvPolls()
     view.tv.sending = true
     view.tv.reconciling = false
     view.tv.tracked = {
@@ -1241,6 +1297,8 @@ export function tvScreen({
       lostReply: false,
       checkedGoOnce: false,
       sawInState: false,
+      sawUnavailable: false,
+      goSentAt,
       prevLastId: view.tv.state?.last?.id ?? null
     }
     setSelfMessage({
@@ -1255,7 +1313,9 @@ export function tvScreen({
       const reply = await api('/api/tv/go', { ticket: ticket.id })
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.sending = false
+      view.tv.serverDown = false
       view.tv.lastServerAnswerAt = performance.now()
+      invalidateTvPolls()
       applyActionResult(reply.result)
       void refreshTv('background')
     } catch (error) {
@@ -1266,6 +1326,7 @@ export function tvScreen({
         return
       }
       if (error.status === 404 && error.message === 'invalid-ticket') {
+        view.tv.serverDown = false
         view.tv.lastServerAnswerAt = performance.now()
         view.tv.tracked = null
         setSelfMessage({ text: 'That question ran out. Nothing was sent.', tone: 'error', claim: { kind: 'transient' } })
@@ -1274,6 +1335,7 @@ export function tvScreen({
         return
       }
       if (error.status === 429 && error.message === 'slow-down') {
+        view.tv.serverDown = false
         view.tv.lastServerAnswerAt = performance.now()
         view.tv.tracked = null
         setSelfMessage({ text: 'Wait a minute and try again.', tone: 'error', claim: { kind: 'transient' } })
@@ -1293,6 +1355,7 @@ export function tvScreen({
         inProgress: true,
         resultId: ticket.id
       })
+      invalidateTvPolls()
       renderTvPanel()
       void refreshTv('background')
     }
@@ -1301,12 +1364,15 @@ export function tvScreen({
   async function checkLostGoOnce(tracked, epoch) {
     if (!view.active || view.tv.epoch !== epoch || !tracked || tracked.checkedGoOnce) return
     tracked.checkedGoOnce = true
+    invalidateTvPolls()
     try {
       const reply = await api('/api/tv/go', { ticket: tracked.id })
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.reconciling = false
+      view.tv.serverDown = false
       view.tv.lastServerAnswerAt = performance.now()
       tracked.lostReply = false
+      invalidateTvPolls()
       applyActionResult(reply.result)
       void refreshTv('background')
     } catch (error) {
@@ -1317,6 +1383,7 @@ export function tvScreen({
       }
       view.tv.reconciling = false
       tracked.lostReply = false
+      tracked.outcome = 'mayHaveSent'
       tracked.settled = true
       setSelfMessage({
         text: 'This may have been sent. Look at the TV before trying again.',
@@ -1333,6 +1400,7 @@ export function tvScreen({
     if (!view.active || isTvActionBusy() || view.tv.question) return
     const live = currentTvView()
     if (!live || !live.state.actions.includes(what)) return
+    const askSentAt = performance.now()
     const epoch = ++view.tv.epoch
     view.tv.asking = true
     view.tv.tracked = null
@@ -1344,6 +1412,7 @@ export function tvScreen({
         : await api('/api/tv/open', { app: what })
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.asking = false
+      view.tv.serverDown = false
       view.tv.lastServerAnswerAt = performance.now()
       if ('refused' in reply) {
         setSelfMessage({
@@ -1351,6 +1420,7 @@ export function tvScreen({
           tone: 'error',
           claim: tvRefusalClaim(reply.refused, what)
         })
+        invalidateTvPolls()
         guard.resetAll()
         renderTvPanel()
         void refreshTv('background')
@@ -1360,7 +1430,7 @@ export function tvScreen({
       if (ticket.question) {
         clearTvMessage()
         renderTvPanel()
-        openQuestion(ticket, opener, epoch)
+        openQuestion(ticket, opener, epoch, askSentAt)
       } else {
         void sendGo(ticket, epoch)
       }
@@ -1371,14 +1441,21 @@ export function tvScreen({
         await onAccessLost()
         return
       }
-      if (error.status !== undefined) view.tv.lastServerAnswerAt = performance.now()
+      if (error.status !== undefined) {
+        view.tv.serverDown = false
+        view.tv.lastServerAnswerAt = performance.now()
+      } else {
+        view.tv.serverDown = true
+      }
       const text = error.status === undefined
         ? "Couldn't reach Hafa TV. Nothing was sent."
-        : error.message === 'slow-down'
-          ? 'Wait a minute and try again.'
-          : error.message === 'tv-unavailable'
-            ? TV_UNAVAILABLE_TEXT
-            : "Couldn't send it. Nothing was sent."
+        : error.status === 503 && error.message === 'slow-down'
+          ? 'The TV is busy. Try again in a few seconds.'
+          : error.message === 'slow-down'
+            ? 'Wait a minute and try again.'
+            : error.message === 'tv-unavailable'
+              ? TV_UNAVAILABLE_TEXT
+              : "Couldn't send it. Nothing was sent."
       const claim = error.status === undefined
         ? { kind: 'server-down' }
         : error.message === 'tv-unavailable'
@@ -1392,19 +1469,27 @@ export function tvScreen({
 
   async function requestPause(minutes) {
     if (!view.active || view.tv.busyPause || viewer.role !== 'owner') return
+    const sentAt = performance.now()
+    invalidateTvPolls()
     view.tv.busyPause = true
     setPauseMessage('')
     renderTvPanel()
     try {
       const reply = await api('/api/tv/pause', { minutes })
       if (!view.active) return
+      view.tv.serverDown = false
       view.tv.lastServerAnswerAt = performance.now()
+      invalidateTvPolls()
       if ('refused' in reply) {
         setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
       } else if (view.tv.state) {
-        view.tv.state = { ...view.tv.state, pause: reply.pause }
-        view.tv.fetchedAt = performance.now()
-        view.tv.stateAge = 0
+        const pauseElapsed = Math.max(0, Math.round(performance.now() - sentAt))
+        const left = Math.max(0, reply.pause.left - pauseElapsed)
+        const stateElapsed = tvElapsed()
+        view.tv.state = {
+          ...view.tv.state,
+          pause: left > 0 ? { left: left + stateElapsed } : null
+        }
       }
       void refreshTv('background')
     } catch (error) {
@@ -1413,7 +1498,12 @@ export function tvScreen({
         await onAccessLost()
         return
       }
-      if (error.status !== undefined) view.tv.lastServerAnswerAt = performance.now()
+      if (error.status !== undefined) {
+        view.tv.serverDown = false
+        view.tv.lastServerAnswerAt = performance.now()
+      } else {
+        view.tv.serverDown = true
+      }
       const text = error.status === undefined
         ? "Couldn't reach Hafa TV. Check the TV status, then try again."
         : error.message === 'slow-down'
@@ -1438,19 +1528,20 @@ export function tvScreen({
 
   async function requestResume() {
     if (!view.active || view.tv.busyPause || viewer.role !== 'owner') return
+    invalidateTvPolls()
     view.tv.busyPause = true
     setPauseMessage('')
     renderTvPanel()
     try {
       const reply = await api('/api/tv/resume', {})
       if (!view.active) return
+      view.tv.serverDown = false
       view.tv.lastServerAnswerAt = performance.now()
+      invalidateTvPolls()
       if ('refused' in reply) {
         setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
       } else if (view.tv.state) {
         view.tv.state = { ...view.tv.state, pause: null }
-        view.tv.fetchedAt = performance.now()
-        view.tv.stateAge = 0
       }
       void refreshTv('background')
     } catch (error) {
@@ -1459,7 +1550,12 @@ export function tvScreen({
         await onAccessLost()
         return
       }
-      if (error.status !== undefined) view.tv.lastServerAnswerAt = performance.now()
+      if (error.status !== undefined) {
+        view.tv.serverDown = false
+        view.tv.lastServerAnswerAt = performance.now()
+      } else {
+        view.tv.serverDown = true
+      }
       const text = error.status === undefined
         ? "Couldn't reach Hafa TV. Check the TV status, then try again."
         : error.message === 'slow-down'
@@ -1487,14 +1583,18 @@ export function tvScreen({
       onRoleChange('member')
     }
     view.tv.loaded = true
+    view.tv.serverDown = false
     view.tv.lastServerAnswerAt = performance.now()
     view.tv.stateSentAt = sentAt
     if (data.available && data.state) {
       view.tv.available = true
       view.tv.state = data.state
-      view.tv.stateAge = typeof data.stateAge === 'number' ? data.stateAge : 0
-      view.tv.fetchedAt = performance.now()
+      const reportedStateAge = typeof data.stateAge === 'number' ? data.stateAge : 0
+      view.tv.stateAge = reportedStateAge
+      view.tv.fetchedAt = sentAt
 
+      const elapsed = Math.max(0, Math.round(performance.now() - sentAt))
+      const stateOriginAt = sentAt - reportedStateAge
       const last = data.state.last
       const tracked = view.tv.tracked
       if (tracked && last && last.id === tracked.id) {
@@ -1502,13 +1602,26 @@ export function tvScreen({
         tracked.lostReply = false
         tracked.sawInState = true
         if (!tracked.settled) {
-          applyActionResult(last, { render: false, resultAgeMs: last.age })
+          applyActionResult(last, { render: false, resultAgeMs: last.age + elapsed, stateAt: sentAt })
         } else if (last.outcome === 'unconfirmed' && view.tv.message?.resultId === last.id) {
-          view.tv.message.originAgeMs = last.age
+          view.tv.message.originAgeMs = last.age + elapsed
           view.tv.message.at = performance.now()
+          view.tv.message.stateAt = sentAt
         }
       } else if (tracked && tracked.lostReply && !data.state.busy) {
         void checkLostGoOnce(tracked, view.tv.epoch)
+      } else if (tracked && !tracked.settled && tracked.outcome === 'working' &&
+        !view.tv.sending && !tracked.lostReply && !data.state.busy &&
+        (tracked.sawInState || tracked.sawUnavailable || stateOriginAt >= tracked.goSentAt)) {
+        tracked.outcome = 'mayHaveSent'
+        tracked.settled = true
+        setSelfMessage({
+          text: 'This may have been sent. Look at the TV before trying again.',
+          tone: 'error',
+          claim: { kind: 'transient' },
+          resultId: tracked.id
+        })
+        guard.resetAll()
       } else if (tracked && tracked.settled &&
         ((tracked.sawInState && (!last || last.id !== tracked.id)) ||
          (last && last.id !== tracked.id && last.id !== tracked.prevLastId))) {
@@ -1524,7 +1637,10 @@ export function tvScreen({
       view.tv.available = false
       view.tv.state = null
       view.tv.stateAge = 0
-      view.tv.fetchedAt = performance.now()
+      view.tv.fetchedAt = sentAt
+      if (view.tv.tracked && !view.tv.tracked.settled) {
+        view.tv.tracked.sawUnavailable = true
+      }
     }
     pruneTvMessages()
     content.hidden = false
@@ -1536,8 +1652,8 @@ export function tvScreen({
     pruneTvMessages()
     const live = currentTvView()
     if (!view.tv.loaded) {
-      tvStatusText.textContent = 'Checking the TV…'
-      tvPauseStatus.textContent = ''
+      setTextIfChanged(tvStatusText, 'Checking the TV…')
+      setTextIfChanged(tvPauseStatus, '')
       tvPauseStatus.setAttribute('aria-hidden', 'true')
       tvEmptyActions.hidden = true
       tvAppsWrap.hidden = true
@@ -1547,13 +1663,27 @@ export function tvScreen({
       return
     }
     if (!live) {
-      tvStatusText.textContent = TV_UNAVAILABLE_TEXT
+      setTextIfChanged(tvStatusText, (view.tv.serverDown || view.offline) ? TV_SERVER_DOWN_TEXT : TV_UNAVAILABLE_TEXT)
       tvStatusCard.classList.toggle('tv-empty', true)
-      tvPauseStatus.textContent = ''
+      setTextIfChanged(tvPauseStatus, '')
       tvPauseStatus.setAttribute('aria-hidden', 'true')
       tvEmptyActions.hidden = true
-      tvAppsWrap.hidden = true
-      unmountPauseSection()
+      if (view.tv.everHadActions) {
+        tvAppsWrap.hidden = false
+        for (const control of tvAppButtons.values()) setAriaDisabled(control, true)
+        setAriaDisabled(returnButton, true)
+        setTextIfChanged(returnPauseHint, '')
+        returnPauseHint.setAttribute('aria-hidden', 'true')
+      } else {
+        tvAppsWrap.hidden = true
+      }
+      if (viewer.role === 'owner' && pauseSection) {
+        for (const control of pauseButtons.values()) setAriaDisabled(control, true)
+        setAriaDisabled(resumeButton, true)
+        setTextIfChanged(pauseErrorLine, view.tv.pauseMessage?.text ?? '')
+      } else {
+        unmountPauseSection()
+      }
       renderTvFeedback()
       guard.syncAll()
       return
@@ -1561,12 +1691,12 @@ export function tvScreen({
 
     const { state, readingAge, pauseLeft } = live
     tvStatusCard.classList.toggle('tv-empty', false)
-    tvStatusText.textContent = tvOnNowText(state, readingAge)
+    setTextIfChanged(tvStatusText, tvOnNowText(state, readingAge))
     if (pauseLeft > 0) {
-      tvPauseStatus.textContent = tvPauseText(pauseLeft)
+      setTextIfChanged(tvPauseStatus, tvPauseText(pauseLeft))
       tvPauseStatus.removeAttribute('aria-hidden')
     } else {
-      tvPauseStatus.textContent = ''
+      setTextIfChanged(tvPauseStatus, '')
       tvPauseStatus.setAttribute('aria-hidden', 'true')
     }
 
@@ -1580,30 +1710,42 @@ export function tvScreen({
     const disableActions = cantAct || isTvActionBusy() || Boolean(view.tv.question)
 
     if (!hasAnyAction) {
+      const hadFocus = tvAppsWrap.contains(document.activeElement)
       tvEmptyActions.hidden = false
       tvAppsWrap.hidden = true
+      if (hadFocus) refreshButton.focus({ preventScroll: true })
     } else {
+      view.tv.everHadActions = true
       tvEmptyActions.hidden = true
       tvAppsWrap.hidden = false
       const nextKey = listedApps.join(',')
       if (view.tv.actionsKey !== nextKey) {
+        const focusedApp = tvAppButtonsGrid.contains(document.activeElement) ? document.activeElement : null
         view.tv.actionsKey = nextKey
         const nodes = listedApps.map(app => tvAppButtons.get(app))
         tvAppButtonsGrid.replaceChildren(...nodes)
+        if (focusedApp) {
+          const target = focusedApp.isConnected ? focusedApp : (nodes[0] ?? (hasReturn ? returnButton : refreshButton))
+          target.focus({ preventScroll: true })
+        }
       }
       tvAppButtonsGrid.hidden = listedApps.length === 0
       for (const app of listedApps) {
         const control = tvAppButtons.get(app)
-        control.disabled = disableActions
+        setAriaDisabled(control, disableActions)
+      }
+      if (!hasReturn && document.activeElement === returnButton) {
+        const target = listedApps.length ? tvAppButtons.get(listedApps[0]) : refreshButton
+        target.focus({ preventScroll: true })
       }
       returnButton.hidden = !hasReturn
-      returnButton.disabled = disableActions
+      setAriaDisabled(returnButton, disableActions)
       returnPauseHint.hidden = !hasReturn
       if (hasReturn && pauseLeft > 0) {
-        returnPauseHint.textContent = 'Ends the pause and brings Hafa TV back.'
+        setTextIfChanged(returnPauseHint, 'Ends the pause and brings Hafa TV back.')
         returnPauseHint.removeAttribute('aria-hidden')
       } else {
-        returnPauseHint.textContent = ''
+        setTextIfChanged(returnPauseHint, '')
         returnPauseHint.setAttribute('aria-hidden', 'true')
       }
       jellyfinNote.hidden = false
@@ -1612,12 +1754,14 @@ export function tvScreen({
     if (viewer.role === 'owner') {
       mountPauseSection()
       for (const control of pauseButtons.values()) {
-        control.disabled = view.tv.busyPause
+        setAriaDisabled(control, view.tv.busyPause)
+      }
+      if (!(pauseLeft > 0) && document.activeElement === resumeButton) {
+        pauseButtons.get(PAUSE_OPTIONS[0][0])?.focus({ preventScroll: true })
       }
       resumeButton.hidden = !(pauseLeft > 0)
-      resumeButton.disabled = view.tv.busyPause
-      const pauseErr = view.tv.pauseMessage?.text ?? ''
-      pauseErrorLine.textContent = pauseErr
+      setAriaDisabled(resumeButton, view.tv.busyPause)
+      setTextIfChanged(pauseErrorLine, view.tv.pauseMessage?.text ?? '')
     } else {
       unmountPauseSection()
     }
@@ -1629,12 +1773,12 @@ export function tvScreen({
   function renderTvFeedback() {
     const fb = view.tv.message
     if (!fb || !fb.text) {
-      tvFeedback.textContent = ''
+      setTextIfChanged(tvFeedback, '')
       tvFeedback.classList.toggle('inline-error', false)
       tvFeedback.classList.toggle('tv-status', false)
       return
     }
-    tvFeedback.textContent = fb.text
+    setTextIfChanged(tvFeedback, fb.text)
     tvFeedback.classList.toggle('inline-error', fb.tone === 'error')
     tvFeedback.classList.toggle('tv-status', fb.tone !== 'error')
   }
@@ -1642,18 +1786,20 @@ export function tvScreen({
   async function refreshTv(mode = 'background') {
     if (!view.active || (mode === 'background' && view.tv.refreshing)) return
     const sequence = ++view.tv.sequence
+    const sentAt = performance.now()
     const current = () => view.active && view.tv.sequence === sequence
     view.tv.refreshing = true
     try {
       const data = await api('/api/tv')
       if (!current()) return
-      reconcileTvState(data)
+      reconcileTvState(data, sentAt)
     } catch (error) {
       if (!current()) return
       if (error.message === 'access-denied') {
         await onAccessLost()
       } else {
         view.tv.loaded = true
+        view.tv.serverDown = true
         content.hidden = false
         renderTvPanel()
       }
@@ -2014,6 +2160,7 @@ export function tvScreen({
       } else if (view.data) {
         view.offline = true
         renderNotices()
+        renderTvPanel()
       } else {
         loading.hidden = true
         const line = node('p', 'Couldn’t load TV settings.', 'inline-error')
@@ -2060,7 +2207,7 @@ export function tvScreen({
     },
     onHashChange() {
       if (view.tv.question && location.hash !== TV_CONFIRM_HASH) {
-        discardQuestion({ closeDialog: true })
+        discardQuestion({ closeDialog: true, fromHistory: true })
       }
     },
     fallbackFocus: () => refreshButton,
@@ -2069,7 +2216,7 @@ export function tvScreen({
       clearTimeout(view.timer)
       clearTimeout(view.tv.timer)
       clearMessageTimer()
-      discardQuestion({ closeDialog: false })
+      discardQuestion({ closeDialog: false, fromHistory: true })
       guard.stop()
     }
   }
