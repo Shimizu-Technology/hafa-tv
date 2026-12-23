@@ -246,6 +246,7 @@ export function normalizeAsset(raw) {
   if (typeof raw.isArchived !== 'boolean') throw new ImmichError('bad-response')
   if (typeof raw.isTrashed !== 'boolean') throw new ImmichError('bad-response')
   if (typeof raw.isOffline !== 'boolean') throw new ImmichError('bad-response')
+  if (raw.libraryId !== null && typeof raw.libraryId !== 'string') throw new ImmichError('bad-response')
   if (typeof raw.originalFileName !== 'string') throw new ImmichError('bad-response')
   if (typeof raw.originalMimeType !== 'string' || raw.originalMimeType.length === 0) {
     throw new ImmichError('bad-response')
@@ -281,6 +282,9 @@ export function eligible(asset, start) {
   if (asset.isArchived === true || asset.visibility === 'archive') return { ok: false, reason: 'archived' }
   if (asset.visibility !== 'timeline') return { ok: false, reason: 'not-timeline' }
   if (asset.isOffline !== false) return { ok: false, reason: 'offline' }
+  // For files in an external library Immich's checksum is a hash of the path, not of the file,
+  // so an unfinished crop could never be told from a finished one.
+  if (asset.libraryId !== null) return { ok: false, reason: 'external-library' }
 
   const addedMs = parseIsoDateTime(asset.createdAt)
   if (addedMs === null || addedMs < startMs) return { ok: false, reason: 'before-start' }
@@ -510,7 +514,8 @@ export function createImmichClient({ address, key, start, limits: limitOverrides
         externalSignal.addEventListener('abort', onExternalAbort, { once: true })
       }
       call.timer = setTimeout(() => {
-        call.abort(new ImmichError('unreachable', 'timeout'))
+        // Still in our own queue: Immich was never asked, so this says nothing about it.
+        call.abort(call.inQueue ? new ImmichError('busy') : new ImmichError('unreachable', 'timeout'))
       }, timeoutMs)
 
       if (active < limits.maxConcurrent) {
@@ -941,7 +946,8 @@ export function createImmichClient({ address, key, start, limits: limitOverrides
       if (statusCode !== 200) {
         res.destroy()
         req.destroy()
-        throw mapStatusError(statusCode, { on400: 'gone', on404: 'not-ready' })
+        // A 400 can also mean sharing was switched off, so only checkPhoto() may say 'gone'.
+        throw mapStatusError(statusCode, { on400: 'photo-refused', on404: 'not-ready' })
       }
       let declaredLength
       try {
@@ -968,7 +974,7 @@ export function createImmichClient({ address, key, start, limits: limitOverrides
     return fetchImage(id, 'thumbnail', options)
   }
 
-  async function downloadOriginal(id, destPath, { checksum, edited = false, signal } = {}) {
+  async function downloadOriginal(id, destPath, { checksum, edited, signal } = {}) {
     const normalizedId = parseUuid(id)
     if (typeof destPath !== 'string' || destPath.length === 0 || destPath.includes('\0')) {
       throw new ImmichError('invalid-path')
@@ -976,6 +982,7 @@ export function createImmichClient({ address, key, start, limits: limitOverrides
     if (typeof checksum !== 'string' || !SHA1_DIGEST_RE.test(checksum)) {
       throw new ImmichError('invalid-checksum')
     }
+    // No default: guessing 'not edited' would let the uncropped original of a cropped photo through.
     if (typeof edited !== 'boolean') {
       throw new ImmichError('invalid-options')
     }

@@ -104,7 +104,7 @@ function formatAsset(record, { withExif = true } = {}) {
     id: record.id,
     createdAt: record.createdAt,
     ownerId: record.ownerId,
-    libraryId: null,
+    libraryId: record.libraryId,
     type: record.type,
     originalPath: `/upload/library/${record.ownerId}/${record.originalFileName}`,
     originalFileName: record.originalFileName,
@@ -153,6 +153,7 @@ export async function createFakeImmich({
   let clockMs = typeof now === 'number' ? now : Date.parse(toIso(now))
   let accessMode = mode
   let sharing = sharingEnabled
+  let inTimeline = true
   let serverVersion = { ...version }
   let photoSeq = 0
 
@@ -457,7 +458,8 @@ export async function createFakeImmich({
         const matched = []
         for (const record of photos.values()) {
           if (accessMode === 'partner') {
-            if (!sharing) continue
+            // 'Show in timeline' off hides shared photos from search, but they still open by ID.
+            if (!sharing || !inTimeline) continue
             if (record.isTrashed) continue
             if (record.visibility !== 'timeline' && record.visibility !== 'hidden') continue
           } else {
@@ -666,6 +668,7 @@ export async function createFakeImmich({
       isArchived: overrides.isArchived ?? (visibility === 'archive'),
       isTrashed: overrides.isTrashed ?? false,
       isOffline: overrides.isOffline ?? false,
+      libraryId: overrides.libraryId ?? null,
       isEdited: overrides.isEdited ?? false,
       editReady: overrides.editReady ?? false,
       originalFileName: overrides.originalFileName ?? `IMG_${String(photoSeq).padStart(4, '0')}.JPG`,
@@ -823,6 +826,7 @@ export async function createFakeImmich({
     setVersion(v) { serverVersion = { ...v } },
     setMode(m) { accessMode = m },
     setSharingEnabled(enabled) { sharing = Boolean(enabled) },
+    setShowInTimeline(enabled) { inTimeline = Boolean(enabled) },
     addKey,
     setKeyPermissions,
     revokeKey,

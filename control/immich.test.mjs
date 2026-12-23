@@ -53,6 +53,7 @@ function makeRawAsset(overrides = {}) {
     isArchived: false,
     isTrashed: false,
     isOffline: false,
+    libraryId: null,
     isEdited: false,
     createdAt: '2026-12-23T01:00:00.000Z',
     updatedAt: '2026-12-23T02:00:00.000Z',
@@ -278,6 +279,8 @@ test('normalizeAsset strips unused fields and rejects any missing or odd field',
     makeRawAsset({ isArchived: 0 }),
     makeRawAsset({ isTrashed: null }),
     makeRawAsset({ isOffline: 'no' }),
+    makeRawAsset({ libraryId: undefined }),
+    makeRawAsset({ libraryId: 7 }),
     makeRawAsset({ originalFileName: null }),
     makeRawAsset({ originalMimeType: '' }),
     makeRawAsset({ exifInfo: 'not-an-object' }),
@@ -310,6 +313,7 @@ test('eligible enforces the single rule with clear reasons', () => {
   assert.deepEqual(eligible(makeRawAsset({ isArchived: true, visibility: 'timeline' }), START_DAY), { ok: false, reason: 'archived' })
   assert.deepEqual(eligible(makeRawAsset({ visibility: 'hidden' }), START_DAY), { ok: false, reason: 'not-timeline' })
   assert.deepEqual(eligible(makeRawAsset({ isOffline: true }), START_DAY), { ok: false, reason: 'offline' })
+  assert.deepEqual(eligible(makeRawAsset({ libraryId: SAMPLE_ID }), START_DAY), { ok: false, reason: 'external-library' })
   assert.deepEqual(eligible(makeRawAsset({ createdAt: '2026-12-22T13:59:59.999Z' }), START_DAY), { ok: false, reason: 'before-start' })
   assert.deepEqual(eligible(makeRawAsset({ originalMimeType: 'image/png' }), START_DAY), { ok: false, reason: 'unsupported-type' })
   assert.deepEqual(eligible(makeRawAsset({ originalMimeType: 'image/webp' }), START_DAY), { ok: false, reason: 'unsupported-type' })
@@ -497,6 +501,13 @@ test('checkPhoto tells apart fine, not-eligible, gone, sharing-off, key-refused,
   assert.equal((await client.checkPhoto(archived.id)).status, 'gone')
   assert.equal((await client.checkPhoto(locked.id)).status, 'gone')
 
+  // 'Show in timeline' off: search is empty, yet the photo itself still opens.
+  const shown = fake.addPhoto({ createdAt: '2026-12-24T00:30:00.000Z' })
+  fake.setShowInTimeline(false)
+  assert.equal((await client.searchPage({ page: 1 })).items.length, 0)
+  assert.equal((await client.checkPhoto(shown.id)).status, 'ok')
+  fake.setShowInTimeline(true)
+
   // Sharing turned off: 400 on photo + one-item search returns 0 items -> sharing-off.
   fake.setSharingEnabled(false)
   assert.equal((await client.checkPhoto(trashed.id)).status, 'sharing-off')
@@ -595,8 +606,8 @@ test('getPreview and getThumbnail sniff JPEG/WebP bytes, enforce 8 MB ceiling, a
   await assert.rejects(() => client.getPreview(notReady.id), err => err instanceof ImmichError && err.code === 'not-ready')
   await assert.rejects(() => client.getThumbnail(notReady.id), err => err instanceof ImmichError && err.code === 'not-ready')
 
-  // Partner access refused (400) -> 'gone'.
-  await assert.rejects(() => client.getPreview(archived.id), err => err instanceof ImmichError && err.code === 'gone')
+  // Refused (400) could be this photo or all sharing, so the caller has to ask checkPhoto().
+  await assert.rejects(() => client.getPreview(archived.id), err => err instanceof ImmichError && err.code === 'photo-refused')
 
   // Wrong type (HTML / PNG even with image/jpeg header) -> 'wrong-type'.
   fake.setFault({ endpoint: 'preview', type: 'wrong-type', contentType: 'image/jpeg', once: true })
@@ -692,6 +703,14 @@ test('downloadOriginal streams to 0600 file, verifies SHA-1/SHA-256, catches unr
     err => err instanceof ImmichError && err.code === 'cannot-write'
   )
   assert.equal(readFileSync(symlinkTarget, 'utf8'), 'target-intact')
+
+  // The caller must say whether the photo is edited: no guess may let an uncropped original through.
+  const outNoEdited = join(dir, 'no-edited.jpg')
+  await assert.rejects(
+    () => client.downloadOriginal(editedPending.id, outNoEdited, { checksum: editedPending.sha1 }),
+    err => err instanceof ImmichError && err.code === 'invalid-options'
+  )
+  assert.equal(existsSync(outNoEdited), false)
 
   // 3. Edited photo where Immich falls back to uncropped original -> edit-not-ready & file removed.
   const outEditPending = join(dir, 'edit-pending.jpg')
@@ -1068,7 +1087,7 @@ test('close() cancels active and queued calls, removes partial files, closes soc
   await assert.rejects(() => client.searchPage({ page: 1 }), err => err instanceof ImmichError && err.code === 'closed')
   await assert.rejects(() => client.checkPhoto(photo.id), err => err instanceof ImmichError && err.code === 'closed')
   await assert.rejects(() => client.getPreview(photo.id), err => err instanceof ImmichError && err.code === 'closed')
-  await assert.rejects(() => client.downloadOriginal(photo.id, dlPath, { checksum: photo.sha1 }), err => err instanceof ImmichError && err.code === 'closed')
+  await assert.rejects(() => client.downloadOriginal(photo.id, dlPath, { checksum: photo.sha1, edited: false }), err => err instanceof ImmichError && err.code === 'closed')
 
   await waitFor(() => fake.openSockets() === 0)
 })
@@ -1279,12 +1298,12 @@ test('searchPage reports mixed eligibility without leaking raw metadata, and che
   fake.setFault({ endpoint: 'preview', type: 'wrong-type', body: Buffer.from([0xff, 0xd8]), contentType: 'image/jpeg', once: true })
   await assert.rejects(() => client.getPreview(good.id), err => err instanceof ImmichError && err.code === 'wrong-type')
 
-  // checkPhoto timing out while waiting in queue still answers unreachable.
+  // A check that never left our own queue is 'busy': it says nothing about Immich.
   const gate = Promise.withResolvers()
   fake.setFault({ endpoint: 'preview', type: 'slow', hold: gate.promise, once: true })
   const holding = client.getPreview(good.id)
-  const queuedCheck = await client.checkPhoto(good.id)
-  assert.deepEqual(queuedCheck, { status: 'unreachable' })
+  await assert.rejects(() => client.checkPhoto(good.id), err => err instanceof ImmichError && err.code === 'busy')
+  await assert.rejects(() => client.checkKey(), err => err instanceof ImmichError && err.code === 'busy')
   gate.resolve()
   await holding
 })
