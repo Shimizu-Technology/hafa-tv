@@ -3,7 +3,7 @@ import HafaTVPairing
 import HafaTVOperator
 
 enum HomeError: Error {
-    case usage, config, recordHome, apps, offline, child, journalBlocked, serviceRunning, tvOff, unfinishedAction
+    case usage, config, invalidProbePort, recordHome, apps, offline, child, journalBlocked, serviceRunning, tvOff, unfinishedAction
 }
 
 enum Command: Equatable {

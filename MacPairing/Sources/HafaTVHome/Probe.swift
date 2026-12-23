@@ -478,7 +478,7 @@ enum ProbePreflight {
 
     static func validateProbePort(_ port: Int?) throws -> Int {
         guard let port, (1024...65535).contains(port), !(8753...8756).contains(port) else {
-            throw HomeError.config
+            throw HomeError.invalidProbePort
         }
         return port
     }
@@ -506,14 +506,28 @@ private final class StdinCancelFlag: @unchecked Sendable {
 
 @MainActor
 final class InteractiveTerminal: ProbeTerminal {
+    private let inputFD: Int32
+    private let outputFD: Int32
+
+    init(inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDOUT_FILENO) {
+        self.inputFD = inputFD
+        self.outputFD = outputFD
+        signal(SIGPIPE, SIG_IGN)
+    }
+
     func write(_ text: String) {
-        FileHandle.standardOutput.write(Data(text.utf8))
+        writeFD(outputFD, text)
     }
 
     func readLine(prompt: String) async -> String? {
         if Task.isCancelled { return nil }
+        // Clear any typed-ahead input (extra Enters) on a real terminal before showing the prompt.
+        if isatty(inputFD) != 0 {
+            _ = tcflush(inputFD, TCIFLUSH)
+        }
         write(prompt)
         let cancelFlag = StdinCancelFlag()
+        let fd = inputFD
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let queue = DispatchQueue(label: "hafa-tv.probe.stdin")
@@ -524,7 +538,7 @@ final class InteractiveTerminal: ProbeTerminal {
                             continuation.resume(returning: nil)
                             return
                         }
-                        var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                         let ready = Darwin.poll(&pfd, 1, 50)
                         if ready < 0 {
                             if errno == EINTR { continue }
@@ -532,9 +546,13 @@ final class InteractiveTerminal: ProbeTerminal {
                             return
                         }
                         if ready == 0 { continue }
+                        if (pfd.revents & Int16(POLLERR | POLLNVAL)) != 0 {
+                            continuation.resume(returning: nil)
+                            return
+                        }
                         if (pfd.revents & Int16(POLLIN | POLLHUP)) != 0 {
                             var byte: UInt8 = 0
-                            let n = Darwin.read(STDIN_FILENO, &byte, 1)
+                            let n = Darwin.read(fd, &byte, 1)
                             if n <= 0 {
                                 if bytes.isEmpty {
                                     continuation.resume(returning: nil)
@@ -1218,6 +1236,7 @@ final class ProbeRunner {
     private let resumedFromExisting: Bool
     private let preSessionPhoneURL: String?
     private let renderQR: ((String) -> String?)?
+    private let resumeCommandPrefix: String
 
     private var record: ProbeRecord
     private var sessionStart: TimeInterval = 0
@@ -1230,6 +1249,7 @@ final class ProbeRunner {
     private var homeReturnFailures = 0
     private var lastOpenedStep5App: NativeApp?
     private var currentStepCode: String?
+    private var lastInterruptedStepCode: String?
     private var completedStep2InThisRun = false
 
     init(
@@ -1247,7 +1267,8 @@ final class ProbeRunner {
         initialRecord: ProbeRecord? = nil,
         startFromStepCode: String? = nil,
         preSessionPhoneURL: String? = nil,
-        renderQR: ((String) -> String?)? = nil
+        renderQR: ((String) -> String?)? = nil,
+        resumeCommandPrefix: String? = nil
     ) {
         self.tv = tv
         self.server = server
@@ -1264,6 +1285,7 @@ final class ProbeRunner {
         self.resumedFromExisting = initialRecord != nil
         self.preSessionPhoneURL = preSessionPhoneURL
         self.renderQR = renderQR
+        self.resumeCommandPrefix = resumeCommandPrefix ?? (rehearsal ? "hafa-tv-home probe --rehearse" : "hafa-tv-home probe")
         if var existing = initialRecord {
             existing.outcome = "inProgress"
             existing.finishedAt = nil
@@ -1438,8 +1460,8 @@ final class ProbeRunner {
                 if stopReason == nil { stopReason = "connectionLost" }
                 terminal.write("\n[!] TV connection lost while reading (after retries). Marking current step not proven and stopping safely.\n")
                 if let code = currentStepCode {
-                    terminal.write("    To resume from Step \(code) keeping this recording, run with:\n")
-                    terminal.write("    --resume \(recorder.fileURL.path) --from \(code)\n")
+                    terminal.write("    To resume from Step \(code) keeping this recording, paste:\n")
+                    terminal.write("    \(resumeCommandPrefix) --resume \(recorder.fileURL.path) --from \(code)\n")
                 }
             }
             return nil
@@ -1593,6 +1615,9 @@ final class ProbeRunner {
             }
             currentStepCode = entry.code
             await entry.run()
+            if Task.isCancelled || connectionLost || stopRequested || saveFailed {
+                lastInterruptedStepCode = entry.code
+            }
             currentStepCode = nil
             tv.setAutoReturnPaused(true)
             if server.isRunning { _ = await server.stop() }
@@ -1804,6 +1829,35 @@ final class ProbeRunner {
         saveNow()
     }
 
+    private func nextResumeStepCode() -> String? {
+        if let code = lastInterruptedStepCode ?? currentStepCode {
+            if let existing = record.steps.first(where: { $0.stepCode == code }), existing.status == "completed" {
+                return Self.orderedStepDefs.first(where: { def in
+                    record.steps.first(where: { $0.id == def.id })?.status != "completed"
+                })?.code ?? code
+            }
+            return code
+        }
+        return Self.orderedStepDefs.first(where: { def in
+            record.steps.first(where: { $0.id == def.id })?.status != "completed"
+        })?.code
+    }
+
+    private func askPersonSeesIfReplyLost(_ attempt: inout ProbeAttemptRecord) async {
+        guard !Task.isCancelled,
+              attempt.actionSent != nil,
+              attempt.personSees == nil,
+              (attempt.dispatchResult == "connectionLost" || attempt.dispatchResult == "uncertain") else { return }
+        terminal.write("  [!] The TV reply was lost after sending \(attempt.actionSent!) (the command may have reached the TV).\n")
+        if case .screen(let sees) = await askPersonSees(
+            context: "What does the person see on the TV now (after the lost reply)?",
+            allowAfterConnectionLoss: true
+        ) {
+            attempt.personSees = sees
+            attachPersonSees(sees, to: &attempt.readings)
+        }
+    }
+
     private func interruptedStatus() -> String {
         connectionLost ? "notProven" : "aborted"
     }
@@ -2011,6 +2065,7 @@ final class ProbeRunner {
         } catch {
             connectionLost = true
             if stopReason == nil { stopReason = "connectionLost" }
+            terminal.write("  [!] TV connection lost while sending recorded Vizio Home. Never retried.\n")
             return (.notSent("connectionLost"), nil, nil, nil, "connectionLost")
         }
         terminal.write("  Sent recorded Vizio Home: \(outcome.label)\(outcome.replyMs.map { " (\($0) ms)" } ?? "").\n")
@@ -2018,6 +2073,15 @@ final class ProbeRunner {
             connectionLost = true
             triggerImmediateStop(reason: "pairingRejected", message: "TV refused the pairing during Return.")
             return (outcome, nil, nil, nil, "pairingRejected")
+        }
+        if case .uncertain = outcome {
+            connectionLost = true
+            if stopReason == nil { stopReason = "connectionLost" }
+            return (outcome, nil, nil, nil, outcome.label)
+        }
+        if case .uncertain = outcome {
+            connectionLost = true
+            if stopReason == nil { stopReason = "connectionLost" }
         }
         guard case .acceptedByTV = outcome else {
             return (outcome, nil, nil, nil, outcome.label)
@@ -2510,6 +2574,7 @@ final class ProbeRunner {
                 attempt.screenObservations = obs
             }
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -2674,7 +2739,7 @@ final class ProbeRunner {
                     case .ok:
                         sentHome = true
                         let ret = await runReturnViaRecordedHome(pausedWaitSeconds: 0, readings: &readings, extraSends: &extraSends)
-                        dispatchLabel = ret.dispatch.label
+                        dispatchLabel = ret.note == "connectionLost" ? "connectionLost" : ret.dispatch.label
                         replyMs = ret.dispatch.replyMs
                         homeSeenMs = ret.homeSeenMs
                         pausedClean = ret.pausedClean
@@ -2696,6 +2761,7 @@ final class ProbeRunner {
                 extraSends: extraSends.isEmpty ? nil : extraSends
             )
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -2816,6 +2882,7 @@ final class ProbeRunner {
                     }
                 )
                 if connectionLost || Task.isCancelled || stopRequested {
+                    await askPersonSeesIfReplyLost(&attempt)
                     step.attempts.append(attempt)
                     step.status = interruptedStatus()
                     upsertStep(step); return
@@ -2934,6 +3001,10 @@ final class ProbeRunner {
                 homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: "pairingRejected"
             )
         }
+        if case .uncertain = outcome {
+            connectionLost = true
+            if stopReason == nil { stopReason = "connectionLost" }
+        }
         guard case .acceptedByTV = outcome else {
             return ProbeAttemptRecord(
                 attempt: attemptNo, subLabel: subLabel, startedAt: started, finishedAt: Self.isoNow(),
@@ -3037,7 +3108,7 @@ final class ProbeRunner {
                 appendReading(pre, to: &readings)
                 sentHome = true
                 let ret = await runReturnViaRecordedHome(pausedWaitSeconds: 0, readings: &readings, extraSends: &extraSends)
-                dispatchLabel = ret.dispatch.label
+                dispatchLabel = ret.note == "connectionLost" ? "connectionLost" : ret.dispatch.label
                 replyMs = ret.dispatch.replyMs
                 homeSeenMs = ret.homeSeenMs
                 liveMs = ret.liveMs
@@ -3055,6 +3126,7 @@ final class ProbeRunner {
                 note: note, extraSends: extraSends.isEmpty ? nil : extraSends
             )
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -3496,9 +3568,17 @@ final class ProbeRunner {
                         connectionLost = true
                         triggerImmediateStop(reason: "pairingRejected", message: "TV refused the pairing.")
                         note = "pairingRejected"
+                    } else if case .uncertain = outcome {
+                        connectionLost = true
+                        if stopReason == nil { stopReason = "connectionLost" }
+                        note = "uncertain"
                     }
                 } catch {
-                    connectionLost = true; note = "connectionLost"
+                    connectionLost = true
+                    if stopReason == nil { stopReason = "connectionLost" }
+                    dispatchLabel = "connectionLost"
+                    note = "connectionLost"
+                    terminal.write("  [!] TV connection lost while sending test page launch. Never retried.\n")
                 }
 
                 metrics = await server.stop()
@@ -3522,6 +3602,7 @@ final class ProbeRunner {
                 extraSends: extraSends.isEmpty ? nil : extraSends
             )
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -3641,7 +3722,7 @@ final class ProbeRunner {
                     appendReading(pre, to: &readings)
                     sentHome = true
                     let ret = await runReturnViaRecordedHome(pausedWaitSeconds: 0, readings: &readings, extraSends: &extraSends)
-                    dispatchLabel = ret.dispatch.label
+                    dispatchLabel = ret.note == "connectionLost" ? "connectionLost" : ret.dispatch.label
                     replyMs = ret.dispatch.replyMs
                     homeSeenMs = ret.homeSeenMs
                     liveMs = ret.liveMs
@@ -3659,6 +3740,7 @@ final class ProbeRunner {
                 note: note, extraSends: extraSends.isEmpty ? nil : extraSends
             )
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -3869,6 +3951,10 @@ final class ProbeRunner {
                                             }
                                         }
                                     }
+                                } else if case .uncertain = outcome {
+                                    connectionLost = true
+                                    if stopReason == nil { stopReason = "connectionLost" }
+                                    note = "uncertain"
                                 } else {
                                     note = "youtubeNeverOpened"
                                 }
@@ -3877,6 +3963,7 @@ final class ProbeRunner {
                                 if stopReason == nil { stopReason = "connectionLost" }
                                 dispatchLabel = "connectionLost"
                                 note = "connectionLost"
+                                terminal.write("  [!] TV connection lost while sending YouTube. Never retried.\n")
                             }
                         }
                     }
@@ -3895,6 +3982,7 @@ final class ProbeRunner {
                 okToSendMs: okToSendMs
             )
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -4030,9 +4118,17 @@ final class ProbeRunner {
                                     connectionLost = true
                                     triggerImmediateStop(reason: "pairingRejected", message: "TV refused the pairing.")
                                     note = "pairingRejected"
+                                } else if case .uncertain = outcome {
+                                    connectionLost = true
+                                    if stopReason == nil { stopReason = "connectionLost" }
+                                    note = "uncertain"
                                 }
                             } catch {
-                                connectionLost = true; note = "connectionLost"
+                                connectionLost = true
+                                if stopReason == nil { stopReason = "connectionLost" }
+                                dispatchLabel = "connectionLost"
+                                note = "connectionLost"
+                                terminal.write("  [!] TV connection lost while sending YouTube. Never retried.\n")
                             }
                         }
                     } else if !connectionLost && !Task.isCancelled && !stopRequested {
@@ -4052,6 +4148,7 @@ final class ProbeRunner {
                 firstPowerOnClass: firstPowerOnClass
             )
             if connectionLost || Task.isCancelled || stopRequested {
+                await askPersonSeesIfReplyLost(&attempt)
                 step.attempts.append(attempt)
                 step.status = interruptedStatus()
                 upsertStep(step); return
@@ -4211,9 +4308,17 @@ final class ProbeRunner {
                             connectionLost = true
                             triggerImmediateStop(reason: "pairingRejected", message: "TV refused the pairing.")
                             note = "pairingRejected"
+                        } else if case .uncertain = outcome {
+                            connectionLost = true
+                            if stopReason == nil { stopReason = "connectionLost" }
+                            note = "uncertain"
                         }
                     } catch {
-                        connectionLost = true; note = "connectionLost"
+                        connectionLost = true
+                        if stopReason == nil { stopReason = "connectionLost" }
+                        dispatchLabel = "connectionLost"
+                        note = "connectionLost"
+                        terminal.write("  [!] TV connection lost while sending Jellyfin direct. Never retried.\n")
                     }
                 }
                 var attempt = ProbeAttemptRecord(
@@ -4226,6 +4331,7 @@ final class ProbeRunner {
                     note: note, extraSends: extraSends.isEmpty ? nil : extraSends
                 )
                 if connectionLost || Task.isCancelled || stopRequested {
+                    await askPersonSeesIfReplyLost(&attempt)
                     step.attempts.append(attempt)
                     step.status = interruptedStatus()
                     upsertStep(step); return
@@ -4728,6 +4834,10 @@ final class ProbeRunner {
         terminal.write("  - Return from apps: \(summary.returnFromAppsOffered ? "pass" : "not proven/fail")\n")
         terminal.write("  - Return from Jellyfin: \(summary.returnFromJellyfinOffered ? "pass" : "not proven/fail")\n")
         terminal.write("  - Confirmation window: 10 s\n")
+        if record.outcome != "completed", let nextCode = nextResumeStepCode() {
+            terminal.write("\nTo resume from Step \(nextCode) keeping this recording, paste:\n")
+            terminal.write("  \(resumeCommandPrefix) --resume \(recorder.fileURL.path) --from \(nextCode)\n")
+        }
         if !rehearsal {
             terminal.write("\nReminder: reload the normal TV service now, check that Hafa TV returns by itself, and verify no test server or unfinished action remains.\n")
         }
@@ -5217,9 +5327,17 @@ enum ProbeCLI {
         }
     }
 
+    private static func shellArg(_ value: String) -> String {
+        if value.rangeOfCharacter(from: CharacterSet(charactersIn: " \t\"'\\$`!#&*()[]{}|;<>?")) == nil {
+            return value
+        }
+        return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     @MainActor
     static func runRehearsal(outDir: String?, resumeFile: String? = nil,
-                             fromStep: String? = nil, executableDir: URL) async throws {
+                             fromStep: String? = nil, executableDir: URL,
+                             executablePath: String? = nil) async throws {
         let fm = FileManager.default
         let scratch = fm.temporaryDirectory.appendingPathComponent("hafa-tv-rehearse-" + UUID().uuidString)
         try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -5294,7 +5412,8 @@ enum ProbeCLI {
             initialRecord: initialRecord,
             startFromStepCode: fromStep,
             preSessionPhoneURL: previewPhoneURL,
-            renderQR: { url in renderTerminalQR(nodePath: nodePath, qrScriptPath: qrScriptPath, url: url) }
+            renderQR: { url in renderTerminalQR(nodePath: nodePath, qrScriptPath: qrScriptPath, url: url) },
+            resumeCommandPrefix: "\(shellArg(executablePath ?? executableDir.appendingPathComponent("hafa-tv-home").path)) probe --rehearse"
         )
         defer { Task { await fakeTV.close() } }
         _ = try await runner.run()
@@ -5302,7 +5421,8 @@ enum ProbeCLI {
 
     @MainActor
     static func runLive(config: Configuration, outDir: String?,
-                        resumeFile: String? = nil, fromStep: String? = nil) async throws {
+                        resumeFile: String? = nil, fromStep: String? = nil,
+                        executablePath: String? = nil, configPath: String? = nil) async throws {
         let probePort = try ProbePreflight.validateProbePort(config.settings.probePort)
         guard ProbePreflight.isNormalServiceStopped() else { throw HomeError.serviceRunning }
         guard !Configuration.hasUnfinishedJournal(in: config.settings.stateDir) else { throw HomeError.unfinishedAction }
@@ -5355,7 +5475,14 @@ enum ProbeCLI {
                 initialRecord: initialRecord,
                 startFromStepCode: fromStep,
                 preSessionPhoneURL: phoneURL,
-                renderQR: { url in renderTerminalQR(nodePath: config.node, qrScriptPath: qrScriptPath, url: url) }
+                renderQR: { url in renderTerminalQR(nodePath: config.node, qrScriptPath: qrScriptPath, url: url) },
+                resumeCommandPrefix: {
+                    let bin = shellArg(executablePath ?? "hafa-tv-home")
+                    if let configPath {
+                        return "\(bin) --config \(shellArg(configPath)) probe"
+                    }
+                    return "\(bin) probe"
+                }()
             )
             _ = try await runner.run()
         } catch {

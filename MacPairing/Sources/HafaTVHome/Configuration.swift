@@ -113,6 +113,7 @@ struct Configuration: Sendable, PrivateValue {
     }
 
     func validate() throws {
+        _ = try ProbePreflight.validateProbePort(settings.probePort)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: node)
         process.currentDirectoryURL = assets
@@ -153,9 +154,23 @@ struct Configuration: Sendable, PrivateValue {
                                     homeOverride: homeOverride, probeURL: probeURL)
     }
 
-    /// True if the supervised recovery journal or Action.json in `stateDir` holds an
+    /// True if Turn.json, the supervised recovery journal, or Action.json in `stateDir` holds an
     /// unfinished, unreadable, or corrupt entry that must not be overwritten.
     static func hasUnfinishedJournal(in stateDir: String) -> Bool {
+        let turnFile = URL(fileURLWithPath: stateDir).appendingPathComponent("Turn.json")
+        var tInfo = stat()
+        if lstat(turnFile.path, &tInfo) == 0 {
+            guard (tInfo.st_mode & S_IFMT) == S_IFREG,
+                  let data = try? Data(contentsOf: turnFile),
+                  let decoded = TurnFile.decoded(from: data) else {
+                return true
+            }
+            if decoded.turn?.step == .sending {
+                return true
+            }
+        } else if errno != ENOENT {
+            return true
+        }
         let supervised = URL(fileURLWithPath: stateDir)
             .appendingPathComponent("Library/Application Support/Hafa TV/Supervised")
         for name in ["recovery.json", "recovery.previous"] {
