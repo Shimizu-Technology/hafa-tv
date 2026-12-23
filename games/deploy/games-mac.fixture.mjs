@@ -1,0 +1,220 @@
+// The control installer's pretend Mac, with the control service already installed
+// and the game service's account, folders, launchd job and ports added.
+import { spawn } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { FakeMac, ids, sharedGid } from '../../control/deploy/fake-mac.fixture.mjs'
+
+const repo = fileURLToPath(new URL('../../', import.meta.url))
+const tvJob = 'com.shimizu.hafa-tv-home'
+const controlJob = 'com.shimizu.hafa-control'
+export const gamesJob = 'com.shimizu.hafa-games'
+export const gamesGid = 371
+export const host = 'games.example.test'
+const address = '192.0.2.10'
+ids._hafagames = 370
+
+export class GamesMac extends FakeMac {
+  static async create(t) {
+    const mac = new GamesMac()
+    await mac.start()
+    t.after(() => mac.close())
+    return mac
+  }
+
+  async start() {
+    await super.start()
+    this.gamesCode = this.path('usr/local/lib/hafa-games')
+    this.gamesInstall = this.path('private/var/db/hafa-games-install')
+    this.tls = join(this.shared, 'games-tls')
+    this.link = join(this.shared, 'games-tv')
+    this.log = this.path('private/var/log/hafa-games.log')
+    this.plist = this.path(`Library/LaunchDaemons/${gamesJob}.plist`)
+    this.controlState = this.path('Library/Application Support/HafaControl')
+
+    // What the control service's installer left.
+    Object.assign(this.records, {
+      '/Groups/_hafashare': { PrimaryGroupID: String(sharedGid), GroupMembership: 'agent _hafacontrol' },
+      '/Users/_hafacontrol': { UniqueID: String(ids._hafacontrol), PrimaryGroupID: String(sharedGid) }
+    })
+    this.own(this.shared, 0, 0, 0o755)
+    this.own(this.install, 0, 0, 0o700)
+    this.own(this.controlState, ids._hafacontrol, sharedGid, 0o700)
+    this.own(join(this.shared, 'published'), ids._hafacontrol, sharedGid, 0o750)
+    for (const name of ['status', 'control-tls']) this.own(join(this.shared, name), ids.agent, sharedGid, 0o750)
+    this.put(join(this.controlState, 'control.sock'), ids._hafacontrol, sharedGid, 0o600)
+    this.put(join(this.shared, 'status/tv.sock'), ids.agent, sharedGid, 0o660)
+    this.put(join(this.shared, 'control-tls/identity.pem'), ids.agent, sharedGid, 0o640)
+    this.write(`Library/LaunchDaemons/${controlJob}.plist`, 'the control service')
+    this.bootstrap(controlJob)
+
+    this.jobs[gamesJob] = { loaded: false }
+    mkdirSync(this.gamesInstall, { mode: 0o700 })
+    this.configure()
+    this.sweep()
+  }
+
+  own(path, uid, gid, mode) {
+    if (!existsSync(path)) mkdirSync(path)
+    chmodSync(path, mode)
+    this.owners.set(this.key(path), { uid, gid })
+  }
+
+  put(path, uid, gid, mode, text = '') {
+    this.write(path, text, mode)
+    this.owners.set(this.key(path), { uid, gid })
+  }
+
+  configure(changes = {}) {
+    if (!this.gamesInstall) return super.configure(changes)
+    const settings = { GAMES_HOST: host, GAMES_INTERFACE: 'en0', GAMES_UID: ids._hafagames, GAMES_GID: gamesGid, ...changes }
+    this.write(join(this.gamesInstall, 'config'), '# settings\n' +
+      Object.entries(settings).filter(([, value]) => value !== undefined).map(pair => pair.join('=')).join('\n') + '\n', 0o600)
+  }
+
+  // A root-owned copy of the real game server. The last line says which version it is
+  // and what the pretend launchd sees it do: works, crashes, or stays silent.
+  release(version, { games = 'works' } = {}) {
+    super.release(version)
+    const dir = this.source
+    for (const name of readdirSync(repo)) {
+      if (/^[a-z-]+\.mjs$/.test(name)) this.write(join(dir, name), readFileSync(join(repo, name)))
+    }
+    cpSync(join(repo, 'games'), join(dir, 'games'), { recursive: true, filter: path => !/\.test\.mjs$/.test(path) })
+    this.walk(join(dir, 'games'), path => chmodSync(path, lstatSync(path).isDirectory() ? 0o755 : 0o644))
+    this.write(join(dir, 'games/room.test.mjs'), 'never installed')
+    this.write(join(dir, 'games/server.mjs'), readFileSync(join(repo, 'games/server.mjs'), 'utf8') + `\n// ${version} ${games}`)
+    this.sweep()
+  }
+
+  // What the certificate keeper leaves for the game server.
+  certificate({ name = host, uid = ids.agent, gid = gamesGid, mode = 0o640 } = {}) {
+    this.put(join(this.tls, 'identity.pem'), uid, gid, mode, 'certificate for ' + name)
+  }
+
+  // ---- Commands
+
+  answer(fields) {
+    const [phase, user, name, , ...args] = fields
+    if (phase === 'before' && name === 'node') {
+      if (user === 'root') this.problems.push('Root ran Node')
+      if (args.some(arg => arg.includes('validateTLS'))) {
+        const [code, tls, uid, gid, wanted] = args.slice(-5)
+        const problem = existsSync(join(code, 'lan-tls.mjs')) ? this.certificateProblem(user, tls, Number(uid), Number(gid), wanted) : 'no code'
+        return { code: problem ? 1 : 0, stream: 'err', text: problem ? problem + '\n' : '' }
+      }
+    }
+    return super.answer(fields)
+  }
+
+  certificateProblem(user, tls, uid, gid, name) {
+    const file = join(tls, 'identity.pem')
+    if (!existsSync(file) || !this.access(user, file, 'r')) return 'invalid-tls-file'
+    const owner = this.owner(file)
+    if (owner.uid !== uid || owner.gid !== gid || (lstatSync(file).mode & 0o777) !== 0o640) return 'invalid-tls-file'
+    return readFileSync(file, 'utf8') === 'certificate for ' + name ? '' : 'invalid-tls-pair'
+  }
+
+  halfDone(name, args, targets) {
+    if (name !== 'tar') return super.halfDone(name, args, targets)
+    cpSync(join(this.source, 'choice.mjs'), join(args[args.indexOf('-C') + 1], 'choice.mjs'))
+    return true
+  }
+
+  ipconfig() { return this.offline ? { code: 1 } : { text: address + '\n' } }
+
+  // ---- launchd, processes and ports
+
+  launchctl(args) {
+    const label = args[0] === 'bootstrap' ? args.at(-1).split('/').at(-1).replace('.plist', '') : args[1].replace('system/', '')
+    if (label !== gamesJob) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
+    const reply = super.launchctl(args)
+    if (args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tactive count = 1\n\tpid = 904\n\tstate = running\n'
+    return reply
+  }
+
+  bootstrap(label) {
+    if (label === controlJob) this.jobs[label] = { loaded: true, running: true, mode: 'network' }
+    else if (label !== gamesJob) super.bootstrap(label)
+    else {
+      const job = this.jobs[label] = { loaded: true }
+      const plist = readFileSync(this.plist, 'utf8')
+      job.env = Object.fromEntries([...plist.matchAll(/<key>(\w+)<\/key><string>([^<]*)<\/string>/g)].map(match => match.slice(1)))
+      const server = join(this.gamesCode, 'games/server.mjs')
+      if (!existsSync(server)) return
+      const [version, does] = readFileSync(server, 'utf8').split('// ').at(-1).split(' ')
+      const { HAFA_GAMES_TLS: tls, HAFA_GAMES_TLS_UID: uid, HAFA_GAMES_TLS_GID: gid, HAFA_GAMES_NAME: name } = job.env
+      if (does === 'crashes' || this.certificateProblem(job.env.UserName, tls, Number(uid), Number(gid), name)) return
+      Object.assign(job, { version, running: true, ready: does === 'works' ? this.clock + 2 : Infinity })
+    }
+  }
+
+  playing() { const job = this.jobs[gamesJob]; return job.running && this.clock >= job.ready ? job.version : null }
+
+  processes() { // Its base class asks only about the other two jobs.
+    const list = super.processes()
+    if (this.jobs[gamesJob]?.running) list.push([904, `${this.path('opt/homebrew/bin/node')} ${this.gamesCode}/games/server.mjs`])
+    return list
+  }
+
+  pgrep([, uid, , pattern]) { return Number(uid) === ids._hafagames ? super.pgrep([, pattern]) : { code: 2 } }
+
+  lsof(args) {
+    const after = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined
+    const wanted = args.filter(arg => arg.startsWith('-iTCP')).map(arg => arg.match(/^-iTCP(?:@([\d.]+))?:(\d+)$/).slice(1))
+    const listening = this.playing() ? [[904, ids._hafagames, address, 8756], [904, ids._hafagames, address, 8757]] : []
+    if (this.party) listening.push([950, ids.agent, address, 8756])
+    const found = listening.filter(([pid, uid, at, port]) => wanted.some(([where, number]) => Number(number) === port && (!where || where === at)) &&
+      (!after('-p') || Number(after('-p')) === pid) && after('-u') !== '^' + uid)
+    return { code: found.length ? 0 : 1, text: found.map(([pid]) => pid + '\n').join('') }
+  }
+
+  reboot() {
+    const installed = existsSync(this.plist)
+    this.stopNow(gamesJob)
+    if (installed) this.bootstrap(gamesJob)
+    super.reboot()
+  }
+
+  // ---- Running the installer
+
+  async run(step, { dry, stopAt = 0, how } = {}) {
+    Object.assign(this, { changes: 0, calls: [], stopAt, how, killed: false })
+    const others = () => [this.jobs[tvJob], this.jobs[controlJob], ...[this.lib, this.photos, this.controlState,
+      ...['status', 'control-tls', 'published'].map(name => join(this.shared, name))].map(path => {
+      if (!existsSync(path)) return 'missing'
+      const { uid, gid } = this.owner(path)
+      return [this.key(path), uid, gid, lstatSync(path).mode].join(' ')
+    })]
+    const before = others()
+    const script = join(this.source, 'games/deploy/install-games.sh')
+    const child = this.child = spawn('/bin/bash', [script, step, ...(dry ? ['--dry-run'] : [])], {
+      detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { HAFA_TEST_ROOT: this.given, HOME: '/', PATH: '/nowhere', BASH_ENV: this.path('fakes/functions') }
+    })
+    let text = ''
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { text += chunk })
+    const code = await new Promise(resolve => child.on('close', (code, signal) => resolve(code ?? signal)))
+    this.sweep()
+    if (others().some((value, i) => value !== before[i])) this.problems.push(`'${step}' touched the TV service or the control service`)
+    return { code, text, changes: this.changes }
+  }
+
+  picture() {
+    const { loaded, running, version } = this.jobs[gamesJob]
+    return super.picture() + JSON.stringify({ loaded, running, version })
+  }
+
+  save() {
+    const base = super.save(), { loaded } = this.jobs[gamesJob]
+    return {
+      remove: base.remove,
+      restore: () => {
+        this.jobs[gamesJob] = { loaded: false }
+        base.restore()
+        if (loaded) this.bootstrap(gamesJob)
+        this.settle()
+      }
+    }
+  }
+}

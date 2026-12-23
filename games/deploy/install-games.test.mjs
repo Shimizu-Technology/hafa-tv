@@ -1,0 +1,509 @@
+import test, { describe } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
+  symlinkSync, unlinkSync, writeFileSync
+} from 'node:fs'
+import { request } from 'node:https'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { GamesMac, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
+
+const script = fileURLToPath(new URL('./install-games.sh', import.meta.url))
+const base = { concurrency: 4, timeout: 900_000 }
+
+async function works(mac, step, options) {
+  const result = await mac.run(step, options)
+  assert.equal(result.code, 0, `${step}:\n${result.text}`)
+  assert.deepEqual(mac.problems, [])
+  return result
+}
+
+// The whole Mac is as it was, or as another run left it. Says only what differs.
+function same(now, wanted, note) {
+  const [a, b] = [now.split('\n'), wanted.split('\n')]
+  assert.deepEqual([...a.filter(line => !b.includes(line)), '---', ...b.filter(line => !a.includes(line))].slice(0, 20), ['---'], note)
+}
+
+// The step has to fail, and for the reason the test is about.
+async function fails(mac, step, reason) {
+  const result = await mac.run(step)
+  assert.notEqual(result.code, 0, `${step} should have failed:\n${result.text}`)
+  assert.match(result.text, reason)
+  assert.deepEqual(mac.problems, [])
+  return result
+}
+
+// A Mac with these steps done. The keeper writes the certificate once the folder exists.
+async function installed(t, ...steps) {
+  const mac = await GamesMac.create(t)
+  await does(mac, ...steps)
+  return mac
+}
+async function does(mac, ...steps) {
+  for (const step of steps) {
+    await works(mac, step)
+    if (step === 'folders') mac.certificate()
+  }
+}
+const running = ['account', 'folders', 'code', 'start']
+
+describe('the installer, end to end', base, () => {
+  test('every step runs twice, and a dry run changes nothing', async t => {
+    const mac = await GamesMac.create(t)
+    const twice = async (step, version) => {
+      const before = mac.picture()
+      const plan = await works(mac, step, { dry: true })
+      assert.match(plan.text, /Dry run of '\w+'. Nothing was changed/)
+      if (step !== 'verify') assert.match(plan.text, /^\+ /m)
+      same(mac.picture(), before, step + ' --dry-run')
+      assert.equal(plan.changes, 0)
+      await works(mac, step)
+      const after = mac.picture()
+      await works(mac, step)
+      same(mac.picture(), after, step + ' twice')
+      mac.settle()
+      assert.equal(mac.playing(), version, step)
+    }
+    await twice('account', null)
+    await twice('folders', null)
+    mac.certificate()
+    await twice('code', null)
+    await twice('start', 'one')
+    await twice('verify', 'one')
+    mac.release('two')
+    await twice('code', 'one')
+    await twice('start', 'two')
+    await twice('verify', 'two')
+    await twice('rollback', 'one')
+  })
+
+  test('the launchd job has every setting the server reads', async t => {
+    const mac = await installed(t, ...running)
+    const { env } = mac.jobs[gamesJob]
+    assert.deepEqual(env, {
+      Label: gamesJob, UserName: '_hafagames', PATH: '/usr/bin:/bin', StandardOutPath: '/dev/null', StandardErrorPath: mac.log,
+      HAFA_GAMES_SCREEN: 'tv', HAFA_GAMES_NAME: host, HAFA_GAMES_INTERFACE: 'en0', HAFA_GAMES_TLS: mac.tls,
+      HAFA_GAMES_TLS_UID: '501', HAFA_GAMES_TLS_GID: '371', HAFA_GAMES_SOCKET: mac.link + '/games.sock'
+    })
+    const { configFromEnv } = await import('../server.mjs')
+    const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined)
+    assert.deepEqual(missing, [], 'every setting of the server is given')
+  })
+})
+
+describe('settings and accounts', base, () => {
+  test('refuses to run without sudo, or with an unknown step or option', () => {
+    const run = (args, env = {}) => spawnSync('/bin/bash', [script, ...args], { env, encoding: 'utf8' })
+    if (process.getuid() !== 0) {
+      assert.match(run(['account']).stderr, /Run this with sudo/)
+      assert.match(run(['account'], { HAFA_TEST_ROOT: '/usr' }).stderr, /no fake commands/)
+    } else assert.match(run(['account'], { HAFA_TEST_ROOT: '/usr' }).stderr, /is for tests/)
+  })
+
+  test('refuses bad settings before changing anything', async t => {
+    const mac = await GamesMac.create(t)
+    for (const [changes, reason] of [
+      [{ GAMES_HOST: undefined }, /GAMES_HOST is missing or wrong/],
+      [{ GAMES_HOST: 'a|b.test' }, /GAMES_HOST is missing or wrong/],
+      [{ GAMES_HOST: 'a'.repeat(39) + '.test' }, /too long for the QR code/],
+      [{ GAMES_INTERFACE: 'en0 ' }, /GAMES_INTERFACE is missing or wrong/],
+      [{ GAMES_UID: 'auto' }, /GAMES_UID is missing or wrong/],
+      [{ GAMES_GID: '501' }, /GAMES_GID is missing or wrong/],
+      [{ CONTROL_UID: '360' }, /unknown setting: CONTROL_UID/]
+    ]) {
+      mac.configure(changes)
+      await fails(mac, 'account', reason)
+    }
+    mac.configure()
+    const config = join(mac.gamesInstall, 'config')
+    chmodSync(config, 0o644)
+    await fails(mac, 'account', /mode 0600/)
+    unlinkSync(config)
+    await fails(mac, 'account', /config is missing/)
+    assert.ok(!mac.records['/Users/_hafagames'])
+  })
+
+  test('makes a hidden account and a group of exactly two', async t => {
+    const mac = await installed(t, 'account')
+    assert.deepEqual(mac.records['/Users/_hafagames'], {
+      UniqueID: '370', PrimaryGroupID: '371', Password: '*', UserShell: '/usr/bin/false',
+      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV games'
+    })
+    const group = mac.records['/Groups/_hafagameshare']
+    assert.equal(group.GroupMembership, 'agent _hafagames')
+    assert.equal(mac.records['/Groups/_hafashare'].GroupMembership, 'agent _hafacontrol', 'the photo group is unchanged')
+    group.GroupMembership += ' guest'
+    await fails(mac, 'account', /should hold exactly/)
+    await fails(mac, 'folders', /should hold exactly/)
+    group.GroupMembership = 'agent _hafagames'
+    group.NestedGroups = 'ABCD-1234'
+    await fails(mac, 'account', /should hold no other group/)
+  })
+
+  test('refuses a taken ID and an account with other settings', async t => {
+    const mac = await GamesMac.create(t)
+    for (const [path, record, reason] of [
+      ['/Users/_other', { UniqueID: '370' }, /UniqueID 370 already belongs to _other/],
+      ['/Groups/_other', { PrimaryGroupID: '371' }, /PrimaryGroupID 371 already belongs to _other/],
+      ['/Users/_other', { PrimaryGroupID: '371' }, /PrimaryGroupID 371 already belongs to _other/],
+      ['/Users/_hafagames', { UniqueID: '370', UserShell: '/bin/zsh' }, /already has UserShell '\/bin\/zsh'/]
+    ]) {
+      mac.records[path] = record
+      await fails(mac, 'account', reason)
+      assert.equal(mac.changes, 0)
+      delete mac.records[path]
+    }
+  })
+})
+
+describe('folders and access', base, () => {
+  test('refuses a link where a folder should be, and folders others can change', async t => {
+    const mac = await installed(t, 'account')
+    for (const path of [mac.tls, mac.link, mac.log]) {
+      symlinkSync(mac.state, path)
+      mac.sweep()
+      await fails(mac, 'folders', /is a link/)
+      unlinkSync(path)
+    }
+    chmodSync(mac.shared, 0o775)
+    await fails(mac, 'folders', /HafaTVShared is '0 0 775 Directory'/)
+    chmodSync(mac.shared, 0o755)
+    chmodSync(dirname(mac.shared), 0o775)
+    await fails(mac, 'folders', /Only root may own or change .*Application Support/)
+    chmodSync(dirname(mac.shared), 0o755)
+    renameSync(mac.shared, mac.shared + '-away')
+    await fails(mac, 'folders', /HafaTVShared is missing\. The control service's installer makes it/)
+    renameSync(mac.shared + '-away', mac.shared)
+    await works(mac, 'folders')
+    for (const path of [mac.tls, mac.link]) {
+      assert.deepEqual(mac.owner(path), { uid: 501, gid: gamesGid })
+      assert.equal(lstatSync(path).mode & 0o7777, 0o750)
+    }
+  })
+
+  test('removes access rules from its folders, and refuses to start with any', async t => {
+    const mac = await installed(t, ...running)
+    for (const path of [mac.tls, mac.link]) {
+      mac.acls.set(mac.key(path), ['0: user:_hafacontrol allow list,search'])
+      await fails(mac, 'verify', /has access rules/)
+      await fails(mac, 'start', /has access rules/)
+      await works(mac, 'folders')
+      await works(mac, 'verify')
+    }
+    mac.acls.set(mac.key(join(mac.gamesCode, 'choice.mjs')), ['0: user:agent allow write'])
+    await fails(mac, 'start', /access rule that allows access/)
+  })
+
+  test('verify notices access that is too wide or too narrow', async t => {
+    const mac = await installed(t, ...running)
+    assert.match((await works(mac, 'verify')).text, /Not there yet, so not checked: .*games-tv\/games\.sock/)
+    mac.put(join(mac.link, 'games.sock'), 501, gamesGid, 0o660)
+    assert.doesNotMatch((await works(mac, 'verify')).text, /Not there yet/)
+    for (const [path, wrong, reason] of [
+      [mac.controlState, 0o755, /_hafagames must not have access to .*HafaControl/],
+      [join(mac.shared, 'published'), 0o755, /_hafagames must not have access to .*published/],
+      [join(mac.shared, 'status'), 0o755, /_hafagames must not have access to .*status/],
+      [join(mac.shared, 'control-tls'), 0o751, /_hafagames must not have access to .*control-tls/],
+      [mac.lib, 0o755, /_hafagames must not have access to .*lib\/hafa-tv-home/],
+      [mac.state, 0o711, /_hafagames must not have access to .*share\/hafa-tv-home/],
+      [mac.install, 0o711, /_hafagames must not have access to .*hafa-control-install/],
+      [mac.gamesInstall, 0o755, /_hafagames must not have access to .*hafa-games-install/],
+      [mac.tls, 0o755, /games-tls is '501 371 755/],
+      [mac.link, 0o770, /games-tv is '501 371 770/],
+      [mac.log, 0o644, /hafa-games\.log is wrong/],
+      [join(mac.gamesCode, 'games/server.mjs'), 0o666, /Only root may own or change the files/],
+      [join(mac.gamesCode, 'games/server.mjs'), 0o600, /_hafagames should have access/]
+    ]) {
+      const right = lstatSync(path).mode & 0o777
+      chmodSync(path, wrong)
+      await fails(mac, 'verify', reason)
+      chmodSync(path, right)
+    }
+    // In the photo group, or the other way round, one service could reach into the other's folders.
+    mac.records['/Groups/_hafashare'].GroupMembership += ' _hafagames'
+    await fails(mac, 'verify', /_hafagames must not have access to .*published/)
+    mac.records['/Groups/_hafashare'].GroupMembership = 'agent _hafacontrol'
+    mac.records['/Groups/_hafagameshare'].GroupMembership += ' _hafacontrol'
+    await fails(mac, 'verify', /should hold exactly/)
+    mac.records['/Groups/_hafagameshare'].GroupMembership = 'agent _hafagames'
+    await works(mac, 'verify')
+    // The two walls the owner and mode checks can't see: another way into the group.
+    const groups = mac.groups
+    mac.groups = user => [...groups.call(mac, user), ...(user === '_hafacontrol' ? [gamesGid] : [])]
+    await fails(mac, 'verify', /_hafacontrol must not have access to .*games-tls/)
+    mac.groups = groups
+  })
+
+  test("verify doesn't pass when it couldn't look", async t => {
+    const mac = await installed(t, ...running)
+    const control = mac.records['/Users/_hafacontrol']
+    delete mac.records['/Users/_hafacontrol']
+    await fails(mac, 'verify', /_hafacontrol should have access to .*HafaTVShared/)
+    mac.records['/Users/_hafacontrol'] = control
+    renameSync(join(mac.shared, 'published'), join(mac.shared, 'moved'))
+    await fails(mac, 'verify', /published is missing, so there's no telling/)
+  })
+})
+
+describe('versions', base, () => {
+  test('installs what the server imports, and nothing else', async t => {
+    const mac = await installed(t, 'account', 'folders')
+    // Parts added later, without a change to the installer.
+    const edit = (name, text) => mac.write(join(mac.source, name), readFileSync(join(mac.source, name), 'utf8') + text)
+    edit('games/room.mjs', "\nexport * from './later-part.mjs'\n")
+    mac.write(join(mac.source, 'games/later-part.mjs'), 'import "../later-shared.mjs"\nexport const later = 1')
+    mac.write(join(mac.source, 'later-shared.mjs'), '')
+    edit('games/content.mjs', "\nexport const DEFAULT_SOUND_DIR = path.join(MODULE_DIR, 'sounds')\n")
+    mac.write(join(mac.source, 'games/sounds/tick.wav'), 'tick')
+    mac.sweep()
+    await works(mac, 'code')
+    const files = []
+    mac.walk(mac.gamesCode, path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 1)))
+    const inside = folder => files.filter(name => name.startsWith(folder + '/')).map(name => name.slice(folder.length + 1)).sort()
+    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'lan-tls.mjs', 'later-shared.mjs'])
+    for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
+      assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
+    }
+    assert.deepEqual(inside('games/deploy'), [gamesJob + '.plist.tmpl'])
+    assert.ok(files.includes('games/later-part.mjs'))
+    assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), [])
+  })
+
+  test('installs only from a complete release that root alone can change', async t => {
+    const mac = await installed(t, ...running)
+    const refused = async (change, reason) => {
+      mac.release('two')
+      change(mac.source)
+      mac.sweep()
+      await fails(mac, 'code', reason)
+      assert.match(readFileSync(join(mac.gamesCode, 'games/server.mjs'), 'utf8'), /one works$/, 'the installed version stays')
+      assert.ok(!existsSync(mac.gamesCode + '.previous'))
+    }
+    await refused(dir => chmodSync(join(dir, 'games/public/app.js'), 0o664), /Only root may own or change the files/)
+    await refused(dir => mac.owners.set(mac.key(dir), { uid: 501, gid: 20 }), /Only root may own or change/)
+    await refused(dir => unlinkSync(join(dir, 'games/scoring.mjs')), /scoring\.mjs is missing/)
+    await refused(dir => mac.write(join(dir, 'games/scoring.mjs'), "import '../../../outside.mjs'"), /outside the release/)
+    // Nothing in the text says these are needed, so only loading everything finds out.
+    await refused(dir => unlinkSync(join(dir, 'games/public/app.js')), /app\.js[^]*doesn't load/)
+    await refused(dir => mac.write(join(dir, 'destination.mjs'), readFileSync(join(dir, 'destination.mjs'), 'utf8') + "\nawait import('./' + 'hidden.mjs')"), /hidden\.mjs[^]*doesn't load/)
+    await refused(dir => mac.write(join(dir, 'games/packs/broken.json'), '{'), /word pack is damaged/)
+    assert.equal(mac.playing(), 'one')
+  })
+
+  test('keeps only a version that has worked, however many broken ones follow', async t => {
+    const mac = await installed(t, ...running)
+    for (const games of ['crashes', 'silent']) {
+      mac.release(games, { games })
+      await works(mac, 'code')
+      const { text } = await fails(mac, 'start', /didn't open its port\. See why: sudo tail/)
+      assert.match(text, /The TV and the control page aren't affected[^]*sudo \S+ start[^]*sudo \S+ rollback/)
+      mac.settle()
+      assert.equal(mac.playing(), null)
+    }
+    await works(mac, 'rollback')
+    mac.settle()
+    assert.equal(mac.playing(), 'one')
+    assert.match((await works(mac, 'rollback')).text, /no earlier version/)
+    assert.equal(mac.playing(), 'one')
+    // Forward again. The same release twice doesn't push the good one out.
+    mac.release('two')
+    await does(mac, 'code', 'start')
+    assert.match((await works(mac, 'code')).text, /already installed/)
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'one')
+  })
+
+  test('a swap that stopped between its two renames is finished by code or rollback', async t => {
+    const mac = await installed(t, ...running)
+    renameSync(mac.gamesCode, mac.gamesCode + '.previous')
+    const parent = dirname(mac.gamesCode)
+    chmodSync(parent, 0o775)
+    for (const step of ['code', 'rollback']) {
+      await fails(mac, step, /Only root may own or change .*usr\/local\/lib/)
+      assert.equal(mac.changes, 0, 'nothing moves in a folder that others can change')
+    }
+    chmodSync(parent, 0o755)
+    await fails(mac, 'start', /isn't installed\. Run 'code', or 'rollback'/)
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'one')
+  })
+})
+
+describe('starting', base, () => {
+  test('never starts, or stops, without a good certificate copy', async t => {
+    const mac = await installed(t, ...running)
+    const file = join(mac.tls, 'identity.pem')
+    const refused = async () => {
+      await fails(mac, 'start', /no good certificate copy/)
+      assert.ok(!mac.calls.some(call => call.name === 'launchctl'), 'launchd was not asked for anything')
+      assert.equal(mac.playing(), 'one')
+    }
+    for (const wrong of [{ name: 'other.example.test' }, { mode: 0o644 }, { uid: 0 }, { gid: 361 }]) {
+      mac.certificate(wrong)
+      await refused()
+    }
+    rmSync(file)
+    await refused()
+    // Straight after an install, too.
+    const fresh = await installed(t, 'account', 'folders', 'code')
+    rmSync(join(fresh.tls, 'identity.pem'))
+    await fails(fresh, 'start', /no good certificate copy/)
+    assert.ok(!existsSync(fresh.plist), 'nothing is left for launchd to start')
+    fresh.certificate()
+    await works(fresh, 'start')
+  })
+
+  test('leaves a program on its ports alone, and needs an address', async t => {
+    const mac = await installed(t, 'account', 'folders', 'code')
+    mac.party = true
+    await fails(mac, 'start', /Another program uses port 8756 or 8757 \(process 950\)/)
+    assert.equal(mac.changes, 0)
+    mac.party = false
+    mac.offline = true
+    await fails(mac, 'start', /en0 has no address/)
+    mac.offline = false
+    await works(mac, 'start')
+  })
+
+  test('waits for a slow stop, and says so when it never stops', async t => {
+    const mac = await installed(t, ...running)
+    mac.stopSeconds = 1000
+    await fails(mac, 'start', /still running after 45 seconds[^]*isn't running normally/)
+    mac.stopSeconds = 40
+    mac.jobs[gamesJob].stopping = undefined
+    await works(mac, 'start')
+    assert.equal(mac.playing(), 'one')
+  })
+})
+
+// Stops the installer dead at every change it makes, and restarts the Mac. Running the
+// step again must end exactly where an undisturbed run ends.
+describe('killed at any point, then run again', base, () => {
+  for (const { step, setup, version } of [
+    { step: 'account', setup: async () => {}, version: null },
+    { step: 'folders', setup: mac => does(mac, 'account'), version: null },
+    { step: 'code', setup: mac => does(mac, 'account', 'folders'), version: null },
+    { step: 'start', setup: mac => does(mac, 'account', 'folders', 'code'), version: 'one' },
+    { step: 'code', version: 'two', setup: async mac => {
+      await does(mac, ...running)
+      mac.release('two')
+      await does(mac, 'code', 'start')
+      mac.release('three')
+    } },
+    { step: 'start', version: 'two', setup: async mac => { await does(mac, ...running); mac.release('two'); await does(mac, 'code') } },
+    { step: 'rollback', version: 'one', setup: async mac => { await does(mac, ...running); mac.release('two'); await does(mac, 'code', 'start') } },
+    { step: 'rollback', version: 'one', setup: async mac => { await does(mac, ...running); mac.release('two', { games: 'crashes' }); await does(mac, 'code') } }
+  ]) test(`${step}, ending with ${version ?? 'nothing'} running`, async t => {
+    const mac = await GamesMac.create(t)
+    await setup(mac)
+    const start = mac.save()
+    t.after(start.remove)
+    await works(mac, step)
+    mac.reboot()
+    const wanted = mac.picture()
+    let stopAt = 1
+    for (; ; stopAt++) {
+      start.restore()
+      const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+      if (code === 0) break
+      const note = `(killed at change ${stopAt} of ${step})`
+      assert.equal(code, 'SIGKILL', note)
+      mac.reboot()
+      await works(mac, step)
+      if (step === 'folders') assert.ok(existsSync(mac.link))
+      mac.reboot()
+      same(mac.picture(), wanted, note)
+      // Whatever a killed 'code' or 'start' left, 'rollback' ends with a version that works.
+      if (version && step !== 'rollback') {
+        start.restore()
+        await mac.run(step, { stopAt, how: 'SIGKILL' })
+        mac.reboot()
+        await works(mac, 'rollback')
+        assert.ok(mac.playing(), 'after a rollback ' + note)
+      }
+    }
+    assert.ok(stopAt > 4 && stopAt < 40, `${stopAt} points`)
+  })
+
+  test('a failed command always says what to do next', async t => {
+    const mac = await installed(t, ...running)
+    const start = mac.save()
+    t.after(start.remove)
+    for (const how of ['fail', 'SIGTERM']) {
+      for (let stopAt = 1; ; stopAt++) {
+        start.restore()
+        const { code, text, changes } = await mac.run('start', { stopAt, how })
+        if (changes < stopAt) break
+        if (code === 0) continue
+        if (how === 'fail') assert.match(text, /Stopped: /)
+        mac.settle()
+        if (!mac.playing()) assert.match(text, /isn't running normally[^]*sudo \S+ start[^]*sudo \S+ rollback/, `${how} at ${stopAt}:\n${text}`)
+      }
+    }
+  })
+})
+
+// ---- The parts of the pretend Mac that stand in for the real server, checked against it.
+
+function identity(t, names, { days = 2 } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hafa-games-tls-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const make = name => {
+    writeFileSync(join(dir, 'openssl.cnf'), `[req]\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\n[ext]\nsubjectAltName=DNS:${name}\n`)
+    execFileSync('openssl', ['req', '-config', join(dir, 'openssl.cnf'), '-new', '-newkey', 'rsa:2048', '-nodes', '-x509', '-days', String(days),
+      '-subj', '/CN=' + name, '-out', join(dir, 'crt'), '-keyout', join(dir, 'key')], { stdio: 'ignore' })
+    const tls = join(dir, name)
+    mkdirSync(tls)
+    chmodSync(tls, 0o750)
+    writeFileSync(join(tls, 'identity.pem'), readFileSync(join(dir, 'crt'), 'utf8') + readFileSync(join(dir, 'key'), 'utf8'))
+    chmodSync(join(tls, 'identity.pem'), 0o640)
+    return tls
+  }
+  return names.map(make)
+}
+
+test("the certificate check uses the real server's rules", t => {
+  const [good, other] = identity(t, [host, 'other.example.test'])
+  const code = readFileSync(script, 'utf8').match(/^CHECK_CERTIFICATE='([^']+)'/m)[1]
+  const repo = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')
+  const { gid } = lstatSync(good)
+  const check = (tls, { uid = process.getuid(), group = gid } = {}) => {
+    const { status, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', code, repo, tls, String(uid), String(group), host], { encoding: 'utf8' })
+    return status === 0 ? 'good' : stderr.trim()
+  }
+  assert.equal(check(good), 'good')
+  assert.equal(check(other), 'invalid-tls-pair')
+  assert.equal(check(good, { uid: process.getuid() + 1 }), 'invalid-tls-directory')
+  assert.equal(check(good, { group: gid + 1 }), 'invalid-tls-directory')
+  chmodSync(join(good, 'identity.pem'), 0o644)
+  assert.equal(check(good), 'invalid-tls-file')
+  rmSync(join(good, 'identity.pem'))
+  assert.equal(check(good), 'invalid-tls-file')
+})
+
+test("the installed copy runs, and closes connections from the Mac's own address", async t => {
+  const mac = await installed(t, ...running)
+  const [tls] = identity(t, [host])
+  const { startGames, configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
+  const { uid, gid } = lstatSync(tls)
+  const config = { ...configFromEnv(mac.jobs[gamesJob].env), tlsDirectory: tls, tlsUid: uid, tlsGid: gid, guestPort: 0, screenPort: 0 }
+  const address = () => ({ address: '127.0.0.1', netmask: '255.0.0.0' })
+  const get = (port, path = '/') => new Promise(resolve => {
+    request({ host: '127.0.0.1', port, path, headers: { host: `${host}:${port}` }, servername: host, rejectUnauthorized: false, agent: false }, response => {
+      const names = response.socket.getPeerCertificate().subjectaltname
+      response.resume().on('end', () => resolve({ status: response.statusCode, names }))
+    }).on('error', error => resolve({ error: error.code })).end()
+  })
+  const open = await startGames(config, { address, allowedPeer: () => true })
+  try {
+    assert.deepEqual(await get(open.guestPort), { status: 200, names: 'DNS:' + host })
+    assert.equal((await get(open.guestPort, '/art/dog.svg')).status, 200)
+    assert.equal((await get(open.screenPort)).status, 404, 'no attempt, so no game screen')
+  } finally { await open.close() }
+  // Why 'start' looks at the port's owner instead of asking for a page.
+  const walled = await startGames(config, { address })
+  try { assert.ok((await get(walled.guestPort)).error, 'closed before the TLS handshake') } finally { await walled.close() }
+})
