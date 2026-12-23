@@ -120,7 +120,7 @@ function createFakeClock(initialMs = BASE_TIME) {
 }
 
 async function createHarness(t, opts = {}) {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'hafa-review-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hafa-review-')))
   const stateDir = join(dir, 'state')
   const publishedDir = join(dir, 'published')
   mkdirSync(stateDir, { mode: 0o700 })

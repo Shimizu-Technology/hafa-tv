@@ -168,6 +168,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       function action(label, handle) {
         const control = button(label, event => handle(event.currentTarget))
         control.dataset.uploadRow = row.id + label
+        control.dataset.control = 'upload:' + label + ':' + row.id
         control.setAttribute('aria-label', label + ' · ' + title)
         item.append(control)
         if (control.dataset.uploadRow === active) queueMicrotask(() => control.focus({ preventScroll: true }))

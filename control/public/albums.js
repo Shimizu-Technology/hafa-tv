@@ -533,20 +533,30 @@ export function albumsScreen({
     view.refreshing = true
     try {
       const fresh = await api('/api/photos')
-      if (!view.active || view.sequence !== seq) return { ok: false, stale: true }
-      if (!applyLibraryData(fresh)) return { ok: false, stale: false }
-      return { ok: true, stale: false }
+      if (!view.active) return { ok: false, stopped: true }
+      if (view.sequence !== seq) return { ok: false, stale: true }
+      if (!applyLibraryData(fresh)) return { ok: false, stopped: true }
+      return { ok: true }
     } catch (error) {
-      if (!view.active) return { ok: false, stale: true }
+      if (!view.active) return { ok: false, stopped: true }
       if (error.message === 'access-denied') {
         await onAccessLost()
-        return { ok: false, stale: true }
+        return { ok: false, stopped: true }
       }
+      if (view.sequence !== seq) return { ok: false, stale: true }
       view.offline = true
-      return { ok: false, stale: false, offline: true }
+      return { ok: false, offline: true }
     } finally {
       if (view.sequence === seq) view.refreshing = false
     }
+  }
+
+  async function readFreshLibraryWithRetry(maxAttempts = 3) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const res = await readFreshLibrary()
+      if (res.ok || res.stopped || res.offline) return res
+    }
+    return { ok: false, stale: true }
   }
 
   async function applyChoice(opener) {
@@ -1351,8 +1361,9 @@ export function albumsScreen({
     }
 
     async function reconcileLostBatch(batch) {
-      const res = await readFreshLibrary()
-      if (!res.ok) return res.offline ? 'offline' : 'stopped'
+      const res = await readFreshLibraryWithRetry()
+      if (res.stopped) return 'stopped'
+      if (!res.ok) return res.offline ? 'offline' : 'unconfirmed'
       const byId = new Map(allLibraryPhotos().map(p => [p.id, p]))
       const addsDone = batch.add.every(id => {
         const p = byId.get(id)
@@ -1384,7 +1395,10 @@ export function albumsScreen({
           }
           if (error.status === undefined) {
             const outcome = await reconcileLostBatch(batch)
-            if (outcome === 'stopped') return
+            if (outcome === 'stopped') {
+              view.pickBusy.delete(albumId)
+              return
+            }
             if (outcome === 'saved') continue
             const pending = pendingPickChanges(albumId)
             const left = pending.toAdd.length + pending.toRemove.length
@@ -1438,6 +1452,7 @@ export function albumsScreen({
             if (!view.active) return
             if (error.status === undefined) {
               const outcome = await reconcileLostBatch(batch)
+              if (outcome === 'stopped') return
               if (outcome === 'saved') {
                 setDialogBusy(false, content)
                 closeModal(content)
@@ -1522,15 +1537,16 @@ export function albumsScreen({
     }
 
     async function reconcileLostSingle() {
-      const res = await readFreshLibrary()
-      if (!res.ok) return !res.offline
+      const res = await readFreshLibraryWithRetry()
+      if (res.stopped) return 'stopped'
+      if (!res.ok) return res.offline ? 'offline' : 'unconfirmed'
       const latest = allLibraryPhotos().find(p => p.id === photo.id)
       if (!latest || !(Array.isArray(latest.albums) && latest.albums.includes(albumId))) {
         notify(isSameDetailOpen() ? 'Removed from album.' : 'Removed photo from ' + currentAlbumName() + '.')
         render()
-        return true
+        return 'removed'
       }
-      return false
+      return 'unconfirmed'
     }
 
     function askEmptySingle(current, stale = false) {
@@ -1545,7 +1561,9 @@ export function albumsScreen({
           } catch (error) {
             if (!view.active) return
             if (error.status === undefined) {
-              if (await reconcileLostSingle()) {
+              const outcome = await reconcileLostSingle()
+              if (outcome === 'stopped') return
+              if (outcome === 'removed') {
                 setDialogBusy(false, content)
                 closeModal(content)
                 return
@@ -1594,7 +1612,8 @@ export function albumsScreen({
         return
       }
       if (error.status === undefined) {
-        if (await reconcileLostSingle()) return
+        const outcome = await reconcileLostSingle()
+        if (outcome === 'stopped' || outcome === 'removed') return
         const msg = 'Couldn’t confirm whether that photo was removed. Check the album and try again.'
         view.detailErrors.set(albumId, msg)
         if (!isSameDetailOpen()) notify(currentAlbumName() + ': ' + msg)
@@ -2049,7 +2068,9 @@ export function albumsScreen({
           ? 'Still updating the TV from an earlier change. Try again in a moment.'
           : 'Couldn’t load albums.', 'inline-error')
         line.role = 'status'
-        recovery.replaceChildren(line, button('Try again', () => void refresh('manual')))
+        const retry = button('Try again', () => void refresh('manual'))
+        retry.dataset.control = 'albums-try-again'
+        recovery.replaceChildren(line, retry)
       }
     } finally {
       if (view.sequence === sequence) view.refreshing = false
