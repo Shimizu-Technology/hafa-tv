@@ -95,6 +95,14 @@
     return view.players.length >= max
   }
 
+  function partyInviteCopy(view) {
+    if (isRoomFull(view)) {
+      var max = (view && typeof view.seatsMax === 'number') ? view.seatsMax : 8
+      return max + ' of ' + max + ' playing. Take turns!'
+    }
+    return 'Scan to join the next round'
+  }
+
   function renderQrToCanvas(canvas, qrRows) {
     if (!canvas || !qrRows || !qrRows.length) return
     var ctx = canvas.getContext && canvas.getContext('2d')
@@ -244,6 +252,7 @@
     reconnectDelay: reconnectDelay,
     screenForView: screenForView,
     isRoomFull: isRoomFull,
+    partyInviteCopy: partyInviteCopy,
     renderQrToCanvas: renderQrToCanvas,
     createDrawingModel: createDrawingModel,
     applySnapshotToModel: applySnapshotToModel,
@@ -345,9 +354,13 @@
     }
   }
 
-  function buildQrPanel() {
+  function buildQrPanel(inviteText) {
     var panel = el('section', 'qr-panel')
     panel.setAttribute('aria-label', 'Join this game')
+
+    if (inviteText) {
+      panel.appendChild(el('p', 'qr-invite', inviteText))
+    }
 
     var frame = el('div', 'qr-frame-lg')
     var canvas = document.createElement('canvas')
@@ -575,7 +588,7 @@
     var layout = el('div', full ? 'lobby-layout is-full' : 'lobby-layout')
 
     if (!full) {
-      layout.appendChild(buildQrPanel())
+      layout.appendChild(buildQrPanel('Scan to join the next round'))
     }
 
     var roster = el('section', 'lobby-roster')
@@ -584,12 +597,14 @@
     var count = players.length
     var max = view.seatsMax || 8
 
-    roster.appendChild(el('h1', 'lobby-heading', full ? 'Room full · Ready to play!' : 'Scan with your phone to play'))
-    var subText = count === 0
-      ? 'Up to ' + max + ' players can join'
-      : count === 1
-        ? '1 player in · Crown player starts the game'
-        : count + ' of ' + max + ' players in · Crown player starts the game'
+    roster.appendChild(el('h1', 'lobby-heading', full ? partyInviteCopy(view) : 'Scan to join the next round'))
+    var subText = full
+      ? 'Crown player starts the game'
+      : count === 0
+        ? 'Up to ' + max + ' players can join'
+        : count === 1
+          ? '1 of ' + max + ' players in · Crown player starts the game'
+          : count + ' of ' + max + ' players in · Crown player starts the game'
     roster.appendChild(el('p', 'lobby-sub', subText))
 
     if (count === 0) {
@@ -818,6 +833,9 @@
     var main = el('section', 'results-main')
     main.setAttribute('aria-label', 'Final scores')
     main.appendChild(el('h1', 'results-heading', 'Results'))
+    if (full) {
+      main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
+    }
     if (view.endMessage) {
       main.appendChild(el('p', 'results-note', view.endMessage))
     }
@@ -854,7 +872,7 @@
     layout.appendChild(main)
 
     if (!full) {
-      layout.appendChild(buildQrPanel())
+      layout.appendChild(buildQrPanel('Scan to join the next round'))
     }
     screenRoot.appendChild(layout)
   }

@@ -207,6 +207,14 @@ body {
   text-indent: 0.22em;
 }
 
+.corner-qr-hint {
+  margin-top: 0.55vh;
+  font-size: 0.95vw;
+  font-weight: 700;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.84);
+}
+
 /* Centered message states (connecting, closed) */
 .center-state {
   flex: 1;
@@ -241,11 +249,19 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 3.2vh 2.2vw;
+  padding: 2.6vh 2.2vw;
   border-radius: 2vw;
   background: rgba(15, 36, 52, 0.84);
   border: 0.16vw solid rgba(159, 243, 220, 0.26);
   box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.38);
+}
+
+.qr-invite {
+  margin: 0 0 1.6vh 0;
+  font-size: 1.5vw;
+  font-weight: 800;
+  color: #9ff3dc;
+  text-align: center;
 }
 
 .qr-frame-lg {
@@ -1029,6 +1045,13 @@ body {
   font-size: 3.3vw;
   font-weight: 900;
   color: #ffffff;
+}
+
+.results-party-sub {
+  margin: 0 0 1.8vh 0;
+  font-size: 1.55vw;
+  font-weight: 700;
+  color: #9ff3dc;
 }
 
 .results-note {
