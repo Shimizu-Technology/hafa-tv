@@ -1,0 +1,2206 @@
+import Darwin
+import Foundation
+import os
+import Testing
+@testable import HafaTVHome
+import HafaTVOperator
+import HafaTVOperatorPairing
+@testable import HafaTVPairing
+
+// Synthetic fixtures and injected clocks only. No real waiting, no live TV.
+private let phoneTarget = try! Target(
+    stableID: "synthetic-phone-tv",
+    model: "V655-G9",
+    leafSHA256: Data(repeating: 11, count: 32)
+)
+private let phoneLauncher = try! FixedLauncher(host: "launcher.example.test")
+private let phoneLauncherURL = "https://launcher.example.test:8754/"
+private let phoneJellyfinURL = "http://10.0.0.10:8753/web/index.html"
+private let phoneToken = try! PairingToken(bytes: Data("synthetic-phone-token".utf8))
+private let phoneFirmware = "synthetic-fw-s3"
+private let phoneRuntime = try! VizioAppIdentifier(appID: "17", namespace: 4)
+private let phoneHome = try! VizioAppIdentifier(appID: "synthetic-home", namespace: 4, message: "https://home.example.test/")
+private let phoneYouTube = try! VizioAppIdentifier(appID: "synthetic-yt", namespace: 2)
+private let phoneNetflix = try! VizioAppIdentifier(appID: "synthetic-nf", namespace: 3)
+private let phoneSpotify = try! VizioAppIdentifier(appID: "synthetic-sp", namespace: 5)
+
+private let phoneRegistry = try! VerifiedNativeAppRegistry(
+    target: phoneTarget,
+    firmware: phoneFirmware,
+    runtime: [phoneRuntime],
+    mappings: [
+        .youtube: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneYouTube, readback: [phoneYouTube]),
+        .netflix: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneNetflix, readback: [phoneNetflix]),
+        .spotify: try! VerifiedNativeAppMapping(firmware: phoneFirmware, launch: phoneSpotify, readback: [phoneSpotify])
+    ],
+    recordedHome: phoneHome
+)
+// Notice Hulu, Disney+, and Peacock are intentionally NOT recorded in phoneRegistry.
+private let phoneContext = FavoriteAppsContext(registry: phoneRegistry, status: .recorded)
+private let phoneLocation = Location(address: "192.0.2.60", port: 7345)
+
+private enum PhoneTestError: Error { case diskFull }
+
+// MARK: - Deterministic Injected Clock (keeps wall & monotonic perfectly aligned)
+
+private final class PhoneTestClock: @unchecked Sendable {
+    private struct Entry {
+        let id: UInt64
+        let fireAt: ContinuousClock.Instant
+        var cancelled: Bool
+        let action: @Sendable () async -> Void
+    }
+
+    private final class Handle: TurnTimerHandle, @unchecked Sendable {
+        private let id: UInt64
+        private weak var clock: PhoneTestClock?
+        init(id: UInt64, clock: PhoneTestClock) { self.id = id; self.clock = clock }
+        func cancel() { clock?.cancel(id: id) }
+    }
+
+    private let lock = NSLock()
+    private var current: ContinuousClock.Instant
+    private var wall: Date
+    private var nextID: UInt64 = 0
+    private var entries: [Entry] = []
+    private var activeSleeps = 0
+    private var sleepWaiters: [@Sendable () -> Void] = []
+
+    init(
+        start: ContinuousClock.Instant = ContinuousClock.now,
+        wallStart: Date = Date(timeIntervalSince1970: 1_760_000_000)
+    ) {
+        self.current = start
+        self.wall = wallStart
+    }
+
+    var now: ContinuousClock.Instant { lock.withLock { current } }
+    var wallNow: Date { lock.withLock { wall } }
+    func nowClosure() -> @Sendable () -> ContinuousClock.Instant { { [self] in self.now } }
+    func wallClosure() -> @Sendable () -> Date { { [self] in self.wallNow } }
+    func scheduler() -> TurnTimerScheduler { { [self] delay, action in self.schedule(after: delay, action: action) } }
+
+    func cancellableSleep(_ duration: Duration) async {
+        guard duration > .zero else { await Task.yield(); return }
+        if Task.isCancelled { return }
+        let state = OSAllocatedUnfairLock<(
+            handle: (any TurnTimerHandle)?,
+            cont: CheckedContinuation<Void, Never>?,
+            done: Bool
+        )>(initialState: (nil, nil, false))
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let resumeNow: Bool = state.withLock { s in
+                    if s.done || Task.isCancelled {
+                        s.done = true
+                        return true
+                    }
+                    s.cont = cont
+                    let waiters: [@Sendable () -> Void] = self.lock.withLock {
+                        self.activeSleeps += 1
+                        let w = self.sleepWaiters
+                        self.sleepWaiters.removeAll()
+                        return w
+                    }
+                    for w in waiters { w() }
+                    s.handle = self.schedule(after: duration) {
+                        let c: CheckedContinuation<Void, Never>? = state.withLock { s in
+                            guard !s.done else { return nil }
+                            s.done = true
+                            s.handle = nil
+                            defer { s.cont = nil }
+                            return s.cont
+                        }
+                        if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+                        c?.resume()
+                    }
+                    return false
+                }
+                if resumeNow { cont.resume() }
+            }
+        } onCancel: {
+            let (h, c): ((any TurnTimerHandle)?, CheckedContinuation<Void, Never>?) = state.withLock { s in
+                guard !s.done else { return (nil, nil) }
+                s.done = true
+                let h = s.handle
+                let c = s.cont
+                s.handle = nil
+                s.cont = nil
+                return (h, c)
+            }
+            if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+            h?.cancel()
+            c?.resume()
+        }
+    }
+
+    func waitUntilSleeping(fallback: Duration = .milliseconds(5)) async {
+        if lock.withLock({ activeSleeps > 0 }) { return }
+        let gate = OSAllocatedUnfairLock<(done: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
+        let resumeOnce: @Sendable () -> Void = {
+            let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
+                guard !g.done else { return nil }
+                g.done = true
+                defer { g.cont = nil }
+                return g.cont
+            }
+            c?.resume()
+        }
+        let timeoutTask = Task {
+            try? await Task.sleep(for: fallback)
+            resumeOnce()
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let resumeNow: Bool = lock.withLock {
+                if activeSleeps > 0 { return true }
+                let registered: Bool = gate.withLock { g in
+                    guard !g.done else { return false }
+                    g.cont = cont
+                    return true
+                }
+                if registered {
+                    sleepWaiters.append(resumeOnce)
+                    return false
+                }
+                return true
+            }
+            if resumeNow {
+                let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
+                    guard !g.done else { return nil }
+                    g.done = true
+                    g.cont = nil
+                    return cont
+                }
+                c?.resume()
+            }
+        }
+        timeoutTask.cancel()
+    }
+
+    private func schedule(after delay: Duration, action: @escaping @Sendable () async -> Void) -> any TurnTimerHandle {
+        let id: UInt64 = lock.withLock {
+            nextID += 1
+            let id = nextID
+            entries.append(Entry(id: id, fireAt: current + delay, cancelled: false, action: action))
+            return id
+        }
+        return Handle(id: id, clock: self)
+    }
+
+    private func cancel(id: UInt64) {
+        lock.withLock {
+            if let index = entries.firstIndex(where: { $0.id == id }) {
+                entries[index].cancelled = true
+            }
+        }
+    }
+
+    func advance(by duration: Duration) async {
+        let target = lock.withLock { current + duration }
+        while true {
+            let next: Entry? = lock.withLock {
+                entries.removeAll(where: \.cancelled)
+                guard let index = entries.indices.min(by: {
+                    if entries[$0].fireAt == entries[$1].fireAt { return entries[$0].id < entries[$1].id }
+                    return entries[$0].fireAt < entries[$1].fireAt
+                }) else { return nil }
+                guard entries[index].fireAt <= target else { return nil }
+                let due = entries.remove(at: index)
+                let delta = current.duration(to: due.fireAt)
+                current = due.fireAt
+                wall = wall.addingTimeInterval(Self.seconds(delta))
+                return due
+            }
+            guard let due = next else { break }
+            await due.action()
+            await MainActor.run {}
+            await waitUntilSleeping()
+        }
+        lock.withLock {
+            let remaining = current.duration(to: target)
+            if remaining > .zero {
+                current = target
+                wall = wall.addingTimeInterval(Self.seconds(remaining))
+            }
+        }
+        await MainActor.run {}
+        await waitUntilSleeping()
+    }
+
+    private static func seconds(_ d: Duration) -> TimeInterval {
+        Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
+    }
+}
+
+private final class StepGate: @unchecked Sendable {
+    private let state = OSAllocatedUnfairLock<(
+        entered: Bool,
+        released: Bool,
+        waiters: [CheckedContinuation<Void, Never>],
+        releaseCont: CheckedContinuation<Void, Never>?
+    )>(initialState: (false, false, [], nil))
+
+    func enterAndWait() async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let (done, waiters): (Bool, [CheckedContinuation<Void, Never>]) = state.withLock { s in
+                    s.entered = true
+                    let w = s.waiters
+                    s.waiters.removeAll()
+                    if s.released || Task.isCancelled { return (true, w) }
+                    s.releaseCont = cont
+                    return (false, w)
+                }
+                for w in waiters { w.resume() }
+                if done { cont.resume() }
+            }
+        } onCancel: {
+            self.release()
+        }
+    }
+
+    func waitEntered() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let already: Bool = state.withLock { s in
+                if s.entered { return true }
+                s.waiters.append(cont)
+                return false
+            }
+            if already { cont.resume() }
+        }
+    }
+
+    func release() {
+        let cont: CheckedContinuation<Void, Never>? = state.withLock { s in
+            s.released = true
+            defer { s.releaseCont = nil }
+            return s.releaseCont
+        }
+        cont?.resume()
+    }
+}
+
+private func waitFor(timeout: Duration = .seconds(3), _ condition: @Sendable () async -> Bool) async -> Bool {
+    if await condition() { return true }
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        await Task.yield()
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return await condition()
+}
+
+private func stepClock(
+    _ clock: PhoneTestClock,
+    step: Duration = .milliseconds(50),
+    maxSteps: Int = 300,
+    until condition: @Sendable () async -> Bool
+) async -> Bool {
+    if await condition() { return true }
+    for _ in 0..<maxSteps {
+        await clock.advance(by: step)
+        if await condition() { return true }
+    }
+    return false
+}
+
+// MARK: - Fake Storage, Pause Store, Fake TV & Fake Daemon Host
+
+private actor FakeTurnStore {
+    enum Mode: Sendable { case succeed, fail, hold }
+    private(set) var savedBytes: Data?
+    private(set) var requests: [TurnSaveRequest] = []
+    private var defaultMode: Mode = .succeed
+    private var scripted: [Mode] = []
+    private var held: [(TurnSaveRequest, CheckedContinuation<Result<Void, Error>, Never>)] = []
+    private var holdWaiters: [CheckedContinuation<TurnSaveRequest, Never>] = []
+
+    init(initialBytes: Data? = nil) { self.savedBytes = initialBytes }
+    func setDefault(_ mode: Mode) { defaultMode = mode }
+    func script(_ list: [Mode]) { scripted = list }
+
+    func waitForHeld() async -> TurnSaveRequest {
+        if let first = held.first { return first.0 }
+        return await withCheckedContinuation { holdWaiters.append($0) }
+    }
+
+    func releaseHeld(succeeding: Bool) {
+        guard !held.isEmpty else { return }
+        let (req, cont) = held.removeFirst()
+        if succeeding {
+            savedBytes = req.payload
+            cont.resume(returning: .success(()))
+        } else {
+            cont.resume(returning: .failure(PhoneTestError.diskFull))
+        }
+    }
+
+    func record(_ request: TurnSaveRequest) async throws {
+        requests.append(request)
+        let mode = scripted.isEmpty ? defaultMode : scripted.removeFirst()
+        switch mode {
+        case .succeed:
+            savedBytes = request.payload
+        case .fail:
+            throw PhoneTestError.diskFull
+        case .hold:
+            let outcome: Result<Void, Error> = await withCheckedContinuation { cont in
+                held.append((request, cont))
+                let w = holdWaiters
+                holdWaiters.removeAll()
+                for waiter in w { waiter.resume(returning: request) }
+            }
+            try outcome.get()
+        }
+    }
+
+    nonisolated func saveFunction() -> TurnSaveFunction {
+        { [self] req in try await self.record(req) }
+    }
+}
+
+private final class FakePauseStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var until: Date?
+    private var readCalls = 0
+    private var failSet = false
+    private var failClear = false
+    private var failRead = false
+
+    init(until: Date? = nil) { self.until = until }
+
+    var currentUntil: Date? { lock.withLock { until } }
+    var reads: Int { lock.withLock { readCalls } }
+    func setFail(set: Bool = false, clear: Bool = false, read: Bool = false) {
+        lock.withLock { failSet = set; failClear = clear; failRead = read }
+    }
+    func resetReadCount() { lock.withLock { readCalls = 0 } }
+    func setDirect(_ date: Date?) { lock.withLock { until = date } }
+
+    func read() throws -> Date? {
+        try lock.withLock {
+            readCalls += 1
+            if failRead { throw PhoneTestError.diskFull }
+            return until
+        }
+    }
+
+    func set(_ date: Date) throws {
+        try lock.withLock {
+            if failSet { throw PhoneTestError.diskFull }
+            until = date
+        }
+    }
+
+    func clear() throws {
+        try lock.withLock {
+            if failClear { throw PhoneTestError.diskFull }
+            until = nil
+        }
+    }
+
+    func isPaused(at now: Date) throws -> Bool {
+        try (read() ?? .distantPast) > now
+    }
+}
+
+private enum FakeScreen: Sendable, Equatable {
+    case off
+    case otherInput
+    case home
+    case bootHome
+    case launcher
+    case jellyfin
+    case web
+    case native(NativeApp)
+    case unknownApp(String)
+    case incompleteAppReply
+    case unavailable
+    case pairingDenied
+}
+
+private enum FakeDispatchMode: Sendable {
+    case accept(switchTo: FakeScreen?)
+    case dropAfterPUT(switchTo: FakeScreen?)
+    case failBeforeClaim
+    case advanceBeforeClaim(Duration)
+}
+
+private actor FakePhoneTV: LaunchTransport {
+    nonisolated let leafSHA256 = phoneTarget.leafSHA256
+
+    private let clock: PhoneTestClock
+    private(set) var screen: FakeScreen
+    private(set) var dispatchMode: FakeDispatchMode = .accept(switchTo: nil)
+    private var scriptedDispatches: [FakeDispatchMode] = []
+    private(set) var sendCount = 0
+    private(set) var sentBodies: [Data] = []
+    private(set) var appReadCount = 0
+    private var readHoldGate: StepGate?
+    private var beforeAppRead: (@Sendable (Int) async -> FakeScreen?)?
+
+    init(clock: PhoneTestClock, screen: FakeScreen) {
+        self.clock = clock
+        self.screen = screen
+    }
+
+    func setScreen(_ next: FakeScreen) { screen = next }
+    func setDispatchMode(_ mode: FakeDispatchMode) { dispatchMode = mode }
+    func scriptDispatches(_ modes: [FakeDispatchMode]) { scriptedDispatches = modes }
+    func setReadHold(_ gate: StepGate?) { readHoldGate = gate }
+    func setBeforeAppRead(_ hook: (@Sendable (Int) async -> FakeScreen?)?) { beforeAppRead = hook }
+    func resetReadCount() { appReadCount = 0 }
+
+    func exchange(_ request: VizioRequest) async throws -> Data {
+        if request.path == "/state/device/deviceinfo" {
+            let body = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-s3","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-phone-tv"}}}}"#
+            return Data(body.utf8)
+        }
+        if request.path == PanelReader.powerPath {
+            if let hold = readHoldGate {
+                readHoldGate = nil
+                await hold.enterAndWait()
+                try Task.checkCancellation()
+            }
+            if screen == .pairingDenied { return Data(#"{"STATUS":{"RESULT":"PAIRING_DENIED"}}"#.utf8) }
+            if screen == .unavailable { throw PairingFailure.unavailable }
+            let val = screen == .off ? 0 : 1
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":\#(val)}}"#.utf8)
+        }
+        if request.path == PanelReader.inputPath {
+            if screen == .unavailable { throw PairingFailure.unavailable }
+            let val = screen == .otherInput ? "HDMI-1" : "SMARTCAST"
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":"\#(val)"}}"#.utf8)
+        }
+        if request.path == NativeAppLaunch.currentAppPath {
+            appReadCount += 1
+            if let hook = beforeAppRead, let override = await hook(appReadCount) {
+                screen = override
+            }
+            return try currentAppResponse()
+        }
+        throw PairingFailure.unavailable
+    }
+
+    func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        let mode = scriptedDispatches.isEmpty ? dispatchMode : scriptedDispatches.removeFirst()
+        switch mode {
+        case .failBeforeClaim:
+            throw PairingFailure.unavailable
+        case .advanceBeforeClaim(let delay):
+            await clock.advance(by: delay)
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            if let body = request.body { sentBodies.append(body) }
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"}}"#.utf8)
+        case .dropAfterPUT(let next):
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            if let body = request.body { sentBodies.append(body) }
+            if let next { screen = next }
+            throw DispatchUncertain()
+        case .accept(let next):
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            if let body = request.body { sentBodies.append(body) }
+            if let next { screen = next }
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"}}"#.utf8)
+        }
+    }
+
+    func close() {}
+
+    private func currentAppResponse() throws -> Data {
+        switch screen {
+        case .unavailable:
+            throw PairingFailure.unavailable
+        case .pairingDenied:
+            return Data(#"{"STATUS":{"RESULT":"PAIRING_DENIED"}}"#.utf8)
+        case .off, .otherInput:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{}}}"#.utf8)
+        case .home:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-home","NAME_SPACE":4,"MESSAGE":"https://home.example.test/"}}}"#.utf8)
+        case .bootHome:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-home","NAME_SPACE":4,"MESSAGE":"{\"app\":\"home\"}"}}}"#.utf8)
+        case .launcher:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"17","NAME_SPACE":4,"MESSAGE":"https://launcher.example.test:8754/"}}}"#.utf8)
+        case .jellyfin:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"17","NAME_SPACE":4,"MESSAGE":"http://10.0.0.10:8753/web/index.html"}}}"#.utf8)
+        case .web:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"17","NAME_SPACE":4,"MESSAGE":""}}}"#.utf8)
+        case .native(let app):
+            let id: VizioAppIdentifier
+            switch app {
+            case .youtube: id = phoneYouTube
+            case .netflix: id = phoneNetflix
+            case .spotify: id = phoneSpotify
+            default: id = phoneYouTube
+            }
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"\#(id.appID)","NAME_SPACE":\#(id.namespace),"MESSAGE":""}}}"#.utf8)
+        case .unknownApp(let name):
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"\#(name)","NAME_SPACE":9,"MESSAGE":""}}}"#.utf8)
+        case .incompleteAppReply:
+            return Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-yt","NAME_SPACE":2}},"ITEMS":[{"VALUE":{"APP_ID":"synthetic-yt","NAME_SPACE":2}}]}"#.utf8)
+        }
+    }
+}
+
+private actor PhoneReaderTransport: VizioTransport {
+    nonisolated let leafSHA256 = phoneTarget.leafSHA256
+    private let tv: FakePhoneTV
+    private var holdGate: StepGate?
+
+    init(_ tv: FakePhoneTV) { self.tv = tv }
+    func setHold(_ gate: StepGate?) { holdGate = gate }
+
+    func exchange(_ request: VizioRequest) async throws -> Data {
+        if request.path == PanelReader.powerPath, let hold = holdGate {
+            holdGate = nil
+            await hold.enterAndWait()
+            try Task.checkCancellation()
+        }
+        return try await tv.exchange(request)
+    }
+
+    func close() {}
+}
+private final class FakePairingStore: PairingStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    init() {
+        entries[phoneTarget.account] = .credential(Record(
+            account: phoneTarget.account,
+            model: phoneTarget.model,
+            leafSHA256: phoneTarget.leafSHA256,
+            clientID: UUID(),
+            token: phoneToken.bytes
+        ))
+    }
+
+    func read(_ account: String) throws -> Entry? { lock.withLock { entries[account] } }
+    func insert(_ record: Record) throws { lock.withLock { entries[record.account] = .credential(record) } }
+    func replace(_ account: String, with entry: Entry) throws { lock.withLock { entries[account] = entry } }
+    func delete(_ account: String) throws { lock.withLock { entries[account] = nil } }
+}
+
+private final class FakeTileChannel: NativeBridgeChannel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<NativeBridgeOutput>.Continuation?
+    private var sentLines: [Data] = []
+    private var waiters: [Int: [CheckedContinuation<Data, Never>]] = [:]
+    private var isClosed = false
+
+    var exitedCleanly: Bool { lock.withLock { isClosed } }
+
+    func launch() throws -> AsyncStream<NativeBridgeOutput> {
+        let (stream, cont) = AsyncStream.makeStream(of: NativeBridgeOutput.self)
+        lock.withLock { continuation = cont }
+        return stream
+    }
+
+    private static func decode(_ data: Data) -> [String: Any]? {
+        let trimmed = data.last == 0x0a ? Data(data.dropLast()) : data
+        return try? JSONSerialization.jsonObject(with: trimmed) as? [String: Any]
+    }
+
+    func send(_ line: Data) -> Bool {
+        let seq = Self.decode(line)?["seq"] as? Int
+        let (ok, pending): (Bool, [CheckedContinuation<Data, Never>]) = lock.withLock {
+            guard !isClosed else { return (false, []) }
+            sentLines.append(line)
+            return (true, seq.flatMap { waiters.removeValue(forKey: $0) } ?? [])
+        }
+        for w in pending { w.resume(returning: line) }
+        return ok
+    }
+
+    func waitForReply(seq: Int) async -> [String: Any] {
+        let data: Data = await withCheckedContinuation { cont in
+            let existing: Data? = lock.withLock {
+                if let match = sentLines.first(where: { (Self.decode($0)?["seq"] as? Int) == seq }) {
+                    return match
+                }
+                waiters[seq, default: []].append(cont)
+                return nil
+            }
+            if let existing { cont.resume(returning: existing) }
+        }
+        return Self.decode(data) ?? [:]
+    }
+
+    func sendChildJSON(_ text: String) {
+        let cont = lock.withLock { continuation }
+        cont?.yield(.line(Data(text.utf8)))
+    }
+
+    func close() async {
+        let cont: AsyncStream<NativeBridgeOutput>.Continuation? = lock.withLock {
+            isClosed = true
+            defer { continuation = nil }
+            return continuation
+        }
+        cont?.finish()
+    }
+}
+
+private final class FakePhoneDaemonHost: DaemonHostChannel, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: AsyncStream<HostOutput>.Continuation?
+    private var revision = 0
+    private var autoActivateOnLaunchAccepted: Bool
+    private let clock: PhoneTestClock
+    let nativeChannel = FakeTileChannel()
+    let nativeBridge: NativeBridgeHost
+    private var nextSeq = 0
+
+    init(
+        coordinator: PairingCoordinator,
+        tileReader: PanelReader,
+        gate: TurnGate,
+        clock: PhoneTestClock,
+        autoActivateOnLaunchAccepted: Bool = true
+    ) {
+        self.clock = clock
+        self.autoActivateOnLaunchAccepted = autoActivateOnLaunchAccepted
+        let readTile: @Sendable () async -> TileAppRead = {
+            do { return .observation(try await tileReader.readCurrentAppObserved()) }
+            catch PairingFailure.pairingRejected { return .pairingRejected }
+            catch let e as PairingFailure { return .failed(e) }
+            catch { return .failed(.unavailable) }
+        }
+        self.nativeBridge = NativeBridgeHost(
+            coordinator: coordinator,
+            target: phoneTarget,
+            registry: phoneRegistry,
+            generation: 1,
+            channel: nativeChannel,
+            turnGate: gate,
+            expectedLauncher: phoneLauncherURL,
+            tileAppReader: readTile,
+            now: clock.nowClosure(),
+            schedule: clock.scheduler()
+        )
+    }
+
+    func launch() throws -> AsyncStream<HostOutput> {
+        let (stream, cont) = AsyncStream.makeStream(of: HostOutput.self)
+        lock.withLock { continuation = cont }
+        Task { [nativeBridge] in
+            try? await nativeBridge.start()
+            self.emitState("idle")
+        }
+        return stream
+    }
+
+    func emitState(_ state: String, extra: String = "") {
+        let rev: Int = lock.withLock {
+            revision += 1
+            return revision
+        }
+        let cont = lock.withLock { continuation }
+        cont?.yield(.line(Data("{\"revision\":\(rev),\"state\":\"\(state)\"\(extra)}".utf8)))
+    }
+
+    func send(_ line: Data) -> Bool {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let action = obj["action"] as? String else { return true }
+        switch action {
+        case "start", "relaunch":
+            emitState("launchPending")
+        case "launchAccepted":
+            emitState("waiting")
+            if autoActivateOnLaunchAccepted {
+                _ = clock.scheduler()(.milliseconds(10)) { [weak self] in
+                    self?.emitState("comparing", extra: ",\"comparison\":\"abcdef012345\"")
+                }
+            }
+        case "match":
+            emitState("active")
+        case "launchNotSent":
+            emitState("ended")
+        case "stop":
+            break
+        default:
+            break
+        }
+        return true
+    }
+
+    func requestTileCurrent(attempt: String, ttlMs: Int = 5000) async -> [String: Any] {
+        let seq: Int = lock.withLock { nextSeq += 1; return nextSeq }
+        nativeChannel.sendChildJSON("{\"op\":\"current\",\"seq\":\(seq),\"generation\":1,\"attempt\":\"\(attempt)\",\"ttlMs\":\(ttlMs)}")
+        return await nativeChannel.waitForReply(seq: seq)
+    }
+
+    func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
+        await nativeBridge.observeTileProof(observation, jellyfin: jellyfin)
+    }
+
+    func close() async {
+        let cont: AsyncStream<HostOutput>.Continuation? = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        cont?.finish()
+        await nativeBridge.stop()
+        await nativeBridge.waitUntilStopped()
+    }
+
+    var exitedCleanly: Bool { true }
+}
+
+private func makeTicketIDs() -> @Sendable () -> String {
+    let counter = OSAllocatedUnfairLock<Int>(initialState: 0)
+    return {
+        let n = counter.withLock { c -> Int in c += 1; return c }
+        return String(format: "%032x", n)
+    }
+}
+
+private func makeConnection(
+    tv: FakePhoneTV,
+    phoneTransport: PhoneReaderTransport,
+    store: FakePairingStore,
+    gate: TurnGate,
+    clock: PhoneTestClock
+) async throws -> Connection {
+    let coordinator = PairingCoordinator(
+        store: store,
+        launcher: phoneLauncher,
+        nativeApps: phoneRegistry,
+        gate: gate
+    )
+    let channel = VizioChannel(transport: tv, nativeApps: phoneRegistry)
+    try await coordinator.resume(selected: phoneTarget, peer: channel)
+    let pollReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { tv }
+    let tileReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { tv }
+    let phoneReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { phoneTransport }
+    return Connection(
+        location: phoneLocation,
+        context: phoneContext,
+        home: phoneHome,
+        coordinator: coordinator,
+        reader: pollReader,
+        tileReader: tileReader,
+        phoneReader: phoneReader
+    )
+}
+
+private struct Harness {
+    let clock: PhoneTestClock
+    let tv: FakePhoneTV
+    let phoneTransport: PhoneReaderTransport
+    let turnStore: FakeTurnStore
+    let pauseStore: FakePauseStore
+    let pairingStore: FakePairingStore
+    let gate: TurnGate
+    let daemon: Daemon
+    let daemonTask: Task<Void, Never>
+    let latestHost: OSAllocatedUnfairLock<FakePhoneDaemonHost?>
+    let connectCount: OSAllocatedUnfairLock<Int>
+
+    @MainActor
+    static func start(
+        screen: FakeScreen = .launcher,
+        phoneActions: [PhoneAction] = [.return, .youtube, .netflix, .hulu],
+        clock: PhoneTestClock = PhoneTestClock(),
+        turnStore: FakeTurnStore = FakeTurnStore(),
+        pauseStore: FakePauseStore = FakePauseStore(),
+        initialTurnBytes: Data? = nil,
+        socketConfig: ControlSocketConfig? = nil,
+        connectBehavior: (@Sendable (Int, TurnGate) async throws -> Connection?)? = nil,
+        autoActivate: Bool = true,
+        hooks: PhoneActionHooks = .none
+    ) async -> Harness {
+        let tv = FakePhoneTV(clock: clock, screen: screen)
+        let phoneTransport = PhoneReaderTransport(tv)
+        let pairingStore = FakePairingStore()
+        let latestHost = OSAllocatedUnfairLock<FakePhoneDaemonHost?>(initialState: nil)
+        let connectCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let gate = TurnGate(
+            load: { initialTurnBytes },
+            now: clock.nowClosure(),
+            wallNow: clock.wallClosure(),
+            schedule: clock.scheduler(),
+            save: turnStore.saveFunction()
+        )
+        let runtime = DaemonRuntime(
+            now: clock.nowClosure(),
+            wallNow: clock.wallClosure(),
+            schedule: clock.scheduler(),
+            sleep: { d in await clock.cancellableSleep(d) },
+            connect: { g in
+                let n = connectCount.withLock { c -> Int in c += 1; return c }
+                if let custom = connectBehavior, let conn = try await custom(n, g) {
+                    return conn
+                }
+                return try await makeConnection(tv: tv, phoneTransport: phoneTransport, store: pairingStore, gate: g, clock: clock)
+            },
+            makeHost: { conn, g in
+                let host = FakePhoneDaemonHost(
+                    coordinator: conn.coordinator,
+                    tileReader: conn.tileReader ?? conn.reader,
+                    gate: g,
+                    clock: clock,
+                    autoActivateOnLaunchAccepted: autoActivate
+                )
+                latestHost.withLock { $0 = host }
+                return host
+            },
+            isPaused: { now in try pauseStore.isPaused(at: now) },
+            publishStatus: { _ in },
+            clearNowStatus: {},
+            launcherURL: phoneLauncherURL,
+            jellyfinURL: phoneJellyfinURL,
+            reconfirmDevice: {},
+            readPause: { try pauseStore.read() },
+            setPause: { try pauseStore.set($0) },
+            clearPause: { try pauseStore.clear() },
+            phoneActions: phoneActions,
+            socketConfig: socketConfig,
+            nextTicketID: makeTicketIDs(),
+            phoneLog: { _ in },
+            phoneHooks: hooks
+        )
+        let daemon = Daemon(gate: gate, runtime: runtime)
+        let task = Task { @MainActor in await daemon.run() }
+        return Harness(
+            clock: clock,
+            tv: tv,
+            phoneTransport: phoneTransport,
+            turnStore: turnStore,
+            pauseStore: pauseStore,
+            pairingStore: pairingStore,
+            gate: gate,
+            daemon: daemon,
+            daemonTask: task,
+            latestHost: latestHost,
+            connectCount: connectCount
+        )
+    }
+
+    func waitConnectedAndPolled() async {
+        let hostReady = await waitFor {
+            guard let host = self.host() else { return false }
+            return await host.nativeBridge.state == .running
+        }
+        #expect(hostReady)
+        let ready = await waitFor {
+            if case .state(let s) = await daemon.phoneActions.handle(.state) {
+                return s.reading.age != nil
+            }
+            return false
+        }
+        #expect(ready)
+    }
+
+    func host() -> FakePhoneDaemonHost? {
+        latestHost.withLock { $0 }
+    }
+
+    func state() async -> WireState {
+        guard case .state(let s) = await daemon.phoneActions.handle(.state) else {
+            fatalError("expected state response")
+        }
+        return s
+    }
+
+    func stop() async {
+        daemonTask.cancel()
+        await daemonTask.value
+    }
+}
+
+// MARK: - Tests
+
+@Suite(.serialized)
+struct PhoneActionsTests {
+
+    @MainActor
+    @Test func stateAnswersFromMemoryOnlyAndCoversAllOnValuesPauseAndOneHourExpiry() async throws {
+        let clock = PhoneTestClock()
+        let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(15 * 60))
+        let h = await Harness.start(
+            screen: .launcher,
+            phoneActions: [.return, .youtube, .netflix, .hulu],
+            clock: clock,
+            pauseStore: pauseStore
+        )
+        await h.waitConnectedAndPolled()
+
+        // Hulu is configured in phoneActions, but NOT recorded in phoneRegistry -> never listed!
+        var st = await h.state()
+        #expect(st.actions == ["return", "YouTube", "Netflix"])
+        #expect(!st.actions.contains("Hulu"))
+        #expect(st.reading.on == .web) // launcher address, child still idle -> web, not live
+        #expect(st.live == false)
+        #expect(st.pause?.left == 900_000)
+
+        // state() must answer strictly from memory: zero TV reads and zero Pause.json reads.
+        let readsBefore = await h.tv.appReadCount
+        pauseStore.resetReadCount()
+        _ = await h.state()
+        _ = await h.state()
+        #expect(await h.tv.appReadCount == readsBefore)
+        #expect(pauseStore.reads == 0)
+
+        // Child active on exact launcher -> live Hafa TV ("hafaTV").
+        h.host()?.emitState("active")
+        #expect(await stepClock(clock, step: .milliseconds(50)) { (await h.state()).live == true })
+        st = await h.state()
+        #expect(st.reading.on == .hafaTV)
+        #expect(st.reading.app == nil)
+        #expect(st.live == true)
+
+        // Verify remaining ON values via daemon poll.
+        let checks: [(FakeScreen, WireOn, String?)] = [
+            (.native(.netflix), .app, "Netflix"),
+            (.native(.spotify), .unknown, nil), // Spotify is not one of the 5 phone apps
+            (.jellyfin, .web, nil),
+            (.web, .web, nil),
+            (.home, .vizioHome, nil),
+            (.bootHome, .vizioHome, nil),
+            (.unknownApp("other-app"), .unknown, nil),
+            (.otherInput, .otherInput, nil),
+            (.off, .off, nil)
+        ]
+        for (fakeScreen, expectedOn, expectedApp) in checks {
+            await h.tv.setScreen(fakeScreen)
+            let ok = await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+                (await h.state()).reading.on == expectedOn
+            }
+            #expect(ok, "expected reading.on == \(expectedOn) for \(fakeScreen)")
+            let current = await h.state()
+            #expect(current.reading.app == expectedApp)
+        }
+
+        // Complete one phone action, then verify `last` stays for 59m59s and clears at 1h0m0s.
+        await h.tv.setScreen(.native(.netflix))
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) { (await h.state()).reading.on == .app })
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+        guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        guard case .result(let goRes) = await h.daemon.phoneActions.handle(.go(ticket: ticket.id)) else {
+            Issue.record("expected go result"); await h.stop(); return
+        }
+        #expect(goRes.outcome == .working)
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+            (await h.state()).last?.outcome == .opened
+        })
+        await clock.advance(by: .seconds(3598))
+        #expect((await h.state()).last?.id == ticket.id)
+        await clock.advance(by: .seconds(3))
+        #expect((await h.state()).last == nil)
+        // Even after disappearing from state.last, repeating go(id) still hits Row 1 (never sends again).
+        guard case .result(let lateGo) = await h.daemon.phoneActions.handle(.go(ticket: ticket.id)) else {
+            Issue.record("expected result"); await h.stop(); return
+        }
+        #expect(lateGo.outcome == .opened)
+        #expect(await h.tv.sendCount == 1)
+
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func askRateLimitTicketCapTimeoutIncompleteAndTurnDuringAsk() async throws {
+        let clock = PhoneTestClock()
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.return, .youtube, .netflix, .hulu],
+            clock: clock
+        )
+        await h.waitConnectedAndPolled()
+
+        // Unrecorded app (Hulu) and unlisted app (Disney+) both refuse notListed.
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .hulu)) == .refused(.notListed))
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .disneyPlus)) == .refused(.notListed))
+
+        // Already open app refuses alreadyOpen.
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .netflix)) == .refused(.alreadyOpen))
+
+        // Rate limit: second ask within 1 s refuses tooSoon.
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.tooSoon))
+
+        // Off, otherInput, incomplete reading all refuse with exact codes.
+        await clock.advance(by: .seconds(1))
+        await h.tv.setScreen(.off)
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.off))
+
+        await clock.advance(by: .seconds(1))
+        await h.tv.setScreen(.otherInput)
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.otherInput))
+
+        await clock.advance(by: .seconds(1))
+        await h.tv.setScreen(.incompleteAppReply)
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.failed))
+
+        // 8 active tickets cap (1 s apart); 9th refuses tooSoon.
+        await h.tv.setScreen(.native(.netflix))
+        var issuedIDs: [String] = []
+        for _ in 0..<8 {
+            await clock.advance(by: .seconds(1))
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            #expect(t.question == true)
+            #expect(t.on == .app && t.app == "Netflix")
+            #expect(t.left == 15_000)
+            issuedIDs.append(t.id)
+        }
+        await clock.advance(by: .seconds(1))
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.tooSoon))
+
+        // Advance past expiry of the oldest ticket -> ask succeeds again.
+        await clock.advance(by: .seconds(15))
+
+        // Ask 6 s timeout when TV hangs on read.
+        let hangGate = StepGate()
+        await h.phoneTransport.setHold(hangGate)
+        let hangingAsk = Task { await h.daemon.phoneActions.handle(.ask(what: .youtube)) }
+        await hangGate.waitEntered()
+        await clock.advance(by: .seconds(6))
+        #expect(await hangingAsk.value == .refused(.unreachable))
+        hangGate.release()
+
+        await h.stop()
+
+        // Turn during `ask`: another turn starts AND finishes while ask is reading -> refuses busy, no ticket!
+        let clock2 = PhoneTestClock()
+        let askHold = StepGate()
+        let h2 = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.return, .youtube],
+            clock: clock2,
+            hooks: PhoneActionHooks(onAskBeforeRead: { await askHold.enterAndWait() })
+        )
+        await h2.waitConnectedAndPolled()
+        let racingAsk = Task { await h2.daemon.phoneActions.handle(.ask(what: .youtube)) }
+        await askHold.waitEntered()
+
+        // A turn takes and closes completely before ask's TV read runs.
+        guard case .taken(let otherTurn) = await h2.gate.take(.tile) else {
+            Issue.record("expected tile turn"); await h2.stop(); return
+        }
+        #expect(await h2.gate.refuse(for: otherTurn, reason: .cancelled))
+        askHold.release()
+
+        #expect(await racingAsk.value == .refused(.busy))
+        #expect(await h2.tv.sendCount == 0)
+        await h2.stop()
+    }
+
+    @MainActor
+    @Test func everyRowOfSection4GoTableAndNeverTwoSendsForOneTicket() async throws {
+        let clock = PhoneTestClock()
+        let h = await Harness.start(
+            screen: .launcher,
+            phoneActions: [.return, .youtube, .netflix],
+            clock: clock
+        )
+        await h.waitConnectedAndPolled()
+        h.host()?.emitState("active")
+        #expect(await stepClock(clock, step: .milliseconds(50)) { (await h.state()).live == true })
+
+        // Row 5: unknown 32-hex ID -> mayHaveSent, what: null, 0 sends.
+        let foreignID = "abcdef0123456789abcdef0123456789"
+        guard case .result(let row5) = await h.daemon.phoneActions.handle(.go(ticket: foreignID)) else {
+            Issue.record("expected row 5"); await h.stop(); return
+        }
+        #expect(row5.outcome == .mayHaveSent && row5.what == nil && row5.pauseEnded == false)
+        #expect(await h.tv.sendCount == 0)
+
+        // Row 4a: expired ticket (past 15 s, within 1 min retention) -> expired, 0 sends; past 1 min -> Row 5 mayHaveSent.
+        guard case .ticket(let expTicket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        #expect(expTicket.question == false && expTicket.on == .hafaTV && expTicket.app == nil)
+        await clock.advance(by: .seconds(16))
+        guard case .result(let row4Exp) = await h.daemon.phoneActions.handle(.go(ticket: expTicket.id)) else {
+            Issue.record("expected row 4 expired"); await h.stop(); return
+        }
+        #expect(row4Exp.outcome == .expired && row4Exp.what == "YouTube" && row4Exp.age == 1000)
+        await clock.advance(by: .seconds(60))
+        guard case .result(let afterRetention) = await h.daemon.phoneActions.handle(.go(ticket: expTicket.id)) else {
+            Issue.record("expected row 5 after retention"); await h.stop(); return
+        }
+        #expect(afterRetention.outcome == .mayHaveSent && afterRetention.what == nil)
+        #expect(await h.tv.sendCount == 0)
+
+        // Row 3 -> Row 1 (working) -> Row 2 (other ID while open) -> Row 1 (opened) -> Row 4b (cancelled ticket).
+        guard case .ticket(let ticketA) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket A"); await h.stop(); return
+        }
+        await clock.advance(by: .seconds(1))
+        guard case .ticket(let ticketB) = await h.daemon.phoneActions.handle(.ask(what: .netflix)) else {
+            Issue.record("expected ticket B"); await h.stop(); return
+        }
+
+        // Hold TV off YouTube initially so turn A stays open while we check Row 1 & Row 2.
+        await h.tv.setDispatchMode(.accept(switchTo: nil))
+        guard case .result(let row3) = await h.daemon.phoneActions.handle(.go(ticket: ticketA.id)) else {
+            Issue.record("expected row 3"); await h.stop(); return
+        }
+        #expect(row3.outcome == .working && row3.what == "YouTube")
+
+        // Row 1 while working: repeat go(A) returns working, never sends twice.
+        guard case .result(let row1Working) = await h.daemon.phoneActions.handle(.go(ticket: ticketA.id)) else {
+            Issue.record("expected row 1 working"); await h.stop(); return
+        }
+        #expect(row1Working.outcome == .working && row1Working.id == ticketA.id)
+
+        // Row 2 while turn A is open: go(B) and go(foreign) both return busy!
+        guard case .result(let row2B) = await h.daemon.phoneActions.handle(.go(ticket: ticketB.id)) else {
+            Issue.record("expected row 2 B"); await h.stop(); return
+        }
+        #expect(row2B.outcome == .busy && row2B.what == "Netflix")
+        guard case .result(let row2Foreign) = await h.daemon.phoneActions.handle(.go(ticket: foreignID)) else {
+            Issue.record("expected row 2 foreign"); await h.stop(); return
+        }
+        #expect(row2Foreign.outcome == .busy && row2Foreign.what == nil)
+
+        // Switch TV to YouTube so turn A confirms opened.
+        #expect(await waitFor { await h.tv.sendCount == 1 })
+        await h.tv.setScreen(.native(.youtube))
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+            (await h.state()).last?.outcome == .opened
+        })
+
+        // Row 1 after close: repeat go(A) returns opened, still only 1 send!
+        guard case .result(let row1Closed) = await h.daemon.phoneActions.handle(.go(ticket: ticketA.id)) else {
+            Issue.record("expected row 1 closed"); await h.stop(); return
+        }
+        #expect(row1Closed.outcome == .opened && row1Closed.what == "YouTube")
+
+        // Row 4b after A closed: B was cancelled by A's turn -> changed ("The TV changed first. Nothing was sent.").
+        guard case .result(let row4Cancelled) = await h.daemon.phoneActions.handle(.go(ticket: ticketB.id)) else {
+            Issue.record("expected row 4 cancelled"); await h.stop(); return
+        }
+        #expect(row4Cancelled.outcome == .changed && row4Cancelled.what == "Netflix")
+        #expect(await h.tv.sendCount == 1)
+
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func walkThrough1TwoPhonesAtOnceAndWalkThrough2HomePressed() async throws {
+        // Walk-through 1: Two phones at once -> one send, B gets busy then changed.
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(screen: .native(.netflix), phoneActions: [.return, .youtube, .netflix], clock: clock)
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.accept(switchTo: nil))
+
+            guard case .ticket(let a) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected A"); await h.stop(); return
+            }
+            await clock.advance(by: .seconds(1))
+            guard case .ticket(let b) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected B"); await h.stop(); return
+            }
+
+            guard case .result(let goA) = await h.daemon.phoneActions.handle(.go(ticket: a.id)) else {
+                Issue.record("expected goA"); await h.stop(); return
+            }
+            #expect(goA.outcome == .working)
+
+            guard case .result(let goBWhileBusy) = await h.daemon.phoneActions.handle(.go(ticket: b.id)) else {
+                Issue.record("expected goB busy"); await h.stop(); return
+            }
+            #expect(goBWhileBusy.outcome == .busy)
+
+            #expect(await waitFor { await h.tv.sendCount == 1 })
+            await h.tv.setScreen(.native(.youtube))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 30) {
+                (await h.state()).last?.outcome == .opened
+            })
+
+            guard case .result(let goBAfter) = await h.daemon.phoneActions.handle(.go(ticket: b.id)) else {
+                Issue.record("expected goB changed"); await h.stop(); return
+            }
+            #expect(goBAfter.outcome == .changed)
+            #expect(await h.tv.sendCount == 1)
+            await h.stop()
+        }
+
+        // Walk-through 2a: Home pressed before the last look -> reading differs, nothing sent.
+        do {
+            let clock = PhoneTestClock()
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                pauseStore: pauseStore
+            )
+            await h.waitConnectedAndPolled()
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            await h.tv.setScreen(.home)
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+                (await h.state()).last?.outcome == .changed
+            })
+            #expect(await h.tv.sendCount == 0)
+            await h.stop()
+        }
+
+        // Walk-through 2b: Home pressed right after send -> unconfirmed after 10 s, then automatic return opens Hafa TV.
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+            // PUT is sent, TV switches to Vizio Home (never YouTube).
+            await h.tv.setDispatchMode(.accept(switchTo: .home))
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await waitFor { await h.tv.sendCount == 1 })
+
+            // Advance 10 s -> phone turn closes unconfirmed.
+            await clock.advance(by: .seconds(10))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
+                (await h.state()).last?.outcome == .unconfirmed
+            })
+
+            // Automatic return now takes its own turn on Vizio Home and opens Hafa TV.
+            await h.tv.setDispatchMode(.accept(switchTo: .launcher))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
+                (await h.state()).live == true
+            })
+            #expect(await h.tv.sendCount == 2) // 1 YouTube + 1 automatic return
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func walkThrough3ReturnFromNetflixWhilePausedRefusedAfterPauseAndNoSendCases() async throws {
+        // 3a: Return from Netflix while paused AND automatic return had 3 spent tries.
+        do {
+            let clock = PhoneTestClock()
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.return, .youtube],
+                clock: clock,
+                pauseStore: pauseStore
+            )
+            await h.waitConnectedAndPolled()
+            // Script: Return sends Vizio Home -> TV goes to .home -> automatic return sends launcher -> TV goes to .launcher.
+            await h.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected return ticket"); await h.stop(); return
+            }
+            #expect(ticket.question == true && ticket.on == .app && ticket.app == "Netflix")
+
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+                (await h.state()).last?.outcome == .throughHome
+            })
+            let afterReturn = await h.state()
+            #expect(afterReturn.last?.pauseEnded == true)
+            #expect(afterReturn.pause == nil)
+            #expect(pauseStore.currentUntil == nil)
+
+            // Automatic return now takes its own turn and brings Hafa TV live.
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
+                (await h.state()).live == true
+            })
+            #expect(await h.tv.sendCount == 2)
+            await h.stop()
+        }
+
+        // 3b: Return refused after pause ended (TV changed before last look) -> 0 sends, pauseEnded: true, pause gone!
+        do {
+            let clock = PhoneTestClock()
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.return],
+                clock: clock,
+                pauseStore: pauseStore
+            )
+            await h.waitConnectedAndPolled()
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected return ticket"); await h.stop(); return
+            }
+            await h.tv.setScreen(.native(.youtube))
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
+                (await h.state()).last?.outcome == .changed
+            })
+            let st = await h.state()
+            #expect(st.last?.pauseEnded == true)
+            #expect(st.pause == nil)
+            #expect(pauseStore.currentUntil == nil)
+            #expect(await h.tv.sendCount == 0)
+            await h.stop()
+        }
+
+        // 3c: Deleting Pause.json fails -> nothing sent, pause stays in force, pauseEnded: false.
+        do {
+            let clock = PhoneTestClock()
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.return],
+                clock: clock,
+                pauseStore: pauseStore
+            )
+            await h.waitConnectedAndPolled()
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected return ticket"); await h.stop(); return
+            }
+            pauseStore.setFail(clear: true)
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
+                (await h.state()).last?.outcome == .notSent
+            })
+            let st = await h.state()
+            #expect(st.last?.pauseEnded == false)
+            #expect(pauseStore.currentUntil != nil)
+            #expect(await h.tv.sendCount == 0)
+            await h.stop()
+        }
+
+        // 3d: Return on live Hafa TV while paused -> question: false, ends pause, 0 sends, alreadyLive!
+        do {
+            let clock = PhoneTestClock()
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let h = await Harness.start(
+                screen: .launcher,
+                phoneActions: [.return],
+                clock: clock,
+                pauseStore: pauseStore
+            )
+            await h.waitConnectedAndPolled()
+            h.host()?.emitState("active")
+            #expect(await stepClock(clock, step: .milliseconds(50)) { (await h.state()).live == true })
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected live return ticket"); await h.stop(); return
+            }
+            #expect(ticket.question == false && ticket.on == .hafaTV)
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
+                (await h.state()).last?.outcome == .alreadyLive
+            })
+            let st = await h.state()
+            #expect(st.last?.pauseEnded == true)
+            #expect(pauseStore.currentUntil == nil)
+            #expect(await h.tv.sendCount == 0)
+            await h.stop()
+        }
+
+        // 3e: Return on Vizio Home while paused & 3 automatic tries spent -> 0 Return sends, throughHome, auto return recovers!
+        do {
+            let clock = PhoneTestClock()
+            // Restore a Turn.json where automatic return already spent 3 tries.
+            let exhaustedFile = TurnFile(
+                turn: TurnRecord(
+                    id: "auto-3", turnNumber: 3, kind: .automaticReturn(attempt: 3),
+                    step: .sending, outcome: nil, reason: nil, pauseEnded: false, updatedAt: clock.wallNow
+                ),
+                lastPhoneAction: nil
+            )
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let h = await Harness.start(
+                screen: .home,
+                phoneActions: [.return],
+                clock: clock,
+                pauseStore: pauseStore,
+                initialTurnBytes: try exhaustedFile.encoded()
+            )
+            await h.waitConnectedAndPolled()
+            // Wait out the 10 s restart hold from the recovered open auto turn.
+            await clock.advance(by: .seconds(11))
+            #expect((await h.gate.snapshot()).spentAutomaticTries == 3)
+
+            guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected home return ticket"); await h.stop(); return
+            }
+            #expect(ticket.question == true && ticket.on == .vizioHome)
+            await h.tv.setDispatchMode(.accept(switchTo: .launcher))
+            _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
+                (await h.state()).last?.outcome == .throughHome
+            })
+            #expect((await h.state()).last?.pauseEnded == true)
+            // Return sent 0 PUTs; automatic return got its 3 tries back and now opens Hafa TV (1 PUT total).
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
+                (await h.state()).live == true
+            })
+            #expect(await h.tv.sendCount == 1)
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func walkThrough4ReturnAfterJellyfinAsksThenReturnsThroughHome() async throws {
+        let clock = PhoneTestClock()
+        // TV reads exact launcher URL, but child is NOT active (Jellyfin is showing).
+        let h = await Harness.start(
+            screen: .launcher,
+            phoneActions: [.return],
+            clock: clock
+        )
+        await h.waitConnectedAndPolled()
+        h.host()?.emitState("confirmedJellyfin")
+        #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
+            let st = await h.state()
+            return st.reading.on == .web && st.live == false
+        })
+
+        guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+            Issue.record("expected return ticket after Jellyfin"); await h.stop(); return
+        }
+        #expect(ticket.question == true && ticket.on == .web && ticket.app == nil)
+
+        await h.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+            (await h.state()).last?.outcome == .throughHome
+        })
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
+            (await h.state()).live == true
+        })
+        #expect(await h.tv.sendCount == 2)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func walkThrough5DaemonKilledAtEveryStepIncludingPauseEndedAfterSendingSaved() async throws {
+        // Kill 1: Before `sending` is saved -> 0 sends, restart -> repeated go gets mayHaveSent.
+        do {
+            let clock = PhoneTestClock()
+            let turnStore = FakeTurnStore()
+            let beforeSaveGate = StepGate()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                turnStore: turnStore,
+                hooks: PhoneActionHooks(beforeBeginSending: { _ in await beforeSaveGate.enterAndWait() })
+            )
+            await h.waitConnectedAndPolled()
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            await beforeSaveGate.waitEntered()
+            // Simulate kill before beginSending wrote Turn.json (cancellation wakes the gate).
+            await h.stop()
+            #expect(await h.tv.sendCount == 0)
+            #expect(await turnStore.savedBytes == nil)
+
+            // Restart fresh daemon from saved bytes (nil): repeated go gets mayHaveSent, gate not held shut.
+            let h2 = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                initialTurnBytes: await turnStore.savedBytes
+            )
+            await h2.waitConnectedAndPolled()
+            guard case .result(let res) = await h2.daemon.phoneActions.handle(.go(ticket: t.id)) else {
+                Issue.record("expected mayHaveSent"); await h2.stop(); return
+            }
+            #expect(res.outcome == .mayHaveSent && res.what == nil)
+            #expect((await h2.state()).busy == false)
+            #expect(await h2.tv.sendCount == 0)
+            await h2.stop()
+        }
+
+        // Kill 2 (User Note #2): Return while paused killed RIGHT AFTER `sending` is saved, BEFORE send!
+        // Restart must hold gate for 10 s, report `unconfirmed` AND `pauseEnded: true`, and never send!
+        do {
+            let clock = PhoneTestClock()
+            let turnStore = FakeTurnStore()
+            let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(3600))
+            let afterSaveGate = StepGate()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.return],
+                clock: clock,
+                turnStore: turnStore,
+                pauseStore: pauseStore,
+                hooks: PhoneActionHooks(afterSendingSaved: { _ in await afterSaveGate.enterAndWait() })
+            )
+            await h.waitConnectedAndPolled()
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+                Issue.record("expected return ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            await afterSaveGate.waitEntered()
+
+            // Verify Turn.json on disk ALREADY holds step == .sending and pauseEnded == true before any send.
+            let bytes = try #require(await turnStore.savedBytes)
+            let decoded = try #require(TurnFile.decoded(from: bytes))
+            #expect(decoded.turn?.step == .sending)
+            #expect(decoded.turn?.pauseEnded == true)
+            #expect(decoded.lastPhoneAction?.pauseEnded == true)
+            #expect(pauseStore.currentUntil == nil)
+
+            // Kill daemon right here (cancellation wakes the gate after stop begins).
+            await h.stop()
+            #expect(await h.tv.sendCount == 0)
+
+            // Restart fresh daemon from the exact saved bytes.
+            let h2 = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.return],
+                clock: clock,
+                pauseStore: pauseStore,
+                initialTurnBytes: bytes
+            )
+            await h2.waitConnectedAndPolled()
+            let st = await h2.state()
+            #expect(st.busy == true) // 10 s restart hold active
+            #expect(st.pause == nil)
+            #expect(st.last?.id == t.id)
+            #expect(st.last?.outcome == .unconfirmed)
+            #expect(st.last?.pauseEnded == true)
+
+            guard case .result(let repeatGo) = await h2.daemon.phoneActions.handle(.go(ticket: t.id)) else {
+                Issue.record("expected unconfirmed repeat"); await h2.stop(); return
+            }
+            #expect(repeatGo.outcome == .unconfirmed && repeatGo.pauseEnded == true && repeatGo.what == "return")
+            #expect(await h2.tv.sendCount == 0)
+
+            // After 10 s restart hold ends, gate opens and never replays the old turn.
+            await clock.advance(by: .seconds(10))
+            #expect((await h2.state()).busy == false)
+            #expect(await h2.tv.sendCount == 0)
+            await h2.stop()
+        }
+
+        // Kill 3: After send claimed, before close saved -> 1 send, restart -> unconfirmed + 10 s hold, never 2nd send.
+        do {
+            let clock = PhoneTestClock()
+            let turnStore = FakeTurnStore()
+            let afterSendGate = StepGate()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                turnStore: turnStore,
+                hooks: PhoneActionHooks(afterSend: { _, _ in await afterSendGate.enterAndWait() })
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            await afterSendGate.waitEntered()
+            #expect(await h.tv.sendCount == 1)
+
+            let bytes = try #require(await turnStore.savedBytes)
+            await h.stop()
+
+            let h2 = await Harness.start(
+                screen: .native(.youtube),
+                phoneActions: [.youtube],
+                clock: clock,
+                initialTurnBytes: bytes
+            )
+            await h2.waitConnectedAndPolled()
+            #expect((await h2.state()).busy == true)
+            guard case .result(let repeatGo) = await h2.daemon.phoneActions.handle(.go(ticket: t.id)) else {
+                Issue.record("expected unconfirmed"); await h2.stop(); return
+            }
+            #expect(repeatGo.outcome == .unconfirmed && repeatGo.what == "YouTube")
+            #expect(await h2.tv.sendCount == 0) // fresh TV instance: 0 additional sends (total 1 across crash)
+            await h2.stop()
+        }
+
+        // Kill 4: After close saved (`opened`) -> restart preserves saved result, gate open immediately.
+        do {
+            let clock = PhoneTestClock()
+            let turnStore = FakeTurnStore()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                turnStore: turnStore
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+                (await h.state()).last?.outcome == .opened
+            })
+            await h.gate.flushWrites()
+            let bytes = try #require(await turnStore.savedBytes)
+            await h.stop()
+
+            let h2 = await Harness.start(
+                screen: .native(.youtube),
+                phoneActions: [.youtube],
+                clock: clock,
+                initialTurnBytes: bytes
+            )
+            await h2.waitConnectedAndPolled()
+            #expect((await h2.state()).busy == false)
+            #expect((await h2.state()).last?.outcome == .opened)
+            guard case .result(let repeatGo) = await h2.daemon.phoneActions.handle(.go(ticket: t.id)) else {
+                Issue.record("expected opened"); await h2.stop(); return
+            }
+            #expect(repeatGo.outcome == .opened)
+            #expect(await h2.tv.sendCount == 0)
+            await h2.stop()
+        }
+    }
+
+    @MainActor
+    @Test func walkThrough6ReplyLostAndPhoneAsksAgain() async throws {
+        let clock = PhoneTestClock()
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.youtube],
+            clock: clock
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: nil))
+
+        guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        // First go succeeds (suppose reply was lost on the phone).
+        _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+        // Phone checks state -> sees its ID working; repeats go(ticket) -> working, never a second send.
+        #expect((await h.state()).last?.id == ticket.id)
+        #expect((await h.state()).last?.outcome == .working)
+        guard case .result(let retryWorking) = await h.daemon.phoneActions.handle(.go(ticket: ticket.id)) else {
+            Issue.record("expected working"); await h.stop(); return
+        }
+        #expect(retryWorking.outcome == .working)
+
+        #expect(await waitFor { await h.tv.sendCount == 1 })
+        await h.tv.setScreen(.native(.youtube))
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 30) {
+            (await h.state()).last?.outcome == .opened
+        })
+        guard case .result(let retryOpened) = await h.daemon.phoneActions.handle(.go(ticket: ticket.id)) else {
+            Issue.record("expected opened"); await h.stop(); return
+        }
+        #expect(retryOpened.outcome == .opened)
+        #expect(await h.tv.sendCount == 1)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func negativeClaimAt1Point1sAndTicketDeadlineDuringSend() async throws {
+        // 1.1 s delay between last look and claim -> LaunchWindow refuses, 0 sends.
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.advanceBeforeClaim(.milliseconds(1100)))
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+                (await h.state()).last?.outcome == .notSent
+            })
+            #expect(await h.tv.sendCount == 0)
+            await h.stop()
+        }
+
+        // Ticket at 14.8 s when last look completes; transport advances 0.3 s past 15.0 s -> refused, 0 sends, expired!
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.advanceBeforeClaim(.milliseconds(300)))
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            await clock.advance(by: .milliseconds(14_800))
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+                (await h.state()).last?.outcome == .expired
+            })
+            #expect(await h.tv.sendCount == 0)
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func negativeTVDropsConnectionAfterPUTConfirmsAcrossReconnectOrUnconfirmed() async throws {
+        // Case A: TV drops connection right after PUT, switches to YouTube, daemon reconnects within 10 s -> confirmed opened!
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.dropAfterPUT(switchTo: .native(.youtube)))
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 80) {
+                (await h.state()).last?.outcome == .opened
+            })
+            #expect(await h.tv.sendCount == 1)
+            #expect(h.connectCount.withLock { $0 } >= 2) // reconnected!
+            await h.stop()
+        }
+
+        // Case B: TV drops connection after PUT and never switches to YouTube -> closes unconfirmed at 10 s, never retries!
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.dropAfterPUT(switchTo: .native(.netflix)))
+
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            #expect(await waitFor { await h.tv.sendCount == 1 })
+            await clock.advance(by: .seconds(11))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
+                (await h.state()).last?.outcome == .unconfirmed
+            })
+            #expect(await h.tv.sendCount == 1)
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func negativeSaveFailureHangRecoveryIncompleteAndSendWithoutPass() async throws {
+        // Save fails -> 0 sends, storageBlocked, ask refuses failed, 5 s retry recovers and next action works!
+        do {
+            let clock = PhoneTestClock()
+            let turnStore = FakeTurnStore()
+            await turnStore.script([.fail, .succeed])
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                turnStore: turnStore
+            )
+            await h.waitConnectedAndPolled()
+            await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+
+            guard case .ticket(let t1) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket 1"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t1.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+                (await h.state()).last?.outcome == .notSent
+            })
+            #expect(await h.tv.sendCount == 0)
+            #expect((await h.gate.snapshot()).storageBlocked == true)
+            #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.failed))
+
+            // 5 s retry clears storageBlocked; next ask & go succeed.
+            await clock.advance(by: .seconds(6))
+            #expect((await h.gate.snapshot()).storageBlocked == false)
+            guard case .ticket(let t2) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket 2"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t2.id))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 40) {
+                (await h.state()).last?.outcome == .opened
+            })
+            #expect(await h.tv.sendCount == 1)
+            await h.stop()
+        }
+
+        // Save hangs past 8 s pre-send timeout -> 0 sends, closes, storageBlocked.
+        do {
+            let clock = PhoneTestClock()
+            let turnStore = FakeTurnStore()
+            await turnStore.setDefault(.hold)
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock,
+                turnStore: turnStore
+            )
+            await h.waitConnectedAndPolled()
+            guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected ticket"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+            _ = await turnStore.waitForHeld()
+            await clock.advance(by: .seconds(8))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
+                (await h.gate.snapshot()).storageBlocked == true
+            })
+            #expect(await h.tv.sendCount == 0)
+            await turnStore.releaseHeld(succeeding: false)
+            await h.stop()
+        }
+
+        // Incomplete reading at last look refuses (0 sends); incomplete reading during confirm does NOT confirm!
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .native(.netflix),
+                phoneActions: [.youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+
+            guard case .ticket(let t1) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected t1"); await h.stop(); return
+            }
+            await h.tv.setScreen(.incompleteAppReply)
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t1.id))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+                (await h.state()).last?.outcome == .notSent
+            })
+            #expect(await h.tv.sendCount == 0)
+
+            // Now send YouTube, but TV returns incompleteAppReply during confirmation -> never confirms opened!
+            await h.tv.setScreen(.native(.netflix))
+            await clock.advance(by: .seconds(1))
+            await h.tv.setDispatchMode(.accept(switchTo: .incompleteAppReply))
+            guard case .ticket(let t2) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected t2"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: t2.id))
+            #expect(await waitFor { await h.tv.sendCount == 1 })
+            await clock.advance(by: .seconds(10))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
+                (await h.state()).last?.outcome == .unconfirmed
+            })
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func negativeEachPairOfSendersAtOnceAndSocketWhileUnreachableOrRepair() async throws {
+        // Pair 1: Phone vs Tile (tile holds turn -> phone busy; tile takes turn while phone holds ticket -> phone changed).
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .launcher,
+                phoneActions: [.return, .youtube],
+                clock: clock
+            )
+            await h.waitConnectedAndPolled()
+            h.host()?.emitState("active")
+            #expect(await stepClock(clock, step: .milliseconds(50)) { (await h.state()).live == true })
+
+            // Phone gets a ticket on live Hafa TV, then a tile takes the turn before phone calls go.
+            guard case .ticket(let phoneTicket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected phone ticket"); await h.stop(); return
+            }
+            let host = try #require(h.host())
+            #expect(await waitFor { await host.nativeBridge.state == .running })
+            let tileCurrent = await host.requestTileCurrent(attempt: "tile-1")
+            #expect(tileCurrent["status"] as? String == "app")
+
+            // While tile holds turn: phone ask -> busy, phone go -> busy.
+            await clock.advance(by: .milliseconds(500))
+            #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.busy))
+            guard case .result(let busyGo) = await h.daemon.phoneActions.handle(.go(ticket: phoneTicket.id)) else {
+                Issue.record("expected busy go"); await h.stop(); return
+            }
+            #expect(busyGo.outcome == .busy)
+
+            // Wait for tile turn to close (external 13 s hold), then phone go -> changed (0 phone sends).
+            await clock.advance(by: .seconds(14))
+            #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) { (await h.state()).busy == false })
+            guard case .result(let changedGo) = await h.daemon.phoneActions.handle(.go(ticket: phoneTicket.id)) else {
+                Issue.record("expected changed go"); await h.stop(); return
+            }
+            #expect(changedGo.outcome == .changed)
+            #expect(await h.tv.sendCount == 0)
+
+            // Reverse: phone holds turn -> tile current refused!
+            await h.tv.setDispatchMode(.accept(switchTo: nil))
+            guard case .ticket(let phoneTicket2) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+                Issue.record("expected phone ticket 2"); await h.stop(); return
+            }
+            _ = await h.daemon.phoneActions.handle(.go(ticket: phoneTicket2.id))
+            let refusedTile = await host.requestTileCurrent(attempt: "tile-2")
+            #expect(refusedTile["status"] as? String == "failed")
+            await h.stop()
+        }
+
+        // Pair 2: Phone vs Automatic Return (phone holds turn on Vizio Home -> auto return waits; auto holds turn -> phone busy).
+        do {
+            let clock = PhoneTestClock()
+            let h = await Harness.start(
+                screen: .home,
+                phoneActions: [.youtube],
+                clock: clock,
+                autoActivate: false
+            )
+            await h.waitConnectedAndPolled()
+            // Hold TV on .home so automatic return takes its turn and stays in confirmation for 10 s.
+            await h.tv.setDispatchMode(.accept(switchTo: .home))
+            #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 30) {
+                (await h.gate.snapshot()).activeTurn != nil
+            })
+            #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.busy))
+            await h.stop()
+        }
+
+        // Socket stays open while TV is unreachable and when pairing is rejected (repair latch).
+        do {
+            let tag = String(UUID().uuidString.prefix(8)).lowercased()
+            let root = URL(fileURLWithPath: "/private/tmp/htv-u-\(tag)", isDirectory: true)
+            let status = root.appendingPathComponent("st", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+            try FileManager.default.createDirectory(at: status, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o750])
+            _ = chown(status.path, uid_t(bitPattern: -1), getegid())
+            try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: status.path)
+            defer { try? FileManager.default.removeItem(at: root) }
+
+            let clock = PhoneTestClock()
+            let pauseStore = FakePauseStore()
+            let rejectNow = OSAllocatedUnfairLock<Bool>(initialState: false)
+            let h = await Harness.start(
+                screen: .unavailable,
+                phoneActions: [.return, .youtube],
+                clock: clock,
+                pauseStore: pauseStore,
+                socketConfig: ControlSocketConfig(statusDir: status.path, allowedUID: geteuid(), sharedGID: getegid()),
+                connectBehavior: { _, _ in
+                    if rejectNow.withLock({ $0 }) { throw PairingFailure.pairingRejected }
+                    throw HomeError.offline
+                }
+            )
+            #expect(await waitFor { await MainActor.run { h.daemon.controlSocket != nil } })
+            let sockPath = try #require(h.daemon.controlSocket?.socketPath)
+
+            // Helper to send one line over the real socket.
+            func query(_ json: String) async throws -> [String: Any] {
+                let raw = await Task.detached { () -> Data in
+                    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+                    defer { Darwin.close(fd) }
+                    var addr = sockaddr_un()
+                    addr.sun_family = sa_family_t(AF_UNIX)
+                    addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+                    let bytes = Array(sockPath.utf8)
+                    withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+                        for i in 0..<bytes.count { raw[i] = bytes[i] }
+                        raw[bytes.count] = 0
+                    }
+                    _ = withUnsafePointer(to: &addr) { p in
+                        p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                        }
+                    }
+                    let line = Data((json + "\n").utf8)
+                    _ = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, line.count) }
+                    var out = Data()
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    while true {
+                        let n = Darwin.read(fd, &buf, buf.count)
+                        if n <= 0 { break }
+                        out.append(contentsOf: buf[0..<n])
+                    }
+                    return out
+                }.value
+                return (try? JSONSerialization.jsonObject(with: raw) as? [String: Any]) ?? [:]
+            }
+
+            // While unreachable: state, pause, resume, ask all work on the real socket!
+            let unreachableState = try await query(#"{"command":"state"}"#)
+            let stDict = try #require(unreachableState["state"] as? [String: Any])
+            let readingDict = try #require(stDict["reading"] as? [String: Any])
+            #expect(readingDict["on"] as? String == "unreachable")
+            #expect(readingDict["age"] is NSNull)
+            #expect(stDict["live"] as? Bool == false)
+
+            let askUnreachable = try await query(#"{"command":"ask","what":"return"}"#)
+            #expect(askUnreachable["refused"] as? String == "unreachable")
+
+            let pauseReply = try await query(#"{"command":"pause","minutes":60}"#)
+            let pauseObj = try #require(pauseReply["pause"] as? [String: Any])
+            #expect((pauseObj["left"] as? NSNumber)?.int64Value == 3_600_000)
+
+            let resumeReply = try await query(#"{"command":"resume"}"#)
+            #expect(resumeReply["pause"] is NSNull)
+
+            // Trigger pairingRejected -> repair latch; socket stays open and reports needsPairing!
+            rejectNow.withLock { $0 = true }
+            #expect(await stepClock(clock, step: .seconds(1), maxSteps: 20) {
+                (await h.state()).reading.on == .needsPairing
+            })
+            let askNeedsPairing = try await query(#"{"command":"ask","what":"return"}"#)
+            #expect(askNeedsPairing["refused"] as? String == "needsPairing")
+
+            await h.stop()
+        }
+    }
+
+    @MainActor
+    @Test func pauseAndResumeFailureHandlingAndTwoUnknownScreensDistinctIdentities() async throws {
+        let clock = PhoneTestClock()
+        let pauseStore = FakePauseStore()
+        let h = await Harness.start(
+            screen: .unknownApp("mystery-A"),
+            phoneActions: [.youtube],
+            clock: clock,
+            pauseStore: pauseStore
+        )
+        await h.waitConnectedAndPolled()
+
+        // Pause / resume failure returns refused: failed without corrupting memory.
+        pauseStore.setFail(set: true)
+        #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m15)) == .refused(.failed))
+        #expect((await h.state()).pause == nil)
+        pauseStore.setFail(set: false)
+        #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m240)) == .pause(WirePause(left: 14_400_000)))
+        pauseStore.setFail(clear: true)
+        #expect(await h.daemon.phoneActions.handle(.resume) == .refused(.failed))
+        #expect((await h.state()).pause != nil)
+        pauseStore.setFail(clear: false)
+        #expect(await h.daemon.phoneActions.handle(.resume) == .pause(nil))
+        #expect((await h.state()).pause == nil)
+
+        // Two distinct unknown apps: question issued on mystery-A, TV changes to mystery-B -> identity differs -> changed, 0 sends!
+        guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket on mystery-A"); await h.stop(); return
+        }
+        #expect(t.question == true && t.on == .unknown && t.app == nil)
+        await h.tv.setScreen(.unknownApp("mystery-B"))
+        _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+        #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+            (await h.state()).last?.outcome == .changed
+        })
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func emptyPhoneActionsLeavesTVUnchangedLiveLostRefusesAndDirectSendWithoutPassRefused() async throws {
+        // 1. With default empty phoneActions, state.actions is empty, every ask is notListed,
+        //    and automatic return on Vizio Home works normally while a stuck socket caller sits mid-line.
+        let tag = String(UUID().uuidString.prefix(8)).lowercased()
+        let root = URL(fileURLWithPath: "/private/tmp/htv-e-\(tag)", isDirectory: true)
+        let status = root.appendingPathComponent("st", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+        try FileManager.default.createDirectory(at: status, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o750])
+        _ = chown(status.path, uid_t(bitPattern: -1), getegid())
+        try FileManager.default.setAttributes([.posixPermissions: 0o750], ofItemAtPath: status.path)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let clock = PhoneTestClock()
+        let h = await Harness.start(
+            screen: .home,
+            phoneActions: [],
+            clock: clock,
+            socketConfig: ControlSocketConfig(statusDir: status.path, allowedUID: geteuid(), sharedGID: getegid())
+        )
+        #expect(await waitFor { await MainActor.run { h.daemon.controlSocket != nil } })
+        let sockPath = try #require(h.daemon.controlSocket?.socketPath)
+
+        // Open a stuck socket caller sending half a line while Daemon runs automatic return.
+        let stuckFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(stuckFD >= 0)
+        defer { Darwin.close(stuckFD) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let pathBytes = Array(sockPath.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for i in 0..<pathBytes.count { raw[i] = pathBytes[i] }
+            raw[pathBytes.count] = 0
+        }
+        let connected = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(stuckFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        #expect(connected == 0)
+        let partial = Data("{\"command\":\"st".utf8)
+        _ = partial.withUnsafeBytes { Darwin.write(stuckFD, $0.baseAddress!, partial.count) }
+
+        await h.tv.setDispatchMode(.accept(switchTo: .launcher))
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
+            (await h.state()).live == true
+        })
+        let st = await h.state()
+        #expect(st.actions.isEmpty)
+        for action in PhoneAction.allCases {
+            #expect(await h.daemon.phoneActions.handle(.ask(what: action)) == .refused(.notListed))
+        }
+        #expect(await h.tv.sendCount == 1) // automatic return only
+        await h.stop()
+
+        // 2. Live Hafa TV lost between `ask` (question: false) and `go` -> refused `changed`, 0 sends!
+        //    Also direct coordinator send without the gate's pass is refused (0 sends).
+        let clock2 = PhoneTestClock()
+        let h2 = await Harness.start(
+            screen: .launcher,
+            phoneActions: [.return, .youtube],
+            clock: clock2
+        )
+        await h2.waitConnectedAndPolled()
+        h2.host()?.emitState("active")
+        #expect(await stepClock(clock2, step: .milliseconds(50)) { (await h2.state()).live == true })
+
+        guard case .ticket(let liveTicket) = await h2.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected live ticket"); await h2.stop(); return
+        }
+        #expect(liveTicket.question == false)
+        // Child drops out of active while TV still reads launcher URL -> Hafa TV no longer live.
+        h2.host()?.emitState("pageEnded")
+        #expect(await stepClock(clock2, step: .milliseconds(50)) { (await h2.state()).live == false })
+
+        _ = await h2.daemon.phoneActions.handle(.go(ticket: liveTicket.id))
+        #expect(await stepClock(clock2, step: .milliseconds(50), maxSteps: 30) {
+            (await h2.state()).last?.outcome == .changed
+        })
+        #expect(await h2.tv.sendCount == 0)
+
+        // Direct send on a gated coordinator without the gate's pass -> refused, 0 sends.
+        let directConn = try await makeConnection(
+            tv: h2.tv, phoneTransport: h2.phoneTransport, store: h2.pairingStore, gate: h2.gate, clock: clock2
+        )
+        let foreignWindow = LaunchWindow(deadline: ContinuousClock.now + .seconds(5))
+        #expect(await directConn.coordinator.launchNativeApp(.youtube, on: phoneTarget, firmware: phoneFirmware, window: foreignWindow) == .notSent(.unavailable))
+        #expect(await directConn.coordinator.openRecordedHome(on: phoneTarget, window: foreignWindow) == .notSent(.unavailable))
+        #expect(await h2.tv.sendCount == 0)
+        await directConn.close()
+        await h2.stop()
+    }
+}
