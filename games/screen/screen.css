@@ -1312,6 +1312,21 @@ body {
   top: 5vh;
 }
 
+.stage.tv-mode .lobby-grid {
+  margin: -0.9vh -0.6vw;
+}
+
+.stage.tv-mode .lobby-player {
+  width: 22.2%;
+  margin: 0.9vh 0.6vw;
+  padding: 1.8vh 0.8vw 1.6vh 0.8vw;
+}
+
+.stage.tv-mode .lobby-avatar {
+  width: 8vw;
+  height: 8vw;
+}
+
 .stage.tv-mode .prompt-card {
   width: 47vh;
   height: 47vh;

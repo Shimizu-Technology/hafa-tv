@@ -1,6 +1,8 @@
-# Hafa TV games (party mode)
+# Hafa TV games
 
-Run the party game server on a Mac with Node 22 or later and show the big screen in Google Chrome on the TV Mac.
+Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac browser on `127.0.0.1:8757`) or **TV mode** (signed HTTPS screen on `:8757` paired with the TV service over a private Unix socket).
+
+## Party mode
 
 1. Place your TLS certificate chain and key in `<tls-dir>/identity.pem` (`chmod 0750 <tls-dir>`, `chmod 0640 <tls-dir>/identity.pem`).
 2. Set `HAFA_GAMES_SCREEN=party`, `HAFA_GAMES_NAME=<host>` (43 chars max), `HAFA_GAMES_INTERFACE=<iface>` (for example `en0`), `HAFA_GAMES_TLS=<tls-dir>`, `HAFA_GAMES_TLS_UID=$(id -u)`, and `HAFA_GAMES_TLS_GID=$(id -g)`.
@@ -13,4 +15,14 @@ Run the party game server on a Mac with Node 22 or later and show the big screen
      `games/party/show.sh <ssh-server>`
      (Press Ctrl-C to close the Chrome window, tunnel, and `caffeinate` it started. Set `HAFA_GAMES_PORT` to use a port other than `8757`.)
 5. Players on the home Wi-Fi scan the QR code or visit `https://<host>:8756/` and enter the 4-letter code.
-6. Run the tests with `node --test lan-tls.test.mjs games/*.test.mjs` (uses ephemeral port 0 and temporary certificates).
+
+## TV mode
+
+1. Set `HAFA_GAMES_SCREEN=tv`, `HAFA_GAMES_SOCKET=<absolute-path-to-games.sock>`, and the same `HAFA_GAMES_NAME`, `HAFA_GAMES_INTERFACE`, `HAFA_GAMES_TLS`, `HAFA_GAMES_TLS_UID`, and `HAFA_GAMES_TLS_GID` variables.
+2. Both the TLS folder (`0750`) / `identity.pem` (`0640`) and the game socket folder (`0750`) / `games.sock` (`0660`) are checked against `HAFA_GAMES_TLS_UID` and `HAFA_GAMES_TLS_GID` (same owner and group).
+3. Both ports (`8756` for guests, `8757` for the TV screen) bind the named interface's LAN IPv4 address. Port `8757` answers only while a daemon attempt is open and only to the TV address named in `open`; the room is created at `matched`.
+4. The game server reconnects to `HAFA_GAMES_SOCKET` every 2 s if the TV service is starting or restarting.
+
+## Tests
+
+Run the suite with `node --test choice.test.mjs lan-tls.test.mjs games/*.test.mjs` (uses ephemeral port 0 and temporary certificates/sockets).
