@@ -813,7 +813,7 @@ final class LiveProbeTV: ProbeTV {
                 if jellyfinReleasedAt == nil { jellyfinReleasedAt = ProcessInfo.processInfo.systemUptime }
                 lastEventPollAt = ProcessInfo.processInfo.systemUptime
                 let reading = try await readDetailed(elapsedMs: 0)
-                if ["jellyfin", "launcher", "web"].contains(reading.readingClass) {
+                if reading.readingClass == "jellyfin" || (reading.readingClass == "web" && reading.messageKind == "none") {
                     guard child.send(OperatorAction.confirmJellyfin.line(revision: handledRevision)) else {
                         throw HomeError.child
                     }
@@ -842,7 +842,7 @@ final class LiveProbeTV: ProbeTV {
             if now - lastEventPollAt >= eventPollSpacingSeconds {
                 lastEventPollAt = now
                 let reading = try await readDetailed(elapsedMs: 0)
-                if ["jellyfin", "launcher", "web"].contains(reading.readingClass) {
+                if reading.readingClass == "jellyfin" || (reading.readingClass == "web" && reading.messageKind == "none") {
                     guard child.send(OperatorAction.confirmJellyfin.line(revision: event.revision)) else {
                         throw HomeError.child
                     }
@@ -1221,6 +1221,8 @@ final class ProbeRunner {
 
     private var record: ProbeRecord
     private var sessionStart: TimeInterval = 0
+    private var priorElapsedSeconds: Double = 0
+    private var clockStarted = false
     private var connectionLost = false
     private var saveFailed = false
     private var stopRequested = false
@@ -1266,6 +1268,7 @@ final class ProbeRunner {
             existing.outcome = "inProgress"
             existing.finishedAt = nil
             existing.stopReason = nil
+            self.priorElapsedSeconds = max(0, existing.elapsedSeconds ?? 0)
             self.record = existing
             // Restore last opened Step 5 app if resuming at or after Step 6
             if let s5 = existing.steps.first(where: { $0.id == "step5" }) {
@@ -1302,8 +1305,15 @@ final class ProbeRunner {
         ProcessInfo.processInfo.systemUptime
     }
 
+    private func startSessionClockIfNeeded() {
+        guard !clockStarted else { return }
+        clockStarted = true
+        sessionStart = sessionClock()
+    }
+
     private func elapsedSessionSeconds() -> Double {
-        max(0, sessionClock() - sessionStart)
+        guard clockStarted else { return priorElapsedSeconds }
+        return priorElapsedSeconds + max(0, sessionClock() - sessionStart)
     }
 
     private func formattedClock() -> String {
@@ -1317,6 +1327,7 @@ final class ProbeRunner {
 
     @discardableResult
     private func saveNow() -> Bool {
+        record.elapsedSeconds = (elapsedSessionSeconds() * 100).rounded() / 100
         do {
             try recorder.save(record)
             return true
@@ -1404,10 +1415,11 @@ final class ProbeRunner {
         return line
     }
 
-    private func safeRead(elapsedMs: Int, phase: String? = nil) async -> ProbeReadingRecord? {
+    private func safeRead(since start: TimeInterval? = nil, phase: String? = nil) async -> ProbeReadingRecord? {
         do {
             try await tv.pumpHost()
-            var r = try await tv.readDetailed(elapsedMs: elapsedMs)
+            var r = try await tv.readDetailed(elapsedMs: 0)
+            r.elapsedMs = start.map { uptimeMs(since: $0) } ?? 0
             r.phase = phase
             return r
         } catch PairingFailure.pairingRejected, PairingFailure.forgetRequired {
@@ -1525,8 +1537,7 @@ final class ProbeRunner {
             throw PairingFailure.storageUnavailable
         }
 
-        // Start the 25-minute session clock right before the first step runs
-        sessionStart = sessionClock()
+        // The 25-minute session clock starts on Step 1's Enter (or the first step's Enter on resume).
 
         defer {
             tv.setAutoReturnPaused(true)
@@ -1738,9 +1749,15 @@ final class ProbeRunner {
         return .stop
     }
 
+    private func existingStep(id: String) -> ProbeStepRecord? {
+        record.steps.first(where: { $0.id == id })
+    }
+
     private func askBeforeStep() async -> PreAction {
         switch await ask("Ready?", kind: .confirmContinue) {
-        case .proceed: return .run
+        case .proceed:
+            startSessionClockIfNeeded()
+            return .run
         case .skip: return .skip
         default: return .stop
         }
@@ -1775,6 +1792,11 @@ final class ProbeRunner {
 
     private func upsertStep(_ step: ProbeStepRecord) {
         if let idx = record.steps.firstIndex(where: { $0.id == step.id }) {
+            let existing = record.steps[idx]
+            if existing.status == "completed" && step.status != "completed" {
+                // Skipping, stopping, or interrupting on resume leaves a finished result alone.
+                return
+            }
             record.steps[idx] = step
         } else {
             record.steps.append(step)
@@ -1798,10 +1820,10 @@ final class ProbeRunner {
         var stayedLive = true
         repeat {
             if Task.isCancelled { return (readings, "cancelled", false) }
-            let elapsed = uptimeMs(since: start)
-            guard let reading = await safeRead(elapsedMs: elapsed, phase: phase) else {
+            guard let reading = await safeRead(since: start, phase: phase) else {
                 return (readings, "connectionLost", false)
             }
+            let elapsed = reading.elapsedMs
             appendReading(reading, to: &readings)
             if reading.readingClass == "off" {
                 terminal.write("  [!] TV went off at \(elapsed) ms.\n")
@@ -1839,10 +1861,10 @@ final class ProbeRunner {
         var liveMs: Int?
         while monoNow() - start < limit {
             if Task.isCancelled { return (readings, matchMs, liveMs, "cancelled") }
-            let elapsed = uptimeMs(since: start)
-            guard let reading = await safeRead(elapsedMs: elapsed, phase: phase) else {
+            guard let reading = await safeRead(since: start, phase: phase) else {
                 return (readings, matchMs, liveMs, "connectionLost")
             }
+            let elapsed = reading.elapsedMs
             appendReading(reading, to: &readings)
             if reading.readingClass == "off" {
                 terminal.write("  [!] TV went off at \(elapsed) ms.\n")
@@ -1857,8 +1879,9 @@ final class ProbeRunner {
                 terminal.write("  Observed exact match at \(elapsed) ms [fp:\(reading.shortFingerprint)].\n")
             }
             if liveRequired, liveMs == nil, await tv.launcherLive() {
-                liveMs = elapsed
-                terminal.write("  Hafa TV signed session live at \(elapsed) ms.\n")
+                let liveElapsed = uptimeMs(since: start)
+                liveMs = liveElapsed
+                terminal.write("  Hafa TV signed session live at \(liveElapsed) ms.\n")
             }
             if matchMs != nil && (!liveRequired || liveMs != nil) {
                 return (readings, matchMs, liveMs, nil)
@@ -1871,7 +1894,7 @@ final class ProbeRunner {
     }
 
     private func preSendCheck(phase: String? = nil) async -> ProbeReadingRecord? {
-        guard let reading = await safeRead(elapsedMs: 0, phase: phase) else { return nil }
+        guard let reading = await safeRead(phase: phase) else { return nil }
         if reading.readingClass == "off" {
             terminal.write("  [!] TV is off. Nothing was sent.\n")
             return reading
@@ -2030,35 +2053,46 @@ final class ProbeRunner {
     }
 
     /// Wait for the person to press Home on the TV remote, then end pause so normal automatic return opens Hafa TV.
+    /// Never counts a slow Home press as a Home-return failure; asks again until Vizio Home is observed.
     private func waitForPersonHomeAndAutoReturn(
         readings: inout [ProbeReadingRecord],
         extraSends: inout [String]
     ) async -> (ok: Bool, liveMs: Int?, interrupted: String?) {
-        terminal.write("  Ask the person to press Home on the TV remote now.\n")
-        let start = monoNow()
-        var sawHome = false
-        while monoNow() - start < timing.homeReturnWaitSeconds {
-            if Task.isCancelled || connectionLost || stopRequested { return (false, nil, connectionLost ? "connectionLost" : "cancelled") }
-            guard let r = await safeRead(elapsedMs: uptimeMs(since: start), phase: "waitHome") else { return (false, nil, "connectionLost") }
-            appendReading(r, to: &readings)
-            if r.readingClass == "home" || r.readingClass == "bootHome" {
-                sawHome = true
-                terminal.write("  Vizio Home observed (\(r.readingClass)). Ending pause for automatic return…\n")
-                break
+        while !Task.isCancelled && !connectionLost && !stopRequested {
+            terminal.write("  Ask the person to press Home on the TV remote now.\n")
+            let start = monoNow()
+            var sawHome = false
+            while monoNow() - start < timing.homeReturnWaitSeconds {
+                if Task.isCancelled || connectionLost || stopRequested {
+                    return (false, nil, connectionLost ? "connectionLost" : "cancelled")
+                }
+                guard let r = await safeRead(since: start, phase: "waitHome") else { return (false, nil, "connectionLost") }
+                appendReading(r, to: &readings)
+                if r.readingClass == "home" || r.readingClass == "bootHome" {
+                    sawHome = true
+                    terminal.write("  Vizio Home observed (\(r.readingClass)). Ending pause for automatic return…\n")
+                    break
+                }
+                if r.readingClass == "off" || r.readingClass == "otherInput" {
+                    terminal.write("  [!] TV changed to \(r.readingClass) while waiting for Home.\n")
+                    return (false, nil, r.readingClass)
+                }
+                if !(await safeSleep(ms: timing.pollIntervalMs)) {
+                    return (false, nil, connectionLost ? "connectionLost" : "cancelled")
+                }
             }
-            if r.readingClass == "off" || r.readingClass == "otherInput" {
-                terminal.write("  [!] TV changed to \(r.readingClass) while waiting for Home.\n")
-                return (false, nil, r.readingClass)
+            if sawHome {
+                let ret = await runAutoReturnFromHome(readings: &readings, extraSends: &extraSends)
+                return (ret.ok, ret.liveMs, ret.interrupted)
             }
-            if !(await safeSleep(ms: timing.pollIntervalMs)) { return (false, nil, connectionLost ? "connectionLost" : "cancelled") }
+            terminal.write("  [!] Did not observe Vizio Home within \(Int(timing.homeReturnWaitSeconds)) s (not counted as a Home failure).\n")
+            switch await askContinue("  Have the person press Home on the TV remote, then press Enter to wait again") {
+            case .proceed: continue
+            case .skip: return (false, nil, "homeNotSeen")
+            case .stop: return (false, nil, "stopped")
+            }
         }
-        guard sawHome else {
-            terminal.write("  [!] Did not observe Vizio Home within \(Int(timing.homeReturnWaitSeconds)) s.\n")
-            recordHomeReturnResult(succeeded: false)
-            return (false, nil, "homeNotSeen")
-        }
-        let ret = await runAutoReturnFromHome(readings: &readings, extraSends: &extraSends)
-        return (ret.ok, ret.liveMs, ret.interrupted)
+        return (false, nil, connectionLost ? "connectionLost" : "cancelled")
     }
 
     private func recordHomeReturnResult(succeeded: Bool) {
@@ -2266,7 +2300,7 @@ final class ProbeRunner {
                 case .skip: step.status = "notProven"; upsertStep(step); return
                 case .stop: step.status = interruptedStatus(); upsertStep(step); return
                 }
-                if let rLoad = await safeRead(elapsedMs: 0, phase: "loading") {
+                if let rLoad = await safeRead(phase: "loading") {
                     var r = rLoad
                     switch await askPersonSees(context: "While loading, what does the person see?") {
                     case .screen(let sees):
@@ -2297,7 +2331,7 @@ final class ProbeRunner {
                 case .skip: step.status = "notProven"; upsertStep(step); return
                 case .stop: step.status = interruptedStatus(); upsertStep(step); return
                 }
-                if let rMenu = await safeRead(elapsedMs: 0, phase: "menu") {
+                if let rMenu = await safeRead(phase: "menu") {
                     var r = rMenu
                     switch await askPersonSees(context: "In Jellyfin's menu, what does the person see?") {
                     case .screen(let sees):
@@ -2731,16 +2765,21 @@ final class ProbeRunner {
             }
 
             terminal.write("\n  --- Step 5 · \(app.rawValue) ---\n")
+            let priorAppDone = existingStep(id: "step5")?.attempts.contains(where: {
+                $0.subLabel == app.rawValue && $0.personAnswer != nil
+            }) == true
             switch await askBeforeStep() {
             case .skip:
-                step.attempts.append(ProbeAttemptRecord(
-                    attempt: 1, subLabel: app.rawValue, startedAt: Self.isoNow(), finishedAt: Self.isoNow(),
-                    actionSent: nil, dispatchResult: "none", replyMs: nil, matchMs: nil, homeSeenMs: nil,
-                    liveMs: nil, exactMatch: nil, pausedWaitClean: nil, readings: [],
-                    screenObservations: nil, personSees: nil, personAnswer: nil, chamorroTextAnswer: nil,
-                    homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: "notProven"
-                ))
-                upsertStep(step)
+                if !priorAppDone {
+                    step.attempts.append(ProbeAttemptRecord(
+                        attempt: 1, subLabel: app.rawValue, startedAt: Self.isoNow(), finishedAt: Self.isoNow(),
+                        actionSent: nil, dispatchResult: "none", replyMs: nil, matchMs: nil, homeSeenMs: nil,
+                        liveMs: nil, exactMatch: nil, pausedWaitClean: nil, readings: [],
+                        screenObservations: nil, personSees: nil, personAnswer: nil, chamorroTextAnswer: nil,
+                        homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: "notProven"
+                    ))
+                    upsertStep(step)
+                }
                 continue
             case .stop:
                 step.status = interruptedStatus(); upsertStep(step); return
@@ -2751,7 +2790,7 @@ final class ProbeRunner {
             if appIndex == 0 {
                 var prepReadings: [ProbeReadingRecord] = []
                 var prepExtra: [String] = []
-                if let peek = await safeRead(elapsedMs: 0),
+                if let peek = await safeRead(),
                    peek.readingClass == "home" || peek.readingClass == "bootHome" {
                     _ = await ensureHafaTVLive(reason: "Step 5 starts from Hafa TV.",
                                                readings: &prepReadings, extraSends: &prepExtra)
@@ -2785,7 +2824,10 @@ final class ProbeRunner {
                 switch await askPersonSees() {
                 case .screen(let s): sees = s
                 case .skip:
-                    attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step); break appLoop
+                    if !priorAppDone {
+                        attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step)
+                    }
+                    break appLoop
                 case .stop:
                     step.attempts.append(attempt); step.status = interruptedStatus(); upsertStep(step); return
                 }
@@ -2808,7 +2850,9 @@ final class ProbeRunner {
                     await recoverToHafaTVAfterFailure(note: "Preparing repeat for \(app.rawValue).")
                     continue
                 case .skip:
-                    attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step)
+                    if !priorAppDone {
+                        attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step)
+                    }
                 case .stop:
                     step.attempts.append(attempt); step.status = interruptedStatus(); upsertStep(step); return
                 }
@@ -3075,6 +3119,7 @@ final class ProbeRunner {
             var metrics = ProbeServerMetrics()
             var chamorroAnswer: String?
             var homeBack: Bool?
+            var homeButtonNotTested = false
 
             // Check starting screen first: refuse if off/otherInput or if testPage is already showing.
             guard let initialPre = await preSendCheck(phase: "beforeHandoff") else {
@@ -3123,7 +3168,7 @@ final class ProbeRunner {
 
             if note == nil {
                 // Reading 1 of 3: before handoff
-                guard let preBefore = await safeRead(elapsedMs: 0, phase: "beforeHandoff") else {
+                guard let preBefore = await safeRead(phase: "beforeHandoff") else {
                     let attempt = ProbeAttemptRecord(
                         attempt: step.attempts.count + 1, subLabel: "handoff", startedAt: started, finishedAt: Self.isoNow(),
                         actionSent: nil, dispatchResult: "none", replyMs: nil, matchMs: nil, homeSeenMs: nil,
@@ -3173,7 +3218,7 @@ final class ProbeRunner {
                         if Task.isCancelled || connectionLost || stopRequested { break }
                         metrics = await server.snapshot()
                         if metrics.tvLoaded { break }
-                        if let r = await safeRead(elapsedMs: uptimeMs(since: waitStart), phase: "handoffWait") {
+                        if let r = await safeRead(since: waitStart, phase: "handoffWait") {
                             appendReading(r, to: &readings)
                             if r.readingClass == "off" || r.readingClass == "otherInput" {
                                 note = r.readingClass; break
@@ -3185,7 +3230,7 @@ final class ProbeRunner {
                     // Reading 2 of 3: ALWAYS read again AFTER the page has loaded.
                     if !connectionLost && !Task.isCancelled && !stopRequested && note == nil {
                         metrics = await server.snapshot()
-                        if let rAfterLoad = await safeRead(elapsedMs: uptimeMs(since: waitStart), phase: "afterLoad") {
+                        if let rAfterLoad = await safeRead(since: waitStart, phase: "afterLoad") {
                             appendReading(rAfterLoad, to: &readings)
                             readingOnTestPage = rAfterLoad
                             screenObs.append(ProbeScreenObservation(phase: "afterLoad", personSees: "testPage", reading: rAfterLoad))
@@ -3236,7 +3281,7 @@ final class ProbeRunner {
                         }
 
                         // Reading 3 of 3: read again at the end of G1 (before Back / stopping server).
-                        if let rAtEnd = await safeRead(elapsedMs: uptimeMs(since: waitStart), phase: "atEnd") {
+                        if let rAtEnd = await safeRead(since: waitStart, phase: "atEnd") {
                             appendReading(rAtEnd, to: &readings)
                             screenObs.append(ProbeScreenObservation(phase: "atEnd", personSees: "testPage", reading: rAtEnd))
                             terminal.write("  TV reading at end of G1: class=\(rAtEnd.readingClass) exact=\(rAtEnd.exactMatch) [fp:\(rAtEnd.shortFingerprint)]\n")
@@ -3252,6 +3297,15 @@ final class ProbeRunner {
                                 _ = await server.stop()
                                 step.status = interruptedStatus(); upsertStep(step); return
                             }
+                            // Read after Back: if Back already exited to Vizio Home, do NOT credit Home button.
+                            if let rAfterBack = await safeRead(since: waitStart, phase: "afterBack") {
+                                appendReading(rAfterBack, to: &readings)
+                                screenObs.append(ProbeScreenObservation(phase: "afterBack", personSees: "afterBack", reading: rAfterBack))
+                                if rAfterBack.readingClass == "home" || rAfterBack.readingClass == "bootHome" {
+                                    homeButtonNotTested = true
+                                    terminal.write("  [!] Back already exited to Vizio Home (\(rAfterBack.readingClass)). Recording Home button as not tested.\n")
+                                }
+                            }
                         }
                     }
                 } else if !connectionLost && !Task.isCancelled {
@@ -3266,9 +3320,15 @@ final class ProbeRunner {
                 terminal.write("  100ms fetch: sent=\(metrics.fetchLoop.batchesSent) drawn=\(metrics.fetchLoop.batchesDrawn) missing=\(metrics.fetchLoop.missingPieces) medianDelay=\(Self.fmtMs(metrics.fetchLoop.medianDelayMs)) slowFrames(>34ms)=\(metrics.fetchLoop.slowFramesOver34ms)/\(metrics.fetchLoop.frames)\n")
 
                 if handoffSent && !connectionLost && !Task.isCancelled && !stopRequested && note == nil {
-                    let ret = await waitForPersonHomeAndAutoReturn(readings: &readings, extraSends: &extraSends)
-                    homeBack = ret.ok
-                    terminal.write("  Home brought Hafa TV back: \(homeBack == true ? "yes" : "NO").\n")
+                    if homeButtonNotTested {
+                        terminal.write("  Home button not tested (Back already landed on Vizio Home). Bringing Hafa TV back via automatic return…\n")
+                        _ = await runAutoReturnFromHome(readings: &readings, extraSends: &extraSends)
+                        homeBack = nil
+                    } else {
+                        let ret = await waitForPersonHomeAndAutoReturn(readings: &readings, extraSends: &extraSends)
+                        homeBack = ret.ok
+                        terminal.write("  Home brought Hafa TV back: \(homeBack == true ? "yes" : "NO").\n")
+                    }
                 }
             }
 
@@ -3277,11 +3337,12 @@ final class ProbeRunner {
                 actionSent: handoffSent ? "probeHandoff" : nil,
                 dispatchResult: dispatchLabel,
                 replyMs: nil, matchMs: nil, homeSeenMs: nil, liveMs: nil,
-                exactMatch: handoffSent && metrics.tvLoaded && homeBack == true, pausedWaitClean: nil,
+                exactMatch: handoffSent && metrics.tvLoaded && homeBack == true && !homeButtonNotTested, pausedWaitClean: nil,
                 readings: readings, screenObservations: screenObs.isEmpty ? nil : screenObs, personSees: nil, personAnswer: nil,
                 chamorroTextAnswer: chamorroAnswer, homeBroughtHafaTVBack: homeBack,
                 readingOnTestPage: readingOnTestPage, serverMetrics: metrics, note: note,
-                extraSends: extraSends.isEmpty ? nil : extraSends
+                extraSends: extraSends.isEmpty ? nil : extraSends,
+                homeButtonNotTested: homeButtonNotTested ? true : nil
             )
             if connectionLost || Task.isCancelled || stopRequested {
                 step.attempts.append(attempt)
@@ -3412,6 +3473,24 @@ final class ProbeRunner {
                         readingOnTestPage = watch.readings.last
                         note = watch.interrupted
                         metrics = await server.snapshot()
+                        // Wait up to handoffWaitSeconds (8 s live) for the TV browser to finish loading the page, as G1 does.
+                        if !metrics.tvLoaded && !connectionLost && !Task.isCancelled && !stopRequested && note == nil {
+                            let loadWaitStart = monoNow()
+                            while monoNow() - loadWaitStart < timing.handoffWaitSeconds {
+                                if Task.isCancelled || connectionLost || stopRequested { break }
+                                metrics = await server.snapshot()
+                                if metrics.tvLoaded { break }
+                                if let r = await safeRead(since: sendStart, phase: "afterDirectLaunch") {
+                                    appendReading(r, to: &readings)
+                                    readingOnTestPage = r
+                                    if r.readingClass == "off" || r.readingClass == "otherInput" {
+                                        note = r.readingClass; break
+                                    }
+                                } else { break }
+                                if !(await safeSleep(ms: timing.pollIntervalMs)) { break }
+                            }
+                            metrics = await server.snapshot()
+                        }
                         terminal.write("  Test page loaded: \(metrics.tvLoaded ? "yes" : "no"); TV reading: \(readingOnTestPage?.readingClass ?? "none") exact=\(readingOnTestPage?.exactMatch ?? false).\n")
                     } else if case .pairingRejected = outcome {
                         connectionLost = true
@@ -3881,13 +3960,14 @@ final class ProbeRunner {
             var matchMs: Int?
             var note: String?
             var sentYouTube = false
+            var firstPowerOnClass: String?
 
             terminal.write("  Ask the person to turn the TV OFF with the TV remote now…\n")
             let offStart = monoNow()
             var sawOff = false
             while monoNow() - offStart < timing.step9PowerOffTimeoutSeconds {
                 if Task.isCancelled || stopRequested { break }
-                guard let r = await safeRead(elapsedMs: uptimeMs(since: offStart)) else { break }
+                guard let r = await safeRead(since: offStart) else { break }
                 appendReading(r, to: &readings)
                 if r.readingClass == "off" { sawOff = true; break }
                 if !(await safeSleep(ms: timing.observePollMs)) { break }
@@ -3905,7 +3985,7 @@ final class ProbeRunner {
                     var firstOn: ProbeReadingRecord?
                     while monoNow() - onStart < timing.step9PowerOnTimeoutSeconds {
                         if Task.isCancelled || stopRequested { break }
-                        guard let r = await safeRead(elapsedMs: uptimeMs(since: onStart)) else { break }
+                        guard let r = await safeRead(since: onStart) else { break }
                         appendReading(r, to: &readings)
                         if r.readingClass != "off" {
                             firstOn = r
@@ -3915,6 +3995,7 @@ final class ProbeRunner {
                     }
 
                     if let firstOn, !connectionLost && !Task.isCancelled && !stopRequested {
+                        firstPowerOnClass = firstOn.readingClass
                         terminal.write("  First power-on reading: \(firstOn.readingClass) [fp:\(firstOn.shortFingerprint)].\n")
                         if firstOn.readingClass == "otherInput" {
                             terminal.write("  [!] TV powered on to another input. Nothing was sent.\n")
@@ -3925,6 +4006,11 @@ final class ProbeRunner {
                             terminal.write("      How to fix: Press Home first so the TV turns off from Hafa TV or Vizio Home.\n")
                             dispatchLabel = "notSent(targetAlreadyShowing)"
                             note = "targetAlreadyShowing"
+                        } else if firstOn.readingClass != "bootHome" {
+                            terminal.write("  [!] Refused: first power-on reading was \(firstOn.readingClass), not bootHome. Nothing was sent.\n")
+                            terminal.write("      How to fix: Turn the TV off from Hafa TV or Vizio Home and wait the full 10 s so power-on begins on bootHome.\n")
+                            dispatchLabel = "notSent(notBootHome:\(firstOn.readingClass))"
+                            note = "notBootHome:\(firstOn.readingClass)"
                         } else {
                             sentYouTube = true
                             let sendStart = monoNow()
@@ -3932,7 +4018,7 @@ final class ProbeRunner {
                                 let outcome = try await tv.launchNative(.youtube)
                                 dispatchLabel = outcome.label
                                 replyMs = outcome.replyMs
-                                terminal.write("  Sent YouTube at first power-on reading: \(outcome.label)\(replyMs.map { " (\($0) ms)" } ?? "").\n")
+                                terminal.write("  Sent YouTube at first power-on reading (bootHome): \(outcome.label)\(replyMs.map { " (\($0) ms)" } ?? "").\n")
                                 if case .acceptedByTV = outcome {
                                     let w = await watchAfterSend(start: sendStart, limitSeconds: timing.launchWatchSeconds, matchPredicate: {
                                         $0.readingClass == "recordedApp" && $0.recordedApp == NativeApp.youtube.rawValue && $0.exactMatch
@@ -3959,9 +4045,11 @@ final class ProbeRunner {
                 attempt: step.attempts.count + 1, subLabel: nil, startedAt: started, finishedAt: Self.isoNow(),
                 actionSent: sentYouTube ? NativeApp.youtube.rawValue : nil,
                 dispatchResult: dispatchLabel, replyMs: replyMs, matchMs: matchMs, homeSeenMs: nil,
-                liveMs: nil, exactMatch: sentYouTube && matchMs != nil, pausedWaitClean: nil, readings: readings,
+                liveMs: nil, exactMatch: sentYouTube && matchMs != nil && firstPowerOnClass == "bootHome",
+                pausedWaitClean: nil, readings: readings,
                 screenObservations: nil, personSees: nil, personAnswer: nil, chamorroTextAnswer: nil,
-                homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: note
+                homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: note,
+                firstPowerOnClass: firstPowerOnClass
             )
             if connectionLost || Task.isCancelled || stopRequested {
                 step.attempts.append(attempt)
@@ -4012,25 +4100,30 @@ final class ProbeRunner {
         }
 
         for (subCase, prepPrompt) in [
-            ("fromHafaTV", "Have the person press Home so Hafa TV is on screen, then press Enter to send Jellyfin directly:"),
+            ("fromHafaTV", "Have the person press Home (TV stays on Vizio Home while paused), then press Enter to bring Hafa TV back and send Jellyfin directly:"),
             ("fromYouTube", "Have the person open YouTube with the TV remote, then press Enter to send Jellyfin directly:")
         ] {
             if Task.isCancelled || connectionLost || stopRequested || saveFailed { break }
             terminal.write("\n  --- Step 7 (optional) · \(subCase) ---\n")
+            let priorSubDone = existingStep(id: "step7")?.attempts.contains(where: {
+                $0.subLabel == subCase && $0.personAnswer != nil
+            }) == true
             var subAttempt = 0
             subLoop: while !Task.isCancelled && !connectionLost && !stopRequested {
                 subAttempt += 1
                 switch await askContinue("  \(prepPrompt)") {
                 case .proceed: break
                 case .skip:
-                    step.attempts.append(ProbeAttemptRecord(
-                        attempt: subAttempt, subLabel: subCase, startedAt: Self.isoNow(), finishedAt: Self.isoNow(),
-                        actionSent: nil, dispatchResult: "none", replyMs: nil, matchMs: nil, homeSeenMs: nil,
-                        liveMs: nil, exactMatch: nil, pausedWaitClean: nil, readings: [],
-                        screenObservations: nil, personSees: nil, personAnswer: nil, chamorroTextAnswer: nil,
-                        homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: "notProven"
-                    ))
-                    upsertStep(step)
+                    if !priorSubDone {
+                        step.attempts.append(ProbeAttemptRecord(
+                            attempt: subAttempt, subLabel: subCase, startedAt: Self.isoNow(), finishedAt: Self.isoNow(),
+                            actionSent: nil, dispatchResult: "none", replyMs: nil, matchMs: nil, homeSeenMs: nil,
+                            liveMs: nil, exactMatch: nil, pausedWaitClean: nil, readings: [],
+                            screenObservations: nil, personSees: nil, personAnswer: nil, chamorroTextAnswer: nil,
+                            homeBroughtHafaTVBack: nil, readingOnTestPage: nil, serverMetrics: nil, note: "notProven"
+                        ))
+                        upsertStep(step)
+                    }
                     break subLoop
                 case .stop:
                     step.status = interruptedStatus(); upsertStep(step); return
@@ -4046,7 +4139,7 @@ final class ProbeRunner {
 
                 // For fromHafaTV, if the person pressed Home while auto-return was paused, run the return so Hafa TV is live!
                 if subCase == "fromHafaTV" {
-                    if let peek = await safeRead(elapsedMs: 0),
+                    if let peek = await safeRead(),
                        peek.readingClass != "off", peek.readingClass != "otherInput",
                        peek.readingClass != "jellyfin" {
                         if !(await tv.launcherLive()) {
@@ -4141,7 +4234,10 @@ final class ProbeRunner {
                 switch await askPersonSees() {
                 case .screen(let s): sees = s
                 case .skip:
-                    attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step); break subLoop
+                    if !priorSubDone {
+                        attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step)
+                    }
+                    break subLoop
                 case .stop:
                     step.attempts.append(attempt); step.status = interruptedStatus(); upsertStep(step); return
                 }
@@ -4157,7 +4253,9 @@ final class ProbeRunner {
                     step.attempts.append(attempt); upsertStep(step)
                     continue
                 case .skip:
-                    attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step)
+                    if !priorSubDone {
+                        attempt.note = "notProven"; step.attempts.append(attempt); upsertStep(step)
+                    }
                 case .stop:
                     step.attempts.append(attempt); step.status = interruptedStatus(); upsertStep(step); return
                 }
@@ -4184,6 +4282,11 @@ final class ProbeRunner {
         record.steps.first(where: { $0.id == id })
     }
 
+    private func lastCompletedAttempt(_ step: ProbeStepRecord?) -> ProbeAttemptRecord? {
+        guard let step else { return nil }
+        return step.attempts.last(where: { $0.personAnswer != nil }) ?? step.attempts.last
+    }
+
     func buildSummary() -> ProbeSummary {
         var decisions: [ProbeDecisionItem] = []
         var phoneApps: [String] = []
@@ -4195,7 +4298,7 @@ final class ProbeRunner {
             if attempts.isEmpty {
                 return ProbeAppResult(app: app.rawValue, status: "notProven", seconds: nil, exactMatch: nil)
             }
-            let last = attempts.last!
+            let last = attempts.last(where: { $0.personAnswer != nil }) ?? attempts.last!
             if last.note == "notRecorded" {
                 return ProbeAppResult(app: app.rawValue, status: "notRecorded", seconds: nil, exactMatch: false)
             }
@@ -4215,7 +4318,7 @@ final class ProbeRunner {
         }
 
         // Step 1
-        if let s1 = stepById("step1"), let a = s1.attempts.last, s1.status == "completed" {
+        if let s1 = stepById("step1"), let a = lastCompletedAttempt(s1), s1.status == "completed" {
             let ok = a.personAnswer == "y" && a.personSees == "Hafa TV" && a.exactMatch == true
             var missing: [String] = []
             if a.exactMatch != true { missing.append(a.note ?? "reading not live/steady over 20 s") }
@@ -4236,7 +4339,7 @@ final class ProbeRunner {
         }
 
         // Step 2: decide strictly from menu + playback readings, and require person saw Jellyfin and answered yes.
-        if let s2 = stepById("step2"), let a = s2.attempts.last, s2.status == "completed" {
+        if let s2 = stepById("step2"), let a = lastCompletedAttempt(s2), s2.status == "completed" {
             let obs = a.screenObservations ?? []
             let phaseText = obs.map {
                 "\($0.phase): saw=\($0.personSees), read=\($0.reading?.readingClass ?? "none")"
@@ -4281,7 +4384,7 @@ final class ProbeRunner {
         // Step 3 (J5)
         let ytResult: ProbeAppResult
         if let s3 = stepById("step3"), s3.status == "completed" {
-            let last3 = s3.attempts.last
+            let last3 = lastCompletedAttempt(s3)
             let preConfirmedJellyfin = last3?.screenObservations?.last(where: { $0.phase == "beforeSend" })?.personSees == "Jellyfin"
             if preConfirmedJellyfin {
                 ytResult = evaluateApp(.youtube, attempts: s3.attempts)
@@ -4307,7 +4410,7 @@ final class ProbeRunner {
 
         // Step 4: YouTube 60 s stability (recorded only; loosens nothing; count only real readings) + Return via Vizio Home
         let step4ReturnPass: Bool
-        if let s4 = stepById("step4"), let a = s4.attempts.last, s4.status == "completed" {
+        if let s4 = stepById("step4"), let a = lastCompletedAttempt(s4), s4.status == "completed" {
             let ytReadings = a.readings.filter { $0.recordedApp == NativeApp.youtube.rawValue }
             let fullFP = Set(ytReadings.map(\.shortFingerprint)).count
             let ytObs = a.screenObservations?.last(where: { $0.phase == "youtube60s" })
@@ -4347,7 +4450,7 @@ final class ProbeRunner {
 
         // Step 6: Second Return from last opened app
         let step6ReturnPass: Bool
-        if let s6 = stepById("step6"), let a = s6.attempts.last, s6.status == "completed" {
+        if let s6 = stepById("step6"), let a = lastCompletedAttempt(s6), s6.status == "completed" {
             var missing: [String] = []
             if a.actionSent == nil { missing.append(a.note ?? "return not sent") }
             if a.exactMatch != true { missing.append(a.note ?? "return did not reach live Hafa TV") }
@@ -4372,17 +4475,33 @@ final class ProbeRunner {
         }
 
         // Step G1: requires page loaded + letters right + working Home + person saw Hafa TV + person yes + drawing metrics
-        if let g1 = stepById("stepG1"), let a = g1.attempts.last, g1.status == "completed", let m = a.serverMetrics {
-            let sseOk = m.capabilities.sseConnected && m.sse.batchesDrawn > 0 && m.sse.missingPieces == 0 && (m.sse.medianDelayMs ?? 9999) <= 250
-            let fetchOk = m.fetchLoop.batchesDrawn > 0 && m.fetchLoop.missingPieces == 0 && (m.fetchLoop.medianDelayMs ?? 9999) <= 250
+        if let g1 = stepById("stepG1"), let a = lastCompletedAttempt(g1), g1.status == "completed", let m = a.serverMetrics {
+            let sseTested = m.sse.batchesSent > 0
+            let fetchTested = m.fetchLoop.batchesSent > 0
+            let sseOk = sseTested && m.capabilities.sseConnected && m.sse.batchesDrawn > 0 && m.sse.missingPieces == 0 && (m.sse.medianDelayMs ?? 9999) <= 250
+            let fetchOk = fetchTested && m.fetchLoop.batchesDrawn > 0 && m.fetchLoop.missingPieces == 0 && (m.fetchLoop.medianDelayMs ?? 9999) <= 250
             var missing: [String] = []
             if a.actionSent == nil { missing.append(a.note ?? "handoff not sent") }
             if !m.tvLoaded { missing.append("test page did not load") }
             if a.chamorroTextAnswer != "y" { missing.append("letters `å ñ ǻ '` did not draw properly") }
-            if a.homeBroughtHafaTVBack != true { missing.append("Home did not bring Hafa TV back") }
+            if a.homeButtonNotTested == true {
+                missing.append("Home button not tested (Back already exited to Vizio Home)")
+            } else if a.homeBroughtHafaTVBack != true {
+                missing.append("Home did not bring Hafa TV back")
+            }
             if a.personSees != "Hafa TV" { missing.append("after Home person saw \(a.personSees ?? "n/a")") }
             if a.personAnswer != "y" { missing.append("person answered \(a.personAnswer ?? "n/a")") }
-            if !sseOk && !fetchOk { missing.append("drawing speed/loss exceeded target") }
+            if !sseTested && !fetchTested {
+                missing.append("drawing not tested (0 batches sent)")
+            } else if !sseOk && !fetchOk {
+                if !sseTested {
+                    missing.append("SSE not tested (0 batches sent); 100 ms fetch speed/loss exceeded target")
+                } else if !fetchTested {
+                    missing.append("SSE speed/loss exceeded target; 100 ms fetch not tested (0 batches sent)")
+                } else {
+                    missing.append("drawing speed/loss exceeded target")
+                }
+            }
 
             let decision: String
             if !m.tvLoaded {
@@ -4391,15 +4510,24 @@ final class ProbeRunner {
                 decision = "G1 not proven (\(missing.joined(separator: "; ")))."
             } else if sseOk {
                 decision = "G1 early look passed with SSE."
+            } else if !sseTested {
+                decision = "SSE not tested (0 batches sent); 100 ms fetch loop works as fallback."
             } else {
                 decision = "SSE failed/slow; 100 ms fetch loop works as fallback."
             }
-            let obsSummary = (a.screenObservations ?? []).filter { ["beforeHandoff", "afterLoad", "atEnd"].contains($0.phase) }
+            let obsSummary = (a.screenObservations ?? []).filter { ["beforeHandoff", "afterLoad", "atEnd", "afterBack"].contains($0.phase) }
                 .map { "\($0.phase)=\($0.reading?.readingClass ?? "none")" }
                 .joined(separator: ",")
+            let homeBackText = a.homeButtonNotTested == true ? "not tested" : "\(a.homeBroughtHafaTVBack == true)"
+            let sseText = sseTested
+                ? "median=\(Self.fmtMs(m.sse.medianDelayMs)) missing=\(m.sse.missingPieces) slow=\(m.sse.slowFramesOver34ms)/\(m.sse.frames)"
+                : "not tested (0 batches sent)"
+            let fetchText = fetchTested
+                ? "median=\(Self.fmtMs(m.fetchLoop.medianDelayMs)) missing=\(m.fetchLoop.missingPieces) slow=\(m.fetchLoop.slowFramesOver34ms)/\(m.fetchLoop.frames)"
+                : "not tested (0 batches sent)"
             decisions.append(ProbeDecisionItem(
                 question: "Step G1: Test page via Hafa TV handoff (browser, keys, `å ñ ǻ '`, SSE vs 100 ms fetch, Home)",
-                answer: "UA=\(m.userAgent ?? "none"); ES=\(m.capabilities.eventSource)/SSE=\(m.capabilities.sseConnected) Canvas=\(m.capabilities.canvas) SVG=\(m.capabilities.svg) fetch=\(m.capabilities.fetch) rAF=\(m.capabilities.requestAnimationFrame); keys=[\(m.remoteKeys.joined(separator: ","))]; text=\(a.chamorroTextAnswer ?? "n/a"); readings=[\(obsSummary)]; HomeBack=\(a.homeBroughtHafaTVBack == true); saw=\(a.personSees ?? "n/a"); person=\(a.personAnswer ?? "n/a"); SSE median=\(Self.fmtMs(m.sse.medianDelayMs)) missing=\(m.sse.missingPieces) slow=\(m.sse.slowFramesOver34ms)/\(m.sse.frames); Fetch median=\(Self.fmtMs(m.fetchLoop.medianDelayMs)) missing=\(m.fetchLoop.missingPieces) slow=\(m.fetchLoop.slowFramesOver34ms)/\(m.fetchLoop.frames)",
+                answer: "UA=\(m.userAgent ?? "none"); ES=\(m.capabilities.eventSource)/SSE=\(m.capabilities.sseConnected) Canvas=\(m.capabilities.canvas) SVG=\(m.capabilities.svg) fetch=\(m.capabilities.fetch) rAF=\(m.capabilities.requestAnimationFrame); keys=[\(m.remoteKeys.joined(separator: ","))]; text=\(a.chamorroTextAnswer ?? "n/a"); readings=[\(obsSummary)]; HomeBack=\(homeBackText); saw=\(a.personSees ?? "n/a"); person=\(a.personAnswer ?? "n/a"); SSE \(sseText); Fetch \(fetchText)",
                 decision: decision
             ))
         } else {
@@ -4410,7 +4538,7 @@ final class ProbeRunner {
         }
 
         // Step G2
-        if let g2 = stepById("stepG2"), let a = g2.attempts.last, g2.status == "completed" {
+        if let g2 = stepById("stepG2"), let a = lastCompletedAttempt(g2), g2.status == "completed" {
             var missing: [String] = []
             if a.actionSent == nil { missing.append(a.note ?? "launch not sent") }
             if a.exactMatch != true { missing.append(a.note ?? "test page did not match/load") }
@@ -4435,7 +4563,7 @@ final class ProbeRunner {
 
         // Step 8: Return from Jellyfin
         let step8ReturnPass: Bool
-        if let s8 = stepById("step8"), let a = s8.attempts.last, s8.status == "completed" {
+        if let s8 = stepById("step8"), let a = lastCompletedAttempt(s8), s8.status == "completed" {
             var missing: [String] = []
             if a.actionSent == nil { missing.append(a.note ?? "return not sent") }
             if a.exactMatch != true { missing.append(a.note ?? "return did not reach live Hafa TV") }
@@ -4458,7 +4586,7 @@ final class ProbeRunner {
         }
 
         // Step 8b: Jellyfin OK immediately followed by YouTube, watch 15 s from OK (main holds 13 s from OK)
-        if let s8b = stepById("step8b"), let a = s8b.attempts.last, s8b.status == "completed" {
+        if let s8b = stepById("step8b"), let a = lastCompletedAttempt(s8b), s8b.status == "completed" {
             if a.jellyfinOpenBegan != true || a.note == "jellyfinNeverBegan" {
                 decisions.append(ProbeDecisionItem(
                     question: "Step 8b: Does YouTube stay on screen for 15 s from OK when sent right after OK on Jellyfin?",
@@ -4510,24 +4638,27 @@ final class ProbeRunner {
             ))
         }
 
-        // Step 9: Power-on launch
-        if let s9 = stepById("step9"), let a = s9.attempts.last, s9.status == "completed" {
+        // Step 9: Power-on launch (requires bootHome as the first power-on reading)
+        if let s9 = stepById("step9"), let a = lastCompletedAttempt(s9), s9.status == "completed" {
             var missing: [String] = []
+            if a.firstPowerOnClass != "bootHome" {
+                missing.append("first power-on reading was \(a.firstPowerOnClass ?? "none"), not bootHome")
+            }
             if a.actionSent == nil { missing.append(a.note ?? "YouTube not sent") }
             if a.exactMatch != true || (a.matchMs ?? 999_999) > 10_000 { missing.append(a.note ?? "no exact YouTube match within 10 s") }
             if a.personSees != "the app" { missing.append("person saw \(a.personSees ?? "n/a")") }
             if a.personAnswer != "y" { missing.append("person answered \(a.personAnswer ?? "n/a")") }
             let ok = missing.isEmpty
             decisions.append(ProbeDecisionItem(
-                question: "Step 9: Launch YouTube at the first power-on reading (10 s limit)",
-                answer: ok ? "Pass (\(Self.fmtSec(a.matchMs).map { "\($0) s" } ?? "n/a"))"
+                question: "Step 9: Launch YouTube at the first power-on reading (bootHome, 10 s limit)",
+                answer: ok ? "Pass from bootHome (\(Self.fmtSec(a.matchMs).map { "\($0) s" } ?? "n/a"))"
                            : "Fail/Not proven (\(missing.joined(separator: "; ")))",
-                decision: ok ? "Phone app launches work on the power-on screen."
+                decision: ok ? "Direct YouTube launch from bootHome works (proves the TV accepts a native launch during bootHome; does not prove live-service behavior, because main reopens Vizio Home at the first bootHome reading)."
                              : "Power-on state sends nothing and says \"The TV just turned on. Try again in a moment, or tap Return to Hafa TV.\""
             ))
         } else {
             decisions.append(ProbeDecisionItem(
-                question: "Step 9: Launch YouTube at the first power-on reading (10 s limit)",
+                question: "Step 9: Launch YouTube at the first power-on reading (bootHome, 10 s limit)",
                 answer: "Not proven",
                 decision: "Power-on state sends nothing and says \"The TV just turned on. Try again in a moment, or tap Return to Hafa TV.\""
             ))
@@ -4535,8 +4666,10 @@ final class ProbeRunner {
 
         // Step 7 (optional, last)
         if let s7 = stepById("step7"), s7.status == "completed" {
-            let fromHafa = s7.attempts.last(where: { $0.subLabel == "fromHafaTV" })
-            let fromYT = s7.attempts.last(where: { $0.subLabel == "fromYouTube" })
+            let fromHafa = s7.attempts.last(where: { $0.subLabel == "fromHafaTV" && $0.personAnswer != nil })
+                ?? s7.attempts.last(where: { $0.subLabel == "fromHafaTV" })
+            let fromYT = s7.attempts.last(where: { $0.subLabel == "fromYouTube" && $0.personAnswer != nil })
+                ?? s7.attempts.last(where: { $0.subLabel == "fromYouTube" })
             let hafaOk = fromHafa?.actionSent != nil && fromHafa?.personAnswer == "y" &&
                 fromHafa?.personSees == "Jellyfin" && fromHafa?.exactMatch == true &&
                 (fromHafa?.matchMs ?? 999_999) <= 10_000
@@ -5262,7 +5395,7 @@ private final class RehearsalHelperTerminal: ProbeTerminal {
         } else if prompt.contains("Vizio Home is showing") {
             // Pressing Home while automatic return is paused lands on Vizio Home, NOT Hafa TV.
             fakeTV.setState(readingClass: "home", app: nil, exact: true, live: false)
-        } else if prompt.contains("Hafa TV is on screen") {
+        } else if prompt.contains("TV stays on Vizio Home while paused") || prompt.contains("Hafa TV is on screen") {
             // Pressing Home while paused lands on Vizio Home; ensureHafaTVLive must unpause return.
             fakeTV.setState(readingClass: "home", app: nil, exact: true, live: false)
         } else if prompt.contains("open YouTube with the TV remote") {
