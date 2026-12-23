@@ -109,6 +109,49 @@
     photoKey = null
     if (backdrop && typeof backdrop.clear === 'function') backdrop.clear()
   }
+  function clearMessage() {
+    if (backdrop && typeof backdrop.clearMessage === 'function') backdrop.clearMessage()
+  }
+  function applyHome(reply, sentMono, sentWall) {
+    var nowMono = performance.now(), nowWall = Date.now()
+    if (!isFinite(sentMono) || !isFinite(sentWall) || !isFinite(nowMono) || !isFinite(nowWall) ||
+        nowMono < sentMono || nowMono >= sentMono + PHOTO_LEASE ||
+        nowWall < sentWall || nowWall >= sentWall + PHOTO_LEASE) {
+      clearMessage()
+      return
+    }
+    var home = reply && reply.home
+    if (!home || typeof home !== 'object' || Array.isArray(home)) {
+      clearMessage()
+      return
+    }
+    if (typeof home.seconds === 'number' && isFinite(home.seconds) &&
+        home.seconds >= 5 && home.seconds <= 60 && home.seconds === Math.floor(home.seconds)) {
+      if (backdrop && typeof backdrop.speed === 'function') backdrop.speed(home.seconds)
+    }
+    var msg = home.message
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      clearMessage()
+      return
+    }
+    var text = msg.text
+    var left = msg.left
+    if (typeof text !== 'string' || !text.length ||
+        typeof left !== 'number' || !isFinite(left) || left <= 0) {
+      clearMessage()
+      return
+    }
+    var duration = Math.min(left, PHOTO_LEASE)
+    var lease = {
+      monoFrom: sentMono, monoUntil: sentMono + duration,
+      wallFrom: sentWall, wallUntil: sentWall + duration
+    }
+    if (nowMono >= lease.monoUntil || nowWall >= lease.wallUntil) {
+      clearMessage()
+      return
+    }
+    if (backdrop && typeof backdrop.message === 'function') backdrop.message(text, lease)
+  }
   function applyPhotos(response, sentMono, sentWall) {
     var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
     if (!publishedPhotos) {
@@ -239,6 +282,7 @@
         answering = session.activationPulse === true
       }
       if (reply.state === 'active' && (event === 'pulse' || event === 'move')) {
+        if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)
         applyPhotos(result.response, result.sentMono, result.sentWall)
       }
       arm()
@@ -300,8 +344,8 @@
   window.addEventListener('blur', function () { held = false })
   window.addEventListener('pagehide', failed)
   document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
-  document.addEventListener('freeze', function () { if (publishedPhotos) clearPhotos() })
-  window.addEventListener('freeze', function () { if (publishedPhotos) clearPhotos() })
+  document.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
+  window.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   function bind(button, index) {
     button.onclick = function () {
       if (!live() || !active || selected || held) return

@@ -1,13 +1,15 @@
 #!/bin/bash
-# Keeps the Hafa TV launcher hostname pointed at this Mac's LAN address and its
-# Let's Encrypt certificate current. Runs as the service user from launchd.
-# Never prints the API token, the address or the record id.
+# Keeps the Hafa TV launcher hostname (and optional control hostname) pointed at
+# this Mac's LAN address and their Let's Encrypt certificates current.
+# Runs as the service user from launchd.
+# Never prints the API token, hostnames, addresses or record ids.
 set -euo pipefail
 umask 077
 
 ROOT="${HAFA_TV_ROOT:-$HOME/.local/share/hafa-tv-home}"
 IFACE="${HAFA_TV_IFACE:-en0}"
 LEGO="${LEGO_BIN:-$HOME/.local/bin/lego}"
+PYTHON3="${PYTHON3_BIN:-/usr/bin/python3}"
 SECRETS="$ROOT/secrets/cloudflare.env"
 CERTS="$ROOT/acme"
 
@@ -38,7 +40,19 @@ set -a
 set +a
 : "${CF_DNS_API_TOKEN:?}" "${CF_ZONE_ID:?}" "${HAFA_TV_HOST:?}"
 HOST=$HAFA_TV_HOST
-[[ "$HOST" =~ ^[a-z][a-z0-9-]*\.shimizu-technology\.com$ ]] || { log "invalid launcher host"; exit 2; }
+CONTROL_HOST="${HAFA_CONTROL_HOST:-}"
+CONTROL_TLS_DIR="${HAFA_CONTROL_TLS_DIR:-/Library/Application Support/HafaTVShared/control-tls}"
+CONTROL_TLS_GROUP="${HAFA_CONTROL_TLS_GROUP:-_hafashare}"
+CONTROL_LEGO_TIMEOUT="${HAFA_CONTROL_LEGO_TIMEOUT:-300}"
+[[ "$CONTROL_LEGO_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || CONTROL_LEGO_TIMEOUT=300
+
+valid_host() {
+  [[ "$1" =~ ^[a-z][a-z0-9-]*\.shimizu-technology\.com$ ]]
+}
+
+if [[ -z "$CONTROL_HOST" ]]; then
+  valid_host "$HOST" || { log "invalid launcher host"; exit 2; }
+fi
 
 ip="$(ipconfig getifaddr "$IFACE" 2>/dev/null || true)"
 case "$ip" in
@@ -53,58 +67,302 @@ api() { # method path [json]
     curl -q "${args[@]}" "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID$2" 2>/dev/null
 }
 
-if [ -n "$ip" ]; then
-  rec="$(api GET "/dns_records?type=A&name=$HOST")" || { log "DNS lookup failed"; exit 1; }
-  read -r count rid current proxy < <(printf '%s' "$rec" | /usr/bin/python3 -c '
-import json,sys
-r=json.load(sys.stdin)["result"]
-print(len(r), r[0]["id"] if r else "-", r[0]["content"] if r else "-",
-      "off" if r and r[0].get("proxied") is False else "unknown-or-on")')
-  body="{\"type\":\"A\",\"name\":\"$HOST\",\"content\":\"$ip\",\"ttl\":60,\"proxied\":false,\"comment\":\"Hafa TV launcher (LAN only)\"}"
-  if [ "$count" = 0 ]; then
-    api POST "/dns_records" "$body" >/dev/null || { log "DNS create failed"; exit 1; }
-    log "created A record"
-  elif [[ "$count" = 1 && ( "$current" != "$ip" || "$proxy" != off ) ]]; then
-    api PUT "/dns_records/$rid" "$body" >/dev/null || { log "DNS update failed"; exit 1; }
-    log "updated unproxied A record"
-  elif [ "$count" != 1 ]; then
-    log "found $count A records for the host; not touching them"
-  fi
-fi
-
 mkdir -p "$CERTS"; chmod 700 "$CERTS"
-crt="$CERTS/certificates/$HOST.crt"
-key="$CERTS/certificates/$HOST.key"
-resource="$CERTS/certificates/$HOST.json"
 
 pair_matches() {
-  local public cert_public
-  [[ -f "$crt" && -f "$key" ]] || return 1
+  local crt="$1" key="$2" public cert_public
+  [[ -f "$crt" && ! -L "$crt" && -f "$key" && ! -L "$key" ]] || return 1
   cert_public=$(openssl x509 -in "$crt" -noout -pubkey 2>/dev/null) || return 1
   public=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null) || return 1
   [[ -n "$public" && "$public" = "$cert_public" ]]
 }
 
-# Provider errors can contain the hostname or account details. Keep only the exit status.
-args=(run --accept-tos --dns cloudflare --domains "$HOST" --key-type RSA2048
-      --path "$CERTS" --log.format text --log.level warn)
-if pair_matches; then
-  if openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
-    exit 0
+sync_dns() {
+  local role="$1" target="$2" comment="$3" rec count rid current proxy body
+  if [ -z "$ip" ]; then
+    return 0
   fi
-  log "certificate due for renewal"
-  args+=(--renew-days 30)
+  rec="$(api GET "/dns_records?type=A&name=$target")" || { log "$role: DNS lookup failed"; return 1; }
+  read -r count rid current proxy < <(printf '%s' "$rec" | "$PYTHON3" -c '
+import json,sys
+data=json.load(sys.stdin)
+if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+    sys.exit(1)
+r=data["result"]
+print(len(r), r[0]["id"] if r else "-", r[0]["content"] if r else "-",
+      "off" if r and r[0].get("proxied") is False else "unknown-or-on")' 2>/dev/null) || {
+    log "$role: DNS lookup failed"
+    return 1
+  }
+  body="{\"type\":\"A\",\"name\":\"$target\",\"content\":\"$ip\",\"ttl\":60,\"proxied\":false,\"comment\":\"$comment\"}"
+  if [ "$count" = 0 ]; then
+    api POST "/dns_records" "$body" >/dev/null || { log "$role: DNS create failed"; return 1; }
+    log "$role: created A record"
+  elif [[ "$count" = 1 && ( "$current" != "$ip" || "$proxy" != off ) ]]; then
+    api PUT "/dns_records/$rid" "$body" >/dev/null || { log "$role: DNS update failed"; return 1; }
+    log "$role: updated unproxied A record"
+  elif [ "$count" != 1 ]; then
+    log "$role: found $count A records for the host; not touching them"
+  fi
+  return 0
+}
+
+sync_cert() {
+  local role="$1" target="$2" crt key resource backup status
+  local args
+  crt="$CERTS/certificates/$target.crt"
+  key="$CERTS/certificates/$target.key"
+  resource="$CERTS/certificates/$target.json"
+
+  # Provider errors can contain the hostname or account details. Keep only the exit status.
+  args=(run --accept-tos --dns cloudflare --domains "$target" --key-type RSA2048
+        --path "$CERTS" --log.format text --log.level warn)
+  if pair_matches "$crt" "$key"; then
+    if openssl x509 -in "$crt" -noout -checkend $((30*86400)) >/dev/null 2>&1; then
+      return 0
+    fi
+    log "$role: certificate due for renewal"
+    args+=(--renew-days 30)
+  else
+    # lego 5 reads the old certificate before checking --renew-force if
+    # resource metadata exists. Preserve orphaned metadata and obtain anew.
+    if [[ -f "$resource" && ! -L "$resource" ]] && ! openssl x509 -in "$crt" -noout >/dev/null 2>&1; then
+      backup=$(mktemp "$resource.interrupted.XXXXXX" 2>/dev/null) || { log "$role: metadata backup failed"; return 1; }
+      mv "$resource" "$backup" 2>/dev/null || { log "$role: metadata backup failed"; return 1; }
+    fi
+    log "$role: certificate or key missing or mismatched; requesting a new pair"
+    args+=(--renew-force)
+  fi
+  if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
+  if [[ "$role" == "control" ]]; then
+    /usr/bin/perl -e '
+      my $t = shift; my $pid = fork(); die $! unless defined $pid;
+      if ($pid == 0) { exec @ARGV or exit 127; }
+      local $SIG{ALRM} = sub { kill "TERM", $pid; sleep 1; kill "KILL", $pid; exit 124; };
+      alarm $t; waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    ' "$CONTROL_LEGO_TIMEOUT" "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+  else
+    "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+  fi
+  pair_matches "$crt" "$key" || { log "$role: ACME left an incomplete certificate pair"; return 1; }
+  log "$role: certificate checked or renewed"
+  return 0
+}
+
+install_control_pem() {
+  local target="$1" crt key status_msg
+  crt="$CERTS/certificates/$target.crt"
+  key="$CERTS/certificates/$target.key"
+  pair_matches "$crt" "$key" || { log "control: certificate pair invalid before install"; return 1; }
+
+  status_msg=$("$PYTHON3" - "$crt" "$key" "$CONTROL_TLS_DIR" "$CONTROL_TLS_GROUP" 2>/dev/null <<'PY'
+import grp, os, secrets, stat, sys
+
+crt_path, key_path, tls_dir, tls_group = sys.argv[1:5]
+MAX_BYTES = 65536
+TARGET_NAME = "identity.pem"
+TMP_PREFIX = ".identity.pem."
+TMP_SUFFIX = ".tmp"
+euid = os.geteuid()
+
+try:
+    expected_gid = int(tls_group) if tls_group.isdigit() else grp.getgrnam(tls_group).gr_gid
+except Exception:
+    sys.exit(2)
+
+if not os.path.isabs(tls_dir):
+    sys.exit(3)
+norm_dir = os.path.normpath(tls_dir)
+if os.path.realpath(norm_dir) != norm_dir:
+    sys.exit(3)
+
+def read_private(path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != euid or st.st_nlink != 1 or st.st_size <= 0 or st.st_size > MAX_BYTES:
+            sys.exit(4)
+        data = b""
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_BYTES:
+                sys.exit(4)
+        return data
+    finally:
+        os.close(fd)
+
+crt_bytes = read_private(crt_path)
+key_bytes = read_private(key_path)
+if not crt_bytes.endswith(b"\n"):
+    crt_bytes += b"\n"
+combined = crt_bytes + key_bytes
+if len(combined) == 0 or len(combined) > MAX_BYTES:
+    sys.exit(4)
+
+dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+dir_fd = os.open(norm_dir, dir_flags)
+tmp_path = None
+tmp_fd = None
+renamed = False
+try:
+    dir_st = os.fstat(dir_fd)
+    if (not stat.S_ISDIR(dir_st.st_mode) or dir_st.st_uid != euid or
+            dir_st.st_gid != expected_gid or (dir_st.st_mode & 0o7777) != 0o750):
+        sys.exit(5)
+
+    # Clean up stale temporary files left by any previously interrupted run.
+    for name in os.listdir(norm_dir):
+        if name.startswith(TMP_PREFIX) and name.endswith(TMP_SUFFIX):
+            candidate = os.path.join(norm_dir, name)
+            try:
+                cst = os.lstat(candidate)
+                if stat.S_ISREG(cst.st_mode) and cst.st_uid == euid and cst.st_nlink == 1:
+                    os.unlink(candidate)
+            except OSError:
+                pass
+
+    target_path = os.path.join(norm_dir, TARGET_NAME)
+    try:
+        tst = os.lstat(target_path)
+    except FileNotFoundError:
+        tst = None
+    if tst is not None:
+        if not stat.S_ISREG(tst.st_mode):
+            sys.exit(6)
+        if (tst.st_uid == euid and tst.st_gid == expected_gid and
+                (tst.st_mode & 0o7777) == 0o640 and tst.st_nlink == 1 and
+                tst.st_size == len(combined)):
+            rfd = os.open(target_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            try:
+                rst = os.fstat(rfd)
+                if (rst.st_dev == tst.st_dev and rst.st_ino == tst.st_ino and
+                        rst.st_uid == euid and rst.st_gid == expected_gid and
+                        (rst.st_mode & 0o7777) == 0o640 and rst.st_nlink == 1):
+                    existing = b""
+                    while len(existing) <= MAX_BYTES:
+                        chunk = os.read(rfd, 65536)
+                        if not chunk:
+                            break
+                        existing += chunk
+                    if existing == combined:
+                        print("unchanged")
+                        sys.exit(0)
+            finally:
+                os.close(rfd)
+
+    tmp_name = TMP_PREFIX + secrets.token_hex(8) + TMP_SUFFIX
+    tmp_path = os.path.join(norm_dir, tmp_name)
+    tmp_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    tmp_fd = os.open(tmp_path, tmp_flags, 0o600)
+
+    view = memoryview(combined)
+    written = 0
+    while written < len(combined):
+        n = os.write(tmp_fd, view[written:])
+        if n <= 0:
+            sys.exit(7)
+        written += n
+
+    os.fchown(tmp_fd, -1, expected_gid)
+    os.fchmod(tmp_fd, 0o640)
+    pst = os.fstat(tmp_fd)
+    if (not stat.S_ISREG(pst.st_mode) or pst.st_uid != euid or pst.st_gid != expected_gid or
+            (pst.st_mode & 0o7777) != 0o640 or pst.st_nlink != 1 or pst.st_size != len(combined)):
+        sys.exit(8)
+
+    os.fsync(tmp_fd)
+    os.close(tmp_fd)
+    tmp_fd = None
+
+    cur_dir = os.lstat(norm_dir)
+    if (cur_dir.st_dev != dir_st.st_dev or cur_dir.st_ino != dir_st.st_ino or
+            not stat.S_ISDIR(cur_dir.st_mode) or cur_dir.st_uid != euid or
+            cur_dir.st_gid != expected_gid or (cur_dir.st_mode & 0o7777) != 0o750):
+        sys.exit(9)
+
+    os.replace(tmp_path, target_path)
+    renamed = True
+    os.fsync(dir_fd)
+    print("installed")
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(10)
+finally:
+    if tmp_fd is not None:
+        try:
+            os.close(tmp_fd)
+        except OSError:
+            pass
+    if tmp_path is not None and not renamed:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    try:
+        os.close(dir_fd)
+    except OSError:
+        pass
+PY
+  ) || {
+    log "control: combined certificate install failed"
+    return 1
+  }
+  if [[ "$status_msg" == "installed" ]]; then
+    log "control: installed combined certificate"
+  fi
+  return 0
+}
+
+manage_host() {
+  local role="$1" target="$2" comment="$3" install_pem="$4" status=0
+  if ! valid_host "$target"; then
+    log "$role: invalid host"
+    return 2
+  fi
+  if ! sync_dns "$role" "$target" "$comment"; then
+    return 1
+  fi
+  if sync_cert "$role" "$target"; then
+    :
+  else
+    status=$?
+    return "$status"
+  fi
+  if [[ "$install_pem" == "yes" ]]; then
+    if ! install_control_pem "$target"; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+overall_status=0
+
+if manage_host "launcher" "$HOST" "Hafa TV launcher (LAN only)" "no"; then
+  :
 else
-  # lego 5 reads the old certificate before checking --renew-force if
-  # resource metadata exists. Preserve orphaned metadata and obtain anew.
-  if [[ -f "$resource" ]] && ! openssl x509 -in "$crt" -noout >/dev/null 2>&1; then
-    backup=$(mktemp "$resource.interrupted.XXXXXX" 2>/dev/null) || { log "metadata backup failed"; exit 1; }
-    mv "$resource" "$backup" 2>/dev/null || { log "metadata backup failed"; exit 1; }
-  fi
-  log "certificate or key missing or mismatched; requesting a new pair"
-  args+=(--renew-force)
+  overall_status=$?
 fi
-if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
-"$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "ACME failed ($status)"; exit "$status"; }
-pair_matches || { log "ACME left an incomplete certificate pair"; exit 1; }
-log "certificate checked or renewed"
+
+if [[ -n "$CONTROL_HOST" ]]; then
+  if [[ "$CONTROL_HOST" == "$HOST" ]]; then
+    log "control: control host must differ from launcher host"
+    overall_status=2
+  else
+    if manage_host "control" "$CONTROL_HOST" "Hafa TV control (LAN only)" "yes"; then
+      :
+    else
+      control_status=$?
+      if [[ "$overall_status" -eq 0 ]]; then
+        overall_status=$control_status
+      fi
+    fi
+  fi
+fi
+
+exit "$overall_status"

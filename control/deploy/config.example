@@ -1,0 +1,21 @@
+# Settings for install-control.sh. Placeholders only: the real file lives at
+# /private/var/db/hafa-control-install/config, owned by root with mode 0600.
+# Write NAME=value with no quotes. Paths may contain spaces.
+
+# The control page's own host name, and the interface it listens on.
+CONTROL_HOST=control.example.test
+CONTROL_INTERFACE=en0
+
+# A free user ID and a free group ID between 200 and 499. See "Check by hand first".
+CONTROL_UID=000
+SHARED_GID=000
+
+# The TV service's current photo folder (photosDir in its config.json) and the
+# folder that holds the photos already hidden from the TV.
+SHOWN_DIR=/Users/agent/path/to/photos
+HIDDEN_DIR=/Users/agent/path/to/hidden-photos
+
+# Photo library: its address on this Mac, and the first day to offer photos from.
+# Leave both out until a control server that reads them is installed.
+#HAFA_CONTROL_IMMICH=http://127.0.0.1:PORT
+#HAFA_CONTROL_IMMICH_FROM=YYYY-MM-DD

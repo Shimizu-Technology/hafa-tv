@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
-const script = readFileSync(new URL('./public/control.js', import.meta.url), 'utf8')
+const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
+const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
+const script = tvScript.replace('export function', 'function') +
+  uploadScript.replace('export function', 'function') +
+  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
@@ -12,10 +17,11 @@ const invitation = { id: 'invite', role: 'member', expires: 1_800_000_000_000 }
 const secret = 'synthetic-invite'
 const overview = (overrides = {}) => ({ devices: [owner, tablet], invites: [], waiting: [], ...overrides })
 
-function page(path, respond) {
+function page(path, respond, storage = new Map()) {
   let focused
   const location = new URL(path, 'https://example.test')
-  const storage = new Map()
+  let scrollY = 0
+  let elapsed = 0
   const timers = new Map()
   const calls = []
   const windowEvents = new Map()
@@ -34,6 +40,7 @@ function page(path, respond) {
       add: name => this.classes.add(name),
       toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)
     }
+    get childElementCount() { return this.children.length }
     get firstChild() { return this.children[0] }
     get lastChild() { return this.children.at(-1) }
     get isConnected() { return this === body || Boolean(this.parentElement?.isConnected) }
@@ -50,6 +57,10 @@ function page(path, respond) {
       this.children = []
       this.append(...children)
     }
+    remove() {
+      this.parentElement.children = this.parentElement.children.filter(child => child !== this)
+      this.parentElement = null
+    }
     contains(element) { return element === this || this.children.some(child => child.contains(element)) }
     querySelectorAll(selector) {
       const match = element => selector === element.tag || (selector === '[data-control]' && element.dataset.control)
@@ -58,11 +69,21 @@ function page(path, respond) {
     querySelector(selector) { return this.querySelectorAll(selector)[0] }
     setAttribute(name, value) { this.attributes.set(name, value) }
     removeAttribute(name) { this.attributes.delete(name) }
-    addEventListener(name, callback) { this.events.set(name, callback) }
-    fire(name) {
+    addEventListener(name, callback) {
+      const list = this.events.get(name) ?? []
+      list.push(callback)
+      this.events.set(name, list)
+    }
+    fire(name, detail = {}) {
       let prevented = false
-      this.events.get(name)?.({ currentTarget: this, preventDefault() { prevented = true } })
+      for (const callback of this.events.get(name) ?? []) {
+        callback({ ...detail, currentTarget: this, preventDefault() { prevented = true } })
+      }
       return prevented
+    }
+    click() {
+      this.clicks = (this.clicks ?? 0) + 1
+      this.fire('click')
     }
     focus() { focused = this }
     showModal() { this.open = true }
@@ -77,7 +98,7 @@ function page(path, respond) {
   const notice = new Element('div')
   const reload = new Element('button')
   main.append(new Element('h1', 'Connecting to Hafa TV'), reload)
-  for (const pathname of ['/', '/devices']) {
+  for (const pathname of ['/', '/tv', '/devices']) {
     const anchor = new Element('a')
     anchor.pathname = pathname
     nav.append(anchor)
@@ -85,22 +106,91 @@ function page(path, respond) {
   body.append(nav, notice, main, dialog)
   const document = {
     body, visibilityState: 'visible',
+    addEventListener: (name, callback) => windowEvents.set(name, callback),
     get activeElement() { return focused?.isConnected ? focused : body },
     querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload })[selector],
     createElement: tag => new Element(tag)
   }
-  const history = { state: null, replaceState(state, _title, path) {
-    this.state = state
-    location.href = new URL(path, location).href
-  } }
+  const entries = [{ state: null, url: location.href }]
+  const history = {
+    get state() { return entries.at(-1).state },
+    replaceState(state, _title, path) {
+      location.href = new URL(path, location).href
+      entries[entries.length - 1] = { state, url: location.href }
+    },
+    pushState(state, _title, path) {
+      location.href = new URL(path, location).href
+      entries.push({ state, url: location.href })
+    },
+    back() {
+      entries.pop()
+      location.href = entries.at(-1).url
+      windowEvents.get('hashchange')()
+    }
+  }
+  const uploads = []
+  class XMLHttpRequest {
+    headers = {}
+    events = new Map()
+    upload = {
+      events: new Map(),
+      addEventListener(name, callback) {
+        const list = this.events.get(name) ?? []
+        list.push(callback)
+        this.events.set(name, list)
+      }
+    }
+    open(method, path) { this.method = method; this.path = path }
+    setRequestHeader(name, value) { this.headers[name] = value }
+    addEventListener(name, callback) {
+      const list = this.events.get(name) ?? []
+      list.push(callback)
+      this.events.set(name, list)
+    }
+    emit(name, event = {}) {
+      for (const callback of this.events.get(name) ?? []) callback(event)
+    }
+    send(file) {
+      this.file = file
+      const entry = {
+        method: this.method, path: this.path, file, headers: this.headers, aborted: false,
+        progress: (loaded, total) => {
+          for (const callback of this.upload.events.get('progress') ?? []) callback({ loaded, total })
+        },
+        respond: (status, response) => {
+          this.status = status
+          this.response = response
+          this.emit('load')
+        },
+        fail: (kind = 'error') => {
+          this.status = 0
+          this.response = null
+          this.emit(kind)
+        }
+      }
+      this.entry = entry
+      uploads.push(entry)
+    }
+    abort() {
+      if (this.entry) this.entry.aborted = true
+      this.status = 0
+      this.response = null
+      this.emit('abort')
+    }
+  }
   function timer(callback, ms, interval = false) {
     const key = Symbol()
     timers.set(key, { callback, ms, interval })
     return key
   }
   runInNewContext(script, {
-    document, location, history, navigator: {}, AbortSignal,
-    window: { addEventListener: (name, callback) => windowEvents.set(name, callback) },
+    document, location, history, navigator: {}, AbortSignal, performance: { now: () => elapsed },
+    crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
+    window: {
+      get scrollY() { return scrollY },
+      scrollTo(_x, y) { scrollY = y },
+      addEventListener: (name, callback) => windowEvents.set(name, callback)
+    },
     sessionStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
@@ -113,11 +203,14 @@ function page(path, respond) {
       const data = options.body && JSON.parse(options.body)
       calls.push({ path, data })
       const result = await respond(path, data)
-      return { ok: !result.error, json: async () => result }
+      return { ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
     }
   })
   return {
-    document, main, dialog, notice, calls, location,
+    document, main, nav, dialog, notice, calls, uploads, location, storage, history,
+    get scrollY() { return scrollY },
+    scroll(y) { scrollY = y },
+    advance(ms) { elapsed += ms },
     event: name => windowEvents.get(name)(),
     tick: ms => {
       for (const [key, job] of [...timers]) {
@@ -302,4 +395,1056 @@ test('refresh removes the share panel for used or expired invites and still offe
   const [left] = p.main.lastChild.children
   assert.match(left.firstChild.textContent, /No devices waiting/)
   assert.equal(left.lastChild.firstChild.textContent, 'Invite a device')
+})
+
+const photo = (index, state = 'shown') => ({
+  id: index.toString(16).padStart(32, '0'), version: 1, state,
+  added: Date.UTC(2026, 11, 3), inRotation: state === 'shown'
+})
+const photoPath = (item, action) => '/api/photos/' + item.id + '/' + action
+const toggle = (screen, item) => screen.buttonByKey('change:' + item.id)
+const grid = screen => screen.main.querySelectorAll('div').find(item => item.className === 'photo-grid')
+const feedback = screen => screen.main.querySelectorAll('p').find(item => item.className === 'photo-message')
+
+function gallery(items, { role = owner, storage, receipt } = {}) {
+  let listError
+  const writes = new Map()
+  const library = new Map(items.map(item => [item.id, item]))
+  const screen = page('/', (path, data) => {
+    if (path === '/api/session') return listError?.status === 403 ? { state: 'removed' } : role
+    if (path.startsWith('/api/photos/receipt/')) {
+      const id = path.slice('/api/photos/receipt/'.length)
+      return receipt ? receipt(id) : { received: false }
+    }
+    if (path === '/api/photos') {
+      if (listError) return listError
+      const byState = state => [...library.values()].filter(item => item.state === state)
+      const shown = byState('shown')
+      return role.role === 'owner'
+        ? { shown, hidden: byState('hidden'), waiting: byState('waiting'), skipped: byState('skipped') }
+        : { shown }
+    }
+    assert.ok(data, path)
+    const write = Promise.withResolvers()
+    writes.set(path, write)
+    return write.promise
+  }, storage)
+  return {
+    screen, library, writes,
+    listError(error) { listError = error },
+    confirm(item, action, state = { hide: 'hidden', restore: 'shown', show: 'shown', skip: 'skipped', reconsider: 'waiting' }[action] ?? 'shown') {
+      const value = { ...item, state, inRotation: state === 'shown', version: library.get(item.id).version + 1 }
+      delete value.sentAgain
+      if (state === 'deleted') library.delete(item.id)
+      else library.set(item.id, value)
+      writes.get(photoPath(item, action)).resolve(value)
+    },
+    refuse(item, action, error) { writes.get(photoPath(item, action)).resolve(error) }
+  }
+}
+
+test('two hides settle independently in place and a failed refresh does not block Undo', async () => {
+  const [a, b, c] = [photo(1), photo(2), photo(3)]
+  const f = gallery([a, b, c])
+  const { screen } = f
+  await setImmediate()
+  const original = [...grid(screen).children]
+  screen.scroll(740)
+  toggle(screen, a).focus()
+  toggle(screen, a).fire('click')
+  toggle(screen, b).fire('click')
+  assert.deepEqual([...f.writes.keys()], [photoPath(a, 'hide'), photoPath(b, 'hide')])
+  assert.equal(toggle(screen, a).textContent, 'Hiding…')
+  assert.equal(toggle(screen, b).textContent, 'Hiding…')
+  assert.equal(screen.main.querySelectorAll('button').some(button => button.textContent === 'Undo'), false)
+  toggle(screen, a).fire('click')
+  assert.equal(feedback(screen).textContent, 'This change is still in progress.')
+  f.confirm(b, 'hide')
+  await setImmediate()
+  assert.equal(toggle(screen, b)?.textContent, 'Undo')
+  assert.equal(toggle(screen, a).textContent, 'Hiding…')
+  f.listError({ status: 503, error: 'try-again' })
+  f.confirm(a, 'hide')
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+  assert.ok(grid(screen).children.every((tile, index) => tile === original[index]))
+  assert.equal(grid(screen).children.length, original.length)
+  assert.equal(screen.scrollY, 740)
+  assert.equal(screen.document.activeElement, toggle(screen, a))
+  assert.match(toggle(screen, a).attributes.get('aria-label'), /photo 1, added 3 December/)
+  toggle(screen, a).fire('click')
+  assert.equal(screen.calls.at(-1).data.version, 2)
+  f.confirm(a, 'restore')
+  await setImmediate()
+  assert.equal(toggle(screen, a).textContent, 'Hide')
+  assert.equal(toggle(screen, b)?.textContent, 'Undo')
+  assert.equal(screen.document.activeElement, toggle(screen, a))
+  screen.advance(60_000)
+  screen.tick(10_000)
+  assert.equal(toggle(screen, b)?.textContent, 'Undo')
+  f.listError(null)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, '')
+  assert.ok(grid(screen).children.every((tile, index) => tile === original[index]))
+  assert.equal(grid(screen).children.length, original.length)
+  screen.button('Refresh').fire('click')
+  await setImmediate()
+  assert.equal(grid(screen).children.length, 2)
+})
+
+test('a stale hide shows the server state, and rate limiting gives a visible refusal', async () => {
+  const a = photo(1)
+  const f = gallery([a, photo(2)])
+  const { screen } = f
+  await setImmediate()
+  const original = grid(screen).children[0]
+  toggle(screen, a).fire('click')
+  const current = { ...a, version: 2, state: 'hidden', inRotation: false }
+  f.library.set(a.id, current)
+  f.refuse(a, 'hide', { status: 409, error: 'photo-changed', current })
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'This photo is already hidden.')
+  assert.equal(grid(screen).children[0], original)
+  assert.match(original.textContent, /Hidden/)
+  assert.equal(toggle(screen, a), undefined)
+  screen.button('Hidden').fire('click')
+  toggle(screen, a).focus()
+  toggle(screen, a).fire('click')
+  f.refuse(a, 'restore', { status: 429, error: 'slow-down' })
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Wait a moment and try again.')
+  assert.equal(toggle(screen, a).textContent, 'Restore')
+  toggle(screen, a).fire('click')
+  f.confirm(a, 'restore')
+  await setImmediate()
+  assert.match(grid(screen).children[0].textContent, /ShownUndo/)
+  assert.equal(screen.document.activeElement, toggle(screen, a))
+  assert.equal(screen.calls.filter(call => call.path === photoPath(a, 'hide')).length, 1)
+})
+
+test('deleting from the full view closes only the dialog that initiated the request', async () => {
+  const a = photo(1)
+  const b = { ...photo(2), fileMissing: true }
+  const f = gallery([a, b])
+  const { screen } = f
+  await setImmediate()
+  assert.equal(screen.buttonByKey('delete:' + a.id), undefined)
+  grid(screen).children[0].querySelector('button').fire('click')
+  screen.buttonByKey('delete:' + a.id).fire('click')
+  screen.button('Delete photo', screen.dialog).fire('click')
+  screen.button('Cancel', screen.dialog).fire('click')
+  screen.button('Back to photos').fire('click')
+  grid(screen).children[1].querySelector('button').fire('click')
+  screen.buttonByKey('delete:' + b.id).fire('click')
+  const dialogB = screen.dialog.firstChild
+  f.confirm(a, 'delete', 'deleted')
+  await setImmediate()
+  f.listError({ status: 503, error: 'try-again' })
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(screen.dialog.firstChild, dialogB)
+  assert.equal(screen.dialog.open, true)
+  assert.equal(screen.location.hash, '#photo=' + b.id)
+  screen.button('Delete photo', screen.dialog).fire('click')
+  f.confirm(b, 'delete', 'deleted')
+  await setImmediate()
+  assert.equal(screen.dialog.open, false)
+  assert.equal(screen.location.hash, '')
+})
+
+test('image retry replaces failed requests and Back and reload restore the filter and scroll', async () => {
+  const a = photo(1, 'hidden')
+  const b = photo(2, 'hidden')
+  const f = gallery([a, b])
+  const { screen } = f
+  await setImmediate()
+  assert.equal(screen.main.querySelectorAll('p').find(item => item.className === 'photo-count').textContent, '')
+  assert.match(grid(screen).textContent, /No photos are shown yet/)
+  screen.button('Hidden').fire('click')
+  assert.equal(screen.main.querySelectorAll('p').find(item => item.className === 'photo-count').textContent, '2 photos hidden')
+  const tile = grid(screen).children[0]
+  const failed = tile.querySelector('img')
+  failed.fire('error')
+  screen.button('Retry image').fire('click')
+  assert.notEqual(tile.querySelector('img'), failed)
+  screen.scroll(825)
+  tile.querySelector('button').fire('click')
+  assert.equal(screen.scrollY, 0)
+  const full = screen.main.querySelectorAll('section').find(item => item.className === 'photo-full stack')
+  const fullFailed = full.querySelector('img')
+  fullFailed.fire('error')
+  screen.button('Retry image', full).fire('click')
+  assert.notEqual(full.querySelector('img'), fullFailed)
+  screen.history.back()
+  assert.equal(screen.scrollY, 825)
+  screen.event('pagehide')
+  const reloaded = gallery([a, b], { storage: screen.storage }).screen
+  await setImmediate()
+  assert.equal(reloaded.scrollY, 825)
+  assert.equal(toggle(reloaded, a).textContent, 'Restore')
+})
+
+test('background refresh clears inaccessible member tiles in place and removes all photos when access ends', async () => {
+  const a = photo(1)
+  const b = photo(2)
+  const f = gallery([a, b], { role: { ...tablet, state: 'active' } })
+  const { screen } = f
+  await setImmediate()
+  const original = [...grid(screen).children]
+  f.library.delete(a.id)
+  screen.tick(3000)
+  await setImmediate()
+  assert.ok(grid(screen).children.every((tile, index) => tile === original[index]))
+  assert.equal(grid(screen).children.length, original.length)
+  assert.equal(original[0].attributes.get('aria-hidden'), 'true')
+  assert.equal(original[0].querySelector('img'), undefined)
+  assert.ok(original[1].querySelector('img'))
+  f.listError({ status: 403, error: 'access-denied' })
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(screen.main.querySelector('img'), undefined)
+})
+
+test('a member sees the empty message once every photo is gone, and new photos after that', async () => {
+  const a = photo(1)
+  const f = gallery([a], { role: { ...tablet, state: 'active' } })
+  const { screen } = f
+  await setImmediate()
+  f.library.delete(a.id)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(grid(screen).children.length, 1)
+  assert.match(grid(screen).textContent, /No photos are shown yet/)
+  f.library.set(photo(2).id, photo(2))
+  screen.tick(3000)
+  await setImmediate()
+  assert.ok(grid(screen).querySelector('img'))
+  assert.doesNotMatch(grid(screen).textContent, /No photos are shown yet/)
+})
+
+test('after someone else changes a photo and changes it back, the next tap uses the new version', async () => {
+  const a = photo(1)
+  const f = gallery([a, photo(2)])
+  const { screen } = f
+  await setImmediate()
+  f.library.set(a.id, { ...a, version: 3 })
+  screen.tick(3000)
+  await setImmediate()
+  toggle(screen, a).fire('click')
+  assert.equal(screen.calls.findLast(call => call.path === photoPath(a, 'hide')).data.version, 3)
+})
+
+test('the first photo load shows a retry and a later failed refresh keeps the last successful list', async () => {
+  const f = gallery([photo(1)])
+  const { screen } = f
+  f.listError({ status: 503, error: 'try-again' })
+  await setImmediate()
+  assert.match(screen.main.textContent, /Couldn’t load photos/)
+  assert.equal(screen.main.querySelector('img'), undefined)
+  f.listError(null)
+  screen.button('Try again').fire('click')
+  await setImmediate()
+  assert.ok(screen.main.querySelector('img'))
+  f.listError({ status: 503, error: 'try-again' })
+  screen.tick(3000)
+  await setImmediate()
+  assert.ok(screen.main.querySelector('img'))
+  assert.doesNotMatch(screen.main.textContent, /Couldn’t load photos/)
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+})
+
+test('Undo stays on a hidden photo until the list is opened again', async () => {
+  const a = photo(1)
+  const f = gallery([a, photo(2)])
+  const { screen } = f
+  await setImmediate()
+  toggle(screen, a).fire('click')
+  f.confirm(a, 'hide')
+  await setImmediate()
+  screen.advance(600_000)
+  screen.tick(10_000)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(toggle(screen, a).textContent, 'Undo')
+  toggle(screen, a).fire('click')
+  assert.equal(f.writes.size, 2)
+  f.confirm(a, 'restore')
+  await setImmediate()
+  assert.equal(toggle(screen, a).textContent, 'Hide')
+})
+
+const uploadPickers = screen => screen.main.querySelectorAll('input').filter(input => input.type === 'file')
+const uploadRows = screen => screen.main.querySelectorAll('li').filter(item => item.className === 'upload-result')
+const synthFile = (name, size = 1000, type = 'image/jpeg') => ({ name, size, type })
+
+function pickFiles(screen, files, retry = false) {
+  const picker = uploadPickers(screen)[retry ? 1 : 0]
+  assert.ok(picker, 'missing file picker')
+  picker.files = files
+  picker.fire('change')
+}
+
+test('waiting list disables Show until the photo loads for 700 ms, stays off on error, and notes changes by others', async () => {
+  const [w1, w2, w3] = [photo(1, 'waiting'), photo(2, 'waiting'), photo(3, 'waiting')]
+  const f = gallery([w1, w2])
+  const { screen } = f
+  await setImmediate()
+  screen.button('Waiting (2)').fire('click')
+
+  const show1 = () => screen.buttonByKey('review:show')
+  assert.equal(show1().disabled, true)
+  show1().fire('click')
+  assert.equal(f.writes.size, 0)
+
+  grid(screen).querySelector('img').fire('load')
+  assert.equal(show1().disabled, true)
+  screen.advance(699)
+  assert.equal(show1().disabled, true)
+  screen.advance(1)
+  screen.tick(700)
+  assert.equal(show1().disabled, false)
+
+  show1().fire('click')
+  assert.equal(f.writes.has(photoPath(w1, 'show')), true)
+  f.confirm(w1, 'show')
+  await setImmediate()
+
+  // Next waiting photo must not be approvable on an immediate second tap.
+  assert.equal(show1().disabled, true)
+  show1().fire('click')
+  assert.equal(f.writes.has(photoPath(w2, 'show')), false)
+
+  // If the image fails to load, Show stays disabled even after 700 ms.
+  grid(screen).querySelector('img').fire('error')
+  screen.advance(700)
+  screen.tick(700)
+  assert.equal(show1().disabled, true)
+
+  // Retrying the image and loading it for 700 ms enables Show.
+  screen.button('Retry image').fire('click')
+  assert.equal(show1().disabled, true)
+  grid(screen).querySelector('img').fire('load')
+  assert.equal(show1().disabled, true)
+  screen.advance(700)
+  screen.tick(700)
+  assert.equal(show1().disabled, false)
+
+  // Another owner acts on w2 while w3 waits behind it.
+  f.library.set(w2.id, { ...w2, state: 'skipped', version: 2 })
+  f.library.set(w3.id, w3)
+  screen.tick(3000)
+  await setImmediate()
+  assert.match(feedback(screen).textContent, /someone else|another owner/i)
+  assert.equal(show1().disabled, true)
+})
+
+test('Choose file again after reload checks the receipt first and never labels an old receipt with a new file name', async () => {
+  const id1 = 'a'.repeat(32)
+  const id2 = 'b'.repeat(32)
+  const storage = new Map([
+    ['hafa-control:photos:owner:uploads', JSON.stringify([
+      { id: id1, phase: 'unknown' },
+      { id: id2, phase: 'unknown' }
+    ])]
+  ])
+  const receipts = new Map()
+  let failChecks = true
+  const f = gallery([photo(1), photo(2)], {
+    storage,
+    receipt(id) {
+      if (failChecks) throw Error('offline')
+      return receipts.get(id) ?? { received: false }
+    }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  failChecks = false
+  receipts.set(id1, { photo: photo(1) })
+  const [, retryPicker] = uploadPickers(screen)
+  const firstChoose = screen.button('Choose file again', uploadRows(screen)[0])
+  firstChoose.fire('click')
+  await setImmediate()
+  assert.equal(retryPicker.clicks ?? 0, 0)
+  assert.match(uploadRows(screen)[0].textContent, /Photo 1/)
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+
+  // Even if the receipt arrives while the picker is open, the new file's name must never be attached.
+  const secondChoose = screen.button('Choose file again', uploadRows(screen)[1])
+  secondChoose.fire('click')
+  await setImmediate()
+  assert.equal(retryPicker.clicks, 1)
+  receipts.set(id2, { photo: photo(2) })
+  pickFiles(screen, [synthFile('different-photo.jpg')], true)
+  await setImmediate()
+  assert.match(uploadRows(screen)[1].textContent, /Photo 2/)
+  assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
+  assert.doesNotMatch(uploadRows(screen)[1].textContent, /different-photo\.jpg/)
+  assert.equal(screen.uploads.length, 0)
+})
+
+test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue uploads', async () => {
+  const f = gallery([])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('one.jpg'), synthFile('two.jpg'), synthFile('three.jpg')])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+
+  screen.uploads[0].respond(429, { error: 'uploads-busy' })
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Waiting for a turn…/)
+  assert.equal(screen.uploads.length, 1)
+
+  screen.advance(2000)
+  screen.tick(2000)
+  await setImmediate()
+  assert.equal(screen.uploads.length, 2)
+  assert.equal(screen.uploads[1].path, screen.uploads[0].path)
+
+  screen.uploads[1].respond(429, { error: 'slow-down' })
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Waiting for a turn…/)
+
+  screen.advance(4000)
+  screen.tick(4000)
+  await setImmediate()
+  assert.equal(screen.uploads.length, 3)
+  assert.equal(screen.uploads[2].path, screen.uploads[0].path)
+
+  screen.uploads[2].respond(200, { photo: photo(1) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+
+  // Photo 2 starts automatically and keeps receiving uploads-busy for 2 minutes.
+  assert.equal(screen.uploads.length, 4)
+  const photo2Path = screen.uploads[3].path
+  const schedule = [2000, 4000, 8000, 15000, 15000, 15000, 15000, 15000, 15000, 15000]
+  for (const waitMs of schedule) {
+    screen.uploads.at(-1).respond(429, { error: 'uploads-busy' })
+    await setImmediate()
+    assert.match(uploadRows(screen)[1].textContent, /Waiting for a turn…/)
+    screen.advance(waitMs)
+    screen.tick(waitMs)
+    await setImmediate()
+    assert.equal(screen.uploads.at(-1).path, photo2Path)
+  }
+  // One more 429 exhausts the 2-minute window and pauses behind Continue uploads.
+  screen.uploads.at(-1).respond(429, { error: 'uploads-busy' })
+  await setImmediate()
+  const continueBtn = screen.button('Continue uploads')
+  assert.equal(continueBtn.hidden, false)
+  assert.match(uploadRows(screen)[2].textContent, /Ready to send/)
+
+  // One tap on Continue uploads resumes Photo 2 and then sends Photo 3 automatically.
+  continueBtn.fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.at(-1).path, photo2Path)
+  screen.uploads.at(-1).respond(200, { photo: photo(2) })
+  await setImmediate()
+  assert.equal(screen.uploads.at(-1).file.name, 'three.jpg')
+  screen.uploads.at(-1).respond(200, { photo: photo(3) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[2].textContent, /Received · Shown/)
+})
+
+test('Sent again shows beside the photo state and clears when an owner acts', async () => {
+  const a = { ...photo(1, 'hidden'), sentAgain: true }
+  const f = gallery([a])
+  const { screen } = f
+  await setImmediate()
+  screen.button('Hidden').fire('click')
+  grid(screen).children[0].querySelector('button').fire('click')
+  const full = screen.main.querySelectorAll('section').find(item => item.className === 'photo-full stack')
+  assert.match(full.textContent, /Hidden · Sent again/)
+  screen.buttonByKey('change:' + a.id).fire('click')
+  f.confirm(a, 'restore')
+  await setImmediate()
+  assert.doesNotMatch(full.textContent, /Sent again/)
+  assert.match(full.textContent, /In today’s rotation/)
+})
+
+test('500, 408 and unlisted 503 say Hafa TV had a problem while lost connections keep Connection lost', async () => {
+  const f = gallery([])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg'), synthFile('c.jpg'), synthFile('d.jpg')])
+  await setImmediate()
+  screen.uploads[0].respond(500, { error: 'try-again' })
+  await setImmediate()
+  screen.uploads[1].respond(408, { error: 'request-timeout' })
+  await setImmediate()
+  screen.uploads[2].respond(503, { error: 'photo-checking' })
+  await setImmediate()
+  screen.uploads[3].fail('error')
+  await setImmediate()
+
+  const rows = uploadRows(screen)
+  for (const index of [0, 1, 2]) {
+    assert.match(rows[index].textContent, /Hafa TV had a problem\. Try again\./)
+    assert.doesNotMatch(rows[index].textContent, /Connection lost/)
+  }
+  assert.match(rows[3].textContent, /Connection lost/)
+})
+
+test('adding photos during a paused batch keeps unsent photos and adds the new ones', async () => {
+  const f = gallery([])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('a.jpg'), synthFile('b.jpg'), synthFile('c.jpg')])
+  await setImmediate()
+  screen.uploads[0].respond(200, { photo: photo(1) })
+  await setImmediate()
+  screen.uploads[1].fail('error')
+  await setImmediate()
+  assert.equal(screen.button('Continue uploads').hidden, false)
+
+  pickFiles(screen, [synthFile('d.jpg'), synthFile('e.jpg')])
+  await setImmediate()
+  assert.equal(screen.uploads.at(-1).file.name, 'c.jpg')
+  screen.uploads.at(-1).respond(200, { photo: photo(3) })
+  await setImmediate()
+  assert.equal(screen.uploads.at(-1).file.name, 'd.jpg')
+  screen.uploads.at(-1).respond(200, { photo: photo(4) })
+  await setImmediate()
+  assert.equal(screen.uploads.at(-1).file.name, 'e.jpg')
+  screen.uploads.at(-1).respond(200, { photo: photo(5) })
+  await setImmediate()
+  assert.deepEqual(uploadRows(screen).map(row => row.querySelector('strong').textContent),
+    ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg'])
+})
+
+test('progress updates modify the active row in place so View photo keeps its button and handles clicks', async () => {
+  const p1 = photo(1)
+  const f = gallery([p1])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('first.jpg'), synthFile('second.jpg', 2000)])
+  await setImmediate()
+  screen.uploads[0].respond(200, { photo: p1 })
+  await setImmediate()
+
+  const viewButton = screen.button('View photo')
+  screen.uploads[1].progress(500, 2000)
+  assert.equal(viewButton.isConnected, true)
+  assert.equal(screen.button('View photo'), viewButton)
+  assert.match(uploadRows(screen)[1].textContent, /Sending 25%/)
+  assert.equal(uploadRows(screen)[1].querySelector('progress').value, 500)
+
+  screen.uploads[1].progress(2000, 2000)
+  assert.equal(viewButton.isConnected, true)
+  assert.equal(screen.button('View photo'), viewButton)
+  assert.match(uploadRows(screen)[1].textContent, /Preparing…/)
+  assert.equal(uploadRows(screen)[1].querySelector('progress'), undefined)
+
+  viewButton.fire('click')
+  await setImmediate()
+  assert.equal(screen.location.hash, '#photo=' + p1.id)
+})
+
+test('a video over 40 MB is told that videos are not supported', async () => {
+  const f = gallery([])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [
+    synthFile('clip.mov', 60 * 1024 * 1024, 'video/quicktime'),
+    synthFile('movie.mp4', 50 * 1024 * 1024, ''),
+    synthFile('huge.jpg', 50 * 1024 * 1024, 'image/jpeg')
+  ])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 0)
+  const rows = uploadRows(screen)
+  assert.match(rows[0].textContent, /Videos aren’t supported/)
+  assert.match(rows[1].textContent, /Videos aren’t supported/)
+  assert.match(rows[2].textContent, /over 40 MB/)
+})
+
+// Hours each choice lasts from the fixture's 2:00 PM Guam clock.
+const HOURS_UP = { '1h': 1, '4h': 4, midnight: 10, '3d': 72, '7d': 168 }
+
+function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
+  let state = {
+    seconds: 8,
+    secondsVersion: 1,
+    message: null,
+    messageVersion: 1,
+    published: true,
+    serverTime: Date.parse('2026-12-23T04:00:00Z'), // 2:00 PM Guam
+    ...initial
+  }
+  let getError = null
+  let heldRead = null
+  const viewFor = current => role.role === 'owner'
+    ? structuredClone(current)
+    : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(current)
+  const screen = page('/tv', (path, data) => {
+    if (path === '/api/session') return role
+    if (path === '/api/settings') {
+      if (getError) return getError
+      if (heldRead) {
+        const early = viewFor(state)
+        return heldRead.then(() => early)
+      }
+      return viewFor(state)
+    }
+    if (onPost) {
+      const override = onPost(path, data, state)
+      if (override !== undefined) return override
+    }
+    if (path === '/api/settings/speed') {
+      state = { ...state, seconds: data.seconds, secondsVersion: state.secondsVersion + 1 }
+      return viewFor(state)
+    }
+    if (path === '/api/settings/message') {
+      state = {
+        ...state,
+        message: { text: data.text.trim(), until: state.serverTime + HOURS_UP[data.expiry] * 3_600_000 },
+        messageVersion: state.messageVersion + 1
+      }
+      return viewFor(state)
+    }
+    if (path === '/api/settings/message/clear') {
+      state = { ...state, message: null, messageVersion: state.messageVersion + 1 }
+      return viewFor(state)
+    }
+    assert.fail(path)
+  }, storage)
+  return {
+    screen,
+    getState: () => state,
+    setState(patch) { state = { ...state, ...patch } },
+    setGetError(error) { getError = error },
+    holdReads(promise) { heldRead = promise }
+  }
+}
+
+test('TV screen shows message first and speed under it for owners, and hides speed and Devices from members', async () => {
+  const ownerView = tvPage()
+  await setImmediate()
+  const ownerNav = ownerView.screen.nav.querySelectorAll('a')
+  assert.equal(ownerView.screen.nav.hidden, false)
+  assert.deepEqual(ownerNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv', '/devices'])
+  assert.equal(ownerNav.find(a => a.pathname === '/tv').attributes.get('aria-current'), 'page')
+  const headings = ownerView.screen.main.querySelectorAll('h2').map(h => h.textContent)
+  assert.deepEqual(headings, ['Home screen message', 'Slideshow speed'])
+  assert.match(ownerView.screen.main.textContent, /8 seconds per photo/)
+  assert.match(ownerView.screen.main.textContent, /default pace/)
+  assert.match(ownerView.screen.main.textContent, /Leaves at 12:00 AM/)
+
+  const memberView = tvPage({}, { role: { ...tablet, state: 'active' } })
+  await setImmediate()
+  const memberNav = memberView.screen.nav.querySelectorAll('a')
+  assert.equal(memberView.screen.nav.hidden, false)
+  assert.deepEqual(memberNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
+  assert.deepEqual(memberView.screen.main.querySelectorAll('h2').map(h => h.textContent), ['Home screen message'])
+  assert.equal(memberView.screen.main.querySelector('input'), undefined)
+  assert.doesNotMatch(memberView.screen.main.textContent, /seconds per photo/)
+})
+
+test('TV expiry preview shows Leaves at 12:00 AM and flags midnight under 15 minutes away without shifting days', async () => {
+  // 2026-12-23T13:50:00Z = 2026-12-23 23:50 Guam (10 minutes before midnight tonight).
+  const f = tvPage({ serverTime: Date.parse('2026-12-23T13:50:00Z') })
+  await setImmediate()
+  const preview = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-expiry-preview'))
+  assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 10 minutes)')
+
+  f.screen.button('1 hour').fire('click')
+  assert.equal(preview.textContent, 'Leaves Thu, Dec 24 at 12:50 AM')
+
+  f.screen.button('3 days').fire('click')
+  assert.equal(preview.textContent, 'Leaves Sat, Dec 26 at 11:50 PM')
+
+  f.screen.button('Midnight tonight').fire('click')
+  assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 10 minutes)')
+})
+
+test('TV message counts emoji as one character, refuses over-limit text without cutting, and renders markup as text', async () => {
+  const f = tvPage()
+  await setImmediate()
+  const textarea = f.screen.main.querySelector('textarea')
+  const count = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-count'))
+
+  // 120 emoji is valid (120 code points, 240 UTF-16 units) and not truncated.
+  const exact120 = '😀'.repeat(120)
+  textarea.value = exact120
+  textarea.fire('input')
+  assert.equal(count.textContent, '120 / 120')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.at(-1).data.text, exact120)
+  assert.equal(textarea.value, '')
+  const posted = () => f.screen.calls.filter(c => c.path === '/api/settings/message').length
+  assert.equal(posted(), 1)
+
+  // 121 emoji is refused with a clear reason without cutting the draft.
+  const over121 = '😀'.repeat(121)
+  textarea.value = over121
+  textarea.fire('input')
+  assert.match(count.textContent, /121 \/ 120/)
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(textarea.value, over121)
+  assert.equal(posted(), 1)
+  assert.match(f.screen.main.textContent, /too long/i)
+
+  // Spaces-only is refused.
+  textarea.value = '   \n  '
+  textarea.fire('input')
+  assert.equal(count.textContent, '0 / 120')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(posted(), 1)
+
+  // Markup posts and renders as literal textContent.
+  const markup = '<b>Dinner</b><script>alert(1)</script>'
+  textarea.value = markup
+  textarea.fire('input')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  const liveText = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-live-text')
+  assert.equal(liveText.textContent, markup)
+  assert.equal(liveText.children.length, 0)
+})
+
+test('TV 409 conflict displays current server message and speed while keeping what the user typed', async () => {
+  const f = tvPage({ seconds: 8, secondsVersion: 1, message: null, messageVersion: 1 }, {
+    onPost(path, data, state) {
+      if (path === '/api/settings/message' && data.version === 1) {
+        f.setState({
+          message: { text: 'Other person message', until: state.serverTime + 7_200_000 },
+          messageVersion: 2
+        })
+        return { status: 409, error: 'settings-changed', current: f.getState() }
+      }
+      if (path === '/api/settings/speed' && data.version === 1) {
+        f.setState({ seconds: 15, secondsVersion: 2 })
+        return { status: 409, error: 'settings-changed', current: f.getState() }
+      }
+    }
+  })
+  await setImmediate()
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'My unsent draft'
+  textarea.fire('input')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(textarea.value, 'My unsent draft')
+  assert.match(f.screen.main.textContent, /Other person message/)
+  assert.match(f.screen.main.textContent, /Someone else updated the message/)
+
+  // Submitting again uses the refreshed messageVersion 2 and succeeds.
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.at(-1).data.version, 2)
+  assert.equal(textarea.value, '')
+  assert.match(f.screen.main.textContent, /My unsent draft/)
+
+  // Speed conflict shows server speed 15s and keeps owner's chosen 30s slider value.
+  const range = f.screen.main.querySelector('input')
+  range.value = '30'
+  range.fire('input')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.equal(range.value, '30')
+  assert.match(f.screen.main.textContent, /Someone else set the speed to 15 seconds per photo/)
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.at(-1).data.version, 2)
+  assert.equal(f.screen.calls.at(-1).data.seconds, 30)
+})
+
+test('TV failed publish shows Saved, but not on the TV yet. Still trying. and waits to show Cleared until published', async () => {
+  const f = tvPage({
+    message: { text: 'Dinner at 6', until: Date.parse('2026-12-23T14:00:00Z') },
+    messageVersion: 1
+  }, {
+    onPost(path) {
+      if (path === '/api/settings/message/clear') {
+        f.setState({ message: null, messageVersion: 2, published: false })
+        return f.getState()
+      }
+    }
+  })
+  await setImmediate()
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Saved, but not on the TV yet\. Still trying\./)
+  assert.doesNotMatch(f.screen.main.textContent, /Cleared\./)
+  assert.notEqual(f.screen.notice.textContent, 'Cleared.')
+
+  // Reconcile finishes on server; next poll confirms published: true and now announces Cleared.
+  f.setState({ published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Still trying\./)
+  assert.match(f.screen.main.textContent, /Cleared\./)
+  assert.equal(f.screen.notice.textContent, 'Cleared.')
+})
+
+test('TV drafts survive reload and initial load errors offer Try again', async () => {
+  const f = tvPage()
+  f.setGetError({ status: 503, error: 'try-again' })
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Couldn’t load TV settings/)
+  f.setGetError(null)
+  f.screen.button('Try again').fire('click')
+  await setImmediate()
+
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'Draft across reload'
+  textarea.fire('input')
+  f.screen.button('4 hours').fire('click')
+  f.screen.button('30s').fire('click')
+
+  const reloaded = tvPage({}, { storage: f.screen.storage })
+  await setImmediate()
+  assert.equal(reloaded.screen.main.querySelector('textarea').value, 'Draft across reload')
+  assert.equal(reloaded.screen.button('4 hours').attributes.get('aria-pressed'), 'true')
+  assert.equal(reloaded.screen.main.querySelector('input').value, '30')
+})
+
+test('TV Clear preserves an unrelated text draft and an owner downgraded to member loses speed controls', async () => {
+  const f = tvPage({
+    message: { text: 'Current message', until: Date.parse('2026-12-23T14:00:00Z') },
+    messageVersion: 1
+  })
+  await setImmediate()
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'Keep this draft'
+  textarea.fire('input')
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  assert.equal(textarea.value, 'Keep this draft')
+  assert.match(f.screen.main.textContent, /Cleared\./)
+
+  // Downgrade to member on background poll -> speed section disappears and Devices tab hides.
+  const memberOnly = { message: null, messageVersion: 2, published: true, serverTime: f.getState().serverTime }
+  f.setState(memberOnly)
+  delete f.getState().seconds
+  delete f.getState().secondsVersion
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.main.querySelector('input'), undefined)
+  assert.deepEqual(f.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
+})
+
+function type(f, text) {
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = text
+  textarea.fire('input')
+  return textarea
+}
+
+function line(f, name) {
+  return f.screen.main.querySelectorAll('p').find(p => p.className?.split(' ').includes(name))
+}
+
+test('TV posts the chosen expiry and shows when the message leaves', async () => {
+  const f = tvPage()
+  await setImmediate()
+  type(f, 'Dinner at 6')
+  f.screen.button('4 hours').fire('click')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.at(-1).data, { text: 'Dinner at 6', expiry: '4h', version: 1 })
+  assert.equal(line(f, 'tv-live-until').textContent, 'Leaves at 6:00 PM')
+})
+
+test('TV keeps what is typed or chosen while a save is still sending', async () => {
+  const waiting = []
+  const f = tvPage({}, {
+    onPost: (path, data, state) => new Promise(resolve => waiting.push(() => {
+      f.setState(path === '/api/settings/speed'
+        ? { seconds: data.seconds, secondsVersion: state.secondsVersion + 1 }
+        : { message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: state.messageVersion + 1 })
+      resolve(f.getState())
+    }))
+  })
+  await setImmediate()
+  const textarea = type(f, 'First')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  type(f, 'Second')
+  waiting.shift()()
+  await setImmediate()
+  assert.equal(line(f, 'tv-live-text').textContent, 'First')
+  assert.equal(textarea.value, 'Second')
+
+  f.screen.button('30s').fire('click')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  f.screen.button('8s').fire('click') // the speed it had before this save
+  waiting.shift()()
+  await setImmediate()
+  assert.equal(f.getState().seconds, 30)
+  assert.equal(f.screen.main.querySelector('input').value, '8')
+  assert.equal(f.screen.button('Save speed').disabled, false)
+})
+
+test('TV ignores a read that started before a save', async () => {
+  const f = tvPage({
+    message: { text: 'Dinner at 6', until: Date.parse('2026-12-23T14:00:00Z') }
+  }, {
+    onPost() {
+      f.setState({ message: null, messageVersion: 2, published: false })
+      return f.getState()
+    }
+  })
+  await setImmediate()
+  let release
+  f.holdReads(new Promise(resolve => { release = resolve }))
+  f.screen.tick(3000)
+  await setImmediate()
+  f.holdReads(null)
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  release()
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Clearing from the TV/)
+  assert.doesNotMatch(f.screen.main.textContent, /Dinner at 6/)
+
+  // Polling carries on after the dropped read.
+  f.setState({ published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Cleared\./)
+})
+
+test('TV confirms a waiting save only for that save, and says when a message ran out first', async () => {
+  const unpublished = {
+    onPost(path, data, state) {
+      f.setState(path === '/api/settings/speed'
+        ? { seconds: data.seconds, secondsVersion: state.secondsVersion + 1, published: false }
+        : { message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: state.messageVersion + 1, published: false })
+      return f.getState()
+    }
+  }
+  let f = tvPage({}, unpublished)
+  await setImmediate()
+  type(f, 'Mine')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.screen.button('15s').fire('click')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.equal(line(f, 'tv-current-label').textContent, 'Saved for the TV')
+  assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved\./)
+  const until = f.getState().message.until
+  f.setState({ message: { text: 'Theirs', until }, messageVersion: 3, published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Theirs/)
+  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+  assert.match(f.screen.main.textContent, /Slideshow speed saved\./)
+
+  f = tvPage({}, unpublished)
+  await setImmediate()
+  type(f, 'Mine')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.setState({ message: null, published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+  assert.match(f.screen.main.textContent, /ran out before it reached the TV/)
+})
+
+test('TV drops the can’t-reach notice as soon as a save gets through', async () => {
+  const f = tvPage()
+  await setImmediate()
+  f.setGetError({ status: 503, error: 'try-again' })
+  f.screen.tick(3000)
+  await setImmediate()
+  const offline = line(f, 'tv-offline')
+  assert.equal(offline.hidden, false)
+  type(f, 'Dinner at 6')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(offline.hidden, true)
+})
+
+test('TV shows a waiting clear truthfully after a reload', async () => {
+  const f = tvPage({ message: null, messageVersion: 2, published: false })
+  await setImmediate()
+  assert.equal(line(f, 'tv-current-label').textContent, 'Updating the TV')
+  assert.doesNotMatch(f.screen.main.textContent, /No message on the TV right now/)
+})
+
+test('TV drops “Cleared.” once someone else posts, and a message and its line once it ends', async () => {
+  const until = Date.parse('2026-12-23T05:00:00Z')
+  const f = tvPage({ message: { text: 'Dinner at 6', until } })
+  await setImmediate()
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Cleared\./)
+  f.setState({ message: { text: 'Theirs', until }, messageVersion: 3 })
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Theirs/)
+  assert.doesNotMatch(f.screen.main.textContent, /Cleared\./)
+
+  type(f, 'Mine')
+  f.screen.button('1 hour').fire('click')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Message is on the TV\./)
+  f.setGetError({ status: 503, error: 'try-again' }) // Even with no server to say so.
+  f.screen.advance(3_600_001)
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(line(f, 'tv-current-label').textContent, 'No message on the TV right now.')
+  assert.doesNotMatch(f.screen.main.textContent, /Mine|Message is on the TV\./)
+})
+
+test('TV recognizes its own post when only the reply was lost, and keeps the draft when the post was lost', async () => {
+  for (const next of ['poll', 'post again']) {
+    let lose = true
+    const f = tvPage({}, {
+      onPost(path, data, state) {
+        if (data.version !== state.messageVersion) return { status: 409, error: 'settings-changed', current: state }
+        if (!lose) return
+        lose = false
+        f.setState({ message: { text: 'Dinner at 6', until: state.serverTime + 3_600_000 }, messageVersion: 2 })
+        throw new TypeError('Load failed')
+      }
+    })
+    await setImmediate()
+    const textarea = type(f, '  Dinner   at 6 ')
+    f.screen.main.querySelector('form').fire('submit')
+    await setImmediate()
+    assert.match(f.screen.main.textContent, /may not have been saved/)
+    assert.equal(textarea.value, '  Dinner   at 6 ')
+    if (next === 'poll') f.screen.tick(3000)
+    else f.screen.main.querySelector('form').fire('submit')
+    await setImmediate()
+    assert.equal(textarea.value, '', next)
+    assert.match(f.screen.main.textContent, /Message is on the TV\./)
+    assert.doesNotMatch(f.screen.main.textContent, /Someone else|may not have been saved/)
+  }
+
+  const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
+  await setImmediate()
+  const textarea = type(f, 'Dinner at 6')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.setState({ message: { text: 'Theirs', until: f.getState().serverTime + 3_600_000 }, messageVersion: 2 })
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(textarea.value, 'Dinner at 6')
+  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+})
+
+test('TV sends one post however many times Post is tapped', async () => {
+  const f = tvPage({}, { onPost: () => new Promise(() => {}) })
+  await setImmediate()
+  type(f, 'Dinner at 6')
+  for (let i = 0; i < 3; i++) f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 1)
 })
