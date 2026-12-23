@@ -5,9 +5,11 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
+const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
-const script = uploadScript.replace('export function', 'function') +
-  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^import [^\n]+\n/, '')
+const script = tvScript.replace('export function', 'function') +
+  uploadScript.replace('export function', 'function') +
+  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
@@ -96,7 +98,7 @@ function page(path, respond, storage = new Map()) {
   const notice = new Element('div')
   const reload = new Element('button')
   main.append(new Element('h1', 'Connecting to Hafa TV'), reload)
-  for (const pathname of ['/', '/devices']) {
+  for (const pathname of ['/', '/tv', '/devices']) {
     const anchor = new Element('a')
     anchor.pathname = pathname
     nav.append(anchor)
@@ -205,7 +207,7 @@ function page(path, respond, storage = new Map()) {
     }
   })
   return {
-    document, main, dialog, notice, calls, uploads, location, storage, history,
+    document, main, nav, dialog, notice, calls, uploads, location, storage, history,
     get scrollY() { return scrollY },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
@@ -961,4 +963,258 @@ test('a video over 40 MB is told that videos are not supported', async () => {
   assert.match(rows[0].textContent, /Videos aren’t supported/)
   assert.match(rows[1].textContent, /Videos aren’t supported/)
   assert.match(rows[2].textContent, /over 40 MB/)
+})
+
+function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
+  let state = {
+    seconds: 8,
+    secondsVersion: 1,
+    message: null,
+    messageVersion: 1,
+    published: true,
+    serverTime: Date.parse('2026-12-23T04:00:00Z'), // 2:00 PM Guam
+    ...initial
+  }
+  let getError = null
+  const viewFor = current => role.role === 'owner'
+    ? structuredClone(current)
+    : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(current)
+  const screen = page('/tv', (path, data) => {
+    if (path === '/api/session') return role
+    if (path === '/api/settings') {
+      if (getError) return getError
+      return viewFor(state)
+    }
+    if (onPost) {
+      const override = onPost(path, data, state)
+      if (override !== undefined) return override
+    }
+    if (path === '/api/settings/speed') {
+      state = { ...state, seconds: data.seconds, secondsVersion: state.secondsVersion + 1 }
+      return viewFor(state)
+    }
+    if (path === '/api/settings/message') {
+      state = {
+        ...state,
+        message: { text: data.text.trim(), until: state.serverTime + 3_600_000 },
+        messageVersion: state.messageVersion + 1
+      }
+      return viewFor(state)
+    }
+    if (path === '/api/settings/message/clear') {
+      state = { ...state, message: null, messageVersion: state.messageVersion + 1 }
+      return viewFor(state)
+    }
+    assert.fail(path)
+  }, storage)
+  return {
+    screen,
+    getState: () => state,
+    setState(patch) { state = { ...state, ...patch } },
+    setGetError(error) { getError = error }
+  }
+}
+
+test('TV screen shows message first and speed under it for owners, and hides speed and Devices from members', async () => {
+  const ownerView = tvPage()
+  await setImmediate()
+  const ownerNav = ownerView.screen.nav.querySelectorAll('a')
+  assert.equal(ownerView.screen.nav.hidden, false)
+  assert.deepEqual(ownerNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv', '/devices'])
+  assert.equal(ownerNav.find(a => a.pathname === '/tv').attributes.get('aria-current'), 'page')
+  const headings = ownerView.screen.main.querySelectorAll('h2').map(h => h.textContent)
+  assert.deepEqual(headings, ['Home screen message', 'Slideshow speed'])
+  assert.match(ownerView.screen.main.textContent, /8 seconds per photo/)
+  assert.match(ownerView.screen.main.textContent, /default pace/)
+  assert.match(ownerView.screen.main.textContent, /Leaves at 12:00 AM/)
+
+  const memberView = tvPage({}, { role: { ...tablet, state: 'active' } })
+  await setImmediate()
+  const memberNav = memberView.screen.nav.querySelectorAll('a')
+  assert.equal(memberView.screen.nav.hidden, false)
+  assert.deepEqual(memberNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
+  assert.deepEqual(memberView.screen.main.querySelectorAll('h2').map(h => h.textContent), ['Home screen message'])
+  assert.equal(memberView.screen.main.querySelector('input'), undefined)
+  assert.doesNotMatch(memberView.screen.main.textContent, /seconds per photo/)
+})
+
+test('TV expiry preview shows Leaves at 12:00 AM and flags midnight under 15 minutes away without shifting days', async () => {
+  // 2026-12-23T13:50:00Z = 2026-12-23 23:50 Guam (10 minutes before midnight tonight).
+  const f = tvPage({ serverTime: Date.parse('2026-12-23T13:50:00Z') })
+  await setImmediate()
+  const preview = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-expiry-preview'))
+  assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 10 minutes)')
+
+  f.screen.button('1 hour').fire('click')
+  assert.equal(preview.textContent, 'Leaves Thu, Dec 24 at 12:50 AM')
+
+  f.screen.button('3 days').fire('click')
+  assert.equal(preview.textContent, 'Leaves Sat, Dec 26 at 11:50 PM')
+
+  f.screen.button('Midnight tonight').fire('click')
+  assert.equal(preview.textContent, 'Leaves at 12:00 AM (in 10 minutes)')
+})
+
+test('TV message counts emoji as one character, refuses over-limit text without cutting, and renders markup as text', async () => {
+  const f = tvPage()
+  await setImmediate()
+  const textarea = f.screen.main.querySelector('textarea')
+  const count = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-count'))
+
+  // 120 emoji is valid (120 code points, 240 UTF-16 units) and not truncated.
+  const exact120 = '😀'.repeat(120)
+  textarea.value = exact120
+  textarea.fire('input')
+  assert.equal(count.textContent, '120 / 120')
+
+  // 121 emoji is refused with a clear reason without cutting the draft.
+  const over121 = '😀'.repeat(121)
+  textarea.value = over121
+  textarea.fire('input')
+  assert.match(count.textContent, /121 \/ 120/)
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(textarea.value, over121)
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 0)
+  assert.match(f.screen.main.textContent, /too long/i)
+
+  // Spaces-only is refused.
+  textarea.value = '   \n  '
+  textarea.fire('input')
+  assert.equal(count.textContent, '0 / 120')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 0)
+
+  // Markup posts and renders as literal textContent.
+  const markup = '<b>Dinner</b><script>alert(1)</script>'
+  textarea.value = markup
+  textarea.fire('input')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  const liveText = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-live-text')
+  assert.equal(liveText.textContent, markup)
+  assert.equal(liveText.children.length, 0)
+})
+
+test('TV 409 conflict displays current server message and speed while keeping what the user typed', async () => {
+  const f = tvPage({ seconds: 8, secondsVersion: 1, message: null, messageVersion: 1 }, {
+    onPost(path, data, state) {
+      if (path === '/api/settings/message' && data.version === 1) {
+        f.setState({
+          message: { text: 'Other person message', until: state.serverTime + 7_200_000 },
+          messageVersion: 2
+        })
+        return { status: 409, error: 'settings-changed', current: f.getState() }
+      }
+      if (path === '/api/settings/speed' && data.version === 1) {
+        f.setState({ seconds: 15, secondsVersion: 2 })
+        return { status: 409, error: 'settings-changed', current: f.getState() }
+      }
+    }
+  })
+  await setImmediate()
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'My unsent draft'
+  textarea.fire('input')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(textarea.value, 'My unsent draft')
+  assert.match(f.screen.main.textContent, /Other person message/)
+  assert.match(f.screen.main.textContent, /Someone else updated the message/)
+
+  // Submitting again uses the refreshed messageVersion 2 and succeeds.
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.at(-1).data.version, 2)
+  assert.equal(textarea.value, '')
+  assert.match(f.screen.main.textContent, /My unsent draft/)
+
+  // Speed conflict shows server speed 15s and keeps owner's chosen 30s slider value.
+  const range = f.screen.main.querySelector('input')
+  range.value = '30'
+  range.fire('input')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.equal(range.value, '30')
+  assert.match(f.screen.main.textContent, /Someone else set the speed to 15 seconds per photo/)
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.at(-1).data.version, 2)
+  assert.equal(f.screen.calls.at(-1).data.seconds, 30)
+})
+
+test('TV failed publish shows Saved, but not on the TV yet. Still trying. and waits to show Cleared until published', async () => {
+  const f = tvPage({
+    message: { text: 'Dinner at 6', until: Date.parse('2026-12-23T14:00:00Z') },
+    messageVersion: 1
+  }, {
+    onPost(path) {
+      if (path === '/api/settings/message/clear') {
+        f.setState({ message: null, messageVersion: 2, published: false })
+        return f.getState()
+      }
+    }
+  })
+  await setImmediate()
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Saved, but not on the TV yet\. Still trying\./)
+  assert.doesNotMatch(f.screen.main.textContent, /Cleared\./)
+  assert.notEqual(f.screen.notice.textContent, 'Cleared.')
+
+  // Reconcile finishes on server; next poll confirms published: true and now announces Cleared.
+  f.setState({ published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Still trying\./)
+  assert.match(f.screen.main.textContent, /Cleared\./)
+  assert.equal(f.screen.notice.textContent, 'Cleared.')
+})
+
+test('TV drafts survive reload and initial load errors offer Try again', async () => {
+  const f = tvPage()
+  f.setGetError({ status: 503, error: 'try-again' })
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Couldn’t load TV settings/)
+  f.setGetError(null)
+  f.screen.button('Try again').fire('click')
+  await setImmediate()
+
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'Draft across reload'
+  textarea.fire('input')
+  f.screen.button('4 hours').fire('click')
+  f.screen.button('30s').fire('click')
+
+  const reloaded = tvPage({}, { storage: f.screen.storage })
+  await setImmediate()
+  assert.equal(reloaded.screen.main.querySelector('textarea').value, 'Draft across reload')
+  assert.equal(reloaded.screen.button('4 hours').attributes.get('aria-pressed'), 'true')
+  assert.equal(reloaded.screen.main.querySelector('input').value, '30')
+})
+
+test('TV Clear preserves an unrelated text draft and an owner downgraded to member loses speed controls', async () => {
+  const f = tvPage({
+    message: { text: 'Current message', until: Date.parse('2026-12-23T14:00:00Z') },
+    messageVersion: 1
+  })
+  await setImmediate()
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'Keep this draft'
+  textarea.fire('input')
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  assert.equal(textarea.value, 'Keep this draft')
+  assert.match(f.screen.main.textContent, /Cleared\./)
+
+  // Downgrade to member on background poll -> speed section disappears and Devices tab hides.
+  const memberOnly = { message: null, messageVersion: 2, published: true, serverTime: f.getState().serverTime }
+  f.setState(memberOnly)
+  delete f.getState().seconds
+  delete f.getState().secondsVersion
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.main.querySelector('input'), undefined)
+  assert.deepEqual(f.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
 })

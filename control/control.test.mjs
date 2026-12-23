@@ -161,9 +161,11 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
   const states = ['signed-out', 'waiting', 'declined', 'removed', 'active', 'active']
   const checks = {
     '/': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/tv': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/join': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/tv-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/session': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -180,6 +182,10 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/settings': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
+    '/api/settings/speed': { method: 'POST', body: { seconds: 8, version: 1 }, status: [403, 403, 403, 403, 403, 200] },
+    '/api/settings/message': { method: 'POST', body: { text: 'Test', expiry: 'midnight', version: 1 }, status: [403, 403, 403, 403, 200, 409] },
+    '/api/settings/message/clear': { method: 'POST', body: { version: 2 }, status: [403, 403, 403, 403, 200, 409] },
     '/api/devices': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
     '/api/invites': { method: 'POST', body: { role: 'member' }, status: [403, 403, 403, 403, 403, 200] },
     '/api/invites/cancel': { method: 'POST', body: { id: idMissing }, status: [403, 403, 403, 403, 403, 404] },
