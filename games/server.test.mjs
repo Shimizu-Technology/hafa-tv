@@ -56,7 +56,7 @@ function makeTLS(dir, hostName) {
 }
 
 before(() => {
-  root = mkdtempSync(join(tmpdir(), 'ht-games-'))
+  root = mkdtempSync(join(tmpdir(), 'hg-'))
   tlsDir = join(root, 'games-tls')
   controlTlsDir = join(root, 'control-tls')
   makeTLS(tlsDir, 'games.example.test')
@@ -76,7 +76,7 @@ before(() => {
 })
 
 after(() => {
-  if (root) rmSync(root, { recursive: true, force: true })
+  if (root) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 function baseConfig(overrides = {}) {
@@ -845,7 +845,7 @@ test('stalled upload and half-open connection never block another phone or clean
 })
 
 test('walls: player and control cookies on each other routes are rejected', async t => {
-  const stateDir = join(root, `control-state-${++fixtureSeq}`)
+  const stateDir = join(root, `s${++fixtureSeq}`)
   const control = await startControl({
     state: stateDir,
     name: 'control.example.test',
@@ -934,7 +934,7 @@ test('real browser signed in to control page sends no control cookie to games ho
     return
   }
 
-  const stateDir = join(root, `browser-control-${++fixtureSeq}`)
+  const stateDir = join(root, `s${++fixtureSeq}`)
   const control = await startControl({
     state: stateDir,
     name: 'control.example.test',
@@ -977,8 +977,10 @@ test('real browser signed in to control page sends no control cookie to games ho
     '--host-resolver-rules=MAP control.example.test 127.0.0.1, MAP games.example.test 127.0.0.1',
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  t.after(() => {
-    if (browser.exitCode === null) browser.kill('SIGKILL')
+  const browserExited = once(browser, 'exit')
+  t.after(async () => {
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
+    await browserExited
   })
 
   const wsUrl = await new Promise((resolve, reject) => {
