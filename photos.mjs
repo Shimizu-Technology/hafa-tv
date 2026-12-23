@@ -8,9 +8,9 @@ import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import homePage from './home.cjs'
 
-export const MAX_PHOTOS = homePage.MAX_PHOTOS
+// A photo folder is read into memory at start, so it holds far fewer photos than a published set.
+export const MAX_PHOTOS = 150
 const MAX_SERVED = 4 * 1024 * 1024
 const NAME = /^[0-9a-f]{16}\.jpg$/
 
