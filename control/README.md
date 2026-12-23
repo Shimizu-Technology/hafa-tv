@@ -90,7 +90,9 @@ Run these commands as the control service account with `HAFA_CONTROL_STATE` set:
   code such as `key-refused`, `key-permissions`, `unreachable`,
   `immich-not-configured`, or `invalid-immich-key` and exits with status 1.
   The key is never passed in arguments or environment variables, and never
-  printed or logged.
+  printed or logged. If the stored file is damaged or has the wrong mode, the
+  server ignores it, reports `controlImmichKeyIgnored` and runs without Immich;
+  set the key again to repair it.
 
 - Remove the stored key:
 

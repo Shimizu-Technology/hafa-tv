@@ -43,7 +43,7 @@ function verifyState(state) {
   if (!directory.isDirectory() || mode(directory) !== 0o700 || directory.uid !== uid()) {
     throw new StartupError('invalid-state-directory')
   }
-  for (const file of ['control.sqlite', 'control.sqlite-journal', 'control.sqlite-shm', 'control.sqlite-wal', 'immich-key']) {
+  for (const file of ['control.sqlite', 'control.sqlite-journal', 'control.sqlite-shm', 'control.sqlite-wal']) {
     try {
       const stat = lstatSync(join(state, file))
       if (!stat.isFile() || stat.uid !== uid() || mode(stat) !== 0o600 || stat.nlink !== 1) {
@@ -71,25 +71,21 @@ function validateImmichConfig(config) {
   return null
 }
 
-function readImmichKey(state) {
+// An unusable key file is never used, but it must not stop photos and TV control from working.
+function readImmichKey(state, report) {
   let fd
   try {
     fd = openSync(join(state, 'immich-key'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  } catch (error) {
-    if (error.code === 'ENOENT') return null
-    throw new StartupError('invalid-state-file')
-  }
-  try {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.uid !== uid() || mode(stat) !== 0o600 || stat.nlink !== 1 || stat.size > 4096) {
-      throw new StartupError('invalid-state-file')
+      throw Error('invalid-immich-key-file')
     }
-    const raw = readFileSync(fd, 'utf8').replace(/\r?\n$/, '')
-    try { return parseKey(raw) } catch {
-      throw new StartupError('invalid-immich-key')
-    }
+    return parseKey(readFileSync(fd, 'utf8').replace(/\r?\n$/, ''))
+  } catch (error) {
+    if (error.code !== 'ENOENT') report('controlImmichKeyIgnored')
+    return null
   } finally {
-    closeSync(fd)
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -340,7 +336,7 @@ export async function startControl(config, {
 
   try {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
-    const initialKey = readImmichKey(config.state)
+    const initialKey = readImmichKey(config.state, report)
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
     db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
     for (const name of readdirSync(config.state)) {
