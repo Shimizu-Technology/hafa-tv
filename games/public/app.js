@@ -1316,6 +1316,7 @@
           closeStream()
           state.view = null
           state.roomInfo = null
+          state.code = ''
           state.connectionId = null
           state.terminal = null
           render()

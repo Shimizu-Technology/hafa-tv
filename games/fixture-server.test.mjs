@@ -673,7 +673,7 @@ test('fixture-server wraps real hub/handlers with real {error,...} refusals, rea
 //    including: name focus preserved, in-place choice tap, 8 s cutoff & back,
 //    20 s locked & back, reload while drawing, second tab, and Game over rescan.
 // ---------------------------------------------------------------------------
-test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s lock, reload drawing, second tab, rescan', { timeout: 150_000 }, async t => {
+test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s lock, 60s outage, reload drawing, second tab, rescan', { timeout: 240_000 }, async t => {
   const chromeBin = findBrowserBinary()
   if (!chromeBin) {
     t.skip('Chrome/Chromium binary not available in this environment')
@@ -1126,6 +1126,25 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await tv.waitScreen('results')
   await p1.waitScreen('results')
   await p2.waitScreen('results')
+
+  // Verify Phone 2 survives a full 60 s network outage (postJson 5 s AbortController prevents hanging forever)
+  // while Phone 1 stays online, then recovers within a few seconds when Wi-Fi returns!
+  const p2ScoreBeforeOutage = games.hub.getRoom().getState().players[1].score
+  await p2.setOffline(true)
+  await delay(60_500)
+  assert.equal(games.hub.getRoom().getState().players[1].away, true, 'Phone 2 marked away during 60 s outage')
+  assert.equal(await p2.evalJs(`document.getElementById('reconnect-bar').hidden`), false, 'Phone 2 shows Reconnecting during outage')
+  await p2.setOffline(false)
+  const recoverStart = Date.now()
+  await waitFor(
+    () => games.hub.getRoom().getState().players[1].away === false && games.hub.getRoom().getState().players[1].connected === true,
+    'Phone 2 recovers promptly after 60 s outage',
+    6000,
+  )
+  assert.ok(Date.now() - recoverStart < 6000, 'Phone 2 back within a few seconds after 60 s outage')
+  await p2.waitScreen('results', 5000)
+  assert.equal(await p2.evalJs(`document.getElementById('reconnect-bar').hidden`), true)
+  assert.equal(games.hub.getRoom().getState().players[1].score, p2ScoreBeforeOutage, 'Phone 2 kept its score after 60 s outage')
 
   // 4. Second tab takeover in Phone 2's same browser context -> "Playing in another tab." + "Play here"
   const p2Tab2 = await openPage({ width: 390, height: 844, mobile: true, browserContextId: p2.browserContextId })
