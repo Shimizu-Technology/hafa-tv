@@ -1,16 +1,16 @@
 name: Mac pairing
 on:
   pull_request:
-    paths: ['MacPairing/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', 'control/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
   push:
     branches: [main]
-    paths: ['MacPairing/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', 'control/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
 permissions:
   contents: read
 jobs:
   pairing:
     runs-on: macos-15
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,9 +18,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing
+      # These tests check real time limits. Run together on a small runner, they starve each other.
+      - name: Run pairing and operator Swift tests
+        run: HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --skip HafaPhotoConvertTests --no-parallel
+      - name: Run Swift photo converter tests
+        if: ${{ !cancelled() }}
+        run: swift test --package-path MacPairing --filter HafaPhotoConvertTests
       - name: Exercise streaming trust delegates against loopback TLS
         run: node MacPairing/Tests/Fixtures/stream-tls.mjs
+      - name: Build photo converter and run Node converter checks end to end
+        if: ${{ !cancelled() }}
+        run: |
+          swift build --package-path MacPairing -c release --product hafa-photo-convert
+          BIN_PATH="$(swift build --package-path MacPairing -c release --show-bin-path)/hafa-photo-convert"
+          test -x "$BIN_PATH"
+          HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test control/convert.test.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
       - name: Compile the separate Jellyfin operator without signing or launching it
