@@ -3572,7 +3572,7 @@ test('151 photos in one chosen album applies the 150 cap, daily Guam rotation an
   const outside = shownRows.slice(151)
   const [hidden, waiting, skipped] = rows.slice(155)
 
-  const control = await startControl(config, { now })
+  const control = await startControl(config, { now, maxPhotos: 150 })
   t.after(() => control.close())
   const f = client(control)
   const big = (await f.post('/api/albums/create', { name: 'Big Album' }, owner.browser)).data.albums[0]
