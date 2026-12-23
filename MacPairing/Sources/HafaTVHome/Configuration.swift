@@ -6,6 +6,9 @@ import HafaTVOperatorPairing
 struct Settings: Decodable, PrivateValue {
     let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, photosDir, stateDir: String
 
+    let iconsDir: String?
+    var iconFolder: String { iconsDir ?? stateDir + "/icons" }
+
     static func load(file: URL) throws -> Settings {
         let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
         guard let values = try directory.load(file.lastPathComponent, as: Settings.self) else { throw HomeError.config }
@@ -33,7 +36,8 @@ struct Configuration: Sendable, PrivateValue {
         apps = FavoriteAppsSource(launcher: launcher, file: state.url.appendingPathComponent("Apps.json"))
         _ = try PrivateDirectory(values.photosDir)
         let review = URL(fileURLWithPath: values.reviewFile)
-        guard values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
+        guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
+              values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
               let data = try PrivateDirectory(review.deletingLastPathComponent().path).data(review.lastPathComponent, limit: 1024),
               let text = String(data: data, encoding: .utf8), JellyfinSettings.approvedReview(text) else { throw HomeError.config }
         environment = ["NAME": values.hostname, "CERT": values.certificate, "KEY": values.key,
@@ -63,7 +67,7 @@ struct Configuration: Sendable, PrivateValue {
         let base = try HostConfiguration(node: node, script: assets.appendingPathComponent("favorites-operator.mjs").path,
                                          from: env, entry: .favorites)
         guard let bound = base.bound(to: target.recoveryBinding) else { throw HomeError.config }
-        return try bound.unattended(photos: settings.photosDir)
+        return try bound.unattended(photos: settings.photosDir, icons: settings.iconFolder)
     }
 
     func pause(_ minutes: Int) throws {

@@ -5,12 +5,12 @@ import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { choiceTrial } from './choice.mjs'
-import { settled, withPhotos } from './photos.mjs'
+import { ICON_NAMES, MAX_PHOTOS, withPhotos } from './photos.mjs'
 
 const asset = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const files = new Map([
   ['/', asset('home.html').replace('<main>', '<main id="proof-trial">')
-    .replace('</body>', '<script src="proof.cjs"></script></body>')],
+    .replace('</body>', '<script src="proof.cjs" defer></script></body>')],
   ['/home.cjs', asset('home.cjs')], ['/proof.cjs', asset('proof.cjs')]
 ])
 
@@ -27,7 +27,7 @@ export function handler(host, tv, trial, report) {
 }
 
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
-export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false, nativeTrial = false, photos, clock } = {}) {
+export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTrial = false, nativeTrial = false, photos, icons, clock } = {}) {
   if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
     throw Error('Combined grid requires a local frontend')
   }
@@ -45,17 +45,21 @@ export function gridHandler(host, tv, page, report, { jellyfinLocal, combinedTri
     grid.set('/', grid.get('/').replace('<main id="proof-trial">',
       `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
+  grid.set('/', grid.get('/').replace('Navigation test only. Use the arrows to move and OK to check a tile.',
+    'Checking the TV connection…'))
   grid.set('/proof.cjs', asset('grid.cjs'))
-  return serveProof(host, tv, page, report, grid, photos, clock)
+  return serveProof(host, tv, page, report, grid, photos, clock, icons)
 }
 
 // A page keeps photo access only while its signed session answers. Pages heartbeat every two
 // seconds and give up after nine without contact, so ten seconds covers one live page.
 export const PHOTO_GRACE = 10000
 // Photo URLs carry a key that only the page holding the live, matched session receives.
-const PHOTO = /^\/photos\/([0-9a-f]{32})\/(\d{1,2})$/
+const PHOTO = /^\/photos\/([0-9a-f]{32})\/(0|[1-9]\d{0,2})$/
 
-function serveProof(host, tv, trial, report, assets, photos, clock = () => performance.now()) {
+const ICON = /^\/icons\/([0-9a-f]{32})\/([a-z]+)\.jpg$/
+
+function serveProof(host, tv, trial, report, assets, photos, clock = () => performance.now(), icons) {
   const pictures = photos?.assets ?? new Map()
   // Photos follow the signed session, not the listener or the address. A signed heartbeat that the
   // matched session answers with active issues a random key in a response header, readable only
@@ -78,19 +82,28 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     res.setHeader('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     if (!req.socket.encrypted || req.socket.remoteAddress !== tv || req.headers.host !== host) return deny()
     const photo = req.method === 'GET' && PHOTO.exec(req.url)
-    if (photo) {
-      const picture = pictures.get('/photos/' + photo[2])
-      const current = !!grant && photo[1] === grant.token
+    const icon = req.method === 'GET' && ICON.exec(req.url)
+    if (photo || icon) {
+      const current = !!grant && (photo || icon)[1] === grant.token
       // An operator Relaunch or Stop retires the session at once, without waiting for the page.
       if (current && (clock() >= grant.until || holder() !== grant.session)) grant = null
-      if (!picture || !current || !grant) return deny()
+      if (!current || !grant) return deny()
+      if (icon) {
+        const data = ICON_NAMES.includes(icon[2]) && icons?.get(icon[2])
+        if (!data) return deny()
+        res.setHeader('Cache-Control', 'private, max-age=86400')
+        res.setHeader('Content-Type', 'image/jpeg')
+        return res.end(data)
+      }
+      if (Number(photo[2]) >= MAX_PHOTOS) return deny()
+      const picture = pictures.get('/photos/' + photo[2])
+      if (!picture) return deny()
       const [type, data] = picture
       res.setHeader('Content-Type', type)
       return res.end(data)
     }
     if (req.method === 'GET' && assets.has(req.url)) {
       if (req.url === '/') milestone('Rehearsal page requested')
-      if (req.url === '/') await settled(photos)
       if (req.url === '/proof.cjs') milestone('Signing script requested')
       res.setHeader('Content-Type', (req.url === '/' ? 'text/html' : 'text/javascript') + '; charset=utf-8')
       return res.end(req.url === '/' ? withPhotos(assets.get('/'), pictures.size) : assets.get(req.url))
@@ -138,6 +151,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         if (owns && grant?.session === session) grant.until = clock() + PHOTO_GRACE
         else grant = { token: randomBytes(16).toString('hex'), session, until: clock() + PHOTO_GRACE }
         res.setHeader('X-Hafa-Photos', grant.token)
+        res.setHeader('X-Hafa-Photo-Count', String(pictures.size))
+        if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
       } else if (owns && (!result || result.state === 'simulated')) { grant = null; photoEpoch++ }
       if (!writable()) return
       if (!result) return deny()

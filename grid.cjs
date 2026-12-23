@@ -4,6 +4,9 @@
   var names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
   var buttons = document.querySelectorAll('nav button')
   var status = document.getElementById('status')
+  var focused = document.getElementById('focused')
+  var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock']
+  var requestedIcons = []
   var check = document.getElementById('check')
   var origin = location.origin
   var session, pair, api, encoder, watchdog, pulse, photoKey = null
@@ -28,6 +31,14 @@
   function end(message) {
     if (ended) return
     ended = true
+    if (focused) focused.textContent = ''
+    for (var n = 0; n < requestedIcons.length; n++) {
+      var icon = requestedIcons[n]
+      if (!icon) continue
+      icon.onload = icon.onerror = null
+      icon.removeAttribute('src')
+      if (icon.parentNode) icon.parentNode.removeChild(icon)
+    }
     pair = session = null
     if (choiceRequest) choiceRequest.abort()
     clearTimeout(watchdog)
@@ -64,6 +75,21 @@
   }
   function bytes(parts) { return encoder.encode(JSON.stringify(parts)) }
   function base64(buffer) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buffer))) }
+  // Keep the original glyph until the browser can actually render the
+  // JPEG. The server may only offer names from this fixed list.
+  function loadIcons(key, offered) {
+    if (!unattended || !offered || typeof Image === 'undefined') return
+    var available = offered.split(',')
+    icons.forEach(function (name, index) {
+      if (requestedIcons[index] || available.indexOf(name) < 0) return
+      var icon = requestedIcons[index] = new Image()
+      icon.alt = ''
+      icon.onload = function () {
+        if (!ended && key === photoKey) buttons[index].querySelector('.art').appendChild(icon)
+      }
+      icon.src = '/icons/' + key + '/' + name + '.jpg'
+    })
+  }
   function request(path, body) {
     var options = {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -76,13 +102,19 @@
       var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
       if (key && /^[0-9a-f]{32}$/.test(key)) {
         photoKey = key
-        if (backdrop) backdrop.key(key)
+        if (backdrop) backdrop.key(key, Number(response.headers.get('X-Hafa-Photo-Count')))
+        loadIcons(key, response.headers.get('X-Hafa-Icons'))
       }
       return response.json()
     })
   }
   function describe(index) {
     var tile = session.tiles[index]
+    if (unattended && focused) {
+      focused.textContent = tile.name
+      status.textContent = tile.enabled ? 'OK to open' : 'Unavailable · Choose another app'
+      return
+    }
     status.textContent = tile.enabled ? 'Press OK to ' + (launcher ? 'open ' : 'test ') + tile.name + '.' :
       (unattended ? tile.name + ' is unavailable. Choose another app.' :
         (tile.reason || tile.name + ' is unavailable. Choose another tile or press Home.'))
@@ -139,6 +171,7 @@
         active = true
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
+          buttons[i].setAttribute('data-unavailable', String(!session.tiles[i].enabled))
         }
         check.textContent = unattended ? 'Shared TV · Sign out after watching' : mode === 'native' ? 'Favorites · Choose an app' :
           launcher ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
@@ -158,7 +191,7 @@
         var next = moved ? 'move' : 'pulse'
         moved = false
         send(next)
-      }, active ? 2000 : 500)
+      }, active ? 2000 : unattended && performance.now() - started < 2000 ? 100 : 500)
     }).catch(failed)
   }
   function choose() {
@@ -168,6 +201,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
+    if (focused) focused.textContent = ''
     if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)
     status.textContent = 'Checking ' + selected + '…'

@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdtempSync, realpathSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { addPhotos, isJpeg, listPhotos, loadPhotos, photoFolder, photoSource, removePhoto, settled, withPhotos, MAX_PHOTOS } from './photos.mjs'
+import { addPhotos, isJpeg, listPhotos, loadIcons, loadPhotos, photoFolder, photoSource, removePhoto, withPhotos, MAX_PHOTOS } from './photos.mjs'
 import { screen } from './screen.mjs'
 import { gridHandler, PHOTO_GRACE } from './proof.mjs'
 import move from './home.cjs'
@@ -116,6 +116,7 @@ test('loads only prepared JPEGs, in name order, and counts everything else as sk
 
 test('caps the backdrop at the photo limit and tolerates a missing folder', async t => {
   const dir = folder(t)
+  assert.equal(MAX_PHOTOS, 150)
   for (let i = 0; i < MAX_PHOTOS + 2; i++) writeFileSync(join(dir, i.toString(16).padStart(16, '0') + '.jpg'), jpeg(String(i)))
   const loaded = await loadPhotos(dir)
   assert.equal(loaded.assets.size, MAX_PHOTOS)
@@ -123,13 +124,18 @@ test('caps the backdrop at the photo limit and tolerates a missing folder', asyn
   assert.equal((await loadPhotos(join(dir, 'missing'))).assets.size, 0)
 })
 
-test('slow storage past the deadline yields no photos at all', async t => {
-  const dir = folder(t)
-  for (let i = 0; i < 4; i++) writeFileSync(join(dir, i.toString(16).padStart(16, '0') + '.jpg'), jpeg(String(i)))
-  let clock = 0
-  const loaded = await loadPhotos(dir, { deadline: 3, now: () => clock++ })
+test('a slow disk keeps validated photos but cannot add a JPEG that finished after the deadline', async () => {
+  let clock = 0, read = 0
+  const fs = {
+    readdir: async () => ['a', 'b', 'c'].map(c => c.repeat(16) + '.jpg'),
+    lstat: async () => ({ isFile: () => true, size: base.length }),
+    readFile: async () => { clock += 3000; return jpeg(String(++read)) }
+  }
+  const loaded = await loadPhotos('synthetic', { now: () => clock, fs })
   assert.equal(loaded.expired, true)
-  assert.equal(loaded.assets.size, 0)
+  assert.equal(loaded.assets.size, 2)
+  assert.equal(loaded.skipped, 1)
+  assert.equal(tag(loaded.assets.get('/photos/1')[1]), '2')
 })
 
 test('a stalled file system call cannot hold the load past its deadline', async t => {
@@ -148,11 +154,15 @@ test('a stalled file system call cannot hold the load past its deadline', async 
   }
   // A read that finishes after the deadline is never published.
   let release
-  const slow = { readdir: async () => ['a000000000000000.jpg'], lstat: async () => ({ isFile: () => true, size: 10 }),
-    readFile: () => new Promise(done => { release = () => done(jpeg('late')) }) }
+  const slow = { readdir: async () => ['a000000000000000.jpg', 'b000000000000000.jpg'], lstat: async () => ({ isFile: () => true, size: 10 }),
+    readFile: path => path.endsWith('a000000000000000.jpg') ? jpeg('ready') : new Promise(done => { release = () => done(jpeg('late')) }) }
   const loaded = await loadPhotos(dir, { deadline: 20, fs: slow })
+  assert.equal(loaded.expired, true)
+  assert.equal(loaded.assets.size, 1)
   release()
-  assert.equal(loaded.assets.size, 0)
+  await new Promise(done => setImmediate(done))
+  assert.equal(loaded.assets.size, 1)
+  assert.equal(tag(loaded.assets.get('/photos/0')[1]), 'ready')
 })
 
 test('a photo source starts empty, then fills in one step from the given home', async t => {
@@ -176,7 +186,8 @@ test('injects only a bounded count and keeps the served root attributes in place
   const proof = html.replace('<main>', '<main id="proof-trial">')
   assert.match(withPhotos(proof, 3), /<main id="proof-trial" data-photos="3">/)
   assert.match(withPhotos(html, 1), /<main data-photos="1">/)
-  for (const bad of [0, -1, 1.5, 49, '2', NaN]) assert.equal(withPhotos(html, bad), html)
+  assert.match(withPhotos(html, MAX_PHOTOS), /data-photos="150"/)
+  for (const bad of [0, -1, 1.5, MAX_PHOTOS + 1, '2', NaN]) assert.equal(withPhotos(html, bad), html)
 })
 
 test('adding converts through the injected converter, names by content and rejects bad output', t => {
@@ -211,11 +222,12 @@ test('photos need a key that only an active, signed heartbeat of the live sessio
   const host = 'tv.example.test:8754', tv = '192.0.2.10'
   const picture = jpeg('p')
   const photos = { assets: new Map() }
+  const icons = new Map([['youtube', picture], ['extra', picture]])
   let now = 0, live = true, session = 'first'
   const replies = {}
   const trial = { live: () => live ? session : null, begin: () => live ? { id: 'synthetic', challenge: 'c' } : null,
     submit: async packet => packet[0] in replies ? replies[packet[0]] : { state: 'active' }, comparison: () => 'abcdabcdabcd' }
-  const serve = gridHandler(host, tv, trial, () => {}, { photos, clock: () => now })
+  const serve = gridHandler(host, tv, trial, () => {}, { photos, icons, clock: () => now })
   async function get(url, { encrypted = true, remoteAddress = tv, hostHeader = host } = {}) {
     const headers = {}
     let status = 200, body
@@ -233,7 +245,7 @@ test('photos need a key that only an active, signed heartbeat of the live sessio
       async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(value)) } }
     await serve(req, { setHeader(k, v) { headers[k.toLowerCase()] = v }, writeHead(code) { status = code }, end() {},
       writable: true, socket: { writable: true } })
-    return { status, key: headers['x-hafa-photos'] }
+    return { status, key: headers['x-hafa-photos'], count: headers['x-hafa-photo-count'], icons: headers['x-hafa-icons'] }
   }
   const event = (name, key) => post('/event', [name, null, 'c2ln'], key)
   const photo = (key, i = 0) => get('/photos/' + key + '/' + i)
@@ -252,13 +264,33 @@ test('photos need a key that only an active, signed heartbeat of the live sessio
   assert.equal((await event('focus')).key, undefined)
   delete replies.pulse
 
-  const { key } = await event('pulse')
+  const { key, count, icons: offered } = await event('pulse')
+  assert.equal(count, '1', 'the owner learns the count even if the HTML arrived before the scan')
   assert.match(key, /^[0-9a-f]{32}$/)
+  assert.equal(offered, 'youtube')
+  const icon = '/icons/' + key + '/youtube.jpg'
+  const artwork = await get(icon)
+  assert.equal(artwork.status, 200)
+  assert.equal(artwork.headers['content-type'], 'image/jpeg')
+  assert.match(artwork.headers['cache-control'], /^private, max-age=/)
+  assert.ok(artwork.body.equals(picture))
+  for (const path of ['/icons/youtube.jpg', '/icons/' + 'b'.repeat(32) + '/youtube.jpg', icon + '?v=1',
+    icon.replace('youtube', 'hulu'), icon.replace('youtube', 'extra'), icon.replace('youtube', '../youtube'),
+    icon.replace('youtube', '%79outube'), icon.replace('.jpg', '.png')]) {
+    assert.equal((await get(path)).status, 404)
+  }
+  for (const wrong of [{ encrypted: false }, { remoteAddress: '192.0.2.11' }, { hostHeader: 'wrong' }]) {
+    assert.equal((await get(icon, wrong)).status, 404)
+  }
   const served = await photo(key)
   assert.equal(served.headers['content-type'], 'image/jpeg')
   assert.equal(served.headers['cache-control'], 'no-store')
   assert.ok(served.body.equals(picture))
   assert.equal((await photo(key, 1)).status, 404, 'only loaded photos')
+  for (let i = 1; i < MAX_PHOTOS; i++) photos.assets.set('/photos/' + i, ['image/jpeg', picture])
+  assert.equal((await event('pulse', key)).count, String(MAX_PHOTOS))
+  for (const index of [99, 100, 109, 149]) assert.equal((await photo(key, index)).status, 200)
+  for (const index of ['001', '019', '149?x', 150, 1000]) assert.equal((await photo(key, index)).status, 404)
   assert.equal((await photo('b'.repeat(32))).status, 404, 'another requester at the TV address has no key')
   for (const wrong of [{ encrypted: false }, { remoteAddress: '192.0.2.11' }, { hostHeader: 'other.test:8754' }]) {
     assert.equal((await get('/photos/' + key + '/0', wrong)).status, 404)
@@ -315,6 +347,7 @@ test('photos need a key that only an active, signed heartbeat of the live sessio
   const fourth = (await event('pulse')).key
   assert.equal((await photo(fourth)).status, 200)
   session = 'relaunched'
+  assert.equal((await get('/icons/' + fourth + '/youtube.jpg')).status, 404, 'a retired grant cannot fetch icons')
   assert.equal((await photo(fourth)).status, 404, 'a replaced session loses photos at once')
   session = 'first'
   assert.equal((await photo(fourth)).status, 404, 'a revoked key does not come back')
@@ -330,77 +363,155 @@ test('greeting follows the Guam hour and the page accepts only a sane photo coun
     'Buenas noches', 'Buenas noches', 'Buenas noches', 'Buenas noches'
   ])
   const root = value => ({ getAttribute: () => value })
-  assert.deepEqual(['3', '48', '0', '49', '2.5', 'x', null].map(v => move.photoCount(root(v))), [3, 48, 0, 0, 0, 0, 0])
+  assert.deepEqual(['3', '150', '0', '151', '2.5', 'x', null].map(v => move.photoCount(root(v))), [3, 150, 0, 0, 0, 0, 0])
   assert.equal(move.photoCount(null), 0)
 })
 
 // Run the real page script with a fake DOM and image loader.
 const KEY = 'a'.repeat(32)
 const at = i => '/photos/' + KEY + '/' + i
-function page(count, { key = KEY } = {}) {
-  const timers = [], intervals = [], images = [], cleared = []
-  const layers = []
-  const document = {
-    hidden: false,
-    body: { className: '' },
-    querySelectorAll: () => [{ setAttribute() {}, focus() {} }, {}, { offsetTop: 0 }, {}, {}, {}, {}].map(x => ({ setAttribute() {}, focus() {}, offsetTop: 0, ...x })),
-    querySelector: () => ({ getAttribute: () => String(count) }),
-    getElementById: id => id === 'backdrop' ? { appendChild: layer => layers.push(layer) } : { textContent: '' },
-    createElement: () => ({ style: {}, className: '' }),
-    addEventListener() {}
+function page(count, { key = KEY, reduced = false, hidden = false, decode, random = () => 0 } = {}) {
+  const timers = new Map(), images = [], layers = [], listeners = {}
+  let now = 0, id = 0
+  const host = {
+    appendChild(image) { image.parentNode = host; layers.push(image) },
+    removeChild(image) { layers.splice(layers.indexOf(image), 1); image.parentNode = null },
+    replaceChild(node, image) { layers[layers.indexOf(image)] = node; node.parentNode = host }
   }
-  class Image { constructor() { images.push(this) } }
-  const window = { location: {}, isSecureContext: true, crypto: {} }
+  const document = {
+    createElement(tag) {
+      return { tag, children: [], style: {}, appendChild(child) { this.children.push(child); child.parentNode = this },
+        getContext() { return { drawImage: (...args) => { this.crop = args } } } }
+    },
+    hidden, body: { className: '' },
+    querySelectorAll: () => Array.from({ length: 7 }, () => ({ setAttribute() {}, focus() {}, offsetTop: 0 })),
+    querySelector: () => ({ getAttribute: () => String(count) }),
+    getElementById: id => id === 'backdrop' ? host : { textContent: '' },
+    addEventListener(name, fn) { listeners[name] = fn }
+  }
+  class Image {
+    constructor() { this.style = {}; this.className = ''; this.decode = decode; images.push(this) }
+    removeAttribute(name) { delete this[name] }
+  }
+  const window = { location: {}, isSecureContext: true, crypto: {}, matchMedia(query) {
+    assert.equal(query, '(prefers-reduced-motion: reduce)')
+    return { matches: reduced }
+  } }
   runInNewContext(js, {
-    window, document, Image, Math: Object.assign(Object.create(Math), { random: () => 0 }),
-    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length }, clearTimeout() {},
-    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length },
-    clearInterval: id => { cleared.push(id) }
+    window, document, Image, Math: Object.assign(Object.create(Math), { random }),
+    setTimeout(fn, ms) { timers.set(++id, { fn, at: now + ms }); return id },
+    clearTimeout(id) { timers.delete(id) }, setInterval() {}
   })
   if (key) window.hafaBackdrop.key(key)
-  return { timers, intervals, images, layers, document, cleared, window }
+  return { timers, images, layers, document, window,
+    shown: () => layers.find(image => image.className === 'on'),
+    hide(value) { document.hidden = value; listeners.visibilitychange() },
+    advance(ms) {
+      const end = now + ms
+      for (;;) {
+        const first = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+        if (!first || first[1].at > end) break
+        timers.delete(first[0])
+        now = first[1].at
+        first[1].fn()
+      }
+      now = end
+    }
+  }
 }
 
-test('the backdrop waits for the launcher, keeps one load in flight and ignores late results', () => {
-  const p = page(3)
-  assert.equal(p.images.length, 0, 'no photo request during startup')
-  p.timers.find(timer => timer.ms === 2500).fn()
-  assert.equal(p.images.length, 1)
+test('the first decoded photo appears immediately and the same preloaded image fades in at eight seconds', async () => {
+  let finish
+  const p = page(3, { decode: () => new Promise(resolve => { finish = resolve }) })
   assert.equal(p.images[0].src, at(0))
-  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
-  rotate()
-  assert.equal(p.images.length, 1, 'a slow load blocks the next request')
-  p.images[0].onerror()
-  rotate()
+  p.images[0].onload()
+  assert.equal(p.shown(), undefined)
+  finish()
+  await Promise.resolve()
+  assert.equal(p.shown(), p.images[0])
+  assert.equal(p.shown().style.transitionDuration, '0ms')
   assert.equal(p.images[1].src, at(1))
-  for (const timer of p.timers.filter(timer => timer.ms === 15000)) timer.fn()
-  assert.equal(p.images[1].src, '', 'a timed-out request is cancelled')
-  rotate()
-  assert.equal(p.images[2].src, at(2))
   p.images[1].onload()
-  assert.equal(p.layers.filter(layer => layer.className === 'on').length, 0, 'a timed-out load never shows')
+  finish()
+  await Promise.resolve()
+  p.advance(7999)
+  assert.equal(p.shown(), p.images[0])
+  p.advance(1)
+  assert.equal(p.shown(), p.images[1])
+  assert.equal(p.images.length, 2)
+  assert.equal(p.shown().style.transitionDuration, '1200ms')
+  assert.equal(p.images[0].style.transitionDuration, '1200ms')
+  p.advance(1200)
+  assert.equal(p.images[0].src, undefined)
+  assert.equal(p.images[2].src, at(2))
+  assert.equal(p.layers.length, 2)
   p.images[2].onload()
-  assert.equal(p.layers.find(layer => layer.className === 'on').style.backgroundImage, 'url("' + at(2) + '")')
-  p.document.hidden = true
-  rotate()
-  assert.equal(p.images.length, 3, 'paused while hidden')
-  p.document.hidden = false
-  rotate()
-  assert.equal(p.images[3].src, at(0), 'resumes and wraps')
+  finish()
+  await Promise.resolve()
+  p.advance(6800)
+  assert.equal(p.shown(), p.images[2])
+  p.advance(1200)
+  assert.equal(p.images[3].src, at(0), 'wraps to the first image')
 })
 
-test('a single photo resumes after a hidden start and is fetched once', () => {
-  const p = page(1)
-  p.document.hidden = true
-  p.timers.find(timer => timer.ms === 2500).fn()
-  assert.equal(p.images.length, 0)
-  p.document.hidden = false
-  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
-  rotate()
+test('a fresh shuffle visits all 110 photos once and holds at most two images through each fade', () => {
+  const count = 110
+  const p = page(0, { random: () => 0.5 })
+  p.window.hafaBackdrop.key(KEY, count)
+  const seen = []
+  assert.notEqual(p.images[0].src, page(count).images[0].src)
+  for (let i = 0; i < count; i++) {
+    const image = p.images[i]
+    seen.push(image.src)
+    image.onload()
+    if (i) p.advance(i === 1 ? 8000 : 6800)
+    assert.equal(p.shown(), image)
+    assert.equal(p.layers.length, 2)
+    assert.equal(p.images.filter(image => image.src).length, 2)
+    if (i) p.advance(1200)
+    assert.equal(p.images.filter(image => image.src).length, 2)
+  }
+  assert.deepEqual(new Set(seen), new Set(Array.from({ length: count }, (_, i) => at(i))))
+  assert.notEqual(seen[1], at(56), 'the new order is more than a rotated start index')
+  assert.equal(p.images[count].src, seen[0])
+})
+
+test('Reduce Motion cuts between preloaded photos and a late decode leaves the previous image visible', () => {
+  const p = page(2, { reduced: true })
   p.images[0].onload()
-  rotate()
-  rotate()
+  p.advance(9000)
+  assert.equal(p.images.length, 2)
+  assert.equal(p.shown(), p.images[0])
+  p.images[1].onload()
+  assert.equal(p.shown(), p.images[1])
+  assert.equal(p.shown().style.transitionDuration, '0ms')
+  assert.equal(p.images[0].style.transitionDuration, '0ms')
+  p.advance(0)
+  assert.equal(p.images[2].src, at(0))
+})
+
+test('one photo resumes after a hidden start and is fetched once', () => {
+  const p = page(1, { hidden: true })
+  assert.equal(p.images.length, 0)
+  p.hide(false)
+  p.images[0].onload()
+  p.advance(30000)
   assert.equal(p.images.length, 1)
+  assert.equal(p.shown(), p.images[0])
+})
+
+test('hidden pages do not advance or start more requests', () => {
+  const p = page(3)
+  p.images[0].onload()
+  p.hide(true)
+  p.images[1].onload()
+  p.advance(30000)
+  assert.equal(p.shown(), p.images[0])
+  assert.equal(p.images.length, 2)
+  p.hide(false)
+  assert.equal(p.shown(), p.images[1])
+  p.advance(1200)
+  assert.equal(p.images.length, 3)
 })
 
 test('the plain HTTP launchers never serve household photos', () => {
@@ -414,6 +525,7 @@ test('the plain HTTP launchers never serve household photos', () => {
       return { status, body }
     }
     assert.equal(get(at(0)).status, 404)
+    assert.equal(get('/icons/' + KEY + '/youtube.jpg').status, 404)
     assert.doesNotMatch(get('/').body.toString(), /data-photos/)
   }
   for (const file of ['screen.mjs', 'shortcut.mjs']) {
@@ -421,75 +533,126 @@ test('the plain HTTP launchers never serve household photos', () => {
   }
 })
 
-test('the signed page waits for a background load, but never longer than the limit', async () => {
-  const host = 'tv.example.test:8754', tv = '192.0.2.10'
-  let finish
-  const source = { assets: new Map(), ready: new Promise(done => { finish = done }) }
+test('the seven tiles ship synchronously while a photo scan is stuck, with no blocking external assets', () => {
+  const host = 'placeholder.shimizu-technology.com:8754', tv = '192.0.2.10'
+  const source = { assets: new Map(), ready: new Promise(() => {}) }
   const serve = gridHandler(host, tv, {}, () => {}, { photos: source })
   let body
-  const pending = serve({ url: '/', method: 'GET', headers: { host }, socket: { encrypted: true, remoteAddress: tv } },
+  serve({ url: '/', method: 'GET', headers: { host }, socket: { encrypted: true, remoteAddress: tv } },
     { setHeader() {}, writeHead() {}, end(data) { body = data } })
-  await new Promise(done => setTimeout(done, 20))
-  assert.equal(body, undefined, 'waiting for photos')
-  source.assets.set(at(0), ['image/jpeg', jpeg('late')])
-  source.assets.set(at(1), ['image/jpeg', jpeg('later')])
-  finish()
-  await pending
-  assert.match(body, /data-photos="2"/)
-
-  const stuck = { assets: new Map(), ready: new Promise(() => {}) }
-  const started = Date.now()
-  await settled(stuck, 30)
-  assert.ok(Date.now() - started < 500)
-  await settled(undefined)
-  await settled({ assets: new Map() })
+  assert.equal(body.match(/<button /g).length, 7)
+  assert.doesNotMatch(body, /data-photos|@font-face|@import|<link|<img|<script(?![^>]* defer)/)
+  assert.ok(body.indexOf('</nav>') < body.indexOf('<script'))
 })
 
-test('a failed photo is skipped without stopping the rotation', () => {
+test('a failed or slow photo is skipped, with one load in flight and a 15 second deadline', () => {
   const p = page(3)
-  p.timers.find(timer => timer.ms === 2500).fn()
-  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
   p.images[0].onerror()
-  rotate()
-  p.images[1].onerror()
-  rotate()
+  p.advance(1000)
+  const late = p.images[1].onload
+  assert.equal(p.images[1].src, at(1))
+  p.advance(14999)
+  assert.equal(p.images.length, 2)
+  p.advance(1)
+  assert.equal(p.images[1].src, undefined)
+  p.advance(1000)
+  assert.equal(p.images[2].src, at(2))
+  late()
+  assert.equal(p.shown(), undefined)
   p.images[2].onload()
-  rotate()
-  assert.deepEqual(p.images.map(image => image.src), [at(0), at(1), at(2), at(0)])
+  assert.equal(p.shown(), p.images[2])
 })
 
-test('the backdrop shows nothing without a key and stops the moment the session ends', () => {
-  // No key yet: the Mac has not matched. Nothing is requested.
-  const waiting = page(3, { key: null })
-  waiting.timers.find(timer => timer.ms === 2500).fn()
-  assert.equal(waiting.images.length, 0)
-  waiting.window.hafaBackdrop.key(KEY)
-  assert.equal(waiting.images[0].src, at(0), 'the first key starts the backdrop at once')
+test('a late count requires the active key and renewing the same key never restarts the rotation', () => {
+  const p = page(0, { key: null })
+  p.window.hafaBackdrop.key(KEY, 0)
+  p.window.hafaBackdrop.key(KEY, MAX_PHOTOS + 1)
+  p.window.hafaBackdrop.key('invalid', 3)
+  assert.equal(p.images.length, 0)
+  p.window.hafaBackdrop.key(KEY, 3)
+  assert.equal(p.images[0].src, at(0))
+  p.window.hafaBackdrop.key(KEY, 3)
+  assert.equal(p.images.length, 1)
+  const old = p.images[0].onload
+  p.window.hafaBackdrop.key('b'.repeat(32), 3)
+  old()
+  assert.equal(p.shown(), undefined)
+  assert.equal(p.images[0].src, undefined)
+  assert.equal(p.images[1].src, at(0).replace(KEY, 'b'.repeat(32)))
+})
 
-  const p = page(3)
-  p.timers.find(timer => timer.ms === 2500).fn()
-  const rotate = p.intervals.find(interval => interval.ms === 30000).fn
-  p.images[0].onload()
-  assert.ok(p.layers.some(layer => layer.className === 'on'))
-  rotate()
-  // grid.cjs calls end() when the page ends. Cleanup happens then, not at the next rotation.
-  p.window.hafaBackdrop.end()
-  assert.equal(p.images[1].src, '', 'pending request cancelled')
-  assert.ok(p.layers.every(layer => layer.className === '' && layer.style.backgroundImage === ''), 'photo taken down')
-  assert.deepEqual(p.cleared, [p.intervals.findIndex(interval => interval.ms === 30000) + 1], 'rotation stopped')
-  p.images[1].onload()
-  assert.ok(p.layers.every(layer => layer.className === ''), 'a late load never shows')
+test('ending the session removes visible and preloaded photos and ignores a late decode', async () => {
+  let finish
+  const p = page(3, { key: null, decode: () => new Promise(resolve => { finish = resolve }) })
+  p.advance(30000)
+  assert.equal(p.images.length, 0)
   p.window.hafaBackdrop.key(KEY)
-  rotate()
-  assert.equal(p.images.length, 2, 'no request after the end')
-  // The CSS hides the backdrop on the same frame, and a body marked ended also stops it.
+  p.images[0].onload()
+  finish()
+  await Promise.resolve()
+  assert.equal(p.shown(), p.images[0])
+  p.images[1].onload()
+  p.window.hafaBackdrop.end()
+  finish()
+  await Promise.resolve()
+  assert.equal(p.timers.size, 0)
+  assert.ok(p.images.every(image => !image.src))
+  assert.equal(p.layers.length, 0)
+  p.window.hafaBackdrop.key(KEY)
+  p.advance(30000)
+  assert.equal(p.images.length, 2)
   const q = page(3)
-  q.timers.find(timer => timer.ms === 2500).fn()
   q.document.body.className = 'ended'
-  q.intervals.find(interval => interval.ms === 30000).fn()
-  assert.equal(q.images[0].src, '', 'pending request cancelled')
+  q.images[0].onload()
+  assert.equal(q.layers.length, 0)
   assert.match(html, /\.ended #backdrop\{display:none\}/)
   const grid = readFileSync(new URL('./grid.cjs', import.meta.url), 'utf8')
   assert.match(grid, /photoKey = null\n\s+if \(backdrop\) backdrop\.end\(\)/)
   assert.match(grid, /response\.headers\.get\('X-Hafa-Photos'\)/)
+})
+
+test('icons use a fixed list, structurally complete JPEGs and private single-link files', async t => {
+  const dir = realpathSync(folder(t))
+  chmodSync(dir, 0o700)
+  const put = (name, data = jpeg('synthetic')) => writeFileSync(join(dir, name), data, { mode: 0o600 })
+  put('youtube.jpg')
+  put('netflix.jpg', base.subarray(0, -8))
+  put('hulu.jpg', Buffer.concat([base, Buffer.alloc(4 * 1024 * 1024)]))
+  put('disney.jpg')
+  chmodSync(join(dir, 'disney.jpg'), 0o644)
+  put('other.jpg')
+  symlinkSync(join(dir, 'other.jpg'), join(dir, 'peacock.jpg'))
+  put('jellyfin.jpg')
+  linkSync(join(dir, 'jellyfin.jpg'), join(dir, 'alias'))
+  const icons = await loadIcons(dir)
+  assert.deepEqual([...icons.keys()], ['youtube'])
+  assert.equal(tag(icons.get('youtube')), 'synthetic')
+  assert.equal((await loadIcons()).size, 0)
+  assert.equal((await loadIcons(join(dir, 'missing'))).size, 0)
+  const alias = join(folder(t), 'icons')
+  symlinkSync(dir, alias)
+  assert.equal((await loadIcons(alias)).size, 0)
+  chmodSync(dir, 0o755)
+  assert.equal((await loadIcons(dir)).size, 0)
+})
+
+test('portrait contains the whole image over a dim cover crop, then wide returns to cover', () => {
+  const p = page(2)
+  Object.assign(p.images[0], { naturalWidth: 900, naturalHeight: 1600 }).onload()
+  const frame = p.layers[0]
+  assert.equal(frame.className, 'portrait on')
+  const [canvas, original] = frame.children
+  assert.equal(original, p.images[0])
+  assert.equal(canvas.crop[0], original)
+  assert.deepEqual(canvas.crop.slice(1), [0, 546.875, 900, 506.25, 0, 0, 480, 270])
+  assert.match(html, /\.portrait img\{object-fit:contain/)
+  assert.match(html, /canvas\{opacity:\.6;[^}]*filter:blur/)
+  Object.assign(p.images[1], { naturalWidth: 1600, naturalHeight: 900 }).onload()
+  p.advance(8000)
+  assert.equal(p.shown(), p.images[1])
+  assert.equal(frame.className, 'portrait')
+  p.advance(1200)
+  assert(!p.layers.includes(frame))
+  p.window.hafaBackdrop.end()
+  assert.equal(p.layers.length, 0)
 })

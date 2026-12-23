@@ -383,12 +383,12 @@ test('an ended socket cannot dispatch before the response closes', async t => {
 
 for (const [defect, change] of [
   ['disabled Jellyfin', html => html.replace('<button ', '<button disabled ')],
-  ['disabled second favorite', html => html.replace('>YouTube</button>', ' DISABLED="false">YouTube</button>')],
+  ['disabled second favorite', html => html.replace('>YouTube<span', ' DISABLED="false">YouTube<span')],
   ['hidden favorite', html => html.replace('<button ', '<button hidden ')],
   ['inert navigation', html => html.replace('<nav ', '<nav inert ')],
   ['disabled fieldset', html => html.replace('<nav ', '<fieldset disabled><nav ').replace('</nav>', '</nav></fieldset>')],
-  ['missing tile', html => html.replace(/<button[^>]*>Jellyfin<\/button>/, '')],
-  ['reordered tiles', html => html.replace(/(<button[^>]*>Jellyfin<\/button>)(\s*)(<button[^>]*>YouTube<\/button>)/, '$3$2$1')],
+  ['missing tile', html => html.replace(/<button[^>]*>Jellyfin<span.*?<\/button>/, '')],
+  ['reordered tiles', html => html.replace(/(<button[^>]*>Jellyfin<span.*?<\/button>)(\s*)(<button[^>]*>YouTube<span.*?<\/button>)/, '$3$2$1')],
   ['missing status', html => html.replace('id="status"', '')],
   ['missing check', html => html.replace('id="check"', '')],
   ['missing clock', html => html.replace('id="clock"', '')]

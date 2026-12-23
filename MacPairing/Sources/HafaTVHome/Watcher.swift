@@ -20,20 +20,43 @@ enum Screen: String, Codable {
 }
 
 struct Watcher {
+    static let awake: TimeInterval = 0.75
+    static let dwell: TimeInterval = 0.5
     private var since: TimeInterval?
+    private var lastNormalize: TimeInterval = -.infinity
+    private var normalizations = 0
     private var waking = false
     private var attempts = 0
     private var next: TimeInterval = 0
     private(set) var repair = false
-    private(set) var interval: TimeInterval = 2
+    private(set) var interval: TimeInterval = awake
 
     mutating func stopForRepair() { repair = true }
-    mutating func activated() { attempts = 0; next = 0 }
+    mutating func activated() {
+        attempts = 0
+        next = 0
+        normalizations = 0
+    }
+
+    // Keep the budget across child restarts. A stuck power-on screen must
+    // not cause an endless series of Home requests.
+    mutating func shouldNormalize(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
+        guard !repair, !paused, screen == .bootHome, normalizations < 3, now >= lastNormalize + 10 else { return false }
+        normalizations += 1
+        lastNormalize = now
+        waking = true
+        return true
+    }
 
     /// Monotonic time. One power edge can skip dwell, never the input or
     /// recorded Home checks. A stuck Home gets at most three attempts.
     mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
-        interval = screen == .unreachable ? min(12, interval * 2) : screen == .off ? 8 : 2
+        switch screen {
+        case .off: interval = 1.5 // Just the power read in standby.
+        case .unreachable: interval = min(6, max(1.5, interval * 2))
+        case .bootHome where now < lastNormalize + 2: interval = 0.25
+        default: interval = Self.awake
+        }
         guard !repair, !paused else { since = nil; waking = false; return false }
         guard screen == .home else {
             since = nil
@@ -46,7 +69,11 @@ struct Watcher {
             return false
         }
         since = since ?? now
-        guard attempts < 3, now >= next, waking || now - (since ?? now) >= 2 else { return false }
+        guard attempts < 3, now >= next else { return false }
+        if !waking, let since, now < since + Self.dwell {
+            interval = Self.dwell
+            return false
+        }
         waking = false
         next = now + [15.0, 60, 300][attempts]
         attempts += 1

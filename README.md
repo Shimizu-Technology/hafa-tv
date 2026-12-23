@@ -26,7 +26,7 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 ## Home screen design and household photos
 
-Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and the seven favorites in the fixed four-plus-three order. Focus is a white ring with a small lift. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
+Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of seven favorites. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
 Household photos can fill the background. Add them on the Mac:
 
@@ -38,15 +38,17 @@ node photos.mjs remove <name from list>
 
 Adding converts each picture, including iPhone HEIC, to a 1920-pixel JPEG with macOS `sips` and stores it in `~/Library/Application Support/Hafa TV/Photos`. That folder is outside Pictures, Desktop and Documents, so macOS never pauses the host to ask for folder access. Adding prints only counts, never the original file names. `list` shows the generated names that `remove` accepts.
 
-A launcher starts without waiting for photos. It reads up to 24 prepared JPEGs in the background. Each one must have a complete JPEG structure: tables, a frame with real dimensions, scan data and an end marker. The load gives up after two seconds, even if the disk stops answering, and the launcher keeps the plain background. If the TV asks for the page while photos are still loading, the host waits at most one more second, so the page gets the real photo count. The page starts the backdrop 2.5 seconds after it loads. It skips a photo that fails, keeps one photo request open at a time and crossfades to the next photo every 30 seconds. Rotation pauses while the page is hidden. Only the signed HTTPS launchers serve photos, and only to the selected TV, behind the same address, host name and TLS checks as the page. Photo access also follows the signed launcher session. Photos are served only at URLs carrying a random key. The host hands that key to the page in a response header, and only after a signed heartbeat that the matched session answers as active. Unsigned enrollment, an unmatched page, or another browser at the TV's address gets no key. The page loses the key at once when it makes a choice, when the operator relaunches or stops, or when the session ends. If the page simply stops answering, the key expires within 10 seconds. A retired page cannot disturb its successor's key. When the launcher page ends, it immediately takes the current photo off the screen, cancels any pending photo and stops the rotation. A host that stays up for Jellyfin playback therefore stops serving photos once its launcher session is over. The plain HTTP navigation test and Jellyfin shortcut never serve photos, so household pictures never cross the network unencrypted. Photos are sent with `no-store`, so a removed photo cannot reappear from the TV's cache. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up changes. Keep the photos to pictures the household is happy to see on the shared TV.
+A launcher starts without waiting for photos. It reads up to 150 prepared JPEGs in the background. Each one must have a complete JPEG structure: tables, a frame with real dimensions, scan data and an end marker. If the scan reaches eight seconds, the host uses every photo already validated and ignores late reads. The host serves the grid immediately and includes the latest photo count with each signed photo grant. Each page load shuffles the photo indexes and shows every photo once before repeating the order. The first photo appears as soon as it decodes. Wide photos fill the screen. Portraits fit in full over a dim copy that blurs where supported. The TV holds only two images at a time, including during a fade. It preloads one image ahead and rotates every 8 seconds with a 1.2-second crossfade. Adjust both values in `PHOTO_TIMING` in [home.cjs](home.cjs). Reduce Motion disables the fade. Rotation pauses while the page is hidden. A slow image leaves the current one visible. The page cancels a load after 15 seconds.
+
+Only the signed HTTPS launchers serve photos, and only to the selected TV, behind the same address, host name and TLS checks as the page. Photo access also follows the signed launcher session. Photos are served only at URLs carrying a random key. The host hands that key to the page in a response header, and only after a signed heartbeat that the matched session answers as active. Unsigned enrollment, an unmatched page, or another browser at the TV's address gets no key. The page loses the key at once when it makes a choice, when the operator relaunches or stops, or when the session ends. If the page simply stops answering, the key expires within 10 seconds. A retired page cannot disturb its successor's key. When the launcher page ends, it immediately takes the current photo off the screen, cancels any pending photo and stops the rotation. A host that stays up for Jellyfin playback therefore stops serving photos once its launcher session is over. The plain HTTP navigation test and Jellyfin shortcut never serve photos, so household pictures never cross the network unencrypted. Photos are sent with `no-store`, so a removed photo cannot reappear from the TV's cache. No route accepts uploads, and no photo leaves the household network. Restart the launcher to pick up changes. Keep the photos to pictures the household is happy to see on the shared TV.
 
 ## Hafa TV home screen · navigation test
 
 Run `node --test` with Node 22. For a temporary, read-only screen, supply the Mac Wi-Fi address as LOCAL and the selected TV address as TV at runtime, then run `node screen.mjs`. Open the host root on port 8754 in the authorized TV display session. Ctrl-C closes the listener. It also stops automatically after 15 minutes. A loaded page can remain visible after shutdown. Use Home to leave it.
 
-The physical remote moves through two rows. Start at Jellyfin, move right to Netflix, down to Peacock and up to Disney+. OK explains why an app is unavailable. Pressing OK again must never launch an app. Verify Home and record what Back does. On a narrow portrait screen the tiles wrap into two columns and direction keys follow the visible layout.
+Start at Jellyfin. Move left to Peacock and right to wrap back to Jellyfin. Three more Right presses reach Netflix. OK explains why an app is unavailable. Pressing OK again must never launch an app in this navigation test. Verify Home and record what Back does.
 
-The browser footer reports only whether the current page has a secure context and whether a browser key API is visible. An HTTP page cannot establish what a trusted HTTPS page would support. No key is generated and no result is sent anywhere. The screen has no TV control, pairing, sign-in, storage or reporting interface. A device address is only a static file filter. It cannot authorize a command.
+The browser check below the brand reports only whether the current page has a secure context and whether a browser key API is visible. An HTTP page cannot establish what a trusted HTTPS page would support. No key is generated and no result is sent anywhere. The screen has no TV control, pairing, sign-in, storage or reporting interface. A device address is only a static file filter. It cannot authorize a command.
 
 ## Opt-in Jellyfin shortcut
 
@@ -238,11 +240,11 @@ operators keep their existing launch controls.
 
 The mini runs `hafa-tv-home` as `agent` without a desktop session. It serves the
 same seven favorites, photos and Jellyfin Web client. Vizio still owns the Home
-button. **Home** leaves an app and returns to stock Home. After about two seconds
-on the recorded Home screen, the mini requests Hafa TV. **Back** on the launcher
+button. **Home** leaves an app and returns to stock Home. The mini confirms
+the recorded Home screen and requests Hafa TV. **Back** on the launcher
 does nothing, so it never leaves Hafa TV. The remote's Input and Menu keys still
 reach inputs and settings. To use Vizio Home itself, run `pause` and press
-Home; leaving Vizio Home afterwards doesn't end a manual pause.
+Home. Leaving Vizio Home afterwards doesn't end a manual pause.
 
 ### Prepare the mini
 
@@ -277,6 +279,7 @@ the plist arguments accordingly.
   "jellyfinServer": "<Jellyfin LAN IPv4>",
   "reviewFile": "/Users/agent/.local/share/hafa-tv-home/jellyfin-review.json",
   "photosDir": "/Users/agent/.local/share/hafa-tv-home/photos",
+  "iconsDir": "/Users/agent/.local/share/hafa-tv-home/icons",
   "stateDir": "/Users/agent/.local/share/hafa-tv-home"
 }
 ```
@@ -298,12 +301,28 @@ the plist arguments accordingly.
   state. Keep state files 0600 with no extended ACLs or links. The mini stores
   the credential in `Pairing.json`, since this account has no login Keychain.
   Keep the entire directory private, including backups. Copy prepared JPEGs
-  from the existing photo collection into `photosDir` before starting. The
-  original file names, limits, checks and signed photo grants still apply.
+  from the existing photo collection into `photosDir` before starting. Use
+  mode 0600 and keep the generated names (16 lowercase hexadecimal digits
+  followed by `.jpg`). The mini serves up to 150 photos, each at most 4 MiB.
 - Run `MacPairing/deploy/install-mini.sh` as `agent`. It builds the release
   product, installs the binary and a fixed asset list, validates the config and
   prints the administrator commands. It never invokes sudo. Check again with
   `"$home" validate`. Validation reads only local files.
+
+### Optional private app icons
+
+The built-in glyphs appear immediately. To replace them on the unattended
+launcher, put square JPEGs in `iconsDir` (defaults to `<stateDir>/icons`).
+Use `jellyfin.jpg`, `youtube.jpg`, `disney.jpg`, `netflix.jpg`, `hulu.jpg`,
+`spotify.jpg` and `peacock.jpg`. The directory must belong to `agent` with
+mode 0700. Each file must belong to `agent` with mode 0600, have a single
+link and pass the same JPEG checks and 4 MiB limit as photos. Use real
+paths without symlinks. Keep the artwork outside Git.
+
+The host reads the directory at startup. Missing, unsafe or undecodable
+images leave their glyphs in place. The selected TV needs a live signed
+grant to fetch the icons over HTTPS. Its private cache can keep them for a
+day. Household photos still use `no-store`.
 
 ### DNS and certificate keeper
 
@@ -350,7 +369,8 @@ Remove the temporary PIN file afterward. Never put digits on the command line.
    descriptor after power-on, so the MESSAGE can't identify it. Recording
    guarantees no launcher runtime or favorite shares that slot. In the
    power-on state the TV accepts a launch without switching, so the daemon
-   first reopens the recorded Home (at most every 10 s), then takes over.
+   first reopens the recorded Home, then checks immediately. If the power-on
+   screen persists, it retries up to twice, waiting at least 10 seconds between attempts.
 3. Run the printed install and bootstrap commands as an administrator. For a
    foreground check before loading, run `"$home" run` and stop with Ctrl-C.
    The daemon, recorder and pairing command share an exclusive lock.
@@ -382,15 +402,17 @@ Status treats stale TV observations as offline and keeps showing
 and accepts 1–1440.
 The end time survives a restart. Pause affects automatic launches only.
 
-The watcher checks power, current input and current app about every two seconds.
-An observed power-on can skip the dwell only once SmartCast shows the recorded
-Home. The daemon checks again just before sending. HDMI, other inputs, native
+The watcher polls every 750 ms while awake. A second Home sample 500 ms
+later confirms the visit. On wake it can skip that delay once SmartCast shows
+the recorded Home. After reopening power-on Home, it checks immediately and
+then every 250 ms for up to two seconds if needed. The daemon checks power,
+input and current app again before sending. HDMI, other inputs, native
 apps, the web runtime and unknown readings never trigger takeover. Standby
-slows polling to eight seconds. One or two failed polls count as unknown.
+uses a power-only check every 1.5 seconds. One or two failed polls count as unknown.
 After the second, the watcher opens a new pinned reader while the child keeps
 serving. A third consecutive failure reconnects the whole session. A lost
 coordinator, rejected pairing or failed TLS identity check ends it immediately.
-Reconnect delays stop increasing at 12 seconds. Bonjour can find a moved TV
+Reconnect delays stop increasing at six seconds. Bonjour can find a moved TV
 by its stable identity. A stuck Home gets at most
 three attempts with increasing delays. Leave Home for another input and return
 to retry. A changed TV certificate or rejected credential stops control and
@@ -442,12 +464,15 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.
 ```
 
 **Hardware acceptance is still required.** Verify Home's app ID and namespace
-across power cycles and returns from other apps. The optional `MESSAGE` must
-be absent in both readings or identical in both. A missing, added or changed
-address counts as unknown. Confirm that the launcher reports its exact URL
+across power cycles and returns from other apps. Check that a changed
+`MESSAGE` in the recorded slot returns to ordinary Home before launcher
+dispatch. Aim for about 1.5 seconds from stock Home appearing to visible
+tiles. The private log measures the first Home poll, child handoff, final
+recheck, TV response and signed focus. Only the viewer can confirm first
+paint. Confirm that the launcher reports its exact URL
 before activation. Check the recorded Home return,
-power-on timing, HDMI and native-app immunity, Back and pause expiry, photo
-rotation, disabled Spotify, and a Jellyfin handoff and return. If the TV reports
+power-on timing, HDMI and native-app immunity, Back and pause expiry, private icons and glyph fallbacks,
+wide and portrait photos, shuffled rotation, disabled Spotify, and a Jellyfin handoff and return. If the TV reports
 only a shared web runtime, status can say `web`. If it keeps reporting the
 launcher URL after navigation, Jellyfin stays unconfirmed.
 

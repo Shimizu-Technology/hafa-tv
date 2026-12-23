@@ -6,31 +6,31 @@ import move from './home.cjs'
 import { screen } from './screen.mjs'
 
 const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
-const names = [...html.matchAll(/<button [^>]*>([^<]+)<\/button>/g)].map(m => m[1])
+const names = [...html.matchAll(/<button [^>]*>([^<]+)<span class="art"/g)].map(m => m[1])
 const js = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
 
-test('fixed favorites and all 28 TV direction choices, including edge stops', () => {
+test('all seven favorites wrap in one row with each app within three presses', () => {
   assert.deepEqual(names, ['Jellyfin','YouTube','Disney+','Netflix','Hulu','Spotify','Peacock'])
-  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key,4))), [
-    [0,0,1,4],[0,1,2,5],[1,2,3,6],[2,3,3,6],[4,0,5,4],[4,1,6,5],[5,2,6,6]
+  assert.deepEqual(names.map((_,i) => [37,38,39,40].map(key => move(i,key))), [
+    [6,0,1,0],[0,1,2,1],[1,2,3,2],[2,3,4,3],[3,4,5,4],[4,5,6,5],[5,6,0,6]
   ])
-  for (const columns of [2,4]) {
-    const seen = new Set([0])
-    for (let step = 0; step < 4; step++) {
-      for (const i of [...seen]) for (const k of [37,38,39,40]) seen.add(move(i,k,columns))
-    }
-    assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6])
+  const seen = new Set([0])
+  for (let step = 0; step < 3; step++) {
+    for (const i of [...seen]) for (const k of [37,39]) seen.add(move(i,k))
   }
+  assert.deepEqual([...seen].sort(), [0,1,2,3,4,5,6])
+  assert.doesNotMatch(html, /position:\s*fixed|\binset:|\bgap:|What are we watching/)
+  assert.match(html, /prefers-reduced-motion:reduce/)
 })
 
-function render(columns, shortcut = false) {
+function render(shortcut = false) {
   const visits = [], timers = []
   let active, updates = 0
   const elements = { clock:{}, check:{}, status:{set textContent(s){ this.value=s; updates++ }} }
   if (shortcut) elements['jellyfin-trial'] = {}
   const handlers = {}
   const tiles = names.map((textContent,i) => ({
-    textContent, offsetTop: Math.floor(i/columns), setAttribute(k,v){ this[k]=v },
+    textContent, setAttribute(k,v){ this[k]=v },
     focus(){ if (active !== i) { active=i; this.onfocus() } }
   }))
   runInNewContext(js, {window:{
@@ -48,7 +48,7 @@ function render(columns, shortcut = false) {
 }
 
 test('OK explains unavailability once, leaves focus usable, Home and Back pass through', () => {
-  const ui = render(4)
+  const ui = render()
   assert.equal(ui.active(),0)
   assert.equal(ui.key(13),true)
   assert.match(ui.elements.status.value,/Jellyfin is unavailable/)
@@ -62,9 +62,11 @@ test('OK explains unavailability once, leaves focus usable, Home and Back pass t
   for (const key of [36,8,27,461,10009]) assert.equal(ui.key(key),false)
   assert.equal(ui.active(),1)
   assert.match(ui.elements.check.textContent,/No secure context/)
-  const compact=render(2)
-  compact.key(40)
-  assert.equal(compact.active(),2)
+  ui.key(40)
+  assert.equal(ui.active(),1)
+  ui.key(37)
+  ui.key(37)
+  assert.equal(ui.active(),6)
 })
 
 test('static screen accepts only two file requests and has no command or account endpoint', () => {
@@ -89,7 +91,7 @@ test('static screen accepts only two file requests and has no command or account
 })
 
 test('trial offers only Jellyfin and ignores duplicate input during handoff', () => {
-  const ui = render(4,true)
+  const ui = render(true)
   assert.equal(ui.tiles[0]['aria-disabled'],'false')
   for (const tile of ui.tiles.slice(1)) {
     assert.equal(tile['aria-disabled'],'true')
@@ -130,7 +132,7 @@ test('only explicit trial host enables shortcut and a request cannot select anot
   assert.equal(get(opt,'/?url=other'),undefined)
   assert.equal(get(normal,'/?shortcut=true'),undefined)
   assert.equal(get(opt,'/web/index.html'),undefined)
-  const ui=render(4)
+  const ui=render()
   ui.tiles[0].onclick()
   assert.deepEqual(ui.visits,[])
 })

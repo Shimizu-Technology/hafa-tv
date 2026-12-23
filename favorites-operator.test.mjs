@@ -109,18 +109,19 @@ async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, r
   operator.done.then(code => { exit = code })
   t.after(() => { if (exit === null) input.end() })
 
-  async function http(path, { method = 'POST', body = null, signal } = {}) {
+  async function http(path, { method = 'POST', body = null, signal, photoKey } = {}) {
     const res = new EventEmitter()
     let code = 200, data
     const headers = {}
     res.setHeader = (key, value) => { headers[key.toLowerCase()] = value }
-    res.writeHead = value => { code = value }
+    res.statusCode = 200
+    res.writeHead = value => { code = res.statusCode = value }
     res.end = value => { data = value }
     const close = () => res.emit('close')
     signal?.addEventListener('abort', close, { once: true })
     try {
       await handler({ method, url: path, socket: { remoteAddress: TV, encrypted: true },
-        headers: { host, origin, 'content-type': 'application/json' },
+        headers: { host, origin, 'content-type': 'application/json', 'x-hafa-photos': photoKey },
         async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } }, res)
     } finally {
       signal?.removeEventListener('abort', close)
@@ -150,13 +151,14 @@ async function activate(f) {
   assert.equal((await f.send('launchAccepted')).state, 'waiting')
   const page = await vmGrid(f)
   await until(() => page.comparing && (f.unattended || /^Match on Mac: /.test(page.status)))
-  f.advance(0)
+  // The unattended child publishes signed focus without a timer tick.
+  if (!f.unattended) f.advance(0)
   assert.equal(f.last().state, 'comparing')
   assert.equal((await f.send('match')).state, 'matchSaved')
   const count = page.replies.length
-  page.advance(500)
+  page.advance(f.unattended ? 100 : 500)
   await until(() => page.replies.length >= count + 2)
-  f.advance(0)
+  if (!f.unattended) f.advance(0)
   assert.equal(f.last().state, 'active')
   return page
 }
@@ -280,7 +282,14 @@ test('Back stays on the unattended launcher and sends nothing', async t => {
   const f = await fixture(t, { unattended: true })
   await f.started()
   const page = await activate(f)
-  assert.doesNotMatch(page.footer, /Vizio Home/)
+  assert.equal(page.footer, 'Shared TV · Sign out after watching')
+  assert.equal(page.label, 'Jellyfin')
+  assert.equal(page.status, 'OK to open')
+  page.press('ArrowLeft')
+  assert.equal(page.label, 'Peacock')
+  assert.match(page.status, /Unavailable/)
+  page.press('ArrowRight')
+  assert.equal(page.label, 'Jellyfin')
   const before = page.packets.length
   const state = f.last().state
   for (const key of ['Backspace', 'Escape', 'GoBack', 'BrowserBack']) page.press(key)
@@ -310,6 +319,35 @@ test('unattended launcher stays usable past the supervised deadline only with fr
   f.advance(9000)
   assert.equal(f.last().state, 'pageEnded')
   assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('private icons enhance the unattended row only after a grant and successful image load', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const http = f.http
+  let key
+  f.http = async (path, options) => {
+    const reply = await http(path, options)
+    key = reply.headers['x-hafa-photos']
+    // Simulate a partially populated icon folder, including a forged extra name.
+    reply.headers['x-hafa-icons'] = 'youtube,spotify,../other'
+    return reply
+  }
+  const page = await activate(f)
+  assert.equal(page.images.length, 2)
+  assert.ok(page.images[0].src === '/icons/' + key + '/youtube.jpg')
+  assert.ok(page.images[1].src === '/icons/' + key + '/spotify.jpg')
+  assert.equal(page.icon(0), undefined, 'missing JPEG leaves the built-in glyph')
+  assert.equal(page.icon(1), undefined, 'no blank square while loading')
+  page.images[0].onload()
+  assert.equal(page.icon(1), page.images[0])
+  page.images[1].onerror?.()
+  assert.equal(page.icon(5), undefined, 'a failed JPEG keeps its vector')
+  assert.equal(page.focused, 'Jellyfin')
+  page.hide()
+  assert(page.images.every(i => !i.src))
   await f.send('stop')
   await until(() => f.exit !== null)
 })

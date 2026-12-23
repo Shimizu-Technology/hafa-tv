@@ -37,12 +37,25 @@ final class HostFeed {
     private(set) var escape: Int?
     private(set) var failed = false
     private var revision = 0
+    private var sleeper: Task<Void, Never>?
+
+    // A fresh pipe revision interrupts the poll timer, including launchPending
+    // after a durable journal write. Never sleep past an unhandled revision.
+    func wait(after handled: Int, for delay: TimeInterval) async {
+        guard !failed, revision == handled, delay > 0 else { return }
+        let task = Task<Void, Never> { try? await Task.sleep(for: .seconds(delay)) }
+        sleeper = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        sleeper = nil
+    }
 
     private static func escapeLine(_ revision: Int) -> Data {
         Data("{\"revision\":\(revision),\"state\":\"vizioHome\"}".utf8)
     }
 
     func consume(_ output: HostOutput) {
+        let previous = revision
+        defer { if failed || revision != previous { sleeper?.cancel() } }
         guard !failed, case .line(let data) = output else { failed = true; return }
         if data == Data(#"{"notice":"tlsReloaded"}"#.utf8) { log("Launcher certificate reloaded."); return }
         if data == Data(#"{"notice":"tlsRetained"}"#.utf8) { log("Certificate reload failed. Previous context retained."); return }
@@ -161,9 +174,13 @@ final class Daemon {
     private func control(_ tv: Connection, child: FavoritesHost, feed: HostFeed) async throws {
         var handled = 0, started = false, nextPoll = now
         var opening: TimeInterval?
+        var firstHomePoll: TimeInterval?
+        var accepted: TimeInterval?
+        func ms(_ start: TimeInterval, _ end: TimeInterval) -> Int {
+            Int(((end - start) * 1000).rounded())
+        }
         let startup = now
         var checkEscape: TimeInterval?
-        var nextNormalize: TimeInterval = 0
         var escape = EscapePause()
         func send(_ action: OperatorAction, _ revision: Int) throws {
             guard child.send(action.line(revision: revision)) else { throw HomeError.child }
@@ -195,24 +212,35 @@ final class Daemon {
                     try send(.acknowledge, handled)
                 case .launchPending:
                     guard let requested = opening else { throw HomeError.child }
+                    let pending = now
                     let screen = try await read(tv)
                     if screen == .unknown { nextPoll = now + 2 }
                     let allowed = try !config.paused()
                     let result: LauncherDispatch
-                    if screen == .home, allowed, now - requested < 6, feed.event == event {
+                    let checked = now
+                    if screen == .home, allowed, !feed.failed, now - requested < 6, feed.event == event {
                         result = await tv.coordinator.openLauncher(on: tv.target,
                             window: LaunchWindow(deadline: .now + .seconds(2)))
                     } else { result = .notSent(.cancelled) }
+                    let replied = now
                     try checkDispatch(result)
+                    if result == .acceptedByTV {
+                        accepted = replied
+                        log("Takeover ms: child=\(ms(requested, pending)) recheck=\(ms(pending, checked)) TV=\(ms(checked, replied)).")
+                    }
                     let action = result == .acceptedByTV ? "launchAccepted" : "launchNotSent"
                     guard child.send(Data("{\"action\":\"\(action)\",\"revision\":\(handled)}\n".utf8)) else {
                         throw HomeError.child
                     }
                     opening = nil
-                case .comparing, .confirmingJellyfin: nextPoll = now
+                case .comparing:
+                    if let accepted { log("TV acceptance to signed focus: \(ms(accepted, now)) ms.") }
+                    nextPoll = now
+                case .confirmingJellyfin: nextPoll = now
                 case .active:
                     watcher.activated()
-                    log("Signed launcher active.")
+                    if let accepted { log("Signed launcher active \(ms(accepted, now)) ms after acceptance.") }
+                    accepted = nil
                 case .confirmedJellyfin: log("Jellyfin index served to TV. Web runtime observed. Playback unknown.")
                 case .nativeVerified: log("Recorded app observed after dispatch.")
                 case .nativeNotSent: log("Native command not sent.")
@@ -222,7 +250,7 @@ final class Daemon {
             }
             if opening.map({ now - $0 > 10 }) == true { throw HomeError.child }
             if feed.event == nil && feed.escape == nil && now - startup > 15 { throw HomeError.child }
-            if now >= nextPoll, let revision = feed.event?.revision ?? feed.escape {
+            if opening == nil, now >= nextPoll, let revision = feed.event?.revision ?? feed.escape {
                 let event = feed.event
                 let pollStart = now
                 let screen = try await read(tv)
@@ -249,27 +277,37 @@ final class Daemon {
                     } else if event.state == .confirmingJellyfin, screen == .web || screen == .jellyfin {
                         try send(.confirmJellyfin, revision)
                     }
-                    nextPoll = screen == .unknown ? pollStart + 2 : now + 0.5
+                    nextPoll = pollStart + (screen == .unknown ? 0.5 : 0.25)
                 } else {
                     let ready = feed.escape != nil || [.idle, .active, .pageEnded, .ended, .acknowledged,
                         .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(event?.state)
-                    // Power-on Home ignores launches. Reopen the recorded Home (as the
-                    // Home key would), then the next poll sees Home and takes over.
-                    if screen == .bootHome, !paused, ready, opening == nil, now >= nextNormalize {
-                        nextNormalize = now + 10
+                    // Poll start times keep the confirming read one dwell apart
+                    // even when individual SmartCast requests take variable time.
+                    let blocked = paused || !ready
+                    if !onHome || blocked { firstHomePoll = nil }
+                    else if firstHomePoll == nil { firstHomePoll = pollStart }
+                    let launch = watcher.shouldLaunch(screen, at: pollStart, paused: blocked)
+                    nextPoll = pollStart + watcher.interval
+                    if watcher.shouldNormalize(screen, at: now, paused: blocked) {
                         log("Vizio Home in power-on state. Reopening it before Hafa TV.")
                         try checkDispatch(await tv.coordinator.openRecordedHome(on: tv.target,
                             window: .init(deadline: .now + .seconds(4))))
-                    }
-                    if watcher.shouldLaunch(screen, at: now, paused: paused || !ready || opening != nil) {
+                        nextPoll = now
+                    } else if launch {
+                        if let firstHomePoll { log("First Home poll to launcher request: \(ms(firstHomePoll, now)) ms.") }
+                        firstHomePoll = nil
+                        accepted = nil
                         opening = now
                         try send(started ? .relaunch : .start, revision)
                         started = true
                     }
-                    nextPoll = pollStart + watcher.interval
                 }
+                // Keep the three-failure grace period for transient read errors.
+                if screen == .unknown, await tv.reader.recovering { nextPoll = pollStart + 2 }
             }
-            try await Task.sleep(for: .milliseconds(100))
+            // Still check coordinator health at least every 100 ms while idle.
+            let waiting = opening != nil || (feed.event == nil && feed.escape == nil)
+            await feed.wait(after: handled, for: waiting ? 0.1 : min(0.1, nextPoll - now))
         }
     }
 

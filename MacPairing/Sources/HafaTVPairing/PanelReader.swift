@@ -17,6 +17,7 @@ package actor PanelReader {
     private let reconnect: @Sendable () -> any VizioTransport
     private let onDenial: @Sendable () -> Void
     private var failures = 0
+    package var recovering: Bool { failures > 0 }
     private let token: PairingToken
 
     package init(candidate: PairingCandidate, registry: VerifiedNativeAppRegistry, store: FilePairingStore) throws {

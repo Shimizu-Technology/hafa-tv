@@ -16,7 +16,7 @@ import { trial as staticFrontend } from './jellyfin.mjs'
 import { supervisedJournal } from './journal.mjs'
 import { createNativeBridge } from './native-bridge.mjs'
 import { channel, trackConnections } from './operator.mjs'
-import { photoSource, loadPhotos } from './photos.mjs'
+import { photoSource, loadPhotos, loadIcons } from './photos.mjs'
 import { gridHandler } from './proof.mjs'
 import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
@@ -180,8 +180,18 @@ export function favoritesOperator({ env, input, output, unattended = false,
 
     try {
       const photos = photoSource(env.HOME, unattended ? () => loadPhotos(env.PHOTOS) : undefined)
-      server = createLauncher(tls, gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, photos }))
+      const icons = new Map()
+      if (unattended) loadIcons(env.ICONS).then(loaded => {
+        for (const [name, data] of loaded) icons.set(name, data)
+      }).catch(quiet)
+      const serve = gridHandler(host, tv, trial.page, quiet,
+        { jellyfinLocal: local, combinedTrial: true, photos, icons })
+      server = createLauncher(tls, unattended ? async (req, res) => {
+        await serve(req, res)
+        // Publish signed focus and activation without waiting for the
+        // operator's 200 ms deadline timer. The journal still gates grants.
+        if (req.method === 'POST' && req.url === '/event' && res.statusCode === 200) session?.tick()
+      } : serve)
       const closeServer = trackConnections(server)
       const timer = unattended && setInterval(renewal.reloadTLS(server, env, tls, notice => {
         if (operatorOut.writable) operatorOut.write(JSON.stringify({ notice }) + '\n')

@@ -3,13 +3,14 @@
 // picture (including iPhone HEIC) to a TV-sized JPEG, so the host only reads small files at start.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { lstat, readdir, readFile } from 'node:fs/promises'
+import { constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { lstat, open, readdir, readFile, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import homePage from './home.cjs'
 
-export const MAX_PHOTOS = 24
+export const MAX_PHOTOS = homePage.MAX_PHOTOS
 const MAX_SERVED = 4 * 1024 * 1024
 const NAME = /^[0-9a-f]{16}\.jpg$/
 
@@ -76,53 +77,85 @@ export function isJpeg(data) {
 }
 
 // Read at most MAX_PHOTOS prepared JPEGs. Anything else in the folder is ignored and counted.
-// Gives up with no photos at the deadline, even while a file system call is still pending,
-// so slow storage never delays a launcher. Nothing read after the deadline is published.
-export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, deadline = 2000, now = Date.now,
+// At the deadline publish only completed reads, even if a disk call is stuck.
+// A late read cannot change the set or renumber URLs already given to the TV.
+export async function loadPhotos(folder = photoFolder(), { limit = MAX_PHOTOS, deadline = 8000, now = Date.now,
   fs = { readdir, lstat, readFile } } = {}) {
   const stop = now() + deadline
-  // Shared with the timer, so giving up also releases every picture read so far,
-  // even while a stalled call keeps the loader itself alive.
   const assets = new Map()
-  let expired = false, timer
-  const giveUp = new Promise(done => {
-    timer = setTimeout(() => { expired = true; assets.clear(); done({ assets: new Map(), skipped: 0, expired: true }) }, deadline)
-  })
+  let expired = false, total = 0, timer
+  const finish = () => ({ assets, skipped: total - assets.size, expired })
+  const expire = () => { expired = true; return finish() }
   const late = () => expired || now() >= stop
+  const timeout = new Promise(done => { timer = setTimeout(() => done(expire()), deadline) })
   const work = (async () => {
-    let skipped = 0
     let names
-    try { names = (await fs.readdir(folder)).filter(name => !name.startsWith('.')).sort() } catch { return { assets, skipped } }
+    try { names = (await fs.readdir(folder)).filter(name => !name.startsWith('.')).sort() } catch { return finish() }
+    total = names.length
     for (const name of names) {
-      if (late()) return { assets: new Map(), skipped: names.length, expired: true }
-      if (!NAME.test(name) || assets.size >= limit) { skipped++; continue }
-      const kept = await take(fs, join(folder, name), assets, late).catch(() => false)
-      if (late()) return { assets: new Map(), skipped: names.length, expired: true }
-      if (!kept) skipped++
+      if (late()) return expire()
+      if (assets.size >= Math.min(limit, MAX_PHOTOS)) break
+      if (!NAME.test(name)) continue
+      try {
+        const path = join(folder, name)
+        const info = await fs.lstat(path)
+        if (late()) return expire()
+        if (!info.isFile() || info.size > MAX_SERVED) continue
+        const data = await fs.readFile(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
+        if (late()) return expire()
+        if (data.length > MAX_SERVED || !isJpeg(data)) continue
+        if (late()) return expire()
+        assets.set('/photos/' + assets.size, ['image/jpeg', data])
+      } catch { /* Skip unreadable or replaced files. */ }
     }
-    if (late()) return { assets: new Map(), skipped: names.length, expired: true }
-    return { assets, skipped }
+    return late() ? expire() : finish()
   })()
   try {
-    return await Promise.race([work, giveUp])
+    return await Promise.race([work, timeout])
   } finally {
     clearTimeout(timer)
   }
 }
 
-// Reads one photo into the map. The buffer lives only in this call and the map, so a loader
-// left waiting on a stalled read keeps no picture alive after the map is cleared.
-async function take(fs, path, assets, late) {
-  const info = await fs.lstat(path)
-  if (late() || !info.isFile() || info.size > MAX_SERVED) return false
-  const data = await fs.readFile(path)
-  if (late() || !isJpeg(data) || data.length > MAX_SERVED) return false
-  assets.set('/photos/' + assets.size, ['image/jpeg', data])
-  return true
+// Paths are fixed at startup. Neither an HTTP request nor a directory
+// listing can add a name. A bad or missing file leaves its vector in place.
+export const ICON_NAMES = Object.freeze(['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock'])
+
+export async function loadIcons(folder) {
+  const icons = new Map()
+  if (!folder) return icons
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+  const owner = process.geteuid()
+  const safe = (stat, mode) => stat.uid === owner && (stat.mode & 0o7777) === mode
+  let directory
+  try {
+    // Reject symlinks in ancestor components as well as the final name.
+    if (await realpath(folder) !== resolve(folder)) return icons
+    directory = await open(folder, flags | constants.O_DIRECTORY)
+    const parent = await directory.stat()
+    if (!parent.isDirectory() || !safe(parent, 0o700)) return icons
+    for (const name of ICON_NAMES) {
+      let file
+      try {
+        file = await open(join(folder, name + '.jpg'), flags)
+        const stat = await file.stat()
+        if (!stat.isFile() || !safe(stat, 0o600) || stat.nlink !== 1 || stat.size > MAX_SERVED) continue
+        const current = await lstat(folder)
+        if (!current.isDirectory() || current.ino !== parent.ino || current.dev !== parent.dev ||
+            !safe(current, 0o700)) return new Map()
+        const data = Buffer.alloc(stat.size)
+        const { bytesRead } = await file.read(data, 0, data.length, 0)
+        if (bytesRead === data.length && isJpeg(data)) icons.set(name, data)
+      } catch { /* This icon remains a vector. */ }
+      finally { await file?.close() }
+    }
+  } catch { return new Map() }
+  finally { await directory?.close() }
+  return icons
 }
 
 // Launchers start at once with no photos. The shared map fills in a single step once loading
-// finishes, so a page sees either no photos or the full set.
+// finishes, so a page sees either no photos or the completed set.
 export function photoSource(home, load = loadPhotos) {
   const source = { assets: new Map(), ready: Promise.resolve() }
   if (!home) return source
@@ -132,18 +165,9 @@ export function photoSource(home, load = loadPhotos) {
   return source
 }
 
-// Wait briefly for a background load before serving the page, so it gets the real count.
-// Never waits longer than `limit`; a slower load leaves that page with the plain background.
-export function settled(source, limit = 1000) {
-  if (!source?.ready) return Promise.resolve()
-  let timer
-  return Promise.race([source.ready, new Promise(done => { timer = setTimeout(done, limit) })])
-    .finally(() => clearTimeout(timer))
-}
-
 // Tell the page how many photos exist. The count is the only value injected.
 export function withPhotos(html, count) {
-  if (!Number.isInteger(count) || count < 1 || count > 48) return html
+  if (!Number.isInteger(count) || count < 1 || count > MAX_PHOTOS) return html
   return html.replace(/<main([^>]*)>/, `<main$1 data-photos="${count}">`)
 }
 

@@ -8,7 +8,7 @@ import HafaTVOperator
     for protected in [Screen.otherInput, .native, .unknown, .web, .launcher, .jellyfin, .unreachable] {
         var watcher = Watcher()
         #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
-        #expect(watcher.shouldLaunch(.home, at: 1.99, paused: false) == false)
+        #expect(watcher.shouldLaunch(.home, at: 0.49, paused: false) == false)
         #expect(watcher.shouldLaunch(protected, at: 2, paused: false) == false)
         #expect(watcher.shouldLaunch(.home, at: 4, paused: false) == false)
         #expect(watcher.shouldLaunch(.home, at: 6, paused: false) == true)
@@ -18,7 +18,7 @@ import HafaTVOperator
 @Test func powerEdgeWaitsForReadyHomeAndNeverTakesOverAnApp() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.off, at: 0, paused: false) == false)
-    #expect(watcher.interval > 2)
+    #expect(watcher.interval == 1.5)
     #expect(watcher.shouldLaunch(.unknown, at: 8, paused: false) == false)
     #expect(watcher.shouldLaunch(.home, at: 10, paused: false) == true)
     #expect(watcher.shouldLaunch(.home, at: 12, paused: false) == false)
@@ -47,7 +47,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 77, paused: false) == true)
     #expect(watcher.shouldLaunch(.home, at: 9000, paused: false) == false)
     for i in 1...10 { _ = watcher.shouldLaunch(.unreachable, at: 9000 + Double(i), paused: false) }
-    #expect(watcher.interval == 12)
+    #expect(watcher.interval == 6)
     watcher.stopForRepair()
     for (i, screen) in [Screen.off, .home, .home, .home].enumerated() {
         #expect(watcher.shouldLaunch(screen, at: 10000 + Double(i * 10), paused: false) == false)
@@ -199,4 +199,50 @@ import HafaTVOperator
     escape.clear()
     _ = step(.home)
     r = step(.native); #expect(!r)
+}
+
+@Test func fastTakeoverKeepsTheConfirmingSampleAndBacksOffWhenOffline() {
+    var watcher = Watcher()
+    #expect(watcher.shouldLaunch(.native, at: 0, paused: false) == false)
+    #expect(watcher.interval == 0.75)
+    #expect(watcher.shouldLaunch(.home, at: 0.75, paused: false) == false)
+    #expect(watcher.interval == 0.5)
+    #expect(watcher.shouldLaunch(.home, at: 1.25, paused: false) == true)
+    #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == false)
+    for (i, delay) in [1.5, 3, 6, 6].enumerated() {
+        _ = watcher.shouldLaunch(.unreachable, at: Double(i + 3), paused: false)
+        #expect(watcher.interval == delay)
+    }
+}
+
+@Test func normalizationIsBoundedAndReadyHomeCanLaunchImmediately() {
+    var watcher = Watcher()
+    for screen in [Screen.native, .otherInput, .web, .jellyfin, .launcher, .unknown, .off, .home] {
+        #expect(watcher.shouldNormalize(screen, at: 0, paused: false) == false)
+    }
+    #expect(watcher.shouldNormalize(.bootHome, at: 0, paused: true) == false)
+    #expect(watcher.shouldNormalize(.bootHome, at: 0, paused: false) == true)
+    #expect(watcher.shouldLaunch(.bootHome, at: 0.1, paused: false) == false)
+    #expect(watcher.interval == 0.25)
+    #expect(watcher.shouldNormalize(.bootHome, at: 9.9, paused: false) == false)
+    #expect(watcher.shouldNormalize(.bootHome, at: 10, paused: false) == true)
+    #expect(watcher.shouldNormalize(.bootHome, at: 20, paused: false) == true)
+    #expect(watcher.shouldNormalize(.bootHome, at: 60, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 61, paused: false) == true)
+    #expect(watcher.shouldLaunch(.otherInput, at: 62, paused: false) == false)
+    #expect(watcher.shouldNormalize(.bootHome, at: 63, paused: false) == true)
+    #expect(watcher.shouldLaunch(.jellyfin, at: 64, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 65, paused: false) == false)
+}
+
+@Test func iconDirectoryDefaultsToStateAndAcceptsAnOverride() throws {
+    var settings = Dictionary(uniqueKeysWithValues: ["hostname", "localAddress", "certificate", "key",
+        "jellyfinServer", "reviewFile", "photosDir"].map { ($0, "synthetic") })
+    settings["stateDir"] = "/synthetic/state"
+    func decode(_ values: [String: String]) throws -> Settings {
+        try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(values))
+    }
+    #expect(try decode(settings).iconFolder == "/synthetic/state/icons")
+    settings["iconsDir"] = "/synthetic/art"
+    #expect(try decode(settings).iconFolder == "/synthetic/art")
 }

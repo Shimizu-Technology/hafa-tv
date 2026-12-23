@@ -26,7 +26,7 @@ function browser({setup = () => {}, secure = true, approve = true, delay = '', r
     querySelectorAll: () => buttons
   }
   const buttons = names.map((name,i) => ({
-    textContent: name, offsetTop: i < 4 ? 0 : 1,
+    textContent: name,
     setAttribute(k,v) { this[k] = v },
     addEventListener(k,fn) { this[k + 'Listener'] = fn },
     focus() {
@@ -75,7 +75,8 @@ function browser({setup = () => {}, secure = true, approve = true, delay = '', r
         if (event === delay) await new Promise(resolve => { release = resolve })
       }
       const offered = photoKey && reply?.state === 'active' ? photoKey : null
-      return {ok:true, headers:{get:name => name === 'X-Hafa-Photos' ? offered : null}, json:async () => reply}
+      return {ok:true, headers:{get:name => name === 'X-Hafa-Photos' ? offered :
+        name === 'X-Hafa-Photo-Count' && offered ? '3' : null}, json:async () => reply}
     } catch (error) { errors.push(error); throw error }
   }
   const context = {
@@ -125,8 +126,7 @@ test('each enabled choice signs exactly its fixed name and one challenge', async
   for (const [i,name] of names.entries()) {
     const b = browser()
     await b.activate()
-    for (let j=0;j<i%4;j++) b.press('ArrowRight')
-    if (i>=4) b.press('ArrowDown')
+    for (let j=0;j<i;j++) b.press('ArrowRight')
     assert.equal(b.document.activeElement,b.buttons[i])
     assert.equal(b.buttons[i]['aria-disabled'],'false')
     b.emit('keydown',{keyCode:13})
@@ -161,7 +161,7 @@ test('disabled tiles explain themselves and allow movement without signing a cho
 test('in-flight movement sends the pending choice once with the next challenge', async () => {
   const b = browser({delay:'move'})
   await b.activate()
-  b.press('ArrowDown')
+  for (let j=0;j<3;j++) b.press('ArrowLeft')
   b.advance(2000)
   await b.until(()=>b.events.includes('move'))
   b.press('Enter')
@@ -247,11 +247,11 @@ test('heartbeats cannot extend idle expiry and movement cannot extend absolute e
 
 test('the grid passes its photo key to the backdrop, returns it on later requests and ends the backdrop', async () => {
   const keys = [], ends = []
-  const backdrop = { key: k => keys.push(k), end: () => ends.push(true) }
+  const backdrop = { key: (k, count) => keys.push([k, count]), end: () => ends.push(true) }
   const photoKey = 'c'.repeat(32)
   const b = browser({ photoKey, backdrop })
   await b.activate()
-  assert.deepEqual(keys, [photoKey], 'only the active reply hands over a key')
+  assert.deepEqual(keys, [[photoKey, 3]], 'only the active reply hands over a key and current count')
   assert.deepEqual(b.sent.slice(0, 2), [null, null], 'enrollment and focus carry no key')
   await b.heartbeat(2000)
   assert.equal(b.sent.at(-1), photoKey, 'later requests present the key')
