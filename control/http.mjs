@@ -181,6 +181,18 @@ async function* bodyChunks(req, limit, progress) {
   }
 }
 
+async function discard(chunks, signal) {
+  signal.throwIfAborted()
+  for await (const _ of chunks) signal.throwIfAborted()
+}
+
+function errorBody(error) {
+  if (!(error instanceof ControlError)) return JSON.stringify({ error: 'try-again' })
+  try { return JSON.stringify({ ...error.details, error: error.message }) } catch {
+    return JSON.stringify({ error: error.message })
+  }
+}
+
 async function readBody(req, rule, onCleanup, signal, identity) {
   if (rule.kind === 'none') return null
   const progress = { exceeded: false }
@@ -192,12 +204,12 @@ async function readBody(req, rule, onCleanup, signal, identity) {
     try { result = await rule.read(stream, onCleanup, signal, identity) } catch (error) {
       // Browsers can miss an answer sent while they are still uploading.
       if (error instanceof ControlError) {
-        try { for await (const _ of chunks) { /* discard */ } } catch { /* keep the reader's reason */ }
+        try { await discard(chunks, signal) } catch { /* keep the reader's reason */ }
       }
       throw error
     }
     signal.throwIfAborted()
-    for await (const _ of chunks) { /* drain and validate the remainder */ }
+    await discard(chunks, signal)
     if (progress.exceeded) throw new ControlError(413, 'body-too-large')
     if (!req.complete) throw new ControlError(400, 'incomplete-body')
     return result
@@ -432,7 +444,7 @@ export function controlHTTP({
       const status = known ? error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       response.writeHead(status, { 'Content-Type': json })
-      response.end(JSON.stringify(known ? { ...error.details, error: error.message } : { error: 'try-again' }),
+      response.end(errorBody(error),
         status === 400 ? () => req.socket.destroy() : undefined)
     } finally {
       budget?.clear()

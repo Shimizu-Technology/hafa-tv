@@ -1235,11 +1235,12 @@ test('a client that stops reading is dropped while a slow upload outlasts the id
     for await (const _ of chunks) { /* consume */ }
     await delay(900, undefined, { signal })
   })
+  let sent = false
   const f = await standalone(t, {
     socketIdle: 200, store: syntheticOwner, routes: new Map([
       ['/upload', upload],
       ['/image', syntheticRoute({
-        method: 'GET', type: 'image/jpeg', visible: () => true, handler: () => Buffer.alloc(30_000_000)
+        method: 'GET', type: 'image/jpeg', visible: () => true, handler() { sent = true; return Buffer.alloc(30_000_000) }
       })]
     ])
   })
@@ -1248,16 +1249,17 @@ test('a client that stops reading is dropped while a slow upload outlasts the id
   assert.equal((await slow.result).status, 200)
   slow.req.destroy()
 
+  const accepted = once(f.server, 'secureConnection')
   const socket = connectTLS({ host: '127.0.0.1', port: f.port, rejectUnauthorized: false })
   t.after(() => socket.destroy())
   socket.on('error', () => {})
   await once(socket, 'secureConnect')
+  const [serverSide] = await accepted
+  const dropped = once(serverSide, 'close')
   socket.pause()
   socket.write('GET /image HTTP/1.1\r\nHost: ' + new URL(f.origin).host + '\r\n\r\n')
-  await delay(100)
-  assert.ok(f.sockets.size > 0, 'the response is still waiting for the client')
-  for (let i = 0; i < 40 && f.sockets.size; i++) await delay(100)
-  assert.equal(f.sockets.size, 0)
+  await dropped
+  assert.equal(sent, true)
 })
 
 test('closing the connection aborts every pipelined upload', { timeout: 5000 }, async t => {
@@ -1307,33 +1309,59 @@ test('a write to one item checks visibility in the transaction and can delete th
 })
 
 test('a conflict can carry the current state', async t => {
+  let version = 2
   const f = await standalone(t, {
     store: syntheticOwner, routes: new Map([['/change', syntheticRoute({
-      handler() { throw new ControlError(409, 'changed', { current: { version: 2 }, error: 'ignored' }) }
+      handler() { throw new ControlError(409, 'changed', { current: { version }, error: 'ignored' }) }
     })]])
   })
   const reply = await f.http('/change', { method: 'PATCH', headers: { Origin: f.origin } })
   assert.deepEqual([reply.status, reply.data], [409, { error: 'changed', current: { version: 2 } }])
+  version = 2n
+  const unserializable = await f.http('/change', { method: 'PATCH', headers: { Origin: f.origin } })
+  assert.deepEqual([unserializable.status, unserializable.data], [409, { error: 'changed' }])
 })
 
 test('an upload reader knows the sender and an early refusal waits for the body', async t => {
-  let sender
+  const sender = Promise.withResolvers()
   let received = false
   const upload = rawUpload(async (_chunks, _onCleanup, _signal, identity) => {
-    sender = identity.id
+    sender.resolve(identity.id)
     throw new ControlError(409, 'busy')
   })
   const f = await standalone(t, { store: syntheticOwner, routes: new Map([['/upload', upload]]) })
   const call = openUpload(f)
   void call.result.then(() => { received = true })
   call.req.write('first')
+  assert.equal(await sender.promise, 'example-owner')
   await delay(150)
-  assert.equal(sender, 'example-owner')
   assert.equal(received, false)
   call.req.end('last')
   const reply = await call.result
   assert.deepEqual([reply.status, reply.data], [409, { error: 'busy' }])
   assert.notEqual(reply.headers.connection, 'close')
+})
+
+test('a refusal that comes after the deadline reads no more of the upload', { timeout: 5000 }, async t => {
+  const refused = Promise.withResolvers()
+  let reads = 0
+  const upload = rawUpload(async (_chunks, _onCleanup, signal) => {
+    await once(signal, 'abort')
+    setImmediate(refused.resolve)
+    throw new ControlError(409, 'busy')
+  }, { ...uploadDeadlines, receiveMs: 150 })
+  const f = await standalone(t, { store: syntheticOwner, routes: new Map([['/upload', upload]]) })
+  f.server.prependListener('request', req => {
+    const iterator = req.iterator.bind(req)
+    req.iterator = options => { reads++; return iterator(options) }
+  })
+  const call = openUpload(f)
+  call.req.on('error', () => {})
+  call.req.write('a')
+  assert.equal((await call.result).status, 408)
+  await refused.promise
+  assert.equal(reads, 0)
+  call.req.destroy()
 })
 
 test('read handlers cannot be asynchronous', async t => {
