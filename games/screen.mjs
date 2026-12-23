@@ -79,6 +79,7 @@ export function createTvScreenController({
   nextStreamKey = defaultStreamKey,
   bodyTimeout = BODY_TIMEOUT_MS,
   autoTimer = true,
+  onDropSockets = () => {},
   report = () => {},
 } = {}) {
   let attempt = null
@@ -139,6 +140,7 @@ export function createTvScreenController({
     } else {
       hub?.closeScreenStream?.()
     }
+    onDropSockets(() => true)
   }
 
   function sync() {
@@ -170,6 +172,8 @@ export function createTvScreenController({
     if (msg.type === 'open') {
       if (attempt) {
         teardownAttempt('replaced-attempt')
+      } else {
+        onDropSockets(() => true)
       }
       attempt = {
         id: msg.attempt,
@@ -184,6 +188,7 @@ export function createTvScreenController({
         streamKey: null,
         finishing: false,
         finishSent: false,
+        lastAccepted: null,
       }
       sendDaemon('armed', msg.attempt)
       report('tvAttemptArmed')
@@ -229,6 +234,7 @@ export function createTvScreenController({
 
   function handleRoomClosed(reason) {
     if (destroyed) return
+    sync()
     if (FINISH_REASONS.has(reason) && attempt && attempt.matched && !attempt.finishSent) {
       attempt.finishing = true
       attempt.finishSent = true
@@ -305,13 +311,17 @@ export function createTvScreenController({
     if (expect) res.writeContinue?.()
 
     let packet
+    let raw
     try {
-      packet = await readJsonBody(req, {
+      const parsed = await readJsonBody(req, {
         allowEmpty: false,
         allowAnyJson: true,
+        includeRaw: true,
         maxBytes: MAX_SCREEN_BODY_BYTES,
         timeoutMs: bodyTimeout,
       })
+      packet = parsed.value
+      raw = parsed.raw
     } catch {
       return deny(req, res)
     }
@@ -347,6 +357,23 @@ export function createTvScreenController({
     // `Vizio Home` is explicitly refused before `submit` because `choice.mjs` ends the session on it.
     if (packet[0] === 'Vizio Home') {
       return deny(req, res)
+    }
+    if (!attempt.trial.live()) {
+      sync()
+      schedule()
+      return deny(req, res)
+    }
+
+    // Exact-byte repeat of the newest accepted packet returns the cached answer
+    // with no `shown`, no new challenge, and no side effects.
+    if (
+      attempt.lastAccepted &&
+      raw.length === attempt.lastAccepted.raw.length &&
+      timingSafeEqual(raw, attempt.lastAccepted.raw)
+    ) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(attempt.lastAccepted.body)
+      return { isStream: false }
     }
 
     const reply = attempt.trial.submit(packet)
@@ -389,10 +416,19 @@ export function createTvScreenController({
       }
     }
 
+    const responseJson = JSON.stringify(responseBody)
+    attempt.lastAccepted = { raw, body: responseJson }
+
     schedule()
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify(responseBody))
+    res.end(responseJson)
     return { isStream: false }
+  }
+
+  function isPeerAllowed(peer) {
+    if (destroyed) return false
+    sync()
+    return Boolean(attempt && peer === attempt.tv)
   }
 
   function destroy() {
@@ -403,12 +439,14 @@ export function createTvScreenController({
       attempt.trial?.stop()
       attempt = null
     }
+    onDropSockets(() => true)
   }
 
   return Object.assign(handle, {
     handleDaemonMessage,
     handleDaemonDisconnect,
     handleRoomClosed,
+    isPeerAllowed,
     tick,
     destroy,
     getAttempt: () => (attempt ? {
@@ -429,7 +467,13 @@ export function createScreenServer({
   socketIdle = HEADER_TIMEOUT_MS,
   ...options
 }) {
-  const controller = createTvScreenController(options)
+  const baseAllowedPeer = options.allowedPeer ?? (() => true)
+  let guards = null
+  const controller = createTvScreenController({
+    ...options,
+    allowedPeer: baseAllowedPeer,
+    onDropSockets: predicate => guards?.dropSockets(predicate),
+  })
   const pending = new WeakMap()
   const streamSockets = new WeakSet()
 
@@ -457,8 +501,8 @@ export function createScreenServer({
   }, (req, res) => void onRequest(req, res, false))
 
   server.on('checkContinue', (req, res) => void onRequest(req, res, true))
-  attachServerGuards(server, {
-    allowedPeer: options.allowedPeer ?? (() => true),
+  guards = attachServerGuards(server, {
+    allowedPeer: peer => baseAllowedPeer(peer) && controller.isPeerAllowed(peer),
     sockets,
     socketLimit: 16,
     peerLimit: 16,

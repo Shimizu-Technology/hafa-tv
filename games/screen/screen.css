@@ -1286,7 +1286,7 @@ body {
   color: #ffd5d5;
 }
 
-/* TV overscan-safe overrides (5% margin on all four edges at 1920x1080) */
+/* TV overscan-safe overrides (5% margin on all four edges at 1920x1080, min 24 px text) */
 .stage.tv-mode .topbar {
   top: 5vh;
   left: 5vw;
@@ -1308,33 +1308,147 @@ body {
   right: 5vw;
 }
 
+.stage.tv-mode .corner-qr-hint {
+  font-size: 1.28vw;
+  line-height: 1.18;
+}
+
+.stage.tv-mode .wifi-note {
+  font-size: 1.28vw;
+}
+
 .stage.tv-mode .reconnect-banner {
   top: 5vh;
 }
 
 .stage.tv-mode .lobby-grid {
-  margin: -0.9vh -0.6vw;
+  margin: 0;
 }
 
 .stage.tv-mode .lobby-player {
-  width: 22.2%;
-  margin: 0.9vh 0.6vw;
-  padding: 1.8vh 0.8vw 1.6vh 0.8vw;
+  width: 23.4%;
+  margin: 0.8vh 0.8%;
+  padding: 1.6vh 0.8vw 1.4vh 0.8vw;
 }
 
 .stage.tv-mode .lobby-avatar {
-  width: 8vw;
-  height: 8vw;
+  width: 7.6vw;
+  height: 7.6vw;
+}
+
+.stage.tv-mode .away-tag {
+  font-size: 1.28vw;
+  padding: 0.2vh 0.65vw;
 }
 
 .stage.tv-mode .prompt-card {
-  width: 47vh;
-  height: 47vh;
+  width: 46vh;
+  height: 46vh;
+}
+
+.stage.tv-mode .strip-player {
+  padding: 0.9vh 0.5vw;
+}
+
+.stage.tv-mode .strip-avatar {
+  width: 4.8vw;
+  height: 4.8vw;
+  max-width: 7.2vh;
+  max-height: 7.2vh;
+}
+
+.stage.tv-mode .strip-name,
+.stage.tv-mode .strip-score {
+  font-size: 1.28vw;
+}
+
+.stage.tv-mode .strip-tick {
+  width: 3.6vh;
+  height: 3.6vh;
+  font-size: 2.3vh;
+}
+
+.stage.tv-mode .strip-points {
+  font-size: 1.3vw;
+}
+
+.stage.tv-mode .strip-away {
+  font-size: 1.26vw;
+  letter-spacing: 0.03em;
 }
 
 .stage.tv-mode .draw-ready-avatar-wrap {
   width: 30vh;
   height: 30vh;
+}
+
+.stage.tv-mode .drawer-chip-role {
+  font-size: 1.28vw;
+}
+
+.stage.tv-mode .draw-answer-box {
+  margin-top: 1.2vh;
+  padding: 1.2vh 1.2vw;
+}
+
+.stage.tv-mode .draw-answer-pic {
+  width: 12vh;
+  height: 12vh;
+}
+
+.stage.tv-mode .draw-answer-tag {
+  font-size: 1.28vw;
+}
+
+.stage.tv-mode .draw-players-grid {
+  margin: 1.2vh 0 0 0;
+}
+
+.stage.tv-mode .draw-player-row {
+  width: 48.6%;
+  margin: 0.45vh 0.7%;
+  padding: 0.65vh 0.65vw;
+}
+
+.stage.tv-mode .draw-player-name,
+.stage.tv-mode .draw-player-score,
+.stage.tv-mode .draw-player-badge {
+  font-size: 1.28vw;
+}
+
+.stage.tv-mode .results-heading {
+  margin: 0 0 0.6vh 0;
+}
+
+.stage.tv-mode .results-party-sub,
+.stage.tv-mode .results-note {
+  margin: 0 0 1vh 0;
+}
+
+.stage.tv-mode .standing-row.is-compact {
+  padding: 0.58vh 1.2vw;
+  margin-bottom: 0.55vh;
+}
+
+.stage.tv-mode .standing-row.is-compact .standing-avatar {
+  width: 4.8vh;
+  height: 4.8vh;
+}
+
+.stage.tv-mode .results-newcomers-title {
+  font-size: 1.3vw;
+}
+
+.stage.tv-mode .results-newcomers-row {
+  margin: 0;
+}
+
+.stage.tv-mode .newcomer-chip {
+  margin: 0.35vh 0.7vw 0.35vh 0;
+}
+
+.stage.tv-mode .newcomer-name {
+  font-size: 1.28vw;
 }
 
 .stage.tv-mode .center-title {

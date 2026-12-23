@@ -159,6 +159,7 @@ function hasIncomingBody(req) {
 export async function readJsonBody(req, {
   allowEmpty = false,
   allowAnyJson = false,
+  includeRaw = false,
   maxBytes = MAX_BODY_BYTES,
   timeoutMs = BODY_TIMEOUT_MS,
 } = {}) {
@@ -168,7 +169,7 @@ export async function readJsonBody(req, {
   const hasBody = hasIncomingBody(req)
   const contentType = req.headers['content-type']
   if (allowEmpty && !hasBody && contentType === undefined) {
-    return {}
+    return includeRaw ? { value: {}, raw: Buffer.alloc(0) } : {}
   }
   if (!isJsonContentType(contentType)) {
     throw new HttpError(415, 'json-required')
@@ -227,10 +228,11 @@ export async function readJsonBody(req, {
       parts.push(chunk)
     }
 
-    if (allowEmpty && total === 0) return {}
+    const raw = Buffer.concat(parts)
+    if (allowEmpty && total === 0) return includeRaw ? { value: {}, raw } : {}
     let value
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
       value = JSON.parse(text)
     } catch {
       throw new HttpError(400, 'invalid-json')
@@ -238,7 +240,7 @@ export async function readJsonBody(req, {
     if (!allowAnyJson && (!value || typeof value !== 'object' || Array.isArray(value))) {
       throw new HttpError(400, 'invalid-json')
     }
-    return value
+    return includeRaw ? { value, raw } : value
   } finally {
     if (timer !== null) clearTimeout(timer)
     req.socket?.off?.('close', onClose)
@@ -504,6 +506,23 @@ export function attachServerGuards(server, {
   pending,
 }) {
   const peers = new Map()
+  const socketPeers = new Map()
+  function releaseSocket(socket) {
+    if (!socketPeers.has(socket)) return
+    const peer = socketPeers.get(socket)
+    socketPeers.delete(socket)
+    sockets.delete(socket)
+    const remaining = (peers.get(peer) ?? 1) - 1
+    if (remaining > 0) peers.set(peer, remaining)
+    else peers.delete(peer)
+  }
+  function dropSockets(predicate = () => true) {
+    for (const [socket, peer] of [...socketPeers.entries()]) {
+      if (!predicate(socket, peer)) continue
+      releaseSocket(socket)
+      socket.destroy()
+    }
+  }
   server.prependListener('connection', socket => {
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
@@ -512,12 +531,10 @@ export function attachServerGuards(server, {
       return
     }
     sockets.add(socket)
+    socketPeers.set(socket, peer)
     peers.set(peer, count + 1)
     socket.once('close', () => {
-      sockets.delete(socket)
-      const remaining = (peers.get(peer) ?? 1) - 1
-      if (remaining > 0) peers.set(peer, remaining)
-      else peers.delete(peer)
+      releaseSocket(socket)
     })
   })
   server.setTimeout(socketIdle, socket => {
@@ -539,6 +556,7 @@ export function attachServerGuards(server, {
     }
     socket.end(`HTTP/1.1 ${status}\r\n${fields}Connection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy())
   })
+  return { dropSockets }
 }
 
 export function createGuestServer({

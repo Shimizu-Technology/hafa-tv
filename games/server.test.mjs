@@ -3,6 +3,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,7 +16,8 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { createConnection } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connect as connectTLS } from 'node:tls'
 import { promisify } from 'node:util'
@@ -1160,4 +1162,73 @@ test('network watcher ignores missing readings and single blips, stopping only o
   }
   assert.equal(changedCalls, 1)
   assert.ok(events.includes('gamesAddressChanged'))
+})
+
+test('party mode starts cleanly with only games/ and lan-tls.mjs (without choice.mjs or destination.mjs)', { timeout: 10_000 }, async t => {
+  const repoGamesDir = dirname(fileURLToPath(import.meta.url))
+  const repoRoot = dirname(repoGamesDir)
+  const isolated = join(root, `party-only-${++fixtureSeq}`)
+  mkdirSync(isolated, { recursive: true })
+  cpSync(join(repoRoot, 'lan-tls.mjs'), join(isolated, 'lan-tls.mjs'))
+  cpSync(repoGamesDir, join(isolated, 'games'), { recursive: true })
+  assert.equal(existsSync(join(isolated, 'choice.mjs')), false)
+  assert.equal(existsSync(join(isolated, 'destination.mjs')), false)
+
+  const isolatedServerUrl = pathToFileURL(join(isolated, 'games', 'server.mjs')).href
+  const runner = `
+    import { startGames } from ${JSON.stringify(isolatedServerUrl)};
+    const games = await startGames(${JSON.stringify(baseConfig())}, {
+      allowedPeer: peer => peer === '127.0.0.1',
+      watchIntervalMs: 0,
+    });
+    process.once('SIGTERM', () => void games.close());
+    process.stdout.write(JSON.stringify({ guestPort: games.guestPort, partyPort: games.partyPort, origin: games.origin }) + '\\n');
+  `
+  const child = spawn(process.execPath, ['--input-type=module', '-e', runner], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const exited = once(child, 'exit')
+  let stderr = ''
+  child.stderr.on('data', c => { stderr += c.toString('utf8') })
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  })
+
+  const [stdoutLine] = await Promise.race([
+    once(child.stdout, 'data'),
+    exited.then(([code]) => { throw new Error(`isolated party server exited early (${code}): ${stderr}`) }),
+  ])
+  const info = JSON.parse(String(stdoutLine).trim())
+  assert.ok(info.guestPort > 0 && info.partyPort > 0)
+
+  const guest = makeHttpsClient(info.guestPort, info.origin)
+  const sess = await guest.send('/api/session', { method: 'POST' })
+  assert.equal(sess.status, 200)
+  assert.equal(sess.data.status, 'unjoined')
+
+  const partyPage = await new Promise((resolve, reject) => {
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port: info.partyPort,
+      path: '/',
+      method: 'GET',
+      headers: { Host: `127.0.0.1:${info.partyPort}` },
+    }, res => {
+      const parts = []
+      res.on('data', c => parts.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(parts).toString('utf8') }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+  assert.equal(partyPage.status, 200)
+  assert.match(partyPage.text, /screen\.js/)
+
+  child.kill('SIGTERM')
+  const [exitCode] = await Promise.race([
+    exited,
+    delay(2_000).then(() => { throw new Error('isolated party server did not exit on SIGTERM') }),
+  ])
+  assert.equal(exitCode, 0)
 })
