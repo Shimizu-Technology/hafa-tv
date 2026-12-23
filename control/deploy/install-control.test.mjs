@@ -247,6 +247,25 @@ describe('staging', base, () => {
     assert.ok(mac.listening())
     assert.match((await works(mac, 'stage')).text, /Published photos: 3/)
     assert.ok(!existsSync(mac.path('Library/Application Support/HafaControl-staging')))
+
+    // The published set is still right, so only the import's own report can tell.
+    mac.write(join(mac.hiddenPhotos, 'z.jpg'), 'damaged', 0o600)
+    mac.sweep()
+    await fails(mac, 'stage', /z\.jpg damaged[^]*The import isn't complete/)
+  })
+
+  test('imports nothing when a photo is added during the copy', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    const answer = mac.answer
+    mac.answer = function (fields) {
+      if (fields[2] === 'tar' && fields.includes('-cf')) this.write(join(this.photos, 'late.jpg'), 'photo late', 0o600)
+      return answer.call(this, fields)
+    }
+    await fails(mac, 'stage', /photos changed while they were being copied/)
+    assert.equal(mac.library.size, 0)
+    mac.answer = answer
+    assert.match((await works(mac, 'stage')).text, /Published photos: 4/)
   })
 
   test('refuses a published set that is wrong or has photos from an earlier try', async t => {
