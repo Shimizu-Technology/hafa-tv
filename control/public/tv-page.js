@@ -11,6 +11,7 @@ const TV_SWITCH_CUTOFF_MS = 2_000
 const TV_POLL_MS = 1_000
 const BUTTON_STILL_MS = 600
 const TV_MESSAGE_TTL_MS = 8_000
+const TV_PAUSE_COOLDOWN_MS = 1_000
 
 const EXPIRY_OPTIONS = [
   ['1h', '1 hour'],
@@ -303,21 +304,25 @@ function createButtonGuard({ main, onObserve } = {}) {
     return !el.disabled && ariaDisabled !== 'true'
   }
 
-  function isInDialog(el) {
-    if (typeof el.closest === 'function') return Boolean(el.closest('dialog'))
+  function closestDialog(el) {
+    if (typeof el.closest === 'function') return el.closest('dialog')
     for (let cur = el; cur; cur = cur.parentElement) {
-      if (cur.tag === 'dialog' || cur.tagName === 'DIALOG') return true
+      if (cur.tag === 'dialog' || cur.tagName === 'DIALOG') return cur
     }
-    return false
+    return null
   }
 
   function readPos(el) {
     if (typeof el.getBoundingClientRect !== 'function') return null
     const rect = el.getBoundingClientRect()
     if (!rect) return null
-    const inDialog = isInDialog(el)
-    const sx = inDialog ? 0 : (typeof window !== 'undefined' && typeof window.scrollX === 'number' ? window.scrollX : 0)
-    const sy = inDialog ? 0 : (typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0)
+    const dlg = closestDialog(el)
+    const sx = dlg
+      ? (typeof dlg.scrollLeft === 'number' ? dlg.scrollLeft : 0)
+      : (typeof window !== 'undefined' && typeof window.scrollX === 'number' ? window.scrollX : 0)
+    const sy = dlg
+      ? (typeof dlg.scrollTop === 'number' ? dlg.scrollTop : 0)
+      : (typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0)
     return { left: Math.round(rect.left + sx), top: Math.round(rect.top + sy) }
   }
 
@@ -356,9 +361,13 @@ function createButtonGuard({ main, onObserve } = {}) {
 
   function resetAll(now = performance.now()) {
     pressGen += 1
-    activePress = pointerHeld > 0
-      ? { control: null, allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
-      : null
+    if (pointerHeld > 0) {
+      activePress = { control: null, kind: 'pointer', allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
+    } else if (activePress?.kind === 'key') {
+      activePress = { control: activePress.control, kind: 'key', key: activePress.key, allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
+    } else {
+      activePress = null
+    }
     allowedSubmit = null
     for (const [el, rec] of records) {
       syncRecord(el, rec, now)
@@ -381,6 +390,7 @@ function createButtonGuard({ main, onObserve } = {}) {
       const rec = records.get(el)
       activePress = {
         control: el,
+        kind: 'pointer',
         allowed: isReady(el, now),
         startedAt: now,
         meaning: rec.meaning,
@@ -388,7 +398,7 @@ function createButtonGuard({ main, onObserve } = {}) {
         generation: pressGen
       }
     } else {
-      activePress = { control: null, allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
+      activePress = { control: null, kind: 'pointer', allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
     }
   }
 
@@ -400,7 +410,7 @@ function createButtonGuard({ main, onObserve } = {}) {
 
   function cancelPress() {
     pointerHeld = 0
-    activePress = { control: null, allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
+    activePress = { control: null, kind: 'pointer', allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
   }
 
   function startKeyPress(el, event) {
@@ -410,7 +420,9 @@ function createButtonGuard({ main, onObserve } = {}) {
     const now = performance.now()
     if (event.repeat) {
       event.preventDefault?.()
-      activePress = { control: null, allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
+      if (event.key === 'Enter') {
+        activePress = { control: el, kind: 'key', key: 'Enter', allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
+      }
       return
     }
     syncAll(now)
@@ -420,12 +432,20 @@ function createButtonGuard({ main, onObserve } = {}) {
       if (!allowed) event.preventDefault?.()
       activePress = {
         control: el,
+        kind: 'key',
+        key: event.key,
         allowed,
         startedAt: now,
         meaning: rec.meaning,
         pos: rec.pos,
         generation: pressGen
       }
+    }
+  }
+
+  function endKeyPress(event) {
+    if (event?.key === 'Enter' && activePress?.kind === 'key' && activePress.key === 'Enter' && !activePress.allowed) {
+      activePress = null
     }
   }
 
@@ -439,16 +459,18 @@ function createButtonGuard({ main, onObserve } = {}) {
     const targetBtn = event?.target?.closest?.('button') ?? null
     if (targetBtn && records.has(targetBtn)) {
       startKeyPress(targetBtn, event)
-    } else if (event?.repeat && (event.key === 'Enter' || event.key === ' ')) {
-      activePress = { control: null, allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
+    } else if (event?.repeat && event.key === 'Enter') {
+      activePress = { control: null, kind: 'key', key: 'Enter', allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
     }
   }
+  const onBodyKeyUp = event => endKeyPress(event)
   const onResize = () => syncAll(performance.now())
 
   document.body?.addEventListener?.('pointerdown', onBodyPointerDown, true)
   document.body?.addEventListener?.('pointerup', onBodyPointerUp, true)
   document.body?.addEventListener?.('pointercancel', onBodyPointerCancel, true)
   document.body?.addEventListener?.('keydown', onBodyKeyDown, true)
+  document.body?.addEventListener?.('keyup', onBodyKeyUp, true)
   window?.addEventListener?.('resize', onResize)
   if (typeof ResizeObserver === 'function' && main) {
     resizeObserver = new ResizeObserver(() => {
@@ -479,12 +501,15 @@ function createButtonGuard({ main, onObserve } = {}) {
       el.addEventListener('pointerup', event => endPointerPress(event))
       el.addEventListener('pointercancel', () => cancelPress())
       el.addEventListener('keydown', event => startKeyPress(el, event))
+      el.addEventListener('keyup', event => endKeyPress(event))
       el.addEventListener('click', event => {
         pointerHeld = 0
         const clickNow = performance.now()
         syncAll(clickNow)
         const currentRec = records.get(el)
-        const press = activePress
+        const press = event?.detail === 0 && (activePress?.control !== el || activePress?.kind === 'pointer')
+          ? null
+          : activePress
         activePress = null
         let allowed = false
         if (press) {
@@ -537,6 +562,7 @@ function createButtonGuard({ main, onObserve } = {}) {
       document.body?.removeEventListener?.('pointerup', onBodyPointerUp, true)
       document.body?.removeEventListener?.('pointercancel', onBodyPointerCancel, true)
       document.body?.removeEventListener?.('keydown', onBodyKeyDown, true)
+      document.body?.removeEventListener?.('keyup', onBodyKeyUp, true)
       window?.removeEventListener?.('resize', onResize)
       records.clear()
       activePress = null
@@ -602,6 +628,8 @@ export function tvScreen({
       sending: false,
       reconciling: false,
       busyPause: false,
+      pauseCooldownUntil: 0,
+      pauseCooldownTimer: null,
       question: null,
       questionTimer: null,
       tracked: null,
@@ -626,6 +654,34 @@ export function tvScreen({
     if (key) control.dataset.control = key
     guard.register(control, { key, onActivate })
     return control
+  }
+
+  function clearPauseCooldownTimer() {
+    clearTimeout(view.tv.pauseCooldownTimer)
+    view.tv.pauseCooldownTimer = null
+  }
+
+  function isPauseButtonsDisabled(now = performance.now()) {
+    return view.tv.busyPause || view.tv.pauseCooldownUntil > now
+  }
+
+  function startPauseCooldown() {
+    clearPauseCooldownTimer()
+    view.tv.pauseCooldownUntil = performance.now() + TV_PAUSE_COOLDOWN_MS
+    if (!view.active) return
+    const arm = delayMs => {
+      view.tv.pauseCooldownTimer = setTimeout(() => {
+        view.tv.pauseCooldownTimer = null
+        if (!view.active) return
+        const remaining = view.tv.pauseCooldownUntil - performance.now()
+        if (remaining > 0) {
+          arm(Math.ceil(remaining))
+          return
+        }
+        renderTvPanel()
+      }, delayMs)
+    }
+    arm(TV_PAUSE_COOLDOWN_MS)
   }
 
   function clearMessageTimer() {
@@ -873,6 +929,7 @@ export function tvScreen({
 
   function unmountPauseSection() {
     if (!pauseSection) return
+    clearPauseCooldownTimer()
     const hadFocus = pauseSection.contains(document.activeElement)
     for (const control of pauseButtons.values()) guard.unregister(control)
     guard.unregister(resumeButton)
@@ -1244,7 +1301,16 @@ export function tvScreen({
     }
 
     openModal?.(opener, contentBox, {
-      focus: () => cancelBtn.focus(),
+      focus: () => {
+        cancelBtn.focus({ preventScroll: true })
+        const dlg = contentBox.closest?.('dialog') ??
+          ((contentBox.parentElement?.tag === 'dialog' || contentBox.parentElement?.tagName === 'DIALOG')
+            ? contentBox.parentElement : null)
+        if (dlg) {
+          dlg.scrollTop = 0
+          dlg.scrollLeft = 0
+        }
+      },
       discard: () => {
         if (view.tv.question === questionState) {
           discardQuestion({ closeDialog: false })
@@ -1351,7 +1417,7 @@ export function tvScreen({
         view.tv.serverDown = false
         view.tv.serverAnswerSeq = ++view.tv.eventSeq
         view.tv.tracked = null
-        setSelfMessage({ text: 'That question ran out. Nothing was sent.', tone: 'error', claim: { kind: 'transient' } })
+        setSelfMessage({ text: 'That question is no longer open. Nothing was sent.', tone: 'error', claim: { kind: 'transient' } })
         guard.resetAll()
         renderTvPanel()
         return
@@ -1475,22 +1541,15 @@ export function tvScreen({
           ? 'The TV is busy. Try again in a few seconds.'
           : error.message === 'slow-down'
             ? 'Wait a minute and try again.'
-            : error.message === 'tv-unavailable'
-              ? TV_UNAVAILABLE_TEXT
-              : "Couldn't send it. Nothing was sent."
-      const claim = error.status === undefined
-        ? { kind: 'server-down' }
-        : error.message === 'tv-unavailable'
-          ? { kind: 'tv-unavailable' }
-          : { kind: 'transient' }
-      setSelfMessage({ text, tone: 'error', claim })
+            : "Couldn't send it. Nothing was sent."
+      setSelfMessage({ text, tone: 'error', claim: { kind: 'transient' } })
       guard.resetAll()
       renderTvPanel()
     }
   }
 
   async function requestPause(minutes) {
-    if (!view.active || view.tv.busyPause || viewer.role !== 'owner') return
+    if (!view.active || isPauseButtonsDisabled() || viewer.role !== 'owner') return
     const sentAt = performance.now()
     invalidateTvPolls()
     view.tv.busyPause = true
@@ -1542,6 +1601,7 @@ export function tvScreen({
     } finally {
       view.tv.busyPause = false
       if (view.active) {
+        startPauseCooldown()
         guard.resetAll()
         renderTvPanel()
       }
@@ -1549,7 +1609,7 @@ export function tvScreen({
   }
 
   async function requestResume() {
-    if (!view.active || view.tv.busyPause || viewer.role !== 'owner') return
+    if (!view.active || isPauseButtonsDisabled() || viewer.role !== 'owner') return
     invalidateTvPolls()
     view.tv.busyPause = true
     setPauseMessage('')
@@ -1594,6 +1654,7 @@ export function tvScreen({
     } finally {
       view.tv.busyPause = false
       if (view.active) {
+        startPauseCooldown()
         guard.resetAll()
         renderTvPanel()
       }
@@ -1685,6 +1746,12 @@ export function tvScreen({
       return
     }
     if (!live) {
+      if (view.tv.tracked && !view.tv.tracked.settled) {
+        view.tv.tracked.sawUnavailable = true
+      }
+      if (view.tv.message?.inProgress && !view.tv.asking && view.tv.message.text !== 'Checking what happened…') {
+        view.tv.message.text = 'Checking what happened…'
+      }
       setTextIfChanged(tvStatusText, (view.tv.serverDown || view.offline) ? TV_SERVER_DOWN_TEXT : TV_UNAVAILABLE_TEXT)
       tvStatusCard.classList.toggle('tv-empty', true)
       setTextIfChanged(tvPauseStatus, '')
@@ -1775,14 +1842,15 @@ export function tvScreen({
 
     if (viewer.role === 'owner') {
       mountPauseSection()
+      const pauseDisabled = isPauseButtonsDisabled()
       for (const control of pauseButtons.values()) {
-        setAriaDisabled(control, view.tv.busyPause)
+        setAriaDisabled(control, pauseDisabled)
       }
       if (!(pauseLeft > 0) && document.activeElement === resumeButton) {
         pauseButtons.get(PAUSE_OPTIONS[0][0])?.focus({ preventScroll: true })
       }
       resumeButton.hidden = !(pauseLeft > 0)
-      setAriaDisabled(resumeButton, view.tv.busyPause)
+      setAriaDisabled(resumeButton, pauseDisabled)
       setTextIfChanged(pauseErrorLine, view.tv.pauseMessage?.text ?? '')
     } else {
       unmountPauseSection()
@@ -2238,6 +2306,7 @@ export function tvScreen({
       view.active = false
       clearTimeout(view.timer)
       clearTimeout(view.tv.timer)
+      clearPauseCooldownTimer()
       clearMessageTimer()
       discardQuestion({ closeDialog: false, fromHistory: true })
       guard.stop()
