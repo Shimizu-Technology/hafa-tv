@@ -44,6 +44,12 @@ function page(path, respond, storage = new Map(), env = {}) {
     constructor(tag, text = '') {
       this.tag = tag
       this.text = text
+      // Every element in one place would hide the review page's photo behind its own buttons.
+      if (location.pathname === '/tv') {
+        this.getBoundingClientRect = () => this._rect
+          ? { ...this._rect }
+          : { left: 10, top: 10 - scrollY, width: 100, height: 48 }
+      }
     }
     children = []
     dataset = {}
@@ -63,10 +69,6 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.textWrites = (this.textWrites ?? 0) + 1
       this.text = text
       this.replaceChildren()
-    }
-    getBoundingClientRect() {
-      if (this._rect) return { ...this._rect }
-      return { left: 10, top: 10 - scrollY, width: 100, height: 48 }
     }
     append(...children) {
       for (const child of children) {
