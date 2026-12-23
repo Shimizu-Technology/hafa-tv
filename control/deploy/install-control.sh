@@ -681,6 +681,23 @@ step_switch() {
 
 certainty() { if [ -e "$UNFINISHED" ]; then echo probably; else echo surely; fi; }
 
+sig() { # ACCOUNT DIR FIND-ARGS...
+  # shellcheck disable=SC2016
+  as "$1" /bin/bash -c 'set -euo pipefail; cd "$1"; shift; find . ${1+"$@"} -type f -exec shasum -a 256 {} + | LC_ALL=C sort' sig "${@:2}"
+}
+
+same_release() {
+  local m=(-maxdepth 1 \( -name '*.mjs' -o -name '*.cjs' -o -name '*.html' \) ! -name '.*' ! -name '*.test.mjs' ! -name '*.fixture.mjs') top
+  top=$(sig root "$RELEASE" "${m[@]}") &&
+    tv cmp -s "$RELEASE/bin/hafa-tv-home" "$TV_LIB/hafa-tv-home" &&
+    cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" &&
+    cmp -s "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE/$CONTROL_JOB.plist.tmpl" &&
+    [ "$top" = "$(sig "$TV_USER" "$TV_LIB/assets")" ] &&
+    [ "$top" = "$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name "$CONTROL_JOB.plist.tmpl")" ] &&
+    [ "$(sig root "$RELEASE/control" "${m[@]}")" = "$(sig root "$CODE/control" -maxdepth 1)" ] &&
+    [ "$(sig root "$RELEASE/control/public")" = "$(sig root "$CODE/control/public")" ]
+}
+
 step_update() {
   local mode
   mend root "$CODE"
@@ -690,6 +707,11 @@ step_update() {
   mode=$(control_mode)
   switched || die "Run 'switch' before the first update."
   own_photo_folder
+  if [ ! -e "$UNFINISHED" ] && same_release; then
+    tv_listening && control_answers "$mode" || die "Both services already have this release, but one isn't answering. Run 'rollback'."
+    echo "Both services already run this release. Nothing changed."
+    return
+  fi
   tv_free "$(certainty)"
   build_tv
   build_code

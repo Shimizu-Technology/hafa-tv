@@ -57,10 +57,10 @@ describe('the installer, end to end', base, () => {
       await works(mac, step)
       const after = mac.picture()
       await works(mac, step)
-      // A second update keeps the version it just replaced, which is the same release.
-      if (step !== 'update') assert.equal(mac.picture(), after, step + ' twice')
+      assert.equal(mac.picture(), after, step + ' twice')
       if (step === 'switch') check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
       if (step === 'update') check(mac, { tv: 'two', control: 'two', shown: ['a', 'b', 'c'] })
+      if (step === 'rollback') check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
     }
   })
 
@@ -450,6 +450,25 @@ describe('going back', base, () => {
     mac.app = 'native'
     mac.settle()
     await fails(mac, 'update', /Someone may be watching/)
+  })
+
+  test('a second update with the same release changes nothing and keeps the backup', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.release('two')
+    await works(mac, 'update')
+    const second = await works(mac, 'update')
+    assert.match(second.text, /already run this release/)
+    assert.equal(second.changes, 0)
+    await works(mac, 'rollback')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+    // Changing a single file on either side still runs the update.
+    await works(mac, 'update')
+    mac.write(join(mac.source, 'control/public/index.html'), 'two-b')
+    mac.sweep()
+    const third = await works(mac, 'update')
+    assert.doesNotMatch(third.text, /already run this release/)
+    assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), 'two-b')
   })
 
   test('the network step needs a certificate and a switched TV service', async t => {
