@@ -7,6 +7,7 @@ public actor PairingCoordinator {
     private let store: any PairingStore
     private let launcher: FixedLauncher?
     private let nativeApps: VerifiedNativeAppRegistry?
+    private let gate: TurnGate?
     private var channel: (any PairingChannel)?
     private var selected: Target?
     private var connected = false
@@ -42,17 +43,19 @@ public actor PairingCoordinator {
         }
     }
 
-    public init() { store = MacKeychain(); launcher = nil; nativeApps = nil }
-    public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher; nativeApps = nil }
-    package init(launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry) {
+    public init() { store = MacKeychain(); launcher = nil; nativeApps = nil; gate = nil }
+    public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher; nativeApps = nil; gate = nil }
+    package init(launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry, gate: TurnGate? = nil) {
         store = MacKeychain()
         self.launcher = launcher
         self.nativeApps = nativeApps
+        self.gate = gate
     }
-    init(store: any PairingStore, launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry? = nil) {
+    init(store: any PairingStore, launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry? = nil, gate: TurnGate? = nil) {
         self.store = store
         self.launcher = launcher
         self.nativeApps = nativeApps
+        self.gate = gate
     }
 
     private func check() throws {
@@ -190,6 +193,14 @@ public actor PairingCoordinator {
         guard connected, let peer = channel, let bound = self.selected else { return .notSent(.unconfirmed) }
         guard bound == selected else { return .notSent(.reconfirmDevice) }
         guard !Task.isCancelled else { return .notSent(.cancelled) }
+        if let gate {
+            guard window.belongs(to: gate.gateID), await gate.accepts(window) else {
+                return .notSent(.unavailable)
+            }
+            guard !closing, !working else { return .notSent(.busy) }
+            guard connected, channel === peer, self.selected == bound else { return .notSent(.unconfirmed) }
+            guard !Task.isCancelled else { return .notSent(.cancelled) }
+        }
         let send: () async -> LauncherDispatch
         switch destination {
         case .home:
