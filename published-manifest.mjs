@@ -12,6 +12,11 @@ export const MAX_MANIFEST_BYTES = 64 * 1024
 export const MAX_PHOTO_BYTES = 4 * 1024 * 1024
 export const MAX_NOW_BYTES = 4096
 export const MAX_PHOTOS = homePage.MAX_PHOTOS
+export const DEFAULT_SECONDS = 8
+export const MIN_SECONDS = 5
+export const MAX_SECONDS = 60
+export const MAX_MESSAGE_LENGTH = 120
+export const MAX_MESSAGE_AHEAD_MS = 8 * 24 * 60 * 60 * 1000
 export const SHARED_DIR_MODE = 0o750
 export const SHARED_FILE_MODE = 0o640
 
@@ -19,6 +24,8 @@ export const PHOTO_ID = /^[0-9a-f]{32}$/
 export const SET_ID = /^[0-9a-f]{64}$/
 
 const utf8 = new TextDecoder('utf-8', { fatal: true })
+// Refuse C0 controls other than CR/LF, DEL/C1 controls, and Unicode text-direction overrides/marks.
+const FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 
 export function isPhotoId(value) {
   return typeof value === 'string' && PHOTO_ID.test(value)
@@ -26,6 +33,34 @@ export function isPhotoId(value) {
 
 export function isSetId(value) {
   return typeof value === 'string' && SET_ID.test(value)
+}
+
+export function isValidSeconds(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= MIN_SECONDS && value <= MAX_SECONDS
+}
+
+// Trim, collapse line breaks and runs of spaces to one space, normalize to NFC,
+// refuse other control characters and text-direction overrides, and require 1..120 code points.
+export function normalizeMessageText(raw) {
+  if (typeof raw !== 'string') return null
+  if (FORBIDDEN_MESSAGE_CHARS.test(raw)) return null
+  const normalized = raw
+    .replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .replace(/ +/g, ' ')
+    .trim()
+    .normalize('NFC')
+  if (FORBIDDEN_MESSAGE_CHARS.test(normalized)) return null
+  const count = [...normalized].length
+  if (count < 1 || count > MAX_MESSAGE_LENGTH) return null
+  return normalized
+}
+
+function parseManifestMessage(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const text = normalizeMessageText(raw.text)
+  if (text === null) return null
+  if (typeof raw.until !== 'number' || !Number.isSafeInteger(raw.until) || raw.until < 0) return null
+  return Object.freeze({ text, until: raw.until })
 }
 
 // Everyone identifies a published set by the SHA-256 of its manifest bytes, not by revision.
@@ -36,8 +71,21 @@ export function manifestSetId(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+// Identify the ordered photo list alone so speed or message changes do not rotate the photo key.
+export function manifestPhotosId(photos) {
+  if (!Array.isArray(photos) || photos.length > MAX_PHOTOS) {
+    throw new RangeError('Manifest photos must be an array of at most ' + MAX_PHOTOS + ' IDs')
+  }
+  const seen = new Set()
+  for (const id of photos) {
+    if (!isPhotoId(id) || seen.has(id)) throw new TypeError('Manifest photo IDs must be unique 32-hex strings')
+    seen.add(id)
+  }
+  return createHash('sha256').update(JSON.stringify(photos)).digest('hex')
+}
+
 // Parse and validate manifest bytes. Unknown fields are ignored so later phases can extend it.
-// Returns null for any malformed, oversized or invalid manifest.
+// A bad speed or message never costs the photos. Returns null for any malformed, oversized or invalid manifest.
 export function parseManifest(bytes) {
   if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array)) return null
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_MANIFEST_BYTES) return null
@@ -58,16 +106,21 @@ export function parseManifest(bytes) {
     seen.add(id)
     photos.push(id)
   }
+  const seconds = isValidSeconds(parsed.seconds) ? parsed.seconds : DEFAULT_SECONDS
+  const message = parseManifestMessage(parsed.message)
   return Object.freeze({
     v: MANIFEST_VERSION,
     revision: parsed.revision,
     photos: Object.freeze(photos),
-    setId: manifestSetId(bytes)
+    seconds,
+    message,
+    setId: manifestSetId(bytes),
+    photosId: manifestPhotosId(photos)
   })
 }
 
 // Serialize a valid manifest to UTF-8 JSON bytes.
-export function serializeManifest({ revision, photos }) {
+export function serializeManifest({ revision, photos, seconds, message }) {
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
     throw new TypeError('Manifest revision must be a non-negative safe integer')
   }
@@ -81,7 +134,21 @@ export function serializeManifest({ revision, photos }) {
     seen.add(id)
     list.push(id)
   }
-  const bytes = Buffer.from(JSON.stringify({ v: MANIFEST_VERSION, revision, photos: list }), 'utf8')
+  const payload = { v: MANIFEST_VERSION, revision, photos: list }
+  if (seconds !== undefined) {
+    if (!isValidSeconds(seconds)) {
+      throw new RangeError('Manifest seconds must be an integer from ' + MIN_SECONDS + ' to ' + MAX_SECONDS)
+    }
+    payload.seconds = seconds
+  }
+  if (message !== undefined && message !== null) {
+    const parsedMessage = parseManifestMessage(message)
+    if (!parsedMessage) {
+      throw new TypeError('Manifest message must have valid text (1-120 code points) and epoch ms until')
+    }
+    payload.message = { text: parsedMessage.text, until: parsedMessage.until }
+  }
+  const bytes = Buffer.from(JSON.stringify(payload), 'utf8')
   if (bytes.byteLength > MAX_MANIFEST_BYTES) throw new RangeError('Manifest exceeds size limit')
   return bytes
 }
