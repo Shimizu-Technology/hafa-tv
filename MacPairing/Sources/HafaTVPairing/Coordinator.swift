@@ -194,7 +194,7 @@ public actor PairingCoordinator {
         guard bound == selected else { return .notSent(.reconfirmDevice) }
         guard !Task.isCancelled else { return .notSent(.cancelled) }
         if let gate {
-            guard window.belongs(to: gate.gateID), await gate.accepts(window) else {
+            guard await gate.accepts(window) else {
                 return .notSent(.unavailable)
             }
             guard !closing, !working else { return .notSent(.busy) }

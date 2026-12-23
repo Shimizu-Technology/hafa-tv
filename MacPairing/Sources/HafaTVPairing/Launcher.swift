@@ -79,13 +79,6 @@ public enum LauncherDispatch: Equatable, Sendable {
     }
 }
 
-/// Unforgeable binding connecting a `LaunchWindow` to the `TurnGate` and turn that issued it.
-struct TurnPassBinding: Equatable, Sendable {
-    let gateID: UUID
-    let turnNumber: UInt64
-    let turnID: String
-}
-
 /// One original operator deadline, shared across actor hops and storage work.
 /// Stop and the final transport claim compete under the same lock. Once claimed,
 /// a cancellation cannot be used as evidence that the request was never sent.
@@ -93,8 +86,6 @@ package final class LaunchWindow: @unchecked Sendable {
     private let lock = NSLock()
     private let deadline: ContinuousClock.Instant
     private let now: @Sendable () -> ContinuousClock.Instant
-    let binding: TurnPassBinding?
-    private let onClaim: (@Sendable (ContinuousClock.Instant) -> Void)?
     private var claimed = false
     private var claimedAt: ContinuousClock.Instant?
     private var cancelled = false
@@ -102,21 +93,15 @@ package final class LaunchWindow: @unchecked Sendable {
     package init(deadline: ContinuousClock.Instant) {
         self.deadline = deadline
         self.now = { ContinuousClock.now }
-        self.binding = nil
-        self.onClaim = nil
     }
 
     init(
-        binding: TurnPassBinding,
         readingArrivedAt: ContinuousClock.Instant,
         turnDeadline: ContinuousClock.Instant,
-        now: @escaping @Sendable () -> ContinuousClock.Instant,
-        onClaim: (@Sendable (ContinuousClock.Instant) -> Void)? = nil
+        now: @escaping @Sendable () -> ContinuousClock.Instant
     ) {
         self.deadline = min(readingArrivedAt + TurnLimits.readingFreshness, turnDeadline)
         self.now = now
-        self.binding = binding
-        self.onClaim = onClaim
     }
 
     package var wasClaimed: Bool {
@@ -127,14 +112,6 @@ package final class LaunchWindow: @unchecked Sendable {
         lock.withLock { claimedAt }
     }
 
-    var isUsableForBinding: Bool {
-        lock.withLock { !claimed && !cancelled }
-    }
-
-    func belongs(to gateID: UUID) -> Bool {
-        binding?.gateID == gateID && isUsableForBinding
-    }
-
     package func cancelBeforeSend() -> Bool {
         lock.withLock {
             cancelled = true
@@ -143,16 +120,13 @@ package final class LaunchWindow: @unchecked Sendable {
     }
 
     func claim() -> Bool {
-        let claimTime: ContinuousClock.Instant? = lock.withLock {
+        lock.withLock {
             let current = now()
-            guard !cancelled, !claimed, !Task.isCancelled, current < deadline else { return nil }
+            guard !cancelled, !claimed, !Task.isCancelled, current < deadline else { return false }
             claimed = true
             claimedAt = current
-            return current
+            return true
         }
-        guard let claimTime else { return false }
-        onClaim?(claimTime)
-        return true
     }
 }
 
