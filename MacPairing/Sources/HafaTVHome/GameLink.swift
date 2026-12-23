@@ -221,6 +221,16 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
 
     var boundMode: mode_t? { lock.withLock { boundSocketMode } }
 
+    var clientNoSigPipe: Bool? {
+        lock.withLock {
+            guard clientFD >= 0 else { return nil }
+            var value: Int32 = 0
+            var len = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &value, &len) == 0 else { return nil }
+            return value != 0
+        }
+    }
+
     var isReady: Bool {
         lock.withLock { started && !stopping && !stopped && !dropClient && clientFD >= 0 }
     }
@@ -503,8 +513,7 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
         defer { if closeListenOnError { close(listenFD) } }
 
         guard Self.setCloseOnExec(listenFD),
-              Self.setNonBlocking(listenFD),
-              Self.disableSigPipe(listenFD) else {
+              Self.setNonBlocking(listenFD) else {
             throw GameLinkError.systemFailure
         }
 

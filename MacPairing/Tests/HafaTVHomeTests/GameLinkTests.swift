@@ -217,6 +217,8 @@ private struct SocketSandbox {
     let dir: URL
     let socketPath: String
     let gid: gid_t
+    let dirDev: dev_t
+    let dirIno: ino_t
 
     init() throws {
         let fm = FileManager.default
@@ -243,6 +245,8 @@ private struct SocketSandbox {
         self.dir = dirURL
         self.socketPath = dirURL.appendingPathComponent("games.sock").path
         self.gid = st.st_gid
+        self.dirDev = st.st_dev
+        self.dirIno = st.st_ino
     }
 
     func config(peerUID: uid_t = geteuid(), ownerUID: uid_t = geteuid(),
@@ -260,11 +264,46 @@ private struct SocketSandbox {
     }
 }
 
-private func countOpenFDs() -> Int {
+private func unixSocketPath(_ fd: Int32, peer: Bool) -> String? {
+    var addr = sockaddr_un()
+    var len = socklen_t(MemoryLayout<sockaddr_un>.size)
+    let rc = withUnsafeMutablePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+            peer ? Darwin.getpeername(fd, sa, &len) : Darwin.getsockname(fd, sa, &len)
+        }
+    }
+    guard rc == 0, addr.sun_family == sa_family_t(AF_UNIX) else { return nil }
+    return withUnsafeBytes(of: &addr.sun_path) { raw in
+        guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return nil }
+        let maxLen = raw.count
+        var count = 0
+        while count < maxLen && base[count] != 0 { count += 1 }
+        guard count > 0 else { return nil }
+        return String(decoding: raw.prefix(count), as: UTF8.self)
+    }
+}
+
+private func countSandboxFDs(for sandbox: SocketSandbox) -> Int {
+    var limit = rlimit()
+    let upper: Int32
+    if getrlimit(RLIMIT_NOFILE, &limit) == 0 {
+        upper = Int32(min(limit.rlim_cur, 4096))
+    } else {
+        upper = 2048
+    }
     var count = 0
-    for fd: Int32 in 0..<2048 {
-        if fcntl(fd, F_GETFD) != -1 {
+    for fd: Int32 in 0..<upper {
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { continue }
+        if st.st_dev == sandbox.dirDev && st.st_ino == sandbox.dirIno {
             count += 1
+            continue
+        }
+        if (st.st_mode & S_IFMT) == S_IFSOCK {
+            if unixSocketPath(fd, peer: false) == sandbox.socketPath ||
+               unixSocketPath(fd, peer: true) == sandbox.socketPath {
+                count += 1
+            }
         }
     }
     return count
@@ -955,7 +994,7 @@ private final class AttemptSequence: @unchecked Sendable {
 @Test(.timeLimit(.minutes(1))) func hundredAttemptsInARowLeakNoDescriptors() async throws {
     let sandbox = try SocketSandbox()
     defer { sandbox.cleanup() }
-    let baselineFDs = countOpenFDs()
+    #expect(countSandboxFDs(for: sandbox) == 0)
 
     let clock = TestClock()
     let link = GameLink(sandbox.config(), now: { clock.now })
@@ -968,7 +1007,8 @@ private final class AttemptSequence: @unchecked Sendable {
     #expect(await collector.event(at: eventIndex) == .ready)
     eventIndex += 1
 
-    let midRunStartFDs = countOpenFDs()
+    let midRunStartFDs = countSandboxFDs(for: sandbox)
+    #expect(midRunStartFDs == 4) // dirFD, listenFD, accepted clientFD, FakeGameServer fd
     for i in 0..<100 {
         // Reconnect every 25 attempts to exercise accept/close descriptor turnover too.
         if i > 0 && i % 25 == 0 {
@@ -1007,7 +1047,7 @@ private final class AttemptSequence: @unchecked Sendable {
         #expect(goneLine == Data("{\"type\":\"gone\",\"attempt\":\"\(attempt.rawValue)\"}\n".utf8))
     }
 
-    let midRunEndFDs = countOpenFDs()
+    let midRunEndFDs = countSandboxFDs(for: sandbox)
     #expect(midRunEndFDs == midRunStartFDs)
 
     server.close()
@@ -1015,7 +1055,112 @@ private final class AttemptSequence: @unchecked Sendable {
     link.stop()
     #expect(await collector.waitForEnd())
 
-    #expect(countOpenFDs() == baselineFDs)
+    #expect(countSandboxFDs(for: sandbox) == 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func lateShownOfOlderAttemptIgnoredAfterNewAttemptArmed() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let clock = TestClock()
+    let link = GameLink(sandbox.config(), now: { clock.now })
+    let collector = EventCollector(try link.start())
+    defer { link.stop() }
+
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    #expect(await collector.event(at: 0) == .ready)
+
+    let attempt1 = try #require(link.open(tv: "192.0.2.10"))
+    _ = try #require(server.readRawLine())
+    #expect(server.send("armed", attempt: attempt1))
+    #expect(await collector.event(at: 1) == .armed(attempt1))
+
+    // Replace attempt1 with attempt2 and arm attempt2.
+    let attempt2 = try #require(link.open(tv: "192.0.2.10"))
+    _ = try #require(server.readRawLine())
+    #expect(server.send("armed", attempt: attempt2))
+    #expect(await collector.event(at: 2) == .armed(attempt2))
+
+    // Late shown for the older attempt1 (while attempt2 is armed) must be ignored.
+    _ = clock.advance(by: .seconds(1))
+    #expect(server.send("shown", attempt: attempt1))
+    #expect(server.send("shown", attempt: fixedAttempt(0xee)))
+    try await Task.sleep(for: .milliseconds(30))
+    #expect(link.lastShown(for: attempt1) == nil)
+    #expect(link.lastShown(for: attempt2) == nil)
+    #expect(!link.matched(attempt2))
+    #expect(collector.snapshot.count == 3)
+
+    // Genuine shown for attempt2 arrives next and transitions it to shown.
+    let t2 = clock.advance(by: .seconds(1))
+    #expect(server.send("shown", attempt: attempt2))
+    #expect(await collector.event(at: 3) == .shown(attempt2, at: t2))
+    #expect(link.lastShown(for: attempt2) == t2)
+    #expect(link.matched(attempt2))
+    _ = try #require(server.readRawLine())
+
+    // Late shown for attempt1 after attempt2 is matched is also ignored.
+    _ = clock.advance(by: .seconds(1))
+    #expect(server.send("shown", attempt: attempt1))
+    let finishAt = clock.advance(by: .seconds(1))
+    #expect(server.send("finish", attempt: attempt2))
+    #expect(await collector.event(at: 4) == .finish(attempt2, at: finishAt))
+    #expect(link.lastShown(for: attempt2) == t2)
+}
+
+@Test func rejectsDirectoryWithExtendedACL() throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+
+    let addACL = Process()
+    addACL.executableURL = URL(fileURLWithPath: "/bin/chmod")
+    addACL.arguments = ["+a", "everyone allow list", sandbox.dir.path]
+    try addACL.run()
+    addACL.waitUntilExit()
+    try #require(addACL.terminationStatus == 0)
+
+    // Mode bits stay 0o750 so only the extended ACL differentiates the folder.
+    var st = stat()
+    #expect(lstat(sandbox.dir.path, &st) == 0)
+    #expect((st.st_mode & 0o7777) == 0o750)
+
+    #expect(throws: GameLinkError.unsafeDirectory) {
+        _ = try GameLink(sandbox.config()).start()
+    }
+
+    let removeACL = Process()
+    removeACL.executableURL = URL(fileURLWithPath: "/bin/chmod")
+    removeACL.arguments = ["-N", sandbox.dir.path]
+    try removeACL.run()
+    removeACL.waitUntilExit()
+    try #require(removeACL.terminationStatus == 0)
+
+    let link = GameLink(sandbox.config())
+    _ = try link.start()
+    link.stop()
+}
+
+@Test(.timeLimit(.minutes(1))) func acceptedSocketDisablesSigPipeAndHandlesClosedPeerWrite() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    let link = GameLink(sandbox.config())
+    let collector = EventCollector(try link.start())
+    defer { link.stop() }
+
+    let server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
+    #expect(await collector.event(at: 0) == .ready)
+    #expect(link.clientNoSigPipe == true)
+
+    // Close the peer and write immediately so write() may hit EPIPE without raising SIGPIPE.
+    server.close()
+    if let attempt = link.open(tv: "192.0.2.10") {
+        #expect(await collector.event(at: 1) == .ended(attempt))
+        #expect(await collector.event(at: 2) == .down)
+    } else {
+        #expect(await collector.event(at: 1) == .down)
+    }
+    #expect(!link.isReady)
 }
 
 @Test(.timeLimit(.minutes(1))) func stoppingReleasesLinkWithoutRetainCycle() async throws {
