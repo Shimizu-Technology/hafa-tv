@@ -990,4 +990,30 @@ test('tv.mjs drops state reads started before pause, resume, or go, and rejects 
     }
   })
   await assert.rejects(() => tvClient.go(askedNetflix.ticket.id, 'dev1'), { status: 503, message: 'tv-unavailable' })
+
+  // Terminal go outcome (e.g. opened) forces next readState to fetch fresh reading instead of serving pre-go reading.
+  sock.setHandler(null)
+  sock.state.reading = { on: 'hafaTV', app: null, age: 10 }
+  sock.state.live = true
+  sock.state.busy = false
+  sock.state.last = null
+  time += 1200
+  const preOpen = await tvClient.readState()
+  assert.equal(preOpen.state.reading.on, 'hafaTV')
+  const askedYt = await tvClient.ask('YouTube', 'dev1')
+  sock.setHandler(msg => {
+    if (msg.command === 'go') {
+      sock.state.reading = { on: 'app', app: 'YouTube', age: 5 }
+      sock.state.live = false
+      const result = { id: msg.ticket, what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 5 }
+      sock.state.last = result
+      return { result }
+    }
+  })
+  const openedYt = await tvClient.go(askedYt.ticket.id, 'dev1')
+  assert.equal(openedYt.result.outcome, 'opened')
+  sock.setHandler(null)
+  const postOpen = await tvClient.readState()
+  assert.equal(postOpen.state.reading.on, 'app')
+  assert.equal(postOpen.state.reading.app, 'YouTube')
 })

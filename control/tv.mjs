@@ -530,12 +530,14 @@ export function createTvClient(config = {}, {
       )
       actionGen += 1
       if (cache && response.result) {
-        const busy = response.result.outcome === 'working' ? true : cache.state.busy
-        const pause = response.result.pauseEnded ? null : cache.state.pause
-        const last = ['working', 'opened', 'alreadyLive', 'throughHome', 'unconfirmed', 'changed', 'notSent'].includes(response.result.outcome)
-          ? response.result
-          : cache.state.last
-        cache = { ...cache, gen: actionGen, state: { ...cache.state, busy, pause, last } }
+        if (response.result.outcome === 'working') {
+          const pause = response.result.pauseEnded ? null : cache.state.pause
+          cache = { ...cache, gen: actionGen, state: { ...cache.state, busy: true, pause, last: response.result } }
+        } else {
+          // Reading may have changed (e.g. opened, throughHome, changed); force next readState to refresh.
+          const pause = response.result.pauseEnded ? null : cache.state.pause
+          cache = { ...cache, state: { ...cache.state, pause, last: response.result } }
+        }
       }
       return response
     },
