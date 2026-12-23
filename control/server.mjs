@@ -16,6 +16,7 @@ import { listenAdmin } from './socket.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
 import { readDecidedLists, reviewStore } from './review.mjs'
 import { settingsStore } from './settings.mjs'
+import { createTvClient } from './tv.mjs'
 import { photoUploads } from './uploads.mjs'
 
 const mode = stat => stat.mode & 0o7777
@@ -155,7 +156,7 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep,
-  reviewClock, reviewCheckpoint, immichLimits
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
@@ -165,7 +166,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, review, closing, reconciling, importing, keyChanging, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, review, tv, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -174,7 +175,7 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close()])
+      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close(), tv?.close()])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
@@ -353,6 +354,13 @@ export async function startControl(config, {
       isPublished: (active, time) => !reconciling && photos.isSettingsPublished(active, time)
     })
     const albums = albumStore(db, now, photos)
+    tv = createTvClient(config, { now, report, ...tvOptions })
+    const logTvEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
+    const tvStep = (action, check) => (data, identity) => {
+      const prepared = check(data, identity.id)
+      logTvEvent.run(identity.id, action, now())
+      return prepared
+    }
     uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
       convertPhoto, availableBytes, checkpoint: uploadCheckpoint
     }))
@@ -410,7 +418,12 @@ export async function startControl(config, {
       checkReview: review.checkNow,
       visibleReview: review.visible,
       readSettings: settings.readSettings, setSpeed: settings.setSpeed,
-      setMessage: settings.setMessage, clearMessage: settings.clearMessage
+      setMessage: settings.setMessage, clearMessage: settings.clearMessage,
+      prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
+      prepareTvReturn: tvStep('tv-return', tv.prepareReturn),
+      prepareTvGo: tvStep('tv-go', tv.prepareGo),
+      prepareTvPause: tvStep('tv-pause', tv.preparePause),
+      prepareTvResume: tvStep('tv-resume', tv.prepareResume)
     })
     db.exec('COMMIT')
     try {
@@ -439,7 +452,7 @@ export async function startControl(config, {
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
         store, transaction, now, report, beforeReply, sockets, routes, photoReady,
-        readUpload: uploads.read, reviewPicture: review.picture
+        readUpload: uploads.read, reviewPicture: review.picture, tv
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')

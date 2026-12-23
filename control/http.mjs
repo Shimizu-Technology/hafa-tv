@@ -8,6 +8,7 @@ import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
+import { createTvClient } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
 
@@ -24,7 +25,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -185,6 +186,39 @@ export const controlRoutes = new Map(Object.entries({
     ...write(photoReaders, ({ data, identity, store }) => store.clearMessage(data.version, identity)),
     allowPendingPublish: true
   },
+  '/api/tv': {
+    ...read(photoReaders, ({ identity, acted }) => ({
+      available: acted.available,
+      ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null }),
+      canPause: identity.role === 'owner'
+    })),
+    act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
+  },
+  '/api/tv/open': {
+    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvOpen(data, identity)),
+    tvAction: true,
+    act: ({ prepared, identity, tv, recheck }, signal) => tv.ask(prepared.app, identity.id, { signal, recheck })
+  },
+  '/api/tv/return': {
+    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvReturn(data, identity)),
+    tvAction: true,
+    act: ({ identity, tv, recheck }, signal) => tv.ask('return', identity.id, { signal, recheck })
+  },
+  '/api/tv/go': {
+    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvGo(data, identity)),
+    tvAction: true,
+    act: ({ prepared, identity, tv, recheck }, signal) => tv.go(prepared.ticket, identity.id, { signal, recheck })
+  },
+  '/api/tv/pause': {
+    ...write(owner, ({ data, identity, store }) => store.prepareTvPause(data, identity)),
+    tvAction: true,
+    act: ({ prepared, tv, recheck }, signal) => tv.pause(prepared.minutes, { signal, recheck })
+  },
+  '/api/tv/resume': {
+    ...write(owner, ({ data, identity, store }) => store.prepareTvResume(data, identity)),
+    tvAction: true,
+    act: ({ tv, recheck }, signal) => tv.resume({ signal, recheck })
+  },
   '/api/devices': read(owner, ({ store }) => store.overview()),
   '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id)),
   '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
@@ -236,6 +270,8 @@ function validateRoutes(routes) {
         !validRouteType(route.type) ||
         ('visible' in route && typeof route.visible !== 'function') ||
         ('prepare' in route && (typeof route.prepare !== 'function' || route.method !== 'GET' || !route.visible || route.public === true)) ||
+        ('act' in route && (typeof route.act !== 'function' || route.public === true)) ||
+        ('tvAction' in route && (route.tvAction !== true || route.method === 'GET' || route.public === true)) ||
         (route.public !== true && route.type !== json && !route.visible) ||
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
@@ -481,6 +517,7 @@ export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
   routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
   reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
+  tv = createTvClient(),
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
@@ -541,13 +578,20 @@ export function controlHTTP({
       if (identity.state === 'active') {
         const bucket = `device:${identity.id}`
         limits.check(bucket, 120)
+        if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
         limits.take(bucket)
+        if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
       const context = { identity, session, data, store, id }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
-      return { result, selfRemoval: route.allowSelfRemoval && identity.id === data?.id }
+      return {
+        result,
+        selfRemoval: route.allowSelfRemoval && identity.id === data?.id,
+        actorId: identity.id,
+        actorRole: identity.role
+      }
     }, options)
   }
 
@@ -580,6 +624,7 @@ export function controlHTTP({
       if (uploadSender?.role === 'member') replyAt = performance.now() + 350
       let result
       let prepared
+      let acted
       if (req.method !== 'GET') {
         if (photoRoute || settingsWrite) {
           if (!response.socket) await once(response, 'socket', { signal: budget.signal })
@@ -588,10 +633,35 @@ export function controlHTTP({
         }
         const mutation = mutate(req, route, session, data, id, uploadSender)
         result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
+        if (route.act) {
+          const recheck = () => {
+            const current = store.identity(session.hash)
+            authorize(route, current)
+            if (current.id !== result.actorId || current.role !== result.actorRole) {
+              throw new ControlError(403, 'access-denied')
+            }
+          }
+          recheck()
+          const actResult = await budget.wait(route.act({
+            id, data, identity: { id: result.actorId, role: result.actorRole },
+            prepared: result.result, tv, recheck
+          }, budget.signal))
+          result = { ...result, result: actResult }
+        }
       } else if (route.prepare) {
         if (photoRoute) photoReady()
         checkVisibility(route, { identity: sender, session, store, data, id })
         prepared = await budget.wait(route.prepare({ id, identity: sender, reviewPicture }, budget.signal))
+      } else if (route.act) {
+        const recheck = () => {
+          const current = store.identity(session.hash)
+          authorize(route, current)
+          if (current.id !== sender.id || current.role !== sender.role) {
+            throw new ControlError(403, 'access-denied')
+          }
+        }
+        recheck()
+        acted = await budget.wait(route.act({ id, data, identity: sender, tv, recheck }, budget.signal))
       }
 
       if (replyAt) await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal })
@@ -611,6 +681,9 @@ export function controlHTTP({
       if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
         throw new ControlError(403, 'access-denied')
       }
+      if (route.act && result && (identity.id !== result.actorId || identity.role !== result.actorRole)) {
+        throw new ControlError(403, 'access-denied')
+      }
       if (req.method === 'GET' && identity.state === 'active' && identity.last_seen <= now() - 60_000) {
         transaction(() => {
           const current = store.identity(session.hash)
@@ -622,7 +695,11 @@ export function controlHTTP({
       }
       if (photoRoute) photoReady()
       // Both reads and serialization are synchronous after this check.
-      const context = { identity, session, store, data, id, ...(route.prepare && { prepared }) }
+      const context = {
+        identity, session, store, data, id,
+        ...(route.prepare && { prepared }),
+        ...(route.act && req.method === 'GET' && { acted })
+      }
       // Photo writes also check that the result still describes the photo at reply time.
       if (id !== undefined && (photoRoute || !result)) {
         checkVisibility(route, { ...context, payload: result?.result })
