@@ -22,15 +22,16 @@ const thumbName = id => id + '.thumb.jpg'
 const canSee = (identity, state) => identity.role === 'owner' || state === 'shown'
 const missing = () => new ControlError(404, 'not-found')
 
-export function tvSet(shown, guamDate) {
-  if (shown.length <= MAX_PHOTOS) return shown.map(photo => photo.id)
+// Every shown photo plays. Only a library too big for one published set takes turns by day.
+export function tvSet(shown, guamDate, limit = MAX_PHOTOS) {
+  if (shown.length <= limit) return shown.map(photo => photo.id)
   const newest = shown.slice(0, 50).map(photo => photo.id)
   const daily = shown.slice(50).map(({ id }) => [digest(guamDate + id), id])
   daily.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-  return [...newest, ...daily.slice(0, MAX_PHOTOS - newest.length).map(([, id]) => id)]
+  return [...newest, ...daily.slice(0, limit - newest.length).map(([, id]) => id)]
 }
 
-export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, { readSettings } = {}) {
+export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, { readSettings, maxPhotos } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS photos (
       id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('shown', 'hidden', 'waiting', 'skipped')),
@@ -206,7 +207,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const usable = all.filter(({ id }) => available(id))
       let selected
       for (;;) {
-        selected = tvSet(usable, today)
+        selected = tvSet(usable, today, maxPhotos)
         const unavailable = new Set()
         for (const id of selected) {
           const name = fullName(id)
