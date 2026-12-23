@@ -43,7 +43,7 @@ git -c tar.umask=022 archive HEAD | sudo tar -x --no-same-owner -C "$release"
 installer="$release/games/deploy/install-games.sh"
 ```
 
-Then write the private settings:
+The first time only, write the private settings. For an update, leave them as they are: this would replace them with the example.
 
 ```sh
 sudo install -d -o root -g wheel -m 700 /private/var/db/hafa-games-install
@@ -73,11 +73,14 @@ The keeper gets the games' own host name a DNS record and a certificate, and put
 ```sh
 bin=/Users/agent/.local/share/hafa-tv-home/bin
 sudo -u agent install -m 700 "$release/MacPairing/deploy/dns-cert-keeper.sh" "$bin/dns-cert-keeper.sh.new"
+sudo -u agent cp -p "$bin/dns-cert-keeper.sh" "$bin/dns-cert-keeper.sh.before-games"
 sudo -u agent mv "$bin/dns-cert-keeper.sh.new" "$bin/dns-cert-keeper.sh"
 sudo -u agent nano /Users/agent/.local/share/hafa-tv-home/secrets/cloudflare.env
 ```
 
 Add one line, `HAFA_GAMES_HOST=` and the same name as `GAMES_HOST`, with no spaces. The shell reads that file, so a stray space there stops all three renewals. Within 15 minutes the keeper's log says `games: installed combined certificate`. A renewed copy is picked up by the running server within a second or two.
+
+The same script renews the TV's and the control page's certificates, so look at the first run's other lines in that log too. If they show a new error, move `dns-cert-keeper.sh.before-games` back over the script as `agent`.
 
 ### Check it from a phone
 
@@ -92,7 +95,7 @@ The server refuses this Mac's own address, before it even shows its certificate.
 Do this only when the installed TV service is a version that knows the game settings, and only when nobody is using the TV. It restarts the TV service.
 
 1. `sudo -u agent /Users/agent/.local/lib/hafa-tv-home/hafa-tv-home status` says `app=launcher` or `app=off`.
-2. Save the settings, then add the four lines below to `config.json`, before its last `}`:
+2. Save the settings, then add the four lines below to `config.json`, before its last `}`. The line above them needs a comma at its end:
 
    ```sh
    cd / && lib=/Users/agent/.local/lib/hafa-tv-home
@@ -107,7 +110,7 @@ Do this only when the installed TV service is a version that knows the game sett
    "gamesGroup": "_hafagameshare"
    ```
 
-3. `sudo -u agent "$lib/hafa-tv-home" validate` says nothing. If it complains, put the saved file back.
+3. `sudo -u agent "$lib/hafa-tv-home" validate` prints `Configuration valid.` If it prints anything else, put the saved file back.
 4. `sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home`. After a minute `status` says `host=listening`. Press Home on the remote and check that Hafa TV opens with its photos and tiles.
 5. The game server's log says `tvLinkConnected`. Run `sudo "$installer" verify` again. It now checks the socket too.
 
@@ -115,7 +118,7 @@ To undo it, move `config.json.before-games` back over `config.json` as `agent` a
 
 ## Update and go back
 
-Prepare the new release, then run `code` and `start` from it. The version before it is kept only if it has worked, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
+Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
 
 `rollback` puts back the last version that worked and starts it. If there's no earlier version, it starts the one that's installed. To go forward again, run `code` and `start` from the newer release.
 
@@ -129,4 +132,5 @@ There's no script for this. In order:
 2. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
 3. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`.
 4. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls` and `games-tv` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install` and `/private/var/log/hafa-games.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
+   Delete the releases in `/usr/local/src/hafa-games-*`, and the games' certificate and key in the keeper's own folder, the ones named after `GAMES_HOST`.
 5. `sudo dscl . -delete /Users/_hafagames` and `sudo dscl . -delete /Groups/_hafagameshare`.

@@ -88,6 +88,11 @@ describe('the installer, end to end', base, () => {
       HAFA_GAMES_SCREEN: 'tv', HAFA_GAMES_NAME: host, HAFA_GAMES_INTERFACE: 'en0', HAFA_GAMES_TLS: mac.tls,
       HAFA_GAMES_TLS_UID: '501', HAFA_GAMES_TLS_GID: '371', HAFA_GAMES_SOCKET: mac.link + '/games.sock'
     })
+    const plist = readFileSync(mac.plist, 'utf8')
+    for (const line of ['<key>RunAtLoad</key><true/>', '<key>KeepAlive</key><true/>', '<key>Umask</key><integer>63</integer>']) {
+      assert.ok(plist.includes(line), line)
+    }
+    assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import('../server.mjs')
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined)
     assert.deepEqual(missing, [], 'every setting of the server is given')
@@ -202,6 +207,9 @@ describe('folders and access', base, () => {
     assert.match((await works(mac, 'verify')).text, /Not there yet, so not checked: .*games-tv\/games\.sock/)
     mac.put(join(mac.link, 'games.sock'), 501, gamesGid, 0o660)
     assert.doesNotMatch((await works(mac, 'verify')).text, /Not there yet/)
+    mac.put(join(mac.link, 'games.sock'), 501, 20, 0o660)
+    await fails(mac, 'verify', /_hafagames should have access to .*games\.sock/)
+    mac.put(join(mac.link, 'games.sock'), 501, gamesGid, 0o660)
     for (const [path, wrong, reason] of [
       [mac.controlState, 0o755, /_hafagames must not have access to .*HafaControl/],
       [join(mac.shared, 'published'), 0o755, /_hafagames must not have access to .*published/],
@@ -327,6 +335,28 @@ describe('versions', base, () => {
     }
     chmodSync(parent, 0o755)
     await fails(mac, 'start', /isn't installed\. Run 'code', or 'rollback'/)
+    await works(mac, 'rollback', { dry: true })
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'one')
+  })
+
+  test("rollback changes nothing when the earlier version couldn't start", async t => {
+    const mac = await installed(t, ...running)
+    mac.release('two')
+    await does(mac, 'code', 'start')
+    const refused = async reason => {
+      const before = mac.picture()
+      await fails(mac, 'rollback', reason)
+      assert.equal(mac.changes, 0)
+      same(mac.picture(), before, 'rollback')
+      assert.equal(mac.playing(), 'two')
+    }
+    mac.certificate({ mode: 0o644 })
+    await refused(/no good certificate copy/)
+    mac.certificate()
+    mac.offline = true
+    await refused(/en0 has no address/)
+    mac.offline = false
     await works(mac, 'rollback')
     assert.equal(mac.playing(), 'one')
   })
@@ -376,6 +406,13 @@ describe('starting', base, () => {
     mac.jobs[gamesJob].stopping = undefined
     await works(mac, 'start')
     assert.equal(mac.playing(), 'one')
+    // The process can outlive its job, and would still hold the ports.
+    mac.stopSeconds = 3
+    mac.lingers = 10
+    await works(mac, 'start')
+    assert.equal(mac.playing(), 'one')
+    mac.lingers = 1000
+    await fails(mac, 'start', /still running after 45 seconds/)
   })
 })
 

@@ -133,7 +133,7 @@ Then run `folders`, `private` and `stage`. Never do this after the first `switch
 
 ## Uninstall
 
-There's no script for this. In order:
+There's no script for this. If the phone games are installed, remove them first (`games/deploy/README.md`), because their folders are in `HafaTVShared`. In order:
 
 1. Get the TV service off the published photos. If the last change was `switch`, run `rollback`. Otherwise stop the TV service, remove `publishedDir`, `publishedOwner`, `sharedGroup` and `statusDir` from its `config.json`, and start it. Its status should say `host=listening`.
 2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record.

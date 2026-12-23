@@ -271,7 +271,7 @@ step_folders() {
   run chmod 600 "$LOG"
 }
 
-ready() { # Everything 'account', 'folders' and 'code' set up is still as it should be.
+ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still as it should be.
   local path
   ids_free
   records has
@@ -279,13 +279,13 @@ ready() { # Everything 'account', 'folders' and 'code' set up is still as it sho
   shared_folder
   for path in "$TLS" "$LINK"; do expect_folder "$path" "$TV_UID" "$GAMES_GID" 750 "Run 'folders'."; done
   [ "$(stat -f '%u %Lp %HT' "$LOG")" = "$GAMES_UID 600 Regular File" ] || die "$LOG is wrong. Run 'folders'."
-  [ -d "$CODE" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
-  root_tree "$CODE"
+  [ -d "$1" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
+  root_tree "$1"
 }
 
 step_verify() {
   local path
-  ready
+  ready "$CODE"
   # These come first. If sudo couldn't act as an account, every "can't open" below would look right.
   for path in "$GAMES_USER" "$CONTROL_USER" "$TV_USER"; do can "$path" -x "$SHARED"; done
   can "$GAMES_USER" -r "$CODE/games/server.mjs"
@@ -309,6 +309,7 @@ step_verify() {
   # And the control account can't reach the games.
   for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock"; do closed "$CONTROL_USER" "$TV_USER" "$path"; done
   cannot "$CONTROL_USER" -r "$LOG"
+  ! as "$TV_USER" test -e "$LINK/games.sock" || can "$GAMES_USER" -w "$LINK/games.sock"
 }
 
 # --- Versions ---------------------------------------------------------------
@@ -400,8 +401,8 @@ stopped() {
   [ "$found" = 1 ] # 1 means none. Anything else is a match or an error.
 }
 
-certificate() { # The server's own checks: owner, mode, host name, dates and key.
-  as "$GAMES_USER" "$NODE" --input-type=module -e "$CHECK_CERTIFICATE" "$CODE" "$TLS" "$TV_UID" "$GAMES_GID" "$GAMES_HOST"
+certificate() { # VERSION. Its own checks: owner, mode, host name, dates and key.
+  as "$GAMES_USER" "$NODE" --input-type=module -e "$CHECK_CERTIFICATE" "$1" "$TLS" "$TV_UID" "$GAMES_GID" "$GAMES_HOST"
 }
 # shellcheck disable=SC2016
 CHECK_CERTIFICATE='
@@ -431,15 +432,23 @@ write_plist() {
   mv "$new" "$PLIST"
 }
 
-step_start() {
+can_start() { # VERSION. Everything that could refuse a start, checked while nothing has changed.
   local other
-  ready
+  ready "$1"
   root_path "${PLIST%/*}"
-  check_code "$CODE"
-  certificate || die "There's no good certificate copy for $GAMES_HOST in $TLS. See 'The certificate' in the runbook."
+  check_code "$1"
+  certificate "$1" || die "There's no good certificate copy for $GAMES_HOST in $TLS. See 'The certificate' in the runbook."
   ADDRESS=$(ipconfig getifaddr "$GAMES_INTERFACE") || die "$GAMES_INTERFACE has no address."
   other=$(lsof -nP -t -a -u "^$GAMES_UID" -iTCP:8756 -iTCP:8757 -sTCP:LISTEN || true)
   [ -z "$other" ] || die "Another program uses port 8756 or 8757 (process ${other//$'\n'/, }). If it's the party version, stop that first."
+}
+
+step_start() {
+  can_start "$CODE"
+  restart
+}
+
+restart() {
   [ -n "$DRY" ] || GAMES_STOPPED=1
   # bootout can report an error while the job is still shutting down. Only the wait decides.
   ! launchctl print "system/$JOB" >/dev/null 2>&1 || run launchctl bootout "system/$JOB" || true
@@ -455,14 +464,15 @@ step_start() {
 step_rollback() {
   root_path "${CODE%/*}"
   if [ -d "$CODE.previous" ]; then
-    root_tree "$CODE.previous"
+    can_start "$CODE.previous"
     drop "$CODE"
     run mv "$CODE.previous" "$CODE"
   else
+    can_start "$CODE"
     echo "There's no earlier version to go back to, so this starts the one that's installed."
     run rm -rf "$CODE.trash"
   fi
-  step_start
+  restart
 }
 
 # --- Command line -----------------------------------------------------------

@@ -138,6 +138,7 @@ export class GamesMac extends FakeMac {
     if (label === controlJob) this.jobs[label] = { loaded: true, running: true, mode: 'network' }
     else if (label !== gamesJob) super.bootstrap(label)
     else {
+      if (this.leftover) this.problems.push('Started while the old server was still running')
       const job = this.jobs[label] = { loaded: true }
       const plist = readFileSync(this.plist, 'utf8')
       job.env = Object.fromEntries([...plist.matchAll(/<key>(\w+)<\/key><string>([^<]*)<\/string>/g)].map(match => match.slice(1)))
@@ -150,11 +151,17 @@ export class GamesMac extends FakeMac {
     }
   }
 
+  stopNow(label) { // With 'lingers', the process outlives its job.
+    if (label === gamesJob && this.jobs[label].running && this.lingers) this.leftover = this.clock + this.lingers
+    super.stopNow(label)
+  }
+
   playing() { const job = this.jobs[gamesJob]; return job.running && this.clock >= job.ready ? job.version : null }
 
   processes() { // Its base class asks only about the other two jobs.
     const list = super.processes()
-    if (this.jobs[gamesJob]?.running) list.push([904, `${this.path('opt/homebrew/bin/node')} ${this.gamesCode}/games/server.mjs`])
+    if (this.clock >= this.leftover) this.leftover = undefined
+    if (this.jobs[gamesJob]?.running || this.leftover) list.push([904, `${this.path('opt/homebrew/bin/node')} ${this.gamesCode}/games/server.mjs`])
     return list
   }
 
