@@ -1698,7 +1698,10 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   assetServer.listen(0, '127.0.0.1')
   await once(assetServer, 'listening')
   const port = assetServer.address().port
-  t.after(() => new Promise(resolve => assetServer.close(resolve)))
+  t.after(async () => {
+    assetServer.closeAllConnections?.()
+    await new Promise(resolve => assetServer.close(resolve))
+  })
 
   const profileDir = join(tmpRoot, 'tv-layout-audit-profile')
   mkdirSync(profileDir, { recursive: true })
