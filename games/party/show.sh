@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Keep the TV display awake, hold an SSH tunnel to the party server, and show
-# the big screen in Google Chrome full screen with its own temporary profile.
+# Keep the TV display awake, hold an SSH tunnel to the party server, wait until
+# the local forwarded port answers, and show the big screen in Google Chrome
+# full screen with its own temporary profile.
 # Usage: show.sh <ssh-server>
 set -u
 
@@ -12,7 +13,6 @@ fi
 SSH_SERVER="$1"
 PARTY_PORT="${HAFA_GAMES_PORT:-8757}"
 RETRY_DELAY="${HAFA_GAMES_RETRY_DELAY:-3}"
-BROWSER_DELAY="${HAFA_GAMES_BROWSER_DELAY:-1}"
 
 case "$PARTY_PORT" in
   ''|*[!0-9]*)
@@ -34,8 +34,9 @@ fi
 
 PROFILE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hafa-tv-party.XXXXXX")"
 CAFFEINATE_PID=""
+TUNNEL_PID=""
 BROWSER_PID=""
-SSH_PID=""
+CURL_PID=""
 SLEEP_PID=""
 STOPPING=0
 CLEANED=0
@@ -47,13 +48,13 @@ cleanup() {
   fi
   CLEANED=1
 
-  for pid in "$SLEEP_PID" "$SSH_PID" "$BROWSER_PID" "$CAFFEINATE_PID"; do
+  for pid in "$SLEEP_PID" "$CURL_PID" "$TUNNEL_PID" "$BROWSER_PID" "$CAFFEINATE_PID"; do
     if [ -n "$pid" ]; then
       kill -TERM "$pid" 2>/dev/null || true
     fi
   done
 
-  for pid in "$SSH_PID" "$BROWSER_PID" "$CAFFEINATE_PID"; do
+  for pid in "$TUNNEL_PID" "$BROWSER_PID" "$CAFFEINATE_PID"; do
     if [ -n "$pid" ]; then
       wait "$pid" 2>/dev/null || true
     fi
@@ -72,40 +73,77 @@ if command -v caffeinate >/dev/null 2>&1; then
   CAFFEINATE_PID=$!
 fi
 
+(
+  t_stopping=0
+  t_ssh_pid=""
+  t_sleep_pid=""
+
+  stop_tunnel() {
+    t_stopping=1
+    if [ -n "$t_sleep_pid" ]; then
+      kill -TERM "$t_sleep_pid" 2>/dev/null || true
+    fi
+    if [ -n "$t_ssh_pid" ]; then
+      kill -TERM "$t_ssh_pid" 2>/dev/null || true
+    fi
+  }
+
+  trap 'stop_tunnel' INT TERM
+
+  while [ "$t_stopping" -eq 0 ]; do
+    ssh -N \
+      -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=2 \
+      -o ExitOnForwardFailure=yes \
+      -L "${PARTY_PORT}:127.0.0.1:${PARTY_PORT}" \
+      "$SSH_SERVER" </dev/null &
+    t_ssh_pid=$!
+    wait "$t_ssh_pid" 2>/dev/null || true
+
+    if [ "$t_stopping" -ne 0 ]; then
+      wait "$t_ssh_pid" 2>/dev/null || true
+      break
+    fi
+
+    t_ssh_pid=""
+    sleep "$RETRY_DELAY" </dev/null &
+    t_sleep_pid=$!
+    wait "$t_sleep_pid" 2>/dev/null || true
+    t_sleep_pid=""
+  done
+) &
+TUNNEL_PID=$!
+
+PRINTED_WAIT=0
 while [ "$STOPPING" -eq 0 ]; do
-  ssh -N \
-    -o ServerAliveInterval=5 \
-    -o ServerAliveCountMax=2 \
-    -o ExitOnForwardFailure=yes \
-    -L "${PARTY_PORT}:127.0.0.1:${PARTY_PORT}" \
-    "$SSH_SERVER" </dev/null &
-  SSH_PID=$!
-
-  if [ -z "$BROWSER_PID" ] && [ "$STOPPING" -eq 0 ]; then
-    if [ "$BROWSER_DELAY" != "0" ]; then
-      sleep "$BROWSER_DELAY" </dev/null &
-      SLEEP_PID=$!
-      wait "$SLEEP_PID" 2>/dev/null || true
-      SLEEP_PID=""
-    fi
-    if [ "$STOPPING" -eq 0 ]; then
-      "$BROWSER_BIN" \
-        "--user-data-dir=$PROFILE_DIR" \
-        "--app=http://127.0.0.1:${PARTY_PORT}/" \
-        --start-fullscreen </dev/null &
-      BROWSER_PID=$!
-    fi
+  curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:${PARTY_PORT}/" </dev/null 2>/dev/null &
+  CURL_PID=$!
+  if wait "$CURL_PID" 2>/dev/null; then
+    CURL_PID=""
+    break
   fi
-
-  wait "$SSH_PID" 2>/dev/null || true
-  SSH_PID=""
+  CURL_PID=""
 
   if [ "$STOPPING" -ne 0 ]; then
     break
   fi
 
-  sleep "$RETRY_DELAY" </dev/null &
+  if [ "$PRINTED_WAIT" -eq 0 ]; then
+    echo "Waiting for the game server…" >&2
+    PRINTED_WAIT=1
+  fi
+
+  sleep 1 </dev/null &
   SLEEP_PID=$!
   wait "$SLEEP_PID" 2>/dev/null || true
   SLEEP_PID=""
 done
+
+if [ "$STOPPING" -eq 0 ]; then
+  "$BROWSER_BIN" \
+    "--user-data-dir=$PROFILE_DIR" \
+    "--app=http://127.0.0.1:${PARTY_PORT}/" \
+    --start-fullscreen </dev/null &
+  BROWSER_PID=$!
+  wait "$TUNNEL_PID" 2>/dev/null || true
+fi
