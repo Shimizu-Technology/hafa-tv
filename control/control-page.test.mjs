@@ -21,7 +21,7 @@ const invitation = { id: 'invite', role: 'member', expires: 1_800_000_000_000 }
 const secret = 'synthetic-invite'
 const overview = (overrides = {}) => ({ devices: [owner, tablet], invites: [], waiting: [], ...overrides })
 
-function page(path, respond, storage = new Map()) {
+function page(path, respond, storage = new Map(), env = {}) {
   let focused
   const location = new URL(path, 'https://example.test')
   let scrollY = 0
@@ -33,6 +33,11 @@ function page(path, respond, storage = new Map()) {
     const list = windowEvents.get(name) ?? []
     list.push(callback)
     windowEvents.set(name, list)
+  }
+  function removeWindowEvent(name, callback) {
+    const list = windowEvents.get(name)
+    if (!list) return
+    windowEvents.set(name, list.filter(fn => fn !== callback))
   }
 
   class Element {
@@ -116,8 +121,9 @@ function page(path, respond, storage = new Map()) {
   const document = {
     body, visibilityState: 'visible',
     addEventListener: addWindowEvent,
+    removeEventListener: removeWindowEvent,
     get activeElement() { return focused?.isConnected ? focused : body },
-    querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload })[selector],
+    querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload, header: env.header ?? null })[selector],
     createElement: tag => new Element(tag)
   }
   const entries = [{ state: null, url: location.href }]
@@ -192,14 +198,19 @@ function page(path, respond, storage = new Map()) {
     timers.set(key, { callback, ms, interval })
     return key
   }
+  const win = {
+    get scrollY() { return scrollY },
+    get innerWidth() { return env.viewport?.width ?? 0 },
+    get innerHeight() { return env.viewport?.height ?? 0 },
+    scrollTo(_x, y) { scrollY = y },
+    addEventListener: addWindowEvent,
+    removeEventListener: removeWindowEvent
+  }
   runInNewContext(script, {
     document, location, history, navigator: {}, AbortSignal, performance: { now: () => elapsed },
     crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
-    window: {
-      get scrollY() { return scrollY },
-      scrollTo(_x, y) { scrollY = y },
-      addEventListener: addWindowEvent
-    },
+    ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
+    window: win,
     sessionStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),
@@ -2259,7 +2270,8 @@ function reviewHarness({
   photos = [albumPhoto(1, 'shown')],
   choice = { mode: 'all', version: 1 },
   albums = [],
-  onRequest
+  onRequest,
+  env = {}
 } = {}) {
   let sessionState = structuredClone(role)
   let currentImmich = immich
@@ -2419,7 +2431,7 @@ function reviewHarness({
       return { choice: currentChoice, albums: currentAlbums, ignored: 0 }
     }
     assert.fail('unexpected request: ' + reqPath)
-  }, storage)
+  }, storage, env)
 
   return {
     screen,
@@ -4230,7 +4242,7 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
   assert.match(rowsA[0].textContent, /Already added to Hafa TV\./)
   assert.equal(a.screen.buttonByKey('recent:' + p1.id).textContent, 'Hide')
 
-  // Case B: Undo in "Someone already approved" banner, request lost before reaching server -> "Couldn’t confirm that. Check Skipped."
+  // Case B: Undo in "Someone already approved" banner, request lost before reaching server -> ?current=<id> confirms still approving.
   const [b1, b2] = [reviewItem(10), reviewItem(11)]
   const b = reviewHarness({
     next: [b1, b2],
@@ -4238,10 +4250,11 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
       if (reqPath === '/api/review/' + b1.id + '/skip') {
         h.setWaiting([b2])
         h.setApproving(1)
+        h.setRowState(b1.id, { state: 'approving', version: 2, mine: false, waiting: false })
         return { status: 409, error: 'review-changed', current: { ...b1, state: 'approving', version: 2, photo: null } }
       }
       if (reqPath === '/api/review/' + b1.id + '/back') {
-        // Request lost before reaching server; b1 is NOT in fresh.next or this device's recent.
+        // Request lost before reaching server; b1 is still approving at version 2.
         throw new TypeError('Load failed')
       }
     }
@@ -4255,9 +4268,9 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
   await setImmediate()
   assert.notEqual(b.screen.notice.textContent, 'Moved back to From Immich.')
   const bannerB = reviewSection(b.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
-  assert.match(bannerB.textContent, /Couldn’t confirm that\. Check Skipped\./)
+  assert.match(bannerB.textContent, /wasn’t saved\. Try again\./)
 
-  // Case C: Bring back beyond the first 60 skipped, request lost before reaching server -> "Couldn’t confirm that. Check Skipped." AND keeps tile.
+  // Case C: Bring back beyond the first 60 skipped, request lost before reaching server -> ?current=<id> confirms still skipped AND keeps tile.
   const page1 = Array.from({ length: 60 }, (_, i) => reviewItem(100 + i, { state: 'skipped', version: 2 }))
   const page2 = Array.from({ length: 5 }, (_, i) => reviewItem(200 + i, { state: 'skipped', version: 2 }))
   const target = page2[4]
@@ -4280,7 +4293,7 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
   c.screen.buttonByKey('skipped-back:' + target.id).fire('click')
   await setImmediate()
   assert.notEqual(c.screen.notice.textContent, 'Moved back to From Immich.')
-  assert.match(skippedSec.textContent, /Couldn’t confirm that\. Check Skipped\./)
+  assert.match(skippedSec.textContent, /wasn’t saved\. Try again\./)
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
   assert.ok(c.screen.buttonByKey('skipped-back:' + target.id))
 })
@@ -5025,6 +5038,7 @@ test('review rework 2 (#4): lost Undo in banner shows result as a notice when th
       if (reqPath === '/api/review/' + p1.id + '/back') {
         // Worker finished approving (approving drops 1 -> 0) and Undo reply is lost!
         h.setApproving(0)
+        h.setRowState(p1.id, { state: 'approved', version: 3, mine: false, waiting: false })
         throw new TypeError('Load failed')
       }
     }
@@ -5043,7 +5057,7 @@ test('review rework 2 (#4): lost Undo in banner shows result as a notice when th
 
   // Banner cleared because approving dropped to 0; lost Undo outcome MUST appear as a notice instead of silence!
   assert.equal(banner.hidden, true)
-  assert.equal(f.screen.notice.textContent, 'Couldn’t confirm that. Check Skipped.')
+  assert.equal(f.screen.notice.textContent, 'Already added to Hafa TV.')
 })
 
 test('review rework 2 (#5): if another choice is saved during a lost-Skip re-check, checks again and returns the photo with a message', async () => {
@@ -5714,4 +5728,214 @@ test('final rework (#5): held Enter and Space repeat keydowns are both prevented
   assert.equal(fire(' ', false), false)
   assert.equal(fire(' ', true), true, 'held Space must be prevented on a button')
   assert.equal(fire(' ', true, null), false, 'held Space outside a button is not prevented')
+})
+
+test('final rework (#6): Approve/Skip dwell counts only while >=50% of photo (or as much as fits) is unobstructed in view, restarts on leave, and buttons look off when out of view', async () => {
+  let obsCallback = null
+  let observedTargets = []
+  let disconnected = false
+  class MockIntersectionObserver {
+    constructor(cb) { obsCallback = cb }
+    observe(el) { observedTargets.push(el) }
+    unobserve(el) { observedTargets = observedTargets.filter(x => x !== el) }
+    disconnect() { disconnected = true; observedTargets = [] }
+  }
+  const viewport = { width: 390, height: 664 }
+  let headerRect = { left: 0, top: 0, right: 390, bottom: 50, width: 390, height: 50 }
+  let actionsRect = { left: 0, top: 604, right: 390, bottom: 664, width: 390, height: 60 }
+  let stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
+  const header = { getBoundingClientRect: () => headerRect }
+
+  const p1 = reviewItem(1)
+  const p2 = reviewItem(2)
+  const f = reviewHarness({
+    next: [p1, p2],
+    env: { IntersectionObserver: MockIntersectionObserver, viewport, header }
+  })
+  await setImmediate()
+
+  // Attach getBoundingClientRect to stage, img, and cardActions
+  const stageEl = f.screen.main.querySelectorAll('div').find(d => d.className === 'review-stage')
+  const actionsEl = f.screen.main.querySelectorAll('div').find(d => d.className === 'review-actions')
+  stageEl.getBoundingClientRect = () => stageRect
+  actionsEl.getBoundingClientRect = () => actionsRect
+
+  // Open From Immich tab; photo starts OFF SCREEN (scrolled above viewport)
+  stageRect = { left: 16, top: -350, right: 374, bottom: 50, width: 358, height: 400 }
+  f.screen.button('From Immich (2)').fire('click')
+  await setImmediate()
+  const img = stageEl.querySelector('img')
+  img.getBoundingClientRect = () => stageRect
+  img.fire('load')
+  assert.ok(observedTargets.length > 0, 'IntersectionObserver must observe the stage')
+
+  // Advance 1000 ms while photo is off screen (under header, bottom === 50 === header.bottom):
+  // Approve and Skip must look off (aria-disabled="true") and refuse clicks!
+  f.screen.advance(1000)
+  f.screen.tick(700)
+  f.screen.tick(400)
+  const approve = f.screen.buttonByKey('review-approve')
+  const skip = f.screen.buttonByKey('review-skip')
+  assert.equal(approve.attributes.get('aria-disabled'), 'true', 'Approve must look off while photo is off screen')
+  assert.equal(skip.attributes.get('aria-disabled'), 'true', 'Skip must look off while photo is off screen')
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  skip.fire('pointerdown', { isPrimary: true })
+  skip.fire('click')
+  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve') || c.path.includes('/skip')).length, 0)
+
+  // Photo partially under sticky buttons: only 199px of 400px visible above actionsRect.top (604) -> < 50% -> still OFF!
+  stageRect = { left: 16, top: 405, right: 374, bottom: 805, width: 358, height: 400 }
+  obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 0.49 }])
+  f.screen.advance(1000)
+  assert.equal(approve.attributes.get('aria-disabled'), 'true', 'Approve stays off when sticky buttons cover >50% of photo')
+  assert.equal(skip.attributes.get('aria-disabled'), 'true')
+
+  // Bring photo fully into unobstructed view: buttons become visually enabled, timers start from 0!
+  stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
+  obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 1 }])
+  assert.equal(approve.attributes.get('aria-disabled'), undefined)
+  assert.equal(skip.attributes.get('aria-disabled'), undefined)
+
+  // Wait 600 ms (< 700 ms): Approve still blocked; leave view and come back -> timer MUST restart from 0!
+  f.screen.advance(600)
+  stageRect = { left: 16, top: -400, right: 374, bottom: 0, width: 358, height: 400 }
+  obsCallback?.([{ target: stageEl, isIntersecting: false, intersectionRatio: 0 }])
+  assert.equal(approve.attributes.get('aria-disabled'), 'true')
+  f.screen.advance(200)
+  stageRect = { left: 16, top: 100, right: 374, bottom: 500, width: 358, height: 400 }
+  obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 1 }])
+  // Only 400 ms since re-entering view -> Approve MUST still be blocked (would be 1200ms if not restarted)
+  f.screen.advance(400)
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'Approve dwell must restart when photo leaves and returns')
+
+  // Wait remaining 300 ms (total 700 ms since re-entering), BUT scroll off screen at the moment of the tap BEFORE observer fires!
+  f.screen.advance(300)
+  stageRect = { left: 16, top: -400, right: 374, bottom: 0, width: 358, height: 400 }
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'tap-time geometry check must block Approve even before IntersectionObserver fires')
+
+  // Photo taller than the screen (height 1200 in 554px unobstructed band): filling what fits MUST be approvable after 700 ms!
+  stageRect = { left: 16, top: 50, right: 374, bottom: 1250, width: 358, height: 1200 }
+  obsCallback?.([{ target: stageEl, isIntersecting: true, intersectionRatio: 0.46 }])
+  assert.equal(approve.attributes.get('aria-disabled'), undefined, 'tall photo filling unobstructed screen must be enabled')
+  f.screen.advance(700)
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + p1.id + '/approve').length, 1, 'tall photo filling screen must be approvable after 700 ms')
+})
+
+test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<id> and reports true outcome in Just now and Skipped', async () => {
+  // 12 waiting photos + 1 skipped item (whose Undo puts it at position 13, outside top-10 next!)
+  const waiting12 = Array.from({ length: 12 }, (_, i) => reviewItem(i + 1, { added: 1_700_000_000_000 - i * 1000 }))
+  const undoneFromRecent = reviewItem(20, { state: 'skipped', version: 2, added: 1_699_000_000_000 })
+  const undoneFromSkipped = reviewItem(21, { state: 'skipped', version: 2, added: 1_698_000_000_000 })
+  const lostSkippedNotSaved = reviewItem(22, { state: 'skipped', version: 2, added: 1_697_000_000_000 })
+  const reviewQueries = []
+  const f = reviewHarness({
+    next: waiting12,
+    recent: [undoneFromRecent],
+    skippedPages: [{ items: [undoneFromSkipped, lostSkippedNotSaved], next: null }],
+    onRequest(reqPath, _data, h) {
+      if (reqPath.startsWith('/api/review?')) reviewQueries.push(reqPath)
+      if (reqPath === '/api/review/' + undoneFromRecent.id + '/back') {
+        // Server saved Undo -> moved back to waiting (version 3, mine: true), NOT in top-10 next (13th waiting item), reply lost!
+        h.setRecent([])
+        h.setRowState(undoneFromRecent.id, { state: 'waiting', version: 3, mine: true, waiting: true })
+        throw new TypeError('Load failed')
+      }
+      if (reqPath === '/api/review/' + undoneFromSkipped.id + '/back') {
+        // Server saved Bring back -> moved back to waiting (version 3, mine: true), NOT in top-10 next, reply lost!
+        h.setRowState(undoneFromSkipped.id, { state: 'waiting', version: 3, mine: true, waiting: true })
+        throw new TypeError('Load failed')
+      }
+      if (reqPath === '/api/review/' + lostSkippedNotSaved.id + '/back') {
+        // Server did NOT save Bring back -> still skipped version 2, reply lost!
+        h.setRowState(lostSkippedNotSaved.id, { state: 'skipped', version: 2, mine: true, waiting: false })
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+  f.screen.button('From Immich (12)').fire('click')
+  await setImmediate()
+
+  // 1) Undo in Just now -> reply lost, photo is waiting #13 (not in top-10 next).
+  f.screen.buttonByKey('recent:' + undoneFromRecent.id).fire('click')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(reviewQueries.includes('/api/review?current=' + undoneFromRecent.id), 'recoverLostBack must query ?current=<id>')
+  assert.match(f.screen.notice.textContent, /Moved back to From Immich\./)
+  assert.doesNotMatch(f.screen.main.textContent, /Couldn’t confirm/)
+
+  // 2) Switch to Skipped -> Bring back succeeds with lost reply (waiting #14, not in top-10 next).
+  f.screen.button('Skipped').fire('click')
+  await setImmediate()
+  f.screen.buttonByKey('skipped-back:' + undoneFromSkipped.id).fire('click')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(reviewQueries.includes('/api/review?current=' + undoneFromSkipped.id))
+  assert.equal(f.screen.buttonByKey('skipped-back:' + undoneFromSkipped.id), undefined, 'confirmed Bring back removes tile from Skipped')
+  assert.match(f.screen.notice.textContent, /Moved back to From Immich\./)
+
+  // 3) Bring back in Skipped where server did NOT save -> says wasn't saved on that tile (via ?current=<id>).
+  f.screen.buttonByKey('skipped-back:' + lostSkippedNotSaved.id).fire('click')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(reviewQueries.includes('/api/review?current=' + lostSkippedNotSaved.id))
+  assert.ok(f.screen.buttonByKey('skipped-back:' + lostSkippedNotSaved.id), 'unsaved tile stays in Skipped')
+  assert.match(f.screen.main.textContent, /wasn’t saved\. Try again\./)
+})
+
+test('final rework (#9): when a photo version changes under the same ID, picture reloads and 700 ms Approve dwell starts again', async () => {
+  const p1 = reviewItem(1, { version: 1 })
+  const f = reviewHarness({ next: [p1] })
+  await setImmediate()
+  f.screen.button('From Immich (1)').fire('click')
+  await setImmediate()
+
+  const stageEl = f.screen.main.querySelectorAll('div').find(d => d.className === 'review-stage')
+  const imgV1 = stageEl.querySelector('img')
+  assert.ok(imgV1)
+  imgV1.fire('load')
+  f.screen.advance(700)
+  f.screen.tick(700)
+  assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), undefined)
+
+  // Server replaces the photo's file under the SAME ID (version 1 -> 2) on the next poll!
+  f.setWaiting([{ ...p1, version: 2 }])
+  f.screen.tick(3000)
+  await setImmediate()
+
+  // Must create a new <img> to load the replaced picture, and Approve must be disabled until the new picture loads + 700 ms!
+  const imgV2 = stageEl.querySelector('img')
+  assert.ok(imgV2)
+  assert.notEqual(imgV2, imgV1, 'version change must reload the picture with a fresh image element')
+  assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
+
+  // Tap Approve before new image loads -> blocked!
+  const approve = f.screen.buttonByKey('review-approve')
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0)
+
+  // New image loads, wait 699 ms -> still blocked!
+  imgV2.fire('load')
+  f.screen.advance(699)
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  assert.equal(f.screen.calls.filter(c => c.path.includes('/approve')).length, 0, 'Approve must wait a full 700 ms after the replaced picture loads')
+
+  // At 700 ms -> Approve succeeds with version 2!
+  f.screen.advance(1)
+  approve.fire('pointerdown', { isPrimary: true })
+  approve.fire('click')
+  await setImmediate()
+  const approveCall = f.screen.calls.find(c => c.path === '/api/review/' + p1.id + '/approve')
+  assert.ok(approveCall)
+  assert.equal(approveCall.data.version, 2)
 })
