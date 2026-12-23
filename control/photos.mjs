@@ -263,7 +263,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
           if (!existing.some(row => row.hash === hash)) remember.run(hash, match.photo, Number(match.photo === null))
         }
         const states = existing.map(row => row.photo && select.get(row.photo)?.state)
-        return { duplicate: true, hidden: states.includes('hidden'), shown: states.includes('shown') }
+        return {
+          duplicate: true,
+          hidden: states.includes('hidden'), shown: states.includes('shown'), deleted: states.includes(null)
+        }
       }
       const id = randomBytes(16).toString('hex')
       const time = now()
@@ -320,12 +323,16 @@ function readNames(path, errorCode) {
   } catch { throw new ControlError(400, errorCode) }
 }
 
+// The same name can differ in letter case or in how accents are stored.
+const comparableName = name => name.normalize('NFD').toLowerCase().normalize('NFC')
+
 export async function importPhotos(args, convert, insert) {
   const paths = importPaths(args)
   const expected = readNames(paths.get('--expect-hidden'), 'invalid-hidden-list')
   const accepted = paths.has('--accept-missing-hidden')
     ? readNames(paths.get('--accept-missing-hidden'), 'invalid-accepted-missing-list') : new Set()
   if ([...accepted].some(name => !expected.has(name))) throw new ControlError(400, 'invalid-accepted-missing-list')
+  const acceptedNames = new Set([...accepted].map(comparableName))
   const summary = () => ({ added: 0, duplicate: 0, skipped: 0, failed: [] })
   const result = { hidden: summary(), shown: summary(), missingHidden: [], acceptedMissingHidden: [], keptHidden: [] }
 
@@ -350,7 +357,7 @@ export async function importPhotos(args, convert, insert) {
         result[state].skipped++
         continue
       }
-      if (state === 'shown' && accepted.has(name)) {
+      if (state === 'shown' && acceptedNames.has(comparableName(name))) {
         failed.push({ name, reason: 'accepted-missing-hidden-name' })
         continue
       }
@@ -395,7 +402,10 @@ export async function importPhotos(args, convert, insert) {
         if (receipt.duplicate) {
           result[state].duplicate++
           if (state === 'hidden' && receipt.shown) failed.push({ name, reason: 'already-shown' })
-          if (state === 'shown' && receipt.hidden) result.keptHidden.push(name)
+          // It matches two photos, and the shown one is still on the TV. A person has to look.
+          if (state === 'shown' && receipt.shown && (receipt.hidden || receipt.deleted)) {
+            failed.push({ name, reason: 'shown-but-also-hidden-or-deleted' })
+          } else if (state === 'shown' && receipt.hidden) result.keptHidden.push(name)
         } else result[state].added++
       } catch (error) {
         failed.push({ name, reason: error instanceof ControlError ? error.message : error.code ?? 'could-not-store-photo' })

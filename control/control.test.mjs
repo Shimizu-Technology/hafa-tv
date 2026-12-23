@@ -1894,6 +1894,70 @@ test('a published-copy failure exits the import non-zero while reconciliation re
   assert.equal(JSON.parse(rerun.stdout).shown.duplicate, 2)
 })
 
+test('an accepted-missing hidden photo is refused whatever the case or accent form of its name', async t => {
+  const config = photoConfiguration({ private: true })
+  const staging = mkdtempSync(join(root, 'staging-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const list = join(staging, 'list.txt')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(list, 'IMG_1.JPG\ncaf\u00e9.jpg\n')
+  writeFileSync(join(shown, 'IMG_1.jpg'), cleanJpeg(1))
+  writeFileSync(join(shown, 'cafe\u0301.jpg'), cleanJpeg(2))
+  const control = await startControl(config, {
+    convertPhoto: () => ({ ok: true, photo: cleanJpeg(3), thumbnail: cleanJpeg() })
+  })
+  t.after(() => control.close())
+  const reply = await cliRequest(cliEnv(config), 'import', '--shown', shown, '--hidden', hidden,
+    '--expect-hidden', list, '--accept-missing-hidden', list)
+  assert.equal(reply.code, 1)
+  assert.deepEqual(JSON.parse(reply.stdout).shown.failed.map(item => item.reason),
+    ['accepted-missing-hidden-name', 'accepted-missing-hidden-name'])
+  assert.deepEqual(published(config).photos, [])
+})
+
+test('import reports a shown photo that now also matches a hidden or deleted one', async t => {
+  for (const other of ['hidden', 'deleted']) {
+    await t.test(other, async t => {
+      const config = photoConfiguration()
+      const owner = photoActor()
+      await seedPhotos(config, { count: 0, owner })
+      const staging = mkdtempSync(join(root, 'staging-'))
+      const shown = join(staging, 'shown')
+      const hidden = join(staging, 'hidden')
+      const expected = join(staging, 'expected.txt')
+      mkdirSync(shown)
+      mkdirSync(hidden)
+      writeFileSync(expected, '')
+      const removed = join(other === 'hidden' ? hidden : shown, 'removed.jpg')
+      writeFileSync(removed, cleanJpeg(1))
+      const converted = new Map([['removed.jpg', cleanJpeg(100)], ['kept.jpg', cleanJpeg(101)]])
+      const control = await startControl(config, {
+        convertPhoto: path => ({ ok: true, photo: converted.get(path.split('/').at(-1)), thumbnail: cleanJpeg() })
+      })
+      t.after(() => control.close())
+      const run = () => cliRequest(cliEnv(config), 'import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected)
+      assert.equal((await run()).code, 0)
+      if (other === 'deleted') {
+        const f = client(control)
+        const [photo] = (await f.http('/api/photos', { cookie: owner.browser })).data.shown
+        assert.equal((await change(f, owner, photo, 'delete')).status, 200)
+        rmSync(removed)
+      }
+      writeFileSync(join(shown, 'kept.jpg'), cleanJpeg(2))
+      assert.equal((await run()).code, 0)
+      assert.equal(published(config).photos.length, 1)
+
+      // A later converter turns the shown photo into the same picture as the removed one.
+      converted.set('kept.jpg', cleanJpeg(100))
+      const reply = await run()
+      assert.equal(reply.code, 1)
+      assert.deepEqual(JSON.parse(reply.stdout).shown.failed, [{ name: 'kept.jpg', reason: 'shown-but-also-hidden-or-deleted' }])
+    })
+  }
+})
+
 test('import retains new source and rendition aliases for shown, hidden and deleted matches', async t => {
   for (const state of ['shown', 'hidden', 'deleted']) {
     await t.test(state, async t => {

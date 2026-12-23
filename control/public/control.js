@@ -537,7 +537,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       const current = findPhoto(view, photo.id)
       if (current) {
         const version = current.version
-        photoMessage(view, current.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.',
+        photoMessage(view, action === 'hide' && current.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.',
           () => findPhoto(view, photo.id)?.version === version)
       }
     } else if (error.status === 429) photoMessage(view, 'Wait a moment and try again.')
