@@ -33,6 +33,7 @@ jobs:
           BIN_PATH="$(swift build --package-path MacPairing -c release --show-bin-path)/hafa-photo-convert"
           test -x "$BIN_PATH"
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test control/convert.test.mjs
+          HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter accepts prepared photo uploads" control/control.test.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
       - name: Compile the separate Jellyfin operator without signing or launching it

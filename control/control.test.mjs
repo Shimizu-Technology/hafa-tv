@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, before, after } from 'node:test'
 import { ControlError, deviceStore, hash, token } from './devices.mjs'
+import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
@@ -163,6 +164,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/join': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/session': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/join-cookie': { method: 'POST', body: {}, status: [200, 200, 200, 200, 409, 409] },
@@ -170,6 +172,11 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
     '/api/photos/:id/thumb': { method: 'GET', status: [403, 403, 403, 403, 404, 404] },
     '/api/photos/:id/full': { method: 'GET', status: [403, 403, 403, 403, 404, 404] },
+    '/api/photos/upload/:id': { method: 'POST', body: 'test', headers: rawPhotoHeaders, status: [403, 403, 403, 403, 503, 503] },
+    '/api/photos/receipt/:id': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
+    '/api/photos/:id/show': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/skip': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/reconsider': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
@@ -184,9 +191,9 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
   for (const [index, cookie] of browsers.entries()) {
     const before = await f.http('/api/devices', { cookie: owner.browser })
     for (const [path, route] of controlRoutes) {
-      const { method, body, status } = checks[path]
+      const { method, body, headers, status } = checks[path]
       assert.equal(route.method, method, path)
-      const reply = await f.http(path.replace(':id', syntheticPhotoId(0)), { cookie, method, body })
+      const reply = await f.http(path.replace(':id', syntheticPhotoId(0)), { cookie, method, body, headers })
       assert.equal(reply.status, status[index], `${method} ${path}: ${index}`)
       if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       if (reply.status === 403) assert.deepEqual(reply.data, { error: 'access-denied' })
@@ -2183,6 +2190,7 @@ test('SIGKILL at each publish step preserves committed hides and keeps uncommitt
           cpSync(baseline.publishedDir, config.publishedDir, { recursive: true, preserveTimestamps: true })
           chmodSync(config.state, 0o700)
           chmodSync(join(config.state, 'photos'), 0o700)
+          chmodSync(join(config.state, 'work'), 0o700)
           chmodSync(join(config.publishedDir, 'photos'), 0o750)
           const f = await crashServer(t, config, step, scenario === 'backfill' ? 2 : 1)
           let target = scenario === 'restore' ? rows.at(-1) : primary
@@ -2523,4 +2531,616 @@ test('a delayed hide reply cannot confirm a photo that another owner already res
   assert.deepEqual(published(config).photos, [photo.id])
   const reply = await hide
   assert.deepEqual([reply.status, reply.data], [409, { current: restore.data, error: 'photo-changed' }])
+})
+
+const rawPhotoHeaders = { 'Content-Type': 'application/octet-stream' }
+const uploadId = () => randomUUID().replaceAll('-', '')
+const receiptPath = id => '/api/photos/receipt/' + id
+const send = (client, actor, body, id = uploadId(), headers) =>
+  client.post('/api/photos/upload/' + id, body, actor.browser, { ...rawPhotoHeaders, ...headers })
+const openPhotoUpload = (client, actor, id = uploadId(), headers) =>
+  client.open('/api/photos/upload/' + id, { method: 'POST', cookie: actor.browser, chunks: true,
+    headers: { ...rawPhotoHeaders, ...headers } })
+const listPhotos = async (client, actor) => {
+  const response = await client.http('/api/photos', { cookie: actor.browser })
+  assert.equal(response.status, 200)
+  return response.data
+}
+const uploadReceipt = async (client, actor, id) => {
+  const response = await client.http(receiptPath(id), { cookie: actor.browser })
+  assert.equal(response.status, 200)
+  return response.data
+}
+const memberUploadReceipt = { message: 'Sent to an owner to check' }
+
+function uploadTool({ block = false } = {}) {
+  const dir = mkdtempSync(join(root, 'upload-tool-'))
+  const tool = join(dir, 'convert')
+  const started = join(dir, 'started')
+  const outputSeed = join(dir, 'output-seed')
+  const release = join(dir, 'release')
+  const stopped = join(dir, 'stopped')
+  writeFileSync(tool, `#!${process.execPath}
+const fs = require('node:fs')
+const [input, photo, thumb] = process.argv.slice(2)
+if (input !== '--input-fd') process.exit(6)
+const bytes = Buffer.alloc(1)
+fs.readSync(0, bytes, 0, 1, 0)
+const n = bytes[0]
+fs.appendFileSync(${JSON.stringify(started)}, String(n) + '\\n')
+if (n === 254) process.exit(2)
+if (n === 255) process.exit(4)
+const finish = () => {
+  const data = Buffer.from(${JSON.stringify(cleanJpeg().toString('base64'))}, 'base64')
+  const qt = data.indexOf(Buffer.from([0xff, 0xdb]))
+  const seed = ${JSON.stringify(outputSeed)}
+  data[qt + 5] = fs.existsSync(seed) ? Number(fs.readFileSync(seed, 'utf8')) : n || 1
+  if (n === 253) {
+    const marker = Buffer.from([0xff, 0xfe, 0, 5, 0x62, 0x61, 0x64])
+    for (const path of [photo, thumb]) fs.writeFileSync(path, Buffer.concat([data.subarray(0, 2), marker, data.subarray(2)]), { mode: 0o600 })
+    process.exit(0)
+  }
+  for (const path of [photo, thumb]) fs.writeFileSync(path, data, { mode: 0o600 })
+  process.exit(0)
+}
+if (${block}) {
+  const parent = new (require('node:net').Socket)({ fd: 3, readable: true, writable: false })
+  parent.on('end', () => {
+    fs.writeFileSync(${JSON.stringify(stopped)}, '')
+    process.exit(1)
+  })
+  parent.resume()
+  setInterval(() => {
+    if (fs.existsSync(${JSON.stringify(release)})) finish()
+  }, 5)
+} else finish()
+`, { mode: 0o700 })
+  return {
+    tool,
+    stopped,
+    seed: (value) => writeFileSync(outputSeed, String(value)),
+    calls: () => existsSync(started) ? readFileSync(started, 'utf8').trim().split('\n').map(Number) : [],
+    release: () => writeFileSync(release, '')
+  }
+}
+
+async function waitFor(check) {
+  for (let i = 0; i < 500; i++) {
+    if (check()) return
+    await delay(10)
+  }
+  assert.fail('Timed out waiting for upload stage')
+}
+
+async function uploadFixture(t, options = {}) {
+  const tool = uploadTool(options)
+  const f = await fixture(t, {
+    photos: true, config: { converterPath: tool.tool },
+    settings: { availableBytes: () => 20 * 1024 ** 3, ...options.settings }
+  })
+  const owner = await f.firstOwner()
+  const member = await f.addDevice(owner)
+  const work = join(f.configs.state, 'work')
+  return { ...f, owner, member, work, tool }
+}
+
+test('photo uploads accept a mixed batch and enforce both declared and streamed size ceilings', async t => {
+  const f = await uploadFixture(t)
+  const results = []
+  for (let n = 1; n <= 30; n++) {
+    const body = n === 7 ? Buffer.of(254) : n === 13 ? Buffer.of(255) :
+      Buffer.of(n)
+    const reply = await send(f, f.owner, body, undefined, n === 20 ? { 'Content-Length': MAX_INPUT_BYTES + 1 } : undefined)
+    results.push([reply.status, reply.data?.error])
+  }
+  assert.deepEqual(results.filter(([status]) => status !== 200), [
+    [415, 'unsupported-photo'], [422, 'damaged-photo'], [413, 'body-too-large']
+  ])
+  assert.equal((await listPhotos(f, f.owner)).shown.length, 27)
+  assert.equal(published(f.configs).photos.length, 27)
+  assert.equal(f.tool.calls().length, 29)
+  const chunked = openPhotoUpload(f, f.owner)
+  const tooMuch = Buffer.alloc(MAX_INPUT_BYTES + 1, 31)
+  await new Promise((resolve, reject) => chunked.req.write(tooMuch.subarray(0, MAX_INPUT_BYTES), error => error ? reject(error) : resolve()))
+  chunked.req.end(tooMuch.subarray(MAX_INPUT_BYTES))
+  assert.equal((await chunked.result).status, 413)
+  assert.equal(f.tool.calls().length, 29)
+  const boundary = openPhotoUpload(f, f.owner)
+  boundary.req.end(tooMuch.subarray(0, MAX_INPUT_BYTES))
+  assert.equal((await boundary.result).status, 200)
+  assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('member uploads stay private and all repeat states return the same receipt', async t => {
+  const f = await uploadFixture(t)
+  const second = await f.addDevice(f.owner)
+  const otherOwner = await f.addDevice(f.owner, 'owner')
+  const source = Buffer.from([12, 44])
+  const initial = uploadId()
+  const timings = []
+  const upload = async (body = source, id) => {
+    const began = performance.now()
+    const response = await send(f, f.member, body, id)
+    timings.push(performance.now() - began)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.data, memberUploadReceipt)
+  }
+  await upload(source, initial)
+  const [waiting] = (await listPhotos(f, f.owner)).waiting
+  assert.ok(waiting)
+  assert.equal(waiting.state, 'waiting')
+  assert.deepEqual(published(f.configs).photos, [])
+  assert.deepEqual(await listPhotos(f, second), { shown: [] })
+  for (const kind of ['thumb', 'full']) {
+    assert.equal((await f.http(photoURL(waiting.id, kind), { cookie: second.browser })).status, 404)
+  }
+  assert.deepEqual(await uploadReceipt(f, second, initial), { received: false })
+  assert.deepEqual(await uploadReceipt(f, f.member, initial), memberUploadReceipt)
+  for (const action of ['show', 'skip', 'reconsider']) {
+    assert.equal((await change(f, f.member, waiting, action)).status, 403)
+  }
+
+  const ownerRepeat = await send(f, f.owner, source)
+  assert.deepEqual(ownerRepeat.data, { photo: { id: waiting.id, state: 'waiting', version: waiting.version } })
+  assert.deepEqual(published(f.configs).photos, [])
+  await upload()
+  assert.equal((await listPhotos(f, f.owner)).waiting[0].sentAgain, true)
+  const race = await Promise.all([change(f, f.owner, waiting, 'skip'), change(f, otherOwner, waiting, 'skip')])
+  assert.deepEqual(race.map(reply => reply.status).sort(), [200, 409])
+  await upload()
+  const [currentSkip] = (await listPhotos(f, f.owner)).skipped
+  assert.equal(currentSkip.id, waiting.id)
+  assert.equal((await change(f, otherOwner, waiting, 'reconsider')).status, 409)
+  const back = (await change(f, otherOwner, currentSkip, 'reconsider')).data
+  assert.deepEqual(published(f.configs).photos, [])
+  const shown = (await change(f, otherOwner, back, 'show')).data
+  assert.ok(published(f.configs).photos.includes(shown.id))
+  await upload()
+  assert.equal((await listPhotos(f, second)).shown[0].sentAgain, undefined)
+  const hidden = (await change(f, f.owner, shown, 'hide')).data
+  await upload()
+  assert.deepEqual(published(f.configs).photos, [])
+  const existing = await send(f, f.owner, Buffer.from([12, 99]))
+  assert.deepEqual(existing.data, { photo: hidden })
+  assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
+  await upload()
+  const [again] = (await listPhotos(f, f.owner)).waiting
+  assert.notEqual(again.id, waiting.id)
+  assert.deepEqual(await listPhotos(f, second), { shown: [] })
+  assert.ok(timings.every(value => value >= 340), timings.join(', '))
+  assert.deepEqual(readdirSync(f.work), [])
+  await f.control.close()
+  const db = new DatabaseSync(join(f.configs.state, 'control.sqlite'), { readOnly: true })
+  try {
+    const digest = createHash('sha1').update(source).digest('hex')
+    assert.equal(db.prepare('SELECT photo FROM digests WHERE hash = ?').get('sha1:' + digest).photo, again.id)
+  } finally { db.close() }
+})
+
+test('the upload pool admits one upload per device and three total; conversion serializes concurrent repeats', async t => {
+  const staging = []
+  const f = await uploadFixture(t, { block: true, settings: { uploadCheckpoint: stage => staging.push(stage) } })
+  const member2 = await f.addDevice(f.owner)
+  const member3 = await f.addDevice(f.owner)
+  const first = send(f, f.member, Buffer.of(9))
+  await waitFor(() => f.tool.calls().length === 1)
+  assert.equal((await send(f, f.member, Buffer.of(10))).status, 429)
+  const second = send(f, member2, Buffer.of(9))
+  const third = send(f, f.owner, Buffer.of(11))
+  await waitFor(() => staging.filter(stage => stage === 'preparing').length === 3)
+  assert.equal((await send(f, member3, Buffer.of(15))).status, 429)
+  assert.deepEqual(f.tool.calls(), [9])
+  f.tool.release()
+  const [a, b, c] = await Promise.all([first, second, third])
+  assert.deepEqual(a.data, memberUploadReceipt)
+  assert.deepEqual(b.data, memberUploadReceipt)
+  assert.equal(c.data.photo.state, 'shown')
+  const library = await listPhotos(f, f.owner)
+  assert.equal(library.waiting.length, 1)
+  assert.equal(library.waiting[0].sentAgain, true)
+  assert.deepEqual(published(f.configs).photos, [c.data.photo.id])
+  assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('the shared photo writer reattaches a deleted digest in every list position', async t => {
+  const [photo, thumbnail] = [cleanJpeg(42), cleanJpeg(43)]
+  for (const [index, label] of ['original SHA-256', 'prepared SHA-256', 'SHA-1', 'additional alias'].entries()) {
+    await t.test(label, async () => {
+      const config = photoConfiguration()
+      const actor = photoActor()
+      await seedPhotos(config, { count: 0, owner: actor })
+      const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+      try {
+        db.exec('PRAGMA foreign_keys = ON')
+        const store = photoStore(db, config, Date.now, () => {})
+        const original = Buffer.from('synthetic source ' + index)
+        const digests = [
+          createHash('sha256').update(original).digest('hex'),
+          createHash('sha256').update(photo).digest('hex'),
+          'sha1:' + createHash('sha1').update(original).digest('hex'),
+          'alias:' + uploadId()
+        ]
+        const input = { state: 'waiting', source: 'review', actor: actor.id, digests, photo, thumbnail }
+        db.prepare('INSERT INTO digests VALUES (?, NULL, 1)').run(digests[index])
+        db.exec('BEGIN IMMEDIATE')
+        const created = store.addPhoto(input)
+        assert.equal(created.alreadyKnown, false)
+        assert.match(created.id, /^[0-9a-f]{32}$/)
+        assert.deepEqual(store.addPhoto(input), { id: created.id, alreadyKnown: true })
+        db.exec('COMMIT')
+        const lookup = db.prepare('SELECT photo, deleted FROM digests WHERE hash = ?')
+        for (const hash of digests) {
+          const row = lookup.get(hash)
+          assert.equal(row.photo, created.id)
+          assert.equal(row.deleted, 0)
+        }
+        assert.equal(db.prepare('SELECT count(*) AS count FROM photos').get().count, 1)
+      } finally { db.close() }
+    })
+  }
+})
+
+test('a changed rendition still matches the original digest and converter metadata is refused', async t => {
+  const f = await uploadFixture(t)
+  const source = Buffer.of(42)
+  const initial = await send(f, f.owner, source)
+  assert.equal(initial.status, 200)
+  f.tool.seed(45)
+  const repeat = await send(f, f.owner, source)
+  assert.deepEqual(repeat.data, initial.data)
+  assert.equal((await listPhotos(f, f.owner)).shown.length, 1)
+  const unsafe = await send(f, f.owner, Buffer.of(253))
+  assert.equal(unsafe.status, 503)
+  assert.deepEqual(readdirSync(f.work), [])
+  assert.equal((await listPhotos(f, f.owner)).shown.length, 1)
+})
+
+test('a prepared-file sync failure cannot save a photo or an upload receipt', async t => {
+  const f = await uploadFixture(t)
+  const id = uploadId()
+  let fail = true
+  overrideFileOperation(t, 'fsyncSync', original => fd => {
+    if (fail && fs.fstatSync(fd).isFile()) {
+      fail = false
+      throw Object.assign(Error('test rendition sync failure'), { code: 'EIO' })
+    }
+    return original(fd)
+  })
+  const response = await send(f, f.owner, Buffer.of(9), id)
+  assert.equal(response.status, 500)
+  assert.deepEqual(await uploadReceipt(f, f.owner, id), { received: false })
+  assert.deepEqual((await listPhotos(f, f.owner)).shown, [])
+  assert.deepEqual(readdirSync(join(f.configs.state, 'photos')), [])
+  assert.deepEqual(readdirSync(f.work), [])
+  assert.deepEqual(published(f.configs).photos, [])
+})
+
+test('low free space refuses an upload before it reaches the converter', async t => {
+  const f = await uploadFixture(t, { settings: { availableBytes: () => 1 } })
+  const response = await send(f, f.owner, Buffer.of(9))
+  assert.equal(response.status, 507)
+  assert.deepEqual(response.data, { error: 'photo-storage-full' })
+  assert.deepEqual(f.tool.calls(), [])
+  assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('removing a device while its photo converts prevents a row, files and a receipt', async t => {
+  const f = await uploadFixture(t, { block: true })
+  const id = uploadId()
+  const sending = send(f, f.member, Buffer.of(9), id)
+  await waitFor(() => f.tool.calls().length === 1)
+  assert.equal((await f.post('/api/devices/remove', { id: f.member.id }, f.owner.browser)).status, 200)
+  f.tool.release()
+  assert.equal((await sending).status, 403)
+  assert.deepEqual((await listPhotos(f, f.owner)).waiting, [])
+  assert.deepEqual(readdirSync(join(f.configs.state, 'photos')), [])
+  assert.deepEqual(readdirSync(f.work), [])
+})
+
+test('a role change between receiving and committing an upload invalidates the request', async t => {
+  let role = 'owner'
+  let writes = 0
+  const f = await standalone(t, {
+    routes: controlRoutes,
+    store: {
+      identity: () => ({ state: 'active', id: 'test-device', role }),
+      uploadPhoto: () => { writes++; return {} },
+      touch() {}
+    },
+    async readUpload(chunks) {
+      for await (const _ of chunks) {}
+      role = 'member'
+      return {}
+    }
+  })
+  const response = await send(f, {}, Buffer.of(9))
+  assert.equal(response.status, 403)
+  assert.equal(writes, 0)
+})
+
+test('a lost upload reply can be recovered after restart without another conversion', async t => {
+  const id = uploadId()
+  const f = await uploadFixture(t, {
+    settings: { beforeReply(path) { if (path === '/api/photos/upload/' + id) return new Promise(() => {}) } }
+  })
+  const call = openPhotoUpload(f, f.owner, id)
+  const result = call.result.catch(error => error)
+  call.req.end(Buffer.of(9))
+  await waitFor(() => published(f.configs).photos.length === 1)
+  call.req.destroy()
+  assert.ok(await result instanceof Error)
+  await f.control.close()
+  const restarted = await startControl(f.configs)
+  t.after(() => restarted.close())
+  const response = await uploadReceipt(client(restarted), f.owner, id)
+  assert.equal(response.photo.id, published(f.configs).photos[0])
+  assert.equal(response.photo.state, 'shown')
+  assert.deepEqual(f.tool.calls(), [9])
+})
+
+test('disconnects while receiving, queued and converting release the original and never insert a photo', async t => {
+  const stages = []
+  const f = await uploadFixture(t, { block: true, settings: { uploadCheckpoint: stage => stages.push(stage) } })
+  const partial = openPhotoUpload(f, f.member)
+  const partialResult = partial.result.catch(error => error)
+  partial.req.write(Buffer.of(3))
+  await waitFor(() => stages.includes('receiving'))
+  assert.deepEqual(readdirSync(f.work), [])
+  partial.req.destroy()
+  assert.ok(await partialResult instanceof Error)
+
+  const running = openPhotoUpload(f, f.owner)
+  const runningResult = running.result.catch(error => error)
+  running.req.end(Buffer.of(4))
+  await waitFor(() => f.tool.calls().length === 1)
+  const queued = openPhotoUpload(f, f.member)
+  const queuedResult = queued.result.catch(error => error)
+  queued.req.end(Buffer.of(5))
+  await waitFor(() => stages.filter(stage => stage === 'preparing').length === 2)
+  queued.req.destroy()
+  assert.ok(await queuedResult instanceof Error)
+  running.req.destroy()
+  assert.ok(await runningResult instanceof Error)
+  await waitFor(() => readdirSync(f.work).length === 0)
+  f.tool.release()
+  const successful = await send(f, f.owner, Buffer.of(6))
+  assert.equal(successful.status, 200)
+  assert.deepEqual(f.tool.calls(), [4, 6])
+  assert.deepEqual((await listPhotos(f, f.owner)).waiting, [])
+  assert.deepEqual(readdirSync(f.work), [])
+})
+
+async function stopUploadServer(t, config, markers) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { startControl } from './control/server.mjs'
+    import { appendFileSync } from 'node:fs'
+    const control = await startControl(JSON.parse(process.argv[1]), {
+      availableBytes: () => 20 * 1024 ** 3,
+      uploadCheckpoint(stage) { appendFileSync(process.argv[2], stage + '\\n') }
+    })
+    process.once('SIGTERM', () => void control.close())
+    process.stdout.write(JSON.stringify({ origin: control.origin, port: control.port }) + '\\n')
+  `, JSON.stringify(config), markers], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const exit = once(child, 'exit')
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exit
+  })
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', text => { stderr += text })
+  const control = await Promise.race([
+    once(child.stdout, 'data').then(([data]) => JSON.parse(data)),
+    exit.then(() => { throw Error('Upload server exited early: ' + stderr) })
+  ])
+  return { client: client(control), stop: signal => { child.kill(signal); return exit } }
+}
+
+test('server stop and kill during receive, queue and conversion leave no original and restart cleanly', async t => {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    for (const stage of ['receiving', 'queued', 'converting']) {
+      await t.test(signal + ' while ' + stage, async t => {
+        const owner = photoActor()
+        const member = photoActor()
+        const tool = uploadTool({ block: true })
+        const config = photoConfiguration({ converterPath: tool.tool })
+        await seedPhotos(config, { count: 0, owner, member })
+        const work = join(config.state, 'work')
+        const markers = join(config.state, 'test-upload-stages')
+        const server = await stopUploadServer(t, config, markers)
+        const calls = []
+        function open(actor, bytes, complete = true) {
+          const call = openPhotoUpload(server.client, actor)
+          calls.push(call.result.catch(error => error))
+          if (complete) call.req.end(bytes)
+          else call.req.write(bytes)
+        }
+
+        const source = Buffer.concat([Buffer.of(8), Buffer.from('synthetic original marker')])
+        open(owner, source, stage !== 'receiving')
+        if (stage === 'receiving') await waitFor(() => existsSync(markers))
+        else await waitFor(() => tool.calls().length === 1)
+        if (stage === 'queued') {
+          open(member, source)
+          await waitFor(() => readFileSync(markers, 'utf8').match(/preparing/g)?.length === 2)
+        }
+        const exit = await server.stop(signal)
+        assert.deepEqual(exit, signal === 'SIGKILL' ? [null, signal] : [0, null])
+        assert.ok((await Promise.all(calls)).every(result => result instanceof Error || result.status >= 400))
+        if (signal === 'SIGKILL' && stage !== 'receiving') await waitFor(() => existsSync(tool.stopped))
+        for (const name of readdirSync(work)) {
+          // A killed child can leave an output directory, with no source data.
+          assert.match(name, /^conv-/)
+          assert.deepEqual(readdirSync(join(work, name)), [])
+        }
+        if (signal === 'SIGTERM') assert.deepEqual(readdirSync(work), [])
+        mkdirSync(join(work, 'leftover'))
+        const restarted = await startControl(config)
+        try {
+          assert.deepEqual(readdirSync(work), [])
+          assert.deepEqual((await listPhotos(client(restarted), owner)).shown, [])
+          assert.deepEqual((await listPhotos(client(restarted), owner)).waiting, [])
+          assert.deepEqual(published(config).photos, [])
+        } finally { await restarted.close() }
+      })
+    }
+  }
+})
+
+test('the real converter accepts prepared photo uploads and import over the shared path', {
+  skip: process.platform !== 'darwin' && !process.env.HAFATV_PHOTO_CONVERT
+}, async t => {
+  const converterPath = process.env.HAFATV_PHOTO_CONVERT ??
+    realpathSync('MacPairing/.build/debug/hafa-photo-convert')
+  const f = await fixture(t, { photos: true, config: { converterPath } })
+  const owner = await f.firstOwner()
+  const fixtureDir = realpathSync('MacPairing/Tests/HafaPhotoConvertTests/Fixtures')
+  const still = 'synthetic-upload.heic'
+  const heic = join(root, still)
+  execFileSync('sips', ['-s', 'format', 'heic', join(fixtureDir, 'synthetic.webp'), '--out', heic], { stdio: 'ignore' })
+  const bytes = readFileSync(heic)
+  const response = await send(f, owner, bytes)
+  assert.equal(response.status, 200, response.text)
+  const id = response.data.photo.id
+  assert.deepEqual(published(f.configs).photos, [id])
+  for (const kind of ['thumb', 'full']) {
+    const image = await f.http(photoURL(id, kind), { cookie: owner.browser })
+    assert.equal(image.status, 200)
+    assert.ok(isCleanConverterJpeg(image.bytes))
+    assert.ok(!image.bytes.includes('SyntheticCamCorp'))
+  }
+  const base = realpathSync(mkdtempSync(join(root, 'import-real-')))
+  const shown = join(base, 'shown')
+  const hidden = join(base, 'hidden')
+  const expected = join(base, 'expected')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(expected, '')
+  writeFileSync(join(shown, still), bytes)
+  const imported = await f.command('import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected)
+  assert.equal(imported.data.shown.duplicate, 1, JSON.stringify(imported))
+  assert.deepEqual(imported.data.shown.failed, [])
+  assert.deepEqual(readdirSync(join(f.configs.state, 'work')), [])
+})
+
+test('a stalled upload that hits 408 frees its slot, closes the original and lets close() finish', { timeout: 5000 }, async t => {
+  const uploadRoute = controlRoutes.get('/api/photos/upload/:id')
+  const routes = new Map(controlRoutes)
+  routes.set('/api/photos/upload/:id', {
+    ...uploadRoute,
+    body: { ...uploadRoute.body, idleMs: 120 }
+  })
+  const handles = []
+  const originalOpen = fs.promises.open
+  const openMock = t.mock.method(fs.promises, 'open', async (path, ...args) => {
+    const handle = await originalOpen(path, ...args)
+    if (typeof path === 'string' && path.includes('input-')) handles.push(handle)
+    return handle
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    openMock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const f = await uploadFixture(t, { settings: { routes } })
+  const stalled = openPhotoUpload(f, f.member)
+  stalled.req.on('error', () => {})
+  t.after(() => stalled.req.destroy())
+  stalled.req.write(Buffer.of(7))
+  const reply = await stalled.result
+  assert.equal(reply.status, 408)
+  assert.equal(handles.length, 1)
+  assert.equal(handles[0].fd, -1)
+  assert.deepEqual(readdirSync(f.work), [])
+  const next = await send(f, f.member, Buffer.of(8))
+  assert.equal(next.status, 200)
+  assert.deepEqual(next.data, memberUploadReceipt)
+  await f.control.close()
+})
+
+test('owner actions clear the sentAgain mark until another repeat arrives', async t => {
+  const f = await uploadFixture(t)
+  const source = Buffer.from([21, 55])
+  assert.equal((await send(f, f.member, source)).status, 200)
+  assert.equal((await send(f, f.member, source)).status, 200)
+  let current = (await listPhotos(f, f.owner)).waiting[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'skip')).data
+  assert.equal((await listPhotos(f, f.owner)).skipped[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).skipped[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'reconsider')).data
+  assert.equal((await listPhotos(f, f.owner)).waiting[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).waiting[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'show')).data
+  assert.equal((await listPhotos(f, f.owner)).shown[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).shown[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'hide')).data
+  assert.equal((await listPhotos(f, f.owner)).hidden[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).hidden[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'restore')).data
+  assert.equal((await listPhotos(f, f.owner)).shown[0].sentAgain, undefined)
+})
+
+test('failing to save after writing prepared copies deletes both prepared files', async t => {
+  let failBeforeCommit = true
+  const f = await uploadFixture(t, {
+    settings: {
+      photoCheckpoint(stage) {
+        if (stage === 1 && failBeforeCommit) {
+          failBeforeCommit = false
+          throw Error('test before-commit failure')
+        }
+      }
+    }
+  })
+  const ownerId = uploadId()
+  const ownerReply = await send(f, f.owner, Buffer.of(14), ownerId)
+  assert.equal(ownerReply.status, 503)
+  assert.deepEqual(await uploadReceipt(f, f.owner, ownerId), { received: false })
+  assert.deepEqual((await listPhotos(f, f.owner)).shown, [])
+  assert.deepEqual(readdirSync(join(f.configs.state, 'photos')), [])
+
+  // Member uploads have changed = false, so test a failure after addPhoto inside the transaction.
+  const owner = photoActor()
+  const member = photoActor()
+  const tool = uploadTool()
+  const config = photoConfiguration({ converterPath: tool.tool })
+  await seedPhotos(config, { count: 0, owner, member })
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS upload_receipts (
+        device TEXT NOT NULL REFERENCES devices(id), request TEXT NOT NULL,
+        source_hash TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL,
+        PRIMARY KEY (device, request)
+      );
+      CREATE TRIGGER fail_receipt BEFORE INSERT ON upload_receipts
+      BEGIN SELECT RAISE(FAIL, 'test receipt failure'); END;
+    `)
+  } finally { db.close() }
+  const control = await startControl(config, { availableBytes: () => 20 * 1024 ** 3 })
+  t.after(() => control.close())
+  const c = client(control)
+  const memberId = uploadId()
+  const memberReply = await send(c, member, Buffer.of(15), memberId)
+  assert.equal(memberReply.status, 500)
+  assert.deepEqual(await uploadReceipt(c, member, memberId), { received: false })
+  assert.deepEqual((await listPhotos(c, owner)).waiting, [])
+  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
 })

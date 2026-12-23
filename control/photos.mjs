@@ -10,6 +10,8 @@ import {
   atomicPhotoFile, directory, discardFile, preparedJpeg, readPhotoFile, syncDirectory
 } from './photo-files.mjs'
 
+import { uploadRecords } from './upload-records.mjs'
+
 const retention = 90 * 24 * 60 * 60 * 1_000
 const date = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -47,9 +49,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
   const shown = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
   const hidden = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'hidden' ORDER BY added DESC, id DESC")
-  const known = db.prepare('SELECT hash, photo FROM digests WHERE hash IN (?, ?)')
-  const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, NULL, ?)')
-  const remember = db.prepare('INSERT INTO digests(hash, photo, deleted) VALUES (?, ?, ?)')
+  const review = db.prepare("SELECT id, state, version, added FROM photos WHERE state = ? ORDER BY added, id")
+  const known = db.prepare('SELECT photo FROM digests WHERE hash = ?')
+  const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
+  const remember = db.prepare(`
+    INSERT INTO digests(hash, photo, deleted) VALUES (?, ?, ?)
+    ON CONFLICT(hash) DO UPDATE SET photo = excluded.photo, deleted = excluded.deleted
+    WHERE ? AND digests.deleted = 1
+  `)
   const update = db.prepare('UPDATE photos SET state = ?, version = version + 1, changed_by = ?, changed_at = ? WHERE id = ?')
   const tombstone = db.prepare('UPDATE digests SET deleted = 1, photo = NULL WHERE photo = ?')
   const remove = db.prepare('DELETE FROM photos WHERE id = ?')
@@ -68,6 +75,60 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     directory(output, SHARED_DIR_MODE, uid, sharedGid, true)
   } else if (statusDir || sharedGid !== undefined) throw Error('invalid-published-directory')
 
+  function discardPrepared(id) {
+    discardFile(join(assets, fullName(id)))
+    discardFile(join(assets, thumbName(id)))
+  }
+
+  function savePrepared(jpeg, thumb) {
+    const id = randomBytes(16).toString('hex')
+    try {
+      atomicPhotoFile(assets, fullName(id), jpeg, privateFile)
+      atomicPhotoFile(assets, thumbName(id), thumb, privateFile)
+      return id
+    } catch (error) {
+      discardPrepared(id)
+      throw error
+    }
+  }
+
+  // The caller owns the transaction. The first two digests identify the
+  // original and full JPEG, in that order. Later digests may be matching aliases.
+  function addPhoto({ state, source, actor, digests, photo, thumbnail }) {
+    const importing = source === 'import'
+    const uploading = source === 'upload'
+    const matchDigests = uploading ? digests.slice(0, 2) : digests
+    // Uploads stage both files even on repeats so disk failures during
+    // preparation are independent of whether the photo is already known.
+    let candidate = uploading ? savePrepared(photo, thumbnail) : null
+    let keep = false
+    try {
+      const matches = matchDigests.flatMap(hash => known.get(hash) ?? [])
+      const existing = matches.find(row => importing || row.photo !== null)
+      const id = existing ? existing.photo : (candidate ??= savePrepared(photo, thumbnail))
+      if (!existing) {
+        const time = now()
+        add.run(id, state, source, digests[0], time, actor, time)
+        event.run(actor, source, id, time)
+      }
+      for (const hash of new Set(digests)) remember.run(hash, id, Number(id === null), Number(!importing))
+
+      if (!existing && (importing || state === 'shown')) changed = true
+      keep = !existing
+      if (keep) written.push(id)
+      return {
+        id, alreadyKnown: !!existing,
+        ...(importing && {
+          matchedStates: matches.map(row => row.photo && select.get(row.photo)?.state),
+          fileMissing: matches.some(row => row.photo && !available(row.photo))
+        })
+      }
+    } finally {
+      if (candidate && !keep) discardPrepared(candidate)
+    }
+  }
+
+  const uploads = uploadRecords(db, { select, addPhoto, event, now })
   const checkedAssets = new Map()
   function validAsset(name) {
     const path = join(assets, name)
@@ -100,6 +161,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let leftOut = [] // Shown photos whose files couldn't be used last time.
   let renamed = false
   let changed = false
+  const written = []
   const sameSet = photos => manifest?.photos.length === photos.length &&
     photos.every((id, index) => manifest.photos[index] === id)
 
@@ -167,6 +229,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       /^(?:[0-9a-f]{32}(?:\.thumb)?\.jpg|\.[0-9a-f]{32}(?:\.thumb)?\.jpg\.[0-9a-f]{16}\.tmp)$/)
     if (purgeDate !== today) {
       prune.run(time - retention)
+      uploads.prune(time - retention)
       purgeDate = today
     }
     publishedDate = today
@@ -192,18 +255,20 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (available(photo.id)) return [photo]
       return owner ? [{ ...photo, fileMissing: true }] : []
     })
+    const resent = owner ? uploads.resends() : new Set()
+    const marked = photos => visible(photos).map(photo => resent.has(photo.id) ? { ...photo, sentAgain: true } : photo)
     return {
-      shown: visible(shown.all()).map(photo => ({
+      shown: marked(shown.all()).map(photo => ({
         ...photo,
         inRotation: !photo.fileMissing && inRotation.has(photo.id),
         onTV: !photo.fileMissing && onTV.includes(photo.id)
       })),
-      ...(owner && { hidden: visible(hidden.all()) })
+      ...(owner && { hidden: marked(hidden.all()), waiting: marked(review.all('waiting')), skipped: marked(review.all('skipped')) })
     }
   }
 
   return {
-    begin() { renamed = changed = false },
+    begin() { renamed = changed = false; written.length = 0 },
     get renamed() { return renamed },
     get changed() { return changed },
     needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)) ||
@@ -218,12 +283,31 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       checkpoint(2)
     },
     committed() {
+      written.length = 0
       if (!changed) return
       checkpoint(3)
       finish({ mutation: true })
     },
+    rolledBack() {
+      let removed = false
+      for (const id of written.splice(0)) {
+        if (select.get(id)) continue
+        try { discardPrepared(id); removed = true } catch { /* Start-up cleanup retries. */ }
+      }
+      if (removed) {
+        try { syncDirectory(assets) } catch { /* Start-up cleanup retries. */ }
+      }
+    },
     finish,
     listPhotos: list,
+    addPhoto,
+    uploadPhoto(id, identity, prepared) {
+      if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+      return uploads.upload(id, identity, { ...prepared, preparedHash: digest(prepared.photo) })
+    },
+    uploadReceipt(id, identity) {
+      return uploads.receipt(id, identity) ?? { received: false }
+    },
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)
@@ -245,8 +329,11 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (!Number.isSafeInteger(version) || version < 1) throw new ControlError(400, 'invalid-version')
       const current = select.get(id)
-      const state = action === 'hide' ? 'hidden' : 'shown'
-      if (current.version !== version || (action !== 'delete' && current.state !== (state === 'shown' ? 'hidden' : 'shown'))) {
+      const [from, state] = {
+        hide: ['shown', 'hidden'], restore: ['hidden', 'shown'], show: ['waiting', 'shown'],
+        skip: ['waiting', 'skipped'], reconsider: ['skipped', 'waiting'], delete: []
+      }[action]
+      if (current.version !== version || (action !== 'delete' && current.state !== from)) {
         throw new ControlError(409, 'photo-changed', { current })
       }
       const time = now()
@@ -255,35 +342,23 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         checkedAssets.delete(thumbName(id))
         tombstone.run(id)
         remove.run(id)
-      } else update.run(state, actor, time, id)
+      } else {
+        update.run(state, actor, time, id)
+        uploads.clearResend(id)
+      }
       event.run(actor, action, id, time)
       changed = true
       return action === 'delete' ? { id, state: 'deleted' } : select.get(id)
     },
-    importPhoto(sourceHash, jpeg, thumb, state) {
-      const preparedHash = digest(jpeg)
-      const existing = known.all(sourceHash, preparedHash)
-      if (existing.length) {
-        const match = existing.find(row => row.hash === sourceHash) ?? existing[0]
-        for (const hash of new Set([sourceHash, preparedHash])) {
-          if (!existing.some(row => row.hash === hash)) remember.run(hash, match.photo, Number(match.photo === null))
-        }
-        const states = existing.map(row => row.photo && select.get(row.photo)?.state)
-        return {
-          duplicate: true,
-          hidden: states.includes('hidden'), shown: states.includes('shown'), deleted: states.includes(null),
-          fileMissing: existing.some(row => row.photo && !available(row.photo))
-        }
+    importPhoto(sourceHash, photo, thumbnail, state) {
+      const { alreadyKnown, matchedStates, fileMissing } = addPhoto({
+        state, source: 'import', actor: null, digests: [sourceHash, digest(photo)], photo, thumbnail
+      })
+      if (!alreadyKnown) return { duplicate: false }
+      return {
+        duplicate: true, fileMissing,
+        hidden: matchedStates.includes('hidden'), shown: matchedStates.includes('shown'), deleted: matchedStates.includes(null)
       }
-      const id = randomBytes(16).toString('hex')
-      const time = now()
-      atomicPhotoFile(assets, fullName(id), jpeg, privateFile)
-      atomicPhotoFile(assets, thumbName(id), thumb, privateFile)
-      add.run(id, state, 'import', sourceHash, time, time)
-      for (const hash of new Set([sourceHash, preparedHash])) remember.run(hash, id, 0)
-      event.run(null, 'import', id, time)
-      changed = true
-      return { duplicate: false }
     }
   }
 }

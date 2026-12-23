@@ -3,6 +3,7 @@ import {
   constants, closeSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync,
   mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync
 } from 'node:fs'
+import { open, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isJpeg } from '../photos.mjs'
 import { MAX_PHOTO_BYTES } from '../published-manifest.mjs'
@@ -117,4 +118,18 @@ export function preparedJpeg(bytes) {
     }
   }
   return true
+}
+
+
+export async function anonymousInput(dir) {
+  const path = join(dir, 'input-' + randomBytes(16).toString('hex'))
+  const file = await open(path, 'wx+', 0o600)
+  try {
+    // Unlink before writing any bytes. The open descriptor owns the contents.
+    await unlink(path)
+    return file
+  } catch (error) {
+    await file.close()
+    throw error
+  }
 }

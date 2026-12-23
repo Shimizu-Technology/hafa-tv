@@ -12,6 +12,8 @@ import { controlHTTP } from './http.mjs'
 import { listenAdmin } from './socket.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
 
+import { photoUploads } from './uploads.mjs'
+
 const mode = stat => stat.mode & 0o7777
 const uid = () => process.geteuid()
 
@@ -114,7 +116,7 @@ function closeServer(server, sockets) {
 
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
-  convertPhoto, photoCheckpoint = () => {}
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}
 } = {}) {
   const path = socketPath(config.state)
   const initial = config.private ? null : address(config.interface)
@@ -123,7 +125,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing
+  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing, uploads
   const stopped = new AbortController()
 
   async function close() {
@@ -132,7 +134,8 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), admin?.close()])
+      await Promise.all([closeServer(server, sockets), admin?.close(), uploads?.close()])
+      await importing?.catch(() => {})
       db?.close()
     })()
     return closing
@@ -176,6 +179,7 @@ export async function startControl(config, {
           throw new ControlError(503, 'photo-checking')
         }
       }
+      photos.rolledBack()
       if (photos.renamed) {
         const recovery = reconcile()
         if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
@@ -203,7 +207,7 @@ export async function startControl(config, {
     if (command === 'import') {
       if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (importing) throw new ControlError(409, 'import-in-progress')
-      importing = importPhotos(input.slice(1), convertPhoto, (...prepared) => {
+      importing = importPhotos(input.slice(1), uploads.convert, (...prepared) => {
         if (reconciling) throw new ControlError(503, 'photo-checking')
         if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
         // Report the failed publish to the operator while the server reconciles.
@@ -232,8 +236,12 @@ export async function startControl(config, {
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint))
     Object.assign(store, {
       listPhotos: photos.listPhotos, visiblePhoto: photos.visiblePhoto,
-      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult
+      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
+      uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt
     })
+    uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
+      convertPhoto, availableBytes, checkpoint: uploadCheckpoint
+    }))
     db.exec('COMMIT')
     try {
       photos.finish({ starting: true })
@@ -260,7 +268,7 @@ export async function startControl(config, {
       let pem = readTLS(config)
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets, routes, photoReady
+        store, transaction, now, report, beforeReply, sockets, routes, photoReady, readUpload: uploads.read
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
