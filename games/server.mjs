@@ -330,6 +330,7 @@ if (isMain) {
     }
     process.once('SIGINT', stop)
     process.once('SIGTERM', stop)
+    process.on('SIGHUP', () => {})
     console.error('gamesReady')
   } catch (error) {
     console.error(error instanceof StartupError ? error.message : 'gamesUnavailable')
