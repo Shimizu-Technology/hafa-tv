@@ -49,7 +49,7 @@ export async function supervisedFavoritesTrial(options) {
   let saved = null
   // Hold nativePending for a completed native outcome until its journal clear
   // write is durable so terminal states never outrun disk or race Relaunch.
-  let escape = false, fetched = null
+  let fetched = null
   let pendingNative = null
   let processedOutcomes = operator.outcomes().length
   let broken = operator.status().jellyfin?.state !== 'ready'
@@ -109,7 +109,6 @@ export async function supervisedFavoritesTrial(options) {
       const reply = await signed.submit(packet, signal, release)
       if (closed || broken) return null
       syncNativeOutcome()
-      if (unattended && reply?.state === 'vizioHome') escape = true
       if (pendingMatch && reply?.state === 'active') return { ...reply, state: 'comparing' }
       // The first pulse after the save receives active and a fresh challenge.
       // Only a pulse signed over that challenge proves this page left its opening deadline.
@@ -157,7 +156,6 @@ export async function supervisedFavoritesTrial(options) {
       return warningState(status.warning)
     }
     if (status.jellyfin?.state !== 'ready') return { state: 'failed' }
-    if (escape) return { state: 'vizioHome' }
     if (pendingNative) return { state: 'nativePending', tile: pendingNative.tile }
     if (status.storage === 'failed') return { state: 'failed' }
     const attempt = status.attempt
@@ -182,14 +180,15 @@ export async function supervisedFavoritesTrial(options) {
     if (attempt?.target === 'Jellyfin' && attempt.sent) {
       // Only a completed request for this handoff can ask the daemon for
       // current-app evidence. A runtime ID by itself cannot identify a page.
-      if (unattended && fetched !== attempt.id) return { state: 'active' }
+      if (unattended && fetched !== attempt.id) return { state: 'waiting' }
       shown = attempt.id
       return { state: 'confirmingJellyfin' }
     }
     if (attempt?.kind === 'tile' && NATIVE_TILES.has(attempt.target)) {
       return { state: 'nativePending', tile: attempt.target }
     }
-    if (status.session || attempt) return { state: 'active' }
+    if (status.session) return { state: 'active' }
+    if (attempt) return { state: unattended ? 'waiting' : 'active' }
     if (confirmed) return { state: 'confirmedJellyfin' }
     if (outcome) return outcome
     return { state: status.host === 'stopped' ? 'idle' : 'ended' }
@@ -238,7 +237,6 @@ export async function supervisedFavoritesTrial(options) {
     const result = await operator[input]()
     if (closed) return false
     if (result.ok) {
-      escape = false
       confirmed = false
       outcome = null
     } else if (result.reason === 'storage' || result.reason === 'ended') {

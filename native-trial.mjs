@@ -168,7 +168,17 @@ export async function nativeTrial({
     if (job && current(job) && !job.busy && now() >= job.next) void verify(job)
   }
 
-  async function dispatch(task, grant) {
+  async function dispatch(task, grant, readAt) {
+    if (unattended && readAt !== undefined) {
+      const t = now()
+      if (t < readAt || t - readAt >= 1000) {
+        op.cancelSimulation(task.id)
+        retire()
+        onOutcome?.()
+        valid()
+        return
+      }
+    }
     // Pass only the journal's service name. The driver must check the same
     // selection and cancellation at send time and resolve its own mapping.
     // Install the drain handle before entering the driver, even if a
@@ -209,8 +219,6 @@ export async function nativeTrial({
       const live = op.status().attempt
       if (!valid() || reply?.state !== 'simulated' || !live || live.id !== choice.id || live.sent) return null
       if (choice.target === 'Jellyfin') {
-        // Jellyfin never touches the native driver. Releasing the signed
-        // handoff response is the possibly sent boundary.
         const target = destination()
         if (!target) {
           await stop()
@@ -220,6 +228,45 @@ export async function nativeTrial({
           disconnect()
           return null
         }
+        if (unattended) {
+          // Under the daemon, Jellyfin takes a turn via the child's first current
+          // reading and releases the handoff reply only within 3 s of asking and
+          // 1 s of getting the reading.
+          const controller = new AbortController()
+          const request = Object.freeze({ generation, attempt: choice.id, signal: controller.signal })
+          const task = job = { id: choice.id, controller, request, busy: true }
+          const askedAt = now()
+          let baseline
+          try { baseline = await mac.current(request) } catch {}
+          const gotAt = now()
+          if (job === task) job = null
+          const currentAttempt = op.status().attempt
+          if (!valid() || !currentAttempt || currentAttempt.id !== choice.id || currentAttempt.sent) return null
+          const latestTarget = destination()
+          if (!latestTarget) {
+            await stop()
+            return null
+          }
+          const runtimeMatch = mappings.runtime.some(id => currentKey(baseline) === id.namespace + ':' + id.appId)
+          const withinWindow = () => {
+            const t = now()
+            return t >= askedAt && t >= gotAt && t - askedAt < 3000 && t - gotAt < 1000
+          }
+          if (signal?.aborted || !runtimeMatch || !withinWindow()) {
+            disconnect()
+            return null
+          }
+          const sendHandoff = () => {
+            const currentLive = op.status().attempt
+            if (!valid() || signal?.aborted || destination() !== latestTarget ||
+                !currentLive || currentLive.id !== choice.id || currentLive.sent || !withinWindow()) return null
+            return op.simulate(choice.id, null)
+          }
+          if (!release({ state: 'jellyfinHandoff', destination: latestTarget }, sendHandoff)) disconnect()
+          return null
+        }
+        // Supervised Mac app: Jellyfin never touches the native driver. Releasing the
+        // signed handoff response is the possibly sent boundary.
         const sendHandoff = () => op.simulate(choice.id, null)
         if (!release({ state: 'jellyfinHandoff', destination: target }, sendHandoff)) disconnect()
         return null
@@ -235,13 +282,18 @@ export async function nativeTrial({
       const task = job = { id: choice.id, controller, request, busy: true }
       let baseline
       try { baseline = await mac.current(request) } catch {}
+      const gotAt = now()
       if (!current(task)) return null
       if (!readyToOpen()) {
         await stop()
         return null
       }
-      // An old signed page must not switch away from another foreground app.
-      if (unattended && !mappings.runtime.some(id => currentKey(baseline) === id.namespace + ':' + id.appId)) {
+      // An old signed page must not switch away from another foreground app,
+      // and an unattended app tile asks for its send within 1 s of its last reading.
+      if (unattended && (
+        !mappings.runtime.some(id => currentKey(baseline) === id.namespace + ':' + id.appId) ||
+        now() < gotAt || now() - gotAt >= 1000
+      )) {
         baseline = null
       }
       const grant = op.simulate(task.id, baseline)
@@ -251,7 +303,7 @@ export async function nativeTrial({
         if (outcome?.attempt !== task.id) return null
         return { state: outcome.outcome === 'already-open' ? 'alreadyOpen' : 'preDispatchFailed' }
       }
-      void dispatch(task, grant)
+      void dispatch(task, grant, gotAt)
       return { state: 'nativeChoice' }
     } finally {
       signal?.removeEventListener('abort', disconnect)
