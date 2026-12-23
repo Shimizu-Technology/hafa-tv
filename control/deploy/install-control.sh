@@ -700,9 +700,15 @@ step_switch() {
   swap_in "$TV_USER" "$TV_LIB" "$TV_SAVED"
   start_tv
   run rm "$UNFINISHED"
+  check_tv
 }
 
 certainty() { if [ -e "$UNFINISHED" ]; then echo probably; else echo surely; fi; }
+check_tv() {
+  [ -z "$DRY" ] || return 0
+  if switched; then echo "At the TV, press Home on the remote and check that Hafa TV opens with photos."
+  else echo "At the TV, press Home on the remote and check that Hafa TV opens with no photos."; fi
+}
 
 sig() { # ACCOUNT DIR FIND-ARGS...
   # shellcheck disable=SC2016
@@ -749,6 +755,7 @@ step_update() {
   swap_in root "$CODE" "$CODE_SAVED"
   start_control "$mode"
   run rm "$UNFINISHED"
+  check_tv
 }
 
 step_rollback() {
@@ -789,6 +796,7 @@ step_rollback() {
     start_control "$mode"
   fi
   run rm "$UNFINISHED"
+  check_tv
 }
 
 # --- Command line -----------------------------------------------------------

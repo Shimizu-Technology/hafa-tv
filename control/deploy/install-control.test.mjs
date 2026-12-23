@@ -54,13 +54,22 @@ describe('the installer, end to end', base, () => {
       if (step !== 'verify') assert.match(plan.text, /^\+ /m)
       assert.equal(mac.picture(), before, step + ' --dry-run')
       assert.equal(plan.changes, 0)
-      await works(mac, step)
+      const ran = await works(mac, step)
       const after = mac.picture()
       await works(mac, step)
       assert.equal(mac.picture(), after, step + ' twice')
-      if (step === 'switch') check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
-      if (step === 'update') check(mac, { tv: 'two', control: 'two', shown: ['a', 'b', 'c'] })
-      if (step === 'rollback') check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+      if (step === 'switch') {
+        assert.match(ran.text, /press Home on the remote and check that Hafa TV opens with photos/)
+        check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+      }
+      if (step === 'update') {
+        assert.match(ran.text, /press Home on the remote and check that Hafa TV opens with photos/)
+        check(mac, { tv: 'two', control: 'two', shown: ['a', 'b', 'c'] })
+      }
+      if (step === 'rollback') {
+        assert.match(ran.text, /press Home on the remote and check that Hafa TV opens with photos/)
+        check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+      }
     }
   })
 
@@ -514,7 +523,8 @@ describe('going back', base, () => {
     check(mac, { tv: 'one', shown: ['b', 'c'] })
     mac.app = 'unknown'
     mac.settle()
-    await works(mac, 'rollback')
+    const rolled = await works(mac, 'rollback')
+    assert.match(rolled.text, /press Home on the remote and check that Hafa TV opens with no photos/)
     check(mac, old)
     mac.app = undefined
     mac.settle()
