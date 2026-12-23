@@ -1,8 +1,9 @@
 :root {
   color-scheme: light dark;
   font-family: ui-sans-serif, system-ui, sans-serif;
+  --bg: #f2f5ef;
   color: #172a27;
-  background: #f2f5ef;
+  background: var(--bg);
   --surface: #fff;
   --ink: #172a27;
   --muted: #465d55;
@@ -16,8 +17,9 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    --bg: #111b18;
     color: #edf6f0;
-    background: #111b18;
+    background: var(--bg);
     --surface: #1a2823;
     --ink: #edf6f0;
     --muted: #b2c8bd;
@@ -403,7 +405,7 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
   gap: 10px;
   padding-top: 4px;
   padding-bottom: calc(8px + env(safe-area-inset-bottom));
-  background: inherit;
+  background: var(--bg);
 }
 .review-actions button {
   width: 100%;
