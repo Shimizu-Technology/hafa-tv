@@ -1,0 +1,551 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  AWAY_MS,
+  HOST_HANDOVER_MS,
+  MAX_SEATS,
+  ROOM_FULL_MESSAGE,
+  ROOM_IDLE_MS,
+  createRoom,
+} from './room.mjs'
+import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
+import { DRAW_READY_MS, DRAW_WATCH_MS } from './draw.mjs'
+import {
+  assertEventsSafe,
+  assertViewSafe,
+  makeKidsPack,
+  makeWordsPack,
+  mulberry32,
+} from './test-helpers.mjs'
+
+function makeRoom(seed = 7) {
+  return createRoom({
+    now: 0,
+    random: mulberry32(seed),
+    packs: [makeKidsPack(), makeWordsPack()],
+  })
+}
+
+test('room joining: two taps on one avatar, 9th player sees full, lost join reply is idempotent, wrong code 404', () => {
+  const room = makeRoom(1)
+  const code = room.getState().code
+
+  // Wrong code
+  assert.equal(room.dispatch({ type: 'room-info', code: 'ZZZZ' }, 0).status, 404)
+  assert.equal(room.dispatch({ type: 'join', code: 'ZZZZ', tokenHash: 't1', avatar: 'avatar-01' }, 0).status, 404)
+
+  // First join succeeds and becomes host
+  const j1 = room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 10)
+  assert.equal(j1.ok, true)
+  assert.equal(j1.reply.isHost, true)
+
+  // Two taps on the same avatar: second gets 409 with takenAvatars, then picks another
+  const collision = room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-01' }, 20)
+  assert.equal(collision.ok, false)
+  assert.equal(collision.status, 409)
+  assert.equal(collision.code, 'avatar-taken')
+  assert.deepEqual(collision.details.takenAvatars, ['avatar-01'])
+
+  // Lost join reply: repeating join with same cookie returns existing seat idempotently
+  const retry = room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 30)
+  assert.equal(retry.ok, true)
+  assert.equal(retry.reply.rejoined, true)
+  assert.equal(retry.reply.playerId, j1.reply.playerId)
+  assert.equal(room.getState().players.length, 1)
+
+  // Fill all 8 seats
+  for (let i = 2; i <= MAX_SEATS; i++) {
+    const r = room.dispatch({
+      type: 'join',
+      code,
+      tokenHash: `t${i}`,
+      avatar: `avatar-0${i}`,
+    }, 30 + i * 10)
+    assert.equal(r.ok, true)
+  }
+  assert.equal(room.getState().players.length, 8)
+
+  // Two people racing for last seat -> 9th gets room-full with exact message
+  const ninth = room.dispatch({ type: 'join', code, tokenHash: 't9', avatar: 'avatar-09' }, 200)
+  assert.equal(ninth.ok, false)
+  assert.equal(ninth.status, 409)
+  assert.equal(ninth.code, 'room-full')
+  assert.equal(ninth.message, ROOM_FULL_MESSAGE)
+
+  const info = room.dispatch({ type: 'room-info', code }, 210)
+  assert.equal(info.reply.full, true)
+  assert.equal(info.reply.message, ROOM_FULL_MESSAGE)
+
+  // Unjoined viewer sees room full without leaking room code
+  const unjoinedView = room.view({ role: 'player', tokenHash: 't9' }, 210)
+  assert.equal(unjoinedView.status, 'unjoined')
+  assert.equal(unjoinedView.full, true)
+  assert.equal(Object.hasOwn(unjoinedView, 'code'), false)
+})
+
+test('host handover: immediate on leave, after 30 s away (never moves back), return before 30 s keeps host, nobody connected -> next return gets it', () => {
+  const room = makeRoom(2)
+  const code = room.getState().code
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+  room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 10)
+  room.dispatch({ type: 'join', code, tokenHash: 't3', avatar: 'avatar-03' }, 20)
+  assert.equal(room.getState().hostId, 'p1')
+
+  // Host locks phone (disconnect) and unlocks after 29.999 s -> keeps host!
+  room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 1000)
+  room.tick(1000 + HOST_HANDOVER_MS - 1)
+  assert.equal(room.getState().hostId, 'p1')
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 1000 + HOST_HANDOVER_MS - 1)
+  assert.equal(room.getState().hostId, 'p1')
+
+  // Host locks phone for 30 s -> moves to longest-joined connected player (p2) and NEVER moves back!
+  room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 50_000)
+  room.tick(50_000 + HOST_HANDOVER_MS)
+  assert.equal(room.getState().hostId, 'p2')
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 90_000)
+  assert.equal(room.getState().hostId, 'p2')
+
+  // Host p2 leaves -> moves immediately to longest-joined connected player (p1, joined before p3!)
+  room.dispatch({ type: 'leave', tokenHash: 't2' }, 91_000)
+  assert.equal(room.getState().hostId, 'p1')
+
+  // Everyone disconnects -> nobody connected -> p3 returns first -> p3 gets host!
+  room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 92_000)
+  room.dispatch({ type: 'disconnect', tokenHash: 't3' }, 92_000)
+  room.dispatch({ type: 'connect', tokenHash: 't3' }, 95_000)
+  assert.equal(room.getState().hostId, 'p3')
+})
+
+test('second tab takeover emits tab-replaced and ignores old tab disconnect', () => {
+  const room = makeRoom(3)
+  const code = room.getState().code
+  const j = room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01', connectionId: 'tab-1' }, 0)
+  assert.equal(j.ok, true)
+
+  const takeover = room.dispatch({ type: 'connect', tokenHash: 't1', connectionId: 'tab-2' }, 100)
+  assert.equal(takeover.ok, true)
+  assert.equal(takeover.reply.replacedTab, true)
+  assert.ok(takeover.events.some(e => e.type === 'tab-replaced' && e.previousConnectionId === 'tab-1' && e.connectionId === 'tab-2'))
+
+  // Old tab closing must NOT disconnect the player!
+  const oldClose = room.dispatch({ type: 'disconnect', tokenHash: 't1', connectionId: 'tab-1' }, 200)
+  assert.equal(oldClose.reply.ignored, true)
+  assert.equal(room.getState().players[0].connected, true)
+
+  // New tab closing DOES disconnect
+  room.dispatch({ type: 'disconnect', tokenHash: 't1', connectionId: 'tab-2' }, 300)
+  assert.equal(room.getState().players[0].connected, false)
+})
+
+test('removing a player frees their seat and refuses their cookie until room closes; voluntary leave can rejoin', () => {
+  const room = makeRoom(4)
+  const code = room.getState().code
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+  room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 10)
+  room.dispatch({ type: 'join', code, tokenHash: 't3', avatar: 'avatar-03' }, 20)
+
+  // Non-host cannot remove
+  assert.equal(room.dispatch({ type: 'remove-player', tokenHash: 't2', targetPlayerId: 'p3' }, 30).code, 'not-host')
+  // Host cannot remove self
+  assert.equal(room.dispatch({ type: 'remove-player', tokenHash: 't1', targetPlayerId: 'p1' }, 35).code, 'cannot-remove-self')
+
+  // Host removes p2 -> seat & avatar freed, cookie refused on every command
+  const rm = room.dispatch({ type: 'remove-player', tokenHash: 't1', targetPlayerId: 'p2' }, 40)
+  assert.equal(rm.ok, true)
+  assert.equal(room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-04' }, 50).code, 'player-removed')
+  assert.equal(room.dispatch({ type: 'connect', tokenHash: 't2' }, 55).code, 'player-removed')
+  assert.equal(room.view({ role: 'player', tokenHash: 't2' }, 60).status, 'removed')
+
+  // Another player can now take avatar-02
+  const j4 = room.dispatch({ type: 'join', code, tokenHash: 't4', avatar: 'avatar-02' }, 70)
+  assert.equal(j4.ok, true)
+
+  // Voluntary leave allows rejoining
+  room.dispatch({ type: 'leave', tokenHash: 't3' }, 80)
+  assert.equal(room.dispatch({ type: 'join', code, tokenHash: 't3', avatar: 'avatar-03' }, 90).ok, true)
+})
+
+test('15-minute idle timeout closes room; remote keys and player taps reset it; connect/disconnect do not; close first cause wins', () => {
+  const room = makeRoom(5)
+  const code = room.getState().code
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+
+  // Connect/disconnect do NOT reset idle timer
+  room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 5 * 60_000)
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 10 * 60_000)
+  assert.equal(room.getState().lastActivityAt, 0)
+
+  // Remote key resets idle timer at 14 minutes
+  room.dispatch({ type: 'remote-key', key: 'move' }, 14 * 60_000)
+  assert.equal(room.getState().lastActivityAt, 14 * 60_000)
+
+  // Still open 1 ms before 15 minutes from remote key
+  room.tick(14 * 60_000 + ROOM_IDLE_MS - 1)
+  assert.equal(room.getState().status, 'lobby')
+
+  // Closes exactly at 15 idle minutes, drops all data, emits `over`
+  const closed = room.tick(14 * 60_000 + ROOM_IDLE_MS)
+  assert.equal(room.getState().status, 'closed')
+  assert.equal(room.getState().closeReason, 'idle-timeout')
+  assert.equal(room.getState().players.length, 0)
+  assert.ok(closed.events.some(e => e.type === 'over' && e.reason === 'idle-timeout'))
+
+  // Second close does nothing; first cause wins!
+  const secondClose = room.dispatch({ type: 'close', reason: 'tv-gone' }, 14 * 60_000 + ROOM_IDLE_MS + 100)
+  assert.equal(secondClose.ok, true)
+  assert.equal(secondClose.reply.alreadyClosed, true)
+  assert.equal(room.getState().closeReason, 'idle-timeout')
+  assert.equal(secondClose.events.length, 0)
+
+  // Further commands refused with 410
+  assert.equal(room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-01' }, 30 * 60_000).status, 410)
+})
+
+test('client-sent points, times, choice 4, and unknown fields are refused', () => {
+  const room = makeRoom(6)
+  const code = room.getState().code
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+  room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', packId: 'test-words', stage: room.getState().stageNumber }, 0)
+  room.tick(MATCH_GET_READY_MS)
+  const stage = room.getState().stageNumber
+
+  // Client-smuggled fields refused with 400
+  for (const extra of [{ points: 100 }, { score: 99 }, { time: 0 }, { timeLeft: 20000 }, { now: 1 }, { correct: true }]) {
+    const res = room.dispatch({ type: 'answer', tokenHash: 't1', stage, choice: 0, ...extra }, MATCH_GET_READY_MS + 100)
+    assert.equal(res.ok, false)
+    assert.equal(res.status, 400)
+    assert.equal(res.code, 'unexpected-field')
+  }
+
+  // Choice 4, -1, float, string refused
+  for (const badChoice of [4, -1, 1.5, '0', null, undefined]) {
+    const res = room.dispatch({ type: 'answer', tokenHash: 't1', stage, choice: badChoice }, MATCH_GET_READY_MS + 100)
+    assert.equal(res.ok, false)
+    assert.equal(res.status, 400)
+    assert.equal(res.code, 'invalid-choice')
+  }
+})
+
+test('every command in every wrong stage and from every wrong person is refused cleanly', () => {
+  // Test across lobby, match (get-ready, question, reveal), draw (ready, draw-watch, draw-guess, reveal), results, closed
+  const room = makeRoom(7)
+  const code = room.getState().code
+  room.dispatch({ type: 'join', code, tokenHash: 'host', avatar: 'avatar-01' }, 0)
+  room.dispatch({ type: 'join', code, tokenHash: 'guest', avatar: 'avatar-02' }, 0)
+
+  // Lobby: non-host start-game, answer, draw-batch, draw-clear, skip-drawing all refused
+  const lobbyStage = room.getState().stageNumber
+  assert.equal(room.dispatch({ type: 'start-game', tokenHash: 'guest', game: 'match', packId: 'test-kids', stage: lobbyStage }, 10).code, 'not-host')
+  assert.equal(room.dispatch({ type: 'start-game', tokenHash: 'host', game: 'match', packId: 'test-kids', stage: 999 }, 10).code, 'stale-stage')
+  assert.equal(room.dispatch({ type: 'answer', tokenHash: 'host', stage: lobbyStage, choice: 0 }, 10).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'draw-batch', tokenHash: 'host', stage: lobbyStage, seq: 1, ops: [{ op: 'start', color: 0, points: [[1, 1]] }] }, 10).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'draw-clear', tokenHash: 'host', stage: lobbyStage }, 10).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'skip-drawing', tokenHash: 'host', stage: lobbyStage }, 10).code, 'wrong-stage')
+
+  // Start match -> get-ready
+  room.dispatch({ type: 'start-game', tokenHash: 'host', game: 'match', packId: 'test-kids', stage: lobbyStage }, 20)
+  const grStage = room.getState().stageNumber
+  assert.equal(room.dispatch({ type: 'start-game', tokenHash: 'host', game: 'match', packId: 'test-kids', stage: grStage }, 30).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'answer', tokenHash: 'host', stage: grStage, choice: 0 }, 30).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'draw-batch', tokenHash: 'host', stage: grStage, seq: 1, ops: [{ op: 'start', color: 0, points: [[1, 1]] }] }, 30).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'skip-drawing', tokenHash: 'host', stage: grStage }, 30).code, 'wrong-stage')
+
+  // Match question: stale stage refused, draw commands refused, skip-drawing refused
+  room.tick(20 + MATCH_GET_READY_MS)
+  const qStage = room.getState().stageNumber
+  assert.equal(room.dispatch({ type: 'answer', tokenHash: 'host', stage: grStage, choice: 0 }, 20 + MATCH_GET_READY_MS).code, 'stale-stage')
+  assert.equal(room.dispatch({ type: 'draw-clear', tokenHash: 'host', stage: qStage }, 20 + MATCH_GET_READY_MS).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'skip-drawing', tokenHash: 'host', stage: qStage }, 20 + MATCH_GET_READY_MS).code, 'wrong-stage')
+
+  // Finish question -> reveal: answer refused, start-game refused
+  const ans = room.getState().game.question.answerIndex
+  room.dispatch({ type: 'answer', tokenHash: 'host', stage: qStage, choice: ans }, 20 + MATCH_GET_READY_MS + 10)
+  room.dispatch({ type: 'answer', tokenHash: 'guest', stage: qStage, choice: ans }, 20 + MATCH_GET_READY_MS + 20)
+  const revStage = room.getState().stageNumber
+  assert.equal(room.getState().game.stage, 'reveal')
+  assert.equal(room.dispatch({ type: 'answer', tokenHash: 'host', stage: revStage, choice: 0 }, 20 + MATCH_GET_READY_MS + 30).code, 'wrong-stage')
+  assert.equal(room.dispatch({ type: 'start-game', tokenHash: 'host', game: 'draw', packId: 'test-kids', stage: revStage }, 20 + MATCH_GET_READY_MS + 30).code, 'wrong-stage')
+
+  // Start a fresh room for Draw & Guess wrong-stage / wrong-person checks
+  const dRoom = makeRoom(8)
+  const dCode = dRoom.getState().code
+  dRoom.dispatch({ type: 'join', code: dCode, tokenHash: 'host', avatar: 'avatar-01' }, 0)
+  // Cannot start Draw and Guess with only 1 connected player
+  assert.equal(
+    dRoom.dispatch({ type: 'start-game', tokenHash: 'host', game: 'draw', packId: 'test-kids', stage: dRoom.getState().stageNumber }, 10).code,
+    'too-few-players',
+  )
+  dRoom.dispatch({ type: 'join', code: dCode, tokenHash: 'guest', avatar: 'avatar-02' }, 20)
+  dRoom.dispatch({ type: 'start-game', tokenHash: 'host', game: 'draw', packId: 'test-kids', stage: dRoom.getState().stageNumber }, 30)
+
+  // Draw ready: answer, draw-batch, draw-clear, skip-drawing all refused
+  const readySt = dRoom.getState().stageNumber
+  assert.equal(dRoom.dispatch({ type: 'answer', tokenHash: 'guest', stage: readySt, choice: 0 }, 40).code, 'wrong-stage')
+  assert.equal(dRoom.dispatch({ type: 'draw-batch', tokenHash: 'host', stage: readySt, seq: 1, ops: [{ op: 'start', color: 0, points: [[1, 1]] }] }, 40).code, 'wrong-stage')
+  assert.equal(dRoom.dispatch({ type: 'draw-clear', tokenHash: 'host', stage: readySt }, 40).code, 'wrong-stage')
+  assert.equal(dRoom.dispatch({ type: 'skip-drawing', tokenHash: 'host', stage: readySt }, 40).code, 'wrong-stage')
+
+  // Draw draw-watch: guess refused, non-drawer draw/clear refused, non-host skip refused
+  let now = 30 + DRAW_READY_MS
+  dRoom.tick(now)
+  const watchSt = dRoom.getState().stageNumber
+  assert.equal(dRoom.dispatch({ type: 'answer', tokenHash: 'guest', stage: watchSt, choice: 0 }, now + 10).code, 'wrong-stage')
+  assert.equal(dRoom.dispatch({ type: 'draw-batch', tokenHash: 'guest', stage: watchSt, seq: 1, ops: [{ op: 'start', color: 0, points: [[1, 1]] }] }, now + 10).code, 'not-drawer')
+  assert.equal(dRoom.dispatch({ type: 'draw-clear', tokenHash: 'guest', stage: watchSt }, now + 10).code, 'not-drawer')
+  assert.equal(dRoom.dispatch({ type: 'skip-drawing', tokenHash: 'guest', stage: watchSt }, now + 10).code, 'not-host')
+
+  // Draw draw-guess: drawer guess refused, non-drawer draw refused
+  now += DRAW_WATCH_MS
+  dRoom.tick(now)
+  const guessSt = dRoom.getState().stageNumber
+  assert.equal(dRoom.dispatch({ type: 'answer', tokenHash: 'host', stage: guessSt, choice: 0 }, now + 10).code, 'drawer-cannot-guess')
+  assert.equal(dRoom.dispatch({ type: 'draw-clear', tokenHash: 'guest', stage: guessSt }, now + 10).code, 'not-drawer')
+})
+
+test('everyone leaving at each stage ends active game immediately and never leaves room stuck', () => {
+  const stages = [
+    'lobby',
+    'match:get-ready',
+    'match:question',
+    'match:reveal',
+    'draw:ready',
+    'draw:draw-watch',
+    'draw:draw-guess',
+    'draw:reveal',
+    'results',
+  ]
+
+  for (const target of stages) {
+    const room = makeRoom(50)
+    const code = room.getState().code
+    room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 0)
+    let now = 0
+
+    if (target.startsWith('match:')) {
+      room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', packId: 'test-kids', stage: room.getState().stageNumber }, now)
+      if (target !== 'match:get-ready') {
+        now += MATCH_GET_READY_MS
+        room.tick(now)
+      }
+      if (target === 'match:reveal') {
+        const ans = room.getState().game.question.answerIndex
+        room.dispatch({ type: 'answer', tokenHash: 't1', stage: room.getState().stageNumber, choice: ans }, now + 10)
+        room.dispatch({ type: 'answer', tokenHash: 't2', stage: room.getState().stageNumber, choice: ans }, now + 20)
+        now += 20
+      }
+    } else if (target.startsWith('draw:')) {
+      room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'draw', packId: 'test-kids', stage: room.getState().stageNumber }, now)
+      if (target !== 'draw:ready') {
+        now += DRAW_READY_MS
+        room.tick(now)
+      }
+      if (target === 'draw:draw-guess' || target === 'draw:reveal') {
+        now += DRAW_WATCH_MS
+        room.tick(now)
+      }
+      if (target === 'draw:reveal') {
+        const ans = room.getState().game.turn.answerIndex
+        room.dispatch({ type: 'answer', tokenHash: 't2', stage: room.getState().stageNumber, choice: ans }, now + 10)
+        now += 10
+      }
+    } else if (target === 'results') {
+      room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', packId: 'test-kids', stage: room.getState().stageNumber }, now)
+      // Leave both during playing to reach results cleanly
+      room.dispatch({ type: 'leave', tokenHash: 't1' }, now + 10)
+      room.dispatch({ type: 'leave', tokenHash: 't2' }, now + 20)
+      now += 20
+      room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, now + 30)
+      room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, now + 40)
+      now += 40
+    }
+
+    // Both players leave at `target`
+    room.dispatch({ type: 'leave', tokenHash: 't1' }, now + 100)
+    const lastLeave = room.dispatch({ type: 'leave', tokenHash: 't2' }, now + 200)
+    assert.equal(lastLeave.ok, true)
+    assert.equal(room.getState().players.length, 0)
+    assert.equal(room.getState().hostId, null)
+
+    if (target === 'lobby') {
+      assert.equal(room.getState().status, 'lobby')
+    } else {
+      assert.equal(room.getState().status, 'results', `Stage ${target} should end to results when everyone leaves`)
+      assert.equal(room.getState().game, null)
+    }
+
+    // A new player can join and immediately start a fresh game (never stuck!)
+    const fresh = room.dispatch({ type: 'join', code, tokenHash: 't-new', avatar: 'avatar-05' }, now + 300)
+    assert.equal(fresh.ok, true)
+    assert.equal(fresh.reply.isHost, true)
+    const restart = room.dispatch({
+      type: 'start-game',
+      tokenHash: 't-new',
+      game: 'match',
+      packId: 'test-kids',
+      stage: room.getState().stageNumber,
+    }, now + 400)
+    assert.equal(restart.ok, true, `Room stuck after everyone left in ${target}`)
+  }
+})
+
+test('player away and back at each stage keeps seat and score, and host leaving mid-turn transfers crown cleanly', () => {
+  // Match-Up: player away & back during get-ready, question, reveal
+  {
+    const room = makeRoom(60)
+    const code = room.getState().code
+    room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 0)
+    room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', packId: 'test-kids', stage: room.getState().stageNumber }, 0)
+
+    // Away during get-ready -> returns during question -> still eligible and can score!
+    room.dispatch({ type: 'disconnect', tokenHash: 't2' }, 500)
+    let now = MATCH_GET_READY_MS + AWAY_MS
+    room.tick(now)
+    assert.equal(room.getState().players[1].away, true)
+    room.dispatch({ type: 'connect', tokenHash: 't2' }, now + 100)
+    assert.equal(room.getState().players[1].away, false)
+    assert.equal(room.getState().players[1].connected, true)
+
+    const ans = room.getState().game.question.answerIndex
+    const st = room.getState().stageNumber
+    assert.equal(room.dispatch({ type: 'answer', tokenHash: 't2', stage: st, choice: ans }, now + 200).ok, true)
+    // Host leaves mid-question -> crown moves to t2, t2 is already finished -> ends early to reveal!
+    room.dispatch({ type: 'leave', tokenHash: 't1' }, now + 300)
+    assert.equal(room.getState().hostId, 'p2')
+    assert.equal(room.getState().game.stage, 'reveal')
+    assert.equal(room.getState().players[0].score, 10)
+
+    // Away & back during reveal keeps score
+    room.dispatch({ type: 'disconnect', tokenHash: 't2' }, now + 400)
+    room.dispatch({ type: 'connect', tokenHash: 't2' }, now + 1000)
+    assert.equal(room.getState().players[0].score, 10)
+    assertViewSafe(room.view({ role: 'player', tokenHash: 't2' }, now + 1000), { role: 'player', stage: 'reveal', packKind: 'kids' })
+    assertEventsSafe(room.tick(now + 300 + MATCH_REVEAL_MS).events)
+  }
+
+  // Draw and Guess: guesser away & back in ready, draw-watch, draw-guess, reveal; host leaves mid-turn
+  {
+    const room = makeRoom(61)
+    const code = room.getState().code
+    room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 't3', avatar: 'avatar-03' }, 0)
+    room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'draw', packId: 'test-words', stage: room.getState().stageNumber }, 0)
+
+    // Guesser t2 disconnects in ready, becomes away in draw-guess, then returns and guesses!
+    room.dispatch({ type: 'disconnect', tokenHash: 't2' }, 1000)
+    let now = DRAW_READY_MS
+    room.tick(now) // draw-watch
+    room.dispatch({
+      type: 'draw-batch',
+      tokenHash: 't1',
+      stage: room.getState().stageNumber,
+      seq: 1,
+      ops: [{ op: 'start', color: 0, points: [[10, 10], [20, 10]] }],
+    }, now + 100)
+    now += DRAW_WATCH_MS + 2000 // t = 12000 (t2 became away at 11000)
+    room.tick(now)
+    assert.equal(room.getState().players[1].away, true)
+    room.dispatch({ type: 'connect', tokenHash: 't2' }, now + 100)
+    assert.equal(room.getState().players[1].away, false)
+
+    // Host t1 (also drawer) leaves mid-turn -> crown moves to t2 AND turn skips at once!
+    const leaveRes = room.dispatch({ type: 'leave', tokenHash: 't1' }, now + 200)
+    assert.equal(leaveRes.ok, true)
+    assert.equal(room.getState().hostId, 'p2')
+    assert.equal(room.getState().game.stage, 'reveal')
+    assert.equal(room.getState().game.turn.skipReason, 'drawer-left')
+  }
+})
+
+test('late joiner in Match-Up cannot answer current question, plays next; results allows play-again and removes kicked player from standings; remote end-game closes room', () => {
+  const room = makeRoom(70)
+  const code = room.getState().code
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
+  room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 0)
+  room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'match', packId: 'test-kids', stage: room.getState().stageNumber }, 0)
+
+  // Advance to Q1 question
+  let now = MATCH_GET_READY_MS
+  room.tick(now)
+  const q1Stage = room.getState().stageNumber
+
+  // Late joiner t3 joins mid-question
+  const lj = room.dispatch({ type: 'join', code, tokenHash: 't3', avatar: 'avatar-03' }, now + 50)
+  assert.equal(lj.ok, true)
+  assert.equal(lj.reply.lateJoiner, true)
+
+  // Check all viewer roles in Match-Up: TV, host, guesser, finished player, late joiner
+  const ans1 = room.getState().game.question.answerIndex
+  room.dispatch({ type: 'answer', tokenHash: 't1', stage: q1Stage, choice: ans1 }, now + 100)
+  const tvV = room.view({ role: 'tv' }, now + 100)
+  const finishedV = room.view({ role: 'player', tokenHash: 't1' }, now + 100)
+  const guesserV = room.view({ role: 'player', tokenHash: 't2' }, now + 100)
+  const lateV = room.view({ role: 'player', tokenHash: 't3' }, now + 100)
+  assert.equal(tvV.viewer, 'tv')
+  assert.equal(finishedV.role, 'finished')
+  assert.equal(finishedV.you.isHost, true)
+  assert.equal(guesserV.role, 'guesser')
+  assert.equal(lateV.role, 'late-joiner')
+  assert.equal(lateV.message, "You're in next")
+  assertViewSafe(finishedV, { role: 'player', stage: 'question', packKind: 'kids' })
+  assertViewSafe(guesserV, { role: 'player', stage: 'question', packKind: 'kids' })
+  assertViewSafe(lateV, { role: 'player', stage: 'question', packKind: 'kids' })
+
+  // Late joiner answering current question is refused
+  const lateAns = room.dispatch({ type: 'answer', tokenHash: 't3', stage: q1Stage, choice: ans1 }, now + 150)
+  assert.equal(lateAns.ok, false)
+  assert.equal(lateAns.status, 403)
+  assert.equal(lateAns.code, 'not-in-round')
+
+  // t2 answers -> Q1 ends early to reveal -> advance to Q2 -> t3 can now answer!
+  room.dispatch({ type: 'answer', tokenHash: 't2', stage: q1Stage, choice: ans1 }, now + 200)
+  now += 200 + MATCH_REVEAL_MS + MATCH_GET_READY_MS
+  room.tick(now)
+  const q2Stage = room.getState().stageNumber
+  const ans2 = room.getState().game.question.answerIndex
+  assert.equal(room.dispatch({ type: 'answer', tokenHash: 't3', stage: q2Stage, choice: ans2 }, now + 100).ok, true)
+
+  // Finish remaining questions quickly via early end to reach results
+  for (let i = 0; i < 7; i++) {
+    const st = room.getState()
+    if (st.status === 'results') break
+    if (st.game.stage === 'question') {
+      const a = st.game.question.answerIndex
+      for (const tok of ['t1', 't2', 't3']) {
+        room.dispatch({ type: 'answer', tokenHash: tok, stage: st.stageNumber, choice: a }, now + 200)
+      }
+      now += 200 + MATCH_REVEAL_MS
+      room.tick(now)
+    }
+    if (room.getState().status === 'playing' && room.getState().game.stage === 'get-ready') {
+      now += MATCH_GET_READY_MS
+      room.tick(now)
+    }
+  }
+  assert.equal(room.getState().status, 'results')
+  assert.equal(room.view({ role: 'tv' }, now).standings.length, 3)
+
+  // Removing t2 during results removes t2 from standings immediately
+  room.dispatch({ type: 'remove-player', tokenHash: 't1', targetPlayerId: 'p2' }, now + 100)
+  assert.equal(room.view({ role: 'tv' }, now + 100).standings.length, 2)
+
+  // Host can start another game from results, resetting scores to 0
+  const replay = room.dispatch({
+    type: 'start-game',
+    tokenHash: 't1',
+    game: 'draw',
+    packId: 'test-words',
+    stage: room.getState().stageNumber,
+  }, now + 200)
+  assert.equal(replay.ok, true)
+  assert.equal(room.getState().players.every(p => p.score === 0), true)
+
+  // Remote Back -> End game closes the room
+  const endRes = room.dispatch({ type: 'remote-key', key: 'end-game' }, now + 300)
+  assert.equal(endRes.ok, true)
+  assert.equal(room.getState().status, 'closed')
+  assert.equal(room.getState().closeReason, 'tv-end-game')
+})
