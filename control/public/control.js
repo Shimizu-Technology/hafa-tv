@@ -1041,7 +1041,7 @@ function renderPhotoFullAlbums(view, photo) {
   }
   view.fullAlbums.replaceChildren(heading, list)
   if (activeControl && !dialog.open) {
-    const target = view.fullAlbums.querySelectorAll('[data-control]').find(el => el.dataset.control === activeControl)
+    const target = Array.from(view.fullAlbums.querySelectorAll('[data-control]')).find(el => el.dataset.control === activeControl)
     target?.focus({ preventScroll: true })
   }
 }

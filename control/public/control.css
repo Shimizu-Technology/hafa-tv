@@ -204,7 +204,7 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .album-choice-actions { min-height: 46px; }
 .album-choice-feedback { min-height: 1.5em; }
 .album-draft-note { color: var(--ink); font-weight: 600; }
-.album-tick-list { display: grid; gap: 8px; max-height: min(46vh, 360px); overflow-y: auto; padding: 2px; }
+.album-tick-list { display: grid; gap: 8px; max-height: min(60vh, 420px); overflow-y: auto; padding: 2px 2px 6px; }
 .album-tick {
   width: 100%; min-height: 46px; padding: 10px 12px;
   display: flex; align-items: center; gap: 12px; text-align: left;
@@ -236,6 +236,10 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .album-card-name { overflow-wrap: anywhere; line-height: 1.3; }
 .album-card-actions { gap: 8px; }
 .album-card-actions button { min-height: 44px; }
+@media (max-width: 380px) {
+  .album-card-actions { gap: 6px; }
+  .album-card-actions button { padding-inline: 9px; flex: 1 1 auto; }
+}
 .album-preview {
   flex: none; width: 72px; height: 72px; border-radius: 10px; overflow: hidden;
   background: var(--wash); border: 1px solid var(--line); display: grid; gap: 2px;

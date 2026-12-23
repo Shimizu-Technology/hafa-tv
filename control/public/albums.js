@@ -1114,7 +1114,7 @@ export function albumsScreen({
         }
         choiceTickWrap.replaceChildren(list)
         if (activeControl) {
-          const target = choiceTickWrap.querySelectorAll('[data-control]').find(el => el.dataset.control === activeControl)
+          const target = Array.from(choiceTickWrap.querySelectorAll('[data-control]')).find(el => el.dataset.control === activeControl)
           target?.focus({ preventScroll: true })
         }
       }
@@ -1366,7 +1366,7 @@ export function albumsScreen({
       window.scrollTo(0, 0)
       cancelBtn.focus()
     } else if (activeControl) {
-      const target = pickerWrap.querySelectorAll('[data-control]').find(el => el.dataset.control === activeControl)
+      const target = Array.from(pickerWrap.querySelectorAll('[data-control]')).find(el => el.dataset.control === activeControl)
       target?.focus({ preventScroll: true })
     }
   }

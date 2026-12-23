@@ -1983,7 +1983,7 @@ test('members see no Albums tab, /albums tells them only owners can change this,
   await setImmediate()
   assert.deepEqual(memberAlbums.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
   assert.match(memberAlbums.screen.main.textContent, /Only owners can manage albums/)
-  assert.equal(memberAlbums.screen.calls.some(c => c.path.startsWith('/api/albums')), false)
+  assert.deepEqual(memberAlbums.screen.calls.map(c => c.path), ['/api/session'])
 
   // Owner downgraded to member on background poll while on /albums.
   const a1 = albumId(1)
