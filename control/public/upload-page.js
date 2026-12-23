@@ -53,7 +53,7 @@ function sendPhoto(id, file, progress) {
   return { result, abort: () => xhr.abort() }
 }
 
-export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, key, refresh, openPhoto, role }) {
+export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, key, refresh, openPhoto, role, albumContext, addToAlbum }) {
   let entries
   try { entries = JSON.parse(readDraft(key)) } catch { /* Start a new list. */ }
   if (!Array.isArray(entries)) entries = []
@@ -138,14 +138,20 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       const item = node('li', '', 'upload-result')
       const line = node('p')
       line.setAttribute('role', 'status')
+      const photoInfo = row.phase === 'received' && role() === 'owner' && row.receipt?.photo && row.receipt.photo.state === 'shown'
+        ? albumContext?.(row.receipt.photo) : null
+      const receivedMessage = row.receipt?.message ?? (row.receipt?.photo
+        ? (row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.'
+          : photoInfo?.notPlaying
+            ? 'Added. Not playing' + (photoInfo.showing ? ', because the TV is showing ' + photoInfo.showing + '.' : ', because no chosen album is playing.')
+            : 'Received · ' + states[row.receipt.photo.state])
+        : 'Received')
       const message = {
         queued: row.file ? (reasons[row.error] ?? 'Ready to send') : 'Not sent. Choose the file again.',
         sending: sendingStatus(row),
         unknown: 'Connection lost. Hafa TV couldn’t confirm this photo.',
         failed: reasons[row.error] ?? 'Hafa TV had a problem. Try again.',
-        received: row.receipt?.message ?? (row.receipt?.photo ?
-          (row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.' :
-            'Received · ' + states[row.receipt.photo.state]) : 'Received')
+        received: receivedMessage
       }[row.phase]
       item.append(node('strong', title))
       line.textContent = message
@@ -160,7 +166,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       }
       rowViews.set(row.id, { item, line, bar, title })
       function action(label, handle) {
-        const control = button(label, handle)
+        const control = button(label, event => handle(event.currentTarget))
         control.dataset.uploadRow = row.id + label
         control.setAttribute('aria-label', label + ' · ' + title)
         item.append(control)
@@ -179,6 +185,9 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         }
       }
       if (role() === 'owner' && row.receipt?.photo && row.receipt.photo.state !== 'deleted') {
+        if (photoInfo?.notPlaying && addToAlbum) {
+          action('Add to album', opener => addToAlbum(row.receipt.photo, opener))
+        }
         action('View photo', () => openPhoto(row.receipt.photo))
       }
       results.append(item)
