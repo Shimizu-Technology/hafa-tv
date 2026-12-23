@@ -213,7 +213,11 @@ function page(path, respond, storage = new Map()) {
     get scrollY() { return scrollY },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
-    event: name => windowEvents.get(name)(),
+    event: (name, detail = {}) => {
+      let prevented = false
+      windowEvents.get(name)?.({ ...detail, preventDefault() { prevented = true }, stopPropagation() {} })
+      return prevented
+    },
     tick: ms => {
       for (const [key, job] of [...timers]) {
         if (job.ms !== ms) continue
@@ -2827,4 +2831,232 @@ test('rework 1 (#16): photo picker places change summary, Cancel, and Save chang
   const css = readFileSync(new URL('./public/control.css', import.meta.url), 'utf8')
   assert.match(css, /\.album-picker-footer\s*\{[^}]*position:\s*sticky/s)
   assert.match(css, /\.album-picker-footer\s*\{[^}]*env\(safe-area-inset-bottom/s)
+})
+
+test('rework 2 (#1): dropped connection during Apply with an in-flight poll clears refreshing so future 3 s polls recover', async () => {
+  const a1 = albumId(1)
+  const p1 = albumPhoto(1, 'shown', { albums: [a1] })
+  let offline = false
+  let releaseOldPoll = null
+  let photosReads = 0
+  const f = albumsHarness({
+    choice: { mode: 'all', version: 1 },
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [p1],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/photos') {
+        photosReads++
+        if (photosReads === 2) {
+          // Hold the first 3 s background poll so it is in flight when Apply fails.
+          const snapshot = h.photosPayload()
+          return new Promise(resolve => { releaseOldPoll = () => resolve(snapshot) })
+        }
+        if (offline) throw new TypeError('Load failed')
+      }
+      if (reqPath === '/api/tv-choice' && offline) {
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+
+  // Start background poll (remains in flight).
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.ok(releaseOldPoll)
+
+  // Network drops during Apply; Apply and its re-check both fail while old poll is still in flight.
+  offline = true
+  f.screen.buttonByKey('choice-albums').fire('click')
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Can’t reach Hafa TV/)
+
+  // Old superseded poll finally finishes; network recovers.
+  releaseOldPoll()
+  await setImmediate()
+  offline = false
+  const readsBeforeRecover = photosReads
+  f.getAlbums()[0].name = 'Recovered Family'
+  f.getAlbums()[0].version += 1
+
+  // Next 3 s poll must actually run (not be stuck behind view.refreshing === true) and recover the page!
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(photosReads, readsBeforeRecover + 1)
+  assert.doesNotMatch(f.screen.main.textContent, /Can’t reach Hafa TV/)
+  assert.match(f.screen.main.textContent, /Recovered Family/)
+})
+
+test('rework 2 (#2): changing album.leaves on another album change triggers rebuild and updates Remove dialog in overview and detail', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const p1 = albumPhoto(1, 'shown', { albums: [a1, a2] })
+  const f = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [
+      { id: a1, name: 'Shared A', onTv: true },
+      { id: a2, name: 'Shared B', onTv: true }
+    ],
+    photos: [p1]
+  })
+  await setImmediate()
+
+  // Initially p1 is in both on-TV albums, so Shared A has leaves === 0.
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  assert.doesNotMatch(f.screen.dialog.textContent, /leaves the TV/)
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+
+  // Another owner removes p1 from Shared B: Shared A's id/name/version/photos/onTv/thumbs are unchanged, ONLY leaves changes 0 -> 1.
+  f.getPhotos()[0].albums = [a1]
+  f.screen.tick(3000)
+  await setImmediate()
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  assert.match(f.screen.dialog.textContent, /1 photo leaves the TV\. They stay in Hafa TV\./)
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+
+  // Same inside album detail: another owner adds p1 back to on-TV Shared B so Shared A leaves drops 1 -> 0.
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  f.getPhotos()[0].albums = [a1, a2]
+  f.screen.tick(3000)
+  await setImmediate()
+  f.screen.buttonByKey('detail-remove').fire('click')
+  assert.doesNotMatch(f.screen.dialog.textContent, /leaves the TV/)
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+})
+
+test('rework 2 (#3): failed read after Apply says nothing about what is playing while offline', async () => {
+  const xmas = albumId(1)
+  const family = albumId(2)
+  const pShown = albumPhoto(1, 'shown', { albums: [family] })
+  const pHidden = albumPhoto(2, 'hidden', { albums: [xmas] })
+  let failPhotosAfterApply = false
+  const f = albumsHarness({
+    choice: { mode: 'all', version: 1 },
+    albums: [{ id: xmas, name: 'Christmas' }, { id: family, name: 'Family' }],
+    photos: [pShown, pHidden],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/tv-choice' && data.allowEmpty) {
+        failPhotosAfterApply = true
+        h.setChoice({ mode: 'albums', version: 2 })
+        h.albums.find(a => a.id === xmas).onTv = true
+        return h.albumListPayload()
+      }
+      if (reqPath === '/api/photos' && failPhotosAfterApply) {
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+
+  // Apply Christmas (0 playing photos); POST succeeds with allowEmpty, then follow-up GET /api/photos fails.
+  f.screen.buttonByKey('choice-albums').fire('click')
+  f.screen.buttonByKey('tick:' + xmas).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+
+  // Must NOT claim "Showing Christmas." or "Now showing Christmas." or "On TV" while offline!
+  const feedbackLine = f.screen.main.querySelectorAll('p').find(p => p.className?.includes('album-choice-feedback'))
+  assert.equal(feedbackLine.textContent, '')
+  assert.doesNotMatch(f.screen.main.textContent, /Showing Christmas|Now showing Christmas|On TV/)
+  assert.match(f.screen.main.textContent, /Can’t reach Hafa TV/)
+
+  // When connection returns and poll succeeds, true refreshed status appears.
+  failPhotosAfterApply = false
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.match(feedbackLine.textContent, /No photos are playing\. The TV is showing the plain background\./)
+})
+
+test('rework 2 (#4): removing an on-TV album yourself keeps a fresh draft valid, and ticking a stale draft never enables Apply without Keep my draft', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const a3 = albumId(3)
+  const a4 = albumId(4)
+  const f = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [
+      { id: a1, name: 'Alpha', onTv: true },
+      { id: a2, name: 'Beta', onTv: true },
+      { id: a3, name: 'Gamma', onTv: false },
+      { id: a4, name: 'Delta', onTv: false }
+    ],
+    photos: [
+      albumPhoto(1, 'shown', { albums: [a1] }),
+      albumPhoto(2, 'shown', { albums: [a2] }),
+      albumPhoto(3, 'shown', { albums: [a3] })
+    ]
+  })
+  await setImmediate()
+
+  // Draft ticks Gamma (baseVersion: 2), then owner removes on-TV Alpha themselves (choice version 2 -> 3).
+  f.screen.buttonByKey('tick:' + a3).fire('click')
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, false)
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  f.screen.button('Remove album', f.screen.dialog).fire('click')
+  await setImmediate()
+
+  // Own removal must NOT claim "Someone else changed what the TV shows" and Apply stays enabled.
+  assert.doesNotMatch(f.screen.main.textContent, /Someone else changed what the TV shows/)
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, false)
+  assert.equal(f.screen.buttonByKey('choice-keep-draft').hidden, true)
+
+  // Now someone else changes TV choice (version 3 -> 4): draft becomes stale and Apply disables.
+  f.setChoice({ mode: 'albums', version: 4 })
+  f.getAlbums().find(a => a.id === a4).onTv = true
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Someone else changed what the TV shows/)
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, true)
+
+  // Ticking another album or toggling mode on a stale draft must NOT enable Apply without Keep my draft or Reset!
+  f.screen.buttonByKey('tick:' + a4).fire('click')
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, true)
+  assert.equal(f.screen.buttonByKey('choice-keep-draft').hidden, false)
+  f.screen.buttonByKey('choice-all').fire('click')
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, true)
+  assert.equal(f.screen.buttonByKey('choice-keep-draft').hidden, false)
+
+  // Only Keep my draft enables Apply.
+  f.screen.buttonByKey('choice-keep-draft').fire('click')
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, false)
+})
+
+test('rework 2 (#5): Escape keydown is blocked while a dialog request is in flight', async () => {
+  const a1 = albumId(1)
+  let releaseRemove
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/remove') {
+        return new Promise(resolve => {
+          releaseRemove = () => {
+            h.setAlbums([])
+            resolve(h.albumListPayload())
+          }
+        })
+      }
+    }
+  })
+  await setImmediate()
+
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  assert.equal(f.screen.dialog.open, true)
+  // Before sending, Escape keydown is not blocked.
+  assert.equal(f.screen.dialog.fire('keydown', { key: 'Escape' }), false)
+
+  // While sending, Escape keydown is prevented on both dialog and document (blocking Chrome's 2nd Escape).
+  f.screen.button('Remove album', f.screen.dialog).fire('click')
+  assert.equal(f.screen.dialog.fire('keydown', { key: 'Escape' }), true)
+  assert.equal(f.screen.event('keydown', { key: 'Escape' }), true)
+  assert.equal(f.screen.dialog.open, true)
+
+  releaseRemove()
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
 })
