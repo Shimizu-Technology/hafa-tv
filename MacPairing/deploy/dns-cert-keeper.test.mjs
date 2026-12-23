@@ -81,10 +81,12 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
   stub('lego', `echo "$*" >> calls
     case "$*" in
       *"--domains ${controlHost}"*)
+        if [ -f hang-lego-control ]; then sleep 30; fi
         if [ -f fail-lego-control ]; then exit 17; fi
         cp issued-control.crt "$CONTROL_PAIR.crt"
         cp issued-control.key "$CONTROL_PAIR.key" ;;
       *"--domains ${host}"*)
+        if [ -f slow-lego-launcher ]; then sleep 2; fi
         if [ -f fail-lego-launcher ]; then exit 17; fi
         cp issued.crt "$PAIR.crt"
         cp issued.key "$PAIR.key" ;;
@@ -435,4 +437,22 @@ if stage:
     assert.deepEqual(assertValidCombinedPem(pemPath, controlHost), expectedSecond, `${stage}: recovery installs new PEM`)
     assert.deepEqual(readdirSync(controlTlsDir), ['identity.pem'], `${stage}: stale temp files cleaned`)
   }
+})
+
+test('keeper times out a hung control lego call without timing out the launcher host', t => {
+  const { root, pair, controlTlsDir, file, run, issue } = fixture(t, { withControl: true })
+  issue(pair, 7)
+  file('slow-lego-launcher', '1')
+  file('hang-lego-control', '1')
+  const started = Date.now()
+  const res = run({ expectFail: true, env: { HAFA_CONTROL_LEGO_TIMEOUT: '1' } })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 10_000, `hung control lego should time out promptly (took ${elapsed}ms)`)
+  assert.equal(res.exitCode, 124)
+  assert.match(res.calls, new RegExp(`--domains ${host}`))
+  assert.match(res.log, /launcher: certificate checked or renewed/)
+  assert.match(res.log, /control: ACME failed \(124\)/)
+  assert.equal(existsSync(join(controlTlsDir, 'identity.pem')), false)
+  rmSync(join(root, 'hang-lego-control'))
+  rmSync(join(root, 'slow-lego-launcher'))
 })

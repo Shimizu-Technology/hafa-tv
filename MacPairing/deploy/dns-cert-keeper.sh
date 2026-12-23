@@ -43,6 +43,8 @@ HOST=$HAFA_TV_HOST
 CONTROL_HOST="${HAFA_CONTROL_HOST:-}"
 CONTROL_TLS_DIR="${HAFA_CONTROL_TLS_DIR:-/Library/Application Support/HafaTVShared/control-tls}"
 CONTROL_TLS_GROUP="${HAFA_CONTROL_TLS_GROUP:-_hafashare}"
+CONTROL_LEGO_TIMEOUT="${HAFA_CONTROL_LEGO_TIMEOUT:-300}"
+[[ "$CONTROL_LEGO_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || CONTROL_LEGO_TIMEOUT=300
 
 valid_host() {
   [[ "$1" =~ ^[a-z][a-z0-9-]*\.shimizu-technology\.com$ ]]
@@ -132,7 +134,16 @@ sync_cert() {
     args+=(--renew-force)
   fi
   if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
-  "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+  if [[ "$role" == "control" ]]; then
+    /usr/bin/perl -e '
+      my $t = shift; my $pid = fork(); die $! unless defined $pid;
+      if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127; }
+      local $SIG{ALRM} = sub { kill "TERM", -$pid; sleep 1; kill "KILL", -$pid; exit 124; };
+      alarm $t; waitpid($pid, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+    ' "$CONTROL_LEGO_TIMEOUT" "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+  else
+    "$LEGO" "${args[@]}" >/dev/null 2>&1 || { status=$?; log "$role: ACME failed ($status)"; return "$status"; }
+  fi
   pair_matches "$crt" "$key" || { log "$role: ACME left an incomplete certificate pair"; return 1; }
   log "$role: certificate checked or renewed"
   return 0
