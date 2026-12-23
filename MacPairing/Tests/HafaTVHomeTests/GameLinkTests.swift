@@ -330,13 +330,15 @@ private func fixedAttempt(_ byte: UInt8) -> GameAttemptID {
     #expect(link.lastShown(for: expectedID) == t2)
 
     // 5. finish
+    let tFinish = clock.advance(by: .seconds(3))
     #expect(server.sendLine("{\"type\":\"finish\",\"attempt\":\"0123456789abcdef0123456789abcdef\"}"))
-    #expect(await collector.event(at: 4) == .finish(expectedID))
+    #expect(await collector.event(at: 4) == .finish(expectedID, at: tFinish))
 
     // Shown continues arriving after finish so daemon can verify freshness before leaving the game screen.
     let t3 = clock.advance(by: .milliseconds(500))
     #expect(server.sendLine("{\"type\":\"shown\",\"attempt\":\"0123456789abcdef0123456789abcdef\"}"))
     #expect(await collector.event(at: 5) == .shown(expectedID, at: t3))
+    #expect(t3 - tFinish >= .milliseconds(300))
     #expect(link.lastShown(for: expectedID) == t3)
 
     // 6. gone
@@ -452,6 +454,7 @@ private func fixedAttempt(_ byte: UInt8) -> GameAttemptID {
 
     let link = GameLink(sandbox.config())
     _ = try link.start()
+    defer { link.stop() }
     let boundMode = try #require(link.boundMode)
     #expect((boundMode & 0o077) == 0)
 
@@ -764,10 +767,11 @@ private final class AttemptSequence: @unchecked Sendable {
     _ = try #require(server.readRawLine())
     #expect(!link.matched(attempt2))
 
-    // Repeated armed after matched is ignored; finish delivered once; repeated finish is ignored.
+    // Repeated armed after matched is ignored; finish delivered once with arrival time; repeated finish is ignored.
+    let finishAt = clock.advance(by: .seconds(2))
     #expect(server.send("armed", attempt: attempt2))
     #expect(server.send("finish", attempt: attempt2))
-    #expect(await collector.event(at: 4) == .finish(attempt2))
+    #expect(await collector.event(at: 4) == .finish(attempt2, at: finishAt))
     #expect(server.send("finish", attempt: attempt2))
 
     // Gone closes attempt 2; repeated gone returns false; late messages after gone are ignored.
@@ -824,8 +828,9 @@ private final class AttemptSequence: @unchecked Sendable {
                 _ = try #require(server.readRawLine())
             }
             if step == .finishing {
+                let finishAt = clock.advance(by: .seconds(1))
                 #expect(server.send("finish", attempt: attempt))
-                #expect(await collector.event(at: eventIndex) == .finish(attempt))
+                #expect(await collector.event(at: eventIndex) == .finish(attempt, at: finishAt))
                 eventIndex += 1
             }
 
@@ -847,6 +852,7 @@ private final class AttemptSequence: @unchecked Sendable {
         let clock = TestClock()
         let link = GameLink(sandbox.config(), now: { clock.now })
         let collector = EventCollector(try link.start())
+        defer { link.stop() }
 
         let server = try FakeGameServer(socketPath: sandbox.socketPath)
         defer { server.close() }
@@ -873,8 +879,9 @@ private final class AttemptSequence: @unchecked Sendable {
             _ = try #require(server.readRawLine())
         }
         if step == .finishing {
+            let finishAt = clock.advance(by: .seconds(1))
             #expect(server.send("finish", attempt: attempt))
-            #expect(await collector.event(at: eventIndex) == .finish(attempt))
+            #expect(await collector.event(at: eventIndex) == .finish(attempt, at: finishAt))
             eventIndex += 1
         }
 
@@ -953,8 +960,10 @@ private final class AttemptSequence: @unchecked Sendable {
     let clock = TestClock()
     let link = GameLink(sandbox.config(), now: { clock.now })
     let collector = EventCollector(try link.start())
+    defer { link.stop() }
 
     var server = try FakeGameServer(socketPath: sandbox.socketPath)
+    defer { server.close() }
     var eventIndex = 0
     #expect(await collector.event(at: eventIndex) == .ready)
     eventIndex += 1
@@ -988,8 +997,9 @@ private final class AttemptSequence: @unchecked Sendable {
         let matchedLine = try #require(server.readRawLine())
         #expect(matchedLine == Data("{\"type\":\"matched\",\"attempt\":\"\(attempt.rawValue)\"}\n".utf8))
 
+        let finishAt = clock.advance(by: .milliseconds(500))
         #expect(server.send("finish", attempt: attempt))
-        #expect(await collector.event(at: eventIndex) == .finish(attempt))
+        #expect(await collector.event(at: eventIndex) == .finish(attempt, at: finishAt))
         eventIndex += 1
 
         #expect(link.gone(attempt))
@@ -1006,4 +1016,28 @@ private final class AttemptSequence: @unchecked Sendable {
     #expect(await collector.waitForEnd())
 
     #expect(countOpenFDs() == baselineFDs)
+}
+
+@Test(.timeLimit(.minutes(1))) func stoppingReleasesLinkWithoutRetainCycle() async throws {
+    let sandbox = try SocketSandbox()
+    defer { sandbox.cleanup() }
+    weak var weakLink: GameLink?
+    do {
+        let link = GameLink(sandbox.config())
+        weakLink = link
+        let collector = EventCollector(try link.start())
+        defer { link.stop() }
+        let server = try FakeGameServer(socketPath: sandbox.socketPath)
+        defer { server.close() }
+        #expect(await collector.event(at: 0) == .ready)
+        server.close()
+        #expect(await collector.event(at: 1) == .down)
+        link.stop()
+        #expect(await collector.waitForEnd())
+    }
+    let releaseDeadline = ContinuousClock.now + .milliseconds(500)
+    while weakLink != nil && ContinuousClock.now < releaseDeadline {
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(weakLink == nil)
 }

@@ -60,11 +60,12 @@ enum GameLinkEvent: Equatable, Sendable {
     case down
     case armed(GameAttemptID)
     case shown(GameAttemptID, at: ContinuousClock.Instant)
-    case finish(GameAttemptID)
+    case finish(GameAttemptID, at: ContinuousClock.Instant)
     case ended(GameAttemptID)
 }
 
 /// Small interface the daemon uses inside a turn to coordinate with the game server.
+/// Callers must call `stop()` after a successful `start()`.
 protocol GameLinkClient: AnyObject, Sendable {
     func start() throws -> AsyncStream<GameLinkEvent>
     var isReady: Bool { get }
@@ -178,6 +179,9 @@ enum GameInboundMessage: Equatable, Sendable {
 }
 
 /// Daemon side of the local Unix domain socket connecting `hafa-tv-home` and `hafa-games`.
+///
+/// The owner must call `stop()` after a successful `start()`. While running, the
+/// background event-loop thread retains the link until `stop()` completes.
 final class GameLink: GameLinkClient, @unchecked Sendable {
     static let lineLimit = 256
     static let maxWriteBuffer = 4096
@@ -231,10 +235,6 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
         self.configuration = configuration
         self.now = now
         self.makeAttemptID = makeAttemptID
-    }
-
-    deinit {
-        stop()
     }
 
     static func isValidIPv4(_ value: String) -> Bool {
@@ -883,9 +883,10 @@ final class GameLink: GameLinkClient, @unchecked Sendable {
                 }
             case .finish(let id):
                 guard id == current.id, current.phase == .matched else { return }
+                let timestamp = now()
                 current.phase = .finishing
                 attempt = current
-                continuation?.yield(.finish(id))
+                continuation?.yield(.finish(id, at: timestamp))
             }
         }
     }
