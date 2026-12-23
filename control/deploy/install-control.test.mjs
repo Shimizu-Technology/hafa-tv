@@ -419,12 +419,49 @@ describe('switching', base, () => {
     await works(mac, 'rollback')
     check(mac, old)
     await fails(mac, 'switch', /Run 'stage' first/)
-    await fails(mac, 'stage', /photos were already handed over/)
-    // The runbook's way back.
-    rmSync(mac.photos, { recursive: true })
-    renameSync(mac.archive, mac.photos)
     await fails(mac, 'stage', /a\.jpg already-shown/)
     assert.deepEqual(mac.problems, [])
+  })
+
+  test('catches photos that changed at the rename or before an unfinished switch reruns', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    // A photo appears right before the rename to photos-archive.
+    const answer = mac.answer
+    mac.answer = function (fields) {
+      if (fields[0] === 'before' && fields[2] === 'mv' && fields[4] === this.photos && fields[5] === this.archive) {
+        this.write(join(this.photos, 'late.jpg'), 'photo late', 0o600)
+        this.answer = answer
+      }
+      return answer.call(this, fields)
+    }
+    await fails(mac, 'switch', /archived photos don't match 'stage'\. Run 'rollback' and then 'stage'/)
+    assert.deepEqual(mac.showing(), [], 'nothing from the stale import is shown')
+    assert.ok(existsSync(mac.archive))
+    await works(mac, 'rollback')
+    check(mac, old)
+    assert.match((await works(mac, 'stage')).text, /Published photos: 4/)
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', shown: ['a', 'b', 'c', 'late'] })
+
+    // On a rerun of an unfinished first switch, a changed archive also stops before swapping.
+    const mac2 = await FakeMac.create(t)
+    await mac2.setup(...staged)
+    renameSync(mac2.photos, mac2.archive)
+    mac2.write(join(mac2.archive, 'extra.jpg'), 'photo extra', 0o600)
+    mac2.write(join(mac2.install, 'unfinished'), '', 0o600)
+    // Empty photos folder left by the interrupted switch.
+    mac2.write(join(mac2.photos, '.keep'), '', 0o600)
+    unlinkSync(join(mac2.photos, '.keep'))
+    chmodSync(mac2.photos, 0o700)
+    mac2.sweep()
+    await fails(mac2, 'switch', /archived photos don't match 'stage'\. Run 'rollback' and then 'stage'/)
+    assert.ok(!mac2.calls.some(call => call.args[0] === 'bootout'))
+    await works(mac2, 'rollback')
+    check(mac2, old)
+    assert.match((await works(mac2, 'stage')).text, /Published photos: 4/)
+    await works(mac2, 'switch')
+    check(mac2, { tv: 'one', shown: ['a', 'b', 'c', 'extra'] })
   })
 })
 

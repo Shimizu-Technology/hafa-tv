@@ -536,7 +536,7 @@ step_network() {
 
 photo_folders() {
   local path
-  for path in "$SHOWN" "$HIDDEN"; do
+  for path in "${1:-$SHOWN}" "$HIDDEN"; do
     if ! tv test -d "$path" || tv test -L "$path"; then die "$path should be a folder."; fi
   done
 }
@@ -546,6 +546,7 @@ own_photo_folder() { # [FOLDER] The photo folder we empty has to be the one this
 }
 
 archived() { tv test -e "$ARCHIVE"; }
+shown_folder() { if archived; then echo "$ARCHIVE"; else echo "$SHOWN"; fi; }
 
 listing() { # ACCOUNT SHOWN HIDDEN. Prints side, SHA-256 and name for each photo.
   # shellcheck disable=SC2016
@@ -557,7 +558,7 @@ listing() { # ACCOUNT SHOWN HIDDEN. Prints side, SHA-256 and name for each photo
     done' listing "$2" "$3" | LC_ALL=C sort
 }
 
-photos_unchanged() { [ -f "$STAGED" ] && listing "$TV_USER" "$SHOWN" "$HIDDEN" | cmp -s - "$STAGED"; }
+photos_unchanged() { [ -f "$STAGED" ] && listing "$TV_USER" "${1:-$SHOWN}" "$HIDDEN" | cmp -s - "$STAGED"; }
 
 copy_folder() { # FROM TO. The TV's account reads and the control account writes.
   tv env COPYFILE_DISABLE=1 tar -C "$1" -cf - . | control tar -C "$2" -xf -
@@ -627,18 +628,24 @@ save_staged() { # Uses PHOTOS
 }
 
 step_stage() {
+  local source=$SHOWN
   ready
-  ! archived || die "$ARCHIVE exists, so the photos were already handed over. See the runbook."
+  ! switched || die "The TV service already uses the published photos."
+  [ ! -e "$UNFINISHED" ] || die "Run 'rollback' before staging again."
+  if archived; then
+    tv test -d "$SHOWN" && ! tv test -L "$SHOWN" && [ -z "$(tv ls -A "$SHOWN")" ] || die "$ARCHIVE exists and $SHOWN isn't empty."
+    source=$ARCHIVE
+  fi
   root_file "$EXPECTED"
   if [ -e "$ACCEPTED" ] || [ -L "$ACCEPTED" ]; then root_file "$ACCEPTED"; fi
   grep -q '[^[:space:]]' "$EXPECTED" || die "$EXPECTED must list the photos that have to stay hidden, one name per line."
-  photo_folders
+  photo_folders "$source"
   own_photo_folder
   control_answers private || die "The control server doesn't answer. Run 'private' first."
-  PHOTOS=$(listing "$TV_USER" "$SHOWN" "$HIDDEN")
+  PHOTOS=$(listing "$TV_USER" "$source" "$HIDDEN")
   empty_staging
   run control mkdir "$STAGING/shown" "$STAGING/hidden"
-  run copy_folder "$SHOWN" "$STAGING/shown"
+  run copy_folder "$source" "$STAGING/shown"
   run copy_folder "$HIDDEN" "$STAGING/hidden"
   run copy_list "$EXPECTED" "$STAGING/expected"
   [ ! -e "$ACCEPTED" ] || run copy_list "$ACCEPTED" "$STAGING/accepted"
@@ -675,8 +682,10 @@ step_switch() {
   fi
   [ -f "$STAGED" ] || die "Run 'stage' first. If $ARCHIVE exists, see 'Photos changed after stage' in the runbook."
   own_photo_folder
-  if ! archived; then
-    photo_folders
+  photo_folders "$(shown_folder)"
+  if archived; then
+    photos_unchanged "$ARCHIVE" || die "The archived photos don't match 'stage'. Run 'rollback' and then 'stage'."
+  else
     photos_unchanged || die "The photos changed since 'stage'. Run 'stage' again."
   fi
   control_answers "$mode" || die "The control server doesn't answer. Run 'private' first."
@@ -687,6 +696,7 @@ step_switch() {
   stop_tv
   archived || photos_unchanged || die "The photos changed while the TV service was stopping."
   empty_photos
+  [ -n "$DRY" ] || photos_unchanged "$(shown_folder)" || die "The archived photos don't match 'stage'. Run 'rollback' and then 'stage'."
   swap_in "$TV_USER" "$TV_LIB" "$TV_SAVED"
   start_tv
   run rm "$UNFINISHED"
@@ -764,7 +774,7 @@ step_rollback() {
   # The TV comes back first. Its home screen matters more than a moment of blinking photos.
   stop_tv
   # If these photos aren't the ones 'stage' imported, 'switch' has to ask for a new 'stage'.
-  archived || photos_unchanged || run rm -f "$STAGED"
+  photos_unchanged "$(shown_folder)" || run rm -f "$STAGED"
   empty_photos
   [ -z "$restore_tv" ] || swap_in "$TV_USER" "$TV_LIB" saved
   start_tv
