@@ -9,6 +9,7 @@ try {
     process.umask(0o077)
     const config = {
       state: env.HAFA_CONTROL_STATE,
+      converterPath: env.HAFA_CONTROL_CONVERTER,
       name: env.HAFA_CONTROL_NAME,
       port: Number(env.HAFA_CONTROL_PORT ?? 8755),
       interface: env.HAFA_CONTROL_INTERFACE,

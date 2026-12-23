@@ -2,9 +2,12 @@ import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { METHODS } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
 import { PHOTO_ID } from '../published-manifest.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
+
+import { MAX_INPUT_BYTES } from './convert.mjs'
 
 const json = 'application/json'
 const cookieName = '__Host-hafa'
@@ -54,12 +57,16 @@ const photoChange = action => ({
   visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
 })
 
+const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
+  readUpload(chunks, onCleanup, signal, identity)
+
 const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
   '/join': shell,
   '/devices': shell,
   '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
+  '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
   '/api/session': read(sessionRoles, ({ identity }) => {
     if (identity.state !== 'active') return identity
@@ -76,6 +83,18 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos': read(photoReaders, ({ identity, store }) => store.listPhotos(identity)),
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
+  '/api/photos/upload/:id': {
+    ...write(photoReaders, ({ id, data, identity, store }) => store.uploadPhoto(id, identity, data)),
+    param: PHOTO_ID,
+    body: {
+      kind: 'raw', size: MAX_INPUT_BYTES, type: 'application/octet-stream', ...uploadDeadlines,
+      read: readPhotoUpload
+    }
+  },
+  '/api/photos/receipt/:id': { ...read(photoReaders, ({ id, identity, store }) => store.uploadReceipt(id, identity)), param: PHOTO_ID },
+  '/api/photos/:id/show': photoChange('show'),
+  '/api/photos/:id/skip': photoChange('skip'),
+  '/api/photos/:id/reconsider': photoChange('reconsider'),
   '/api/photos/:id/hide': photoChange('hide'),
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': photoChange('delete'),
@@ -213,7 +232,7 @@ function errorBody(error) {
   }
 }
 
-async function readBody(req, rule, onCleanup, signal, identity) {
+async function readBody(req, rule, onCleanup, signal, identity, readUpload) {
   if (rule.kind === 'none') return null
   const progress = { exceeded: false }
   const chunks = bodyChunks(req, rule.size, progress)
@@ -221,7 +240,7 @@ async function readBody(req, rule, onCleanup, signal, identity) {
     // Keep ownership of the iterator so returning early from a reader cannot bypass the ceiling.
     const stream = { [Symbol.asyncIterator]: () => ({ next: () => chunks.next() }) }
     let result
-    try { result = await rule.read(stream, onCleanup, signal, identity) } catch (error) {
+    try { result = await rule.read(stream, onCleanup, signal, identity, readUpload) } catch (error) {
       // Browsers can miss an answer sent while they are still uploading.
       if (error instanceof ControlError) {
         try { await discard(chunks, signal) } catch { /* keep the reader's reason */ }
@@ -341,7 +360,8 @@ function runHandler(handler, context) {
 
 export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
-  routes = controlRoutes, photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
+  routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
+  photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
   const limits = rateLimits(now)
@@ -371,10 +391,13 @@ export function controlHTTP({
     }
   }
 
-  function mutate(req, route, session, data, id) {
+  function mutate(req, route, session, data, id, uploadSender) {
     return transaction(() => {
       const identity = store.identity(session.hash)
       authorize(route, identity)
+      if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
+        throw new ControlError(403, 'access-denied')
+      }
       const peer = req.socket.remoteAddress
       const joining = req.url === '/api/join'
       if (joining) {
@@ -409,7 +432,7 @@ export function controlHTTP({
     const socket = req.socket
     pending.set(socket, (pending.get(socket) ?? 0) + 1)
     const cleanup = []
-    let budget
+    let budget, replyAt
     async function dispose(job) {
       try { await job() } catch { report('controlRequestCleanupFailed') }
     }
@@ -421,20 +444,24 @@ export function controlHTTP({
       const data = await budget.wait(readBody(req, route.body, job => {
         if (budget.signal.aborted) void dispose(job)
         else cleanup.push(job)
-      }, budget.signal, sender))
+      }, budget.signal, sender, readUpload))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       const photoRoute = req.url === '/api/photos' || req.url.startsWith('/api/photos/')
+      const uploadSender = route.body.read === readPhotoUpload ? sender : null
+      // Give member commits a common reply window after preparation, including repeats.
+      if (uploadSender?.role === 'member') replyAt = performance.now() + 350
       let result
       if (req.method !== 'GET') {
         if (photoRoute) {
           if (!response.socket) await once(response, 'socket', { signal: budget.signal })
           photoReady()
         }
-        const mutation = mutate(req, route, session, data, id)
+        const mutation = mutate(req, route, session, data, id, uploadSender)
         result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
       }
 
+      if (replyAt) await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal })
       if (beforeReply) await budget.wait(beforeReply(req.url))
       // A pipelined response can be queued behind another request on this connection.
       // Wait until it owns the socket before checking access and reading private bytes.
@@ -448,6 +475,9 @@ export function controlHTTP({
         return
       }
       authorize(route, identity)
+      if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
+        throw new ControlError(403, 'access-denied')
+      }
       if (req.method === 'GET' && identity.state === 'active' && identity.last_seen <= now() - 60_000) {
         transaction(() => {
           const current = store.identity(session.hash)
@@ -473,6 +503,9 @@ export function controlHTTP({
       response.setHeader('Content-Type', route.type)
       response.end(route.type === json ? JSON.stringify(payload) : payload)
     } catch (error) {
+      if (replyAt && !budget.signal.aborted) {
+        await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal }).catch(() => {})
+      }
       if (budget?.signal.aborted) error = budget.signal.reason
       if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError

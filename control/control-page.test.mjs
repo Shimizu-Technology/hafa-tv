@@ -4,7 +4,9 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
-const script = readFileSync(new URL('./public/control.js', import.meta.url), 'utf8')
+const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
+const script = uploadScript.replace('export function', 'function') +
+  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^import [^\n]+\n/, '')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }

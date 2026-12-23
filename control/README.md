@@ -4,6 +4,7 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 
 | Environment variable | Value |
 | --- | --- |
+| `HAFA_CONTROL_CONVERTER` | Absolute path to the `hafa-photo-convert` executable from this repository |
 | `HAFA_CONTROL_STATE` | Absolute path to the service's private data directory |
 | `HAFA_CONTROL_NAME` | DNS name for the control page |
 | `HAFA_CONTROL_PORT` | HTTPS port used in invite links |
@@ -59,6 +60,7 @@ It skips dot files and lists the names and reasons for refused entries. Any
 hidden-side failure or unaccepted missing file blocks the entire shown side.
 Any failure exits with status 1.
 
-Pass a converter to `startControl` as `convertPhoto(sourcePath)`. Its
-result is `{ ok: true, photo, thumbnail }` with Buffers, or
-`{ ok: false, reason }`. The import checks both renditions before storage.
+The server uses the configured converter for uploads and import. Set
+`HAFA_CONTROL_CONVERTER` before starting the daemon. With no converter, the
+server still serves the existing photo library and reports that new photos
+cannot be prepared.

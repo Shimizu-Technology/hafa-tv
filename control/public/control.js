@@ -1,3 +1,5 @@
+import { uploadPanel } from './upload-page.js'
+
 const main = document.querySelector('main')
 const nav = document.querySelector('nav')
 const dialog = document.querySelector('dialog')
@@ -294,17 +296,30 @@ function photos() {
   const collection = box(count, grid)
   const full = node('section', '', 'photo-full stack')
   const key = 'photos:' + viewer.id + ':'
+  const filter = readDraft(key + 'filter')
   const view = {
     heading, refreshButton, loading, recovery, feedback, tabs, grid, count, collection, full, key,
-    filter: viewer.role === 'owner' && readDraft(key + 'filter') === 'hidden' ? 'hidden' : 'shown',
+    filter: viewer.role === 'owner' && ['hidden', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
     position: Number(readDraft(key + 'scroll')) || 0, sequence: 0, epoch: 0,
     tiles: new Map(), changes: new Map(), pending: new Map()
   }
+  view.uploads = uploadPanel({
+    node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
+    refresh: () => refreshPhotos(view), role: () => viewer.role,
+    openPhoto: async photo => {
+      await refreshPhotos(view, 'manual')
+      const current = findPhoto(view, photo.id)
+      if (view === photosView && current) showPhoto(view, current)
+      else photoMessage(view, 'This photo is no longer available.')
+    }
+  })
   photosView = view
   collection.hidden = full.hidden = true
   const header = node('div', '', 'heading')
-  header.append(heading, refreshButton)
-  main.replaceChildren(header, tabs, loading, recovery, collection, full, feedback)
+  const actions = node('div', '', 'actions')
+  actions.append(refreshButton, view.uploads.add)
+  header.append(heading, actions)
+  main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
   enterScreen(heading)
   void refreshPhotos(view)
   poll = setInterval(() => {
@@ -414,7 +429,7 @@ function imageFor(photo, thumbnail, description, open) {
 }
 
 function findPhoto(view, id) {
-  return view.data?.shown.find(photo => photo.id === id) ?? view.data?.hidden?.find(photo => photo.id === id)
+  return Object.values(view.data ?? {}).flat().find(photo => photo.id === id)
 }
 
 function updatePhoto(view, result) {
@@ -426,10 +441,11 @@ function updatePhoto(view, result) {
   }
   const from = view.data[current.state]
   from.splice(from.indexOf(current), 1)
-  if (result.state === 'shown' || result.state === 'hidden') {
+  if (view.data[result.state]) {
     const to = view.data[result.state]
     to.unshift({ ...current, ...result, inRotation: result.state === 'shown' && !current.fileMissing, onTV: false })
-    to.sort((a, b) => b.added - a.added || b.id.localeCompare(a.id))
+    const direction = ['waiting', 'skipped'].includes(result.state) ? 1 : -1
+    to.sort((a, b) => direction * (a.added - b.added || a.id.localeCompare(b.id)))
   }
 }
 
@@ -446,6 +462,17 @@ function photoActions(view, photo, description, full) {
   if (viewer.role !== 'owner') return actions
   const changed = view.changes.get(photo.id)
   const pending = view.pending.get(photo.id)
+  if (photo.state === 'waiting' || photo.state === 'skipped') {
+    const decisions = photo.state === 'waiting' ? [['show', 'Show'], ['skip', 'Skip']] : [['reconsider', 'Move to Waiting']]
+    for (const [action, label] of decisions) {
+      const control = rowButton('review:' + action, label, () => void changePhoto(view, photo, action),
+        action === 'show' ? 'primary' : undefined)
+      control.setAttribute('aria-label', label + ' ' + description)
+      control.disabled = !!pending || (action === 'show' && photo.fileMissing)
+      actions.append(control)
+    }
+    return actions
+  }
   const moved = photo.state !== view.filter
   const undo = changed?.undo
   const action = photo.state === 'hidden' ? 'restore' : 'hide'
@@ -533,7 +560,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     closeOrigin()
     updatePhoto(view, result)
     view.changes.delete(photo.id)
-    if (!undo && action !== 'delete' && view.epoch === epoch) {
+    if (!undo && ['hide', 'restore'].includes(action) && view.epoch === epoch) {
       const change = { version: result.version, undo: true, until: performance.now() + 10_000 }
       view.changes.set(photo.id, change)
       setTimeout(() => {
@@ -564,7 +591,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       photoMessage(view, 'This photo is no longer available.')
     } else if (error.message === 'photo-change-failed') {
       photoMessage(view, { hide: 'Couldn’t hide it. Try again.', restore: 'Couldn’t restore it. Try again.',
-        delete: 'Couldn’t delete it. Try again.' }[action])
+        delete: 'Couldn’t delete it. Try again.' }[action] ?? 'Couldn’t update this photo. Try again.')
     } else {
       photoMessage(view, 'The change couldn’t be confirmed. Checking the list…')
       view.message.checking = true
@@ -579,7 +606,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
   const data = await refreshPhotos(view, 'change')
   if (data && result?.state === 'shown' && !findPhoto(view, photo.id)?.inRotation &&
       findPhoto(view, photo.id)?.version === result.version) {
-    photoMessage(view, 'Photo restored. It isn’t in today’s rotation.',
+    photoMessage(view, 'Photo ' + (action === 'show' ? 'shown' : 'restored') + '. It isn’t in today’s rotation.',
       () => findPhoto(view, photo.id)?.version === result.version && !findPhoto(view, photo.id)?.inRotation)
   }
 }
@@ -602,21 +629,28 @@ function renderPhotoActions(view, parent, photo, description, full) {
 function renderPhotos(view, navigate = false) {
   if (!view.data) return
   const selected = photoFragment()
-  const { shown, hidden } = view.data
-  const photos = (view.filter === 'hidden' ? hidden : shown) ?? shown
-  const visible = new Map([...shown, ...(hidden ?? [])].map(item => [item.id, item]))
+  const { shown, hidden, waiting, skipped } = view.data
+  const photos = view.data[view.filter] ?? shown
+  const reviewing = view.filter === 'waiting' || view.filter === 'skipped'
+  const visible = new Map(Object.values(view.data).flat().map(item => [item.id, item]))
   const photo = visible.get(selected)
   if (selected && !photo) history.replaceState(null, '', location.pathname)
 
   view.tabs.hidden = !!photo || !hidden
   if (hidden && !view.tabs.childElementCount) {
-    for (const [key, label] of [['shown', 'Shown'], ['hidden', 'Hidden']]) {
+    const tabs = [['shown', 'Shown'], ['hidden', 'Hidden']]
+    if (waiting && skipped) tabs.push(['waiting', 'Waiting'], ['skipped', 'Skipped'])
+    for (const [key, label] of tabs) {
       const tab = button(label, () => filterPhotos(view, key))
       tab.dataset.filter = key
       view.tabs.append(tab)
     }
   }
-  for (const tab of view.tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.filter === view.filter))
+  for (const tab of view.tabs.children) {
+    if (tab.dataset.filter === 'waiting') tab.textContent = 'Waiting (' + waiting.length + ')'
+    tab.setAttribute('aria-pressed', String(tab.dataset.filter === view.filter))
+  }
+  view.uploads.show(!photo)
 
   const returning = !view.full.hidden && !photo
   view.collection.hidden = !!photo
@@ -643,7 +677,8 @@ function renderPhotos(view, navigate = false) {
       view.fullImage.dataset.missing = String(!!photo.fileMissing)
       view.fullImage.replaceChildren(imageFor(photo, false, description))
     }
-    view.fullStatus.textContent = photo.fileMissing ? '' : photo.onTV ? 'On TV now' : photo.state === 'hidden' ? 'Hidden' :
+    view.fullStatus.textContent = photo.sentAgain ? 'Sent again' :
+      photo.state === 'waiting' ? 'Waiting for review' : photo.state === 'skipped' ? 'Skipped' : photo.fileMissing ? '' : photo.onTV ? 'On TV now' : photo.state === 'hidden' ? 'Hidden' :
       photo.inRotation ? 'In today’s rotation' : 'Outside today’s rotation'
     renderPhotoActions(view, view.fullActions, photo, description, true)
   } else {
@@ -653,10 +688,23 @@ function renderPhotos(view, navigate = false) {
 
   const rotation = shown.filter(item => item.inRotation).length
   const count = photos.length === 1 ? '1 photo' : photos.length + ' photos'
-  view.count.textContent = !photos.length ? '' : view.filter === 'hidden' ? count + ' hidden' :
+  view.count.textContent = !photos.length ? '' : view.filter !== 'shown' ? count + ' ' + view.filter :
     count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
 
-  for (const item of photos) {
+  view.grid.classList.toggle('photo-review-grid', reviewing)
+  const displayed = view.filter === 'waiting' ? photos.slice(0, 1) : photos
+  if (reviewing) {
+    const ids = new Set(displayed.map(item => item.id))
+    for (const [id, tile] of view.tiles) {
+      if (ids.has(id)) continue
+      if (tile.entry.contains(document.activeElement) && !dialog.open) {
+        Array.from(view.tabs.children).find(tab => tab.dataset.filter === view.filter)?.focus({ preventScroll: true })
+      }
+      tile.entry.remove()
+      view.tiles.delete(id)
+    }
+  }
+  for (const item of displayed) {
     if (view.tiles.has(item.id)) continue
     const entry = node('article', '', 'photo-tile')
     entry.tabIndex = -1
@@ -685,17 +733,21 @@ function renderPhotos(view, navigate = false) {
     entry.classList.toggle('photo-owned', viewer.role === 'owner')
     entry.classList.toggle('photo-moved', item.state !== view.filter)
     const description = describePhoto(item, number)
-    const signature = JSON.stringify([item.state, item.onTV, item.inRotation, item.fileMissing])
+    const signature = JSON.stringify([item.state, item.onTV, item.inRotation, item.fileMissing, item.sentAgain, reviewing])
     if (media.dataset.image !== signature) {
       media.dataset.image = signature
       const focused = media.contains(document.activeElement)
-      media.replaceChildren(imageFor(item, true, description, () => showPhoto(view, item)))
-      if (focused && !dialog.open) media.querySelector('button').focus({ preventScroll: true })
+      media.replaceChildren(imageFor(item, !reviewing, description, reviewing ? undefined : () => showPhoto(view, item)))
+      if (item.sentAgain) media.append(node('p', 'Sent again', 'photo-resend'))
+      if (focused && !dialog.open) media.querySelector('button')?.focus({ preventScroll: true })
     }
     renderPhotoActions(view, controls, item, description, false)
   }
   if (!view.tiles.size && !view.empty) {
-    const text = view.filter === 'hidden' ? 'No hidden photos.' : 'No photos are shown yet.'
+    const text = {
+      hidden: 'No hidden photos.', shown: 'No photos are shown yet.',
+      waiting: 'No photos are waiting to be reviewed.', skipped: 'No skipped photos.'
+    }[view.filter]
     view.empty = panel(node('p', text))
     view.grid.append(view.empty)
   } else if (view.tiles.size && view.empty) {
@@ -726,6 +778,7 @@ async function refreshPhotos(view, mode = 'background') {
     if (!current()) return
     if (!data.hidden && viewer.role === 'owner') {
       viewer.role = 'member'
+      view.uploads.render()
       renderNav()
       clearOwnerDrafts()
       view.filter = 'shown'
@@ -1072,6 +1125,7 @@ async function load(message) {
   const generation = ++screenGeneration
   const inviteSecret = location.pathname === '/join' ? location.hash.slice(1) : ''
   clearTimeout(poll)
+  photosView?.uploads.stop()
   devicesView = photosView = null
   nav.hidden = true
   if (dialog.open) dialog.close()
@@ -1122,11 +1176,18 @@ window.addEventListener('hashchange', () => {
   }
 })
 window.addEventListener('visibilitychange', () => {
-  if (photosView && document.visibilityState === 'visible') void refreshPhotos(photosView)
+  if (photosView && document.visibilityState === 'visible') {
+    void refreshPhotos(photosView)
+    void photosView.uploads.resume()
+  }
+})
+window.addEventListener('online', () => {
+  if (photosView) void photosView.uploads.resume()
 })
 window.addEventListener('pagehide', () => {
   if (photosView) {
     savePhotoPosition(photosView)
+    photosView.uploads.stop()
     main.replaceChildren()
   }
   ++screenGeneration
