@@ -1778,6 +1778,16 @@ function dismissDialog() {
   closeDialog()
 }
 
+function blockBusyEscape(event) {
+  if (dialog.open && dialogBusy && event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation?.()
+  }
+}
+
+dialog.addEventListener('keydown', blockBusyEscape)
+document.addEventListener('keydown', blockBusyEscape, true)
+
 dialog.addEventListener('cancel', event => {
   event.preventDefault()
   dismissDialog()

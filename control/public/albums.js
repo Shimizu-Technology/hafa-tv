@@ -147,6 +147,7 @@ export function albumsScreen({
     refreshing: false,
     sequence: 0,
     offline: false,
+    playsFresh: false,
     timer: null,
     choiceDraft: loadChoiceDraft(),
     lostChoice: null,
@@ -324,6 +325,7 @@ export function albumsScreen({
   }
 
   function albumHasPlayingPhoto(albumId) {
+    if (!view.playsFresh) return false
     return view.shown.some(photo => photo.plays === true && Array.isArray(photo.albums) && photo.albums.includes(albumId))
   }
 
@@ -393,7 +395,8 @@ export function albumsScreen({
     view.choiceJustSaved = false
     view.lostChoice = null
     const baseAlbums = view.choiceDraft ? view.choiceDraft.albums : serverSelectedIds()
-    const next = { mode, albums: [...baseAlbums], baseVersion: view.choice.version }
+    const baseVersion = view.choiceDraft ? view.choiceDraft.baseVersion : view.choice.version
+    const next = { mode, albums: [...baseAlbums], baseVersion }
     if (!view.busyChoice && draftMatchesServer(next)) persistChoiceDraft(null)
     else persistChoiceDraft(next)
     renderChoice()
@@ -408,7 +411,8 @@ export function albumsScreen({
     const set = new Set(current.albums)
     if (set.has(albumId)) set.delete(albumId)
     else set.add(albumId)
-    const next = { mode: 'albums', albums: [...set], baseVersion: view.choice.version }
+    const baseVersion = view.choiceDraft ? view.choiceDraft.baseVersion : view.choice.version
+    const next = { mode: 'albums', albums: [...set], baseVersion }
     if (!view.busyChoice && draftMatchesServer(next)) persistChoiceDraft(null)
     else persistChoiceDraft(next)
     renderChoice()
@@ -476,6 +480,7 @@ export function albumsScreen({
       return false
     }
     view.loaded = true
+    view.playsFresh = true
     view.shown = data.shown ?? []
     view.hidden = data.hidden ?? []
     const hadLostChoice = Boolean(view.lostChoice)
@@ -523,6 +528,27 @@ export function albumsScreen({
     })
   }
 
+  async function readFreshLibrary() {
+    const seq = ++view.sequence
+    view.refreshing = true
+    try {
+      const fresh = await api('/api/photos')
+      if (!view.active || view.sequence !== seq) return { ok: false, stale: true }
+      if (!applyLibraryData(fresh)) return { ok: false, stale: false }
+      return { ok: true, stale: false }
+    } catch (error) {
+      if (!view.active) return { ok: false, stale: true }
+      if (error.message === 'access-denied') {
+        await onAccessLost()
+        return { ok: false, stale: true }
+      }
+      view.offline = true
+      return { ok: false, stale: false, offline: true }
+    } finally {
+      if (view.sequence === seq) view.refreshing = false
+    }
+  }
+
   async function applyChoice(opener) {
     if (view.busyChoice || !view.choice || isChoiceDraftStale()) return
     const draft = effectiveChoice()
@@ -544,21 +570,8 @@ export function albumsScreen({
     }
 
     async function refreshPlaysAfterChoice() {
-      const seq = ++view.sequence
-      try {
-        const fresh = await api('/api/photos')
-        if (!view.active || view.sequence !== seq) return false
-        if (!applyLibraryData(fresh, { fromSave: true })) return false
-        return true
-      } catch (error) {
-        if (!view.active) return false
-        if (error.message === 'access-denied') {
-          await onAccessLost()
-          return false
-        }
-        view.offline = true
-        return false
-      }
+      const res = await readFreshLibrary()
+      return res.ok
     }
 
     async function sendChoice(version, allowEmpty = false) {
@@ -567,6 +580,7 @@ export function albumsScreen({
       const result = await api('/api/tv-choice', payload)
       if (!view.active) return true
       if (matchesSent()) persistChoiceDraft(null)
+      view.playsFresh = false
       applyServerAlbums(result, { fromSave: true })
       const refreshed = await refreshPlaysAfterChoice()
       if (!view.active) return true
@@ -958,9 +972,17 @@ export function albumsScreen({
 
     function finishLocalRemoval(result) {
       const idx = view.albums.findIndex(a => a.id === album.id)
+      const prevAlbum = idx >= 0 ? view.albums[idx] : album
       const neighbor = idx >= 0 ? (view.albums[idx + 1] ?? view.albums[idx - 1] ?? null) : null
       view.removedNeighborId = neighbor?.id ?? null
-      applyServerAlbums(result, { fromSave: true })
+      const expectedChoiceVersion = prevAlbum.onTv ? (view.choice?.version ?? 0) + 1 : (view.choice?.version ?? 0)
+      const acceptOwnChoiceBump = Boolean(
+        view.choiceDraft &&
+        view.choice &&
+        view.choiceDraft.baseVersion === view.choice.version &&
+        result.choice.version === expectedChoiceVersion
+      )
+      applyServerAlbums(result, { fromSave: true, acceptDraftVersion: acceptOwnChoiceBump })
       for (const photo of allLibraryPhotos()) {
         if (Array.isArray(photo.albums)) photo.albums = photo.albums.filter(id => id !== album.id)
       }
@@ -1329,27 +1351,22 @@ export function albumsScreen({
     }
 
     async function reconcileLostBatch(batch) {
-      try {
-        const fresh = await api('/api/photos')
-        if (!view.active) return 'stopped'
-        if (!applyLibraryData(fresh, { fromSave: true })) return 'stopped'
-        const byId = new Map(allLibraryPhotos().map(p => [p.id, p]))
-        const addsDone = batch.add.every(id => {
-          const p = byId.get(id)
-          return !p || (Array.isArray(p.albums) && p.albums.includes(albumId))
-        })
-        const removesDone = batch.remove.every(id => {
-          const p = byId.get(id)
-          return !p || !(Array.isArray(p.albums) && p.albums.includes(albumId))
-        })
-        if (addsDone && removesDone) {
-          savedChanges += batch.add.length + batch.remove.length
-          return 'saved'
-        }
-        return 'unconfirmed'
-      } catch {
-        return 'offline'
+      const res = await readFreshLibrary()
+      if (!res.ok) return res.offline ? 'offline' : 'stopped'
+      const byId = new Map(allLibraryPhotos().map(p => [p.id, p]))
+      const addsDone = batch.add.every(id => {
+        const p = byId.get(id)
+        return !p || (Array.isArray(p.albums) && p.albums.includes(albumId))
+      })
+      const removesDone = batch.remove.every(id => {
+        const p = byId.get(id)
+        return !p || !(Array.isArray(p.albums) && p.albums.includes(albumId))
+      })
+      if (addsDone && removesDone) {
+        savedChanges += batch.add.length + batch.remove.length
+        return 'saved'
       }
+      return 'unconfirmed'
     }
 
     async function runFrom(index) {
@@ -1505,18 +1522,13 @@ export function albumsScreen({
     }
 
     async function reconcileLostSingle() {
-      try {
-        const fresh = await api('/api/photos')
-        if (!view.active) return true
-        if (!applyLibraryData(fresh, { fromSave: true })) return true
-        const latest = allLibraryPhotos().find(p => p.id === photo.id)
-        if (!latest || !(Array.isArray(latest.albums) && latest.albums.includes(albumId))) {
-          notify(isSameDetailOpen() ? 'Removed from album.' : 'Removed photo from ' + currentAlbumName() + '.')
-          render()
-          return true
-        }
-      } catch {
-        // Still offline.
+      const res = await readFreshLibrary()
+      if (!res.ok) return !res.offline
+      const latest = allLibraryPhotos().find(p => p.id === photo.id)
+      if (!latest || !(Array.isArray(latest.albums) && latest.albums.includes(albumId))) {
+        notify(isSameDetailOpen() ? 'Removed from album.' : 'Removed photo from ' + currentAlbumName() + '.')
+        render()
+        return true
       }
       return false
     }
@@ -1624,15 +1636,18 @@ export function albumsScreen({
     resetChoiceBtn.hidden = !hasDraft || view.busyChoice
 
     const hasError = Boolean(view.choiceError) || staleDraft
+    const canShowPlaying = !view.offline && view.playsFresh
     choiceFeedback.classList.toggle('inline-error', hasError)
     choiceFeedback.classList.toggle('album-draft-note', !hasError && hasDraft)
-    choiceFeedback.classList.toggle('tv-status', !hasError && !hasDraft && view.choiceJustSaved && playingPhotos().length > 0)
+    choiceFeedback.classList.toggle('tv-status', !hasError && !hasDraft && canShowPlaying && view.choiceJustSaved && playingPhotos().length > 0)
     if (staleDraft) {
       choiceFeedback.textContent = 'Someone else changed what the TV shows to ' + serverChoiceSummary() + '. Review your selection, then tap Keep my draft or Reset.'
     } else if (view.choiceError) {
       choiceFeedback.textContent = view.choiceError
     } else if (hasDraft) {
       choiceFeedback.textContent = 'Not on the TV yet — tap Apply to update the TV.'
+    } else if (!canShowPlaying) {
+      choiceFeedback.textContent = ''
     } else {
       choiceFeedback.textContent = liveChoiceText({ justSaved: view.choiceJustSaved })
     }
@@ -1724,6 +1739,7 @@ export function albumsScreen({
         album.name,
         album.version,
         album.photos,
+        album.leaves,
         view.choice?.mode === 'albums' && album.onTv && albumHasPlayingPhoto(album.id),
         albumPhotosFor(album.id).filter(p => !p.fileMissing).slice(0, 4).map(p => p.id)
       ])
@@ -1782,7 +1798,7 @@ export function albumsScreen({
     const playingOnTv = view.choice?.mode === 'albums' && album.onTv && albumHasPlayingPhoto(album.id)
     const detailError = view.detailErrors.get(album.id) ?? ''
     const signature = JSON.stringify([
-      album.id, album.name, album.version, album.photos, playingOnTv, detailError,
+      album.id, album.name, album.version, album.photos, album.leaves, playingOnTv, detailError,
       view.detailLimit, photos.length,
       visible.map(p => [p.id, p.state, Boolean(p.fileMissing), view.busyDetailPhoto.has(album.id + ':' + p.id)])
     ])
@@ -2036,7 +2052,7 @@ export function albumsScreen({
         recovery.replaceChildren(line, button('Try again', () => void refresh('manual')))
       }
     } finally {
-      if (current()) view.refreshing = false
+      if (view.sequence === sequence) view.refreshing = false
     }
   }
 
