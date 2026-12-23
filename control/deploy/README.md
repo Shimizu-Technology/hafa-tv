@@ -96,21 +96,21 @@ After a power cut in the middle of a step, run `rollback`. It first repairs a ve
 
 ### Get the old version back with its old photos
 
-Use this only for the first `switch`, and only if nobody has hidden or deleted a photo since (otherwise a hidden photo could appear on the TV again):
+Use this only for the first `switch`, and only if nobody has hidden or deleted a photo since (otherwise a hidden photo could appear on the TV again). It brings back exactly what the old version showed, including a photo that `stage` kept hidden because it was in both folders. Each line runs only if the one before it worked:
 
 ```sh
-sudo "$installer" rollback
-photos=/Users/agent/path/to/photos    # SHOWN_DIR from /private/var/db/hafa-control-install/config
-sudo -u agent rmdir "$photos"
-sudo -u agent mv "$photos-archive" "$photos"
+sudo "$installer" rollback &&
+photos=$(sudo sed -n 's/^SHOWN_DIR=//p' /private/var/db/hafa-control-install/config) &&
+sudo -u agent rmdir "$photos" &&
+sudo -u agent mv "$photos-archive" "$photos" &&
 sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home
 ```
 
-Check that `sudo -u agent /Users/agent/.local/lib/hafa-tv-home/hafa-tv-home status` prints `host=listening`, then press Home on the TV remote and check that Hafa TV opens with the old photos. A later `stage` and `switch` still work from this state.
+After a minute, check that `sudo -u agent /Users/agent/.local/lib/hafa-tv-home/hafa-tv-home status` prints `host=listening`, then press Home on the TV remote and check that Hafa TV opens with the old photos. If `rmdir` or `mv` failed, the TV service is running without photos. Look at both folders before trying again. A later `stage` and `switch` still work from this state.
 
 ## When the photos don't match
 
-**Photos changed after stage.** `switch` checks that the photos still match `stage` before and after moving them to the archive. If they changed while the TV service was stopping (before the archive exists), start the service again and run `stage`. If they already moved to the archive, run `rollback` and then `stage` (with the archive present, `stage` reads from it), then `switch`.
+**Photos changed after stage.** `switch` checks that the photos still match `stage` before it stops the TV service, and again before and after it moves them to the archive. If it stopped at the first check, the TV hasn't changed. If it stopped later, run `rollback`. Either way, if photos were taken out or moved to the hidden folder, start the library over as described below, because `stage` only adds photos and would leave the removed ones in it. Then run `stage` and `switch`. `stage` reads from the archive when the photos are already there.
 
 **The library no longer matches.** `stage` stops when the control server already shows a photo that's now in the hidden folder (`already-shown`), or has photos you've since removed. Before the first `switch` nobody has used the library, so start it over:
 

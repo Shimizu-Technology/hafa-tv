@@ -444,7 +444,7 @@ describe('switching', base, () => {
       }
       return answer.call(this, fields)
     }
-    await fails(mac, 'switch', /archived photos don't match 'stage'\. Run 'rollback' and then 'stage'/)
+    await fails(mac, 'switch', /archived photos don't match 'stage'\. Run 'rollback', then see/)
     assert.deepEqual(mac.showing(), [], 'nothing from the stale import is shown')
     assert.ok(existsSync(mac.archive))
     await works(mac, 'rollback')
@@ -464,7 +464,7 @@ describe('switching', base, () => {
     unlinkSync(join(mac2.photos, '.keep'))
     chmodSync(mac2.photos, 0o700)
     mac2.sweep()
-    await fails(mac2, 'switch', /archived photos don't match 'stage'\. Run 'rollback' and then 'stage'/)
+    await fails(mac2, 'switch', /archived photos don't match 'stage'\. Run 'rollback', then see/)
     assert.ok(!mac2.calls.some(call => call.args[0] === 'bootout'))
     await works(mac2, 'rollback')
     check(mac2, old)
@@ -579,13 +579,26 @@ describe('going back', base, () => {
     assert.equal(second.changes, 0)
     await works(mac, 'rollback')
     check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
-    // Changing a single file on either side still runs the update.
+    // Changing a single file on either side, or a converter that can't run, still runs the update.
     await works(mac, 'update')
     mac.write(join(mac.source, 'control/public/index.html'), 'two-b')
     mac.sweep()
     const third = await works(mac, 'update')
     assert.doesNotMatch(third.text, /already run this release/)
     assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), 'two-b')
+    chmodSync(join(mac.code, 'hafa-photo-convert'), 0o644)
+    const fourth = await works(mac, 'update')
+    assert.doesNotMatch(fourth.text, /already run this release/)
+  })
+
+  test('a leftover status does not pass for a running TV service', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    delete mac.jobs['com.shimizu.hafa-tv-home']
+    await fails(mac, 'switch', /isn't listening\. Run 'rollback'/)
+    await fails(mac, 'update', /one isn't answering\. Run 'rollback'/)
+    await works(mac, 'rollback')
+    assert.ok(mac.listening())
   })
 
   test('the network step needs a certificate and a switched TV service', async t => {

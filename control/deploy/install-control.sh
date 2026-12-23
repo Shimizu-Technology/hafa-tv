@@ -676,7 +676,7 @@ step_switch() {
   check_release
   mode=$(control_mode)
   if switched && [ ! -e "$UNFINISHED" ]; then
-    tv_listening || die "The TV service was already switched but isn't listening. Run 'rollback'."
+    loaded "$TV_JOB" && tv_listening || die "The TV service was already switched but isn't listening. Run 'rollback'."
     echo "The TV service was already switched. Use 'update' for a new release."
     return
   fi
@@ -684,7 +684,7 @@ step_switch() {
   own_photo_folder
   photo_folders "$(shown_folder)"
   if archived; then
-    photos_unchanged "$ARCHIVE" || die "The archived photos don't match 'stage'. Run 'rollback' and then 'stage'."
+    photos_unchanged "$ARCHIVE" || die "The archived photos don't match 'stage'. Run 'rollback', then see 'Photos changed after stage' in the runbook."
   else
     photos_unchanged || die "The photos changed since 'stage'. Run 'stage' again."
   fi
@@ -694,9 +694,9 @@ step_switch() {
   build_tv
   begin
   stop_tv
-  archived || photos_unchanged || die "The photos changed while the TV service was stopping."
+  archived || photos_unchanged || die "The photos changed while the TV service was stopping. Run 'rollback', then see 'Photos changed after stage' in the runbook."
   empty_photos
-  [ -n "$DRY" ] || photos_unchanged "$(shown_folder)" || die "The archived photos don't match 'stage'. Run 'rollback' and then 'stage'."
+  [ -n "$DRY" ] || photos_unchanged "$(shown_folder)" || die "The archived photos don't match 'stage'. Run 'rollback', then see 'Photos changed after stage' in the runbook."
   swap_in "$TV_USER" "$TV_LIB" "$TV_SAVED"
   start_tv
   run rm "$UNFINISHED"
@@ -715,16 +715,19 @@ sig() { # ACCOUNT DIR FIND-ARGS...
   as "$1" /bin/bash -c 'set -euo pipefail; cd "$1"; shift; find . ${1+"$@"} -type f -exec shasum -a 256 {} + | LC_ALL=C sort' sig "${@:2}"
 }
 
-same_release() {
-  local m=(-maxdepth 1 \( -name '*.mjs' -o -name '*.cjs' -o -name '*.html' \) ! -name '.*' ! -name '*.test.mjs' ! -name '*.fixture.mjs') top
-  top=$(sig root "$RELEASE" "${m[@]}") &&
-    tv cmp -s "$RELEASE/bin/hafa-tv-home" "$TV_LIB/hafa-tv-home" &&
-    cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" &&
+same_release() { # Each listing is its own assignment, so one that fails counts as different.
+  local m=(-maxdepth 1 \( -name '*.mjs' -o -name '*.cjs' -o -name '*.html' \) ! -name '.*' ! -name '*.test.mjs' ! -name '*.fixture.mjs')
+  local want have
+  tv cmp -s "$RELEASE/bin/hafa-tv-home" "$TV_LIB/hafa-tv-home" && tv test -x "$TV_LIB/hafa-tv-home" &&
+    cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" && control test -x "$CODE/hafa-photo-convert" &&
     cmp -s "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE/$CONTROL_JOB.plist.tmpl" &&
-    [ "$top" = "$(sig "$TV_USER" "$TV_LIB/assets")" ] &&
-    [ "$top" = "$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name "$CONTROL_JOB.plist.tmpl")" ] &&
-    [ "$(sig root "$RELEASE/control" "${m[@]}")" = "$(sig root "$CODE/control" -maxdepth 1)" ] &&
-    [ "$(sig root "$RELEASE/control/public")" = "$(sig root "$CODE/control/public")" ]
+    want=$(sig root "$RELEASE" "${m[@]}") &&
+    have=$(sig "$TV_USER" "$TV_LIB/assets") && [ "$have" = "$want" ] &&
+    have=$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name "$CONTROL_JOB.plist.tmpl") && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE/control" "${m[@]}") &&
+    have=$(sig root "$CODE/control" -maxdepth 1) && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE/control/public") &&
+    have=$(sig root "$CODE/control/public") && [ "$have" = "$want" ]
 }
 
 step_update() {
@@ -738,7 +741,7 @@ step_update() {
   switched || die "Run 'switch' before the first update."
   own_photo_folder
   if [ ! -e "$UNFINISHED" ] && same_release; then
-    tv_listening && control_answers "$mode" || die "Both services already have this release, but one isn't answering. Run 'rollback'."
+    loaded "$TV_JOB" && tv_listening && control_answers "$mode" || die "Both services already have this release, but one isn't answering. Run 'rollback'."
     echo "Both services already run this release. Nothing changed."
     return
   fi
