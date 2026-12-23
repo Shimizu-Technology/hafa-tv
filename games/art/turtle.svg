@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M46 164 L22 156 L42 178 Z" fill="#43C667"/>
+    <rect x="64" y="168" width="34" height="44" rx="16" fill="#43C667"/>
+    <rect x="136" y="168" width="34" height="44" rx="16" fill="#43C667"/>
+    <path d="M174 146 C188 124 192 94 212 94 C228 94 236 108 236 122 C236 142 220 156 198 158 L174 166 Z" fill="#43C667"/>
+    <path d="M42 162 C44 96 76 62 118 62 C160 62 190 96 190 162 Z" fill="#24934A"/>
+    <path d="M62 152 C66 112 88 86 118 86 C148 86 168 112 172 152 Z" fill="#43C667" stroke="none"/>
+    <polygon points="118,86 144,104 136,136 100,136 92,104" fill="#FFD13B" stroke-width="6"/>
+    <line x1="92" y1="104" x2="62" y2="112" stroke-width="6"/>
+    <line x1="144" y1="104" x2="174" y2="112" stroke-width="6"/>
+    <line x1="100" y1="136" x2="80" y2="158" stroke-width="6"/>
+    <line x1="136" y1="136" x2="156" y2="158" stroke-width="6"/>
+    <path d="M36 162 C36 150 50 148 118 148 C184 148 196 150 196 162 C196 176 180 180 118 180 C54 180 36 176 36 162 Z" fill="#F2C58D"/>
+    <circle cx="216" cy="116" r="7.5" fill="#1A2332" stroke="none"/>
+    <circle cx="214" cy="113" r="2.6" fill="#FFFFFF" stroke="none"/>
+    <path d="M228 134 C220 140 210 140 204 135" fill="none" stroke-width="6"/>
+  </g>
+</svg>
