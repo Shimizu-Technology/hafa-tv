@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { createProbeServer } from './probe-server.mjs'
+import { encodeQR, renderTerminalQR, QR_MAX_BYTES } from './probe-qr.mjs'
 import { gridHandler } from './proof.mjs'
 import { choiceTrial } from './choice.mjs'
+import { parseInboundFrame } from './duplex-pipe.mjs'
 
 function makeCert(dir, host) {
   const cfg = join(dir, 'openssl.cnf')
@@ -341,4 +343,81 @@ test('gridHandler embeds data-probe-url and delivers one-shot probeHandoff on si
   assert.equal(sentCount, 1)
   assert.equal(armed, false)
   serve.close()
+})
+
+test('probe-qr encodes Version 4 saved vector and longer HTTPS probe links (Versions 5..9) for terminal', () => {
+  // Exact Version 4 vector verified against games/qr.mjs on origin/feature/p5.01-game-server
+  const v4 = encodeQR('https://games.example.test:8756/#BCDF')
+  assert.equal(v4.length, 33)
+  assert.equal(v4[0], '111111100101101000110101101111111')
+  assert.equal(v4[32], '111111101001000111000010110100110')
+
+  // Real-length 86-byte HTTPS probe link (Version 6, 41x41) and 115-byte link (Version 7, 45x45)
+  const url86 = 'https://placeholder.shimizu-technology.com:8758/phone/0123456789abcdef0123456789abcdef'
+  assert.equal(url86.length, 86)
+  const g6 = encodeQR(url86)
+  assert.equal(g6.length, 41)
+  assert.ok(g6.every(r => r.length === 41 && /^[01]+$/.test(r)))
+
+  const url115 = 'https://very-long-subdomain-placeholder-v7.shimizu-technology.com:8758/phone/0123456789abcdef0123456789abcdef'
+  assert.ok(url115.length > 106 && url115.length <= 122)
+  const g7 = encodeQR(url115)
+  assert.equal(g7.length, 45)
+  assert.ok(g7.every(r => r.length === 45 && /^[01]+$/.test(r)))
+
+  const rendered = renderTerminalQR(url86, { ansi: false })
+  assert.ok(rendered.includes('█') || rendered.includes('▀') || rendered.includes('▄'))
+  assert.throws(() => encodeQR('x'.repeat(QR_MAX_BYTES + 1)), RangeError)
+})
+
+test('probe-server honors pre-generated PROBE_PHONE_TOKEN and cleans up cleanly on SIGHUP', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'synthetic-probe-sighup-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const host = 'placeholder.shimizu-technology.com'
+  const { cert, key } = makeCert(dir, host)
+  const fixedToken = '0123456789abcdef0123456789abcdef'
+
+  const child = spawn(process.execPath, [new URL('./probe-server.mjs', import.meta.url).pathname], {
+    env: {
+      ...process.env,
+      NAME: host, CERT: cert, KEY: key,
+      LOCAL: '127.0.0.1', TV: '127.0.0.1',
+      PROBE_PORT: '0', PROBE_MODE: 'handoff',
+      PROBE_PHONE_TOKEN: fixedToken
+    },
+    stdio: ['pipe', 'pipe', 'pipe']
+  })
+
+  let out = ''
+  const ready = await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => {
+      out += chunk.toString('utf8')
+      const nl = out.indexOf('\n')
+      if (nl !== -1) resolve(JSON.parse(out.slice(0, nl)))
+    })
+    child.once('exit', code => reject(Error('exited early: ' + code)))
+  })
+  assert.equal(ready.event, 'ready')
+  assert.ok(ready.phoneUrl.endsWith('/phone/' + fixedToken))
+
+  const exited = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
+  child.kill('SIGHUP')
+  const { code, signal } = await exited
+  assert.equal(code, 0)
+  assert.equal(signal, null)
+  assert.ok(out.includes('"event":"stopped"'))
+})
+
+test('duplex-pipe rejects probe handoff by default and accepts it only when opted in', () => {
+  const denied = parseInboundFrame('O{"probe":"handoff"}')
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'malformed')
+
+  const allowed = parseInboundFrame('O{"probe":"handoff"}', { allowProbeHandoff: true })
+  assert.equal(allowed.ok, true)
+  assert.equal(allowed.channel, 'O')
+  assert.deepEqual(allowed.parsed, { probe: 'handoff' })
+
+  const stillDeniedOther = parseInboundFrame('O{"probe":"other"}', { allowProbeHandoff: true })
+  assert.equal(stillDeniedOther.ok, false)
 })

@@ -13,23 +13,23 @@ function findBinary() {
   return candidates.find(p => existsSync(p)) ?? null
 }
 
-function runCLI(bin, args, lines = [], { sigintAfterMatch = null } = {}) {
+function runCLI(bin, args, lines = [], { signalAfterMatch = null, signalName = 'SIGINT' } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
-    let sentSigint = false
+    let sentSignal = false
     child.stdout.on('data', chunk => {
       stdout += chunk.toString('utf8')
-      if (sigintAfterMatch && !sentSigint && stdout.includes(sigintAfterMatch)) {
-        sentSigint = true
-        child.kill('SIGINT')
+      if (signalAfterMatch && !sentSignal && stdout.includes(signalAfterMatch)) {
+        sentSignal = true
+        child.kill(signalName)
       }
     })
     child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
     child.on('error', reject)
     child.on('close', (code, signal) => resolve({ code, signal, stdout, stderr }))
-    if (!sigintAfterMatch) {
+    if (!signalAfterMatch) {
       child.stdin.end(lines.join('\n') + '\n')
     } else if (lines.length) {
       child.stdin.write(lines.join('\n') + '\n')
@@ -39,7 +39,7 @@ function runCLI(bin, args, lines = [], { sigintAfterMatch = null } = {}) {
 
 const bin = process.platform === 'darwin' ? findBinary() : null
 
-test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, optional 7) and writes 0600 file', {
+test('hafa-tv-home probe --rehearse runs all 12 steps, shows QR before clock starts, warns not to share terminal, and writes 0600 file', {
   skip: !bin && 'hafa-tv-home Swift binary not built on this platform'
 }, async t => {
   const outDir = mkdtempSync(join(tmpdir(), 'synthetic-probe-cli-'))
@@ -57,7 +57,7 @@ test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, o
     '', '3', 'y',                       //   Peacock
     '', '3', 'y',                       //   Netflix
     '', '1', 'y',                       // Step 6 (Return from Netflix + arrow)
-    '', 'y', '', '', '1', 'y',          // Step G1 (handoff + keys + glyphs + SSE + fetch + Home return)
+    '', 'y', '', '', '', '1', 'y',      // Step G1 (handoff + glyphs + keys/SSE + fetch + Back last + Home return)
     '', '', '1', 'y',                   // Step G2 (launch from Vizio Home + Home return)
     '', '', '1', 'y',                   // Step 8 (Jellyfin + Return via Vizio Home)
     '', '', '3', 'y',                   // Step 8b (Jellyfin OK -> immediately YouTube -> watch 15 s)
@@ -69,8 +69,18 @@ test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, o
   assert.equal(res.code, 0, `stderr=${res.stderr}\nstdout=${res.stdout}`)
   assert.match(res.stdout, /PROBE SUMMARY \(completed\)/)
   assert.match(res.stdout, /Public-safe summary for issue #55/)
-  assert.match(res.stdout, /ONE-TIME PHONE LINK/)
+  assert.match(res.stdout, /Do NOT screenshot, copy, or share this terminal output\./)
+  assert.match(res.stdout, /ONE-TIME PHONE LINK FOR STEP G1/)
   assert.match(res.stdout, /Throwaway HTTPS server stopped\./)
+
+  // Item 13: QR code and phone link text MUST appear BEFORE Step 1 (before clock starts)
+  const qrHeadingIdx = res.stdout.indexOf('ONE-TIME PHONE LINK FOR STEP G1')
+  const step1Idx = res.stdout.indexOf('Step 1 [')
+  assert.ok(qrHeadingIdx >= 0 && step1Idx > qrHeadingIdx, 'QR link must appear before Step 1')
+  const preClockSection = res.stdout.slice(qrHeadingIdx, step1Idx)
+  assert.ok(preClockSection.includes('█') || preClockSection.includes('▀') || preClockSection.includes('▄'),
+    'Terminal QR block characters must appear before Step 1')
+  assert.match(preClockSection, /https:\/\/placeholder\.shimizu-technology\.com:\d+\/phone\/[0-9a-f]{32}/)
 
   const files = readdirSync(outDir).filter(f => f.startsWith('probe-') && f.endsWith('.json'))
   assert.equal(files.length, 1)
@@ -86,6 +96,7 @@ test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, o
   assert.deepEqual(s5.attempts.map(a => a.subLabel), ['Disney+', 'Hulu', 'Peacock', 'Netflix'])
   const s8b = record.steps.find(s => s.id === 'step8b')
   assert.equal(s8b.attempts[0].actionSent, 'YouTube')
+  assert.equal(s8b.attempts[0].jellyfinOpenBegan, true)
   assert.equal(s8b.attempts[0].exactMatch, true)
   const sG1 = record.steps.find(s => s.id === 'stepG1')
   assert.equal(sG1.attempts[0].serverMetrics.tvLoaded, true)
@@ -94,6 +105,9 @@ test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, o
   assert.equal(sG1.attempts[0].serverMetrics.fetchLoop.batchesDrawn, 5)
   assert.deepEqual(sG1.attempts[0].serverMetrics.remoteKeys,
     ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', 'Back'])
+  // Item 9: G1 recorded beforeHandoff, afterLoad, and atEnd
+  const g1Phases = sG1.attempts[0].screenObservations.map(o => o.phase)
+  assert.ok(g1Phases.includes('beforeHandoff') && g1Phases.includes('afterLoad') && g1Phases.includes('atEnd'))
   const sG2 = record.steps.find(s => s.id === 'stepG2')
   assert.equal(sG2.attempts[0].readingOnTestPage?.readingClass, 'testPage')
   assert.equal(sG2.attempts[0].exactMatch, true)
@@ -105,32 +119,82 @@ test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, o
   assert.equal(record.summary.returnFromJellyfinOffered, true)
 })
 
-test('hafa-tv-home probe --rehearse handles SIGINT cleanly and marks remaining steps notProven', {
+test('hafa-tv-home probe --rehearse handles SIGINT and SIGHUP cleanly and supports --resume --from', {
   skip: !bin && 'hafa-tv-home Swift binary not built on this platform'
 }, async t => {
-  const outDir = mkdtempSync(join(tmpdir(), 'synthetic-probe-sigint-'))
-  t.after(() => rmSync(outDir, { recursive: true, force: true }))
-  chmodSync(outDir, 0o700)
+  for (const sig of ['SIGINT', 'SIGHUP']) {
+    const outDir = mkdtempSync(join(tmpdir(), `synthetic-probe-${sig.toLowerCase()}-`))
+    t.after(() => rmSync(outDir, { recursive: true, force: true }))
+    chmodSync(outDir, 0o700)
 
-  const res = await runCLI(bin, ['probe', '--rehearse', '--out', outDir], ['', '1', 'y'], {
-    sigintAfterMatch: 'Step 2 ['
-  })
-  assert.equal(res.code, 0, `stderr=${res.stderr}`)
-  const files = readdirSync(outDir).filter(f => f.startsWith('probe-') && f.endsWith('.json'))
-  assert.equal(files.length, 1)
-  const recordPath = join(outDir, files[0])
-  assert.equal(statSync(recordPath).mode & 0o7777, 0o600)
-  const record = JSON.parse(readFileSync(recordPath, 'utf8'))
-  assert.equal(record.outcome, 'cancelled')
-  assert.equal(record.steps.find(s => s.id === 'step1').status, 'completed')
-  assert.equal(record.steps.find(s => s.id === 'step5').status, 'notProven')
+    const res = await runCLI(bin, ['probe', '--rehearse', '--out', outDir], ['', '1', 'y'], {
+      signalAfterMatch: 'Step 2 [',
+      signalName: sig
+    })
+    assert.equal(res.code, 0, `${sig} stderr=${res.stderr}`)
+    const files = readdirSync(outDir).filter(f => f.startsWith('probe-') && f.endsWith('.json'))
+    assert.equal(files.length, 1)
+    const recordPath = join(outDir, files[0])
+    assert.equal(statSync(recordPath).mode & 0o7777, 0o600)
+    const record = JSON.parse(readFileSync(recordPath, 'utf8'))
+    assert.equal(record.outcome, 'cancelled')
+    assert.equal(record.steps.find(s => s.id === 'step1').status, 'completed')
+    assert.equal(record.steps.find(s => s.id === 'step5').status, 'notProven')
+
+    // Resume from Step 9 keeping Step 1's recording in the exact same file
+    if (sig === 'SIGHUP') {
+      const resumed = await runCLI(bin, ['probe', '--rehearse', '--resume', recordPath, '--from', '9'], [
+        '', '2', 'n', // Step 9
+        's'           // Step 7 skip
+      ])
+      assert.equal(resumed.code, 0, `resume stderr=${resumed.stderr}\nstdout=${resumed.stdout}`)
+      assert.equal(statSync(recordPath).mode & 0o7777, 0o600)
+      const updated = JSON.parse(readFileSync(recordPath, 'utf8'))
+      assert.equal(updated.steps.find(s => s.id === 'step1').status, 'completed')
+      assert.equal(updated.steps.find(s => s.id === 'step9').status, 'completed')
+      assert.equal(updated.steps.find(s => s.id === 'step7').status, 'notProven')
+    }
+  }
 })
 
 test('hafa-tv-home probe refuses invalid arguments', {
   skip: !bin && 'hafa-tv-home Swift binary not built on this platform'
 }, async () => {
-  for (const args of [['probe'], ['probe', '--out', 'relative/path'], ['probe', '--unknown']]) {
+  for (const args of [
+    ['probe'],
+    ['probe', '--out', 'relative/path'],
+    ['probe', '--unknown'],
+    ['probe', '--rehearse', '--from', 'nope'],
+    ['probe', '--out', '/tmp/a', '--resume', '/tmp/a/file.json']
+  ]) {
     const res = await runCLI(bin, args, [])
     assert.notEqual(res.code, 0)
   }
+})
+
+test('PROBE.md stages the full single-commit asset list without mixing installed assets and asks for Back last in G1', () => {
+  const probeDoc = readFileSync(join(process.cwd(), 'PROBE.md'), 'utf8')
+  const installSh = readFileSync(join(process.cwd(), 'MacPairing/deploy/install-mini.sh'), 'utf8')
+
+  // Item 16: never copy from installed/assets/*
+  assert.ok(!probeDoc.includes('installed/assets/*'), 'PROBE.md must not copy from installed/assets/*')
+
+  // Extract every asset listed in install-mini.sh's for loop
+  const match = installSh.match(/for file in ([\s\S]*?); do/)
+  assert.ok(match, 'install-mini.sh asset list found')
+  const installAssets = match[1].replace(/\\\n/g, ' ').trim().split(/\s+/)
+  const expectedAssets = [...installAssets, 'probe-server.mjs', 'probe-qr.mjs']
+  for (const asset of expectedAssets) {
+    assert.ok(existsSync(join(process.cwd(), asset)), `Repo asset missing: ${asset}`)
+    assert.ok(probeDoc.includes(asset), `PROBE.md staging list missing asset: ${asset}`)
+  }
+
+  // Item 18: in Step G1, Back must be asked after Phase 2 scribbling
+  const g1Start = probeDoc.indexOf('### Step G1')
+  const g2Start = probeDoc.indexOf('### Step G2')
+  assert.ok(g1Start > 0 && g2Start > g1Start)
+  const g1Section = probeDoc.slice(g1Start, g2Start)
+  const phase2Idx = g1Section.indexOf('Phase 2')
+  const backLastIdx = g1Section.indexOf('press **Back**')
+  assert.ok(phase2Idx > 0 && backLastIdx > phase2Idx, 'G1 must ask for Back after Phase 2 scribbling')
 })
