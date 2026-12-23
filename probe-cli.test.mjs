@@ -94,6 +94,10 @@ test('hafa-tv-home probe --rehearse runs all 12 steps (1..6, G1, G2, 8, 8b, 9, o
   assert.equal(sG1.attempts[0].serverMetrics.fetchLoop.batchesDrawn, 5)
   assert.deepEqual(sG1.attempts[0].serverMetrics.remoteKeys,
     ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', 'Back'])
+  const sG2 = record.steps.find(s => s.id === 'stepG2')
+  assert.equal(sG2.attempts[0].readingOnTestPage?.readingClass, 'testPage')
+  assert.equal(sG2.attempts[0].exactMatch, true)
+  assert.equal(sG2.attempts[0].homeBroughtHafaTVBack, true)
   assert.deepEqual(record.summary.phoneApps, ['YouTube', 'Disney+', 'Hulu', 'Peacock', 'Netflix'])
   assert.deepEqual(record.summary.excludedApps, ['Spotify'])
   assert.equal(record.summary.confirmationWindowSeconds, 10)

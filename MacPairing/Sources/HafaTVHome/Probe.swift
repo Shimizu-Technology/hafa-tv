@@ -389,21 +389,40 @@ struct ProbeTiming: Sendable {
 // MARK: - Preflight Safety Checks
 
 enum ProbePreflight {
+    /// Runs a child process synchronously up to `timeoutSeconds`, terminating it if it exceeds the limit.
+    static func runBounded(_ process: Process, timeoutSeconds: Double) -> Int32? {
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeoutSeconds
+        while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            usleep(20_000)
+        }
+        if process.isRunning {
+            process.terminate()
+            let grace = ProcessInfo.processInfo.systemUptime + 1.0
+            while process.isRunning && ProcessInfo.processInfo.systemUptime < grace {
+                usleep(20_000)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+            return nil
+        }
+        return process.terminationStatus
+    }
+
     /// Checks `launchctl print system/com.shimizu.hafa-tv-home`.
-    /// Exit 113 means the job is not loaded (safe). Exit 0 or any error fails closed.
+    /// Exit 113 means the job is not loaded (safe). Exit 0 or any error/timeout fails closed.
     static func isNormalServiceStopped() -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", "system/com.shimizu.hafa-tv-home"]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 113
-        } catch {
-            return false
-        }
+        return runBounded(process, timeoutSeconds: 5.0) == 113
     }
 
     static func validateProbePort(_ port: Int?) throws -> Int {
@@ -416,6 +435,24 @@ enum ProbePreflight {
 
 // MARK: - Interactive Terminal (Ctrl-C Safe)
 
+private final class StdinCancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        let v = cancelled
+        lock.unlock()
+        return v
+    }
+}
+
 @MainActor
 final class InteractiveTerminal: ProbeTerminal {
     func write(_ text: String) {
@@ -425,46 +462,51 @@ final class InteractiveTerminal: ProbeTerminal {
     func readLine(prompt: String) async -> String? {
         if Task.isCancelled { return nil }
         write(prompt)
-        return await withCheckedContinuation { continuation in
-            let queue = DispatchQueue(label: "hafa-tv.probe.stdin")
-            queue.async {
-                var bytes: [UInt8] = []
-                while true {
-                    if Task.isCancelled {
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-                    let ready = Darwin.poll(&pfd, 1, 50)
-                    if ready < 0 {
-                        if errno == EINTR { continue }
-                        continuation.resume(returning: nil)
-                        return
-                    }
-                    if ready == 0 { continue }
-                    if (pfd.revents & Int16(POLLIN | POLLHUP)) != 0 {
-                        var byte: UInt8 = 0
-                        let n = Darwin.read(STDIN_FILENO, &byte, 1)
-                        if n <= 0 {
-                            if bytes.isEmpty {
-                                continuation.resume(returning: nil)
-                            } else {
-                                continuation.resume(returning: String(decoding: bytes, as: UTF8.self))
+        let cancelFlag = StdinCancelFlag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let queue = DispatchQueue(label: "hafa-tv.probe.stdin")
+                queue.async {
+                    var bytes: [UInt8] = []
+                    while true {
+                        if cancelFlag.isCancelled {
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                        let ready = Darwin.poll(&pfd, 1, 50)
+                        if ready < 0 {
+                            if errno == EINTR { continue }
+                            continuation.resume(returning: nil)
+                            return
+                        }
+                        if ready == 0 { continue }
+                        if (pfd.revents & Int16(POLLIN | POLLHUP)) != 0 {
+                            var byte: UInt8 = 0
+                            let n = Darwin.read(STDIN_FILENO, &byte, 1)
+                            if n <= 0 {
+                                if bytes.isEmpty {
+                                    continuation.resume(returning: nil)
+                                } else {
+                                    continuation.resume(returning: String(decoding: bytes, as: UTF8.self))
+                                }
+                                return
                             }
-                            return
-                        }
-                        if byte == 0x0a {
-                            let text = String(decoding: bytes, as: UTF8.self)
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            continuation.resume(returning: text)
-                            return
-                        }
-                        if byte != 0x0d, bytes.count < 256 {
-                            bytes.append(byte)
+                            if byte == 0x0a {
+                                let text = String(decoding: bytes, as: UTF8.self)
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                continuation.resume(returning: text)
+                                return
+                            }
+                            if byte != 0x0d, bytes.count < 256 {
+                                bytes.append(byte)
+                            }
                         }
                     }
                 }
             }
+        } onCancel: {
+            cancelFlag.cancel()
         }
     }
 }
@@ -959,7 +1001,7 @@ final class ProbeRunner {
     private let rehearsal: Bool
     private let checkNormalServiceStopped: () -> Bool
     private let checkUnfinishedAction: () -> Bool
-    private let nowClock: () -> TimeInterval
+    private let sessionClock: () -> TimeInterval
     private let onRehearsalServerReady: ((ProbeServerMode, ProbeServerStartInfo) async -> Void)?
     private let onRehearsalPollReady: ((ProbeServerStartInfo) async -> Void)?
 
@@ -980,7 +1022,7 @@ final class ProbeRunner {
         rehearsal: Bool = false,
         checkNormalServiceStopped: @escaping () -> Bool = ProbePreflight.isNormalServiceStopped,
         checkUnfinishedAction: @escaping () -> Bool = { false },
-        nowClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sessionClock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         onRehearsalServerReady: ((ProbeServerMode, ProbeServerStartInfo) async -> Void)? = nil,
         onRehearsalPollReady: ((ProbeServerStartInfo) async -> Void)? = nil
     ) {
@@ -992,7 +1034,7 @@ final class ProbeRunner {
         self.rehearsal = rehearsal
         self.checkNormalServiceStopped = checkNormalServiceStopped
         self.checkUnfinishedAction = checkUnfinishedAction
-        self.nowClock = nowClock
+        self.sessionClock = sessionClock
         self.onRehearsalServerReady = onRehearsalServerReady
         self.onRehearsalPollReady = onRehearsalPollReady
         self.record = ProbeRecord(
@@ -1013,8 +1055,13 @@ final class ProbeRunner {
         ISO8601DateFormatter().string(from: Date())
     }
 
+    /// Monotonic real wall uptime used for every bounded wait/timeout so no wait can ever stall.
+    private func monoNow() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime
+    }
+
     private func elapsedSessionSeconds() -> Double {
-        max(0, nowClock() - sessionStart)
+        max(0, sessionClock() - sessionStart)
     }
 
     private func formattedClock() -> String {
@@ -1023,7 +1070,7 @@ final class ProbeRunner {
     }
 
     private func uptimeMs(since start: TimeInterval) -> Int {
-        max(0, Int(((nowClock() - start) * 1000).rounded()))
+        max(0, Int(((monoNow() - start) * 1000).rounded()))
     }
 
     private func saveNow() {
@@ -1083,7 +1130,7 @@ final class ProbeRunner {
         }
     }
 
-    /// Runs preflight + two-read connection check + timed session, always cleaning up server and saving record.
+    /// Runs preflight and the timed session, always cleaning up the server and saving the record.
     func run() async throws -> ProbeRecord {
         // Preflight safety checks (not timed)
         guard checkNormalServiceStopped() else {
@@ -1124,7 +1171,7 @@ final class ProbeRunner {
         saveNow()
 
         // Start the 25-minute session clock right before Step 1
-        sessionStart = nowClock()
+        sessionStart = sessionClock()
 
         defer {
             tv.setAutoReturnPaused(true)
@@ -1304,9 +1351,9 @@ final class ProbeRunner {
     }
 
     private func observeWindow(seconds: Double) async -> (readings: [ProbeReadingRecord], interruptedReason: String?) {
-        let start = nowClock()
+        let start = monoNow()
         var readings: [ProbeReadingRecord] = []
-        while nowClock() - start < seconds {
+        while monoNow() - start < seconds {
             if Task.isCancelled { return (readings, "cancelled") }
             let elapsed = uptimeMs(since: start)
             guard let reading = await safeRead(elapsedMs: elapsed) else {
@@ -1338,7 +1385,7 @@ final class ProbeRunner {
         var readings: [ProbeReadingRecord] = []
         var matchMs: Int?
         var liveMs: Int?
-        while nowClock() - start < limit {
+        while monoNow() - start < limit {
             if Task.isCancelled { return (readings, matchMs, liveMs, "cancelled") }
             let elapsed = uptimeMs(since: start)
             guard let reading = await safeRead(elapsedMs: elapsed) else {
@@ -1395,7 +1442,7 @@ final class ProbeRunner {
         readings: inout [ProbeReadingRecord]
     ) async -> (dispatch: ProbeDispatchOutcome, homeSeenMs: Int?, pausedClean: Bool?, liveMs: Int?, note: String?) {
         tv.setAutoReturnPaused(true)
-        let sendStart = nowClock()
+        let sendStart = monoNow()
         let outcome: ProbeDispatchOutcome
         do {
             outcome = try await tv.launchRecordedHome()
@@ -1439,7 +1486,7 @@ final class ProbeRunner {
 
         // End pause so normal automatic return opens Hafa TV
         terminal.write("  Ending pause so automatic return brings Hafa TV back…\n")
-        let unpauseStart = nowClock()
+        let unpauseStart = monoNow()
         tv.setAutoReturnPaused(false)
         let returnWatch = await watchAfterSend(start: unpauseStart, limitSeconds: timing.launchWatchSeconds,
                                                matchPredicate: { $0.readingClass == "launcher" && $0.exactMatch },
@@ -1454,9 +1501,9 @@ final class ProbeRunner {
     /// Wait for the person to press Home on the TV remote, then end pause so normal automatic return opens Hafa TV.
     private func waitForPersonHomeAndAutoReturn(readings: inout [ProbeReadingRecord]) async -> Bool {
         terminal.write("  Ask the person to press Home on the TV remote now.\n")
-        let start = nowClock()
+        let start = monoNow()
         var sawHome = false
-        while nowClock() - start < timing.homeReturnWaitSeconds {
+        while monoNow() - start < timing.homeReturnWaitSeconds {
             if Task.isCancelled || connectionLost || stopRequested { return false }
             guard let r = await safeRead(elapsedMs: uptimeMs(since: start)) else { return false }
             appendReading(r, to: &readings)
@@ -1476,7 +1523,7 @@ final class ProbeRunner {
             recordHomeReturnResult(succeeded: false)
             return false
         }
-        let unpauseStart = nowClock()
+        let unpauseStart = monoNow()
         tv.setAutoReturnPaused(false)
         let w = await watchAfterSend(start: unpauseStart, limitSeconds: timing.launchWatchSeconds,
                                      matchPredicate: { $0.readingClass == "launcher" && $0.exactMatch },
@@ -1546,7 +1593,7 @@ final class ProbeRunner {
                     note = pre.readingClass
                 } else {
                     actionSent = "launcher"
-                    let sendStart = nowClock()
+                    let sendStart = monoNow()
                     do {
                         let outcome = try await tv.launchLauncher()
                         dispatchLabel = outcome.label
@@ -2004,7 +2051,7 @@ final class ProbeRunner {
         }
 
         // Exactly ONE send per attempt
-        let sendStart = nowClock()
+        let sendStart = monoNow()
         let outcome: ProbeDispatchOutcome
         do {
             outcome = try await tv.launchNative(app)
@@ -2217,8 +2264,8 @@ final class ProbeRunner {
                     if let onReady = onRehearsalServerReady {
                         await onReady(.handoff, startInfo)
                     }
-                    let waitStart = nowClock()
-                    while nowClock() - waitStart < timing.handoffWaitSeconds {
+                    let waitStart = monoNow()
+                    while monoNow() - waitStart < timing.handoffWaitSeconds {
                         if Task.isCancelled || connectionLost || stopRequested { break }
                         if let r = await safeRead(elapsedMs: uptimeMs(since: waitStart)) {
                             appendReading(r, to: &readings)
@@ -2367,7 +2414,7 @@ final class ProbeRunner {
                     step.status = "completed"; upsertStep(step); return
                 }
 
-                let sendStart = nowClock()
+                let sendStart = monoNow()
                 do {
                     let outcome = try await tv.launchProbePageDirect()
                     dispatchLabel = outcome.label
@@ -2634,9 +2681,9 @@ final class ProbeRunner {
             var sentYouTube = false
 
             terminal.write("  Ask the person to turn the TV OFF with the TV remote now…\n")
-            let offStart = nowClock()
+            let offStart = monoNow()
             var sawOff = false
-            while nowClock() - offStart < timing.step9PowerOffTimeoutSeconds {
+            while monoNow() - offStart < timing.step9PowerOffTimeoutSeconds {
                 if Task.isCancelled || stopRequested { break }
                 guard let r = await safeRead(elapsedMs: uptimeMs(since: offStart)) else { break }
                 appendReading(r, to: &readings)
@@ -2652,9 +2699,9 @@ final class ProbeRunner {
                 _ = await safeSleep(ms: Int((timing.step9PowerOffWaitSeconds * 1000).rounded()))
                 if !Task.isCancelled {
                     terminal.write("  Ask the person to turn the TV ON with the TV remote now…\n")
-                    let onStart = nowClock()
+                    let onStart = monoNow()
                     var firstOn: ProbeReadingRecord?
-                    while nowClock() - onStart < timing.step9PowerOnTimeoutSeconds {
+                    while monoNow() - onStart < timing.step9PowerOnTimeoutSeconds {
                         if Task.isCancelled || stopRequested { break }
                         guard let r = await safeRead(elapsedMs: uptimeMs(since: onStart)) else { break }
                         appendReading(r, to: &readings)
@@ -2673,7 +2720,7 @@ final class ProbeRunner {
                             note = "otherInput"
                         } else {
                             sentYouTube = true
-                            let sendStart = nowClock()
+                            let sendStart = monoNow()
                             do {
                                 let outcome = try await tv.launchNative(.youtube)
                                 dispatchLabel = outcome.label
@@ -2778,7 +2825,7 @@ final class ProbeRunner {
                     dispatchLabel = "notSent(\(pre.readingClass))"
                     note = pre.readingClass
                 } else {
-                    let sendStart = nowClock()
+                    let sendStart = monoNow()
                     do {
                         let outcome = try await tv.launchJellyfinDirect()
                         dispatchLabel = outcome.label
@@ -3407,9 +3454,7 @@ enum ProbeCLI {
                           "-out", cert.path, "-keyout", key.path]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
-        try proc.run()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else { throw HomeError.config }
+        guard ProbePreflight.runBounded(proc, timeoutSeconds: 15.0) == 0 else { throw HomeError.config }
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cert.path)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.path)
         return (cert.path, key.path)
@@ -3420,6 +3465,7 @@ enum ProbeCLI {
         let script = """
         import https from 'node:https'
         import fs from 'node:fs'
+        setTimeout(() => process.exit(2), 8000).unref()
         const ca = fs.readFileSync(process.env.CA_FILE)
         const host = process.env.PROBE_HOST
         const port = Number(process.env.PROBE_PORT)
@@ -3526,12 +3572,19 @@ enum ProbeCLI {
         ]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
-        try? proc.run()
-        await withCheckedContinuation { cont in
-            DispatchQueue.global().async {
-                proc.waitUntilExit()
-                cont.resume()
+        guard (try? proc.run()) != nil else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 10.0
+        while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            if Task.isCancelled { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if proc.isRunning {
+            proc.terminate()
+            let grace = ProcessInfo.processInfo.systemUptime + 1.0
+            while proc.isRunning && ProcessInfo.processInfo.systemUptime < grace {
+                try? await Task.sleep(for: .milliseconds(25))
             }
+            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
         }
     }
 
@@ -3556,8 +3609,11 @@ enum ProbeCLI {
         }
         let host = "placeholder.shimizu-technology.com"
         let (cert, key) = try generateSyntheticCert(in: scratch, host: host)
-        let nodePath = FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/node")
-            ? "/opt/homebrew/bin/node" : "/usr/local/bin/node"
+        let nodePath = [
+            ProcessInfo.processInfo.environment["HAFATV_E2E_NODE"],
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node"
+        ].compactMap { $0 }.first { fm.isExecutableFile(atPath: $0) } ?? "/opt/homebrew/bin/node"
 
         let terminal = InteractiveTerminal()
         let fakeTV = FakeProbeTV()
@@ -3580,12 +3636,10 @@ enum ProbeCLI {
             onRehearsalServerReady: { mode, info in
                 await driveRehearsalClients(nodePath: nodePath, certPath: cert, host: host,
                                             info: info, phase: mode == .handoff ? "handoff" : "launch")
-                if mode == .launch { fakeTV.simulateHomePress() }
             },
             onRehearsalPollReady: { info in
                 await driveRehearsalClients(nodePath: nodePath, certPath: cert, host: host,
                                             info: info, phase: "poll")
-                fakeTV.simulateHomePress()
             }
         )
         defer { Task { await fakeTV.close() } }
@@ -3650,6 +3704,9 @@ private final class RehearsalHelperTerminal: ProbeTerminal {
 
     func write(_ text: String) {
         if text.contains("Step 9 [") { inStep9 = true }
+        if text.contains("Ask the person to press Home on the TV remote now.") {
+            fakeTV.simulateHomePress()
+        }
         inner.write(text)
     }
 

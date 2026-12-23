@@ -12,6 +12,7 @@ private final class ScriptedTerminal: ProbeTerminal {
     private(set) var output = ""
     private(set) var prompts: [String] = []
     var onPrompt: ((String, Int) -> String?)?
+    var onWrite: ((String) -> Void)?
 
     init(_ responses: [String?] = []) {
         self.queue = responses
@@ -19,6 +20,7 @@ private final class ScriptedTerminal: ProbeTerminal {
 
     func write(_ text: String) {
         output += text
+        onWrite?(text)
     }
 
     func readLine(prompt: String) async -> String? {
@@ -138,6 +140,11 @@ private func makeFullSessionInputs(answer: String = "y") -> [String?] {
 @MainActor
 private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTerminal) {
     var armedStep9 = false
+    terminal.onWrite = { text in
+        if text.contains("Ask the person to press Home on the TV remote now.") {
+            tv.simulateHomePress()
+        }
+    }
     terminal.onPrompt = { prompt, _ in
         if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
@@ -292,10 +299,7 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
         tv: tv, server: server, terminal: terminal, recorder: recorder,
         timing: .fastTest, rehearsal: true,
         checkNormalServiceStopped: { true },
-        checkUnfinishedAction: { false },
-        onRehearsalServerReady: { mode, _ in
-            if mode == .launch { tv.simulateHomePress() }
-        }
+        checkUnfinishedAction: { false }
     )
 
     let record = try await runner.run()
@@ -325,6 +329,12 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
     let s6 = try #require(record.steps.first(where: { $0.id == "step6" }))
     #expect(s6.attempts[0].subLabel == "Netflix")
     #expect(s6.attempts[0].actionSent == "home")
+
+    // Step G2 observed exact testPage reading and Home brought Hafa TV back
+    let sG2 = try #require(record.steps.first(where: { $0.id == "stepG2" }))
+    #expect(sG2.attempts[0].readingOnTestPage?.readingClass == "testPage")
+    #expect(sG2.attempts[0].exactMatch == true)
+    #expect(sG2.attempts[0].homeBroughtHafaTVBack == true)
 
     // Step 8b sent YouTube immediately after Jellyfin OK and verified 15 s hold
     let s8b = try #require(record.steps.first(where: { $0.id == "step8b" }))
@@ -371,7 +381,7 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
         tv: tv, server: server, terminal: terminal, recorder: recorder,
         timing: t, rehearsal: true,
         checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
-        nowClock: { fakeTime }
+        sessionClock: { fakeTime }
     )
     let record = try await runner.run()
     #expect(record.outcome == "stoppedAt22Min")
@@ -638,95 +648,35 @@ func tvGoingOffAtEveryStepPreventsSendAndRecordsOff(offAtCode: String) async thr
 
     let tv = FakeProbeTV()
     let server = MockProbeServer()
-    let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "n") + ["q", "q", "q", "q"])
+    let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "y") + ["q", "q", "q", "q"])
     let marker = "Step \(offAtCode) ["
     var turnedOff = false
+    var headersAtFault = 0
     var sendsBeforeOff = 0
-
-    terminal.onPrompt = { prompt, _ in
-        if !turnedOff && terminal.output.contains(marker) && prompt.contains("Ready?") {
-            turnedOff = true
-            sendsBeforeOff = tv.sentActions.count
-            tv.setState(readingClass: "off", app: nil, exact: false, live: false)
-        } else if turnedOff && prompt.contains("Ready?") {
-            return "q"
-        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
-            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
-        } else if prompt.contains("Vizio Home is showing") {
-            tv.setState(readingClass: "home", app: nil, exact: true, live: false)
-        } else if prompt.contains("Hafa TV is on screen") {
-            tv.setState(readingClass: "launcher", app: nil, exact: true, live: true)
-        } else if prompt.contains("open YouTube with the TV remote") {
-            tv.setState(readingClass: "recordedApp", app: "YouTube", exact: true, live: false)
-        } else if prompt.contains("done scribbling in Phase 2") {
-            tv.simulateHomePress()
-        }
-        return nil
-    }
-
-    let recorder = try ProbeRecorder(outDir: outDir.path)
-    let runner = ProbeRunner(
-        tv: tv, server: server, terminal: terminal, recorder: recorder,
-        timing: .fastTest, rehearsal: true,
-        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
-        onRehearsalServerReady: { mode, _ in
-            if mode == .launch { tv.simulateHomePress() }
-        }
-    )
-
-    let record = try await runner.run()
-    #expect(!server.isRunning)
-    #expect(tv.sentActions.count == sendsBeforeOff)
-    let offStep = record.steps.first(where: { $0.stepCode == offAtCode })
-    let sawOff = offStep?.attempts.contains { attempt in
-        attempt.readings.contains(where: { $0.readingClass == "off" }) || attempt.note == "off" || attempt.note == "tvOff"
-    }
-    #expect(sawOff == true)
-}
-
-@MainActor
-@Test(arguments: allStepCodes)
-func tvChangingToOtherInputAtEveryStepPreventsSendAndRecordsChange(switchAtCode: String) async throws {
-    let outDir = try makeTempDir()
-    defer { try? FileManager.default.removeItem(at: outDir) }
-
-    let tv = FakeProbeTV()
-    let server = MockProbeServer()
-    let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "n") + ["q", "q", "q", "q"])
-    let marker = "Step \(switchAtCode) ["
-    var switched = false
-    var sendsBeforeSwitch = 0
     var armedStep9 = false
 
     terminal.onPrompt = { prompt, _ in
-        if !switched && terminal.output.contains(marker) && prompt.contains("Ready?") {
-            switched = true
-            sendsBeforeSwitch = tv.sentActions.count
-            if switchAtCode == "9" {
-                let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
-                                             exactMatch: false, slotMatch: false,
-                                             shortFingerprint: "000000000000", slotShortFingerprint: "000000000000",
-                                             messageKind: "none", personSees: nil)
-                let hdmi = ProbeReadingRecord(elapsedMs: 25, readingClass: "otherInput", recordedApp: nil,
-                                              exactMatch: false, slotMatch: false,
-                                              shortFingerprint: "dddddddddddd", slotShortFingerprint: "dddddddddddd",
-                                              messageKind: "none", personSees: nil)
-                tv.enqueueReadings([off, hdmi])
-            }
-            tv.setState(readingClass: "otherInput", app: nil, exact: false, live: false)
-        } else if switched && prompt.contains("Ready?") {
+        let headerCount = terminal.output.components(separatedBy: "------------------------------------------------------------------------").count
+        if !turnedOff && terminal.output.contains(marker) && prompt.contains("Ready?") {
+            turnedOff = true
+            headersAtFault = headerCount
+            sendsBeforeOff = tv.sentActions.count
+            tv.setState(readingClass: "off", app: nil, exact: false, live: false)
+        } else if turnedOff && prompt.contains("Ready?") && headerCount > headersAtFault {
             return "q"
-        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
+        } else if turnedOff && prompt.contains("[y/n") {
+            return "n"
+        } else if !turnedOff && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube")) {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
-        } else if prompt.contains("Vizio Home is showing") {
+        } else if !turnedOff && prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
-        } else if prompt.contains("Hafa TV is on screen") {
+        } else if !turnedOff && prompt.contains("Hafa TV is on screen") {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: true)
-        } else if prompt.contains("open YouTube with the TV remote") {
+        } else if !turnedOff && prompt.contains("open YouTube with the TV remote") {
             tv.setState(readingClass: "recordedApp", app: "YouTube", exact: true, live: false)
-        } else if prompt.contains("done scribbling in Phase 2") {
+        } else if !turnedOff && prompt.contains("done scribbling in Phase 2") {
             tv.simulateHomePress()
-        } else if !armedStep9 && prompt.contains("Ready?") && terminal.output.contains("Step 9 [") {
+        } else if !turnedOff && !armedStep9 && prompt.contains("Ready?") && terminal.output.contains("Step 9 [") {
             armedStep9 = true
             let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
                                          exactMatch: false, slotMatch: false,
@@ -748,7 +698,90 @@ func tvChangingToOtherInputAtEveryStepPreventsSendAndRecordsChange(switchAtCode:
         timing: .fastTest, rehearsal: true,
         checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
         onRehearsalServerReady: { mode, _ in
-            if mode == .launch { tv.simulateHomePress() }
+            if mode == .launch && !turnedOff { tv.simulateHomePress() }
+        }
+    )
+
+    let record = try await runner.run()
+    #expect(!server.isRunning)
+    #expect(tv.sentActions.count == sendsBeforeOff)
+    let offStep = record.steps.first(where: { $0.stepCode == offAtCode })
+    let sawOff = offStep?.attempts.contains { attempt in
+        attempt.readings.contains(where: { $0.readingClass == "off" }) || attempt.note == "off" || attempt.note == "tvOff"
+    }
+    #expect(sawOff == true)
+}
+
+@MainActor
+@Test(arguments: allStepCodes)
+func tvChangingToOtherInputAtEveryStepPreventsSendAndRecordsChange(switchAtCode: String) async throws {
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+
+    let tv = FakeProbeTV()
+    let server = MockProbeServer()
+    let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "y") + ["q", "q", "q", "q"])
+    let marker = "Step \(switchAtCode) ["
+    var switched = false
+    var headersAtFault = 0
+    var sendsBeforeSwitch = 0
+    var armedStep9 = false
+
+    terminal.onPrompt = { prompt, _ in
+        let headerCount = terminal.output.components(separatedBy: "------------------------------------------------------------------------").count
+        if !switched && terminal.output.contains(marker) && prompt.contains("Ready?") {
+            switched = true
+            headersAtFault = headerCount
+            sendsBeforeSwitch = tv.sentActions.count
+            if switchAtCode == "9" {
+                let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
+                                             exactMatch: false, slotMatch: false,
+                                             shortFingerprint: "000000000000", slotShortFingerprint: "000000000000",
+                                             messageKind: "none", personSees: nil)
+                let hdmi = ProbeReadingRecord(elapsedMs: 25, readingClass: "otherInput", recordedApp: nil,
+                                              exactMatch: false, slotMatch: false,
+                                              shortFingerprint: "dddddddddddd", slotShortFingerprint: "dddddddddddd",
+                                              messageKind: "none", personSees: nil)
+                tv.enqueueReadings([off, hdmi])
+            }
+            tv.setState(readingClass: "otherInput", app: nil, exact: false, live: false)
+        } else if switched && prompt.contains("Ready?") && headerCount > headersAtFault {
+            return "q"
+        } else if switched && prompt.contains("[y/n") {
+            return "n"
+        } else if !switched && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube")) {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+        } else if !switched && prompt.contains("Vizio Home is showing") {
+            tv.setState(readingClass: "home", app: nil, exact: true, live: false)
+        } else if !switched && prompt.contains("Hafa TV is on screen") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: true)
+        } else if !switched && prompt.contains("open YouTube with the TV remote") {
+            tv.setState(readingClass: "recordedApp", app: "YouTube", exact: true, live: false)
+        } else if !switched && prompt.contains("done scribbling in Phase 2") {
+            tv.simulateHomePress()
+        } else if !switched && !armedStep9 && prompt.contains("Ready?") && terminal.output.contains("Step 9 [") {
+            armedStep9 = true
+            let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
+                                         exactMatch: false, slotMatch: false,
+                                         shortFingerprint: "000000000000", slotShortFingerprint: "000000000000",
+                                         messageKind: "none", personSees: nil)
+            let boot = ProbeReadingRecord(elapsedMs: 25, readingClass: "bootHome", recordedApp: nil,
+                                          exactMatch: false, slotMatch: true,
+                                          shortFingerprint: "bbbbbbbbbbbb", slotShortFingerprint: "bbbb00000000",
+                                          messageKind: "other", personSees: nil)
+            tv.enqueueReadings([off, boot])
+            tv.setState(readingClass: "bootHome", app: nil, exact: false, live: false)
+        }
+        return nil
+    }
+
+    let recorder = try ProbeRecorder(outDir: outDir.path)
+    let runner = ProbeRunner(
+        tv: tv, server: server, terminal: terminal, recorder: recorder,
+        timing: .fastTest, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        onRehearsalServerReady: { mode, _ in
+            if mode == .launch && !switched { tv.simulateHomePress() }
         }
     )
 
@@ -770,9 +803,10 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
 
     let tv = FakeProbeTV()
     let server = MockProbeServer()
-    let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "n") + ["q", "q", "q", "q"])
+    let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "y") + ["q", "q", "q", "q"])
     let marker = "Step \(changeAtCode) ["
     var changed = false
+    var headersAtFault = 0
     var sendsAtStepStart = 0
 
     let unexpectedApp = ProbeReadingRecord(
@@ -784,8 +818,10 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
 
     var armedStep9 = false
     terminal.onPrompt = { prompt, _ in
+        let headerCount = terminal.output.components(separatedBy: "------------------------------------------------------------------------").count
         if !changed && terminal.output.contains(marker) && prompt.contains("Ready?") {
             changed = true
+            headersAtFault = headerCount
             sendsAtStepStart = tv.sentActions.count
             tv.behavior.failApps = Set(NativeApp.allCases)
             if changeAtCode == "9" {
@@ -798,19 +834,21 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
                 tv.enqueueReadings([unexpectedApp, unexpectedApp, unexpectedApp, unexpectedApp])
             }
             tv.setState(readingClass: "other", app: nil, exact: false, live: false)
-        } else if changed && prompt.contains("Ready?") {
+        } else if changed && prompt.contains("Ready?") && headerCount > headersAtFault {
             return "q"
-        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
+        } else if changed && prompt.contains("[y/n") {
+            return "n"
+        } else if !changed && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube")) {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
-        } else if prompt.contains("Vizio Home is showing") {
+        } else if !changed && prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
-        } else if prompt.contains("Hafa TV is on screen") {
+        } else if !changed && prompt.contains("Hafa TV is on screen") {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: true)
-        } else if prompt.contains("open YouTube with the TV remote") {
+        } else if !changed && prompt.contains("open YouTube with the TV remote") {
             tv.setState(readingClass: "recordedApp", app: "YouTube", exact: true, live: false)
-        } else if prompt.contains("done scribbling in Phase 2") {
+        } else if !changed && prompt.contains("done scribbling in Phase 2") {
             tv.simulateHomePress()
-        } else if !armedStep9 && prompt.contains("Ready?") && terminal.output.contains("Step 9 [") {
+        } else if !changed && !armedStep9 && prompt.contains("Ready?") && terminal.output.contains("Step 9 [") {
             armedStep9 = true
             let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
                                          exactMatch: false, slotMatch: false,
