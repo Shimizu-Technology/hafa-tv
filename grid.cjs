@@ -140,7 +140,7 @@
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
         }
-        check.textContent = unattended ? 'Back · Vizio Home for 15 min' : mode === 'native' ? 'Favorites · Choose an app' :
+        check.textContent = unattended ? 'Shared TV · Sign out after watching' : mode === 'native' ? 'Favorites · Choose an app' :
           launcher ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
         describe(0)
         // Opt-in: answer this reply's challenge at once. The host reports
@@ -175,17 +175,14 @@
     send(selected)
   }
   document.addEventListener('keydown', function (e) {
-    // Only consume Back while the signed page can actually offer the escape.
-    if (unattended && active && !selected && !e.repeat &&
+    // Unattended: Back stays on Hafa TV. Home still reaches Vizio Home, the
+    // remote's Input and Menu keys still reach inputs and settings.
+    if (unattended && active && !selected &&
         (e.key === 'Backspace' || e.key === 'Escape' || e.key === 'BrowserBack' ||
          e.key === 'GoBack' || e.key === 'Back' || e.keyCode === 461 || e.keyCode === 10009 || e.keyCode === 4 || e.keyCode === 8 || e.keyCode === 27) && live()) {
       e.preventDefault()
       e.stopImmediatePropagation()
-      selected = 'Vizio Home'
-      clearTimeout(pulse)
-      choiceRequest = new AbortController()
-      status.textContent = 'Opening Vizio Home…'
-      return send(selected)
+      return
     }
     var enter = e.keyCode === 13 || e.key === 'Enter'
     var arrow = (e.keyCode >= 37 && e.keyCode <= 40) || /^Arrow(Left|Up|Right|Down)$/.test(e.key)

@@ -276,20 +276,21 @@ test('unattended Jellyfin needs a fresh TV index response and private runtime ve
   await until(() => f.exit !== null)
 })
 
-test('Back is a single signed escape and does not replace any favorite', async t => {
+test('Back stays on the unattended launcher and sends nothing', async t => {
   const f = await fixture(t, { unattended: true })
   await f.started()
   const page = await activate(f)
-  assert.match(page.footer, /Vizio Home/)
-  assert.equal((await f.http('/event', { body: ['Vizio Home', null, 'unsigned'] })).code, 404)
-  page.press('Backspace')
-  await until(() => page.packets.at(-1)?.[0] === 'Vizio Home')
+  assert.doesNotMatch(page.footer, /Vizio Home/)
+  const before = page.packets.length
+  const state = f.last().state
+  for (const key of ['Backspace', 'Escape', 'GoBack', 'BrowserBack']) page.press(key)
   f.advance(0)
-  assert.equal(f.last().state, 'vizioHome')
-  assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
+  page.advance(0)
+  assert(!page.packets.slice(before).some(packet => packet[0] === 'Vizio Home'))
+  assert.equal(f.last().state, state)
+  assert.notEqual(page.status, 'Opening Vizio Home…')
   assert(!f.native.some(m => m.op === 'launch'))
-  assert.equal((await f.send('relaunch')).state, 'launchPending')
-  await f.send('launchNotSent')
+  assert.equal((await f.http('/event', { body: ['Vizio Home', null, 'unsigned'] })).code, 404)
   await f.send('stop')
   await until(() => f.exit !== null)
 })
