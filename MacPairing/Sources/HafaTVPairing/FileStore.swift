@@ -90,6 +90,23 @@ package struct PrivateDirectory: Sendable, PrivateValue {
         }
     }
 
+    /// Open the log after launchd drops privileges. Validate the opened
+    /// descriptor before redirecting stderr or writing even one byte.
+    package func openLog() throws -> FileHandle {
+        try withFolder { parent in
+            if mkdirat(parent, "logs", 0o700) != 0 && errno != EEXIST { throw failure }
+            let logs = openat(parent, "logs", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard logs >= 0 else { throw failure }
+            defer { close(logs) }
+            try check(logs, folder: true)
+            let fd = openat(logs, "service.log", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw failure }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try check(fd, folder: false)
+            return handle
+        }
+    }
+
     /// Keep the handle alive across the whole pairing, recording or daemon run.
     package func lock() throws -> FileHandle {
         try withFolder { dir in
@@ -121,6 +138,16 @@ package struct FilePairingStore: PairingStore {
             throw PairingFailure.forgetRequired
         }
         return true
+    }
+
+    // The coordinator serializes commands under the CLI's lifetime flock.
+    // Process death releases the reservation. No temporary rejection marker
+    // ever replaces a valid credential, and success never undoes a denial.
+    func reserve(_ account: String) throws {
+        guard case .credential = try read(account) else { throw PairingFailure.storageUnavailable }
+    }
+    func settle(_ account: String, saved: Entry, denied: Bool) throws {
+        if denied { try replace(account, with: .blocked) }
     }
 
     package func block(_ target: Target) throws { try replace(target.account, with: .blocked) }

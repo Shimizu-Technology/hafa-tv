@@ -3,6 +3,9 @@ import HafaTVPairing
 
 enum Screen: String, Codable {
     case off, otherInput, home, native, launcher, jellyfin, web, unknown, unreachable
+    // A generic Conjure reading could also be Jellyfin or another page.
+    var canMatchLauncher: Bool { self == .launcher }
+
     var power: String {
         switch self {
         case .off: "off"
@@ -21,20 +24,20 @@ struct Watcher {
     private(set) var interval: TimeInterval = 2
 
     mutating func stopForRepair() { repair = true }
-    mutating func activated() { attempts = 0 }
+    mutating func activated() { attempts = 0; next = 0 }
 
     /// Monotonic time. One power edge can skip dwell, never the input or
     /// recorded Home checks. A stuck Home gets at most three attempts.
     mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
-        interval = screen == .unreachable ? min(60, interval * 2) : screen == .off ? 8 : 2
+        interval = screen == .unreachable ? min(12, interval * 2) : screen == .off ? 8 : 2
         guard !repair, !paused else { since = nil; waking = false; return false }
         guard screen == .home else {
             since = nil
             switch screen {
-            case .off: waking = true; attempts = 0
+            case .off: waking = true; activated()
             case .unknown, .unreachable: break
             case .web, .launcher: waking = false
-            default: waking = false; attempts = 0
+            default: waking = false; activated()
             }
             return false
         }
@@ -87,7 +90,10 @@ func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: 
             return id.message == nil ? .web : .unknown
         }
         if registry.mappings.values.contains(where: { $0.readback.contains(id) }) { return .native }
-        return id == home ? .home : .unknown
+        // A missing MESSAGE is not a wildcard. An address must be absent
+        // on both sides or be the very same address the TV recorded.
+        guard let home, id.slot == home.slot, id.message == home.message else { return .unknown }
+        return .home
     default: return .unknown
     }
 }

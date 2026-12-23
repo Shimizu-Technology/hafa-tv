@@ -6,16 +6,24 @@ import HafaTVPairing
 private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
 struct Report: Codable, Equatable {
-    enum Mode: String, Codable { case watching, paused, reconnecting, repair, stopped }
+    enum Mode: String, Codable { case watching, paused, reconnecting, repair, journalBlocked, stopped }
     let screen: Screen
     let mode: Mode
     let listening: Bool
     var updated = Date()
 
+    func takeover(live: Bool, paused: Bool) -> String {
+        switch mode {
+        case .repair: "re-pair needed"
+        case .reconnecting, .journalBlocked, .stopped: mode.rawValue
+        case .watching, .paused: !live ? "stopped" : paused ? "paused" : "watching"
+        }
+    }
+
     func printStatus(paired: Bool, paused: Bool) {
         let live = abs(updated.timeIntervalSinceNow) < 35
         let value = live ? screen : .unreachable
-        let takeover = mode == .repair ? "re-pair needed" : !live ? "stopped" : paused ? "paused" : mode.rawValue
+        let takeover = takeover(live: live, paused: paused)
         print("paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
               "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")")
     }
@@ -30,17 +38,22 @@ final class HostFeed {
     private(set) var failed = false
     private var revision = 0
 
+    private static func escapeLine(_ revision: Int) -> Data {
+        Data("{\"revision\":\(revision),\"state\":\"vizioHome\"}".utf8)
+    }
+
     func consume(_ output: HostOutput) {
         guard !failed, case .line(let data) = output else { failed = true; return }
         if data == Data(#"{"notice":"tlsReloaded"}"#.utf8) { log("Launcher certificate reloaded."); return }
         if data == Data(#"{"notice":"tlsRetained"}"#.utf8) { log("Certificate reload failed. Previous context retained."); return }
+        if let escape, data == Self.escapeLine(escape) { return }
         if let next = try? HostEvent(line: data) {
             if next == event { return }
             guard next.revision == revision + 1 else { failed = true; return }
             event = next
             escape = nil
             revision = next.revision
-        } else if data == Data("{\"revision\":\(revision + 1),\"state\":\"vizioHome\"}".utf8) {
+        } else if data == Self.escapeLine(revision + 1) {
             revision += 1
             escape = revision
             event = nil
@@ -68,35 +81,44 @@ final class Daemon {
         report = value
     }
 
+    private func session() async throws {
+        do {
+            let connection = try await config.connect(daemon: true)
+            do { try await serve(connection) }
+            catch {
+                await connection.close()
+                throw error
+            }
+            await connection.close()
+        } catch PairingFailure.reconfirmDevice {
+            // A recycled lease during either connection or polling is not a
+            // certificate change. Re-inspect without sending a credential.
+            // A different pin on the same stable ID throws forgetRequired.
+            _ = try await config.find()
+            throw HomeError.offline
+        }
+    }
+
+    private func latch(_ mode: Report.Mode, message: String) async {
+        log(message)
+        try? publish(.unreachable, mode, listening: false)
+        // Stay up for launchd without restarting the host or retrying the TV.
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+    }
+
     func run() async {
         while !Task.isCancelled {
-            do {
-                let connection = try await config.connect(daemon: true)
-                do { try await serve(connection) }
-                catch {
-                    await connection.close()
-                    if error as? PairingFailure == .pairingRejected {
-                        try? config.store.block(connection.target)
-                    }
-                    // A different peer on a recycled lease is not a new pin
-                    // for this TV. Re-inspect without credentials before latching.
-                    if error as? PairingFailure == .reconfirmDevice {
-                        _ = try await config.find()
-                        throw HomeError.offline
-                    }
-                    throw error
-                }
-                await connection.close()
-            } catch {
+            do { try await session() }
+            catch {
                 if Task.isCancelled { break }
-                if let e = error as? PairingFailure, [.forgetRequired, .pairingRejected, .reconfirmDevice].contains(e) {
+                if case HomeError.journalBlocked = error {
+                    await latch(.journalBlocked, message: diagnostic(error))
+                    break
+                }
+                if let e = error as? PairingFailure, [.forgetRequired, .pairingRejected].contains(e) {
                     watcher.stopForRepair()
-                    log("re-pair needed")
-                    try? publish(.unreachable, .repair, listening: false)
-                    // Keep launchd from restarting a rejected pairing. Only a
-                    // deliberate stop and a new pairing can resume control.
-                    while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-                    return
+                    await latch(.repair, message: "re-pair needed")
+                    break
                 }
                 let message = diagnostic(error)
                 if message != lastMessage { log(message); lastMessage = message }
@@ -129,7 +151,9 @@ final class Daemon {
 
     private func read(_ tv: Connection) async throws -> Screen {
         let settings = config.settings
-        return classify(try await tv.reader.read(), registry: tv.context.registry, home: tv.home,
+        let reading = try await tv.reader.poll()
+        guard await tv.coordinator.isConnected else { throw HomeError.child }
+        return classify(reading, registry: tv.context.registry, home: tv.home,
                         launcher: "https://\(settings.hostname):8754/",
                         jellyfin: "http://\(settings.localAddress):8753/web/index.html")
     }
@@ -155,20 +179,21 @@ final class Daemon {
                     try checkDispatch(result)
                     if result.mayHaveReachedTV { checkEscape = now + 10 }
                 }
-                nextPoll = now
+                nextPoll = screen == .unknown ? now + 2 : now
             }
             if let event = feed.event, event.revision != handled {
                 handled = event.revision
                 switch event.state {
                 case .failed: throw HomeError.child
                 case .warning:
-                    guard event.set == .selected else { throw HomeError.child }
+                    guard event.set == .selected else { throw HomeError.journalBlocked }
                     log("Previous dispatch unconfirmed. No choice will be replayed.")
                     opening = nil
                     try send(.acknowledge, handled)
                 case .launchPending:
                     guard let requested = opening else { throw HomeError.child }
                     let screen = try await read(tv)
+                    if screen == .unknown { nextPoll = now + 2 }
                     let allowed = try !config.paused()
                     let result: LauncherDispatch
                     if screen == .home, allowed, now - requested < 6, feed.event == event {
@@ -196,6 +221,7 @@ final class Daemon {
             if feed.event == nil && feed.escape == nil && now - startup > 15 { throw HomeError.child }
             if now >= nextPoll, let revision = feed.event?.revision ?? feed.escape {
                 let event = feed.event
+                let pollStart = now
                 let screen = try await read(tv)
                 let paused = try config.paused()
                 try publish(screen, paused ? .paused : .watching, listening: true)
@@ -208,12 +234,12 @@ final class Daemon {
                 // newer handoff or dispatch a stale launcher request.
                 guard revision == (feed.event?.revision ?? feed.escape), !feed.failed else { continue }
                 if let event, event.state == .comparing || event.state == .confirmingJellyfin {
-                    if event.state == .comparing, screen == .web || screen == .launcher {
+                    if event.state == .comparing, screen.canMatchLauncher {
                         try send(.match, revision)
                     } else if event.state == .confirmingJellyfin, screen == .web || screen == .jellyfin {
                         try send(.confirmJellyfin, revision)
                     }
-                    nextPoll = now + 0.5
+                    nextPoll = screen == .unknown ? pollStart + 2 : now + 0.5
                 } else {
                     let ready = feed.escape != nil || [.idle, .active, .pageEnded, .ended, .acknowledged,
                         .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(event?.state)
@@ -222,7 +248,7 @@ final class Daemon {
                         try send(started ? .relaunch : .start, revision)
                         started = true
                     }
-                    nextPoll = now + watcher.interval
+                    nextPoll = pollStart + watcher.interval
                 }
             }
             try await Task.sleep(for: .milliseconds(100))

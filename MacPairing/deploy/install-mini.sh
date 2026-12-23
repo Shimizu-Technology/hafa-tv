@@ -35,10 +35,6 @@ for file in favorites-operator.mjs home-tls.mjs duplex-pipe.mjs jellyfin-operato
 done
 "$prefix/hafa-tv-home" validate
 install -m 600 "MacPairing/deploy/$plist" "$prefix/"
-log="$state/logs/service.log"
-[[ ! -L "$log" && ( ! -e "$log" || ( -f "$log" && -O "$log" ) ) ]] || exit 1
-touch "$log"
-chmod 600 "$log"
 cat <<INSTRUCTIONS
 Pair and record Home before loading. As an administrator, run:
 sudo install -o root -g wheel -m 644 "$prefix/$plist" "/Library/LaunchDaemons/$plist"

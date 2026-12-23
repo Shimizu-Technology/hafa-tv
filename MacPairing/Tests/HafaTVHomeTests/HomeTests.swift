@@ -47,7 +47,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 77, paused: false) == true)
     #expect(watcher.shouldLaunch(.home, at: 9000, paused: false) == false)
     for i in 1...10 { _ = watcher.shouldLaunch(.unreachable, at: 9000 + Double(i), paused: false) }
-    #expect(watcher.interval == 60)
+    #expect(watcher.interval == 12)
     watcher.stopForRepair()
     for (i, screen) in [Screen.off, .home, .home, .home].enumerated() {
         #expect(watcher.shouldLaunch(screen, at: 10000 + Double(i * 10), paused: false) == false)
@@ -102,5 +102,51 @@ import HafaTVOperator
     feed.consume(.line(Data(#"{"revision":2,"state":"vizioHome"}"#.utf8)))
     #expect(feed.escape == 2)
     feed.consume(.line(Data(#"{"revision":2,"state":"vizioHome"}"#.utf8)))
+    #expect(!feed.failed && feed.escape == 2)
+    feed.consume(.line(Data(#"{"revision":2,"state":"active"}"#.utf8)))
     #expect(feed.failed)
+}
+
+@Test func freshHomeVisitDoesNotInheritAnOldCooldown() {
+    for previous in [Screen.off, .otherInput, .native, .jellyfin, .launcher] {
+        var watcher = Watcher()
+        _ = watcher.shouldLaunch(.home, at: 0, paused: false)
+        #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == true)
+        _ = watcher.shouldLaunch(previous, at: 3, paused: false)
+        if previous == .launcher { watcher.activated() }
+        if previous != .off { _ = watcher.shouldLaunch(.home, at: 4, paused: false) }
+        #expect(watcher.shouldLaunch(.home, at: 6, paused: false) == true)
+    }
+}
+
+@Test func onlyExactLauncherCanMatchAndHomeMessageIsNotAWildcard() throws {
+    let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 1, count: 32))
+    let runtime = try VizioAppIdentifier(appID: "17", namespace: 4)
+    let registry = try VerifiedNativeAppRegistry(target: target, firmware: "syn", runtime: [runtime], mappings: [:])
+    let first = "https://placeholder.shimizu-technology.com:8754/"
+    let other = "http://192.0.2.12:8753/web/index.html"
+    func app(_ message: String?, id: String = "synthetic-home", space: Int = 4) throws -> VizioAppIdentifier {
+        try VizioAppIdentifier(appID: id, namespace: space, message: message)
+    }
+    func screen(_ id: VizioAppIdentifier, _ home: VizioAppIdentifier? = nil) -> Screen {
+        classify(.smartCast(.app(id)), registry: registry, home: home, launcher: first, jellyfin: other)
+    }
+    #expect(!screen(runtime).canMatchLauncher)
+    #expect(try screen(app(first, id: "17")).canMatchLauncher)
+    #expect(try !screen(app(other, id: "17")).canMatchLauncher)
+    let plain = try app(nil), addressed = try app(first)
+    #expect(screen(plain, plain) == .home)
+    #expect(screen(addressed, addressed) == .home)
+    #expect(screen(addressed, plain) == .unknown)
+    #expect(screen(plain, addressed) == .unknown)
+    #expect(try screen(app(other), addressed) == .unknown)
+    #expect(try screen(app(first, space: 3), addressed) == .unknown)
+    #expect(try screen(app(first, id: "different"), addressed) == .unknown)
+}
+
+@Test func statusKeepsReconnectAndJournalStatesThroughLongWaits() {
+    for mode in [Report.Mode.reconnecting, .journalBlocked] {
+        let status = Report(screen: .unreachable, mode: mode, listening: false)
+        #expect(status.takeover(live: false, paused: false) == mode.rawValue)
+    }
 }

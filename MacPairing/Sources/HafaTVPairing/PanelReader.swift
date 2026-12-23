@@ -9,7 +9,10 @@ package enum PanelReading: Equatable, Sendable, PrivateValue {
 package actor PanelReader {
     static let powerPath = "/state/device/power_mode"
     static let inputPath = "/menu_native/dynamic/tv_settings/devices/current_input"
-    private let transport: PinnedTransport
+    private var transport: any VizioTransport
+    private let reconnect: @Sendable () -> any VizioTransport
+    private let onDenial: @Sendable () -> Void
+    private var failures = 0
     private let token: PairingToken
 
     package init(candidate: PairingCandidate, registry: VerifiedNativeAppRegistry, store: FilePairingStore) throws {
@@ -18,15 +21,50 @@ package actor PanelReader {
               case .credential(let record) = try store.read(candidate.target.account) else {
             throw PairingFailure.forgetRequired
         }
-        transport = PinnedTransport(try candidate.endpoint.withNativeApps(registry))
-        token = try PairingToken(bytes: record.token)
+        let endpoint = try candidate.endpoint.withNativeApps(registry)
+        let target = candidate.target
+        self.init(token: try PairingToken(bytes: record.token), onDenial: {
+            // Persist before returning to the recorder or waiting for child
+            // shutdown. A storage failure must still stop the live session.
+            try? store.block(target)
+        }) { PinnedTransport(endpoint, pollTimeout: 2) }
+    }
+
+    init(token: PairingToken, onDenial: @escaping @Sendable () -> Void = {},
+         connect: @escaping @Sendable () -> any VizioTransport) {
+        self.onDenial = onDenial
+        transport = connect()
+        reconnect = connect
+        self.token = token
+    }
+
+    /// Recording still requires two definite readings. Only the watcher
+    /// tolerates transport failures, and it never retries a command.
+    package func poll() async throws -> PanelReading {
+        do {
+            let reading = try await read()
+            failures = 0
+            return reading
+        } catch PairingFailure.unavailable {
+            try Task.checkCancellation()
+            failures += 1
+            if failures >= 3 { throw PairingFailure.unavailable }
+            if failures == 2 {
+                await transport.close()
+                transport = reconnect() // same endpoint, registry and TLS pin
+            }
+            return .unknown
+        }
     }
 
     package func close() async { await transport.close() }
 
     private func get(_ path: String) async throws -> Data {
         let data = try await transport.exchange(.init(path: path, body: nil, token: token))
-        if VizioChannel.isExplicitDenial(data) { throw PairingFailure.pairingRejected }
+        if VizioChannel.isExplicitDenial(data) {
+            onDenial()
+            throw PairingFailure.pairingRejected
+        }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               (root["STATUS"] as? [String: Any])?["RESULT"] as? String == "SUCCESS" else {
             throw PairingFailure.unavailable

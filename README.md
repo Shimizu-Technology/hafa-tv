@@ -304,6 +304,20 @@ the plist arguments accordingly.
   prints the administrator commands. It never invokes sudo. Check again with
   `"$home" validate`. Validation reads only local files.
 
+### DNS and certificate keeper
+
+The mini already runs this separate job every 15 minutes as `agent`. The
+[keeper script](MacPairing/deploy/dns-cert-keeper.sh) and
+[plist](MacPairing/deploy/com.shimizu.hafa-tv-dns-cert.plist) are included for
+maintenance. The installer leaves the running job alone. Before updating the
+script at `$state/bin/dns-cert-keeper.sh`, set `HAFA_TV_HOST` to the same name
+as the launcher in the existing agent-owned 0600 `$state/secrets/cloudflare.env`
+alongside `CF_DNS_API_TOKEN` and `CF_ZONE_ID`. Keep those values out of the
+plist. The keeper checks the LAN address on `en0`, maintains one unproxied A
+record and runs `$HOME/.local/bin/lego` for a missing certificate or one with
+30 days or less remaining. It writes redacted events to `$state/logs/dns-cert.log`.
+The daemon watches the resulting certificate files independently.
+
 ### Pair and record before loading
 
 Keep the TV awake on SmartCast. Pairing uses Bonjour when no address is supplied.
@@ -349,26 +363,41 @@ file privately and record again. Home has its own binding in `Home.json`.
 tail -f "$state/logs/service.log"
 ```
 
-The plist fixes the log location at the default state path. Change both paths
-if relocating the logs. Status reports the last daemon observation and treats
-a stale report as offline. Pause defaults to 15 minutes and accepts 1–1440.
+Both plists direct launchd output to `/dev/null`. The service opens
+`logs/service.log` under the configured state directory as `agent` and sends
+diagnostics, including fatal startup errors, there. If the config cannot be
+read, it tries the default state directory. The keeper opens its own log.
+Both require an owner-only log directory and 0600 regular files. Unsafe logs
+are refused. If a log is missing, check the directory, ownership and modes.
+
+Status treats stale TV observations as offline and keeps showing
+`reconnecting` during a long discovery attempt. Pause defaults to 15 minutes
+and accepts 1–1440.
 The end time survives a restart. Pause affects automatic launches only.
 
 The watcher checks power, current input and current app about every two seconds.
 An observed power-on can skip the dwell only once SmartCast shows the recorded
 Home. The daemon checks again just before sending. HDMI, other inputs, native
 apps, the web runtime and unknown readings never trigger takeover. Standby
-slows polling to eight seconds. Unreachable sets back off to a minute and
-Bonjour can find a moved TV by its stable identity. A stuck Home gets at most
+slows polling to eight seconds. One or two failed polls count as unknown.
+After the second, the watcher opens a new pinned reader while the child keeps
+serving. A third consecutive failure reconnects the whole session. A lost
+coordinator, rejected pairing or failed TLS identity check ends it immediately.
+Reconnect delays stop increasing at 12 seconds. Bonjour can find a moved TV
+by its stable identity. A stuck Home gets at most
 three attempts with increasing delays. Leave Home for another input and return
 to retry. A changed TV certificate or rejected credential stops control and
 logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file
 aside securely and pair again. Record Home and the apps again if their binding
-changed. Never override the pin.
+changed. Never override the pin. The mini's exclusive process lock releases
+on a crash. Only an explicit denial replaces the saved credential with a
+rejection marker. A new session always checks the identity and validates the
+credential before use.
 
 The signed GUI still requires matching and confirmation. Here, a fresh accepted
-launch, a pinned web-runtime reading, signed focus and a signed activation pulse
-replace the comparison step. Only the selected TV's address can enroll over
+launch, a pinned reading of the exact HTTPS launcher URL, signed focus
+and a signed activation pulse replace the comparison step. A generic web
+runtime without a URL cannot activate the page. Only the selected TV's address can enroll over
 HTTPS. Use a trusted household network. Signed heartbeats keep the live page
 available while idle. Nine seconds of silence ends it. Native choices still
 need a baseline and readback. Jellyfin navigation starts immediately. The
@@ -376,7 +405,40 @@ daemon checks for a new completed TV request for the client index and a fresh
 compatible current-app reading. Neither proves playback. Only warnings for this
 same TV are cleared automatically, with an unconfirmed log and no replay.
 
-**Hardware acceptance is still required.** Check the recorded Home return,
+### Troubleshooting
+
+If status says the host is listening but the TV cannot connect, check DNS
+and the macOS application firewall. An administrator must allow the real
+Homebrew Node executable. Repeat these commands after `brew upgrade node`
+because the path changes. Leave the firewall enabled.
+
+```sh
+firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
+node_path="$(/opt/homebrew/bin/node -p 'require("node:fs").realpathSync(process.execPath)')"
+sudo "$firewall" --add "$node_path"
+sudo "$firewall" --unblockapp "$node_path"
+sudo "$firewall" --getappblocked "$node_path"
+```
+
+If status says `journalBlocked`, an unresolved dispatch belongs to another
+TV or the journal cannot be verified. The daemon stops the listeners and
+waits without retrying. Boot out the job. Check the original TV and the
+configured state directory. Restore the correct directory if it was changed.
+If the original dispatch has been accounted for and the journal cannot be
+reused, move the whole private journal aside as `agent`, keeping the files
+together. Then bootstrap the installed plist as an administrator.
+
+```sh
+journal="$state/Library/Application Support/Hafa TV/Supervised"
+mv "$journal" "$journal.saved-$(date +%s)"
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist
+```
+
+**Hardware acceptance is still required.** Verify Home's app ID and namespace
+across power cycles and returns from other apps. The optional `MESSAGE` must
+be absent in both readings or identical in both. A missing, added or changed
+address counts as unknown. Confirm that the launcher reports its exact URL
+before activation. Check the recorded Home return,
 power-on timing, HDMI and native-app immunity, Back and pause expiry, photo
 rotation, disabled Spotify, and a Jellyfin handoff and return. If the TV reports
 only a shared web runtime, status can say `web`. If it keeps reporting the

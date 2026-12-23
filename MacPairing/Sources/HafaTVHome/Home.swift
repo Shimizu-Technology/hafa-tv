@@ -6,12 +6,19 @@ func log(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
 }
 
+private func redirectLog(_ state: String) throws {
+    let file = try PrivateDirectory(state).openLog()
+    defer { try? file.close() }
+    guard dup2(file.fileDescriptor, STDERR_FILENO) >= 0 else { throw PairingFailure.storageUnavailable }
+}
+
 func diagnostic(_ error: Error) -> String {
     switch error {
     case HomeError.usage:
         "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate"
     case HomeError.apps: "Check Apps.json, TV binding and firmware."
     case HomeError.recordHome: "Need a distinct recorded Vizio Home app on SmartCast."
+    case HomeError.journalBlocked: "Journal belongs to another TV or is unreadable. Stop the daemon and review the private recovery journal."
     case HomeError.child: "Host unavailable. Check TLS, Jellyfin review, connectivity and journal."
     case HomeError.offline, PairingFailure.unavailable: "TV unavailable."
     case PairingFailure.busy: "Another operation owns this state."
@@ -35,7 +42,16 @@ struct Home {
                 args.removeFirst(2)
             }
             let command = try Command(args)
-            let config = try Configuration(file: path, assets: root.appendingPathComponent("assets"))
+            let settings: Settings
+            do { settings = try Settings.load(file: path) }
+            catch {
+                // If even the config is unreadable, try the installed default
+                // as agent. Never bypass ownership checks to log a failure.
+                if command == .run { try? redirectLog("/Users/agent/.local/share/hafa-tv-home") }
+                throw error
+            }
+            if command == .run { try redirectLog(settings.stateDir) }
+            let config = try Configuration(settings, assets: root.appendingPathComponent("assets"))
             switch command {
             case .validate: try config.validate(); print("Configuration valid.")
             case .pause(let minutes): try config.pause(minutes); print("Takeover paused for \(minutes) minutes.")
@@ -70,7 +86,7 @@ struct Home {
                 }
             }
         } catch {
-            log(diagnostic(error))
+            log("Fatal: " + diagnostic(error))
             exit(1)
         }
     }

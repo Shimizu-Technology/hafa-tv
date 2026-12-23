@@ -5,6 +5,12 @@ import HafaTVOperatorPairing
 
 struct Settings: Decodable, PrivateValue {
     let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, photosDir, stateDir: String
+
+    static func load(file: URL) throws -> Settings {
+        let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
+        guard let values = try directory.load(file.lastPathComponent, as: Settings.self) else { throw HomeError.config }
+        return values
+    }
 }
 
 struct Configuration: Sendable, PrivateValue {
@@ -17,10 +23,8 @@ struct Configuration: Sendable, PrivateValue {
     let assets: URL
     let node = "/opt/homebrew/bin/node"
 
-    init(file: URL, assets: URL) throws {
-        let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
-        guard let values = try directory.load(file.lastPathComponent, as: Settings.self),
-              JellyfinSettings.privateIPv4(values.localAddress) else { throw HomeError.config }
+    init(_ values: Settings, assets: URL) throws {
+        guard JellyfinSettings.privateIPv4(values.localAddress) else { throw HomeError.config }
         settings = values
         self.assets = assets
         state = try PrivateDirectory(values.stateDir)

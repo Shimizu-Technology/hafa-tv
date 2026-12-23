@@ -63,8 +63,9 @@ public actor PairingCoordinator {
         catch { throw PairingFailure.storageUnavailable }
     }
 
-    private func replace(_ target: Target, with entry: Entry) throws {
-        do { try store.replace(target.account, with: entry) }
+    private func settle(_ target: Target, saved: Entry, denied: Bool) throws {
+        guard validatingAccount == target.account else { return } // Forget won.
+        do { try store.settle(target.account, saved: saved, denied: denied) }
         catch { throw PairingFailure.storageUnavailable }
     }
 
@@ -126,20 +127,19 @@ public actor PairingCoordinator {
             guard let token = try? PairingToken(bytes: record.token) else {
                 throw PairingFailure.forgetRequired
             }
-            // Fail closed across an interrupted validation. Restore on definite transport
-            // failure or acceptance. Forget during validation must never resurrect a key.
             try check()
-            try replace(selected, with: .blocked)
+            do { try store.reserve(selected.account) }
+            catch { throw PairingFailure.storageUnavailable }
             validatingAccount = selected.account
             defer { validatingAccount = nil }
             let result: Validation
             do { result = try await peer.validate(token: token, boundTo: selected) }
             catch {
-                if validatingAccount == selected.account { try replace(selected, with: saved) }
+                try settle(selected, saved: saved, denied: false)
                 throw error
             }
+            try settle(selected, saved: saved, denied: result == .explicitlyRejected)
             guard result == .accepted else { throw PairingFailure.forgetRequired }
-            if validatingAccount == selected.account { try replace(selected, with: saved) }
             try check()
         }
     }
@@ -153,8 +153,7 @@ public actor PairingCoordinator {
         return await dispatch(on: selected, window: window, destination: .launcher(launcher))
     }
 
-    // Both reads and launches can return a pairing denial. Reserve before
-    // either operation so a crash cannot leave a rejected key reusable.
+    // Validation, reads and launches use the same store-specific reservation.
     private func reserveCredential(_ bound: Target) -> Result<Entry, PairingFailure> {
         do {
             guard let entry = try stored(bound), case .credential(let record) = entry,
@@ -162,7 +161,7 @@ public actor PairingCoordinator {
                   record.leafSHA256 == bound.leafSHA256 else {
                 return .failure(.forgetRequired)
             }
-            try replace(bound, with: .blocked)
+            try store.reserve(bound.account)
             return .success(entry)
         } catch {
             return .failure(.storageUnavailable)
@@ -217,12 +216,11 @@ public actor PairingCoordinator {
         // An explicit refusal still blocks reuse even when Stop won the race.
         let interrupted = channel !== peer || Task.isCancelled
         let result: LauncherDispatch = interrupted ? reply.interruptedResult : reply
-        if result != .pairingRejected, validatingAccount == bound.account {
-            do { try replace(bound, with: saved) }
-            catch {
-                await closePeer()
-                return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
-            }
+        do { try settle(bound, saved: saved, denied: result == .pairingRejected) }
+        catch {
+            await closePeer()
+            if result == .pairingRejected { return .pairingRejected }
+            return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
         }
         if result.endsSession, channel === peer { await closePeer() }
         return result
@@ -270,12 +268,11 @@ public actor PairingCoordinator {
         let interrupted = channel !== peer || Task.isCancelled
         // A cancellation cannot revive a spent channel or hide a changed pin.
         let result: CurrentAppRead = interrupted && !reply.endsSession ? .failed(.cancelled) : reply
-        if result != .pairingRejected, validatingAccount == bound.account {
-            do { try replace(bound, with: saved) }
-            catch {
-                await closePeer()
-                return .failed(.storageUnavailable)
-            }
+        do { try settle(bound, saved: saved, denied: result == .pairingRejected) }
+        catch {
+            await closePeer()
+            if result == .pairingRejected { return .pairingRejected }
+            return .failed(.storageUnavailable)
         }
         if result.endsSession, channel === peer { await closePeer() }
         return result
