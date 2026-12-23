@@ -1,5 +1,5 @@
 // Guest HTTP/HTTPS handlers, rate limits, cookie handling, and TLS server
-// for Hafa TV phone games (design-5.md section 7).
+// for Hafa TV phone games.
 
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'

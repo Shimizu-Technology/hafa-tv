@@ -1,4 +1,4 @@
-// Party screen HTTP server (part 1 only, p5-shared.md).
+// Party screen HTTP server (part 1).
 // Plain HTTP on 127.0.0.1:8757, nowhere else, sharing the SSE stream hub.
 
 import { readFileSync } from 'node:fs'
