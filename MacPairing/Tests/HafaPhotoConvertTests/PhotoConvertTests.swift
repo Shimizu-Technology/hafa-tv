@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreVideo
 import Darwin
 import Foundation
 import ImageIO
@@ -19,6 +20,7 @@ private let syntheticMarkers = [
     "SYNTHETIC-XMP-SECRET",
     "SYNTHETIC-IPTC-CAPTION",
     "SYNTHETIC-JPEG-COMMENT",
+    "SYNTHETIC-TRAILER-SECRET",
     "SyntheticPhotographer",
     "SyntheticCity"
 ]
@@ -45,6 +47,47 @@ private func makeQuadrantImage(width: Int, height: Int, colorSpace: CGColorSpace
     ctx.fill(CGRect(x: 0, y: 0, width: halfW, height: halfH)) // visual bottom-left: Blue
     ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.95, 0.90, 0.05, 1.0])!)
     ctx.fill(CGRect(x: halfW, y: 0, width: width - halfW, height: halfH)) // visual bottom-right: Yellow
+    return ctx.makeImage()!
+}
+
+private func makeSolidImage(width: Int, height: Int, r: CGFloat, g: CGFloat, b: CGFloat) -> CGImage {
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: srgb,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    )!
+    ctx.setFillColor(red: r, green: g, blue: b, alpha: 1.0)
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    return ctx.makeImage()!
+}
+
+private func makeGradientImage(width: Int, height: Int) -> CGImage {
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: srgb,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    )!
+    for y in 0..<height {
+        for x in stride(from: 0, to: width, by: 8) {
+            ctx.setFillColor(
+                red: CGFloat((x + y) % 256) / 255.0,
+                green: CGFloat(y % 256) / 255.0,
+                blue: CGFloat(x % 256) / 255.0,
+                alpha: 1.0
+            )
+            ctx.fill(CGRect(x: x, y: y, width: 8, height: 1))
+        }
+    }
     return ctx.makeImage()!
 }
 
@@ -96,23 +139,23 @@ private func encodeFixture(
 
     var result = buffer as Data
     if includeMetadata && uti == "public.jpeg" {
-        // Also splice an XMP APP1 packet and a COM segment into the JPEG fixture.
         let xmpPayload = Data("http://ns.adobe.com/xap/1.0/\0<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:description>SYNTHETIC-XMP-SECRET</dc:description></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>".utf8)
         let comPayload = Data("SYNTHETIC-JPEG-COMMENT".utf8)
-        func segment(_ marker: UInt8, _ payload: Data) -> Data {
-            var seg = Data([0xFF, marker])
-            var lenBE = UInt16(payload.count + 2).bigEndian
-            seg.append(Data(bytes: &lenBE, count: 2))
-            seg.append(payload)
-            return seg
-        }
         var augmented = Data(result.prefix(2))
-        augmented.append(segment(0xE1, xmpPayload))
-        augmented.append(segment(0xFE, comPayload))
+        augmented.append(makeJPEGSegment(0xE1, xmpPayload))
+        augmented.append(makeJPEGSegment(0xFE, comPayload))
         augmented.append(result.dropFirst(2))
         result = augmented
     }
     return result
+}
+
+private func makeJPEGSegment(_ marker: UInt8, _ payload: Data) -> Data {
+    var seg = Data([0xFF, marker])
+    var lenBE = UInt16(payload.count + 2).bigEndian
+    seg.append(Data(bytes: &lenBE, count: 2))
+    seg.append(payload)
+    return seg
 }
 
 /// Samples RGB in sRGB at top-down pixel coordinates (x, y).
@@ -145,7 +188,7 @@ private func jpegDimensions(_ data: Data) -> (width: Int, height: Int) {
     return (w, h)
 }
 
-/// Walks all JPEG markers and returns any APP/COM/reserved markers found.
+/// Walks all JPEG markers and returns any APP/COM markers found.
 private func listMetadataMarkers(_ data: Data) -> [UInt8] {
     let bytes = [UInt8](data)
     var found: [UInt8] = []
@@ -176,42 +219,42 @@ private func listMetadataMarkers(_ data: Data) -> [UInt8] {
     return found
 }
 
-private func assertCleanOutputJPEG(_ data: Data, maxSide: Int) {
-    #expect(PhotoConverter.isValidJPEG(data))
-    #expect(data.count <= PhotoConverter.defaultMaxOutputBytes)
+private func assertCleanOutputJPEG(_ data: Data, maxSide: Int, sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(PhotoConverter.isValidOutputJPEG(data), sourceLocation: sourceLocation)
+    #expect(data.count <= PhotoConverter.defaultMaxOutputBytes, sourceLocation: sourceLocation)
 
     // No fixture marker strings may survive anywhere in raw output bytes.
     for secret in syntheticMarkers {
-        #expect(data.range(of: Data(secret.utf8)) == nil, "Found leaked metadata string \(secret)")
+        #expect(data.range(of: Data(secret.utf8)) == nil, "Found leaked metadata string \(secret)", sourceLocation: sourceLocation)
     }
 
-    // Only JFIF APP0, ICC APP2, or Adobe APP14 may appear among APP/COM markers.
+    // Only JFIF APP0 may appear among APP/COM markers (no ICC APP2, Adobe APP14, EXIF, XMP, IPTC, COM).
     let markers = listMetadataMarkers(data)
     for m in markers {
-        #expect(m == 0xE0 || m == 0xE2 || m == 0xEE, "Unexpected JPEG marker 0x\(String(m, radix: 16))")
+        #expect(m == 0xE0, "Unexpected JPEG marker 0x\(String(m, radix: 16))", sourceLocation: sourceLocation)
     }
 
     let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
-    #expect((CGImageSourceGetType(src) as String?) == "public.jpeg")
-    #expect(CGImageSourceGetCount(src) == 1)
+    #expect((CGImageSourceGetType(src) as String?) == "public.jpeg", sourceLocation: sourceLocation)
+    #expect(CGImageSourceGetCount(src) == 1, sourceLocation: sourceLocation)
 
     let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any]
-    #expect(props[kCGImagePropertyGPSDictionary] == nil)
-    #expect(props[kCGImagePropertyExifDictionary] == nil)
-    #expect(props[kCGImagePropertyTIFFDictionary] == nil)
-    #expect(props[kCGImagePropertyIPTCDictionary] == nil)
-    #expect(props[kCGImagePropertyMakerAppleDictionary] == nil)
-    #expect(props[kCGImagePropertyOrientation] == nil)
+    #expect(props[kCGImagePropertyGPSDictionary] == nil, sourceLocation: sourceLocation)
+    #expect(props[kCGImagePropertyExifDictionary] == nil, sourceLocation: sourceLocation)
+    #expect(props[kCGImagePropertyTIFFDictionary] == nil, sourceLocation: sourceLocation)
+    #expect(props[kCGImagePropertyIPTCDictionary] == nil, sourceLocation: sourceLocation)
+    #expect(props[kCGImagePropertyMakerAppleDictionary] == nil, sourceLocation: sourceLocation)
+    #expect(props[kCGImagePropertyOrientation] == nil, sourceLocation: sourceLocation)
 
     if let metadata = CGImageSourceCopyMetadataAtIndex(src, 0, nil),
        let tags = CGImageMetadataCopyTags(metadata) as? [CGImageMetadataTag] {
-        #expect(tags.isEmpty)
+        #expect(tags.isEmpty, sourceLocation: sourceLocation)
     }
 
     let w = (props[kCGImagePropertyPixelWidth] as! NSNumber).intValue
     let h = (props[kCGImagePropertyPixelHeight] as! NSNumber).intValue
-    #expect(w >= 1 && h >= 1)
-    #expect(max(w, h) <= maxSide)
+    #expect(w >= 1 && h >= 1, sourceLocation: sourceLocation)
+    #expect(max(w, h) <= maxSide, sourceLocation: sourceLocation)
 }
 
 private func makeTempDir() throws -> URL {
@@ -220,35 +263,42 @@ private func makeTempDir() throws -> URL {
     return dir
 }
 
-private func makeMinimalPNG(width: Int, height: Int, zlibData: Data) -> Data {
-    func chunk(_ type: String, _ payload: Data) -> Data {
-        var out = Data()
-        var lenBE = UInt32(payload.count).bigEndian
-        out.append(Data(bytes: &lenBE, count: 4))
-        let typeData = Data(type.utf8)
-        out.append(typeData)
-        out.append(payload)
-        var crcInput = typeData
-        crcInput.append(payload)
-        let crcVal = crcInput.withUnsafeBytes { raw in
-            zlib.crc32(0, raw.bindMemory(to: Bytef.self).baseAddress, uInt(crcInput.count))
-        }
-        var crcBE = UInt32(crcVal).bigEndian
-        out.append(Data(bytes: &crcBE, count: 4))
-        return out
+private func makePNGChunk(_ type: String, _ payload: Data) -> Data {
+    var out = Data()
+    var lenBE = UInt32(payload.count).bigEndian
+    out.append(Data(bytes: &lenBE, count: 4))
+    let typeData = Data(type.utf8)
+    out.append(typeData)
+    out.append(payload)
+    var crcInput = typeData
+    crcInput.append(payload)
+    let crcVal = crcInput.withUnsafeBytes { raw in
+        zlib.crc32(0, raw.bindMemory(to: Bytef.self).baseAddress, uInt(crcInput.count))
     }
+    var crcBE = UInt32(crcVal).bigEndian
+    out.append(Data(bytes: &crcBE, count: 4))
+    return out
+}
 
+private func makeMinimalPNG(
+    width: Int,
+    height: Int,
+    bitDepth: UInt8 = 1,
+    colorType: UInt8 = 0,
+    interlace: UInt8 = 0,
+    zlibData: Data
+) -> Data {
     var ihdr = Data()
     var wBE = UInt32(width).bigEndian
     var hBE = UInt32(height).bigEndian
     ihdr.append(Data(bytes: &wBE, count: 4))
     ihdr.append(Data(bytes: &hBE, count: 4))
-    ihdr.append(contentsOf: [1, 0, 0, 0, 0]) // 1-bit grayscale
+    ihdr.append(contentsOf: [bitDepth, colorType, 0, 0, interlace])
 
     var png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    png.append(chunk("IHDR", ihdr))
-    png.append(chunk("IDAT", zlibData))
-    png.append(chunk("IEND", Data()))
+    png.append(makePNGChunk("IHDR", ihdr))
+    png.append(makePNGChunk("IDAT", zlibData))
+    png.append(makePNGChunk("IEND", Data()))
     return png
 }
 
@@ -272,7 +322,6 @@ private func compressZlib(_ raw: Data) -> Data {
 }
 
 private func executablePath() -> String {
-    // Locate the compiled hafa-photo-convert binary next to the test bundle in .build/<arch>/<config>
     let bundleURL = Bundle(for: BundleFinder.self).bundleURL
     let binDir = bundleURL.deletingLastPathComponent()
     return binDir.appendingPathComponent("hafa-photo-convert").path
@@ -314,6 +363,17 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     return (exitCode, outData, errData, Int(usage.ru_maxrss))
 }
 
+private func assertSilent(
+    _ res: (status: Int32, stdout: Data, stderr: Data, maxRSS: Int),
+    _ context: String,
+    sourceLocation: SourceLocation = #_sourceLocation
+) {
+    let outText = String(decoding: res.stdout, as: UTF8.self)
+    let errText = String(decoding: res.stderr, as: UTF8.self)
+    #expect(res.stdout.isEmpty, "Expected empty stdout (\(context)), captured: \(outText.debugDescription)", sourceLocation: sourceLocation)
+    #expect(res.stderr.isEmpty, "Expected empty stderr (\(context)), captured: \(errText.debugDescription)", sourceLocation: sourceLocation)
+}
+
 // MARK: - Tests
 
 @Test func convertsJPEGHEICPNGWebPAndStripsAllMetadata() throws {
@@ -322,7 +382,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
 
     for (name, uti) in [("jpeg", "public.jpeg"), ("heic", "public.heic"), ("png", "public.png")] {
         let input = encodeFixture(image: img, uti: uti, orientation: 1, includeMetadata: true)
-        // Confirm the source actually carries metadata before conversion.
         let src = CGImageSourceCreateWithData(input as CFData, nil)!
         let srcProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any]
         #expect(srcProps[kCGImagePropertyGPSDictionary] != nil, "\(name) fixture should carry GPS")
@@ -377,22 +436,225 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(wtDim.width == 32 && wtDim.height == 24)
 }
 
+@Test func acceptsGainMapAndTrailingDataOnInputButStripsFromOutput() throws {
+    let converter = PhotoConverter()
+    let mainImg = makeQuadrantImage(width: 240, height: 160)
+
+    // 1. Real HDR gain-map JPEG (contains a secondary gain-map image after the first EOI).
+    let gmBuf = NSMutableData()
+    let gmDest = CGImageDestinationCreateWithData(gmBuf, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(gmDest, mainImg, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+    let gmW = 64
+    let gmH = 64
+    let auxInfo: [CFString: Any] = [
+        kCGImageAuxiliaryDataInfoData: Data(repeating: 0x80, count: gmW * gmH) as CFData,
+        kCGImageAuxiliaryDataInfoDataDescription: [
+            kCGImagePropertyWidth: gmW,
+            kCGImagePropertyHeight: gmH,
+            kCGImagePropertyBytesPerRow: gmW,
+            kCGImagePropertyPixelFormat: kCVPixelFormatType_OneComponent8
+        ] as [CFString: Any]
+    ]
+    CGImageDestinationAddAuxiliaryDataInfo(gmDest, kCGImageAuxiliaryDataTypeHDRGainMap, auxInfo as CFDictionary)
+    #expect(CGImageDestinationFinalize(gmDest))
+    let gainMapJPEG = gmBuf as Data
+
+    // Find the first EOI and confirm substantial trailing gain-map bytes follow it.
+    let eoiMarker = Data([0xFF, 0xD9])
+    let firstEOI = gainMapJPEG.range(of: eoiMarker)!
+    let gainMapTrailer = Data(gainMapJPEG[firstEOI.upperBound...])
+    #expect(gainMapTrailer.count > 100, "Gain-map JPEG should carry trailing data after the first EOI")
+    #expect(PhotoConverter.isValidInputJPEG(gainMapJPEG))
+    #expect(!PhotoConverter.isValidOutputJPEG(gainMapJPEG), "Strict output check must refuse trailing data after EOI")
+
+    let gmPair = try converter.convertData(gainMapJPEG)
+    assertCleanOutputJPEG(gmPair.photo, maxSide: 1920)
+    assertCleanOutputJPEG(gmPair.thumbnail, maxSide: 480)
+    let gmDim = jpegDimensions(gmPair.photo)
+    #expect(gmDim.width == 240 && gmDim.height == 160)
+    // Prove the gain-map trailer bytes do not appear in either output.
+    let gmSample = Data(gainMapTrailer.prefix(32))
+    #expect(gmPair.photo.range(of: gmSample) == nil)
+    #expect(gmPair.thumbnail.range(of: gmSample) == nil)
+
+    // 2. JPEG with an arbitrary maker trailer after EOI.
+    let trailerBytes = Data("SYNTHETIC-TRAILER-SECRET-PAYLOAD-0123456789".utf8)
+    let jpegWithTrailer = encodeFixture(image: mainImg, uti: "public.jpeg", includeMetadata: true) + trailerBytes
+    #expect(PhotoConverter.isValidInputJPEG(jpegWithTrailer))
+    #expect(!PhotoConverter.isValidOutputJPEG(jpegWithTrailer))
+
+    let trailerPair = try converter.convertData(jpegWithTrailer)
+    assertCleanOutputJPEG(trailerPair.photo, maxSide: 1920)
+    assertCleanOutputJPEG(trailerPair.thumbnail, maxSide: 480)
+    #expect(trailerPair.photo.range(of: trailerBytes) == nil)
+    #expect(trailerPair.thumbnail.range(of: trailerBytes) == nil)
+
+    // Strict output check also refuses even a single trailing zero byte after EOI.
+    var outputWithTrailingZero = trailerPair.photo
+    outputWithTrailingZero.append(0x00)
+    #expect(!PhotoConverter.isValidOutputJPEG(outputWithTrailingZero))
+}
+
+@Test func strictOutputRejectsDisallowedSegmentsAndPaddedTables() throws {
+    let converter = PhotoConverter()
+    let basePair = try converter.convertData(encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.png", includeMetadata: false))
+    let clean = basePair.photo
+    #expect(PhotoConverter.isValidOutputJPEG(clean))
+
+    func insertAfterSOI(_ marker: UInt8, _ payload: Data) -> Data {
+        var out = Data(clean.prefix(2))
+        out.append(makeJPEGSegment(marker, payload))
+        out.append(clean.dropFirst(2))
+        return out
+    }
+
+    // ICC APP2, Adobe APP14, DHP, EXP, DNL, DAC, COM, APP1 are all refused on strict output and stripped by stripDisallowedJPEGSegments.
+    let disallowedCases: [(String, UInt8, Data)] = [
+        ("ICC", 0xE2, Data("ICC_PROFILE\0".utf8) + Data([1, 1, 0xAA, 0xBB, 0xCC, 0xDD])),
+        ("Adobe", 0xEE, Data("Adobe".utf8) + Data(repeating: 0, count: 7)),
+        ("DHP", 0xDE, Data([8, 0, 64, 0, 64, 1, 1, 0x11, 0])),
+        ("EXP", 0xDF, Data([0x10])),
+        ("DNL", 0xDC, Data([0, 64])),
+        ("DAC", 0xCC, Data([0, 1])),
+        ("COM", 0xFE, Data("hidden".utf8)),
+        ("APP1", 0xE1, Data("Exif\0\0test".utf8))
+    ]
+
+    for (label, marker, payload) in disallowedCases {
+        let dirty = insertAfterSOI(marker, payload)
+        #expect(!PhotoConverter.isValidOutputJPEG(dirty), "Strict output must refuse \(label)")
+        let stripped = try PhotoConverter.stripDisallowedJPEGSegments(dirty)
+        #expect(PhotoConverter.isValidOutputJPEG(stripped), "stripDisallowedJPEGSegments must strip \(label)")
+    }
+
+    // DQT with extra hidden trailing bytes must be refused on strict output.
+    let badDQT = insertAfterSOI(0xDB, Data([0]) + Data(repeating: 16, count: 64) + Data("HIDDEN".utf8))
+    #expect(!PhotoConverter.isValidOutputJPEG(badDQT))
+
+    // DHT with extra hidden trailing bytes must be refused on strict output.
+    let badDHT = insertAfterSOI(0xC4, Data([0]) + Data(repeating: 0, count: 16) + Data("HIDDEN".utf8))
+    #expect(!PhotoConverter.isValidOutputJPEG(badDHT))
+
+    // DRI with wrong length (> 4) must be refused on strict output.
+    let badDRI = insertAfterSOI(0xDD, Data([0, 1, 0x41, 0x42]))
+    #expect(!PhotoConverter.isValidOutputJPEG(badDRI))
+}
+
+@Test func embeddedThumbnailIsNeverUsedAsMainPicture() throws {
+    // Encode a 2000x1500 BLUE image with an embedded EXIF thumbnail (160x120 BLUE).
+    let blueBuf = NSMutableData()
+    let blueDest = CGImageDestinationCreateWithData(blueBuf, "public.jpeg" as CFString, 1, nil)!
+    CGImageDestinationAddImage(blueDest, makeSolidImage(width: 2000, height: 1500, r: 0.05, g: 0.10, b: 0.95), [
+        kCGImageDestinationEmbedThumbnail: true,
+        kCGImageDestinationLossyCompressionQuality: 0.85
+    ] as CFDictionary)
+    #expect(CGImageDestinationFinalize(blueDest))
+    let blueWithThumb = blueBuf as Data
+
+    // Extract APP1 (containing the embedded BLUE thumbnail) from blueWithThumb.
+    let bb = [UInt8](blueWithThumb)
+    var app1Data: Data?
+    var i = 2
+    while i + 4 <= bb.count {
+        let m = bb[i + 1]
+        if m == 0xDA { break }
+        let len = (Int(bb[i + 2]) << 8) | Int(bb[i + 3])
+        if m == 0xE1 {
+            app1Data = Data(bb[i..<(i + 2 + len)])
+            break
+        }
+        i += 2 + len
+    }
+    let embeddedThumbAPP1 = try #require(app1Data, "Expected ImageIO to embed APP1 thumbnail")
+
+    // Encode a 2000x1500 GREEN main image without embedded thumbnail, then splice in the BLUE thumbnail APP1.
+    let greenMain = encodeFixture(
+        image: makeSolidImage(width: 2000, height: 1500, r: 0.05, g: 0.90, b: 0.05),
+        uti: "public.jpeg",
+        includeMetadata: false,
+        quality: 0.85
+    )
+    var spliced = Data(greenMain.prefix(2))
+    spliced.append(embeddedThumbAPP1)
+    let gb = [UInt8](greenMain)
+    var j = 2
+    while j + 2 <= gb.count {
+        let m = gb[j + 1]
+        if m == 0xDA {
+            spliced.append(Data(gb[j...]))
+            break
+        }
+        let len = (Int(gb[j + 2]) << 8) | Int(gb[j + 3])
+        if m != 0xE1 {
+            spliced.append(Data(gb[j..<(j + 2 + len)]))
+        }
+        j += 2 + len
+    }
+
+    // Confirm the fixture actually triggers ImageIO's embedded thumbnail path when Always is omitted.
+    let probeSrc = CGImageSourceCreateWithData(spliced as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
+    let embeddedOnly = try #require(CGImageSourceCreateThumbnailAtIndex(probeSrc, 0, [
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: 1920
+    ] as CFDictionary))
+    #expect(embeddedOnly.width == 160 && embeddedOnly.height == 120)
+
+    // PhotoConverter MUST decode the full GREEN main picture, never the BLUE embedded thumbnail.
+    let pair = try PhotoConverter().convertData(spliced)
+    assertCleanOutputJPEG(pair.photo, maxSide: 1920)
+    let dim = jpegDimensions(pair.photo)
+    #expect(dim.width == 1920 && dim.height == 1440)
+    let center = sampleRGB(pair.photo, x: dim.width / 2, y: dim.height / 2)
+    #expect(center.g > 180 && center.r < 60 && center.b < 60, "Expected GREEN main picture, got \(center)")
+}
+
+@Test func rejectsMultiImageHEICPassingContainerCheck() throws {
+    // A 2-image public.heic has major brand 'heic' and UTI 'public.heic', so only the multi-image count check rejects it.
+    let buf = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(buf, "public.heic" as CFString, 2, nil)!
+    CGImageDestinationAddImage(dest, makeSolidImage(width: 64, height: 64, r: 1, g: 0, b: 0), nil)
+    CGImageDestinationAddImage(dest, makeSolidImage(width: 64, height: 64, r: 0, g: 1, b: 0), nil)
+    #expect(CGImageDestinationFinalize(dest))
+    let multiHeic = buf as Data
+
+    // Confirm this fixture passes container sniffing and has count == 2.
+    #expect(try PhotoConverter.sniffAndValidateContainer(multiHeic) == .heif)
+    let src = CGImageSourceCreateWithData(multiHeic as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)!
+    #expect((CGImageSourceGetType(src) as String?) == "public.heic")
+    #expect(CGImageSourceGetCount(src) == 2)
+
+    #expect(throws: ConvertFailure.unsupported) {
+        _ = try PhotoConverter().convertData(multiHeic)
+    }
+}
+
 @Test func allEightOrientationsAreDrawnUprightByPixelPosition() throws {
     let converter = PhotoConverter()
-    // Base stored buffer: 80x40
-    // Stored corners: TL=Red, TR=Green, BL=Blue, BR=Yellow
     let base = makeQuadrantImage(width: 80, height: 40)
 
-    enum Color { case red, green, blue, yellow }
+    enum Color: Equatable, CustomStringConvertible {
+        case red, green, blue, yellow
+        case unexpected(Int, Int, Int)
+
+        var description: String {
+            switch self {
+            case .red: return "red"
+            case .green: return "green"
+            case .blue: return "blue"
+            case .yellow: return "yellow"
+            case .unexpected(let r, let g, let b): return "unexpected(\(r), \(g), \(b))"
+            }
+        }
+    }
+
     func classify(_ rgb: (r: Int, g: Int, b: Int)) -> Color {
         if rgb.r > 180 && rgb.g < 80 && rgb.b < 80 { return .red }
         if rgb.g > 160 && rgb.r < 80 && rgb.b < 80 { return .green }
         if rgb.b > 180 && rgb.r < 80 && rgb.g < 80 { return .blue }
         if rgb.r > 180 && rgb.g > 160 && rgb.b < 80 { return .yellow }
-        fatalError("Unexpected RGB \(rgb)")
+        return .unexpected(rgb.r, rgb.g, rgb.b)
     }
 
-    // Expected upright (width, height, TL, TR, BL, BR) for EXIF orientation 1...8
     let expectations: [(Int, Int, Int, Color, Color, Color, Color)] = [
         (1, 80, 40, .red,    .green,  .blue,   .yellow),
         (2, 80, 40, .green,  .red,    .yellow, .blue),
@@ -445,10 +707,8 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     let src = CGImageSourceCreateWithData(pair.photo as CFData, nil)!
     let outImg = CGImageSourceCreateImageAtIndex(src, 0, nil)!
     let csName = outImg.colorSpace?.name as String?
-    // Standard JFIF JPEG without ICC or with sRGB decodes into sRGB.
     #expect(csName == (CGColorSpace.sRGB as String))
     let rgb = sampleRGB(pair.photo, x: 32, y: 32)
-    // Display P3 (0.85, 0.25, 0.15) maps to a brighter red in sRGB (~236, 52, 24).
     #expect(rgb.r > 210 && rgb.g < 80 && rgb.b < 60)
 }
 
@@ -465,7 +725,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     )!
     ctx.clear(CGRect(x: 0, y: 0, width: 64, height: 64))
-    // Right half opaque white, left half fully transparent.
     ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
     ctx.fill(CGRect(x: 32, y: 0, width: 32, height: 64))
     let pngImg = ctx.makeImage()!
@@ -480,10 +739,26 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(right.r > 240 && right.g > 240 && right.b > 240, "Opaque white region must stay white, got \(right)")
 }
 
+@Test func convertsValidAdam7InterlacedPNG() throws {
+    let buf = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(buf, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, makeQuadrantImage(width: 65, height: 47), [
+        kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGInterlaceType: 1]
+    ] as CFDictionary)
+    #expect(CGImageDestinationFinalize(dest))
+    let interlacedPNG = buf as Data
+    // Confirm IHDR interlace byte is 1 (Adam7).
+    #expect(interlacedPNG[28] == 1)
+
+    let pair = try PhotoConverter().convertData(interlacedPNG)
+    assertCleanOutputJPEG(pair.photo, maxSide: 1920)
+    let dim = jpegDimensions(pair.photo)
+    #expect(dim.width == 65 && dim.height == 47)
+}
+
 @Test func tinyImageIsNotEnlargedAndPanoramasScaleProperly() throws {
     let converter = PhotoConverter()
 
-    // Tiny image: 120x80 stays 120x80 for both photo and thumbnail
     let tiny = encodeFixture(image: makeQuadrantImage(width: 120, height: 80), uti: "public.png", includeMetadata: false)
     let tinyPair = try converter.convertData(tiny)
     let tp = jpegDimensions(tinyPair.photo)
@@ -491,7 +766,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(tp.width == 120 && tp.height == 80)
     #expect(tt.width == 120 && tt.height == 80)
 
-    // Wide panorama: 6000x600 -> 1920x192 photo, 480x48 thumbnail
     let pano = encodeFixture(image: makeQuadrantImage(width: 6000, height: 600), uti: "public.jpeg", includeMetadata: false)
     let panoPair = try converter.convertData(pano)
     let pp = jpegDimensions(panoPair.photo)
@@ -499,7 +773,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(pp.width == 1920 && pp.height == 192)
     #expect(pt.width == 480 && pt.height == 48)
 
-    // Extreme narrow panorama: 4000x2 -> 1920x1 photo, 480x1 thumbnail (never 0)
     let sliver = encodeFixture(image: makeQuadrantImage(width: 4000, height: 2), uti: "public.png", includeMetadata: false)
     let sliverPair = try converter.convertData(sliver)
     let sp = jpegDimensions(sliverPair.photo)
@@ -509,7 +782,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
 }
 
 @Test func refusesOver100MegapixelsBeforeDecoding() throws {
-    // Valid 10001x10001 (100,020,001 px > 100 MP) 1-bit grayscale PNG compressed to ~16 KiB.
     let width = 10_001
     let height = 10_001
     let rowBytes = 1 + ((width + 7) / 8)
@@ -517,13 +789,12 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     let bigPNG = makeMinimalPNG(width: width, height: height, zlibData: compressZlib(raw))
 
     let converter = PhotoConverter()
-    #expect(throws: ConvertFailure.tooLarge) {
+    #expect(throws: ConvertFailure.tooManyPixels) {
         _ = try converter.convertData(bigPNG)
     }
 }
 
 @Test func qualityFallbackTo70AndFailOverLimit() throws {
-    // High-entropy noise image so quality 82 is significantly larger than quality 70.
     let w = 640
     let h = 480
     var state: UInt64 = 0x1234_5678_9ABC_DEF0
@@ -538,74 +809,99 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     let noisePNG = encodeFixture(image: ctx.makeImage()!, uti: "public.png", includeMetadata: false)
 
-    // Measure q82 size with generous limit.
     let full = try PhotoConverter().convertData(noisePNG)
     let q82Size = full.photo.count
 
-    // Force fallback to q70 by setting limit just below q82 size.
     let fallbackConverter = PhotoConverter(maxOutputBytes: q82Size - 1)
     let fallback = try fallbackConverter.convertData(noisePNG)
     #expect(fallback.photo.count < q82Size)
     assertCleanOutputJPEG(fallback.photo, maxSide: 1920)
 
-    // Force failure when even q70 exceeds the limit.
     let tooSmallConverter = PhotoConverter(maxOutputBytes: fallback.photo.count - 1)
-    #expect(throws: ConvertFailure.tooLarge) {
+    #expect(throws: ConvertFailure.resultTooBig) {
         _ = try tooSmallConverter.convertData(noisePNG)
     }
 }
 
-@Test func rejectsTruncatedUnsupportedAndAnimatedInputs() throws {
+@Test func rejectsTruncatedCutShortUnsupportedAndAnimatedInputs() throws {
     let converter = PhotoConverter()
-    let img = makeQuadrantImage(width: 64, height: 48)
+    let img = makeGradientImage(width: 256, height: 256)
 
-    // Truncated files -> .damaged
-    let fullJPEG = encodeFixture(image: img, uti: "public.jpeg", includeMetadata: false)
+    let fullJPEG = encodeFixture(image: img, uti: "public.jpeg", includeMetadata: false, quality: 0.9)
     let fullPNG = encodeFixture(image: img, uti: "public.png", includeMetadata: false)
     let fullHEIC = encodeFixture(image: img, uti: "public.heic", includeMetadata: false)
     let webpURL = Bundle.module.url(forResource: "synthetic", withExtension: "webp", subdirectory: "Fixtures")!
     let fullWebP = try Data(contentsOf: webpURL)
 
+    // Cut-short JPEG scan with a valid EOI marker appended (would decode partly blank without completeness check).
+    let jb = [UInt8](fullJPEG)
+    var sosIdx = 0
+    for k in 0..<(jb.count - 1) where jb[k] == 0xFF && jb[k + 1] == 0xDA {
+        sosIdx = k
+        break
+    }
+    let jpegCutShortWithEOI = Data(jb[0..<(sosIdx + (jb.count - sosIdx) / 3)]) + Data([0xFF, 0xD9])
+
+    // Cut-short PNG IDAT zlib stream (with valid CRC and IEND).
+    var pngCutShortIDAT = Data(fullPNG.prefix(8))
+    let pb = [UInt8](fullPNG)
+    var pOff = 8
+    while pOff + 12 <= pb.count {
+        let len = Int((UInt32(pb[pOff]) << 24) | (UInt32(pb[pOff + 1]) << 16) | (UInt32(pb[pOff + 2]) << 8) | UInt32(pb[pOff + 3]))
+        let type = String(decoding: pb[(pOff + 4)..<(pOff + 8)], as: UTF8.self)
+        let payload = Data(pb[(pOff + 8)..<(pOff + 8 + len)])
+        pngCutShortIDAT.append(makePNGChunk(type, type == "IDAT" ? Data(payload.prefix(payload.count / 3)) : payload))
+        pOff += 12 + len
+    }
+
+    // PNG with valid zlib stream that ends early (half the required scanlines, valid CRC and IEND).
+    let shortRowsPNG = makeMinimalPNG(width: 64, height: 64, bitDepth: 8, colorType: 2, zlibData: compressZlib(Data(count: 32 * (1 + 64 * 3))))
+
+    // PNG with bad chunk CRC.
+    var badCRCPNG = fullPNG
+    badCRCPNG[badCRCPNG.count - 13] ^= 0xFF
+
     for (label, truncated) in [
         ("empty", Data()),
-        ("jpeg-mid", fullJPEG.prefix(fullJPEG.count / 2)),
-        ("jpeg-no-eoi", fullJPEG.dropLast(2)),
-        ("png-mid", fullPNG.prefix(fullPNG.count / 2)),
-        ("heic-mid", fullHEIC.prefix(fullHEIC.count / 2)),
-        ("webp-mid", fullWebP.prefix(fullWebP.count / 2))
+        ("jpeg-mid", Data(fullJPEG.prefix(fullJPEG.count / 2))),
+        ("jpeg-no-eoi", Data(fullJPEG.dropLast(2))),
+        ("jpeg-cut-short-with-eoi", jpegCutShortWithEOI),
+        ("png-mid", Data(fullPNG.prefix(fullPNG.count / 2))),
+        ("png-cut-short-idat-with-iend", pngCutShortIDAT),
+        ("png-short-uncompressed-rows", shortRowsPNG),
+        ("png-bad-crc", badCRCPNG),
+        ("heic-mid", Data(fullHEIC.prefix(fullHEIC.count / 2))),
+        ("webp-mid", Data(fullWebP.prefix(fullWebP.count / 2)))
     ] {
         #expect(throws: ConvertFailure.damaged, "Expected damaged for \(label)") {
-            _ = try converter.convertData(Data(truncated))
+            _ = try converter.convertData(truncated)
         }
     }
 
-    // Unsupported formats: text, MP4 video header, TIFF, GIF -> .unsupported
-    let tiffData = encodeFixture(image: img, uti: "public.tiff", includeMetadata: false)
+    // Unsupported formats: text, MP4 video header, TIFF, GIF, animated HEICS/APNG/WebP -> .unsupported
+    let smallImg = makeQuadrantImage(width: 64, height: 48)
+    let tiffData = encodeFixture(image: smallImg, uti: "public.tiff", includeMetadata: false)
     let gifBuf = NSMutableData()
     let gifDest = CGImageDestinationCreateWithData(gifBuf, "com.compuserve.gif" as CFString, 2, nil)!
-    CGImageDestinationAddImage(gifDest, img, nil)
-    CGImageDestinationAddImage(gifDest, img, nil)
+    CGImageDestinationAddImage(gifDest, smallImg, nil)
+    CGImageDestinationAddImage(gifDest, smallImg, nil)
     #expect(CGImageDestinationFinalize(gifDest))
 
-    // Synthetic MP4 ftyp box
     let mp4Header = Data([0x00, 0x00, 0x00, 0x18]) + Data("ftypisom".utf8) + Data([0, 0, 0, 1]) + Data("isommp41".utf8)
 
-    // Animated HEICS (2 frames)
     let heicsBuf = NSMutableData()
     let heicsDest = CGImageDestinationCreateWithData(heicsBuf, "public.heics" as CFString, 2, nil)!
-    CGImageDestinationAddImage(heicsDest, img, nil)
-    CGImageDestinationAddImage(heicsDest, img, nil)
+    CGImageDestinationAddImage(heicsDest, smallImg, nil)
+    CGImageDestinationAddImage(heicsDest, smallImg, nil)
     #expect(CGImageDestinationFinalize(heicsDest))
 
-    // Animated PNG (APNG, 2 frames)
     let apngBuf = NSMutableData()
     let apngDest = CGImageDestinationCreateWithData(apngBuf, "public.png" as CFString, 2, nil)!
     let apngProps = [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.1]] as CFDictionary
-    CGImageDestinationAddImage(apngDest, img, apngProps)
-    CGImageDestinationAddImage(apngDest, img, apngProps)
+    CGImageDestinationAddImage(apngDest, smallImg, apngProps)
+    CGImageDestinationAddImage(apngDest, smallImg, apngProps)
     #expect(CGImageDestinationFinalize(apngDest))
 
-    // Animated WebP (set VP8X animation flag bit 0x02 on synthetic WebP)
     var animWebP = fullWebP
     if let vp8xRange = animWebP.range(of: Data("VP8X".utf8)) {
         animWebP[vp8xRange.upperBound + 4] |= 0x02
@@ -630,7 +926,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    // A HEIC stored with a .txt extension succeeds.
     let heic = encodeFixture(image: makeQuadrantImage(width: 100, height: 80), uti: "public.heic", includeMetadata: true)
     let misnamedGood = dir.appendingPathComponent("secret-file-name.txt")
     try heic.write(to: misnamedGood)
@@ -639,11 +934,10 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
 
     let okRes = try runCLI([misnamedGood.path, outPhoto.path, outThumb.path])
     #expect(okRes.status == 0)
-    #expect(okRes.stdout.isEmpty && okRes.stderr.isEmpty)
+    assertSilent(okRes, "misnamed good HEIC")
     assertCleanOutputJPEG(try Data(contentsOf: outPhoto), maxSide: 1920)
     assertCleanOutputJPEG(try Data(contentsOf: outThumb), maxSide: 480)
 
-    // Plain text disguised as .jpg fails with unsupported (exit 2) and leaves no outputs.
     let misnamedBad = dir.appendingPathComponent("looks-like-photo.jpg")
     try Data("<html>not a jpeg</html>".utf8).write(to: misnamedBad)
     let badPhoto = dir.appendingPathComponent("bad-photo.jpg")
@@ -651,15 +945,22 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
 
     let badRes = try runCLI([misnamedBad.path, badPhoto.path, badThumb.path])
     #expect(badRes.status == ConvertFailure.unsupported.exitCode)
-    #expect(badRes.stdout.isEmpty)
-    #expect(badRes.stderr.range(of: Data("looks-like-photo".utf8)) == nil)
+    assertSilent(badRes, "misnamed text as jpg")
     #expect(!FileManager.default.fileExists(atPath: badPhoto.path))
     #expect(!FileManager.default.fileExists(atPath: badThumb.path))
 }
 
-@Test func outputSafetyMode0600NoOverwriteNoSymlinkNoLeftovers() throws {
+@Test func outputSafetyCannotReadAndSelfTimeout() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
+
+    // Self-timeout helper arms ITIMER_REAL above the 30 s wrapper timeout.
+    #expect(PhotoConverter.selfTimeoutSeconds > 30)
+    PhotoConverter.installSelfTimeout(seconds: PhotoConverter.selfTimeoutSeconds)
+    var timer = itimerval()
+    #expect(getitimer(ITIMER_REAL, &timer) == 0)
+    #expect(timer.it_value.tv_sec > 30)
+    _ = Darwin.alarm(0)
 
     let inputPath = dir.appendingPathComponent("input-sensitive-name.heic")
     let inputData = encodeFixture(image: makeQuadrantImage(width: 200, height: 120), uti: "public.heic", includeMetadata: true)
@@ -670,7 +971,7 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     let thumb = dir.appendingPathComponent("ok-thumb.jpg")
     let res = try runCLI([inputPath.path, photo.path, thumb.path])
     #expect(res.status == 0)
-    #expect(res.stdout.isEmpty && res.stderr.isEmpty)
+    assertSilent(res, "normal HEIC conversion")
 
     for p in [photo.path, thumb.path] {
         var st = stat()
@@ -678,7 +979,28 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
         #expect((st.st_mode & 0o7777) == 0o600, "Expected mode 0600 for \(p)")
     }
 
-    // 2. Existing photo output: fails with cannotWrite (5), preserves existing file, creates no thumb.
+    // 2. Missing, unreadable, symlink, and directory inputs return cannotRead (exit 6).
+    let missingRes = try runCLI([dir.appendingPathComponent("no-such-file.jpg").path, dir.appendingPathComponent("m-p.jpg").path, dir.appendingPathComponent("m-t.jpg").path])
+    #expect(missingRes.status == ConvertFailure.cannotRead.exitCode)
+    assertSilent(missingRes, "missing input")
+
+    let unreadableInput = dir.appendingPathComponent("unreadable.heic")
+    try inputData.write(to: unreadableInput)
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableInput.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadableInput.path) }
+    let unreadableRes = try runCLI([unreadableInput.path, dir.appendingPathComponent("u-p.jpg").path, dir.appendingPathComponent("u-t.jpg").path])
+    #expect(unreadableRes.status == ConvertFailure.cannotRead.exitCode)
+    assertSilent(unreadableRes, "unreadable input")
+
+    let symInput = dir.appendingPathComponent("sym-input.heic")
+    try FileManager.default.createSymbolicLink(at: symInput, withDestinationURL: inputPath)
+    let symInRes = try runCLI([symInput.path, dir.appendingPathComponent("s-p.jpg").path, dir.appendingPathComponent("s-t.jpg").path])
+    #expect(symInRes.status == ConvertFailure.cannotRead.exitCode)
+
+    let dirInRes = try runCLI([dir.path, dir.appendingPathComponent("d-p.jpg").path, dir.appendingPathComponent("d-t.jpg").path])
+    #expect(dirInRes.status == ConvertFailure.cannotRead.exitCode)
+
+    // 3. Existing photo output: fails with cannotWrite (5), preserves existing file, creates no thumb.
     let existingPhoto = dir.appendingPathComponent("existing.jpg")
     let sentinel = Data("do-not-overwrite".utf8)
     try sentinel.write(to: existingPhoto)
@@ -688,7 +1010,7 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(try Data(contentsOf: existingPhoto) == sentinel)
     #expect(!FileManager.default.fileExists(atPath: freshThumb.path))
 
-    // 3. Existing thumb output: fails with cannotWrite (5), cleans up newly created photo!
+    // 4. Existing thumb output: fails with cannotWrite (5), cleans up newly created photo.
     let cleanupPhoto = dir.appendingPathComponent("must-be-cleaned-photo.jpg")
     let existingThumb = dir.appendingPathComponent("existing-thumb.jpg")
     try sentinel.write(to: existingThumb)
@@ -697,7 +1019,7 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(try Data(contentsOf: existingThumb) == sentinel)
     #expect(!FileManager.default.fileExists(atPath: cleanupPhoto.path), "Partial photo output must be removed on failure")
 
-    // 4. Symlink output (dangling and pointing to target): fails with cannotWrite (5), never follows.
+    // 5. Symlink output (dangling and live): fails with cannotWrite (5), never follows.
     let targetFile = dir.appendingPathComponent("symlink-target.txt")
     try sentinel.write(to: targetFile)
     let liveLink = dir.appendingPathComponent("live-link.jpg")
@@ -716,7 +1038,7 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(!FileManager.default.fileExists(atPath: danglingTarget.path))
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("t2.jpg").path))
 
-    // 5. Unwritable folder: fails with cannotWrite (5) and leaves nothing behind.
+    // 6. Unwritable folder: fails with cannotWrite (5) and leaves nothing behind.
     let lockedDir = dir.appendingPathComponent("locked")
     try FileManager.default.createDirectory(at: lockedDir, withIntermediateDirectories: true)
     try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: lockedDir.path)
@@ -729,17 +1051,16 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     #expect(!FileManager.default.fileExists(atPath: lockedPhoto.path))
     #expect(!FileManager.default.fileExists(atPath: lockedThumb.path))
 
-    // 6. Bad argument count -> usage (1), prints nothing.
+    // 7. Bad argument count -> usage (1), prints nothing.
     let usageRes = try runCLI([inputPath.path])
     #expect(usageRes.status == ConvertFailure.usage.exitCode)
-    #expect(usageRes.stdout.isEmpty && usageRes.stderr.isEmpty)
+    assertSilent(usageRes, "usage error")
 }
 
 @Test func converts48MegapixelHEICWithBoundedMemory() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    // Generate a real 48 MP (8000 x 6000) synthetic HEIC with GPS & camera metadata.
     let width = 8000
     let height = 6000
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -755,7 +1076,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
             space: srgb,
             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         )!
-        // Draw a multi-band color pattern so HEVC encodes non-trivial tiles across 48 MP.
         let tileW = 400
         let tileH = 300
         for row in 0..<(height / tileH) {
@@ -776,11 +1096,10 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     let outThumb = dir.appendingPathComponent("out-48mp-thumb.jpg")
     let res = try runCLI([heicPath.path, outPhoto.path, outThumb.path])
     #expect(res.status == 0)
-    #expect(res.stdout.isEmpty && res.stderr.isEmpty)
+    assertSilent(res, "48MP HEIC conversion")
 
     let peakMB = Double(res.maxRSS) / (1024.0 * 1024.0)
     print(String(format: "48MP HEIC conversion peak RSS: %.1f MiB", peakMB))
-    // Keep memory usage bounded.
     #expect(peakMB < 512.0, "Peak RSS too high: \(peakMB) MiB")
 
     let photoData = try Data(contentsOf: outPhoto)
@@ -788,7 +1107,6 @@ private func runCLI(_ args: [String]) throws -> (status: Int32, stdout: Data, st
     assertCleanOutputJPEG(photoData, maxSide: 1920)
     assertCleanOutputJPEG(thumbData, maxSide: 480)
 
-    // Orientation 6 swaps 8000x6000 -> 1440x1920 photo, 360x480 thumb.
     let pDim = jpegDimensions(photoData)
     let tDim = jpegDimensions(thumbData)
     #expect(pDim.width == 1440 && pDim.height == 1920)

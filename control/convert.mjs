@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
-import { chmod, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
+import { constants, lstatSync, readdirSync, rmSync } from 'node:fs'
+import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isJpeg } from '../photos.mjs'
 
@@ -14,72 +14,103 @@ export const DEFAULT_MAX_QUEUE = 30
 
 export const EXIT_REASONS = Object.freeze({
   2: 'unsupported',
-  3: 'too_large',
+  3: 'too_many_pixels',
   4: 'damaged',
-  5: 'cannot_write'
+  5: 'cannot_write',
+  6: 'cannot_read',
+  7: 'result_too_big'
 })
 
 const JFIF_PREFIX = Buffer.from([0x4a, 0x46, 0x49, 0x46, 0x00]) // "JFIF\0"
-const ICC_PREFIX = Buffer.from([0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00]) // "ICC_PROFILE\0"
-const ADOBE_PREFIX = Buffer.from([0x41, 0x64, 0x6f, 0x62, 0x65]) // "Adobe"
+const CONV_DIR_RE = /^conv-(\d+)-[0-9a-f]+$/
+
+// Tracks active job directories owned by any live converter instance in this process.
+const activeJobDirs = new Set()
 
 function markerLabel(marker) {
   if (marker >= 0xe0 && marker <= 0xef) return `APP${marker - 0xe0}`
   if (marker === 0xfe) return 'COM'
+  if (marker === 0xcc) return 'DAC'
+  if (marker === 0xdc) return 'DNL'
+  if (marker === 0xde) return 'DHP'
+  if (marker === 0xdf) return 'EXP'
   return `0xFF${marker.toString(16).toUpperCase().padStart(2, '0')}`
 }
 
-function isAllowedMetadataSegment(marker, data, offset, length) {
-  // APP0: JFIF only, exact 16-byte header with zero thumbnail dimensions (no JFXX or embedded thumbnail).
-  if (marker === 0xe0) {
-    if (length !== 16) return false
-    const p = offset + 4
-    return data.subarray(p, p + 5).equals(JFIF_PREFIX) && data[p + 12] === 0 && data[p + 13] === 0
-  }
-  // APP2: ICC_PROFILE\0 only, with valid 1-based chunk index and total count.
-  if (marker === 0xe2) {
-    if (length <= 16) return false
-    const p = offset + 4
-    if (!data.subarray(p, p + 12).equals(ICC_PREFIX)) return false
-    const seq = data[p + 12]
-    const total = data[p + 13]
-    return seq >= 1 && total >= 1 && seq <= total
-  }
-  // APP14: Adobe only (exact 12-byte payload).
-  if (marker === 0xee) {
-    if (length !== 14) return false
-    const p = offset + 4
-    return data.subarray(p, p + 5).equals(ADOBE_PREFIX)
-  }
-  return false
+function validateJfifApp0(data, offset, length) {
+  if (length !== 16) return false
+  const p = offset + 4
+  if (!data.subarray(p, p + 5).equals(JFIF_PREFIX)) return false
+  const major = data[p + 5]
+  const minor = data[p + 6]
+  const units = data[p + 7]
+  const xDensity = data.readUInt16BE(p + 8)
+  const yDensity = data.readUInt16BE(p + 10)
+  const xThumb = data[p + 12]
+  const yThumb = data[p + 13]
+  return major === 1 && minor <= 2 && units <= 2 && xDensity >= 1 && yDensity >= 1 && xThumb === 0 && yThumb === 0
 }
 
-function isStructuralMarker(marker) {
-  return (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc8) ||
-    marker === 0xdb || marker === 0xdc || marker === 0xdd || marker === 0xde || marker === 0xdf
+function validateDqt(data, offset, segmentEnd) {
+  let pos = offset + 4
+  let tableCount = 0
+  while (pos < segmentEnd) {
+    const pqTq = data[pos]
+    const pq = pqTq >> 4
+    const tq = pqTq & 0x0f
+    if (pq > 1 || tq > 3) return false
+    const entryBytes = 1 + (pq === 0 ? 64 : 128)
+    if (pos + entryBytes > segmentEnd) return false
+    pos += entryBytes
+    tableCount++
+  }
+  return tableCount > 0 && pos === segmentEnd
+}
+
+function validateDht(data, offset, segmentEnd) {
+  let pos = offset + 4
+  let tableCount = 0
+  while (pos < segmentEnd) {
+    if (pos + 17 > segmentEnd) return false
+    const tcTh = data[pos]
+    const tc = tcTh >> 4
+    const th = tcTh & 0x0f
+    if (tc > 1 || th > 3) return false
+    let symbolCount = 0
+    for (let k = 1; k <= 16; k++) {
+      symbolCount += data[pos + k]
+    }
+    if (symbolCount > 256 || pos + 17 + symbolCount > segmentEnd) return false
+    pos += 17 + symbolCount
+    tableCount++
+  }
+  return tableCount > 0 && pos === segmentEnd
 }
 
 /**
- * Independently inspects a JPEG buffer for structural validity, pixel dimensions,
- * and disallowed metadata segments.
+ * Independently verifies converter output JPEGs against the exact segment set the
+ * converter writes: JFIF APP0 (exact 16-byte header, zero thumbnail), DQT, SOF0,
+ * DHT, DRI (exact 4-byte length), SOS + coded scan data, and EOI at the exact end
+ * of the buffer. Each allowed segment's length is checked against its contents.
  *
- * Allows only JFIF APP0 (without thumbnail), ICC_PROFILE APP2, Adobe APP14,
- * and standard JPEG coding/frame markers. Rejects APP1 (EXIF/XMP), APP13 (IPTC),
- * COM (comments), and any other APP/reserved metadata segments anywhere in the stream.
- *
- * Exported for both conversion verification (#50) and existing-photo import (#49).
+ * Refuses ICC (APP2), Adobe (APP14), DHP, EXP, DNL, DAC, comments (COM), every
+ * other APP segment, hidden trailing bytes inside segments, and any byte after EOI.
  */
-export function inspectJpeg(data) {
-  if (!isJpeg(data)) {
+export function inspectConverterJpeg(data) {
+  if (!Buffer.isBuffer(data) || data.length < 128 || data[0] !== 0xff || data[1] !== 0xd8 || !isJpeg(data)) {
     return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
   }
 
-  let end = data.length
-  while (end > 2 && data[end - 1] === 0) end--
-
+  const end = data.length
   let i = 2
   let width = 0
   let height = 0
+  let frame = null
+  let sawDqt = false
+  let sawDht = false
+  let sawJfif = false
+  let sawEoi = false
+  let scans = 0
   const disallowed = []
 
   while (i + 2 <= end) {
@@ -87,54 +118,172 @@ export function inspectJpeg(data) {
       return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
     }
     const marker = data[i + 1]
-    if (marker === 0xff) { i++; continue }
-    if (marker === 0xd9) break
-
+    // Converter output never emits extra 0xFF fill bytes between markers.
+    if (marker === 0xff) {
+      return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+    }
+    if (marker === 0xd9) {
+      // Nothing may appear after EOI (not even trailing zero bytes).
+      if (scans === 0 || i + 2 !== end) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      sawEoi = true
+      break
+    }
+    if (marker === 0x00 || marker === 0x01 || marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
+      return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+    }
+    if (i + 4 > end) {
+      return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+    }
     const length = data.readUInt16BE(i + 2)
     const segmentEnd = i + 2 + length
+    if (length < 2 || segmentEnd > end) {
+      return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+    }
 
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      height = data.readUInt16BE(i + 5)
-      width = data.readUInt16BE(i + 7)
+    if (marker === 0xe0) {
+      if (sawJfif || scans > 0 || !validateJfifApp0(data, i, length)) {
+        disallowed.push('APP0')
+      } else {
+        sawJfif = true
+      }
+      i = segmentEnd
+      continue
+    }
+
+    if (marker === 0xdb) {
+      if (!validateDqt(data, i, segmentEnd)) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      sawDqt = true
+      i = segmentEnd
+      continue
+    }
+
+    if (marker === 0xc4) {
+      if (!validateDht(data, i, segmentEnd)) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      sawDht = true
+      i = segmentEnd
+      continue
+    }
+
+    if (marker === 0xdd) {
+      // ImageIO emits DRI with exact length 4 (2 length bytes + 2-byte restart interval).
+      if (length !== 4) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      i = segmentEnd
+      continue
+    }
+
+    if (marker === 0xc0) {
+      if (frame !== null || length < 11) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      const precision = data[i + 4]
+      const h = data.readUInt16BE(i + 5)
+      const w = data.readUInt16BE(i + 7)
+      const components = data[i + 9]
+      if (precision !== 8 || h < 1 || w < 1 || (components !== 1 && components !== 3) || length !== 8 + 3 * components) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      const ids = new Set()
+      for (let c = 0; c < components; c++) {
+        const compOffset = i + 10 + 3 * c
+        ids.add(data[compOffset])
+        const sampling = data[compOffset + 1]
+        const hFactor = sampling >> 4
+        const vFactor = sampling & 0x0f
+        const quantId = data[compOffset + 2]
+        if (hFactor < 1 || hFactor > 4 || vFactor < 1 || vFactor > 4 || quantId > 3) {
+          return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+        }
+      }
+      if (ids.size !== components) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      frame = ids
+      width = w
+      height = h
+      i = segmentEnd
+      continue
     }
 
     if (marker === 0xda) {
+      if (!frame || !sawDqt || !sawDht) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      const count = data[i + 4]
+      if (count < 1 || count > 4 || count > frame.size || length !== 6 + 2 * count) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      const named = new Set()
+      for (let c = 0; c < count; c++) {
+        const id = data[i + 5 + 2 * c]
+        if (!frame.has(id)) {
+          return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+        }
+        named.add(id)
+        const tdTa = data[i + 6 + 2 * c]
+        if ((tdTa >> 4) > 3 || (tdTa & 0x0f) > 3) {
+          return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+        }
+      }
+      if (named.size !== count) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      const ss = data[i + 5 + 2 * count]
+      const se = data[i + 6 + 2 * count]
+      const ahAl = data[i + 7 + 2 * count]
+      if (ss !== 0 || se !== 63 || ahAl !== 0) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+
       let j = segmentEnd
+      let coded = 0
       while (j < end) {
-        if (data[j] !== 0xff) { j++; continue }
+        if (data[j] !== 0xff) { coded++; j++; continue }
+        if (j + 1 >= end) {
+          return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+        }
         const next = data[j + 1]
-        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { j += 2; continue }
+        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { coded++; j += 2; continue }
         if (next === 0xff) { j++; continue }
         break
       }
+      if (coded === 0 || j + 2 > end) {
+        return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
+      }
+      scans++
       i = j
       continue
     }
 
-    if (!isStructuralMarker(marker) && !isAllowedMetadataSegment(marker, data, i, length)) {
-      disallowed.push(markerLabel(marker))
-    }
-
+    // Any other marker (APP1..APP15 including ICC APP2 & Adobe APP14, COM, DHP, EXP, DNL, DAC, non-baseline SOF, etc.)
+    disallowed.push(markerLabel(marker))
     i = segmentEnd
   }
 
-  if (width < 1 || height < 1) {
+  if (!sawEoi || width < 1 || height < 1) {
     return { ok: false, clean: false, reason: 'invalid_jpeg', disallowed: [] }
   }
 
   if (disallowed.length > 0) {
-    return { ok: false, clean: false, reason: 'metadata', width, height, size: data.length, disallowed }
+    return { ok: false, clean: false, reason: 'disallowed_segment', width, height, size: data.length, disallowed }
   }
 
   return { ok: true, clean: true, width, height, size: data.length, disallowed: [] }
 }
 
 /**
- * Convenience predicate for photo import: returns true iff `data` is a valid JPEG
- * containing only allowed segments (JFIF APP0, ICC APP2, Adobe APP14, coding markers).
+ * Convenience predicate: returns true iff `data` is a valid converter output JPEG
+ * with only strict allowed segments and exact segment lengths.
  */
-export function hasOnlyAllowedMetadata(data) {
-  return inspectJpeg(data).ok
+export function isCleanConverterJpeg(data) {
+  return inspectConverterJpeg(data).ok
 }
 
 export function checkJpegOutput(data, {
@@ -145,12 +294,12 @@ export function checkJpegOutput(data, {
     return { ok: false, reason: 'invalid_output' }
   }
   if (data.length > maxBytes) {
-    return { ok: false, reason: 'too_large' }
+    return { ok: false, reason: 'result_too_big' }
   }
-  const info = inspectJpeg(data)
+  const info = inspectConverterJpeg(data)
   if (!info.ok) {
-    if (info.reason === 'metadata') {
-      return { ok: false, reason: 'metadata_present', disallowed: info.disallowed }
+    if (info.reason === 'disallowed_segment') {
+      return { ok: false, reason: 'disallowed_segment', disallowed: info.disallowed }
     }
     return { ok: false, reason: 'invalid_output' }
   }
@@ -160,44 +309,98 @@ export function checkJpegOutput(data, {
   return { ok: true, width: info.width, height: info.height, size: info.size }
 }
 
-async function copySafeInput(sourcePath, destPath, maxInputBytes) {
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err?.code === 'EPERM'
+  }
+}
+
+function cleanupStaleWorkDirs(workDir) {
+  let entries
+  try {
+    entries = readdirSync(workDir)
+  } catch {
+    return
+  }
+  for (const name of entries) {
+    const match = CONV_DIR_RE.exec(name)
+    if (!match) continue
+    const fullPath = join(workDir, name)
+    if (activeJobDirs.has(fullPath)) continue
+    let st
+    try {
+      st = lstatSync(fullPath)
+    } catch {
+      continue
+    }
+    if (!st.isDirectory()) continue
+    const ownerPid = Number(match[1])
+    if (ownerPid !== process.pid && isPidAlive(ownerPid)) continue
+    try {
+      rmSync(fullPath, { recursive: true, force: true })
+    } catch {
+      // Best-effort cleanup; if workDir is unwritable, convert() will report cannot_write.
+    }
+  }
+}
+
+async function copySafeInput(sourcePath, destPath, maxInputBytes, job) {
   if (typeof sourcePath !== 'string' || !sourcePath || sourcePath.includes('\0')) {
-    return { ok: false, reason: 'damaged' }
+    return { ok: false, reason: 'cannot_read' }
   }
   const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
   const writeFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
   let src
   let dst
   try {
-    src = await open(sourcePath, readFlags)
-    const st = await src.stat()
-    if (!st.isFile()) return { ok: false, reason: 'damaged' }
-    if (st.size === 0) return { ok: false, reason: 'damaged' }
-    if (st.size > maxInputBytes) return { ok: false, reason: 'too_large' }
+    try {
+      src = await open(sourcePath, readFlags)
+      const st = await src.stat()
+      if (!st.isFile()) return { ok: false, reason: 'cannot_read' }
+      if (st.size === 0) return { ok: false, reason: 'damaged' }
+      if (st.size > maxInputBytes) return { ok: false, reason: 'file_too_big' }
+    } catch {
+      return { ok: false, reason: 'cannot_read' }
+    }
 
-    dst = await open(destPath, writeFlags, 0o600)
-    await dst.chmod(0o600)
+    if (job.cancelled) return { ok: false, reason: 'closed' }
+
+    try {
+      dst = await open(destPath, writeFlags, 0o600)
+      await dst.chmod(0o600)
+    } catch {
+      return { ok: false, reason: 'cannot_write' }
+    }
 
     const chunk = Buffer.allocUnsafe(64 * 1024)
     let total = 0
     while (true) {
-      const { bytesRead } = await src.read(chunk, 0, chunk.length, null)
+      if (job.cancelled) return { ok: false, reason: 'closed' }
+      let bytesRead
+      try {
+        ({ bytesRead } = await src.read(chunk, 0, chunk.length, null))
+      } catch {
+        return { ok: false, reason: 'cannot_read' }
+      }
       if (bytesRead === 0) break
       total += bytesRead
-      if (total > maxInputBytes) return { ok: false, reason: 'too_large' }
+      if (total > maxInputBytes) return { ok: false, reason: 'file_too_big' }
       let written = 0
-      while (written < bytesRead) {
-        const res = await dst.write(chunk, written, bytesRead - written, null)
-        written += res.bytesWritten
+      try {
+        while (written < bytesRead) {
+          const res = await dst.write(chunk, written, bytesRead - written, null)
+          written += res.bytesWritten
+        }
+      } catch {
+        return { ok: false, reason: 'cannot_write' }
       }
     }
     if (total === 0) return { ok: false, reason: 'damaged' }
     return { ok: true }
-  } catch (err) {
-    if (err && (err.code === 'ELOOP' || err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'EACCES')) {
-      return { ok: false, reason: 'damaged' }
-    }
-    return { ok: false, reason: 'cannot_write' }
   } finally {
     await dst?.close().catch(() => {})
     await src?.close().catch(() => {})
@@ -217,7 +420,7 @@ async function readSafeOutput(filePath, maxBytes) {
       return { ok: false, reason: 'invalid_output' }
     }
     if (st.size > maxBytes) {
-      return { ok: false, reason: 'too_large' }
+      return { ok: false, reason: 'result_too_big' }
     }
     const buf = Buffer.alloc(st.size)
     let offset = 0
@@ -247,8 +450,13 @@ function hardKill(child) {
   }
 }
 
-function runTool(toolPath, args, timeoutMs) {
+function runTool(toolPath, args, timeoutMs, job) {
   return new Promise(resolve => {
+    if (job.cancelled) {
+      resolve({ ok: false, reason: 'closed' })
+      return
+    }
+
     let settled = false
     let timedOut = false
     let child
@@ -258,6 +466,7 @@ function runTool(toolPath, args, timeoutMs) {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      if (job.child === child) job.child = null
       resolve(result)
     }
 
@@ -273,16 +482,26 @@ function runTool(toolPath, args, timeoutMs) {
       return
     }
 
+    job.child = child
+
+    if (job.cancelled) {
+      hardKill(child)
+    }
+
     timer = setTimeout(() => {
       timedOut = true
       hardKill(child)
     }, timeoutMs)
 
     child.on('error', () => {
-      finish({ ok: false, reason: 'converter_failed' })
+      finish({ ok: false, reason: job.cancelled ? 'closed' : 'converter_failed' })
     })
 
     child.on('close', (code, signal) => {
+      if (job.cancelled) {
+        finish({ ok: false, reason: 'closed' })
+        return
+      }
       if (timedOut) {
         finish({ ok: false, reason: 'timeout' })
         return
@@ -323,26 +542,52 @@ export function createConverter({
     throw new RangeError('timeoutMs must be a positive number')
   }
 
+  cleanupStaleWorkDirs(workDir)
+
   let running = false
+  let closed = false
+  let activeJob = null
+  let closePromise = null
   const queue = []
 
-  async function executeJob(inputPath) {
+  async function executeJob(inputPath, job) {
     let jobDir
     try {
-      await mkdir(workDir, { recursive: true, mode: 0o700 })
-      jobDir = await mkdtemp(join(workDir, 'conv-'))
-      await chmod(jobDir, 0o700)
+      if (job.cancelled) return { ok: false, reason: 'closed' }
+
+      try {
+        await mkdir(workDir, { recursive: true, mode: 0o700 })
+      } catch {
+        return { ok: false, reason: 'cannot_write' }
+      }
+
+      if (job.cancelled) return { ok: false, reason: 'closed' }
 
       const tag = randomBytes(12).toString('hex')
+      const candidateDir = join(workDir, `conv-${process.pid}-${tag}`)
+      activeJobDirs.add(candidateDir)
+      try {
+        await mkdir(candidateDir, { mode: 0o700 })
+        await chmod(candidateDir, 0o700)
+        jobDir = candidateDir
+      } catch {
+        activeJobDirs.delete(candidateDir)
+        return { ok: false, reason: 'cannot_write' }
+      }
+
+      if (job.cancelled) return { ok: false, reason: 'closed' }
+
       const jobInput = join(jobDir, `in-${tag}`)
       const jobPhoto = join(jobDir, `photo-${tag}.jpg`)
       const jobThumb = join(jobDir, `thumb-${tag}.jpg`)
 
-      const staged = await copySafeInput(inputPath, jobInput, maxInputBytes)
+      const staged = await copySafeInput(inputPath, jobInput, maxInputBytes, job)
       if (!staged.ok) return staged
 
-      const run = await runTool(toolPath, [jobInput, jobPhoto, jobThumb], timeoutMs)
+      const run = await runTool(toolPath, [jobInput, jobPhoto, jobThumb], timeoutMs, job)
       if (!run.ok) return run
+
+      if (job.cancelled) return { ok: false, reason: 'closed' }
 
       const photoRead = await readSafeOutput(jobPhoto, maxPhotoBytes)
       if (!photoRead.ok) return photoRead
@@ -371,27 +616,42 @@ export function createConverter({
         thumbHeight: thumbCheck.height
       }
     } catch {
-      return { ok: false, reason: 'converter_failed' }
+      return { ok: false, reason: job.cancelled ? 'closed' : 'converter_failed' }
     } finally {
       if (jobDir) {
         await rm(jobDir, { recursive: true, force: true }).catch(() => {})
+        activeJobDirs.delete(jobDir)
       }
     }
   }
 
   function drain() {
-    if (running || queue.length === 0) return
+    if (closed || running || queue.length === 0) return
     running = true
     const item = queue.shift()
-    executeJob(item.inputPath)
-      .then(item.resolve, () => item.resolve({ ok: false, reason: 'converter_failed' }))
-      .finally(() => {
-        running = false
-        drain()
-      })
+    const job = { cancelled: false, child: null, done: null }
+    activeJob = job
+    job.done = (async () => {
+      let result
+      try {
+        result = await executeJob(item.inputPath, job)
+      } catch {
+        result = { ok: false, reason: job.cancelled ? 'closed' : 'converter_failed' }
+      }
+      if (job.cancelled) {
+        result = { ok: false, reason: 'closed' }
+      }
+      running = false
+      activeJob = null
+      drain()
+      item.resolve(result)
+    })()
   }
 
   function convert(inputPath) {
+    if (closed) {
+      return Promise.resolve({ ok: false, reason: 'closed' })
+    }
     if (running && queue.length >= maxQueue) {
       return Promise.resolve({ ok: false, reason: 'queue_full' })
     }
@@ -401,9 +661,29 @@ export function createConverter({
     })
   }
 
-  function stats() {
-    return { running, queued: queue.length, maxQueue }
+  function close() {
+    if (closePromise) return closePromise
+    closed = true
+    while (queue.length > 0) {
+      const waiting = queue.shift()
+      waiting.resolve({ ok: false, reason: 'closed' })
+    }
+    const job = activeJob
+    if (!job) {
+      closePromise = Promise.resolve()
+      return closePromise
+    }
+    job.cancelled = true
+    if (job.child) {
+      hardKill(job.child)
+    }
+    closePromise = job.done.then(() => {})
+    return closePromise
   }
 
-  return { convert, stats }
+  function stats() {
+    return { running, queued: queue.length, maxQueue, closed }
+  }
+
+  return { convert, close, stats }
 }
