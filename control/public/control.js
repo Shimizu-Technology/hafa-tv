@@ -835,7 +835,7 @@ function photos() {
   }
   photosView = view
   collection.hidden = full.hidden = true
-  const header = node('div', '', 'heading')
+  const header = node('div', '', 'heading photo-header')
   const actions = node('div', '', 'actions')
   actions.append(refreshButton, view.uploads.add)
   header.append(heading, actions)
