@@ -3378,52 +3378,64 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
   assert.equal(afterRemove.data.shown.length, 2)
   assert.equal(afterRemove.data.hidden.length, 1)
 
-  // Owner downgraded to member before reply sees no album data and is refused on /api/albums.
-  const downgradeConfig = photoConfiguration()
-  const [dp1] = await seedPhotos(downgradeConfig, { count: 1, owner })
-  const downControl = await startControl(downgradeConfig)
-  const df = client(downControl)
-  const da = (await df.post('/api/albums/create', { name: secretName }, owner.browser)).data.albums[0]
-  await df.post(`/api/albums/${da.id}/photos`, { add: [dp1.id], remove: [] }, owner.browser)
-  await downControl.close()
-  const downDb = new DatabaseSync(join(downgradeConfig.state, 'control.sqlite'))
-  t.after(() => downDb.close())
-  downDb.exec('PRAGMA foreign_keys = ON')
-  const downPhotos = photoStore(downDb, downgradeConfig, Date.now, () => {})
-  const { albumStore } = await import('./albums.mjs')
-  const downAlbums = albumStore(downDb, Date.now, downPhotos)
-  let role = 'owner'
-  const roleTest = await standalone(t, {
-    routes: controlRoutes,
-    store: {
-      identity: () => ({ id: owner.id, state: 'active', role, last_seen: Date.now() }),
-      listPhotos(identity) {
-        const result = downPhotos.listPhotos(identity)
-        if (identity.role !== 'owner') return result
-        const { choice, albums: albumList } = downAlbums.list()
-        const states = downAlbums.photoStates()
-        return {
-          ...result,
-          shown: result.shown.map(p => ({ ...p, ...states.get(p.id) })),
-          hidden: result.hidden.map(p => ({ ...p, ...states.get(p.id) })),
-          choice,
-          albums: albumList
-        }
-      },
-      listAlbums: () => downAlbums.list()
-    },
-    beforeReply() { role = 'member' }
+  // In-flight member /api/photos and removed owner /api/photos + /api/albums on the real server with beforeReply.
+  const liveConfig = photoConfiguration()
+  const [dp1, dp2] = await seedPhotos(liveConfig, { count: 2, owner, member })
+  let hold
+  const liveControl = await startControl(liveConfig, {
+    async beforeReply(path) {
+      if (hold && hold.paths.has(path)) {
+        hold.arrived.emit(path)
+        await hold.release.promise
+      }
+    }
   })
-  role = 'owner'
-  const downgradedPhotos = await roleTest.http('/api/photos')
-  assert.equal(downgradedPhotos.status, 200)
-  assert.equal(downgradedPhotos.text.includes(secretName), false)
-  assert.deepEqual(downgradedPhotos.data, {
-    shown: [{ id: dp1.id, state: 'shown', version: 1, added: dp1.added, inRotation: true, onTV: false }]
-  })
-  role = 'owner'
-  const downgradedAlbums = await roleTest.http('/api/albums')
-  assert.deepEqual([downgradedAlbums.status, downgradedAlbums.data], [403, { error: 'access-denied' }])
+  t.after(() => liveControl.close())
+  function pauseReply(paths) {
+    hold = { paths: new Set(paths), arrived: new EventEmitter(), release: Promise.withResolvers() }
+    const arrived = Promise.all(paths.map(path => once(hold.arrived, path)))
+    return { arrived, release: () => { hold.release.resolve(); hold = null } }
+  }
+  const lf = client(liveControl)
+  // Invite and approve a second owner so one owner can remove the other while requests are in flight.
+  const ownerInvite = await lf.post('/api/invites', { role: 'owner' }, owner.browser)
+  const owner2Cookie = (await lf.post('/api/join-cookie', {})).cookie
+  const owner2Join = await lf.post('/api/join', { secret: ownerInvite.data.secret, name: 'Second owner' }, owner2Cookie)
+  const owner2Waiting = (await lf.http('/api/devices', { cookie: owner.browser })).data.waiting
+    .find(item => item.code === owner2Join.data.code)
+  const owner2Id = (await lf.post('/api/joins/confirm', {
+    id: owner2Waiting.id, code: owner2Waiting.code, name: owner2Waiting.name
+  }, owner.browser)).data.id
+
+  // Member's in-flight GET /api/photos reflects an album choice made before reply without leaking album data.
+  const memberPaused = pauseReply(['/api/photos'])
+  const memberInFlight = lf.http('/api/photos', { cookie: member.browser })
+  await memberPaused.arrived
+  const da = (await lf.post('/api/albums/create', { name: secretName }, owner.browser)).data.albums[0]
+  await lf.post(`/api/albums/${da.id}/photos`, { add: [dp1.id], remove: [] }, owner.browser)
+  await lf.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [da.id] }, owner.browser)
+  memberPaused.release()
+  const memberReply = await memberInFlight
+  assert.equal(memberReply.status, 200)
+  assert.equal(memberReply.text.includes(secretName), false)
+  assert.equal(memberReply.text, JSON.stringify({
+    shown: [
+      { id: dp2.id, state: 'shown', version: 1, added: dp2.added, inRotation: false, onTV: false },
+      { id: dp1.id, state: 'shown', version: 1, added: dp1.added, inRotation: true, onTV: false }
+    ]
+  }))
+
+  // An owner removed before reply is refused on both /api/photos and /api/albums and receives no album data.
+  const ownerPaused = pauseReply(['/api/photos', '/api/albums'])
+  const removedOwnerPhotos = lf.http('/api/photos', { cookie: owner2Cookie })
+  const removedOwnerAlbums = lf.http('/api/albums', { cookie: owner2Cookie })
+  await ownerPaused.arrived
+  assert.equal((await lf.post('/api/devices/remove', { id: owner2Id }, owner.browser)).status, 200)
+  ownerPaused.release()
+  for (const reply of await Promise.all([removedOwnerPhotos, removedOwnerAlbums])) {
+    assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }])
+    assert.equal(reply.text.includes(secretName), false)
+  }
 
   // Without publishedDir, album reads and writes refuse with 503 photos-unavailable.
   const noPub = await fixture(t)
