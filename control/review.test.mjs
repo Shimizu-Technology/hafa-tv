@@ -165,6 +165,7 @@ async function createHarness(t, opts = {}) {
   let resolveReconcile = null
   let failPublishOnce = false
   let failTxOnce = null
+  let beforeTxOnce = null
 
   function startReconcile() {
     if (reconcilingPromise) return
@@ -187,6 +188,11 @@ async function createHarness(t, opts = {}) {
       const err = failTxOnce
       failTxOnce = null
       throw err
+    }
+    if (beforeTxOnce) {
+      const fn = beforeTxOnce
+      beforeTxOnce = null
+      fn()
     }
     db.exec('BEGIN IMMEDIATE')
     let result
@@ -324,6 +330,7 @@ async function createHarness(t, opts = {}) {
     finishReconcile,
     setFailPublishOnce() { failPublishOnce = true },
     setFailTxOnce(err) { failTxOnce = err },
+    setBeforeTxOnce(fn) { beforeTxOnce = fn },
     insertExistingPhoto,
     deleteExistingPhoto,
     getRow: id => db.prepare('SELECT * FROM review_items WHERE id = ?').get(id),
@@ -1519,6 +1526,32 @@ test('worker: kill and Undo at every step (1..5), long reconcile between 4 & 5 w
 
     assert.equal(h.getRow(trashed.id).state, 'gone')
     assert.equal(h.getRow(good.id).state, 'approved')
+    assert.equal(h.allPhotos().length, 1)
+  })
+
+  await t.test('Undo inside step 5 transaction boundary is caught by in-transaction version guard', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const p2 = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    let armed = false
+    let s1
+    s1 = h.openStore({
+      background: true,
+      checkpoint: async (name, info) => {
+        if (name === 'worker-step-5' && info.id === p1.id && !armed) {
+          armed = true
+          h.setBeforeTxOnce(() => s1.back(p1.id, info.version, 'owner-1'))
+        }
+      }
+    })
+    await s1.whenIdle()
+    s1.approve(p1.id, 1, 'owner-1')
+    await h.clock.advance(10)
+    s1.approve(p2.id, 1, 'owner-1')
+    await s1.whenIdle()
+
+    assert.equal(h.getRow(p1.id).state, 'waiting')
+    assert.equal(h.getRow(p2.id).state, 'approved')
     assert.equal(h.allPhotos().length, 1)
   })
 })
