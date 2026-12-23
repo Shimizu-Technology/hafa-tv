@@ -1,0 +1,143 @@
+# Install the control service
+
+`install-control.sh` installs the control server on the Mac that runs the TV service, moves the TV service onto its published photos, updates both, and goes back when something is wrong. This is the runbook. Read the script before you run it as root.
+
+## Rules
+
+- Host names, addresses and account IDs go in the private settings file, never in Git.
+- Run each step with `--dry-run` first. It prints every command that would change something and runs none. A few lines name a function in the script instead of a command.
+- Every step can be run again after a failure. It ends in the same place.
+- Before stopping the TV service, the installer prints the recovery commands (rerun the step, `rollback`, and the plain start command). If a step fails after stopping the TV service, it prints `rollback` and the start command again.
+- Nothing touches the TV service while someone may be watching. Turn the TV off or leave it on Hafa TV.
+- Nobody edits the old photo folder by hand between `stage` and the end of `switch`.
+
+## Check by hand first
+
+| Check | How |
+| --- | --- |
+| Two free IDs between 200 and 499 | `dscl . -list /Users UniqueID` and `dscl . -list /Groups PrimaryGroupID` don't show them |
+| Parent folders belong to root, nobody else can write to them, and they pass no access rules on | `ls -lde /usr/local /usr/local/lib /Library /Library/LaunchDaemons "/Library/Application Support" /private/var/db /private/var/log`. Numbered lines under a folder are access rules. Look for `inherit`. Homebrew and other installers sometimes give `/usr/local/lib` to an ordinary account, and the script then refuses |
+| Who can replace Node | `ls -l /opt/homebrew/bin/node`. Both services run whatever is there |
+| The start command is written down somewhere other than this Mac | `sudo launchctl bootstrap system /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist` |
+| No certificate renewal is due today | `openssl x509 -in CERTIFICATE -noout -enddate` for the TV's certificate shows more than 31 days left |
+| How long the TV service takes to stop. The script waits 45 seconds | With the TV off, run `sudo launchctl bootout system/com.shimizu.hafa-tv-home`, count until `sudo launchctl print system/com.shimizu.hafa-tv-home` finds nothing, then run the start command |
+| Node runs as the control account. Do this after the `account` step | `cd / && sudo -u _hafacontrol /opt/homebrew/bin/node -e "require('node:sqlite'); console.log('ok')"` |
+
+## Prepare a release
+
+Root installs only from a folder that root alone can change. Build as yourself in a clean checkout of the reviewed commit, then make a root-owned copy:
+
+```sh
+swift build --package-path MacPairing -c release --product hafa-tv-home
+swift build --package-path MacPairing -c release --product hafa-photo-convert
+release=/usr/local/src/hafa-tv-$(git rev-parse --short HEAD)
+sudo install -d -o root -g wheel -m 755 /usr/local/src "$release" "$release/bin"
+git -c tar.umask=022 archive HEAD | sudo tar -x --no-same-owner -C "$release"
+sudo install -o root -g wheel -m 755 MacPairing/.build/release/hafa-tv-home MacPairing/.build/release/hafa-photo-convert "$release/bin/"
+installer="$release/control/deploy/install-control.sh"
+```
+
+Then write the private settings:
+
+```sh
+sudo install -d -o root -g wheel -m 700 /private/var/db/hafa-control-install
+sudo install -o root -g wheel -m 600 "$release/control/deploy/config.example" /private/var/db/hafa-control-install/config
+sudo nano /private/var/db/hafa-control-install/config
+sudo nano /private/var/db/hafa-control-install/expected-hidden
+```
+
+`expected-hidden` lists every photo that must stay hidden, one file name per line. Write it from what you know, not from the hidden folder, because its job is to notice when that folder is missing a photo. If a listed photo is gone for good, put its name in `accepted-missing-hidden` in the same place too.
+
+## Steps, in order
+
+Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP`. A step that worked ends with `OK: STEP`.
+
+| Step | What it does | If it doesn't work |
+| --- | --- | --- |
+| `account` | Creates the hidden `_hafacontrol` account, with no shell or password, and the `_hafashare` group holding it and `agent` | It refuses a taken ID, and an existing account with other settings. Fix those by hand |
+| `folders` | Creates the service's folders and its log file | It names the link, owner or mode that's wrong |
+| `code` | Installs the control server and the photo converter | Prepare the release again if a file is missing |
+| `private` | Starts the control server with no network listener, and waits for it to answer | `sudo tail -20 /private/var/log/hafa-control.log` says why |
+| `verify` | Checks accounts, owners and modes, and that neither service can read the other's private data | It names what's wrong. `account` and `folders` repair their own part |
+| `stage` | Copies the shown and hidden photos to a temporary folder, imports them, checks the report and the published set, and removes the copy | The TV hasn't changed. Fix the photo or list it names and run it again |
+| `switch` | Stops the TV service, renames its photo folder to `photos-archive`, installs the new version and waits until it's listening | Run the printed start command, or `rollback` |
+| `rollback` | Rehearse it now. The TV should show Hafa TV with no photos | See "Go back" |
+| `switch` | Again, to go forward. The photos were already handed over, so it doesn't check them again | As above |
+| `network` | Opens the control page on the home network and waits for a trusted answer on port 8755 | It needs the control certificate. See below |
+
+`stage`, `switch` and `update` also repeat what `verify` checks.
+
+**The control certificate.** Install the current `MacPairing/deploy/dns-cert-keeper.sh` and add `HAFA_CONTROL_HOST` to the keeper's private settings after `folders`. On its next run its log says `control: installed combined certificate`.
+
+**The first owner.** After `network`:
+
+```sh
+cd /
+control() { sudo -u _hafacontrol env "HAFA_CONTROL_STATE=/Library/Application Support/HafaControl" /opt/homebrew/bin/node /usr/local/lib/hafa-control/control/cli.mjs "$@"; }
+control first-owner     # open the link on the owner's device and tap "Ask to join"
+control confirm CODE    # after comparing the code on that device
+```
+
+## Update both services
+
+Prepare the new release, then run `update` from it. It installs the TV service first, waits until it's listening, then installs the control server in the mode it was in. It keeps the version it replaced for `rollback`. If an update fails, you can fix the release and run `update` again. The version to go back to stays the last one that worked.
+
+## Go back
+
+`rollback` undoes the last `switch` or `update`. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
+
+- After `switch`, the TV service from before the control page comes back. Its photo folder is empty, so it shows no photos.
+- After `update`, both services return to the version before it. The TV shows the published photos, without anything hidden since.
+- If the step was stopped before it replaced anything, the version in place starts again.
+
+The old photo folder is always left empty. Anything found in it is set aside in a dated `photos-archive-…` folder beside it.
+
+After a power cut in the middle of a step, run `rollback`. It first repairs a version that was only half replaced and brings the service back.
+
+### Get the old version back with its old photos
+
+Use this only for the first `switch`, and only if nobody has hidden or deleted a photo since (otherwise a hidden photo could appear on the TV again). It brings back exactly what the old version showed, including a photo that `stage` kept hidden because it was in both folders. Each line runs only if the one before it worked:
+
+```sh
+sudo "$installer" rollback &&
+photos=$(sudo sed -n 's/^SHOWN_DIR=//p' /private/var/db/hafa-control-install/config) &&
+sudo -u agent rmdir "$photos" &&
+sudo -u agent mv "$photos-archive" "$photos" &&
+sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home
+```
+
+After a minute, check that `sudo -u agent /Users/agent/.local/lib/hafa-tv-home/hafa-tv-home status` prints `host=listening`, then press Home on the TV remote and check that Hafa TV opens with the old photos. If `rmdir` or `mv` failed, the TV service is running without photos. Look at both folders before trying again. A later `stage` and `switch` still work from this state.
+
+## When the photos don't match
+
+**Photos changed after stage.** `switch` checks that the photos still match `stage` before it stops the TV service, and again before and after it moves them to the archive. If it stopped at the first check, the TV hasn't changed. If it stopped later, run `rollback`. Either way, if photos were taken out or moved to the hidden folder, start the library over as described below, because `stage` only adds photos and would leave the removed ones in it. Then run `stage` and `switch`. `stage` reads from the archive when the photos are already there.
+
+**The library no longer matches.** `stage` stops when the control server already shows a photo that's now in the hidden folder (`already-shown`), or has photos you've since removed. Before the first `switch` nobody has used the library, so start it over:
+
+```sh
+sudo launchctl bootout system/com.shimizu.hafa-control
+sudo mv "/Library/Application Support/HafaControl" "/Library/Application Support/HafaControl-$(date +%Y%m%d-%H%M%S)"
+sudo -u _hafacontrol find "/Library/Application Support/HafaTVShared/published" -mindepth 1 -delete
+```
+
+Then run `folders`, `private` and `stage`. Never do this after the first `switch`. From then on that folder holds the only record of what's hidden and who may use the page.
+
+## Before calling it done
+
+1. The control page opens over trusted HTTPS at its own address on the home network, and not from outside it.
+2. Both services come back after a restart of the Mac. With the control server stopped, the TV keeps its last photos and its tiles work.
+3. An invited phone joins. Hiding the photo marked On TV now removes it within 10 seconds, also during a fade, and it doesn't return. Restoring works. Three uploads reach the TV.
+4. With the published photos unavailable, the TV clears its backdrop and every tile still works.
+5. **Sleep and wake.** While a photo is on the TV, turn the TV off, hide that photo, turn the TV on and film the first seconds. If the hidden photo appears, stop here. The TV service must send a fresh page at power-on before photos are allowed.
+6. Only after all of that, delete `photos-archive` and `hafa-tv-home.previous`.
+
+## Uninstall
+
+There's no script for this. In order:
+
+1. Get the TV service off the published photos. If the last change was `switch`, run `rollback`. Otherwise stop the TV service, remove `publishedDir`, `publishedOwner`, `sharedGroup` and `statusDir` from its `config.json`, and start it. Its status should say `host=listening`.
+2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record.
+3. `sudo launchctl bootout system/com.shimizu.hafa-control`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-control.plist`.
+4. Delete `/usr/local/lib/hafa-control` and anything beside it that starts with that name, `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-control-install` and `/private/var/log/hafa-control.log`.
+5. `sudo dscl . -delete /Users/_hafacontrol` and `sudo dscl . -delete /Groups/_hafashare`.
+6. `/Library/Application Support/HafaControl` holds the photo database and the prepared photos, and there's no other copy. Leave it unless you've decided to delete them.
