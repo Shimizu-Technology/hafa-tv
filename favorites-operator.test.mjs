@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,9 +57,9 @@ function listener(calls, name) {
   return server
 }
 
-// The Mac side of the shared pipe: N frames for the paired driver, O frames for the operator.
+  // The Mac side of the shared pipe: N frames for the paired driver, O frames for the operator.
 async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
-  launch = () => 'accepted', afterLaunch = null } = {}) {
+  launch = () => 'accepted', afterLaunch = null, currentHandler = null, useDefaultJournal = false } = {}) {
   const dir = await scratch(t)
   const calls = [], lines = [], native = []
   let time = 0, tick = null, handler = null, store = null, current = runtime[0], exit = null
@@ -80,6 +81,10 @@ async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, r
       assert.equal(frame[0], 'N')
       native.push(body)
       if (body.op === 'current') {
+        if (currentHandler) {
+          currentHandler(body, reply)
+          continue
+        }
         if (afterLaunch?.length && native.some(message => message.op === 'launch')) current = afterLaunch.shift()
         reply({ op: 'currentResult', seq: body.seq, generation: body.generation, status: 'app',
           appId: current.appId, namespace: current.namespace, ended: false })
@@ -97,15 +102,18 @@ async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, r
     input.write('N' + JSON.stringify({ op: 'ready', generation: 1, binding: readyBinding, firmware: 'synthetic-fw',
       runtime, services: readyServices }) + '\n')
   }
-  const operator = favoritesOperator({
+  const options = {
     env: environment(dir, env), input, output, unattended, readTLS: () => ({}), now: () => time, handshakeTimeoutMs: 1000,
     schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
-    openJournal: binding => { calls.push('journal'); return store = supervisedJournal(dir, binding) },
     fetchVersion: () => { calls.push('version'); return APPROVED_VERSION },
     quickConnectEnabled: () => true,
     createFrontend: () => { calls.push('frontend'); return frontend },
     createLauncher(tls, serve) { calls.push('launcher'); handler = serve; return launcher }
-  })
+  }
+  if (!useDefaultJournal) {
+    options.openJournal = binding => { calls.push('journal'); return store = supervisedJournal(dir, binding) }
+  }
+  const operator = favoritesOperator(options)
   operator.done.then(code => { exit = code })
   t.after(() => { if (exit === null) input.end() })
 
@@ -130,7 +138,7 @@ async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, r
   }
   const last = () => lines.at(-1)
   return {
-    calls, lines, native, input, http, origin, frontend, unattended,
+    dir, calls, lines, native, input, http, origin, frontend, unattended,
     get exit() { return exit },
     get store() { return store },
     now: () => time,
@@ -267,12 +275,13 @@ test('unattended Jellyfin needs a fresh TV index response and private runtime ve
   index(LOCAL).emit('finish')
   index(TV, 502).emit('finish')
   f.advance(100)
-  assert.equal(f.last().state, 'active')
-  assert.equal((await f.send('confirmJellyfin')).state, 'active')
+  assert.equal(f.last().state, 'waiting')
+  assert.equal((await f.send('confirmJellyfin')).state, 'waiting')
   index(TV).emit('finish')
   f.advance(100)
   assert.equal(f.last().state, 'confirmingJellyfin')
   assert.equal((await f.send('confirmJellyfin')).state, 'confirmedJellyfin')
+  assert(f.native.some(m => m.op === 'current'))
   assert(!f.native.some(m => m.op === 'launch'))
   await f.send('stop')
   await until(() => f.exit !== null)
@@ -387,6 +396,80 @@ test('private icons enhance the unattended row only after a grant and successful
   assert.equal(page.focused, 'Jellyfin')
   page.hide()
   assert(page.images.every(i => !i.src))
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('unattended child uses an in-memory journal and creates no disk journal files', async t => {
+  const f = await fixture(t, { unattended: true, useDefaultJournal: true })
+  await f.started()
+  assert.equal(f.last().state, 'idle')
+  const page = await activate(f)
+  page.press('ArrowRight')
+  page.press()
+  await until(() => f.native.some(m => m.op === 'launch'))
+  for (let i = 0; i < 200 && f.last().state !== 'nativeVerified'; i++) {
+    f.advance(20)
+    await settle()
+  }
+  assert.equal(f.last().state, 'nativeVerified')
+  assert.equal(existsSync(join(f.dir, 'Library')), false)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+  assert.equal(f.exit, 0)
+  assert.equal(existsSync(join(f.dir, 'Library')), false)
+})
+
+test('refused unattended Jellyfin reading shows exact unconfirmed message and reports waiting while reading', async t => {
+  let pendingRead = null
+  const f = await fixture(t, {
+    unattended: true,
+    useDefaultJournal: true,
+    currentHandler(body, reply) {
+      pendingRead = { body, reply }
+    }
+  })
+  await f.started()
+  const page = await activate(f)
+  page.press()
+  await until(() => pendingRead !== null)
+  // Open Jellyfin attempt without a session reports waiting, never active.
+  f.advance(0)
+  assert.equal(f.last().state, 'waiting')
+  assert.equal(page.navigation.length, 0)
+
+  // Gate busy / wrong screen fails the reading -> page shows exact refused Jellyfin message.
+  const first = pendingRead
+  pendingRead = null
+  first.reply({ op: 'currentResult', seq: first.body.seq, generation: first.body.generation, status: 'failed', ended: false })
+  await until(() => page.status === 'Jellyfin choice unconfirmed. Press Home to return.')
+  assert.equal(page.navigation.length, 0)
+  assert(!f.native.some(m => m.op === 'launch'))
+  f.advance(0)
+  assert.equal(f.last().state, 'ended')
+
+  // Reading arrives after 3 s -> child refuses to release Jellyfin reply.
+  assert.equal((await f.send('relaunch')).state, 'launchPending')
+  assert.equal((await f.send('launchAccepted')).state, 'waiting')
+  const page2 = await vmGrid(f)
+  await until(() => page2.comparing)
+  assert.equal(f.last().state, 'comparing')
+  assert.equal((await f.send('match')).state, 'matchSaved')
+  const count = page2.replies.length
+  page2.advance(100)
+  await until(() => page2.replies.length >= count + 2)
+  assert.equal(f.last().state, 'active')
+
+  page2.press()
+  await until(() => pendingRead !== null)
+  f.elapse(3000)
+  const second = pendingRead
+  pendingRead = null
+  second.reply({ op: 'currentResult', seq: second.body.seq, generation: second.body.generation, status: 'app',
+    appId: runtime[0].appId, namespace: runtime[0].namespace, ended: false })
+  await until(() => page2.status === 'Jellyfin choice unconfirmed. Press Home to return.')
+  assert.equal(page2.navigation.length, 0)
+
   await f.send('stop')
   await until(() => f.exit !== null)
 })
