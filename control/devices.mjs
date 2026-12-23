@@ -7,9 +7,10 @@ export const hash = value => createHash('sha256').update(value).digest('hex')
 export const isRole = value => value === 'owner' || value === 'member'
 
 export class ControlError extends Error {
-  constructor(status, code) {
+  constructor(status, code, details = {}) {
     super(code)
     this.status = status
+    this.details = details
   }
 }
 

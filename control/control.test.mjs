@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, before, after } from 'node:test'
-import { deviceStore, hash, token } from './devices.mjs'
+import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
@@ -470,7 +470,7 @@ async function standalone(t, options = {}) {
       key: readFileSync(join(tlsDirectory, 'key.pem'))
     },
     getOrigin: () => origin, sockets, allowedPeer: () => true, now: Date.now,
-    transaction: job => job(), report: () => {}, ...options
+    store: syntheticOwner, transaction: job => job(), report: () => {}, ...options
   })
   t.after(async () => {
     const done = new Promise(resolve => server.close(resolve))
@@ -1230,6 +1230,125 @@ test('shutdown promptly aborts raw receive, idle receive and processing', { time
   }
 })
 
+test('a client that stops reading is dropped while a slow upload outlasts the idle timer', { timeout: 8000 }, async t => {
+  const upload = rawUpload(async (chunks, _onCleanup, signal) => {
+    for await (const _ of chunks) { /* consume */ }
+    await delay(900, undefined, { signal })
+  })
+  const f = await standalone(t, {
+    socketIdle: 200, store: syntheticOwner, routes: new Map([
+      ['/upload', upload],
+      ['/image', syntheticRoute({
+        method: 'GET', type: 'image/jpeg', visible: () => true, handler: () => Buffer.alloc(30_000_000)
+      })]
+    ])
+  })
+  const slow = openUpload(f)
+  slow.req.end('ab')
+  assert.equal((await slow.result).status, 200)
+  slow.req.destroy()
+
+  const socket = connectTLS({ host: '127.0.0.1', port: f.port, rejectUnauthorized: false })
+  t.after(() => socket.destroy())
+  socket.on('error', () => {})
+  await once(socket, 'secureConnect')
+  socket.pause()
+  socket.write('GET /image HTTP/1.1\r\nHost: ' + new URL(f.origin).host + '\r\n\r\n')
+  await delay(100)
+  assert.ok(f.sockets.size > 0, 'the response is still waiting for the client')
+  for (let i = 0; i < 40 && f.sockets.size; i++) await delay(100)
+  assert.equal(f.sockets.size, 0)
+})
+
+test('closing the connection aborts every pipelined upload', { timeout: 5000 }, async t => {
+  const bothStarted = Promise.withResolvers()
+  const bothCleaned = Promise.withResolvers()
+  let started = 0
+  let cleaned = 0
+  const upload = rawUpload(async (chunks, onCleanup, signal) => {
+    onCleanup(() => { if (++cleaned === 2) bothCleaned.resolve() })
+    for await (const _ of chunks) { /* consume */ }
+    if (++started === 2) bothStarted.resolve()
+    await delay(30_000, undefined, { signal })
+  })
+  const f = await standalone(t, { store: syntheticOwner, routes: new Map([['/upload', upload]]) })
+  const socket = connectTLS({ host: '127.0.0.1', port: f.port, rejectUnauthorized: false })
+  await once(socket, 'secureConnect')
+  socket.write(('PUT /upload HTTP/1.1\r\nHost: ' + new URL(f.origin).host + '\r\nOrigin: ' + f.origin +
+    '\r\nContent-Type: application/octet-stream\r\nContent-Length: 1\r\n\r\na').repeat(2))
+  await bothStarted.promise
+  socket.destroy()
+  await bothCleaned.promise
+})
+
+test('a write to one item checks visibility in the transaction and can delete the item', async t => {
+  const items = new Map([['aa', true], ['bb', false]])
+  const ran = []
+  const f = await standalone(t, {
+    store: syntheticOwner, routes: new Map([['/items/:id/delete', syntheticRoute({
+      param: /^[a-z]{2}$/, visible: ({ id }) => items.get(id) === true,
+      handler({ id }) {
+        ran.push(id)
+        items.delete(id)
+        return { deleted: true }
+      }
+    })]])
+  })
+  const remove = id => f.http('/items/' + id + '/delete', { method: 'PATCH', headers: { Origin: f.origin } })
+  const hidden = await remove('bb')
+  const unknown = await remove('cc')
+  assert.deepEqual([hidden.status, hidden.data], [404, { error: 'not-found' }])
+  assert.deepEqual([unknown.status, unknown.data], [404, { error: 'not-found' }])
+  assert.deepEqual(ran, [])
+  const deleted = await remove('aa')
+  assert.deepEqual([deleted.status, deleted.data], [200, { deleted: true }])
+  assert.equal((await remove('aa')).status, 404)
+  assert.deepEqual(ran, ['aa'])
+})
+
+test('a conflict can carry the current state', async t => {
+  const f = await standalone(t, {
+    store: syntheticOwner, routes: new Map([['/change', syntheticRoute({
+      handler() { throw new ControlError(409, 'changed', { current: { version: 2 }, error: 'ignored' }) }
+    })]])
+  })
+  const reply = await f.http('/change', { method: 'PATCH', headers: { Origin: f.origin } })
+  assert.deepEqual([reply.status, reply.data], [409, { error: 'changed', current: { version: 2 } }])
+})
+
+test('an upload reader knows the sender and an early refusal waits for the body', async t => {
+  let sender
+  let received = false
+  const upload = rawUpload(async (_chunks, _onCleanup, _signal, identity) => {
+    sender = identity.id
+    throw new ControlError(409, 'busy')
+  })
+  const f = await standalone(t, { store: syntheticOwner, routes: new Map([['/upload', upload]]) })
+  const call = openUpload(f)
+  void call.result.then(() => { received = true })
+  call.req.write('first')
+  await delay(150)
+  assert.equal(sender, 'example-owner')
+  assert.equal(received, false)
+  call.req.end('last')
+  const reply = await call.result
+  assert.deepEqual([reply.status, reply.data], [409, { error: 'busy' }])
+  assert.notEqual(reply.headers.connection, 'close')
+})
+
+test('read handlers cannot be asynchronous', async t => {
+  let asyncRan = false
+  const f = await standalone(t, {
+    store: syntheticOwner, routes: new Map([
+      ['/async', syntheticRoute({ method: 'GET', async handler() { asyncRan = true; return {} } })],
+      ['/promise', syntheticRoute({ method: 'GET', handler: () => Promise.resolve({}) })]
+    ])
+  })
+  assert.equal((await f.http('/async')).status, 500)
+  assert.equal((await f.http('/promise')).status, 500)
+  assert.equal(asyncRan, false)
+})
+
 test('a promise returned by a write aborts the transaction', async t => {
   let asyncInvoked = false
   const late = Promise.withResolvers()
@@ -1251,7 +1370,7 @@ test('a promise returned by a write aborts the transaction', async t => {
       method: 'PATCH', cookie: owner.browser, headers: { Origin: f.control.origin }
     })).status, 500)
   }
-  assert.equal(await late.promise, 'write-outside-transaction')
+  assert.equal(await late.promise, 'store-used-after-handler')
   assert.equal((await f.http('/api/session', { cookie: owner.browser })).data.name, 'Test owner')
   assert.equal(asyncInvoked, false)
 })

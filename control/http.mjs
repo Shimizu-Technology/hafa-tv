@@ -181,14 +181,21 @@ async function* bodyChunks(req, limit, progress) {
   }
 }
 
-async function readBody(req, rule, onCleanup, signal) {
+async function readBody(req, rule, onCleanup, signal, identity) {
   if (rule.kind === 'none') return null
   const progress = { exceeded: false }
   const chunks = bodyChunks(req, rule.size, progress)
   if (rule.kind === 'raw') {
     // Keep ownership of the iterator so returning early from a reader cannot bypass the ceiling.
     const stream = { [Symbol.asyncIterator]: () => ({ next: () => chunks.next() }) }
-    const result = await rule.read(stream, onCleanup, signal)
+    let result
+    try { result = await rule.read(stream, onCleanup, signal, identity) } catch (error) {
+      // Browsers can miss an answer sent while they are still uploading.
+      if (error instanceof ControlError) {
+        try { for await (const _ of chunks) { /* discard */ } } catch { /* keep the reader's reason */ }
+      }
+      throw error
+    }
     signal.throwIfAborted()
     for await (const _ of chunks) { /* drain and validate the remainder */ }
     if (progress.exceeded) throw new ControlError(413, 'body-too-large')
@@ -206,7 +213,7 @@ async function readBody(req, rule, onCleanup, signal) {
   throw new ControlError(400, 'invalid-json')
 }
 
-function requestBudget(req, response, rule, timeout) {
+function requestBudget(req, rule, timeout) {
   const controller = new AbortController()
   const { signal } = controller
   const expire = () => controller.abort(new ControlError(408, 'request-timeout'))
@@ -230,7 +237,8 @@ function requestBudget(req, response, rule, timeout) {
     req.once('end', progress)
     progress()
   }
-  response.once('close', expire)
+  // A queued pipelined response emits no close event, so follow the connection.
+  req.socket.once('close', expire)
   return {
     signal,
     async wait(pending) {
@@ -247,7 +255,7 @@ function requestBudget(req, response, rule, timeout) {
       clearTimeout(idle)
       req.off('readable', progress)
       req.off('end', progress)
-      response.off('close', expire)
+      req.socket.off('close', expire)
     }
   }
 }
@@ -274,15 +282,15 @@ function rateLimits(now) {
   }
 }
 
-function runWrite(handler, context) {
-  if (types.isAsyncFunction(handler)) throw Error('invalid-write-handler')
+function runHandler(handler, context) {
+  if (types.isAsyncFunction(handler)) throw Error('invalid-handler')
   let running = true
   const store = new Proxy(context.store, {
     get(target, key) {
       const value = Reflect.get(target, key)
       if (typeof value !== 'function') return value
       return (...args) => {
-        if (!running) throw Error('write-outside-transaction')
+        if (!running) throw Error('store-used-after-handler')
         return Reflect.apply(value, target, args)
       }
     }
@@ -291,7 +299,7 @@ function runWrite(handler, context) {
     const result = handler({ ...context, store })
     if (typeof result?.then === 'function') {
       if (types.isPromise(result)) Promise.prototype.then.call(result, undefined, () => {})
-      throw Error('invalid-write-result')
+      throw Error('invalid-handler-result')
     }
     return result
   } finally {
@@ -301,7 +309,7 @@ function runWrite(handler, context) {
 
 export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
-  routes = controlRoutes, sockets = new Set(), timeout = requestDeadline
+  routes = controlRoutes, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
   const limits = rateLimits(now)
@@ -322,7 +330,7 @@ export function controlHTTP({
     }
     if (req.method !== 'GET' && req.headers.origin !== origin.origin) throw new ControlError(403, 'origin-denied')
     checkBody(req, route.body)
-    return { route, session, id }
+    return { route, session, id, identity }
   }
 
   function checkVisibility(route, context) {
@@ -359,7 +367,7 @@ export function controlHTTP({
       }
       const context = { identity, session, data, store, id }
       checkVisibility(route, context)
-      const result = runWrite(route.handler, context)
+      const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
       return { result, selfRemoval: route.allowSelfRemoval && identity.id === data?.id }
     })
@@ -375,13 +383,13 @@ export function controlHTTP({
     }
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
-      const { route, session, id } = gate(req)
-      budget = requestBudget(req, response, route.body, timeout)
+      const { route, session, id, identity: sender } = gate(req)
+      budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
         if (budget.signal.aborted) void dispose(job)
         else cleanup.push(job)
-      }, budget.signal))
+      }, budget.signal, sender))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       const result = req.method !== 'GET' ? mutate(req, route, session, data, id) : null
@@ -407,8 +415,9 @@ export function controlHTTP({
       }
       // Both reads and serialization are synchronous after this check.
       const context = { identity, session, store, data, id }
-      if (id !== undefined) checkVisibility(route, context)
-      let payload = result ? result.result : route.handler(context)
+      // A write checked this inside its transaction and may have deleted the item since.
+      if (id !== undefined && !result) checkVisibility(route, context)
+      let payload = result ? result.result : runHandler(route.handler, context)
       if (req.url === '/api/join') payload = identity
       if (id === undefined) checkVisibility(route, { ...context, payload })
       if (!route.public && session.token && (identity.state === 'active' || identity.state === 'waiting' ||
@@ -423,7 +432,7 @@ export function controlHTTP({
       const status = known ? error.status : 500
       if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       response.writeHead(status, { 'Content-Type': json })
-      response.end(JSON.stringify({ error: known ? error.message : 'try-again' }),
+      response.end(JSON.stringify(known ? { ...error.details, error: error.message } : { error: 'try-again' }),
         status === 400 ? () => req.socket.destroy() : undefined)
     } finally {
       budget?.clear()
@@ -455,7 +464,7 @@ export function controlHTTP({
       else peers.delete(peer)
     })
   })
-  server.setTimeout(requestDeadline, socket => {
+  server.setTimeout(socketIdle, socket => {
     if (!pending.has(socket)) socket.destroy()
   })
   server.on('checkContinue', (req, response) => void handle(req, response, true))

@@ -19,7 +19,7 @@ Run these commands as the control service account on the same host, with `HAFA_C
 2. Compare the code on that device, then run `node control/cli.mjs confirm CODE` on the host.
 3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
 
-Run the control tests with `node --test control/control.test.mjs`. They start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
 
 ## Startup permissions
 
