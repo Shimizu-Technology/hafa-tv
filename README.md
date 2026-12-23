@@ -344,6 +344,10 @@ Remove the temporary PIN file afterward. Never put digits on the command line.
    Two readings must agree. Home must have a distinct app identifier outside
    the launcher runtime and recorded favorites. If it is missing or ambiguous,
    takeover stays disabled. Never substitute an ID from another model.
+   The watcher matches Home by app ID and namespace only. On the V655-G9,
+   Vizio Home reports a local page address after the Home key and a bundle
+   descriptor after power-on, so the MESSAGE can't identify it. Recording
+   guarantees no launcher runtime or favorite shares that slot.
 3. Run the printed install and bootstrap commands as an administrator. For a
    foreground check before loading, run `"$home" run` and stop with Ctrl-C.
    The daemon, recorder and pairing command share an exclusive lock.

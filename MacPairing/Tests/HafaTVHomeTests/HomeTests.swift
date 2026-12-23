@@ -119,7 +119,7 @@ import HafaTVOperator
     }
 }
 
-@Test func onlyExactLauncherCanMatchAndHomeMessageIsNotAWildcard() throws {
+@Test func onlyExactLauncherCanMatchAndHomeIsRecognizedBySlot() throws {
     let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 1, count: 32))
     let runtime = try VizioAppIdentifier(appID: "17", namespace: 4)
     let registry = try VerifiedNativeAppRegistry(target: target, firmware: "syn", runtime: [runtime], mappings: [:])
@@ -135,13 +135,28 @@ import HafaTVOperator
     #expect(try screen(app(first, id: "17")).canMatchLauncher)
     #expect(try !screen(app(other, id: "17")).canMatchLauncher)
     let plain = try app(nil), addressed = try app(first)
+    // Home's MESSAGE differs between the Home key and power-on, so only the slot counts.
     #expect(screen(plain, plain) == .home)
     #expect(screen(addressed, addressed) == .home)
-    #expect(screen(addressed, plain) == .unknown)
-    #expect(screen(plain, addressed) == .unknown)
-    #expect(try screen(app(other), addressed) == .unknown)
+    #expect(screen(addressed, plain) == .home)
+    #expect(screen(plain, addressed) == .home)
+    #expect(try screen(app(other), addressed) == .home)
+    #expect(screen(plain, nil) == .unknown)
     #expect(try screen(app(first, space: 3), addressed) == .unknown)
     #expect(try screen(app(first, id: "different"), addressed) == .unknown)
+    let slotOnly = { (slot: VizioAppIdentifier.Slot, home: VizioAppIdentifier?) in
+        classify(.smartCastSlot(slot), registry: registry, home: home, launcher: first, jellyfin: other)
+    }
+    #expect(slotOnly(plain.slot, addressed) == .home)
+    #expect(try slotOnly(app(nil, id: "different").slot, addressed) == .unknown)
+    #expect(slotOnly(plain.slot, nil) == .unknown)
+}
+
+@Test func powerOnHomeDescriptorKeepsItsSlot() throws {
+    let body = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"TYPE":"T_APP_V1","VALUE":{"APP_ID":"synthetic-home","MESSAGE":"{\"app\":\"home\",\"bundle\":\"bundles/home\"}","NAME_SPACE":4}}}"#
+    let data = Data(body.utf8)
+    #expect(PanelReader.slot(data) == (try VizioAppIdentifier(appID: "synthetic-home", namespace: 4)).slot)
+    #expect(PanelReader.slot(Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"x"}}}"#.utf8)) == nil)
 }
 
 @Test func statusKeepsReconnectAndJournalStatesThroughLongWaits() {

@@ -2,6 +2,10 @@ import Foundation
 
 package enum PanelReading: Equatable, Sendable, PrivateValue {
     case off, otherInput, smartCast(CurrentAppReading), unknown
+    /// SmartCast app whose MESSAGE is not a fixed address (for example Vizio Home
+    /// after power-on reports a bundle descriptor). Only the slot is kept, so the
+    /// watcher can recognize the recorded Home slot. It never authorizes a launch.
+    case smartCastSlot(VizioAppIdentifier.Slot)
 }
 
 /// Read-only polling uses a separate pinned session. It cannot take the
@@ -105,6 +109,19 @@ package actor PanelReader {
         guard on else { return .off }
         guard let smartCast = Self.smartCast(try await get(Self.inputPath)) else { return .unknown }
         guard smartCast else { return .otherInput }
-        return .smartCast(NativeAppLaunch.decodeCurrentApp(try await get(NativeAppLaunch.currentAppPath)))
+        let data = try await get(NativeAppLaunch.currentAppPath)
+        let reading = NativeAppLaunch.decodeCurrentApp(data)
+        if reading == .unknown, let slot = Self.slot(data) { return .smartCastSlot(slot) }
+        return .smartCast(reading)
+    }
+
+    /// APP_ID and NAME_SPACE of a SUCCESS `/app/current` reply, ignoring MESSAGE.
+    package static func slot(_ data: Data) -> VizioAppIdentifier.Slot? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let value = (root["ITEM"] as? [String: Any])?["VALUE"] as? [String: Any],
+              let appID = value["APP_ID"] as? String,
+              let namespace = value["NAME_SPACE"] as? Int,
+              let plain = try? VizioAppIdentifier(appID: appID, namespace: namespace) else { return nil }
+        return plain.slot
     }
 }

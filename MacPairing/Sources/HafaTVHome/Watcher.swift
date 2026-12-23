@@ -90,10 +90,18 @@ func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: 
             return id.message == nil ? .web : .unknown
         }
         if registry.mappings.values.contains(where: { $0.readback.contains(id) }) { return .native }
-        // A missing MESSAGE is not a wildcard. An address must be absent
-        // on both sides or be the very same address the TV recorded.
-        guard let home, id.slot == home.slot, id.message == home.message else { return .unknown }
-        return .home
+        return isHome(id.slot, home) ? .home : .unknown
+    case .smartCastSlot(let slot):
+        return isHome(slot, home) ? .home : .unknown
     default: return .unknown
     }
+}
+
+/// Vizio Home reports one slot with different MESSAGE values: a local page
+/// address after the Home key and a bundle descriptor after power-on (seen on
+/// a V655-G9). Recording validates that the Home slot is used by no launcher
+/// runtime or favorite, so the slot alone identifies Home.
+private func isHome(_ slot: VizioAppIdentifier.Slot, _ home: VizioAppIdentifier?) -> Bool {
+    guard let home else { return false }
+    return slot == home.slot
 }
