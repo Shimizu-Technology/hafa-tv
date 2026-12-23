@@ -129,6 +129,7 @@ finish() {
 
 # Reads "owner mode path" lines. Prints the links, and what anyone but root owns or can write to.
 not_roots() { awk '$1 != 0 || $2 ~ /^l/ || substr($2, 6, 1) == "w" || substr($2, 9, 1) == "w"'; }
+allow_acl() { awk '/^ [0-9]+: / { if ($0 ~ / allow /) print path $0; next } { path = $0 "\n" }'; }
 
 root_path() { # Root alone controls this path and every folder above it.
   local path=$1 paths=() bad
@@ -138,6 +139,8 @@ root_path() { # Root alone controls this path and every folder above it.
   done
   bad=$(stat -f '%u %Sp %N' "${paths[@]}" | not_roots)
   [ -z "$bad" ] || die "Only root may own or change $1. Found: $bad"
+  bad=$(ls -lde "${paths[@]}" | allow_acl)
+  [ -z "$bad" ] || die "$1 has an access rule that allows access. Found: $bad"
 }
 
 root_tree() { # The same for everything inside a folder.
@@ -145,6 +148,8 @@ root_tree() { # The same for everything inside a folder.
   root_path "$1"
   bad=$(find "$1" -exec stat -f '%u %Sp %N' {} + | not_roots)
   [ -z "$bad" ] || die "Only root may own or change the files in $1. Found: $bad"
+  bad=$(find "$1" -exec ls -lde {} + | allow_acl)
+  [ -z "$bad" ] || die "Files in $1 have an access rule that allows access. Found: $bad"
 }
 
 folder() { # PATH OWNER GROUP MODE

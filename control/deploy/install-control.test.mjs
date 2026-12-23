@@ -213,6 +213,27 @@ describe('folders, access and releases', base, () => {
     mac.records['/Groups/_hafashare'].GroupMembership = '_hafacontrol'
     await fails(mac, 'verify', /should hold exactly/)
   })
+
+  test('refuses access rules that allow access, while allowing Apple deny delete rules', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup('account')
+    const library = mac.path('Library/Application Support')
+    mac.acls.set(mac.key(library), ['0: group:everyone deny delete'])
+    const releaseFile = join(mac.source, 'control/public/index.html')
+    mac.acls.set(mac.key(releaseFile), ['0: group:everyone deny delete'])
+    await works(mac, 'folders')
+    await works(mac, 'code')
+    mac.acls.set(mac.key(library), ['0: group:everyone deny delete', '1: user:agent allow add_file'])
+    await fails(mac, 'folders', /access rule that allows access/)
+    mac.acls.set(mac.key(library), ['0: group:everyone deny delete'])
+    mac.acls.set(mac.key(releaseFile), ['0: group:staff allow write'])
+    await fails(mac, 'code', /access rule that allows access/)
+    mac.acls.delete(mac.key(releaseFile))
+    await works(mac, 'private')
+    const installedFile = join(mac.code, 'control/cli.mjs')
+    mac.acls.set(mac.key(installedFile), ['0: user:agent allow write'])
+    await fails(mac, 'verify', /access rule that allows access/)
+  })
 })
 
 describe('staging', base, () => {

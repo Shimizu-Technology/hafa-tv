@@ -94,6 +94,7 @@ export class FakeMac {
     this.realControl = realControl
     this.gid = gid
     this.owners = new Map()
+    this.acls = new Map()
     this.clock = 0
     this.calls = []
     this.problems = []
@@ -322,7 +323,8 @@ export class FakeMac {
       if (this.changes === this.stopAt && this.how === 'SIGKILL' && this.halfDone(name, args, targets)) return this.kill('SIGKILL')
     }
     if (name === 'node') return { real: process.execPath }
-    if (name === 'chmod' && args[0] === '-N') return {}
+    if (name === 'chmod' && args[0] === '-N') { if (existsSync(args[1])) this.acls.delete(this.key(args[1])); return {} }
+    if (name === 'ls' && args[0] === '-lde') return this.lsAcl(args.slice(1))
     if (name === 'plutil' && systemCommand('plutil')) return { real: systemCommand('plutil') }
     if (name === 'test') return { code: this.test(user, args) ? 0 : 1 }
     if (fileCommands.includes(name)) return { real: systemCommand(name) }
@@ -356,6 +358,20 @@ export class FakeMac {
     if (flag === '-e') return existsSync(path)
     if (flag === '-d') return existsSync(path) && readdirSafe(path)
     return existsSync(path) && this.access(user, path, flag[1])
+  }
+
+  lsAcl(paths) {
+    let text = '', code = 0
+    for (const path of paths) {
+      let stat
+      try { stat = lstatSync(path) } catch { code = 1; continue }
+      const rules = this.acls.get(this.key(path)) ?? []
+      const link = stat.isSymbolicLink()
+      const bits = [...'rwxrwxrwx'].map((letter, i) => (stat.mode >> (8 - i)) & 1 ? letter : '-').join('')
+      text += `${link ? 'l' : stat.isDirectory() ? 'd' : '-'}${bits}${rules.length ? '+' : ''} 1 root wheel 0 Jan 1 00:00 ${path}\n`
+      for (const rule of rules) text += ` ${rule}\n`
+    }
+    return { code, text }
   }
 
   stat([, format, ...paths]) {
@@ -705,7 +721,7 @@ export class FakeMac {
     rmSync(copy, { recursive: true })
     cpSync(this.root, copy, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true })
     const owners = []
-    this.walk(this.root, path => owners.push([path, lstatSync(path).mode & 0o777, this.owner(path)]))
+    this.walk(this.root, path => owners.push([path, lstatSync(path).mode & 0o777, this.owner(path), this.acls.get(this.key(path))]))
     const rest = structuredClone({ records: this.records, library: this.library, bytes: this.bytes, clock: this.clock })
     const jobs = [tvJob, controlJob].filter(label => this.jobs[label].loaded)
     return {
@@ -713,9 +729,11 @@ export class FakeMac {
         for (const name of readdirSync(this.root)) rmSync(join(this.root, name), { recursive: true, force: true })
         cpSync(copy, this.root, { recursive: true, verbatimSymlinks: true })
         this.owners.clear()
-        for (const [path, mode, owner] of owners) {
+        this.acls.clear()
+        for (const [path, mode, owner, acl] of owners) {
           if (!this.isLink(path)) chmodSync(path, mode)
           this.owners.set(this.key(path), owner)
+          if (acl) this.acls.set(this.key(path), [...acl])
         }
         Object.assign(this, structuredClone(rest), { problems: [] })
         for (const label of [tvJob, controlJob]) this.jobs[label] = { loaded: false }
