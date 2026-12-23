@@ -1,3 +1,4 @@
+import { albumsScreen } from './albums.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
 
@@ -16,6 +17,7 @@ let refreshSequence = 0
 let devicesView
 let photosView
 let tvView
+let albumsView
 let discardDialogDraft
 let dialogOpener
 
@@ -278,10 +280,312 @@ function renderNav() {
   const owner = viewer.role === 'owner'
   nav.hidden = false
   for (const anchor of nav.querySelectorAll('a')) {
-    anchor.hidden = anchor.pathname === '/devices' && !owner
+    anchor.hidden = (anchor.pathname === '/devices' || anchor.pathname === '/albums') && !owner
     if (anchor.pathname === location.pathname) anchor.setAttribute('aria-current', 'page')
     else anchor.removeAttribute('aria-current')
   }
+}
+
+function showAlbumsMemberOnly() {
+  const back = node('a', 'Back to Photos', 'text-link')
+  back.href = '/'
+  showEntry('Albums',
+    node('p', 'Only owners can manage albums and choose what plays on the TV.'),
+    node('p', '').append ? (() => { const p = node('p'); p.append(back); return p })() : back)
+}
+
+function formatAlbumNameList(names) {
+  if (!names.length) return ''
+  if (names.length === 1) return names[0]
+  if (names.length === 2) return names[0] + ' and ' + names[1]
+  if (names.length === 3) return names[0] + ', ' + names[1] + ' and ' + names[2]
+  return names[0] + ', ' + names[1] + ' and ' + (names.length - 2) + ' more albums'
+}
+
+function showingAlbumsText(data) {
+  if (data?.choice?.mode !== 'albums') return null
+  const names = (data.albums ?? []).filter(album => album.onTv).map(album => album.name)
+  return names.length ? formatAlbumNameList(names) : null
+}
+
+function allPhotos(data) {
+  if (!data) return []
+  return [...(data.shown ?? []), ...(data.hidden ?? []), ...(data.waiting ?? []), ...(data.skipped ?? [])]
+}
+
+function confirmEmptyTvAction(opener, { stale = false, onConfirm, onCancel }) {
+  const heading = node('h2', 'Show plain background?')
+  heading.id = 'dialog-title'
+  const text = stale
+    ? 'Someone else changed what the TV shows. No photos would play. The TV will show the plain background. Do it anyway?'
+    : 'No photos would play. The TV will show the plain background. Do it anyway?'
+  const err = node('p', '', 'inline-error')
+  err.role = 'status'
+  err.hidden = true
+  const actions = node('div', '', 'actions')
+  const content = box(heading, node('p', text), err, actions)
+  const cancel = button('Cancel', () => {
+    closeModal(content)
+    onCancel?.()
+  })
+  const proceed = button('Do it anyway', async () => {
+    if (proceed.disabled) return
+    proceed.disabled = true
+    err.hidden = true
+    try {
+      await onConfirm(content)
+    } catch (error) {
+      if (error.message === 'access-denied') {
+        closeModal(content)
+        await reloadPhotoAccess()
+        return
+      }
+      err.textContent = problem[error.message] ?? 'Couldn’t save this change. Try again.'
+      err.hidden = false
+    } finally {
+      proceed.disabled = false
+    }
+  }, 'danger')
+  actions.append(cancel, proceed)
+  openModal(opener, content, { focus: () => cancel.focus(), discard: () => onCancel?.() })
+}
+
+async function togglePhotoAlbum(view, photo, album, opener) {
+  if (view !== photosView || viewer.role !== 'owner') return
+  const key = photo.id + ':' + album.id
+  if (view.albumPending.has(key)) return
+  const currentAlbums = Array.isArray(photo.albums) ? photo.albums : []
+  const removing = currentAlbums.includes(album.id)
+  view.albumPending.add(key)
+  renderPhotos(view)
+
+  async function sendToggle(allowEmpty = false, choiceVersion) {
+    const payload = removing ? { add: [], remove: [photo.id] } : { add: [photo.id], remove: [] }
+    if (allowEmpty) {
+      payload.allowEmpty = true
+      payload.choiceVersion = choiceVersion
+    }
+    const result = await api('/api/albums/' + album.id + '/photos', payload)
+    if (view !== photosView || viewer.role !== 'owner') return
+    if (view.data) {
+      view.data.choice = result.choice
+      view.data.albums = result.albums
+    }
+    const target = findPhoto(view, photo.id)
+    if (target) {
+      const list = Array.isArray(target.albums) ? target.albums : []
+      target.albums = removing ? list.filter(id => id !== album.id) : [...new Set([...list, album.id])]
+    }
+    notify(removing ? 'Removed from ' + album.name + '.' : 'Added to ' + album.name + '.', true)
+    await refreshPhotos(view, 'change')
+  }
+
+  function askEmpty(current, stale = false) {
+    confirmEmptyTvAction(opener, {
+      stale,
+      async onConfirm(content) {
+        try {
+          await sendToggle(true, current.choice.version)
+          closeModal(content)
+        } catch (error) {
+          if (view !== photosView) return
+          if (error.status === 409 && error.current &&
+              (error.message === 'choice-changed' || error.message === 'nothing-to-show')) {
+            if (view.data) {
+              view.data.choice = error.current.choice
+              view.data.albums = error.current.albums
+            }
+            askEmpty(error.current, true)
+            return
+          }
+          throw error
+        }
+      },
+      onCancel() {
+        if (view === photosView) renderPhotos(view)
+      }
+    })
+  }
+
+  try {
+    await sendToggle(false)
+  } catch (error) {
+    if (view !== photosView || viewer.role !== 'owner') return
+    if (error.message === 'access-denied') {
+      await reloadPhotoAccess()
+      return
+    }
+    if (error.status === 409 && error.current) {
+      if (view.data) {
+        view.data.choice = error.current.choice
+        view.data.albums = error.current.albums
+      }
+      if (error.message === 'nothing-to-show') {
+        view.albumPending.delete(key)
+        renderPhotos(view)
+        askEmpty(error.current, false)
+        return
+      }
+    }
+    photoMessage(view, error.message === 'photo-checking'
+      ? 'Still updating the TV from an earlier change. Try again in a moment.'
+      : error.message === 'not-found'
+        ? 'That album is no longer there.'
+        : 'Couldn’t update albums. Try again.')
+  } finally {
+    view.albumPending.delete(key)
+    if (view === photosView) renderPhotos(view)
+  }
+}
+
+function openAddToAlbum(view, photo, opener) {
+  if (view !== photosView || viewer.role !== 'owner' || !view.data) return
+  const livePhoto = findPhoto(view, photo.id) ?? photo
+  const albums = view.data.albums ?? []
+  const title = node('h2', 'Add to album')
+  title.id = 'dialog-title'
+  const err = node('p', '', 'inline-error')
+  err.role = 'status'
+  err.hidden = true
+
+  if (!albums.length) {
+    const link = node('a', 'Open Albums', 'text-link')
+    link.href = '/albums'
+    const cancel = button('Close', () => closeModal(content))
+    const actions = node('div', '', 'actions')
+    actions.append(cancel)
+    const note = node('p', 'No albums yet. Create an album first, then add photos to it. ')
+    note.append(link)
+    const content = box(title, note, actions)
+    openModal(opener ?? view.refreshButton, content, { focus: () => cancel.focus() })
+    return
+  }
+
+  const initial = new Set(Array.isArray(livePhoto.albums) ? livePhoto.albums : [])
+  const selected = new Set(initial)
+  const list = node('div', '', 'album-tick-list')
+  list.setAttribute('role', 'group')
+  list.setAttribute('aria-label', 'Albums')
+  const buttons = []
+
+  function syncButtons() {
+    for (const { album, control } of buttons) {
+      const on = selected.has(album.id)
+      control.setAttribute('aria-pressed', String(on))
+      control.setAttribute('aria-label', album.name + (on ? ', selected' : ''))
+    }
+    const changed = albums.some(a => selected.has(a.id) !== initial.has(a.id))
+    saveBtn.disabled = !changed
+  }
+
+  for (const album of albums) {
+    const control = button('', () => {
+      if (selected.has(album.id)) selected.delete(album.id)
+      else selected.add(album.id)
+      err.hidden = true
+      syncButtons()
+    }, 'album-tick')
+    const mark = node('span', '', 'album-check')
+    mark.setAttribute('aria-hidden', 'true')
+    const name = node('span', album.name, 'album-tick-name')
+    control.append(mark, name)
+    buttons.push({ album, control })
+    list.append(control)
+  }
+
+  const cancelBtn = button('Cancel', () => closeModal(content))
+  const saveBtn = button('Save', () => void saveChanges(), 'primary')
+  const actions = node('div', '', 'actions')
+  actions.append(cancelBtn, saveBtn)
+  const content = box(title, list, err, actions)
+  syncButtons()
+
+  async function saveChanges() {
+    if (saveBtn.disabled) return
+    const toAdd = albums.filter(a => selected.has(a.id) && !initial.has(a.id))
+    const toRemove = albums.filter(a => !selected.has(a.id) && initial.has(a.id))
+    const steps = [
+      ...toAdd.map(album => ({ album, removing: false })),
+      ...toRemove.map(album => ({ album, removing: true }))
+    ]
+    if (!steps.length) return
+    saveBtn.disabled = true
+    err.hidden = true
+
+    async function runSteps(startIndex) {
+      for (let i = startIndex; i < steps.length; i++) {
+        const step = steps[i]
+        const payload = step.removing ? { add: [], remove: [livePhoto.id] } : { add: [livePhoto.id], remove: [] }
+        try {
+          const result = await api('/api/albums/' + step.album.id + '/photos', payload)
+          if (view !== photosView) return
+          view.data.choice = result.choice
+          view.data.albums = result.albums
+          if (step.removing) initial.delete(step.album.id)
+          else initial.add(step.album.id)
+        } catch (error) {
+          if (view !== photosView) return
+          if (error.message === 'access-denied') {
+            closeModal(content)
+            await reloadPhotoAccess()
+            return
+          }
+          if (error.status === 409 && error.current && error.message === 'nothing-to-show') {
+            view.data.choice = error.current.choice
+            view.data.albums = error.current.albums
+            askEmptyStep(i, error.current, false)
+            return
+          }
+          err.textContent = error.message === 'photo-checking'
+            ? 'Still updating the TV from an earlier change. Try again in a moment.'
+            : 'Couldn’t save album changes. Try again.'
+          err.hidden = false
+          saveBtn.disabled = false
+          return
+        }
+      }
+      closeModal(content)
+      notify('Albums updated.')
+      await refreshPhotos(view, 'change')
+    }
+
+    function askEmptyStep(stepIndex, current, stale = false) {
+      const step = steps[stepIndex]
+      confirmEmptyTvAction(opener ?? view.refreshButton, {
+        stale,
+        async onConfirm(emptyContent) {
+          try {
+            const result = await api('/api/albums/' + step.album.id + '/photos', {
+              add: [], remove: [livePhoto.id], allowEmpty: true, choiceVersion: current.choice.version
+            })
+            if (view !== photosView) return
+            view.data.choice = result.choice
+            view.data.albums = result.albums
+            initial.delete(step.album.id)
+            closeModal(emptyContent)
+            await runSteps(stepIndex + 1)
+          } catch (error) {
+            if (view !== photosView) return
+            if (error.status === 409 && error.current &&
+                (error.message === 'choice-changed' || error.message === 'nothing-to-show')) {
+              view.data.choice = error.current.choice
+              view.data.albums = error.current.albums
+              askEmptyStep(stepIndex, error.current, true)
+              return
+            }
+            throw error
+          }
+        },
+        onCancel() {
+          if (view === photosView) void refreshPhotos(view, 'change')
+        }
+      })
+    }
+
+    await runSteps(0)
+  }
+
+  openModal(opener ?? view.refreshButton, content, { focus: () => cancelBtn.focus() })
 }
 
 function photos() {
@@ -302,15 +606,22 @@ function photos() {
   const filter = readDraft(key + 'filter')
   const view = {
     heading, refreshButton, loading, recovery, feedback, tabs, grid, count, collection, full, key,
-    filter: viewer.role === 'owner' && ['hidden', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
+    filter: viewer.role === 'owner' && ['unassigned', 'hidden', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
     position: Number(readDraft(key + 'scroll')) || 0, sequence: 0, epoch: 0,
-    tiles: new Map(), changes: new Map(), pending: new Map(),
+    tiles: new Map(), changes: new Map(), pending: new Map(), albumPending: new Set(),
     review: { id: null, ready: false, timer: null, image: null },
     waitingShown: null, ownWaitingAction: null
   }
   view.uploads = uploadPanel({
     node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
     refresh: () => refreshPhotos(view), role: () => viewer.role,
+    albumContext(uploadedPhoto) {
+      if (viewer.role !== 'owner' || view.data?.choice?.mode !== 'albums') return null
+      const live = findPhoto(view, uploadedPhoto.id)
+      const notPlaying = live ? live.plays === false : true
+      return { notPlaying, showing: showingAlbumsText(view.data) }
+    },
+    addToAlbum: (uploadedPhoto, opener) => openAddToAlbum(view, uploadedPhoto, opener),
     openPhoto: async photo => {
       await refreshPhotos(view, 'manual')
       const current = findPhoto(view, photo.id)
@@ -333,17 +644,30 @@ function photos() {
 }
 
 function renderPhotoMessage(view) {
+  const action = view.message?.action
   const text = view.message?.text ?? (view.offline ? 'Can’t reach Hafa TV. Trying again…' : '')
-  if (view.feedback.textContent !== text) view.feedback.textContent = text
+  if (action) {
+    const key = text + '\0' + action.label
+    if (view.feedback.dataset.messageKey === key) return
+    view.feedback.dataset.messageKey = key
+    const label = node('span', text)
+    const control = button(action.label, event => action.onClick(event.currentTarget), 'photo-message-action')
+    view.feedback.replaceChildren(label, control)
+    view.feedback.classList.toggle('photo-message-interactive', true)
+  } else {
+    delete view.feedback.dataset.messageKey
+    view.feedback.classList.toggle('photo-message-interactive', false)
+    if (view.feedback.textContent !== text) view.feedback.textContent = text
+  }
 }
 
-function photoMessage(view, text, valid = () => true) {
-  const message = text && { text, valid }
+function photoMessage(view, text, valid = () => true, action = null) {
+  const message = text && { text, valid, action }
   view.message = message
   renderPhotoMessage(view)
   if (message) setTimeout(() => {
     if (view === photosView && view.message === message) photoMessage(view, '')
-  }, 6000)
+  }, action ? 10_000 : 6000)
 }
 
 function photoFragment() {
@@ -442,9 +766,12 @@ function imageFor(photo, thumbnail, description, open, onImage) {
     if (thumbnail) image.loading = 'lazy'
     const control = thumbnail ? button('', open, 'photo-open') : image
     if (thumbnail) {
-      control.setAttribute('aria-label', 'Open ' + description + (photo.onTV ? ', on TV now' : ''))
+      const notPlaying = photo.state === 'shown' && photo.plays === false
+      control.setAttribute('aria-label', 'Open ' + description +
+        (photo.onTV ? ', on TV now' : notPlaying ? ', isn’t playing' : ''))
       control.append(image)
       if (photo.onTV) control.append(node('span', 'On TV now', 'photo-live'))
+      else if (notPlaying) control.append(node('span', 'Isn’t playing', 'photo-out'))
       else if (photo.state === 'shown' && !photo.inRotation) control.append(node('span', 'Outside rotation', 'photo-out'))
     }
     image.addEventListener('error', () => {
@@ -469,7 +796,7 @@ function imageFor(photo, thumbnail, description, open, onImage) {
 }
 
 function findPhoto(view, id) {
-  return Object.values(view.data ?? {}).flat().find(photo => photo.id === id)
+  return allPhotos(view.data).find(photo => photo.id === id)
 }
 
 function updatePhoto(view, result) {
@@ -515,7 +842,8 @@ function photoActions(view, photo, description, full) {
     }
     return actions
   }
-  const moved = photo.state !== view.filter
+  const expectedState = view.filter === 'unassigned' ? 'shown' : view.filter
+  const moved = photo.state !== expectedState
   const undo = view.changes.has(photo.id)
   const action = photo.state === 'hidden' ? 'restore' : 'hide'
   if (pending && pending !== 'delete') {
@@ -636,10 +964,19 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     }
   }
   const data = await refreshPhotos(view, 'change')
-  if (data && result?.state === 'shown' && !findPhoto(view, photo.id)?.inRotation &&
-      findPhoto(view, photo.id)?.version === result.version) {
-    photoMessage(view, 'Photo ' + (action === 'show' ? 'shown' : 'restored') + '. It isn’t in today’s rotation.',
-      () => findPhoto(view, photo.id)?.version === result.version && !findPhoto(view, photo.id)?.inRotation)
+  const updated = data && findPhoto(view, photo.id)
+  if (updated && result?.state === 'shown' && updated.version === result.version) {
+    if (updated.plays === false) {
+      const showing = showingAlbumsText(data)
+      const text = (action === 'show' ? 'Added. Not playing' : 'Photo restored. It isn’t playing') +
+        (showing ? ', because the TV is showing ' + showing + '.' : ', because no chosen album is playing.')
+      photoMessage(view, text,
+        () => findPhoto(view, photo.id)?.version === result.version && findPhoto(view, photo.id)?.plays === false,
+        { label: 'Add to album', onClick: opener => openAddToAlbum(view, updated, opener) })
+    } else if (!updated.inRotation) {
+      photoMessage(view, 'Photo ' + (action === 'show' ? 'shown' : 'restored') + '. It isn’t in today’s rotation.',
+        () => findPhoto(view, photo.id)?.version === result.version && !findPhoto(view, photo.id)?.inRotation)
+    }
   }
 }
 
@@ -658,19 +995,74 @@ function renderPhotoActions(view, parent, photo, description, full) {
   }
 }
 
+function renderPhotoFullAlbums(view, photo) {
+  if (!view.fullAlbums) return
+  if (viewer.role !== 'owner' || !Array.isArray(view.data?.albums) ||
+      (photo.state !== 'shown' && photo.state !== 'hidden')) {
+    view.fullAlbums.hidden = true
+    view.fullAlbums.replaceChildren()
+    delete view.fullAlbums.dataset.albums
+    return
+  }
+  view.fullAlbums.hidden = false
+  const albums = view.data.albums
+  const memberIds = Array.isArray(photo.albums) ? photo.albums : []
+  const pendingIds = albums.filter(a => view.albumPending.has(photo.id + ':' + a.id)).map(a => a.id)
+  const signature = JSON.stringify([photo.id, albums.map(a => [a.id, a.name]), memberIds, pendingIds])
+  if (view.fullAlbums.dataset.albums === signature) return
+  view.fullAlbums.dataset.albums = signature
+  const activeControl = view.fullAlbums.contains(document.activeElement) ? document.activeElement.dataset.control : null
+  const heading = node('h2', 'Albums')
+  if (!albums.length) {
+    const link = node('a', 'Manage albums', 'text-link')
+    link.href = '/albums'
+    const line = node('p', 'Not in any album. ', 'details')
+    line.append(link)
+    view.fullAlbums.replaceChildren(heading, line)
+    return
+  }
+  const memberSet = new Set(memberIds)
+  const list = node('div', '', 'album-tick-list')
+  list.setAttribute('role', 'group')
+  list.setAttribute('aria-label', 'Albums for this photo')
+  for (const album of albums) {
+    const on = memberSet.has(album.id)
+    const busy = view.albumPending.has(photo.id + ':' + album.id)
+    const control = button('', event => void togglePhotoAlbum(view, photo, album, event.currentTarget), 'album-tick')
+    control.dataset.control = 'photo-album:' + album.id
+    control.disabled = busy
+    control.setAttribute('aria-pressed', String(on))
+    control.setAttribute('aria-label', album.name + (on ? ', in album' : ', not in album'))
+    const mark = node('span', '', 'album-check')
+    mark.setAttribute('aria-hidden', 'true')
+    const name = node('span', album.name, 'album-tick-name')
+    control.append(mark, name)
+    list.append(control)
+  }
+  view.fullAlbums.replaceChildren(heading, list)
+  if (activeControl && !dialog.open) {
+    const target = Array.from(view.fullAlbums.querySelectorAll('[data-control]')).find(el => el.dataset.control === activeControl)
+    target?.focus({ preventScroll: true })
+  }
+}
+
 function renderPhotos(view, navigate = false) {
   if (!view.data) return
   const selected = photoFragment()
   const { shown, hidden, waiting, skipped } = view.data
-  const photos = view.data[view.filter] ?? shown
+  const unassigned = shown.filter(item => Array.isArray(item.albums) && item.albums.length === 0)
+  const photos = view.filter === 'unassigned' ? unassigned : (view.data[view.filter] ?? shown)
+  const expectedState = view.filter === 'unassigned' ? 'shown' : view.filter
   const reviewing = view.filter === 'waiting' || view.filter === 'skipped'
-  const visible = new Map(Object.values(view.data).flat().map(item => [item.id, item]))
+  const visible = new Map(allPhotos(view.data).map(item => [item.id, item]))
   const photo = visible.get(selected)
   if (selected && !photo) history.replaceState(null, '', location.pathname)
 
   view.tabs.hidden = !!photo || !hidden
   if (hidden && !view.tabs.childElementCount) {
-    const tabs = [['shown', 'Shown'], ['hidden', 'Hidden']]
+    const tabs = [['shown', 'Shown']]
+    if (Array.isArray(view.data.albums)) tabs.push(['unassigned', 'Not in an album'])
+    tabs.push(['hidden', 'Hidden'])
     if (waiting && skipped) tabs.push(['waiting', 'Waiting'], ['skipped', 'Skipped'])
     for (const [key, label] of tabs) {
       const tab = button(label, () => filterPhotos(view, key))
@@ -698,7 +1090,8 @@ function renderPhotos(view, navigate = false) {
       bar.append(view.back, view.fullActions)
       view.fullImage = node('div')
       view.fullStatus = node('p')
-      view.full.replaceChildren(bar, view.fullImage, view.fullStatus)
+      view.fullAlbums = node('section', '', 'panel stack photo-full-albums')
+      view.full.replaceChildren(bar, view.fullImage, view.fullStatus, view.fullAlbums)
       if (navigate || view.position !== null) {
         window.scrollTo(0, 0)
         view.back.focus()
@@ -713,18 +1106,40 @@ function renderPhotos(view, navigate = false) {
     }
     const stateText = photo.state === 'waiting' ? 'Waiting for review' : photo.state === 'skipped' ? 'Skipped' :
       photo.state === 'hidden' ? 'Hidden' : photo.fileMissing ? '' : photo.onTV ? 'On TV now' :
+      photo.plays === false ? 'Isn’t playing' :
       photo.inRotation ? 'In today’s rotation' : 'Outside today’s rotation'
     view.fullStatus.textContent = photo.sentAgain ? (stateText ? stateText + ' · Sent again' : 'Sent again') : stateText
     renderPhotoActions(view, view.fullActions, photo, description, true)
+    renderPhotoFullAlbums(view, photo)
   } else {
     view.full.replaceChildren()
+    view.fullAlbums = null
     delete view.full.dataset.photo
   }
 
   const rotation = shown.filter(item => item.inRotation).length
   const count = photos.length === 1 ? '1 photo' : photos.length + ' photos'
-  view.count.textContent = !photos.length ? '' : view.filter !== 'shown' ? count + ' ' + view.filter :
-    count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
+  if (view.filter === 'unassigned') {
+    view.count.textContent = !photos.length ? '' : count + ' not in an album'
+  } else if (view.filter !== 'shown') {
+    view.count.textContent = !photos.length ? '' : count + ' ' + view.filter
+  } else if (viewer.role === 'owner' && view.data.choice?.mode === 'albums') {
+    const playing = shown.filter(item => item.plays).length
+    if (playing === 0) {
+      const link = node('a', 'Choose albums', 'text-link')
+      link.href = '/albums'
+      const prefix = shown.length ? count + '. ' : ''
+      view.count.replaceChildren(node('span', prefix + 'No photos are playing. '), link)
+    } else {
+      const showing = showingAlbumsText(view.data)
+      const playingCount = playing === 1 ? '1 photo' : playing + ' photos'
+      const rotText = rotation === playing ? ', all in rotation' : ', ' + rotation + ' in today’s rotation'
+      view.count.textContent = count + '. The TV is showing ' + showing + ': ' + playingCount + rotText
+    }
+  } else {
+    view.count.textContent = !photos.length ? ''
+      : count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
+  }
 
   if (view.tiles.size && ![...view.tiles.keys()].some(id => visible.has(id))) {
     // Every photo that was here is gone, so there's nothing left to keep in place.
@@ -791,9 +1206,9 @@ function renderPhotos(view, navigate = false) {
     if (!entry.childElementCount) entry.append(media, controls)
     entry.removeAttribute('aria-hidden')
     entry.classList.toggle('photo-owned', viewer.role === 'owner')
-    entry.classList.toggle('photo-moved', item.state !== view.filter)
+    entry.classList.toggle('photo-moved', item.state !== expectedState)
     const description = describePhoto(item, number)
-    const signature = JSON.stringify([item.state, item.onTV, item.inRotation, item.fileMissing, reviewing])
+    const signature = JSON.stringify([item.state, item.onTV, item.plays, item.inRotation, item.fileMissing, reviewing])
     if (media.dataset.image !== signature) {
       media.dataset.image = signature
       const focused = media.contains(document.activeElement)
@@ -814,6 +1229,7 @@ function renderPhotos(view, navigate = false) {
   if (!view.tiles.size && !view.empty) {
     const text = {
       hidden: 'No hidden photos.', shown: 'No photos are shown yet.',
+      unassigned: 'Every shown photo is in an album.',
       waiting: 'No photos are waiting to be reviewed.', skipped: 'No skipped photos.'
     }[view.filter]
     view.empty = panel(node('p', text))
@@ -870,6 +1286,7 @@ async function refreshPhotos(view, mode = 'background') {
     view.recovery.replaceChildren()
     view.loading.hidden = true
     renderPhotos(view)
+    view.uploads.render()
     return data
   } catch (error) {
     if (!current()) return
@@ -1017,11 +1434,24 @@ function showDialog(opener, title, description, label, action, { field, explicit
   else back.focus()
 }
 
+function openModal(opener, content, { focus, discard } = {}) {
+  dialogOpener = opener
+  discardDialogDraft = discard
+  dialog.replaceChildren(content)
+  if (!dialog.open) dialog.showModal()
+  focus?.()
+}
+
+function closeModal(content) {
+  if (dialog.open && (!content || dialog.firstChild === content)) closeDialog()
+}
+
 function closeDialog() {
   dialog.close()
-  if (dialogOpener.isConnected) dialogOpener.focus()
+  if (dialogOpener?.isConnected) dialogOpener.focus()
   else if (photosView) photosView.refreshButton.focus()
-  else restoreControl(devicesView, dialogOpener.dataset.control)
+  else if (albumsView) main.querySelector('h1')?.focus()
+  else restoreControl(devicesView, dialogOpener?.dataset?.control)
 }
 
 function dismissDialog() {
@@ -1196,7 +1626,8 @@ async function load(message) {
   clearReviewReady(photosView)
   photosView?.uploads.stop()
   tvView?.stop()
-  devicesView = photosView = tvView = null
+  albumsView?.stop()
+  devicesView = photosView = tvView = albumsView = null
   nav.hidden = true
   if (dialog.open) dialog.close()
   main.setAttribute('aria-busy', 'true')
@@ -1217,6 +1648,25 @@ async function load(message) {
         poll = setInterval(() => {
           if (document.visibilityState === 'visible') void refresh({ automatic: true })
         }, 3000)
+      } else if (location.pathname === '/albums') {
+        if (viewer.role !== 'owner') {
+          showAlbumsMemberOnly()
+        } else {
+          albumsView = albumsScreen({
+            main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
+            viewer, openModal, closeModal,
+            onRoleChange(role) {
+              viewer.role = role
+              albumsView?.stop()
+              albumsView = null
+              renderNav()
+              clearOwnerDrafts(role === 'owner' ? viewer.id : null)
+              if (dialog.open) dialog.close()
+              if (role !== 'owner') showAlbumsMemberOnly()
+            },
+            onAccessLost: () => load()
+          })
+        }
       } else if (location.pathname === '/tv') {
         tvView = tvScreen({
           main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
@@ -1251,6 +1701,7 @@ async function load(message) {
 
 window.addEventListener('hashchange', () => {
   if (location.pathname === '/join') void load()
+  else if (albumsView) albumsView.onHashChange()
   else if (photosView) {
     if (!photoFragment()) resetPhotoGrid(photosView)
     renderPhotos(photosView, true)
@@ -1264,10 +1715,14 @@ window.addEventListener('visibilitychange', () => {
   if (tvView && document.visibilityState === 'visible') {
     void tvView.refresh()
   }
+  if (albumsView && document.visibilityState === 'visible') {
+    void albumsView.refresh()
+  }
 })
 window.addEventListener('online', () => {
   if (photosView) void photosView.uploads.resume()
   if (tvView) void tvView.refresh()
+  if (albumsView) void albumsView.refresh()
 })
 window.addEventListener('pagehide', () => {
   if (photosView) {
@@ -1280,9 +1735,13 @@ window.addEventListener('pagehide', () => {
     tvView.stop()
     main.replaceChildren()
   }
+  if (albumsView) {
+    albumsView.stop()
+    main.replaceChildren()
+  }
   ++screenGeneration
   clearTimeout(poll)
-  devicesView = photosView = tvView = null
+  devicesView = photosView = tvView = albumsView = null
   main.hidden = true
   nav.hidden = true
   if (dialog.open) dialog.close()

@@ -5,9 +5,11 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
+const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
 const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
-const script = tvScript.replace('export function', 'function') +
+const script = albumsScript.replace('export function', 'function') +
+  tvScript.replace('export function', 'function') +
   uploadScript.replace('export function', 'function') +
   readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
@@ -98,7 +100,7 @@ function page(path, respond, storage = new Map()) {
   const notice = new Element('div')
   const reload = new Element('button')
   main.append(new Element('h1', 'Connecting to Hafa TV'), reload)
-  for (const pathname of ['/', '/tv', '/devices']) {
+  for (const pathname of ['/', '/albums', '/tv', '/devices']) {
     const anchor = new Element('a')
     anchor.pathname = pathname
     nav.append(anchor)
@@ -1029,7 +1031,7 @@ test('TV screen shows message first and speed under it for owners, and hides spe
   await setImmediate()
   const ownerNav = ownerView.screen.nav.querySelectorAll('a')
   assert.equal(ownerView.screen.nav.hidden, false)
-  assert.deepEqual(ownerNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv', '/devices'])
+  assert.deepEqual(ownerNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/albums', '/tv', '/devices'])
   assert.equal(ownerNav.find(a => a.pathname === '/tv').attributes.get('aria-current'), 'page')
   const headings = ownerView.screen.main.querySelectorAll('h2').map(h => h.textContent)
   assert.deepEqual(headings, ['Home screen message', 'Slideshow speed'])
@@ -1447,4 +1449,675 @@ test('TV sends one post however many times Post is tapped', async () => {
   for (let i = 0; i < 3; i++) f.screen.main.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 1)
+})
+
+const albumId = n => ('a' + n.toString(16).padStart(31, '0'))
+const albumPhoto = (index, state = 'shown', { albums = [], plays = state === 'shown', inRotation = plays, fileMissing = false } = {}) => ({
+  id: index.toString(16).padStart(32, '0'),
+  version: 1,
+  state,
+  added: Date.UTC(2026, 11, 3) + index * 1000,
+  albums: [...albums],
+  plays,
+  inRotation,
+  ...(fileMissing ? { fileMissing: true } : {})
+})
+
+function albumsHarness({
+  path = '/albums',
+  role = owner,
+  choice = { mode: 'all', version: 1 },
+  albums = [],
+  photos = [],
+  storage,
+  onRequest
+} = {}) {
+  let currentChoice = structuredClone(choice)
+  let currentAlbums = albums.map(a => ({ version: 1, onTv: false, photos: 0, leaves: 0, ...a }))
+  let currentPhotos = photos.map(p => structuredClone(p))
+  let sessionState = role
+  let getError = null
+  let heldRead = null
+
+  function recompute() {
+    for (const album of currentAlbums) {
+      album.photos = currentPhotos.filter(p => (p.state === 'shown' || p.state === 'hidden') && p.albums?.includes(album.id)).length
+      album.leaves = currentChoice.mode === 'albums' && album.onTv
+        ? currentPhotos.filter(p => p.state === 'shown' && !p.fileMissing &&
+            p.albums?.includes(album.id) &&
+            !currentAlbums.some(other => other.id !== album.id && other.onTv && p.albums?.includes(other.id))).length
+        : 0
+    }
+    for (const p of currentPhotos) {
+      if (p.state === 'shown') {
+        p.plays = !p.fileMissing && (currentChoice.mode === 'all' ||
+          currentAlbums.some(a => a.onTv && p.albums?.includes(a.id)))
+        p.inRotation = p.plays
+      } else {
+        p.plays = false
+        p.inRotation = false
+      }
+    }
+  }
+  recompute()
+
+  function albumListPayload() {
+    recompute()
+    return {
+      choice: structuredClone(currentChoice),
+      albums: structuredClone(currentAlbums)
+    }
+  }
+
+  function photosPayload() {
+    recompute()
+    const byState = s => currentPhotos.filter(p => p.state === s)
+    if (sessionState.role !== 'owner') {
+      return {
+        shown: byState('shown').filter(p => !p.fileMissing).map(({ id, state, version, added, inRotation, onTV = false }) =>
+          ({ id, state, version, added, inRotation, onTV }))
+      }
+    }
+    return {
+      shown: structuredClone(byState('shown')),
+      hidden: structuredClone(byState('hidden')),
+      waiting: structuredClone(byState('waiting')),
+      skipped: structuredClone(byState('skipped')),
+      choice: structuredClone(currentChoice),
+      albums: structuredClone(currentAlbums)
+    }
+  }
+
+  const screen = page(path, (reqPath, data) => {
+    if (reqPath === '/api/session') return structuredClone(sessionState)
+    if (onRequest) {
+      const override = onRequest(reqPath, data, {
+        choice: currentChoice, albums: currentAlbums, photos: currentPhotos,
+        albumListPayload, photosPayload, recompute,
+        setChoice(next) { currentChoice = structuredClone(next) },
+        setAlbums(next) { currentAlbums = structuredClone(next) },
+        setSession(next) { sessionState = next }
+      })
+      if (override !== undefined) return override
+    }
+    if (reqPath === '/api/photos') {
+      if (getError) return getError
+      if (heldRead) {
+        const snapshot = photosPayload()
+        return heldRead.then(() => snapshot)
+      }
+      return photosPayload()
+    }
+    if (reqPath === '/api/albums') {
+      if (getError) return getError
+      return albumListPayload()
+    }
+    if (reqPath === '/api/albums/create') {
+      const id = albumId(currentAlbums.length + 100)
+      currentAlbums.push({ id, name: data.name.trim(), version: 1, onTv: false, photos: 0, leaves: 0 })
+      return albumListPayload()
+    }
+    const renameMatch = /^\/api\/albums\/([0-9a-f]{32})\/rename$/.exec(reqPath)
+    if (renameMatch) {
+      const target = currentAlbums.find(a => a.id === renameMatch[1])
+      if (!target) return { status: 404, error: 'not-found' }
+      if (target.version !== data.version) return { status: 409, error: 'album-changed', current: albumListPayload() }
+      target.name = data.name.trim()
+      target.version += 1
+      return albumListPayload()
+    }
+    const removeMatch = /^\/api\/albums\/([0-9a-f]{32})\/remove$/.exec(reqPath)
+    if (removeMatch) {
+      const target = currentAlbums.find(a => a.id === removeMatch[1])
+      if (!target) return { status: 404, error: 'not-found' }
+      if (target.version !== data.version) return { status: 409, error: 'album-changed', current: albumListPayload() }
+      if (data.allowEmpty && data.choiceVersion !== currentChoice.version) {
+        return { status: 409, error: 'choice-changed', current: albumListPayload() }
+      }
+      const beforePlaying = currentPhotos.filter(p => p.plays).length
+      const nextAlbums = currentAlbums.filter(a => a.id !== target.id)
+      const afterPlaying = currentChoice.mode === 'all'
+        ? beforePlaying
+        : currentPhotos.filter(p => p.state === 'shown' && !p.fileMissing &&
+            nextAlbums.some(a => a.onTv && p.albums?.includes(a.id))).length
+      if (beforePlaying > 0 && afterPlaying === 0 && !data.allowEmpty) {
+        return { status: 409, error: 'nothing-to-show', current: albumListPayload() }
+      }
+      currentAlbums = nextAlbums
+      if (target.onTv) currentChoice.version += 1
+      for (const p of currentPhotos) p.albums = (p.albums ?? []).filter(id => id !== target.id)
+      return albumListPayload()
+    }
+    const photosMatch = /^\/api\/albums\/([0-9a-f]{32})\/photos$/.exec(reqPath)
+    if (photosMatch) {
+      const target = currentAlbums.find(a => a.id === photosMatch[1])
+      if (!target) return { status: 404, error: 'not-found' }
+      if ((data.add?.length ?? 0) + (data.remove?.length ?? 0) > 200) {
+        return { status: 400, error: 'invalid-photo-list' }
+      }
+      if (data.allowEmpty && data.choiceVersion !== currentChoice.version) {
+        return { status: 409, error: 'choice-changed', current: albumListPayload() }
+      }
+      const beforePlaying = currentPhotos.filter(p => p.plays).length
+      const addSet = new Set(data.add ?? [])
+      const removeSet = new Set(data.remove ?? [])
+      const simulated = currentPhotos.map(p => {
+        const list = new Set(p.albums ?? [])
+        if (addSet.has(p.id)) list.add(target.id)
+        if (removeSet.has(p.id)) list.delete(target.id)
+        return { ...p, albums: [...list] }
+      })
+      const afterPlaying = currentChoice.mode === 'all'
+        ? beforePlaying
+        : simulated.filter(p => p.state === 'shown' && !p.fileMissing &&
+            currentAlbums.some(a => a.onTv && p.albums.includes(a.id))).length
+      if (beforePlaying > 0 && afterPlaying === 0 && !data.allowEmpty) {
+        return { status: 409, error: 'nothing-to-show', current: albumListPayload() }
+      }
+      currentPhotos = simulated
+      return { ...albumListPayload(), ignored: 0 }
+    }
+    if (reqPath === '/api/tv-choice') {
+      if (data.version !== currentChoice.version) {
+        return { status: 409, error: 'choice-changed', current: albumListPayload() }
+      }
+      const beforePlaying = currentPhotos.filter(p => p.plays).length
+      const selected = new Set(data.mode === 'albums' ? data.albums : [])
+      const afterPlaying = data.mode === 'all'
+        ? currentPhotos.filter(p => p.state === 'shown' && !p.fileMissing).length
+        : currentPhotos.filter(p => p.state === 'shown' && !p.fileMissing &&
+            currentAlbums.some(a => selected.has(a.id) && p.albums?.includes(a.id))).length
+      if (beforePlaying > 0 && afterPlaying === 0 && !data.allowEmpty) {
+        return { status: 409, error: 'nothing-to-show', current: albumListPayload() }
+      }
+      currentChoice = { mode: data.mode, version: currentChoice.version + 1 }
+      if (data.mode === 'albums') {
+        for (const a of currentAlbums) a.onTv = selected.has(a.id)
+      }
+      return albumListPayload()
+    }
+    const photoAction = /^\/api\/photos\/([0-9a-f]{32})\/(hide|restore|show|skip|reconsider|delete)$/.exec(reqPath)
+    if (photoAction) {
+      const target = currentPhotos.find(p => p.id === photoAction[1])
+      if (!target) return { status: 404, error: 'not-found' }
+      const nextState = { hide: 'hidden', restore: 'shown', show: 'shown', skip: 'skipped', reconsider: 'waiting', delete: 'deleted' }[photoAction[2]]
+      if (nextState === 'deleted') {
+        currentPhotos = currentPhotos.filter(p => p.id !== target.id)
+        return { id: target.id, state: 'deleted' }
+      }
+      target.state = nextState
+      target.version += 1
+      recompute()
+      return { id: target.id, state: target.state, version: target.version }
+    }
+    assert.fail('unexpected request: ' + reqPath)
+  }, storage)
+
+  return {
+    screen,
+    getChoice: () => currentChoice,
+    getAlbums: () => currentAlbums,
+    getPhotos: () => currentPhotos,
+    setChoice(next) { currentChoice = structuredClone(next) },
+    setAlbums(next) { currentAlbums = structuredClone(next); recompute() },
+    setSession(next) { sessionState = next },
+    setGetError(err) { getError = err },
+    holdReads(promise) { heldRead = promise }
+  }
+}
+
+test('What the TV shows draft says Not on the TV yet, survives Back and reload, and ignores stale reads', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }, { id: a2, name: 'Travel' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] }), albumPhoto(2, 'shown', { albums: [a2] })]
+  })
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('choice-all').attributes.get('aria-pressed'), 'true')
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, true)
+
+  // Switch to Chosen albums and tick Family: unapplied draft says Not on the TV yet.
+  f.screen.buttonByKey('choice-albums').fire('click')
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  assert.match(f.screen.main.textContent, /Not on the TV yet/)
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, false)
+
+  // Open an album and navigate Back: unapplied draft survives Back.
+  f.screen.buttonByKey('open:' + a2).fire('click')
+  assert.equal(f.screen.location.hash, '#album=' + a2)
+  f.screen.buttonByKey('album-back').fire('click')
+  assert.equal(f.screen.buttonByKey('choice-albums').attributes.get('aria-pressed'), 'true')
+  assert.equal(f.screen.buttonByKey('tick:' + a1).attributes.get('aria-pressed'), 'true')
+  assert.match(f.screen.main.textContent, /Not on the TV yet/)
+
+  // Reload page with same sessionStorage: unapplied draft survives reload.
+  const reloaded = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }, { id: a2, name: 'Travel' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] }), albumPhoto(2, 'shown', { albums: [a2] })],
+    storage: f.screen.storage
+  })
+  await setImmediate()
+  assert.equal(reloaded.screen.buttonByKey('choice-albums').attributes.get('aria-pressed'), 'true')
+  assert.equal(reloaded.screen.buttonByKey('tick:' + a1).attributes.get('aria-pressed'), 'true')
+  assert.match(reloaded.screen.main.textContent, /Not on the TV yet/)
+
+  // Start an in-flight background read before Apply; Apply wins and stale read is ignored.
+  let releaseRead
+  reloaded.holdReads(new Promise(resolve => { releaseRead = resolve }))
+  reloaded.screen.tick(3000)
+  await setImmediate()
+  reloaded.holdReads(null)
+
+  reloaded.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  releaseRead()
+  await setImmediate()
+  assert.equal(reloaded.getChoice().mode, 'albums')
+  assert.equal(reloaded.getChoice().version, 2)
+  assert.match(reloaded.screen.main.textContent, /Now showing Family\./)
+  assert.doesNotMatch(reloaded.screen.main.textContent, /Not on the TV yet/)
+})
+
+test('Albums CRUD shows up to 4 thumbnails, remove wording uses leaves, and markup renders as text', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const markupName = '<b>Holiday</b><script>alert(1)</script>'
+  const photos = [
+    ...Array.from({ length: 6 }, (_, i) => albumPhoto(i + 1, 'shown', { albums: [a1] })),
+    albumPhoto(10, 'shown', { albums: [a2] })
+  ]
+  const f = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [
+      { id: a1, name: markupName, onTv: true },
+      { id: a2, name: 'Quiet Album', onTv: false }
+    ],
+    photos
+  })
+  await setImmediate()
+
+  // Each card renders at most 4 /thumb images (never /full), and markup name has no child elements.
+  const cards = f.screen.main.querySelectorAll('li').filter(li => li.className === 'album-card')
+  assert.equal(cards.length, 2)
+  const card1Imgs = cards[0].querySelectorAll('img')
+  assert.equal(card1Imgs.length, 4)
+  for (const img of card1Imgs) assert.match(img.src, /\/thumb$/)
+  const card1Title = cards[0].querySelector('strong')
+  assert.equal(card1Title.textContent, markupName)
+  assert.equal(card1Title.children.length, 0)
+
+  // Remove album with leaves = 6 includes middle sentence; album with leaves = 0 omits it.
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  assert.equal(f.screen.dialog.open, true)
+  assert.equal(f.screen.dialog.querySelector('h2').textContent, 'Remove ' + markupName + '?')
+  assert.match(f.screen.dialog.textContent, /6 photos leave the TV\. They stay in Hafa TV\./)
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+
+  f.screen.buttonByKey('remove:' + a2).fire('click')
+  assert.equal(f.screen.dialog.querySelector('h2').textContent, 'Remove Quiet Album?')
+  assert.doesNotMatch(f.screen.dialog.textContent, /leave the TV/)
+  assert.match(f.screen.dialog.textContent, /They stay in Hafa TV\./)
+  f.screen.button('Remove album', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.getAlbums().length, 1)
+
+  // Create and rename album.
+  f.screen.buttonByKey('album-create').fire('click')
+  const createInput = f.screen.dialog.querySelector('input')
+  createInput.value = 'Summer Trip'
+  createInput.fire('input')
+  f.screen.dialog.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.getAlbums().length, 2)
+  const summer = f.getAlbums().find(a => a.name === 'Summer Trip')
+  assert.ok(summer)
+
+  f.screen.buttonByKey('rename:' + summer.id).fire('click')
+  const renameInput = f.screen.dialog.querySelector('input')
+  renameInput.value = 'Winter Trip'
+  renameInput.fire('input')
+  f.screen.dialog.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.getAlbums().find(a => a.id === summer.id).name, 'Winter Trip')
+})
+
+test('choosing photos chunks over 200 changes, reports partial saves on failure, and paginates 1000 photos', async () => {
+  const a1 = albumId(1)
+  const manyPhotos = Array.from({ length: 1000 }, (_, i) =>
+    albumPhoto(i + 1, i === 2 ? 'hidden' : 'shown', { albums: [] }))
+  let failSecondBatch = true
+  const batchSizes = []
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Big Album' }],
+    photos: manyPhotos,
+    onRequest(reqPath, data) {
+      if (reqPath === '/api/albums/' + a1 + '/photos') {
+        batchSizes.push((data.add?.length ?? 0) + (data.remove?.length ?? 0))
+        if (batchSizes.length === 2 && failSecondBatch) {
+          return { status: 503, error: 'try-again' }
+        }
+      }
+    }
+  })
+  await setImmediate()
+
+  // Open album and enter Add photos picker.
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  assert.equal(f.screen.location.hash, '#album=' + a1 + '&pick=1')
+
+  // With 1,000 photos, only the first 60 thumbnail images are built initially (never 1,000, never /full).
+  const initialImgs = f.screen.main.querySelectorAll('img')
+  assert.equal(initialImgs.length, 60)
+  for (const img of initialImgs) assert.match(img.src, /\/thumb$/)
+
+  // Hidden filter shows the hidden photo clearly marked Hidden.
+  f.screen.buttonByKey('pick-filter:hidden').fire('click')
+  assert.match(f.screen.buttonByKey('pick:' + manyPhotos[2].id).textContent, /Hidden/)
+  f.screen.buttonByKey('pick-filter:all').fire('click')
+
+  // Load enough pages to select 250 shown photos (4 Show more taps -> 300 visible).
+  for (let i = 0; i < 4; i++) f.screen.buttonByKey('pick-show-more').fire('click')
+  const shownPhotos = manyPhotos.filter(p => p.state === 'shown')
+  for (let i = 0; i < 250; i++) f.screen.buttonByKey('pick:' + shownPhotos[i].id).fire('click')
+  assert.match(f.screen.main.textContent, /250 to add/)
+
+  // Save: batch 1 (200) succeeds, batch 2 (50) fails -> reports exact partial save and keeps the 50 unsaved.
+  f.screen.buttonByKey('pick-save').fire('click')
+  await setImmediate()
+  assert.deepEqual(batchSizes, [200, 50])
+  assert.match(f.screen.main.textContent, /Saved 200 of 250 changes/)
+  assert.match(f.screen.main.textContent, /50 to add/)
+
+  // Retry saves only the remaining 50 and returns to the album view.
+  failSecondBatch = false
+  f.screen.buttonByKey('pick-save').fire('click')
+  await setImmediate()
+  assert.deepEqual(batchSizes, [200, 50, 50])
+  assert.equal(f.screen.location.hash, '#album=' + a1)
+  assert.equal(f.getAlbums()[0].photos, 250)
+})
+
+test('nothing-to-show asks, resends with allowEmpty and current version, and asks again when stale', async () => {
+  const a1 = albumId(1)
+  const aEmpty = albumId(2)
+  let staleOnce = true
+  const f = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Active', onTv: true }, { id: aEmpty, name: 'Empty', onTv: false }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/tv-choice' && data.allowEmpty && staleOnce) {
+        staleOnce = false
+        h.setChoice({ mode: 'albums', version: 3 })
+        return { status: 409, error: 'choice-changed', current: h.albumListPayload() }
+      }
+      if (reqPath === '/api/albums/' + a1 + '/remove' && data.allowEmpty && staleOnce) {
+        staleOnce = false
+        h.setChoice({ mode: 'albums', version: h.choice.version + 1 })
+        return { status: 409, error: 'choice-changed', current: h.albumListPayload() }
+      }
+    }
+  })
+  await setImmediate()
+
+  // 1. Choice -> nothing-to-show -> stale choice-changed -> asks again -> succeeds with version 3.
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  f.screen.buttonByKey('tick:' + aEmpty).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /No photos would play\. The TV will show the plain background\. Do it anyway\?/)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+  // Stale -> asks again with updated version 3.
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /Someone else changed what the TV shows/)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
+  const choiceCalls = f.screen.calls.filter(c => c.path === '/api/tv-choice')
+  assert.deepEqual(choiceCalls.map(c => [c.data.version, Boolean(c.data.allowEmpty)]), [
+    [2, false], [2, true], [3, true]
+  ])
+  assert.equal(f.getChoice().version, 4)
+
+  // Switch back to Active (version 4 -> 5), then remove Active with stale choiceVersion re-ask.
+  f.screen.buttonByKey('tick:' + aEmpty).fire('click')
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(f.getChoice().version, 5)
+
+  staleOnce = true
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  f.screen.button('Remove album', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /Someone else changed what the TV shows/)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
+  const removeCalls = f.screen.calls.filter(c => c.path === '/api/albums/' + a1 + '/remove')
+  assert.deepEqual(removeCalls.map(c => [c.data.allowEmpty ?? false, c.data.choiceVersion]), [
+    [false, undefined], [true, 5], [true, 6]
+  ])
+  assert.equal(f.getAlbums().some(a => a.id === a1), false)
+})
+
+test('Photos page shows album counts, Not in an album filter, Isnt playing badge, single-photo Albums ticks, and restore/upload Add to album notes', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const pPlaying = albumPhoto(1, 'shown', { albums: [a1] })
+  const pUnassigned = albumPhoto(2, 'shown', { albums: [] })
+  const pHidden = albumPhoto(3, 'hidden', { albums: [] })
+  const f = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Family', onTv: true }, { id: a2, name: 'Holiday', onTv: true }],
+    photos: [pPlaying, pUnassigned, pHidden]
+  })
+  await setImmediate()
+
+  // Counts line matches design note.
+  const countLine = f.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
+  assert.equal(countLine.textContent, '2 photos. The TV is showing Family and Holiday: 1 photo, all in rotation')
+
+  // Unassigned shown photo shows "Isn’t playing" badge.
+  const tiles = grid(f.screen).children
+  assert.match(tiles[1].textContent, /Isn’t playing/)
+  assert.doesNotMatch(tiles[0].textContent, /Isn’t playing/)
+
+  // "Not in an album" filter shows only pUnassigned.
+  f.screen.button('Not in an album').fire('click')
+  assert.equal(grid(f.screen).children.length, 1)
+  assert.equal(countLine.textContent, '1 photo not in an album')
+
+  // Open single photo view -> has inline "Albums" section with ticks.
+  grid(f.screen).children[0].querySelector('button').fire('click')
+  assert.equal(f.screen.location.hash, '#photo=' + pUnassigned.id)
+  assert.match(f.screen.main.textContent, /Isn’t playing/)
+  assert.ok(f.screen.buttonByKey('photo-album:' + a1))
+  assert.equal(f.screen.buttonByKey('photo-album:' + a1).attributes.get('aria-pressed'), 'false')
+  f.screen.buttonByKey('photo-album:' + a1).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.findLast(c => c.path === '/api/albums/' + a1 + '/photos').data.add[0], pUnassigned.id)
+  assert.equal(f.screen.buttonByKey('photo-album:' + a1).attributes.get('aria-pressed'), 'true')
+  f.screen.button('Back to photos').fire('click')
+
+  // Restore hidden photo (not in any chosen album) -> shows restore note with "Add to album" button.
+  f.screen.button('Hidden').fire('click')
+  toggle(f.screen, pHidden).fire('click')
+  await setImmediate()
+  assert.match(feedback(f.screen).textContent, /Photo restored\. It isn’t playing, because the TV is showing Family and Holiday\./)
+  const addBtn = f.screen.button('Add to album', feedback(f.screen))
+  addBtn.fire('click')
+  assert.equal(f.screen.dialog.open, true)
+  f.screen.button('Family', f.screen.dialog).fire('click')
+  f.screen.button('Save', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
+  assert.ok(f.getPhotos().find(p => p.id === pHidden.id).albums.includes(a1))
+
+  // Owner upload in albums mode shows "Added. Not playing, because the TV is showing..." with Add to album.
+  f.screen.button('Shown').fire('click')
+  const pNew = albumPhoto(99, 'shown', { albums: [], plays: false, inRotation: false })
+  pickFiles(f.screen, [synthFile('new-shot.jpg')])
+  await setImmediate()
+  f.getPhotos().push(pNew)
+  f.screen.uploads[0].respond(200, { photo: { id: pNew.id, state: 'shown', version: 1 } })
+  await setImmediate()
+  const row = uploadRows(f.screen)[0]
+  assert.match(row.textContent, /Added\. Not playing, because the TV is showing Family and Holiday\./)
+  assert.ok(f.screen.button('Add to album', row))
+})
+
+test('members see no Albums tab, /albums tells them only owners can change this, and downgrade/removal clear owner controls', async () => {
+  const member = { ...tablet, state: 'active' }
+  const memberAlbums = albumsHarness({ path: '/albums', role: member })
+  await setImmediate()
+  assert.deepEqual(memberAlbums.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
+  assert.match(memberAlbums.screen.main.textContent, /Only owners can manage albums/)
+  assert.deepEqual(memberAlbums.screen.calls.map(c => c.path), ['/api/session'])
+
+  // Owner downgraded to member on background poll while on /albums.
+  const a1 = albumId(1)
+  const downgraded = albumsHarness({
+    path: '/albums',
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })]
+  })
+  await setImmediate()
+  downgraded.setSession(member)
+  downgraded.screen.tick(3000)
+  await setImmediate()
+  assert.match(downgraded.screen.main.textContent, /Only owners can manage albums/)
+  assert.deepEqual(downgraded.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
+
+  // Device removed mid-way during Apply -> transitions to Device removed.
+  const removed = albumsHarness({
+    path: '/albums',
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/tv-choice') {
+        h.setSession({ state: 'removed' })
+        return { status: 403, error: 'access-denied' }
+      }
+    }
+  })
+  await setImmediate()
+  removed.screen.buttonByKey('choice-albums').fire('click')
+  removed.screen.buttonByKey('tick:' + a1).fire('click')
+  removed.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.match(removed.screen.main.textContent, /Device removed/)
+})
+
+test('two owners changing choice at once keeps draft on 409, and lost reply never confirms or duplicates', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  let conflictOnce = true
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }, { id: a2, name: 'Holiday' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] }), albumPhoto(2, 'shown', { albums: [a2] })],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/tv-choice' && conflictOnce) {
+        conflictOnce = false
+        h.setChoice({ mode: 'albums', version: 2 })
+        h.albums.find(a => a.id === a2).onTv = true
+        return { status: 409, error: 'choice-changed', current: h.albumListPayload() }
+      }
+    }
+  })
+  await setImmediate()
+  f.screen.buttonByKey('choice-albums').fire('click')
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  // Conflict keeps user's draft tick on Family, refreshes version to 2, and tells user plainly.
+  assert.match(f.screen.main.textContent, /Someone else changed what the TV shows/)
+  assert.equal(f.screen.buttonByKey('tick:' + a1).attributes.get('aria-pressed'), 'true')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv-choice').at(-1).data.version, 2)
+  assert.equal(f.getChoice().version, 3)
+
+  // Reply that never arrives (network error) keeps draft and shows unconfirmed error; double tap sends once.
+  const hanging = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })],
+    onRequest(reqPath) {
+      if (reqPath === '/api/tv-choice') throw new TypeError('Load failed')
+    }
+  })
+  await setImmediate()
+  hanging.screen.buttonByKey('choice-albums').fire('click')
+  hanging.screen.buttonByKey('tick:' + a1).fire('click')
+  hanging.screen.buttonByKey('choice-apply').fire('click')
+  hanging.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(hanging.screen.calls.filter(c => c.path === '/api/tv-choice').length, 1)
+  assert.match(hanging.screen.main.textContent, /may not have been saved/)
+  assert.equal(hanging.screen.buttonByKey('tick:' + a1).attributes.get('aria-pressed'), 'true')
+})
+
+test('Photos counts handle 150-photo rotation cap and zero playing link, and 50 albums disables New album', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const many = Array.from({ length: 240 }, (_, i) => {
+    const inChosen = i < 180
+    return albumPhoto(i + 1, 'shown', {
+      albums: inChosen ? [a1] : [],
+      plays: inChosen,
+      inRotation: i < 150
+    })
+  })
+  const over150 = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Family', onTv: true }, { id: a2, name: 'Holiday', onTv: true }],
+    photos: many,
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/photos') {
+        return {
+          shown: many,
+          hidden: [],
+          waiting: [],
+          skipped: [],
+          choice: h.choice,
+          albums: h.albums
+        }
+      }
+    }
+  })
+  await setImmediate()
+  const countLine = over150.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
+  assert.equal(countLine.textContent, '240 photos. The TV is showing Family and Holiday: 180 photos, 150 in today’s rotation')
+
+  // Zero playing in albums mode shows "No photos are playing" with a link to /albums.
+  const emptyPlaying = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Empty', onTv: true }],
+    photos: [albumPhoto(1, 'shown', { albums: [] })]
+  })
+  await setImmediate()
+  const emptyCount = emptyPlaying.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
+  assert.match(emptyCount.textContent, /No photos are playing/)
+  const albumsLink = emptyCount.querySelector('a')
+  assert.ok(albumsLink)
+  assert.equal(albumsLink.href, '/albums')
+
+  // 50 albums disables New album and explains the limit.
+  const fifty = Array.from({ length: 50 }, (_, i) => ({ id: albumId(i + 1), name: 'Album ' + (i + 1) }))
+  const maxAlbums = albumsHarness({ path: '/albums', albums: fifty, photos: [] })
+  await setImmediate()
+  assert.equal(maxAlbums.screen.buttonByKey('album-create').disabled, true)
+  assert.match(maxAlbums.screen.main.textContent, /50-album limit/)
 })
