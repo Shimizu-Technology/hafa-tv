@@ -20,14 +20,19 @@ const states = { shown: 'Shown', hidden: 'Hidden', waiting: 'Waiting', skipped: 
 function sendPhoto(id, file, progress) {
   const xhr = new XMLHttpRequest()
   const result = new Promise(resolve => {
-    xhr.open('POST', '/api/photos/upload/' + id)
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
-    xhr.responseType = 'json'
-    xhr.timeout = 370_000
-    xhr.upload.addEventListener('progress', event => progress(event.loaded, event.total))
-    xhr.addEventListener('load', () => resolve(xhr.response ?? {}))
-    for (const event of ['abort', 'timeout', 'error']) xhr.addEventListener(event, () => resolve({}))
-    xhr.send(file)
+    try {
+      xhr.open('POST', '/api/photos/upload/' + id)
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+      xhr.responseType = 'json'
+      xhr.timeout = 370_000
+      xhr.upload.addEventListener('progress', event => progress(event.loaded, event.total))
+      xhr.addEventListener('load', () => resolve(xhr.response ?? {}))
+      for (const event of ['abort', 'timeout', 'error']) xhr.addEventListener(event, () => resolve({}))
+      xhr.send(file)
+    } catch {
+      // Browsers can reject a send as the document is being dismissed.
+      resolve({})
+    }
   })
   return { result, abort: () => xhr.abort() }
 }
@@ -51,11 +56,12 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   retryPicker.hidden = true
   let retryRow
   const add = button('Add photos', () => picker.click(), 'primary')
+  const continueButton = button('Continue uploads', () => void resume())
   const notice = node('p', '', 'upload-notice')
   notice.setAttribute('role', 'status')
   const results = node('ol', '', 'upload-results')
   results.setAttribute('aria-label', 'Upload results')
-  const wrapper = panel(picker, retryPicker, notice, results)
+  const wrapper = panel(picker, retryPicker, notice, continueButton, results)
   wrapper.classList.add('upload-results-panel')
 
   function persist() {
@@ -72,6 +78,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   function render() {
     const active = document.activeElement?.dataset.uploadRow
     add.disabled = busy
+    continueButton.hidden = busy || !entries.some(row => row.phase === 'queued' && row.file)
     updateVisibility()
     results.replaceChildren()
     for (const [index, row] of entries.entries()) {
@@ -128,7 +135,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       row.error = 'body-too-large'
       persist()
       render()
-      return
+      return true
     }
     row.phase = 'sending'
     row.loaded = 0
@@ -143,7 +150,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     abort = call.abort
     const result = await call.result
     abort = undefined
-    if (stopped) return
+    if (stopped) return false
     if (result.message || result.photo) {
       row.phase = 'received'
       row.receipt = result
@@ -158,7 +165,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     }
     persist()
     render()
-    if (row.phase === 'unknown') await check(row)
+    return row.phase !== 'unknown'
   }
 
   function run(work) {
@@ -224,7 +231,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       return run(async () => {
         for (const row of waiting) {
           if (stopped || document.visibilityState !== 'visible') break
-          await send(row)
+          if (!(await send(row))) break
         }
       })
     }

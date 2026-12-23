@@ -50,9 +50,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   const shown = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
   const hidden = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'hidden' ORDER BY added DESC, id DESC")
   const review = db.prepare("SELECT id, state, version, added FROM photos WHERE state = ? ORDER BY added, id")
-  const known = db.prepare('SELECT hash, photo FROM digests WHERE hash IN (?, ?)')
+  const known = db.prepare('SELECT photo FROM digests WHERE hash = ?')
   const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
-  const remember = db.prepare('INSERT INTO digests(hash, photo, deleted) VALUES (?, ?, ?)')
+  const remember = db.prepare(`
+    INSERT INTO digests(hash, photo, deleted) VALUES (?, ?, ?)
+    ON CONFLICT(hash) DO UPDATE SET photo = excluded.photo, deleted = excluded.deleted
+    WHERE ? AND digests.deleted = 1
+  `)
   const update = db.prepare('UPDATE photos SET state = ?, version = version + 1, changed_by = ?, changed_at = ? WHERE id = ?')
   const tombstone = db.prepare('UPDATE digests SET deleted = 1, photo = NULL WHERE photo = ?')
   const remove = db.prepare('DELETE FROM photos WHERE id = ?')
@@ -88,15 +92,39 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     }
   }
 
-  function insertPhoto(id, state, source, sourceHash, actor, time) {
-    add.run(id, state, source, sourceHash, time, actor, time)
-    event.run(actor, source, id, time)
-    if (source === 'import' || state === 'shown') changed = true
+  // The caller owns the transaction. The first two digests identify the
+  // original and full JPEG, in that order. Later digests may be matching aliases.
+  function addPhoto({ state, source, actor, digests, photo, thumbnail }) {
+    const importing = source === 'import'
+    const uploading = source === 'upload'
+    const matchDigests = uploading ? digests.slice(0, 2) : digests
+    // Uploads stage both files even on repeats so disk failures during
+    // preparation are independent of whether the photo is already known.
+    let candidate = uploading ? savePrepared(photo, thumbnail) : null
+    let keep = false
+    try {
+      const matches = matchDigests.flatMap(hash => known.get(hash) ?? [])
+      const existing = matches.find(row => importing || row.photo !== null)
+      const id = existing ? existing.photo : (candidate ??= savePrepared(photo, thumbnail))
+      if (!existing) {
+        const time = now()
+        add.run(id, state, source, digests[0], time, actor, time)
+        event.run(actor, source, id, time)
+      }
+      for (const hash of new Set(digests)) remember.run(hash, id, Number(id === null), Number(!importing))
+
+      if (!existing && (importing || state === 'shown')) changed = true
+      keep = !existing
+      return {
+        id, alreadyKnown: !!existing,
+        ...(importing && { matchedStates: matches.map(row => row.photo && select.get(row.photo)?.state) })
+      }
+    } finally {
+      if (candidate && !keep) discardPrepared(candidate)
+    }
   }
 
-  const uploads = uploadRecords(db, {
-    select, known, insert: insertPhoto, savePrepared, discardPrepared, event, now
-  })
+  const uploads = uploadRecords(db, { select, addPhoto, event, now })
   const checkedAssets = new Map()
   function validAsset(name) {
     const path = join(assets, name)
@@ -250,6 +278,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     },
     finish,
     listPhotos: list,
+    addPhoto,
     uploadPhoto(id, identity, prepared) {
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
       return uploads.upload(id, identity, { ...prepared, preparedHash: digest(prepared.photo) })
@@ -296,21 +325,12 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       changed = true
       return action === 'delete' ? { id, state: 'deleted' } : select.get(id)
     },
-    importPhoto(sourceHash, jpeg, thumb, state) {
-      const preparedHash = digest(jpeg)
-      const existing = known.all(sourceHash, preparedHash)
-      if (existing.length) {
-        const match = existing.find(row => row.hash === sourceHash) ?? existing[0]
-        for (const hash of new Set([sourceHash, preparedHash])) {
-          if (!existing.some(row => row.hash === hash)) remember.run(hash, match.photo, Number(match.photo === null))
-        }
-        const states = existing.map(row => row.photo && select.get(row.photo)?.state)
-        return { duplicate: true, hidden: states.includes('hidden'), shown: states.includes('shown') }
-      }
-      const id = savePrepared(jpeg, thumb)
-      insertPhoto(id, state, 'import', sourceHash, null, now())
-      for (const hash of new Set([sourceHash, preparedHash])) remember.run(hash, id, 0)
-      return { duplicate: false }
+    importPhoto(sourceHash, photo, thumbnail, state) {
+      const { alreadyKnown, matchedStates } = addPhoto({
+        state, source: 'import', actor: null, digests: [sourceHash, digest(photo)], photo, thumbnail
+      })
+      if (!alreadyKnown) return { duplicate: false }
+      return { duplicate: true, hidden: matchedStates.includes('hidden'), shown: matchedStates.includes('shown') }
     }
   }
 }

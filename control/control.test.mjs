@@ -2645,6 +2645,44 @@ test('the upload pool admits one upload per device and three total; conversion s
   assert.deepEqual(readdirSync(f.work), [])
 })
 
+test('the shared photo writer reattaches a deleted digest in every list position', async t => {
+  const [photo, thumbnail] = [cleanJpeg(42), cleanJpeg(43)]
+  for (const [index, label] of ['original SHA-256', 'prepared SHA-256', 'SHA-1', 'additional alias'].entries()) {
+    await t.test(label, async () => {
+      const config = photoConfiguration()
+      const actor = photoActor()
+      await seedPhotos(config, { count: 0, owner: actor })
+      const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+      try {
+        db.exec('PRAGMA foreign_keys = ON')
+        const store = photoStore(db, config, Date.now, () => {})
+        const original = Buffer.from('synthetic source ' + index)
+        const digests = [
+          createHash('sha256').update(original).digest('hex'),
+          createHash('sha256').update(photo).digest('hex'),
+          'sha1:' + createHash('sha1').update(original).digest('hex'),
+          'alias:' + uploadId()
+        ]
+        const input = { state: 'waiting', source: 'review', actor: actor.id, digests, photo, thumbnail }
+        db.prepare('INSERT INTO digests VALUES (?, NULL, 1)').run(digests[index])
+        db.exec('BEGIN IMMEDIATE')
+        const created = store.addPhoto(input)
+        assert.equal(created.alreadyKnown, false)
+        assert.match(created.id, /^[0-9a-f]{32}$/)
+        assert.deepEqual(store.addPhoto(input), { id: created.id, alreadyKnown: true })
+        db.exec('COMMIT')
+        const lookup = db.prepare('SELECT photo, deleted FROM digests WHERE hash = ?')
+        for (const hash of digests) {
+          const row = lookup.get(hash)
+          assert.equal(row.photo, created.id)
+          assert.equal(row.deleted, 0)
+        }
+        assert.equal(db.prepare('SELECT count(*) AS count FROM photos').get().count, 1)
+      } finally { db.close() }
+    })
+  }
+})
+
 test('a changed rendition still matches the original digest and converter metadata is refused', async t => {
   const f = await uploadFixture(t)
   const source = Buffer.of(42)
