@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { createConnection } from 'node:net'
@@ -4423,38 +4423,42 @@ test('Immich config validation, hidden-prompt immich-key, --remove, 15s timeout,
     assert.deepEqual(res, { code: 1, stdout: '', stderr: expected + '\n' })
   }
 
-  // 3. Unsafe immich-key files at startup refuse cleanly without leaking key contents.
-  const makeState = () => {
-    const dir = configuration().state
-    mkdirSync(dir, { mode: 0o700 })
-    return dir
-  }
-  const failStart = async (state, expected) => {
-    await assert.rejects(async () => {
-      const s = await startControl(configuration({ state, immichAddress: immich.address, immichFrom: REVIEW_START, private: true }))
-      await s.close()
-    }, error => {
-      assert.equal(error.message, expected)
-      assert.equal(String(error).includes(secretKey), false)
-      return true
-    })
-  }
-  const badModeState = makeState()
-  writeFileSync(join(badModeState, 'immich-key'), secretKey, { mode: 0o644 })
-  await failStart(badModeState, 'invalid-state-file')
-  chmodSync(join(badModeState, 'immich-key'), 0o600)
-  linkSync(join(badModeState, 'immich-key'), join(badModeState, 'immich-key-link'))
-  await failStart(badModeState, 'invalid-state-file')
-  const symlinkState = makeState()
+  // 3. An unusable immich-key file is ignored and reported; the server still starts, and both commands repair it.
   const externalKey = join(root, 'external-immich-key')
   writeFileSync(externalKey, secretKey, { mode: 0o600 })
-  symlinkSync(externalKey, join(symlinkState, 'immich-key'))
-  await failStart(symlinkState, 'invalid-state-file')
-  const badContentState = makeState()
-  writeFileSync(join(badContentState, 'immich-key'), 'has space ' + secretKey, { mode: 0o600 })
-  await failStart(badContentState, 'invalid-immich-key')
-  writeFileSync(join(badContentState, 'immich-key'), 'x'.repeat(4097), { mode: 0o600 })
-  await failStart(badContentState, 'invalid-state-file')
+  for (const place of [
+    path => { writeFileSync(path, secretKey); chmodSync(path, 0o644) },
+    path => { writeFileSync(path, secretKey, { mode: 0o600 }); linkSync(path, path + '-link') },
+    path => symlinkSync(externalKey, path),
+    path => writeFileSync(path, '', { mode: 0o600 }),
+    path => writeFileSync(path, 'has space ' + secretKey, { mode: 0o600 }),
+    path => writeFileSync(path, 'x'.repeat(4097), { mode: 0o600 })
+  ]) {
+    for (const repair of ['remove', 'set']) {
+      const state = configuration().state
+      mkdirSync(state, { mode: 0o700 })
+      const path = join(state, 'immich-key')
+      place(path)
+      const events = []
+      const badKey = await startControl(
+        configuration({ state, immichAddress: immich.address, immichFrom: REVIEW_START, private: true }),
+        { report: event => events.push(event) }
+      )
+      try {
+        assert.deepEqual(events, ['controlImmichKeyIgnored'])
+        if (repair === 'remove') {
+          assert.deepEqual(await adminCommand(badKey.socket, ['immich-key', 'remove']), { data: { configured: false } })
+          assert.equal(existsSync(path), false)
+        } else {
+          assert.equal((await adminCommand(badKey.socket, ['immich-key', 'set', secretKey])).data.configured, true)
+          assert.equal(readFileSync(path, 'utf8'), secretKey)
+          assert.equal(lstatSync(path).isFile(), true)
+          assert.equal(statSync(path).mode & 0o777, 0o600)
+        }
+      } finally { await badKey.close() }
+    }
+  }
+  assert.equal(readFileSync(externalKey, 'utf8'), secretKey)
 
   // 4. Private mode with valid config + key does NOT run passes or timers.
   const privConfig = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START, private: true })

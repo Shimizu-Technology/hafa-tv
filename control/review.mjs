@@ -1737,10 +1737,6 @@ export function reviewStore(db, {
     return { added: addedCount, skipped: skippedCount, already: alreadyCount }
   }
 
-  function decidedFromArgs(args) {
-    return decided(readDecidedLists(args))
-  }
-
   function setClient(nextClient) {
     const normalized = nextClient ?? null
     if (closed) {
@@ -1822,7 +1818,6 @@ export function reviewStore(db, {
     visible,
     picture,
     decided,
-    decidedFromArgs,
     setClient,
     close,
     whenIdle

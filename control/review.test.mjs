@@ -647,7 +647,7 @@ test('decided by hand: one/both lists, before/after pass, rerun, brought back, d
   )
   assert.equal(h.allRows().length, 0)
 
-  // File reading via readDecidedLists / decidedFromArgs: capitals + repeats + one list only
+  // File reading via readDecidedLists: capitals + repeats + one list only
   const addedFile = join(h.dir, 'added.txt')
   const skippedFile = join(h.dir, 'skipped.txt')
   writeFileSync(addedFile, `${pAddedBefore.id.toUpperCase()}\n\n${pAddedBefore.id}\n`)
@@ -658,8 +658,8 @@ test('decided by hand: one/both lists, before/after pass, rerun, brought back, d
   symlinkSync(addedFile, sym)
   assert.throws(() => readDecidedLists(['--added', sym]), { status: 400 })
 
-  assert.deepEqual(store.decidedFromArgs(['--added', addedFile]), { added: 1, skipped: 0, already: 0 })
-  assert.deepEqual(store.decidedFromArgs(['--skipped', skippedFile]), { added: 0, skipped: 1, already: 0 })
+  assert.deepEqual(store.decided(readDecidedLists(['--added', addedFile])), { added: 1, skipped: 0, already: 0 })
+  assert.deepEqual(store.decided(readDecidedLists(['--skipped', skippedFile])), { added: 0, skipped: 1, already: 0 })
 
   // Before first pass: sha1/added/taken are null, skipped item not in listSkipped and cannot be brought back
   assert.equal(h.getRow(pAddedBefore.id).state, 'approved')
