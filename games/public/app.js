@@ -283,8 +283,13 @@
       strokeOpenLocal = false
       lastPoint = null
       serverLineOpen = false
-      return Promise.resolve()
-        .then(() => onSendClear())
+      let req
+      try {
+        req = Promise.resolve(onSendClear())
+      } catch (err) {
+        req = Promise.reject(err)
+      }
+      return req
         .then(res => {
           clearing = false
           if (res && res.ok) {
@@ -301,8 +306,13 @@
     function sendInFlight() {
       if (!inFlight) return null
       const batch = inFlight
-      return Promise.resolve()
-        .then(() => onSendBatch({ seq: batch.seq, ops: batch.ops }))
+      let req
+      try {
+        req = Promise.resolve(onSendBatch({ seq: batch.seq, ops: batch.ops }))
+      } catch (err) {
+        req = Promise.reject(err)
+      }
+      return req
         .then(res => {
           if (inFlight !== batch) return res
           if (res && res.ok) {
