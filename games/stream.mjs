@@ -1,0 +1,707 @@
+// SSE stream hub and room lifecycle coordinator shared by the guest server
+// and the screen (party screen in part 1, TV screen in part 2).
+
+import { randomBytes } from 'node:crypto'
+
+export const STREAM_HIGH_WATER_BYTES = 256 * 1024
+export const MAX_STATE_VIEW_BYTES = 8 * 1024
+export const BEAT_INTERVAL_MS = 3_000
+export const HERE_TIMEOUT_MS = 6_000
+export const JOIN_STREAM_TIMEOUT_MS = 10_000
+
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+export function formatSSE(event, data) {
+  const payload = data === undefined ? '{}' : JSON.stringify(data)
+  return `event: ${event}\ndata: ${payload}\n\n`
+}
+
+function bufferedBytes(res) {
+  const resLen = typeof res.writableLength === 'number' ? res.writableLength : 0
+  const sockLen = typeof res.socket?.writableLength === 'number' ? res.socket.writableLength : 0
+  return resLen + sockLen
+}
+
+function stripDrawing(tvView) {
+  if (!tvView || typeof tvView !== 'object' || !Object.hasOwn(tvView, 'drawing')) {
+    return { view: tvView, drawing: null }
+  }
+  const { drawing, ...rest } = tvView
+  return { view: rest, drawing: drawing ?? null }
+}
+
+// Stable signature for change detection: ignores countdown fields (`timeLeftMs`,
+// `drawTimeLeftMs`) that tick continuously without any room state change.
+function viewSignature(view) {
+  if (!view || typeof view !== 'object') return ''
+  const copy = { ...view }
+  delete copy.timeLeftMs
+  delete copy.drawTimeLeftMs
+  return JSON.stringify(copy)
+}
+
+function defaultConnectionId() {
+  return randomBytes(16).toString('hex')
+}
+
+export function createRoomHub({
+  room: initialRoom = null,
+  roomMeta: initialMeta = null,
+  now = () => performance.now(),
+  random,
+  nextConnectionId = defaultConnectionId,
+  onRoomClosed = () => {},
+  report = () => {},
+  autoTimer = true,
+  sseHeaders = {},
+} = {}) {
+  let room = initialRoom
+  let roomMeta = initialMeta
+  let lastCloseReason = room?.getState().status === 'closed' ? room.getState().closeReason : null
+  if (room?.getState().status === 'closed') {
+    room = null
+    roomMeta = null
+  }
+
+  // tokenHash -> { res, req, connectionId, lastHereAt, lastSig, closed, onClose }
+  const playerStreams = new Map()
+  // tokenHash -> { connectionId, deadline }
+  const pendingJoins = new Map()
+  // { res, req, lastSig, closeOnRoomClose, closed, onClose } | null
+  let screenStream = null
+  let nextBeatAt = null
+  let timer = null
+  let destroyed = false
+
+  function hasAnyStream() {
+    return screenStream !== null || playerStreams.size > 0
+  }
+
+  function clearScheduledTimer() {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  function detachPlayerStream(tokenHash, stream) {
+    if (playerStreams.get(tokenHash) === stream) {
+      playerStreams.delete(tokenHash)
+    }
+    if (stream.onClose) {
+      stream.res.off?.('close', stream.onClose)
+      stream.res.off?.('error', stream.onClose)
+      stream.req?.off?.('close', stream.onClose)
+      stream.onClose = null
+    }
+    if (!hasAnyStream()) nextBeatAt = null
+  }
+
+  function detachScreenStream(stream) {
+    if (screenStream === stream) {
+      screenStream = null
+    }
+    if (stream.onClose) {
+      stream.res.off?.('close', stream.onClose)
+      stream.res.off?.('error', stream.onClose)
+      stream.req?.off?.('close', stream.onClose)
+      stream.onClose = null
+    }
+    if (!hasAnyStream()) nextBeatAt = null
+  }
+
+  function endStreamSafely(stream, destroy = false) {
+    if (stream.closed) return
+    stream.closed = true
+    try {
+      if (destroy) {
+        stream.res.destroy?.()
+      } else if (!stream.res.writableEnded && !stream.res.destroyed) {
+        stream.res.end()
+      }
+    } catch {
+      // Ignore already-closed sockets.
+    }
+  }
+
+  function writeToStream(stream, chunk, onDrop) {
+    if (stream.closed || stream.res.destroyed || stream.res.writableEnded) {
+      onDrop()
+      return false
+    }
+    if (bufferedBytes(stream.res) + Buffer.byteLength(chunk, 'utf8') > STREAM_HIGH_WATER_BYTES) {
+      report('streamBackpressureDrop')
+      onDrop()
+      endStreamSafely(stream, true)
+      return false
+    }
+    try {
+      stream.res.write(chunk)
+    } catch {
+      onDrop()
+      endStreamSafely(stream, true)
+      return false
+    }
+    if (bufferedBytes(stream.res) > STREAM_HIGH_WATER_BYTES) {
+      report('streamBackpressureDrop')
+      onDrop()
+      endStreamSafely(stream, true)
+      return false
+    }
+    return true
+  }
+
+  function writePlayerEvent(tokenHash, stream, event, data) {
+    const chunk = formatSSE(event, data)
+    return writeToStream(stream, chunk, () => {
+      detachPlayerStream(tokenHash, stream)
+    })
+  }
+
+  function writeScreenEvent(stream, event, data) {
+    const chunk = formatSSE(event, data)
+    return writeToStream(stream, chunk, () => {
+      detachScreenStream(stream)
+    })
+  }
+
+  function sendStateToPlayer(tokenHash, stream, view, force = false) {
+    const sig = viewSignature(view)
+    if (!force && sig === stream.lastSig) return true
+    const payload = JSON.stringify(view)
+    if (Buffer.byteLength(payload, 'utf8') > MAX_STATE_VIEW_BYTES) {
+      report('stateViewOversized')
+      return false
+    }
+    stream.lastSig = sig
+    return writePlayerEvent(tokenHash, stream, 'state', view)
+  }
+
+  function sendStateToScreen(stream, rawView, force = false) {
+    const { view } = stripDrawing(rawView)
+    const sig = viewSignature(view)
+    if (!force && sig === stream.lastSig) return true
+    const payload = JSON.stringify(view)
+    if (Buffer.byteLength(payload, 'utf8') > MAX_STATE_VIEW_BYTES) {
+      report('stateViewOversized')
+      return false
+    }
+    stream.lastSig = sig
+    return writeScreenEvent(stream, 'state', view)
+  }
+
+  function prepareSSEResponse(req, res) {
+    req?.setTimeout?.(0)
+    req?.socket?.setTimeout?.(0)
+    req?.socket?.setNoDelay?.(true)
+    const headers = {
+      ...sseHeaders,
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+    }
+    res.writeHead(200, headers)
+    res.flushHeaders?.()
+  }
+
+  function publish(result, time, { skipPlayerTokenHash = null } = {}) {
+    const state = result.state
+    const events = result.events ?? []
+
+    // 1. Forward drawing events only to the screen (never phones).
+    if (screenStream) {
+      for (const ev of events) {
+        if (!screenStream) break
+        if (ev.type === 'draw-batch') {
+          writeScreenEvent(screenStream, 'draw', ev)
+        } else if (ev.type === 'draw-cleared') {
+          writeScreenEvent(screenStream, 'clear', ev)
+        }
+      }
+    }
+
+    // 2. Send updated views to all active streams whose view changed.
+    if (screenStream) {
+      const tvView = room ? room.view({ role: 'tv' }, time) : { viewer: 'tv', status: 'closed', reason: state.closeReason }
+      sendStateToScreen(screenStream, tvView, state.status === 'closed')
+    }
+
+    for (const [tokenHash, stream] of [...playerStreams.entries()]) {
+      if (tokenHash === skipPlayerTokenHash) continue
+      const playerView = room
+        ? room.view({ role: 'player', tokenHash }, time)
+        : { viewer: 'player', status: 'closed', reason: state.closeReason }
+      sendStateToPlayer(tokenHash, stream, playerView, state.status === 'closed')
+    }
+
+    // 3. Handle player removals and voluntary leaves: close their streams cleanly.
+    for (const ev of events) {
+      if (ev.type === 'player-removed' || ev.type === 'player-left') {
+        for (const [tokenHash, stream] of [...playerStreams.entries()]) {
+          const v = room?.view({ role: 'player', tokenHash }, time)
+          if (!v || v.status === 'removed' || v.status === 'unjoined') {
+            pendingJoins.delete(tokenHash)
+            detachPlayerStream(tokenHash, stream)
+            endStreamSafely(stream, false)
+          }
+        }
+        // Also clear pending join if any unstreamed player was removed.
+        for (const tokenHash of [...pendingJoins.keys()]) {
+          const v = room?.view({ role: 'player', tokenHash }, time)
+          if (!v || v.status === 'removed' || v.status === 'unjoined') {
+            pendingJoins.delete(tokenHash)
+          }
+        }
+      }
+    }
+
+    // 4. Room closed: one atomic step (final state already sent above, end player streams, forget room, notify).
+    if (state.status === 'closed') {
+      lastCloseReason = state.closeReason
+      for (const [tokenHash, stream] of [...playerStreams.entries()]) {
+        detachPlayerStream(tokenHash, stream)
+        endStreamSafely(stream, false)
+      }
+      pendingJoins.clear()
+      if (screenStream?.closeOnRoomClose) {
+        const s = screenStream
+        detachScreenStream(s)
+        endStreamSafely(s, false)
+      }
+      const hadRoom = room !== null
+      room = null
+      roomMeta = null
+      if (hadRoom) {
+        onRoomClosed(lastCloseReason)
+      }
+    }
+  }
+
+  function processOverdue(targetNow) {
+    let guard = 0
+    while (room && ++guard <= 2000) {
+      // Find the earliest overdue timeout among silence, pending joins, and room deadlines.
+      let earliestTime = Infinity
+      let earliestKind = null
+      let earliestData = null
+
+      for (const [tokenHash, stream] of playerStreams) {
+        const due = stream.lastHereAt + HERE_TIMEOUT_MS
+        if (due <= targetNow && due < earliestTime) {
+          earliestTime = due
+          earliestKind = 'silence'
+          earliestData = { tokenHash, stream }
+        }
+      }
+      for (const [tokenHash, pending] of pendingJoins) {
+        if (pending.deadline <= targetNow && pending.deadline < earliestTime) {
+          earliestTime = pending.deadline
+          earliestKind = 'pending-join'
+          earliestData = { tokenHash, pending }
+        }
+      }
+      const roomDue = room.nextDeadline()
+      if (roomDue !== null && roomDue <= targetNow && roomDue < earliestTime) {
+        earliestTime = roomDue
+        earliestKind = 'room'
+      }
+
+      if (earliestKind === null) break
+
+      const stepTime = Math.max(room.getState().lastNow, earliestTime)
+
+      if (earliestKind === 'silence') {
+        const { tokenHash, stream } = earliestData
+        detachPlayerStream(tokenHash, stream)
+        endStreamSafely(stream, false)
+        const result = room.dispatch(
+          { type: 'disconnect', tokenHash, connectionId: stream.connectionId },
+          stepTime,
+          random,
+        )
+        publish(result, stepTime)
+      } else if (earliestKind === 'pending-join') {
+        const { tokenHash, pending } = earliestData
+        pendingJoins.delete(tokenHash)
+        const result = room.dispatch(
+          { type: 'disconnect', tokenHash, connectionId: pending.connectionId },
+          stepTime,
+          random,
+        )
+        publish(result, stepTime)
+      } else if (earliestKind === 'room') {
+        const result = room.tick(stepTime, random)
+        publish(result, stepTime)
+      }
+    }
+  }
+
+  function nextTimerAt() {
+    if (destroyed) return null
+    let earliest = Infinity
+    if (room) {
+      const roomDue = room.nextDeadline()
+      if (roomDue !== null && roomDue < earliest) earliest = roomDue
+      for (const stream of playerStreams.values()) {
+        const due = stream.lastHereAt + HERE_TIMEOUT_MS
+        if (due < earliest) earliest = due
+      }
+      for (const pending of pendingJoins.values()) {
+        if (pending.deadline < earliest) earliest = pending.deadline
+      }
+    }
+    if (hasAnyStream() && nextBeatAt !== null && nextBeatAt < earliest) {
+      earliest = nextBeatAt
+    }
+    return Number.isFinite(earliest) ? earliest : null
+  }
+
+  function schedule() {
+    clearScheduledTimer()
+    if (!autoTimer || destroyed) return
+    const next = nextTimerAt()
+    if (next === null) return
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, Math.ceil(next - now())))
+    timer = setTimeout(() => {
+      timer = null
+      tick()
+    }, delay)
+    timer.unref?.()
+  }
+
+  function ensureBeatSchedule(time) {
+    if (hasAnyStream() && nextBeatAt === null) {
+      nextBeatAt = time + BEAT_INTERVAL_MS
+    }
+  }
+
+  function sendBeats(time) {
+    if (!hasAnyStream()) {
+      nextBeatAt = null
+      return
+    }
+    if (nextBeatAt === null) {
+      nextBeatAt = time + BEAT_INTERVAL_MS
+      return
+    }
+    if (time < nextBeatAt) return
+    while (nextBeatAt <= time) nextBeatAt += BEAT_INTERVAL_MS
+    if (screenStream) {
+      writeScreenEvent(screenStream, 'beat', {})
+    }
+    for (const [tokenHash, stream] of [...playerStreams.entries()]) {
+      writePlayerEvent(tokenHash, stream, 'beat', {})
+    }
+  }
+
+  function tick() {
+    if (destroyed) return
+    const time = now()
+    processOverdue(time)
+    sendBeats(time)
+    schedule()
+  }
+
+  function setRoom(nextRoom, meta = null) {
+    if (destroyed) return
+    room = nextRoom
+    roomMeta = meta
+    lastCloseReason = null
+    pendingJoins.clear()
+    const time = now()
+    if (screenStream && room) {
+      if (roomMeta) {
+        writeScreenEvent(screenStream, 'room', roomMeta)
+      }
+      if (screenStream) {
+        const rawTvView = room.view({ role: 'tv' }, time)
+        sendStateToScreen(screenStream, rawTvView, true)
+        const { drawing } = stripDrawing(rawTvView)
+        if (drawing && screenStream) {
+          writeScreenEvent(screenStream, 'drawing', drawing)
+        }
+      }
+    }
+    schedule()
+  }
+
+  function sessionView(tokenHash) {
+    const time = now()
+    processOverdue(time)
+    schedule()
+    if (!room || room.getState().status === 'closed') {
+      return { open: false }
+    }
+    return room.view({ role: 'player', tokenHash }, time)
+  }
+
+  function dispatch(command) {
+    const time = now()
+    processOverdue(time)
+    if (!room || room.getState().status === 'closed') {
+      schedule()
+      return { ok: false, status: 410, code: 'room-closed', events: [] }
+    }
+    const stepTime = Math.max(room.getState().lastNow, time)
+    const result = room.dispatch(command, stepTime, random)
+    publish(result, stepTime)
+    schedule()
+    return result
+  }
+
+  function join(tokenHash, code, avatar) {
+    const time = now()
+    processOverdue(time)
+    if (!room || room.getState().status === 'closed') {
+      schedule()
+      return { ok: false, status: 410, code: 'room-closed', events: [] }
+    }
+    const stepTime = Math.max(room.getState().lastNow, time)
+    const hasStream = playerStreams.has(tokenHash)
+    const command = { type: 'join', code, tokenHash, avatar }
+    if (!hasStream) {
+      command.connectionId = nextConnectionId()
+    }
+    const result = room.dispatch(command, stepTime, random)
+    if (result.ok && !hasStream) {
+      pendingJoins.set(tokenHash, {
+        connectionId: result.reply.connectionId,
+        deadline: stepTime + JOIN_STREAM_TIMEOUT_MS,
+      })
+    }
+    publish(result, stepTime)
+    schedule()
+    return result
+  }
+
+  function openPlayerStream(tokenHash, req, res) {
+    const time = now()
+    processOverdue(time)
+    if (!room || room.getState().status === 'closed') {
+      schedule()
+      return { ok: false, status: 410, code: 'room-closed' }
+    }
+    const stepTime = Math.max(room.getState().lastNow, time)
+    const connectionId = nextConnectionId()
+    const result = room.dispatch({ type: 'connect', tokenHash, connectionId }, stepTime, random)
+    if (!result.ok) {
+      publish(result, stepTime)
+      schedule()
+      if (result.code === 'unknown-player') {
+        return { ok: false, status: 409, code: 'not-joined' }
+      }
+      return { ok: false, status: result.status, code: result.code, details: result.details, message: result.message }
+    }
+
+    pendingJoins.delete(tokenHash)
+
+    // Replace any existing stream for this cookie: send `replaced` and end it.
+    const previous = playerStreams.get(tokenHash)
+    if (previous) {
+      detachPlayerStream(tokenHash, previous)
+      writeToStream(previous, formatSSE('replaced', {}), () => {})
+      endStreamSafely(previous, false)
+    }
+
+    prepareSSEResponse(req, res)
+    const stream = {
+      res,
+      req,
+      connectionId: result.reply.connectionId,
+      lastHereAt: stepTime,
+      lastSig: null,
+      closed: false,
+      onClose: null,
+    }
+    const onClose = () => {
+      if (stream.closed) return
+      stream.closed = true
+      const wasActive = playerStreams.get(tokenHash) === stream
+      detachPlayerStream(tokenHash, stream)
+      if (wasActive && room && room.getState().status !== 'closed') {
+        const closeTime = Math.max(room.getState().lastNow, now())
+        const disc = room.dispatch(
+          { type: 'disconnect', tokenHash, connectionId: stream.connectionId },
+          closeTime,
+          random,
+        )
+        publish(disc, closeTime)
+        schedule()
+      }
+    }
+    stream.onClose = onClose
+    res.once?.('close', onClose)
+    res.once?.('error', onClose)
+    req?.once?.('close', onClose)
+    playerStreams.set(tokenHash, stream)
+    ensureBeatSchedule(stepTime)
+
+    // First event on a phone stream is its connection ID, then its view.
+    writePlayerEvent(tokenHash, stream, 'connection', { connection: stream.connectionId })
+    if (playerStreams.get(tokenHash) === stream) {
+      const playerView = room.view({ role: 'player', tokenHash }, stepTime)
+      sendStateToPlayer(tokenHash, stream, playerView, true)
+    }
+
+    // Publish any state changes from `connect` to other viewers (e.g., player returned).
+    publish(result, stepTime, { skipPlayerTokenHash: tokenHash })
+    schedule()
+    return { ok: true, status: 200, connectionId: stream.connectionId }
+  }
+
+  function openScreenStream(req, res, { closeOnRoomClose = false } = {}) {
+    const time = now()
+    processOverdue(time)
+
+    // A new screen stream replaces the old one cleanly.
+    if (screenStream) {
+      const prev = screenStream
+      detachScreenStream(prev)
+      endStreamSafely(prev, false)
+    }
+
+    prepareSSEResponse(req, res)
+    const stream = {
+      res,
+      req,
+      lastSig: null,
+      closeOnRoomClose,
+      closed: false,
+      onClose: null,
+    }
+    const onClose = () => {
+      if (stream.closed) return
+      stream.closed = true
+      detachScreenStream(stream)
+      schedule()
+    }
+    stream.onClose = onClose
+    res.once?.('close', onClose)
+    res.once?.('error', onClose)
+    req?.once?.('close', onClose)
+    screenStream = stream
+    ensureBeatSchedule(time)
+
+    if (room && room.getState().status !== 'closed') {
+      if (roomMeta) {
+        writeScreenEvent(stream, 'room', roomMeta)
+      }
+      if (screenStream === stream) {
+        const rawTvView = room.view({ role: 'tv' }, time)
+        sendStateToScreen(stream, rawTvView, true)
+        const { drawing } = stripDrawing(rawTvView)
+        if (drawing && screenStream === stream) {
+          writeScreenEvent(stream, 'drawing', drawing)
+        }
+      }
+    } else {
+      const closedView = { viewer: 'tv', status: 'closed', reason: lastCloseReason ?? 'closed' }
+      sendStateToScreen(stream, closedView, true)
+    }
+
+    schedule()
+    return { ok: true, status: 200 }
+  }
+
+  function checkPlayerConnection(tokenHash, connection) {
+    const state = room.getState()
+    if (state.removedTokenHashes.has(tokenHash)) {
+      return { ok: false, status: 403, code: 'player-removed' }
+    }
+    const player = state.players.find(p => p.tokenHash === tokenHash)
+    if (!player) {
+      return { ok: false, status: 409, code: 'not-joined' }
+    }
+    const stream = playerStreams.get(tokenHash)
+    if (!stream || stream.connectionId !== connection || player.connectionId !== connection) {
+      return { ok: false, status: 409, code: 'replaced' }
+    }
+    return { ok: true, stream }
+  }
+
+  function here(tokenHash, connection) {
+    const time = now()
+    processOverdue(time)
+    if (!room || room.getState().status === 'closed') {
+      schedule()
+      return { ok: false, status: 410, code: 'room-closed' }
+    }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) {
+      schedule()
+      return check
+    }
+    check.stream.lastHereAt = time
+    schedule()
+    return { ok: true, status: 200, reply: { ok: true } }
+  }
+
+  function playerCommand(tokenHash, connection, command) {
+    const time = now()
+    processOverdue(time)
+    if (!room || room.getState().status === 'closed') {
+      schedule()
+      return { ok: false, status: 410, code: 'room-closed', events: [] }
+    }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) {
+      schedule()
+      return { ...check, events: [] }
+    }
+    const stepTime = Math.max(room.getState().lastNow, time)
+    const result = room.dispatch({ ...command, tokenHash }, stepTime, random)
+    publish(result, stepTime)
+    schedule()
+    return result
+  }
+
+  function closeRoom(reason = 'closed') {
+    const time = now()
+    if (!room || room.getState().status === 'closed') {
+      schedule()
+      return { ok: true, alreadyClosed: true }
+    }
+    const stepTime = Math.max(room.getState().lastNow, time)
+    const result = room.dispatch({ type: 'close', reason }, stepTime, random)
+    publish(result, stepTime)
+    schedule()
+    return result
+  }
+
+  function destroy() {
+    destroyed = true
+    clearScheduledTimer()
+    for (const [tokenHash, stream] of [...playerStreams.entries()]) {
+      detachPlayerStream(tokenHash, stream)
+      endStreamSafely(stream, true)
+    }
+    pendingJoins.clear()
+    if (screenStream) {
+      const s = screenStream
+      detachScreenStream(s)
+      endStreamSafely(s, true)
+    }
+    room = null
+    roomMeta = null
+  }
+
+  schedule()
+
+  return {
+    getRoom: () => room,
+    getRoomMeta: () => roomMeta,
+    setRoom,
+    sessionView,
+    dispatch,
+    join,
+    openPlayerStream,
+    openScreenStream,
+    here,
+    playerCommand,
+    closeRoom,
+    tick,
+    nextTimerAt,
+    destroy,
+    playerStreamCount: () => playerStreams.size,
+    hasScreenStream: () => screenStream !== null,
+  }
+}
