@@ -140,10 +140,19 @@ export function parseAskResponse(value, expectedWhat) {
   }
 }
 
-export function parseGoResponse(value, expectedTicket) {
+export function parseGoResponse(value, expectedTicket, expectedWhat) {
   if (!hasExactKeys(value, ['result'])) throw Error('invalid-result')
   const result = parseResultValue(value.result)
   if (result.id !== expectedTicket) throw Error('invalid-result')
+  if (expectedWhat !== undefined) {
+    if (result.outcome === 'mayHaveSent') {
+      if (result.what !== null) throw Error('invalid-result')
+    } else if (result.outcome === 'busy') {
+      if (result.what !== null && result.what !== expectedWhat) throw Error('invalid-result')
+    } else if (result.what !== expectedWhat) {
+      throw Error('invalid-result')
+    }
+  }
   return { result }
 }
 
@@ -213,7 +222,13 @@ export function createTvClient(config = {}, {
 
   const openSockets = new Set()
   const tickets = new Map()
+  const activeAskDevices = new Set()
+  const maxAsks = maxConnections >= 3 ? Math.min(2, maxConnections - 2) : 1
   let activeConnections = 0
+  let activeState = 0
+  let activeAsks = 0
+  let activeActions = 0
+  let actionGen = 0
   let cache = null
   let inFlightState = null
   let lastWatchedAt = -Infinity
@@ -237,7 +252,7 @@ export function createTvClient(config = {}, {
     }
   }
 
-  async function callSocket(payload, parse, { timeoutMs, signal, recheck }) {
+  async function callSocket(payload, parse, { timeoutMs, signal, recheck, lane = 'action', deviceId } = {}) {
     if (closed) throw new ControlError(503, 'tv-unavailable')
     if (signal?.aborted) throw signal.reason
     const line = JSON.stringify(payload) + '\n'
@@ -259,8 +274,25 @@ export function createTvClient(config = {}, {
       }
     }
     recheck?.()
-    if (activeConnections >= maxConnections) {
-      throw new ControlError(503, 'tv-unavailable')
+    if (lane === 'ask') {
+      const reservedForOthers = (activeState === 0 ? 1 : 0) + (activeActions === 0 ? 1 : 0)
+      if (activeAsks >= maxAsks || (deviceId && activeAskDevices.has(deviceId)) ||
+          activeConnections >= maxConnections - reservedForOthers) {
+        throw new ControlError(503, 'slow-down')
+      }
+      activeAsks += 1
+      if (deviceId) activeAskDevices.add(deviceId)
+    } else if (lane === 'state') {
+      if (activeState >= 1 || activeConnections >= maxConnections) {
+        throw new ControlError(503, 'tv-unavailable')
+      }
+      activeState += 1
+    } else {
+      const reservedForState = activeState === 0 ? 1 : 0
+      if (activeConnections >= maxConnections - reservedForState) {
+        throw new ControlError(503, 'tv-unavailable')
+      }
+      activeActions += 1
     }
     activeConnections += 1
     let socket
@@ -286,6 +318,14 @@ export function createTvClient(config = {}, {
         socket.destroy()
       }
       activeConnections -= 1
+      if (lane === 'ask') {
+        activeAsks -= 1
+        if (deviceId) activeAskDevices.delete(deviceId)
+      } else if (lane === 'state') {
+        activeState -= 1
+      } else {
+        activeActions -= 1
+      }
       if (error) rejectPromise(error)
       else resolvePromise(value)
     }
@@ -341,14 +381,25 @@ export function createTvClient(config = {}, {
 
   function refreshState() {
     if (closed || !configured) return Promise.resolve(null)
-    if (inFlightState) return inFlightState
-    inFlightState = (async () => {
+    if (inFlightState && inFlightState.gen === actionGen) return inFlightState.promise
+    if (inFlightState) {
+      const older = inFlightState.promise
+      return older.then(() => {
+        if (closed || !configured) return null
+        if (cache && cache.gen === actionGen && clock() - cache.fetchedAt < pollMs) return cache
+        return refreshState()
+      })
+    }
+    const startedGen = actionGen
+    const startedAt = clock()
+    const promise = (async () => {
       try {
         const result = await callSocket({ command: 'state' }, parseStateResponse, {
-          timeoutMs: commandTimeoutMs
+          timeoutMs: commandTimeoutMs,
+          lane: 'state'
         })
-        if (!closed) {
-          cache = { state: result.state, fetchedAt: clock() }
+        if (!closed && startedGen === actionGen) {
+          cache = { state: result.state, fetchedAt: startedAt, gen: startedGen }
           reportedUnavailable = false
         }
         return cache
@@ -359,10 +410,11 @@ export function createTvClient(config = {}, {
         }
         return cache
       } finally {
-        inFlightState = null
+        if (inFlightState?.promise === promise) inFlightState = null
       }
     })()
-    return inFlightState
+    inFlightState = { promise, gen: startedGen }
+    return promise
   }
 
   function schedulePoll() {
@@ -435,7 +487,7 @@ export function createTvClient(config = {}, {
       lastWatchedAt = clock()
       if (!configured || closed) return { available: false, state: null }
       schedulePoll()
-      if (!cache || clock() - cache.fetchedAt >= pollMs) {
+      if (!cache || cache.gen < actionGen || clock() - cache.fetchedAt >= pollMs) {
         recheck?.()
         await waitWithSignal(refreshState(), signal)
       }
@@ -455,27 +507,35 @@ export function createTvClient(config = {}, {
       const response = await callSocket(
         { command: 'ask', what },
         raw => parseAskResponse(raw, what),
-        { timeoutMs: askTimeoutMs, signal, recheck }
+        { timeoutMs: askTimeoutMs, signal, recheck, lane: 'ask', deviceId }
       )
       recheck?.()
       if ('ticket' in response) {
         rememberTicket(response.ticket.id, deviceId, response.ticket.what)
+        if (cache && (cache.state.reading.on !== response.ticket.on || cache.state.reading.app !== response.ticket.app)) {
+          actionGen += 1
+        }
+      } else {
+        actionGen += 1
       }
       return response
     },
     async go(ticketId, deviceId, { signal, recheck } = {}) {
-      assertTicketOwner(ticketId, deviceId)
+      const entry = assertTicketOwner(ticketId, deviceId)
+      actionGen += 1
       const response = await callSocket(
         { command: 'go', ticket: ticketId },
-        raw => parseGoResponse(raw, ticketId),
-        { timeoutMs: commandTimeoutMs, signal, recheck }
+        raw => parseGoResponse(raw, ticketId, entry.what),
+        { timeoutMs: commandTimeoutMs, signal, recheck, lane: 'action' }
       )
+      actionGen += 1
       if (cache && response.result) {
         const busy = response.result.outcome === 'working' ? true : cache.state.busy
+        const pause = response.result.pauseEnded ? null : cache.state.pause
         const last = ['working', 'opened', 'alreadyLive', 'throughHome', 'unconfirmed', 'changed', 'notSent'].includes(response.result.outcome)
           ? response.result
           : cache.state.last
-        cache = { ...cache, state: { ...cache.state, busy, last } }
+        cache = { ...cache, gen: actionGen, state: { ...cache.state, busy, pause, last } }
       }
       return response
     },
@@ -483,24 +543,30 @@ export function createTvClient(config = {}, {
       if (!PAUSE_MINUTES.includes(minutes)) {
         throw new ControlError(400, 'invalid-minutes')
       }
+      actionGen += 1
       const response = await callSocket(
         { command: 'pause', minutes },
         parsePauseResponse,
-        { timeoutMs: commandTimeoutMs, signal, recheck }
+        { timeoutMs: commandTimeoutMs, signal, recheck, lane: 'action' }
       )
+      actionGen += 1
       if ('pause' in response && cache) {
-        cache = { ...cache, state: { ...cache.state, pause: response.pause } }
+        const elapsed = Math.max(0, clock() - cache.fetchedAt)
+        const pause = { left: response.pause.left + elapsed }
+        cache = { ...cache, gen: actionGen, state: { ...cache.state, pause } }
       }
       return response
     },
     async resume({ signal, recheck } = {}) {
+      actionGen += 1
       const response = await callSocket(
         { command: 'resume' },
         parseResumeResponse,
-        { timeoutMs: commandTimeoutMs, signal, recheck }
+        { timeoutMs: commandTimeoutMs, signal, recheck, lane: 'action' }
       )
+      actionGen += 1
       if ('pause' in response && cache) {
-        cache = { ...cache, state: { ...cache.state, pause: null } }
+        cache = { ...cache, gen: actionGen, state: { ...cache.state, pause: null } }
       }
       return response
     },
@@ -511,6 +577,7 @@ export function createTvClient(config = {}, {
       for (const socket of openSockets) socket.destroy()
       openSockets.clear()
       tickets.clear()
+      activeAskDevices.clear()
     }
   }
 }

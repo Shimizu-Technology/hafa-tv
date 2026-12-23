@@ -307,12 +307,17 @@ test('wire parser validates exact schema and rejects every tampered shape', () =
   assert.throws(() => parseAskResponse({ ticket: { id: 'A'.repeat(32), what: 'YouTube', question: false, on: 'hafaTV', app: null, left: 15000 } }, 'YouTube'))
   assert.throws(() => parseAskResponse({ refused: 'unknownReason' }, 'YouTube'))
 
-  // go: result ID must match expected ticket; mayHaveSent requires what === null.
-  assert.ok(parseGoResponse({ result: { id, what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 0 } }, id))
-  assert.ok(parseGoResponse({ result: { id, what: null, outcome: 'mayHaveSent', pauseEnded: false, age: 0 } }, id))
-  assert.throws(() => parseGoResponse({ result: { id: 'b'.repeat(32), what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 0 } }, id))
-  assert.throws(() => parseGoResponse({ result: { id, what: 'YouTube', outcome: 'mayHaveSent', pauseEnded: false, age: 0 } }, id))
-  assert.throws(() => parseGoResponse({ result: { id, what: null, outcome: 'opened', pauseEnded: false, age: 0 } }, id))
+  // go: result ID and what must match expected ticket; mayHaveSent requires what === null; busy allows null or expectedWhat.
+  assert.ok(parseGoResponse({ result: { id, what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.ok(parseGoResponse({ result: { id, what: null, outcome: 'mayHaveSent', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.ok(parseGoResponse({ result: { id, what: null, outcome: 'busy', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.ok(parseGoResponse({ result: { id, what: 'YouTube', outcome: 'busy', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.throws(() => parseGoResponse({ result: { id: 'b'.repeat(32), what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.throws(() => parseGoResponse({ result: { id, what: 'Netflix', outcome: 'opened', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.throws(() => parseGoResponse({ result: { id, what: 'Netflix', outcome: 'working', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.throws(() => parseGoResponse({ result: { id, what: 'Netflix', outcome: 'busy', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.throws(() => parseGoResponse({ result: { id, what: 'YouTube', outcome: 'mayHaveSent', pauseEnded: false, age: 0 } }, id, 'YouTube'))
+  assert.throws(() => parseGoResponse({ result: { id, what: null, outcome: 'opened', pauseEnded: false, age: 0 } }, id, 'YouTube'))
 
   // pause & resume
   assert.ok(parsePauseResponse({ pause: { left: 900_000 } }))
@@ -777,30 +782,94 @@ test('without a TV service socket, GET /api/tv says unavailable while speed and 
   assert.equal(msgRes.data.message.text, 'Still works')
 })
 
-test('tv.mjs caps concurrent connections at 4 and rechecks owner role right before pause socket call', async t => {
+test('tv.mjs reserves slots (2 asks max, 1 per device, 1 state, 1 action) and rechecks owner role right before pause', async t => {
   const config = tvConfiguration()
   const owner = actor()
   const owner2 = actor()
-  await seed(config, { owner, secondOwner: owner2 })
+  const member = actor()
+  await seed(config, { owner, secondOwner: owner2, member })
   const sock = await createFakeTvSocket(config.statusDir)
   t.after(() => sock.close())
 
-  // 1. Cap at 4 concurrent socket connections: 5th fails immediately with 503 without connecting.
-  sock.setHandler(() => 'HANDLED')
-  const clientCap = createTvClient(config, { askTimeoutMs: 120, commandTimeoutMs: 120, maxConnections: 4 })
+  // 1. Two slow asks from two devices fill the ask lane; 3rd ask or 2nd from same device gets 503 slow-down,
+  //    while state and go/pause/resume still run immediately in their reserved slots!
+  const askSockets = []
+  sock.setHandler((msg, socket) => {
+    if (msg.command === 'ask') {
+      askSockets.push(socket)
+      return 'HANDLED'
+    }
+  })
+  const clientCap = createTvClient(config, { askTimeoutMs: 1000, commandTimeoutMs: 500, maxConnections: 4 })
   t.after(() => clientCap.close())
-  const pending = [
-    clientCap.ask('YouTube', 'd1').catch(e => e),
-    clientCap.ask('Netflix', 'd2').catch(e => e),
-    clientCap.ask('Hulu', 'd3').catch(e => e),
-    clientCap.ask('Peacock', 'd4').catch(e => e)
-  ]
-  const fifth = await clientCap.ask('Disney+', 'd5').catch(e => e)
-  assert.equal(fifth.status, 503)
-  assert.equal(fifth.message, 'tv-unavailable')
-  const results = await Promise.all(pending)
-  for (const r of results) assert.equal(r.status, 503)
-  assert.equal(sock.calls.length, 4)
+
+  // Prepare a valid ticket before hanging asks so we can also test go during two slow asks.
+  sock.setHandler(null)
+  const preAsked = await clientCap.ask('YouTube', 'd0')
+  assert.ok(preAsked.ticket)
+  sock.setHandler((msg, socket) => {
+    if (msg.command === 'ask') {
+      askSockets.push(socket)
+      return 'HANDLED'
+    }
+  })
+
+  const ask1 = clientCap.ask('YouTube', 'd1').catch(e => e)
+  const ask2 = clientCap.ask('Netflix', 'd2').catch(e => e)
+  // Wait for both asks to reach the socket.
+  for (let i = 0; i < 40 && askSockets.length < 2; i++) await delay(5)
+  assert.equal(askSockets.length, 2)
+
+  // Same device (d1) gets 503 slow-down immediately with 0 extra socket calls.
+  const sameDevice = await clientCap.ask('Hulu', 'd1').catch(e => e)
+  assert.equal(sameDevice.status, 503)
+  assert.equal(sameDevice.message, 'slow-down')
+  assert.equal(askSockets.length, 2)
+
+  // Third device (d3) gets 503 slow-down immediately with 0 extra socket calls.
+  const thirdAsk = await clientCap.ask('Disney+', 'd3').catch(e => e)
+  assert.equal(thirdAsk.status, 503)
+  assert.equal(thirdAsk.message, 'slow-down')
+  assert.equal(askSockets.length, 2)
+
+  // Meanwhile state, pause, resume, and go ALL succeed in their reserved slots!
+  const stateWhileBusy = await clientCap.readState()
+  assert.equal(stateWhileBusy.available, true)
+  const pauseWhileBusy = await clientCap.pause(15)
+  assert.deepEqual(pauseWhileBusy, { pause: { left: 15 * 60_000 } })
+  const resumeWhileBusy = await clientCap.resume()
+  assert.deepEqual(resumeWhileBusy, { pause: null })
+  const goWhileBusy = await clientCap.go(preAsked.ticket.id, 'd0')
+  assert.equal(goWhileBusy.result.outcome, 'working')
+
+  // Release the two slow asks.
+  for (const s of askSockets) s.destroy()
+  const [r1, r2] = await Promise.all([ask1, ask2])
+  assert.equal(r1.status, 503)
+  assert.equal(r2.status, 503)
+
+  // Also test HTTP route returns 503 slow-down on 3rd concurrent ask.
+  const httpAskSockets = []
+  sock.setHandler((msg, socket) => {
+    if (msg.command === 'ask') {
+      httpAskSockets.push(socket)
+      return 'HANDLED'
+    }
+  })
+  const controlHttp = await startControl(config, { tvOptions: { askTimeoutMs: 1000, commandTimeoutMs: 500 } })
+  t.after(() => controlHttp.close())
+  const fHttp = client(controlHttp)
+  const p1 = fHttp.post('/api/tv/open', { app: 'YouTube' }, owner.browser)
+  const p2 = fHttp.post('/api/tv/open', { app: 'Netflix' }, owner2.browser)
+  for (let i = 0; i < 40 && httpAskSockets.length < 2; i++) await delay(5)
+  const p3 = await fHttp.post('/api/tv/open', { app: 'Hulu' }, member.browser)
+  assert.deepEqual([p3.status, p3.data], [503, { error: 'slow-down' }])
+  const stateHttp = await fHttp.http('/api/tv', { cookie: member.browser })
+  assert.equal(stateHttp.status, 200)
+  assert.equal(stateHttp.data.available, true)
+  for (const s of httpAskSockets) s.destroy()
+  await Promise.all([p1, p2])
+  await controlHttp.close()
 
   // 2. Owner downgraded/removed right before pause socket connect -> 403, 0 socket calls.
   sock.setHandler(null)
@@ -822,4 +891,103 @@ test('tv.mjs caps concurrent connections at 4 and rechecks owner role right befo
   const denied = await f.post('/api/tv/pause', { minutes: 15 }, owner2.browser)
   assert.deepEqual([denied.status, denied.data], [403, { error: 'access-denied' }])
   assert.equal(sock.calls.length, callsBefore)
+})
+
+test('tv.mjs drops state reads started before pause, resume, or go, and rejects go with wrong what', async t => {
+  const config = tvConfiguration()
+  let time = 10_000
+  const sock = await createFakeTvSocket(config.statusDir)
+  t.after(() => sock.close())
+  const tvClient = createTvClient(config, { now: () => time, pollMs: 1000, commandTimeoutMs: 1000 })
+  t.after(() => tvClient.close())
+
+  // Prime cache with unpaused state.
+  const initial = await tvClient.readState()
+  assert.equal(initial.available, true)
+  assert.equal(initial.state.pause, null)
+
+  // Advance past pollMs and start a slow state read that captured pre-pause state.
+  time += 1200
+  let releaseOldState = null
+  sock.setHandler((msg, socket) => {
+    if (msg.command === 'state' && !releaseOldState) {
+      const snapshot = structuredClone(sock.state)
+      releaseOldState = () => socket.end(JSON.stringify({ state: snapshot }) + '\n')
+      return 'HANDLED'
+    }
+  })
+  const slowRead = tvClient.readState()
+  for (let i = 0; i < 40 && !releaseOldState; i++) await delay(5)
+  assert.ok(releaseOldState)
+
+  // While old state read is still in flight, pause succeeds!
+  const paused = await tvClient.pause(60)
+  assert.deepEqual(paused, { pause: { left: 60 * 60_000 } })
+
+  // Now the old pre-pause state read finishes -> MUST be dropped (pause MUST NOT be undone!).
+  releaseOldState()
+  await slowRead
+  const afterPause = await tvClient.readState()
+  assert.equal(afterPause.available, true)
+  assert.ok(afterPause.state.pause && afterPause.state.pause.left > 0)
+
+  // Same for resume: start a slow state read capturing paused state, resume, release old read -> stays unpaused!
+  time += 1200
+  let releasePreResume = null
+  sock.setHandler((msg, socket) => {
+    if (msg.command === 'state' && !releasePreResume) {
+      const snapshot = structuredClone(sock.state)
+      releasePreResume = () => socket.end(JSON.stringify({ state: snapshot }) + '\n')
+      return 'HANDLED'
+    }
+  })
+  const slowPreResume = tvClient.readState()
+  for (let i = 0; i < 40 && !releasePreResume; i++) await delay(5)
+  assert.ok(releasePreResume)
+  const resumed = await tvClient.resume()
+  assert.deepEqual(resumed, { pause: null })
+  releasePreResume()
+  await slowPreResume
+  const afterResume = await tvClient.readState()
+  assert.equal(afterResume.available, true)
+  assert.equal(afterResume.state.pause, null)
+
+  // Same for go: start a slow state read capturing pre-go state, run ask+go, release old read -> last stays!
+  sock.setHandler(null)
+  const asked = await tvClient.ask('YouTube', 'dev1')
+  time += 1200
+  let releasePreGo = null
+  sock.setHandler((msg, socket) => {
+    if (msg.command === 'state' && !releasePreGo) {
+      const snapshot = structuredClone(sock.state)
+      releasePreGo = () => socket.end(JSON.stringify({ state: snapshot }) + '\n')
+      return 'HANDLED'
+    }
+  })
+  const slowPreGo = tvClient.readState()
+  for (let i = 0; i < 40 && !releasePreGo; i++) await delay(5)
+  assert.ok(releasePreGo)
+
+  const went = await tvClient.go(asked.ticket.id, 'dev1')
+  assert.equal(went.result.outcome, 'working')
+  releasePreGo()
+  await slowPreGo
+  const afterGo = await tvClient.readState()
+  assert.equal(afterGo.available, true)
+  assert.equal(afterGo.state.last?.id, asked.ticket.id)
+  assert.equal(afterGo.state.busy, true)
+
+  // Item 14: go refuses a daemon result whose what doesn't match the ticket's what.
+  sock.state.busy = false
+  sock.state.last = null
+  sock.setHandler(null)
+  const askedNetflix = await tvClient.ask('Netflix', 'dev1')
+  sock.setHandler(msg => {
+    if (msg.command === 'go') {
+      return {
+        result: { id: msg.ticket, what: 'Peacock', outcome: 'opened', pauseEnded: false, age: 0 }
+      }
+    }
+  })
+  await assert.rejects(() => tvClient.go(askedNetflix.ticket.id, 'dev1'), { status: 503, message: 'tv-unavailable' })
 })
