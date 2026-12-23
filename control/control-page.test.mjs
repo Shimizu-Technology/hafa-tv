@@ -211,7 +211,7 @@ function page(path, respond, storage = new Map()) {
     get scrollY() { return scrollY },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
-    event: name => windowEvents.get(name)(),
+    event: (name, detail) => windowEvents.get(name)(detail),
     tick: ms => {
       for (const [key, job] of [...timers]) {
         if (job.ms !== ms) continue
@@ -316,6 +316,57 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   assert.equal(p.document.activeElement, p.button('Refresh'))
   assert.match(p.main.textContent, /New name/)
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
+})
+
+test('a quick second tap in the same place never presses a different button', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  function tap(control, x = 100, y = 100, detail = 1) {
+    let stopped = false
+    const stop = () => { stopped = true }
+    p.event('click', { target: { closest: () => control }, clientX: x, clientY: y, detail,
+      preventDefault: stop, stopImmediatePropagation: stop })
+    return !stopped
+  }
+  const [back, restore, hide] = ['back', 'restore', 'hide']
+  assert.equal(tap(back), true)
+  p.advance(250)
+  assert.equal(tap(restore), false, 'another button appeared under the finger')
+  p.advance(600)
+  assert.equal(tap(restore, 120, 110), false, 'the taps are still coming')
+  p.advance(700)
+  assert.equal(tap(restore), true, 'a tap on its own works')
+  p.advance(100)
+  assert.equal(tap(restore), true, 'the same button may be pressed again')
+  assert.equal(tap(hide, 100, 141), true, 'two photos can be tapped quickly')
+  assert.equal(tap(back, 100, 141, 0), true, 'a keyboard press works')
+  assert.equal(tap(null, 100, 141), true, 'only buttons and links count')
+
+  let prevented = 0
+  const press = (repeat, key = 'Enter', control = hide) => p.event('keydown', {
+    repeat, key, target: { closest: () => control }, preventDefault() { prevented++ } })
+  press(false)
+  press(true, 'ArrowDown')
+  press(true, 'Enter', null)
+  assert.equal(prevented, 0)
+  press(true)
+  assert.equal(prevented, 1, 'holding Enter presses a button once')
+})
+
+test('after an owner invite the next one is for a member', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner :
+    path === '/api/invites' ? { id: 'invite', secret } : overview())
+  await setImmediate()
+  const select = p.main.querySelector('select')
+  select.value = 'owner'
+  select.fire('change')
+  for (let i = 0; i < 2; i++) {
+    p.button('Create invite link').parentElement.fire('submit')
+    await setImmediate()
+    await setImmediate()
+  }
+  assert.deepEqual(p.calls.filter(call => call.path === '/api/invites').map(call => call.data.role), ['owner', 'member'])
+  assert.match(p.main.textContent, /Members can use Hafa TV/)
 })
 
 test('a late list cannot replace a newer response', async () => {

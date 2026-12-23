@@ -11,8 +11,9 @@
   function greet(hour) {
     return hour >= 4 && hour < 12 ? 'Buenas dias' : hour >= 12 && hour < 18 ? 'Buenas tatdes' : 'Buenas noches'
   }
-  // Shared with the host through the CommonJS export below.
-  var MAX_PHOTOS = 150
+  // Shared with the host through the CommonJS export below. The page keeps two photos at a time,
+  // so this only bounds the list: 5,000 photos take about 11 hours at 8 seconds each.
+  var MAX_PHOTOS = 5000
   function validCount(n) { return n >= 1 && n <= MAX_PHOTOS && n % 1 === 0 }
   // Shuffle indexes only. The page needs at most two full-size images.
   function shuffled(count) {

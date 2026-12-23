@@ -180,7 +180,7 @@
     photoKey = key
     var rawCount = response.headers.get('X-Hafa-Photo-Count')
     var count = rawCount === null || rawCount === undefined || rawCount === '' ? 0 : Number(rawCount)
-    if (count === 0 || count !== Math.floor(count) || count < 0 || count > 150) {
+    if (count === 0 || count !== Math.floor(count) || count < 0) {
       if (backdrop) {
         if (typeof backdrop.clear === 'function') backdrop.clear()
         else backdrop.key(key, 0, lease)

@@ -5,7 +5,7 @@ import { isIPv4 } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { createInterface } from 'node:readline'
 import { choiceTrial } from './choice.mjs'
-import { ICON_NAMES, MAX_PHOTOS, withPhotos } from './photos.mjs'
+import { ICON_NAMES, withPhotos } from './photos.mjs'
 
 const asset = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const files = new Map([
@@ -82,7 +82,7 @@ const CLOCK_SLEW = 0.0005
 // Messages last at most seven days. The Mac Favorites bundle has no published-manifest.mjs to import.
 const MAX_MESSAGE_AHEAD_MS = 8 * 24 * 60 * 60 * 1000
 // Photo URLs carry a key that only the page holding the live, matched session receives.
-const PHOTO = /^\/photos\/([0-9a-f]{32})\/(0|[1-9]\d{0,2})$/
+const PHOTO = /^\/photos\/([0-9a-f]{32})\/(0|[1-9]\d{0,3})$/
 
 const ICON = /^\/icons\/([0-9a-f]{32})\/([a-z]+)\.jpg$/
 
@@ -247,7 +247,6 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
           return res.end(data)
         }
         const index = Number(photo[2])
-        if (index >= MAX_PHOTOS) return deny()
         if (!published) {
           const picture = pictures.get('/photos/' + photo[2])
           if (!picture) return deny()

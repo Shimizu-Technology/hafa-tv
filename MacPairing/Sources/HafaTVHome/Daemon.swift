@@ -19,12 +19,17 @@ struct Report: Codable, Equatable {
         }
     }
 
-    func printStatus(paired: Bool, paused: Bool) {
+    func statusLine(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) -> String {
         let live = abs(updated.timeIntervalSinceNow) < 35
         let value = live ? screen : .unreachable
         let takeover = takeover(live: live, paused: paused)
-        print("paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
-              "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")")
+        let suffix = phoneActionsIgnored ? " phoneActions=ignored" : ""
+        return "paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
+               "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")\(suffix)"
+    }
+
+    func printStatus(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) {
+        print(statusLine(paired: paired, paused: paused, phoneActionsIgnored: phoneActionsIgnored))
     }
 }
 
@@ -84,11 +89,66 @@ struct DaemonRuntime: Sendable {
     let connect: @Sendable (TurnGate) async throws -> Connection
     let makeHost: @Sendable (Connection, TurnGate) throws -> any DaemonHostChannel
     let isPaused: @Sendable (Date) throws -> Bool
+    let readPause: @Sendable () throws -> Date?
+    let setPause: @Sendable (Date) throws -> Void
+    let clearPause: @Sendable () throws -> Void
     let publishStatus: @Sendable (Report) throws -> Void
     let clearNowStatus: @Sendable () -> Void
     let launcherURL: String
     let jellyfinURL: String
     let reconfirmDevice: @Sendable () async throws -> Void
+    let phoneActions: [PhoneAction]
+    let phoneActionsIgnored: Bool
+    let socketConfig: ControlSocketConfig?
+    let nextTicketID: @Sendable () -> String
+    let phoneLog: @Sendable (String) -> Void
+    let phoneHooks: PhoneActionHooks
+
+    init(
+        now: @escaping @Sendable () -> ContinuousClock.Instant,
+        wallNow: @escaping @Sendable () -> Date,
+        schedule: @escaping TurnTimerScheduler,
+        sleep: @escaping @Sendable (Duration) async -> Void,
+        connect: @escaping @Sendable (TurnGate) async throws -> Connection,
+        makeHost: @escaping @Sendable (Connection, TurnGate) throws -> any DaemonHostChannel,
+        isPaused: @escaping @Sendable (Date) throws -> Bool,
+        publishStatus: @escaping @Sendable (Report) throws -> Void,
+        clearNowStatus: @escaping @Sendable () -> Void,
+        launcherURL: String,
+        jellyfinURL: String,
+        reconfirmDevice: @escaping @Sendable () async throws -> Void,
+        readPause: @escaping @Sendable () throws -> Date? = { nil },
+        setPause: @escaping @Sendable (Date) throws -> Void = { _ in },
+        clearPause: @escaping @Sendable () throws -> Void = {},
+        phoneActions: [PhoneAction] = [],
+        phoneActionsIgnored: Bool = false,
+        socketConfig: ControlSocketConfig? = nil,
+        nextTicketID: @escaping @Sendable () -> String = PhoneActions.randomTicketID,
+        phoneLog: @escaping @Sendable (String) -> Void = log,
+        phoneHooks: PhoneActionHooks = .none
+    ) {
+        self.now = now
+        self.wallNow = wallNow
+        self.schedule = schedule
+        self.sleep = sleep
+        self.connect = connect
+        self.makeHost = makeHost
+        self.isPaused = isPaused
+        self.readPause = readPause
+        self.setPause = setPause
+        self.clearPause = clearPause
+        self.publishStatus = publishStatus
+        self.clearNowStatus = clearNowStatus
+        self.launcherURL = launcherURL
+        self.jellyfinURL = jellyfinURL
+        self.reconfirmDevice = reconfirmDevice
+        self.phoneActions = phoneActions
+        self.phoneActionsIgnored = phoneActionsIgnored
+        self.socketConfig = socketConfig
+        self.nextTicketID = nextTicketID
+        self.phoneLog = phoneLog
+        self.phoneHooks = phoneHooks
+    }
 
     static func live(_ config: Configuration) -> DaemonRuntime {
         let launcherURL = "https://\(config.settings.hostname):8754/"
@@ -127,7 +187,13 @@ struct DaemonRuntime: Sendable {
             clearNowStatus: { config.clearNowStatus() },
             launcherURL: launcherURL,
             jellyfinURL: jellyfinURL,
-            reconfirmDevice: { _ = try await config.find() }
+            reconfirmDevice: { _ = try await config.find() },
+            readPause: { try config.pauseUntil() },
+            setPause: { try config.setPause($0) },
+            clearPause: { try config.clearPause() },
+            phoneActions: config.phoneActions,
+            phoneActionsIgnored: config.phoneActionsIgnored,
+            socketConfig: config.controlSocketConfig
         )
     }
 }
@@ -170,6 +236,8 @@ private final class NowStatusCleaner: @unchecked Sendable {
 @MainActor
 final class Daemon {
     let gate: TurnGate
+    let phoneActions: PhoneActions
+    private(set) var controlSocket: ControlSocket?
     private let runtime: DaemonRuntime
     private let origin: ContinuousClock.Instant
     var watcher = Watcher()
@@ -188,6 +256,22 @@ final class Daemon {
         self.gate = gate
         self.runtime = runtime
         self.origin = runtime.now()
+        self.phoneActions = PhoneActions(
+            gate: gate,
+            configuredActions: runtime.phoneActions,
+            launcherURL: runtime.launcherURL,
+            jellyfinURL: runtime.jellyfinURL,
+            now: runtime.now,
+            wallNow: runtime.wallNow,
+            schedule: runtime.schedule,
+            sleep: runtime.sleep,
+            readPause: runtime.readPause,
+            setPause: runtime.setPause,
+            clearPause: runtime.clearPause,
+            nextTicketID: runtime.nextTicketID,
+            log: runtime.phoneLog,
+            hooks: runtime.phoneHooks
+        )
     }
 
     private func elapsed() -> TimeInterval {
@@ -233,6 +317,26 @@ final class Daemon {
     }
 
     func run() async {
+        if runtime.phoneActionsIgnored {
+            runtime.phoneLog("phoneActionsIgnored")
+        }
+        await phoneActions.start()
+        if let socketConfig = runtime.socketConfig {
+            let socket = ControlSocket(
+                config: socketConfig,
+                now: runtime.now,
+                schedule: runtime.schedule,
+                log: runtime.phoneLog
+            ) { [phoneActions] command in
+                await phoneActions.handle(command)
+            }
+            do {
+                try socket.start()
+                controlSocket = socket
+            } catch {
+                runtime.phoneLog("controlSocketFailed")
+            }
+        }
         let startupSnap = await gate.snapshot()
         seenAutomaticResets = startupSnap.automaticResetCount
         watcher.applyRestoredAutomaticTries(startupSnap.spentAutomaticTries, at: elapsed())
@@ -241,13 +345,22 @@ final class Daemon {
             catch {
                 if Task.isCancelled { break }
                 if case HomeError.journalBlocked = error {
+                    await phoneActions.noteDisconnected()
                     await latch(.journalBlocked, message: diagnostic(error))
                     break
                 }
                 if let e = error as? PairingFailure, [.forgetRequired, .pairingRejected].contains(e) {
+                    await phoneActions.noteNeedsPairing()
                     watcher.stopForRepair()
                     await latch(.repair, message: "re-pair needed")
                     break
+                }
+                await phoneActions.noteDisconnected()
+                do {
+                    let saved = try runtime.readPause()
+                    await phoneActions.syncPause(saved)
+                } catch {
+                    // Keep cached pause when Pause.json cannot be read.
                 }
                 let message = diagnostic(error)
                 if message != lastMessage { log(message); lastMessage = message }
@@ -256,6 +369,9 @@ final class Daemon {
                 await runtime.sleep(.seconds(watcher.interval))
             }
         }
+        controlSocket?.stop()
+        controlSocket = nil
+        await phoneActions.shutdown()
         try? publish(.unreachable, .stopped, listening: false)
         await gate.shutdown()
     }
@@ -271,6 +387,7 @@ final class Daemon {
     }
 
     private func serve(_ tv: Connection) async throws {
+        await phoneActions.noteConnected(tv)
         let child = try runtime.makeHost(tv, gate)
         let stream = try child.launch()
         let feed = HostFeed()
@@ -281,6 +398,7 @@ final class Daemon {
         let result: Result<Void, Error>
         do { try await control(tv, child: child, feed: feed); result = .success(()) }
         catch { result = .failure(error) }
+        await phoneActions.noteDisconnected()
         _ = child.send(OperatorAction.stop.line(revision: 0))
         await child.close()
         let clear = runtime.clearNowStatus
@@ -308,7 +426,13 @@ final class Daemon {
         var confirmingPowerOnTurn: TurnHandle?
 
         func ms(_ start: TimeInterval, _ end: TimeInterval) -> Int {
-            Int(((end - start) * 1000).rounded())
+            let scaled = ((end - start) * 1000).rounded()
+            guard scaled.isFinite else { return scaled.sign == .minus ? Int.min : Int.max }
+            let maxSafe = Double(Int.max).nextDown
+            let minSafe = Double(Int.min)
+            if scaled >= maxSafe { return Int.max }
+            if scaled <= minSafe { return Int.min }
+            return Int(scaled)
         }
         let startup = elapsed()
         func send(_ action: OperatorAction, _ revision: Int) throws {
@@ -322,9 +446,11 @@ final class Daemon {
 
         do {
             while !Task.isCancelled {
+                if await phoneActions.needsPairingDetected { throw PairingFailure.pairingRejected }
                 guard !feed.failed, await tv.coordinator.isConnected else { throw HomeError.child }
                 if let event = feed.event, event.revision != handled {
                     handled = event.revision
+                    await phoneActions.noteChildActive(event.state == .active)
                     switch event.state {
                     case .failed:
                         await refusePendingAuto(reason: .cancelled)
@@ -420,7 +546,18 @@ final class Daemon {
                     let event = feed.event
                     let pollStart = elapsed()
                     let (screen, observation) = try await readObserved(tv)
-                    let paused = try runtime.isPaused(runtime.wallNow())
+                    let pauseUntil = try runtime.readPause()
+                    let paused: Bool
+                    if let pauseUntil {
+                        paused = pauseUntil > runtime.wallNow()
+                    } else {
+                        paused = try runtime.isPaused(runtime.wallNow())
+                    }
+                    await phoneActions.observeDaemonPoll(
+                        screen: screen,
+                        observation: observation,
+                        pauseUntil: pauseUntil
+                    )
                     let storageBlocked = await gate.snapshot().storageBlocked
                     reportStorageBlocked(storageBlocked)
                     let mode: Report.Mode = storageBlocked ? .storageBlocked : (paused ? .paused : .watching)
@@ -474,7 +611,8 @@ final class Daemon {
                             screen, at: pollStart, paused: blocked,
                             spentTries: gateSnap.spentAutomaticTries
                         )
-                        nextPoll = pollStart + (confirmingPowerOnTurn != nil ? 0.25 : watcher.interval)
+                        let confirmingPhone = await phoneActions.isConfirmingTurn
+                        nextPoll = pollStart + ((confirmingPowerOnTurn != nil || confirmingPhone) ? 0.25 : watcher.interval)
 
                         if watcher.shouldNormalize(screen, at: elapsed(), paused: blocked) {
                             switch await gate.take(.powerOnReopen) {
