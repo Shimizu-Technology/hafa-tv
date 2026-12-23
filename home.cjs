@@ -60,13 +60,22 @@
     portrait.appendChild(image)
     image.portrait = portrait
   }
+  function monotonic() {
+    return typeof performance !== 'undefined' && performance && typeof performance.now === 'function'
+      ? performance.now() : Date.now()
+  }
   function backdrop() {
     var root = document.querySelector && document.querySelector('main')
     var host = document.getElementById('backdrop')
     if (!host || typeof Image === 'undefined') return
-    var count = photoCount(root), key = null, order, index = 0, stopped = false
+    var rotate = PHOTO_TIMING.rotate
+    if (window.hafaPhotoTiming && typeof window.hafaPhotoTiming.rotate === 'number' &&
+        window.hafaPhotoTiming.rotate > 0 && isFinite(window.hafaPhotoTiming.rotate)) {
+      rotate = window.hafaPhotoTiming.rotate
+    }
+    var count = photoCount(root), key = null, lease = Infinity, order, index = 0, stopped = false
     var front = null, next = null, retiring = null, ready = false
-    var rotation = null, deadline, retry, cleanup
+    var rotation = null, deadline, retry, cleanup, leaseTimer = null
     function discard(image) {
       if (!image) return
       image.onload = image.onerror = null
@@ -80,19 +89,47 @@
       clearTimeout(deadline)
       clearTimeout(retry)
       clearTimeout(cleanup)
+      clearTimeout(leaseTimer)
       discard(front)
       discard(next)
       discard(retiring)
-      front = next = retiring = rotation = key = null
+      front = next = retiring = rotation = key = leaseTimer = null
+      lease = 0
       ready = false
     }
+    function clear() { reset() }
     function stop() { stopped = true; reset() }
-    function visible() {
-      if (/(^| )ended( |$)/.test(document.body && document.body.className || '')) stop()
-      return !stopped && key && !document.hidden
+    function alive() {
+      if (/(^| )ended( |$)/.test(document.body && document.body.className || '')) {
+        stop()
+        return false
+      }
+      if (stopped) return false
+      if (key && monotonic() >= lease) {
+        clear()
+        return false
+      }
+      return !!key && count > 0
     }
-    function show() {
+    function visible() {
+      return alive() && !document.hidden
+    }
+    function armLease() {
+      clearTimeout(leaseTimer)
+      leaseTimer = null
+      if (stopped || !key || lease === Infinity) return
+      var remaining = lease - monotonic()
+      if (remaining <= 0) { clear(); return }
+      leaseTimer = setTimeout(function () {
+        leaseTimer = null
+        if (key && monotonic() >= lease) clear()
+        else armLease()
+      }, Math.max(1, remaining))
+    }
+    function show(expectedKey) {
       if (!visible() || !ready || rotation !== null) return
+      if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
+      var shownKey = key
       var fade = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
         ? 0 : PHOTO_TIMING.fade
       retiring = front
@@ -102,19 +139,26 @@
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
       if (count === 1) return
-      rotation = setTimeout(function () { rotation = null; show() }, PHOTO_TIMING.rotate)
+      rotation = setTimeout(function () {
+        rotation = null
+        if (key !== shownKey || !alive()) return
+        show(shownKey)
+      }, rotate)
       if (!retiring) return preload()
       layer(retiring).style.transitionDuration = fade + 'ms'
       layer(retiring).className = retiring.portrait ? 'portrait' : ''
       cleanup = setTimeout(function () {
         discard(retiring)
         retiring = null
+        if (key !== shownKey || !alive()) return
         preload()
       }, fade)
     }
     function preload() {
       if (!visible() || next || retiring || !count || (front && count === 1)) return
+      var imageKey = key
       var image = next = new Image()
+      image._key = imageKey
       image.alt = ''
       image.decoding = 'async'
       function failed() {
@@ -122,42 +166,101 @@
         clearTimeout(deadline)
         next = null
         discard(image)
+        if (key !== imageKey || !alive()) return
         // Avoid a busy loop if every image fails.
-        retry = setTimeout(preload, 1000)
+        retry = setTimeout(function () {
+          if (key !== imageKey || !alive()) return
+          preload()
+        }, 1000)
       }
       function decoded() {
         if (next !== image) return
         clearTimeout(deadline)
         image.onload = image.onerror = null
+        if (key !== imageKey || !alive()) {
+          next = null
+          discard(image)
+          return
+        }
         try { frame(image, host) } catch (_) { return failed() }
+        if (key !== imageKey || !alive()) {
+          next = null
+          discard(image)
+          return
+        }
         ready = true
-        show()
+        show(imageKey)
       }
       image.onerror = failed
       image.onload = function () {
         if (next !== image) return
+        if (key !== imageKey || !alive()) {
+          clearTimeout(deadline)
+          next = null
+          discard(image)
+          return
+        }
         if (typeof image.decode !== 'function') return decoded()
         image.decode().then(decoded, failed)
       }
       deadline = setTimeout(failed, 15000)
-      image.src = '/photos/' + key + '/' + order[index]
+      image.src = '/photos/' + imageKey + '/' + order[index]
       index = (index + 1) % count
       host.appendChild(image)
     }
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) { show(); preload() }
+      if (!document.hidden && alive()) { show(); preload() }
     })
     window.hafaBackdrop = {
-      key: function (value, available) {
-        if (stopped || !/^[0-9a-f]{32}$/.test(value)) return
-        // The first HTML response can precede the background folder scan.
-        if (!count && validCount(available)) count = available
-        if (!count || key === value) return
+      key: function (value, available, leaseUntil) {
+        if (stopped) return
+        var hasLease = leaseUntil !== undefined
+        if (hasLease && (typeof leaseUntil !== 'number' || !isFinite(leaseUntil) || monotonic() >= leaseUntil)) {
+          if (key && monotonic() >= lease) clear()
+          return
+        }
+        if (!/^[0-9a-f]{32}$/.test(value)) {
+          clear()
+          return
+        }
+        var nextCount = count
+        if (available !== undefined) {
+          if (available === 0) {
+            count = 0
+            clear()
+            return
+          }
+          if (!validCount(available)) {
+            clear()
+            return
+          }
+          nextCount = available
+        }
+        if (!validCount(nextCount)) {
+          count = 0
+          clear()
+          return
+        }
+        var nextLease = hasLease ? leaseUntil : Infinity
+        if (key === value && count === nextCount) {
+          if (nextLease > lease) lease = nextLease
+          armLease()
+          if (!front && !next && !retiring) preload()
+          return
+        }
         reset()
+        count = nextCount
         key = value
+        lease = nextLease
         order = shuffled(count)
         index = 0
+        armLease()
         preload()
+      },
+      clear: function () {
+        if (stopped) return
+        count = 0
+        clear()
       },
       end: stop
     }

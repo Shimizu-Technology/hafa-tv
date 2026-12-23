@@ -17,10 +17,17 @@ import { supervisedJournal } from './journal.mjs'
 import { createNativeBridge } from './native-bridge.mjs'
 import { channel, trackConnections } from './operator.mjs'
 import { photoSource, loadPhotos, loadIcons } from './photos.mjs'
+import { createPublishedReader, createNowStatusWriter } from './published.mjs'
 import { gridHandler } from './proof.mjs'
 import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
 const quiet = () => {}
+
+function parseId(value) {
+  if (typeof value !== 'string' || !/^(0|[1-9]\d{0,9})$/.test(value)) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id <= 0xffffffff ? id : null
+}
 
 // Resolves once an ended writer's readable side has emitted end, or after one second.
 function drained(stream) {
@@ -157,7 +164,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
       try { store?.close?.() } catch { return failed(false) }
       return failed()
     }
-    let trial, server, shutdown
+    let trial, server, shutdown, serve
     try {
       const frontend = options => {
         const server = createFrontend(options)
@@ -179,13 +186,26 @@ export function favoritesOperator({ env, input, output, unattended = false,
     if (startup.signal.aborted || trial.snapshot().state === 'failed') return failed(await close(trial))
 
     try {
-      const photos = photoSource(env.HOME, unattended ? () => loadPhotos(env.PHOTOS) : undefined)
+      const usePublished = unattended && typeof env.PUBLISHED_PHOTOS === 'string' && env.PUBLISHED_PHOTOS.length > 0
+      const photos = usePublished ? undefined : photoSource(env.HOME, unattended ? () => loadPhotos(env.PHOTOS) : undefined)
+      const published = usePublished ? createPublishedReader({
+        dir: env.PUBLISHED_PHOTOS,
+        ownerUid: parseId(env.PUBLISHED_UID),
+        groupGid: parseId(env.SHARED_GID)
+      }) : undefined
+      const nowStatus = usePublished && typeof env.STATUS_DIR === 'string' && env.STATUS_DIR.length > 0
+        ? createNowStatusWriter({
+            dir: env.STATUS_DIR,
+            ownerUid: process.geteuid?.(),
+            groupGid: parseId(env.SHARED_GID)
+          })
+        : undefined
       const icons = new Map()
       if (unattended) loadIcons(env.ICONS).then(loaded => {
         for (const [name, data] of loaded) icons.set(name, data)
       }).catch(quiet)
-      const serve = gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, photos, icons })
+      serve = gridHandler(host, tv, trial.page, quiet,
+        { jellyfinLocal: local, combinedTrial: true, photos, published, nowStatus, icons, clock: now })
       server = createLauncher(tls, unattended ? async (req, res) => {
         await serve(req, res)
         // Publish signed focus and activation without waiting for the
@@ -196,7 +216,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
       const timer = unattended && setInterval(renewal.reloadTLS(server, env, tls, notice => {
         if (operatorOut.writable) operatorOut.write(JSON.stringify({ notice }) + '\n')
       }), 30000)
-      shutdown = () => { clearInterval(timer); closeServer() }
+      shutdown = () => { clearInterval(timer); void serve.close(); closeServer() }
       await new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(8754, local, () => {
@@ -206,17 +226,27 @@ export function favoritesOperator({ env, input, output, unattended = false,
       })
     } catch {
       shutdown?.()
+      await serve?.close().catch(quiet)
       return failed(await close(trial))
     }
     if (startup.signal.aborted) {
       shutdown()
+      await serve.close().catch(quiet)
       return quit(await close(trial))
     }
     server.on('error', () => {
       listenerFailed = true
       session?.stop()
     })
-    run(trial, shutdown)
+    const supervised = Object.freeze({
+      ...trial,
+      tick() { trial.tick(); serve.sync() },
+      async close(options) {
+        await serve.close()
+        return trial.close(options)
+      }
+    })
+    run(supervised, shutdown)
   }
   begin().catch(() => { if (!session) failed(false) })
 

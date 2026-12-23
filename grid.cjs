@@ -16,6 +16,7 @@
   var unattended = false
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
+  var PHOTO_LEASE = 8000
 
   var openingDeadline = started + 10000
 
@@ -90,6 +91,34 @@
       icon.src = '/icons/' + key + '/' + name + '.jpg'
     })
   }
+  function clearPhotos() {
+    photoKey = null
+    if (backdrop && typeof backdrop.clear === 'function') backdrop.clear()
+  }
+  function applyPhotos(response, sentAt) {
+    var leaseUntil = sentAt + PHOTO_LEASE
+    if (performance.now() >= leaseUntil) {
+      clearPhotos()
+      return
+    }
+    var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
+    if (!key || !/^[0-9a-f]{32}$/.test(key)) {
+      clearPhotos()
+      return
+    }
+    photoKey = key
+    var rawCount = response.headers.get('X-Hafa-Photo-Count')
+    var count = rawCount === null || rawCount === undefined || rawCount === '' ? 0 : Number(rawCount)
+    if (count === 0 || count !== Math.floor(count) || count < 0 || count > 150) {
+      if (backdrop) {
+        if (typeof backdrop.clear === 'function') backdrop.clear()
+        else backdrop.key(key, 0, leaseUntil)
+      }
+    } else if (backdrop) {
+      backdrop.key(key, count, leaseUntil)
+    }
+    loadIcons(key, response.headers.get('X-Hafa-Icons'))
+  }
   function request(path, body) {
     var options = {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -97,15 +126,12 @@
     }
     if (photoKey) options.headers['X-Hafa-Photos'] = photoKey
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
+    var sentAt = performance.now()
     return fetch(path, options).then(function (response) {
       if (!response.ok || !live()) throw Error()
-      var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
-      if (key && /^[0-9a-f]{32}$/.test(key)) {
-        photoKey = key
-        if (backdrop) backdrop.key(key, Number(response.headers.get('X-Hafa-Photo-Count')))
-        loadIcons(key, response.headers.get('X-Hafa-Icons'))
-      }
-      return response.json()
+      return Promise.resolve(response.json()).then(function (data) {
+        return { data: data, response: response, sentAt: sentAt }
+      })
     })
   }
   function describe(index) {
@@ -126,8 +152,9 @@
     return api.sign({name: 'ECDSA', hash: 'SHA-256'}, pair.privateKey, data).then(function (signature) {
       if (!live()) return
       return request('/event', [event, publicKey || null, base64(signature)])
-    }).then(function (reply) {
+    }).then(function (result) {
       if (!live()) return
+      var reply = result.data
       sending = false
       if (event === selected) {
         if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return failed()
@@ -157,17 +184,20 @@
         if (reply.state !== 'simulated' || Object.keys(reply).length !== 1) return failed()
         return end(selected + ' choice verified. No app opened.')
       }
-      if (typeof reply.challenge !== 'string' || !reply.challenge ||
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
+          typeof reply.challenge !== 'string' || !reply.challenge ||
           (reply.state !== 'active' && (active || reply.state !== 'comparing'))) throw Error()
       // The fixed host alone decides when both screens can compare. Allow
       // for focus before launch acceptance. Pulses never reset this ceiling.
       if (event === 'focus' && session.separateMatch === true && reply.state === 'comparing') {
         openingDeadline = started + 10000 + 30000
       }
+      if (!active && reply.state === 'active') {
+        if (document.activeElement !== buttons[0]) return failed()
+      }
       session.challenge = reply.challenge
       contact = performance.now()
       if (!active && reply.state === 'active') {
-        if (document.activeElement !== buttons[0]) return failed()
         active = true
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
@@ -179,6 +209,9 @@
         // Opt-in: answer this reply's challenge at once. The host reports
         // ready only after that pulse, so a choice always follows it.
         answering = session.activationPulse === true
+      }
+      if (reply.state === 'active' && (event === 'pulse' || event === 'move')) {
+        applyPhotos(result.response, result.sentAt)
       }
       arm()
       if (selected) return send(selected)
@@ -268,7 +301,8 @@
         document.activeElement !== buttons[0] || (local != null && !ipv4(local)) || !live()) return failed()
     api = window.crypto.subtle
     encoder = new TextEncoder()
-    request('/begin', null).then(function (start) {
+    request('/begin', null).then(function (result) {
+      var start = result.data
       if (!live() || !start || typeof start !== 'object' || !start.id || !start.challenge ||
           !Array.isArray(start.tiles) || start.tiles.length !== names.length) throw Error()
       for (var i = 0; i < names.length; i++) {

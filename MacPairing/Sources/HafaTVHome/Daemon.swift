@@ -157,6 +157,7 @@ final class Daemon {
         catch { result = .failure(error) }
         _ = child.send(OperatorAction.stop.line(revision: 0))
         await child.close()
+        config.clearNowStatus()
         listener.cancel()
         await listener.value
         try result.get()

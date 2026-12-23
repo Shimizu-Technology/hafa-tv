@@ -61,13 +61,34 @@ public struct HostConfiguration: Equatable, Sendable {
     }
 
     /// Only an already validated, TV-bound favorites host can opt in.
-    package func unattended(photos: String, icons: String) throws -> HostConfiguration {
+    package func unattended(photos: String, icons: String,
+                            published: String? = nil, status: String? = nil,
+                            publishedUID: uid_t? = nil, sharedGID: gid_t? = nil) throws -> HostConfiguration {
+        func validSharedPath(_ path: String) -> Bool {
+            guard path.hasPrefix("/"), !path.hasSuffix("/"), !path.utf8.contains(0),
+                  path.utf8.count <= 4096, !path.contains("//") else { return false }
+            return !path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+        }
         guard script.lastPathComponent == HostEntry.favorites.rawValue,
-              environment[Self.bindingKey] != nil, photos.hasPrefix("/"), icons.hasPrefix("/") else { throw ConfigurationError.invalidPath }
+              environment[Self.bindingKey] != nil,
+              photos.hasPrefix("/"), !photos.utf8.contains(0),
+              icons.hasPrefix("/"), !icons.utf8.contains(0) else { throw ConfigurationError.invalidPath }
         var env = environment
         env["HAFA_HOME"] = "1"
         env["PHOTOS"] = photos
         env["ICONS"] = icons
+        if let published {
+            guard validSharedPath(published), let publishedUID, let sharedGID else { throw ConfigurationError.invalidPath }
+            env["PUBLISHED_PHOTOS"] = published
+            env["PUBLISHED_UID"] = String(publishedUID)
+            env["SHARED_GID"] = String(sharedGID)
+            if let status {
+                guard validSharedPath(status) else { throw ConfigurationError.invalidPath }
+                env["STATUS_DIR"] = status
+            }
+        } else if status != nil {
+            throw ConfigurationError.invalidPath
+        }
         return HostConfiguration(node: node, script: script, environment: env)
     }
 
