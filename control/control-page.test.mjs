@@ -5141,6 +5141,20 @@ test('TV rework 1 (Rule A, #1, #2, #12): 600 ms stability guard on all buttons, 
   await setImmediate()
   assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, 0)
 
+  // Press starting while button is disabled (aria-disabled), held across an action settling + 700 ms, then released MUST NOT fire!
+  f.setTv({ busy: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.equal(yt.getAttribute('aria-disabled'), 'true')
+  yt.fire('pointerdown')
+  f.setTv({ busy: false })
+  f.screen.tick(1000)
+  await setImmediate()
+  f.screen.advance(700)
+  yt.fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/open').length, 0)
+
   // User scrolling does NOT reset the 600 ms timer.
   f.screen.scroll(250)
   yt._rect = { left: 10, top: 100 - 250, width: 100, height: 48 }

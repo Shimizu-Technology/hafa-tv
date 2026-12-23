@@ -278,7 +278,9 @@ function createButtonGuard({ main, onObserve } = {}) {
   const records = new Map()
   let pressGen = 0
   let activePress = null
+  let pointerHeld = 0
   let lastDownEvent = null
+  let lastUpEvent = null
   let allowedSubmit = null
   let resizeObserver = null
 
@@ -354,7 +356,9 @@ function createButtonGuard({ main, onObserve } = {}) {
 
   function resetAll(now = performance.now()) {
     pressGen += 1
-    activePress = null
+    activePress = pointerHeld > 0
+      ? { control: null, allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
+      : null
     allowedSubmit = null
     for (const [el, rec] of records) {
       syncRecord(el, rec, now)
@@ -370,6 +374,7 @@ function createButtonGuard({ main, onObserve } = {}) {
   function startPointerPress(el, event) {
     if (event && event === lastDownEvent) return
     lastDownEvent = event ?? null
+    pointerHeld += 1
     const now = performance.now()
     syncAll(now)
     if (el && records.has(el)) {
@@ -387,7 +392,14 @@ function createButtonGuard({ main, onObserve } = {}) {
     }
   }
 
+  function endPointerPress(event) {
+    if (event && event === lastUpEvent) return
+    lastUpEvent = event ?? null
+    if (pointerHeld > 0) pointerHeld -= 1
+  }
+
   function cancelPress() {
+    pointerHeld = 0
     activePress = { control: null, allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
   }
 
@@ -421,6 +433,7 @@ function createButtonGuard({ main, onObserve } = {}) {
     const targetBtn = event?.target?.closest?.('button') ?? null
     startPointerPress(records.has(targetBtn) ? targetBtn : null, event)
   }
+  const onBodyPointerUp = event => endPointerPress(event)
   const onBodyPointerCancel = () => cancelPress()
   const onBodyKeyDown = event => {
     const targetBtn = event?.target?.closest?.('button') ?? null
@@ -433,6 +446,7 @@ function createButtonGuard({ main, onObserve } = {}) {
   const onResize = () => syncAll(performance.now())
 
   document.body?.addEventListener?.('pointerdown', onBodyPointerDown, true)
+  document.body?.addEventListener?.('pointerup', onBodyPointerUp, true)
   document.body?.addEventListener?.('pointercancel', onBodyPointerCancel, true)
   document.body?.addEventListener?.('keydown', onBodyKeyDown, true)
   window?.addEventListener?.('resize', onResize)
@@ -462,9 +476,11 @@ function createButtonGuard({ main, onObserve } = {}) {
       rec.stableSince = now
 
       el.addEventListener('pointerdown', event => startPointerPress(el, event))
+      el.addEventListener('pointerup', event => endPointerPress(event))
       el.addEventListener('pointercancel', () => cancelPress())
       el.addEventListener('keydown', event => startKeyPress(el, event))
       el.addEventListener('click', event => {
+        pointerHeld = 0
         const clickNow = performance.now()
         syncAll(clickNow)
         const currentRec = records.get(el)
@@ -518,11 +534,13 @@ function createButtonGuard({ main, onObserve } = {}) {
       resizeObserver?.disconnect()
       resizeObserver = null
       document.body?.removeEventListener?.('pointerdown', onBodyPointerDown, true)
+      document.body?.removeEventListener?.('pointerup', onBodyPointerUp, true)
       document.body?.removeEventListener?.('pointercancel', onBodyPointerCancel, true)
       document.body?.removeEventListener?.('keydown', onBodyKeyDown, true)
       window?.removeEventListener?.('resize', onResize)
       records.clear()
       activePress = null
+      pointerHeld = 0
       allowedSubmit = null
     }
   }
