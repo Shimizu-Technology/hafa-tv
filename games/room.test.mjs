@@ -110,11 +110,20 @@ test('host handover: immediate on leave, after 30 s away (never moves back), ret
   room.dispatch({ type: 'leave', tokenHash: 't2' }, 91_000)
   assert.equal(room.getState().hostId, 'p1')
 
-  // Everyone disconnects -> nobody connected -> p3 returns first -> p3 gets host!
+  // Everyone's Wi-Fi blinks: the first phone back doesn't take the crown from a host gone 3 s.
   room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 92_000)
   room.dispatch({ type: 'disconnect', tokenHash: 't3' }, 92_000)
   room.dispatch({ type: 'connect', tokenHash: 't3' }, 95_000)
+  assert.equal(room.getState().hostId, 'p1')
+  // The host stays away 30 s in all: then it moves.
+  room.tick(92_000 + HOST_HANDOVER_MS)
   assert.equal(room.getState().hostId, 'p3')
+
+  // Nobody is left for 30 s: the first phone back gets it.
+  room.dispatch({ type: 'disconnect', tokenHash: 't3' }, 130_000)
+  room.tick(130_000 + HOST_HANDOVER_MS)
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 165_000)
+  assert.equal(room.getState().hostId, 'p1')
 })
 
 test('second tab takeover emits tab-replaced and ignores old tab disconnect', () => {

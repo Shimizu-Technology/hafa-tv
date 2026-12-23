@@ -699,7 +699,6 @@ export function stepRoom(state, command, now, random) {
     // Safe to repeat with the same cookie (lost join reply).
     const existing = cur.players.find(p => p.tokenHash === command.tokenHash)
     if (existing) {
-      const wasAnyConnected = cur.players.some(p => p.connected)
       const connectionId = typeof command.connectionId === 'string' && command.connectionId !== ''
         ? command.connectionId
         : existing.connectionId
@@ -715,7 +714,7 @@ export function stepRoom(state, command, now, random) {
           connectionId,
         }
       })
-      if (!wasAnyConnected && nextHostId !== existing.id) {
+      if (nextHostId === null) {
         nextHostId = existing.id
         events.push({ type: 'host-changed', hostId: existing.id, reason: 'returned' })
       }
@@ -765,7 +764,6 @@ export function stepRoom(state, command, now, random) {
       }
     }
 
-    const wasAnyConnected = cur.players.some(p => p.connected)
     const playerSeq = cur.nextPlayerSeq
     const playerId = `p${playerSeq}`
     const connectionId = typeof command.connectionId === 'string' && command.connectionId !== ''
@@ -786,7 +784,7 @@ export function stepRoom(state, command, now, random) {
       connectionId,
     }
 
-    const becameHost = cur.hostId === null || !wasAnyConnected
+    const becameHost = cur.hostId === null
     const nextHostId = becameHost ? playerId : cur.hostId
     const lateJoiner = cur.status === 'playing'
 
@@ -845,7 +843,6 @@ export function stepRoom(state, command, now, random) {
   }
 
   if (command.type === 'connect') {
-    const wasAnyConnected = cur.players.some(p => p.connected)
     const nextConnId = typeof command.connectionId === 'string' && command.connectionId !== ''
       ? command.connectionId
       : `c${cur.nextConnectionSeq}`
@@ -873,7 +870,7 @@ export function stepRoom(state, command, now, random) {
     })
 
     let nextHostId = cur.hostId
-    if (!wasAnyConnected && nextHostId !== player.id) {
+    if (nextHostId === null) {
       nextHostId = player.id
       events.push({ type: 'host-changed', hostId: player.id, reason: 'returned' })
     }

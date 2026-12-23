@@ -69,13 +69,14 @@ export const DRAW_NO_DRAW_SKIP_MS = 20_000
 export const DRAW_REVEAL_MS = 6_000
 export const DRAW_TOO_FEW_MESSAGE = 'Draw and Guess needs 2 players.'
 
-function pickNextConnectedDrawer(turnQueue, players) {
+// Someone who dropped off a moment ago keeps their turn. Ten seconds later they're away and skipped.
+function pickNextDrawer(turnQueue, players) {
   const byId = new Map(players.map(p => [p.id, p]))
   const rest = [...turnQueue]
   while (rest.length > 0) {
     const candidateId = rest.shift()
     const player = byId.get(candidateId)
-    if (player && player.connected) {
+    if (player && !player.away) {
       return { drawerId: candidateId, remainingQueue: rest }
     }
   }
@@ -129,7 +130,7 @@ export function startDrawGame(pack, players, now, random) {
   const initialQueue = connectedSorted.map(p => p.id).slice(0, DRAW_MAX_TURNS)
   const promptPool = shuffle(pack.entries, random).map(e => e.key)
 
-  const { drawerId, remainingQueue } = pickNextConnectedDrawer(initialQueue, players)
+  const { drawerId, remainingQueue } = pickNextDrawer(initialQueue, players)
   if (!drawerId) {
     return null
   }
@@ -476,8 +477,8 @@ export function finishDrawReveal(game, pack, players, now, random) {
     return { done: true, endReason: 'idle-rounds', endMessage: null, game: null }
   }
 
-  const connectedCount = players.filter(p => p.connected).length
-  if (connectedCount < DRAW_MIN_PLAYERS) {
+  const present = players.filter(p => !p.away).length
+  if (present < DRAW_MIN_PLAYERS) {
     return {
       done: true,
       endReason: 'too-few-players',
@@ -486,7 +487,7 @@ export function finishDrawReveal(game, pack, players, now, random) {
     }
   }
 
-  const { drawerId, remainingQueue } = pickNextConnectedDrawer(game.turnQueue, players)
+  const { drawerId, remainingQueue } = pickNextDrawer(game.turnQueue, players)
   if (!drawerId || game.remainingPrompts.length === 0) {
     return { done: true, endReason: 'completed', endMessage: null, game: null }
   }

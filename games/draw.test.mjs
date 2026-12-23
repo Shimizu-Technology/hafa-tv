@@ -355,7 +355,7 @@ test('Draw and Guess skips: drawer leaves at once, drawer away 10 s, nothing dra
   }
 })
 
-test('Draw and Guess: <2 connected at turn start ends with message; latecomers join queue up to 8 turns', () => {
+test('Draw and Guess: <2 players present at turn start ends with message; latecomers join queue up to 8 turns', () => {
   // < 2 connected at turn start -> results with "Draw and Guess needs 2 players."
   {
     const { room } = setupDrawRoom(401)
@@ -378,6 +378,29 @@ test('Draw and Guess: <2 connected at turn start ends with message; latecomers j
     assert.equal(room.getState().lastResult.endReason, 'too-few-players')
     assert.equal(room.getState().lastResult.endMessage, DRAW_TOO_FEW_MESSAGE)
     assert.equal(room.view({ role: 'tv' }, now).endMessage, DRAW_TOO_FEW_MESSAGE)
+  }
+
+  // A blink between turns ends nothing and costs nobody a turn. Staying away still skips it.
+  {
+    const { room } = setupDrawRoom(403)
+    const code = room.getState().code
+    room.dispatch({ type: 'join', code, tokenHash: 'tok-1', avatar: 'avatar-01' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 'tok-2', avatar: 'avatar-02' }, 0)
+    room.dispatch({ type: 'start-game', tokenHash: 'tok-1', game: 'draw', packId: 'test-kids', stage: room.getState().stageNumber }, 0)
+    let now = DRAW_READY_MS + DRAW_WATCH_MS
+    room.tick(now)
+    const first = room.getState().game.turn.drawerId
+    const guesser = first === 'p1' ? 'tok-2' : 'tok-1'
+    room.dispatch({ type: 'answer', tokenHash: guesser, stage: room.getState().stageNumber, choice: room.getState().game.turn.answerIndex }, now + 500)
+    assert.equal(room.getState().game.stage, 'reveal')
+
+    now += 500 + DRAW_REVEAL_MS
+    room.dispatch({ type: 'disconnect', tokenHash: guesser }, now - 500)
+    room.tick(now)
+    assert.equal(room.getState().status, 'playing')
+    assert.equal(room.getState().game.turn.drawerId, first === 'p1' ? 'p2' : 'p1')
+    room.tick(now - 500 + AWAY_MS)
+    assert.equal(room.getState().game.turn.skipReason, 'drawer-away')
   }
 
   // Latecomers added while < 8 turns, capped at 8 turns total
