@@ -597,7 +597,9 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
         case "launchAccepted":
             emitState("waiting")
             if autoActivateOnLaunchAccepted {
-                emitState("comparing", extra: ",\"comparison\":\"abcdef012345\"")
+                _ = clock.scheduler()(.milliseconds(10)) { [weak self] in
+                    self?.emitState("comparing", extra: ",\"comparison\":\"abcdef012345\"")
+                }
             } else {
                 // Mirror the real Node child's 10 s in-memory recovery warning when TV never loads.
                 _ = clock.scheduler()(.seconds(10)) { [weak self] in
@@ -680,10 +682,10 @@ private func makeDaemon(
     clock: TestClock,
     probe: TurnSaveProbe,
     state: HarnessState = HarnessState(),
-    savedBytes: Data? = nil
+    load: @escaping TurnLoadFunction = { nil }
 ) async -> (Daemon, TurnGate, HarnessState) {
     let gate = TurnGate(
-        savedBytes: savedBytes,
+        load: load,
         now: clock.nowClosure(),
         wallNow: clock.wallClosure(),
         schedule: clock.scheduler(),
@@ -1081,8 +1083,8 @@ struct SendersTurnGateTests {
             await runTask.value
         }
 
-        // Case B: Child asks for current, never sends launch -> markExternalSend fires at 1 s
-        //         with 12 s left (total 13 s from request), blocking automatic return until 13 s.
+        // Case B: Child asks for current, never sends launch (Jellyfin path) -> markExternalSend fires
+        //         at 1 s with 12 s left (total 13 s from request), blocking automatic return until 13 s.
         do {
             let clock = TestClock()
             let tv = FakeTV(clock: clock, screen: .launcher)
@@ -1102,11 +1104,6 @@ struct SendersTurnGateTests {
             await clock.advance(by: .milliseconds(1_100))
             #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
 
-            // Late launch past 1 s must be refused and send nothing.
-            let lateSeq = host.sendTileLaunch(attempt: "jf-silent-1", app: .youtube)
-            #expect(await waitActors { host.tileReply(seq: lateSeq)?["status"] as? String == "notSent" })
-            #expect(await tv.sendCount == 0)
-
             // Even if TV goes to Home, gate stays held until 13 s from request!
             await tv.setScreen(.home)
             await clock.advance(by: .milliseconds(11_500)) // total ~12.6 s < 13 s
@@ -1118,6 +1115,43 @@ struct SendersTurnGateTests {
             let snap = await gate.snapshot()
             let sends = await tv.sendCount
             #expect(snap.lastTurn?.outcome == .unconfirmed || sends == 1)
+            runTask.cancel()
+            await runTask.value
+        }
+
+        // Case B2: Late app-tile launch past 1 s (after markExternalSend fired) proves no page move
+        //          happened -> calls externalNotReleased and frees the gate immediately as notSent!
+        do {
+            let clock = TestClock()
+            let tv = FakeTV(clock: clock, screen: .launcher)
+            await tv.setDispatchBehavior(.accept(switchTo: .native(.youtube)))
+            let probe = TurnSaveProbe()
+            let state = HarnessState()
+            let (daemon, gate, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, state: state)
+            let runTask = Task { await daemon.run() }
+            defer { runTask.cancel() }
+
+            let host = try await waitForReadyHost(clock: clock, state: state)
+            let seq = host.sendTileCurrent(attempt: "late-app-tile")
+            #expect(await waitActors { host.tileReply(seq: seq)?["status"] as? String == "app" })
+            await clock.advance(by: .milliseconds(1_100))
+            #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
+
+            // Late launch proves it was an app tile (never navigated) -> closes notSent immediately.
+            let lateSeq = host.sendTileLaunch(attempt: "late-app-tile", app: .youtube)
+            #expect(await waitActors { host.tileReply(seq: lateSeq)?["status"] as? String == "notSent" })
+            #expect(await tv.sendCount == 0)
+            let snap = await gate.snapshot()
+            #expect(snap.activeTurn == nil)
+            #expect(snap.lastTurn?.outcome == .notSent)
+            #expect(snap.lastTurn?.reason == .timedOut)
+
+            // Gate is free right away without waiting 12 more seconds: a fresh tile succeeds!
+            let nextCur = host.sendTileCurrent(attempt: "fresh-app-tile")
+            #expect(await waitActors { host.tileReply(seq: nextCur)?["status"] as? String == "app" })
+            let nextLaunch = host.sendTileLaunch(attempt: "fresh-app-tile", app: .youtube)
+            #expect(await waitActors { host.tileReply(seq: nextLaunch)?["status"] as? String == "accepted" })
+            #expect(await tv.sendCount == 1)
             runTask.cancel()
             await runTask.value
         }
@@ -1229,12 +1263,12 @@ struct SendersTurnGateTests {
         #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 2 && ($0["status"] as? String) == "notSent" } })
         #expect(await tv.sendCount == 0)
 
-        // Let the 13 s external hold expire before attempt 2.
-        await clock.advance(by: .seconds(13))
+        // Late app-tile launch calls externalNotReleased, so the gate closes notSent immediately.
         #expect(await gate.snapshot().activeTurn == nil)
+        #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
 
-        // Attempt 2: read starts at t=14.1, takes 600 ms (ends at t=14.7).
-        // Launch arrives 300 ms later (t=15.0: 0.9 s after read STARTED!) -> MUST succeed!
+        // Attempt 2: read starts now, takes 600 ms.
+        // Launch arrives 300 ms later (0.9 s after read STARTED!) -> MUST succeed!
         nativeCh.sendChildJSON(#"{"op":"current","seq":3,"generation":1,"attempt":"slow-2","ttlMs":10000}"#)
         #expect(await waitActors { nativeCh.decodedSent().contains { ($0["seq"] as? Int) == 3 && ($0["status"] as? String) == "app" } })
         await clock.advance(by: .milliseconds(300)) // 0.9 s since read started
@@ -1435,17 +1469,18 @@ struct SendersTurnGateTests {
             await probe.releaseHeld(succeeding: false)
             await runTask.value
             #expect(await tv.sendCount == 0)
-            #expect(await probe.savedBytes == nil)
+            let persisted = await probe.savedBytes
+            #expect(persisted == nil)
 
-            let restarted = TurnGate(savedBytes: await probe.savedBytes, now: clock.nowClosure(),
+            let restarted = TurnGate(load: { persisted }, now: clock.nowClosure(),
                                      wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe.function())
-            await restarted.start()
             #expect(await restarted.snapshot().recoveryKind == .missing)
             #expect(await restarted.snapshot().restartHoldActive == false)
             await restarted.shutdown()
         }
 
-        // Point 2: Kill AFTER sending save lands, BEFORE send -> restart sees unconfirmed + 10 s hold, 0 sends.
+        // Point 2: Kill AFTER sending save lands, BEFORE send -> restart sees unconfirmed + 10 s hold, 0 sends,
+        //          leaves Turn.json untouched on disk so a second restart also holds 10 s.
         do {
             let clock = TestClock()
             let tv = FakeTV(clock: clock, screen: .home)
@@ -1468,14 +1503,21 @@ struct SendersTurnGateTests {
 
             let bytes = try #require(await probe.savedBytes)
             let probe2 = TurnSaveProbe(initialBytes: bytes)
-            let restarted = TurnGate(savedBytes: bytes, now: clock.nowClosure(),
+            let restarted = TurnGate(load: { bytes }, now: clock.nowClosure(),
                                      wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe2.function())
-            await restarted.start()
             #expect(await restarted.snapshot().lastTurn?.outcome == .unconfirmed)
             #expect(await restarted.snapshot().restartHoldActive == true)
             #expect(await restarted.snapshot().spentAutomaticTries == 1)
             #expect(await restarted.take(.automaticReturn) == .refused(.restartHold))
+            #expect(await probe2.requests.isEmpty) // Startup recovery leaves Turn.json untouched.
             await restarted.shutdown()
+
+            // Second restart from the same untouched bytes still holds 10 s and preserves spentAutomaticTries.
+            let restartedAgain = TurnGate(load: { bytes }, now: clock.nowClosure(),
+                                          wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe2.function())
+            #expect(await restartedAgain.snapshot().restartHoldActive == true)
+            #expect(await restartedAgain.snapshot().spentAutomaticTries == 1)
+            await restartedAgain.shutdown()
         }
 
         // Point 3: Kill AFTER send (PUT left Mac, Turn.json still sending) -> restart sees unconfirmed + 10 s hold, total sends == 1.
@@ -1498,12 +1540,12 @@ struct SendersTurnGateTests {
             let file = try #require(TurnFile.decoded(from: bytes))
             #expect(file.turn?.step == .sending)
             let probe2 = TurnSaveProbe(initialBytes: bytes)
-            let restarted = TurnGate(savedBytes: bytes, now: clock.nowClosure(),
+            let restarted = TurnGate(load: { bytes }, now: clock.nowClosure(),
                                      wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe2.function())
-            await restarted.start()
             #expect(await restarted.snapshot().lastTurn?.outcome == .unconfirmed)
             #expect(await restarted.snapshot().restartHoldActive == true)
             #expect(await restarted.snapshot().spentAutomaticTries == 1)
+            #expect(await probe2.requests.isEmpty)
             #expect(await tv.sendCount == 1)
             await restarted.shutdown()
         }
@@ -1526,9 +1568,8 @@ struct SendersTurnGateTests {
 
             let bytes = try #require(await probe.savedBytes)
             let probe2 = TurnSaveProbe(initialBytes: bytes)
-            let restarted = TurnGate(savedBytes: bytes, now: clock.nowClosure(),
+            let restarted = TurnGate(load: { bytes }, now: clock.nowClosure(),
                                      wallNow: clock.wallClosure(), schedule: clock.scheduler(), save: probe2.function())
-            await restarted.start()
             #expect(await restarted.snapshot().recoveryKind == .closed)
             #expect(await restarted.snapshot().restartHoldActive == false)
             #expect(await restarted.snapshot().spentAutomaticTries == 0)
@@ -1546,7 +1587,8 @@ struct SendersTurnGateTests {
         for expectedAttempt in 1...3 {
             let probe = TurnSaveProbe(initialBytes: persistedBytes)
             let state = HarnessState()
-            let (daemon, _, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, state: state, savedBytes: persistedBytes)
+            let loadBytes = persistedBytes
+            let (daemon, _, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, state: state, load: { loadBytes })
             let taskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
             await probe.setOnSaveCompleted { req in
                 if let file = TurnFile.decoded(from: req.payload),
@@ -1585,7 +1627,8 @@ struct SendersTurnGateTests {
         // Run 4: recovers with 3 tries already spent -> even well past 10 s hold, ZERO sends on Home!
         let probe4 = TurnSaveProbe(initialBytes: persistedBytes)
         await tv.setDispatchBehavior(.accept(switchTo: .launcher))
-        let (daemon4, gate4, _) = await makeDaemon(tv: tv, clock: clock, probe: probe4, savedBytes: persistedBytes)
+        let finalBytes = persistedBytes
+        let (daemon4, gate4, _) = await makeDaemon(tv: tv, clock: clock, probe: probe4, load: { finalBytes })
         let run4 = Task { await daemon4.run() }
         defer { run4.cancel() }
 
@@ -1670,41 +1713,191 @@ struct SendersTurnGateTests {
             #expect(await waitActors { host.tileReply(seq: okSeq)?["status"] as? String == "app" })
             let launchSeq = host.sendTileLaunch(attempt: "ok-tile", app: .youtube)
             #expect(await waitActors { host.tileReply(seq: launchSeq)?["status"] as? String == "accepted" })
+            // A readback at the same instant as the send (arrivedAt == sentAt) must NOT confirm opened.
+            let staleReadbackSeq = host.sendTileCurrent(attempt: "ok-tile")
+            #expect(await waitActors { host.tileReply(seq: staleReadbackSeq)?["status"] as? String == "app" })
+            #expect(await gate.snapshot().activeTurn != nil)
+            // A fresh readback strictly after sentAt confirms opened!
+            await clock.advance(by: .milliseconds(50))
             let readbackSeq = host.sendTileCurrent(attempt: "ok-tile")
             #expect(await waitActors {
                 let status = host.tileReply(seq: readbackSeq)?["status"] as? String
-                let outcome = await gate.snapshot().lastTurn?.outcome
-                return status == "app" && outcome == .opened
+                let snap = await gate.snapshot()
+                return status == "app" && snap.activeTurn == nil && snap.lastTurn?.outcome == .opened
             })
             #expect(await tv.sendCount == 2)
             runTask.cancel()
             await runTask.value
         }
 
-        // Point C: Failure at startup recovery save -> stays shut until 5 s retry succeeds!
+        // Point C: Throwing loader (and unreadable Turn.json) starts in 10 s hold with 0 startup writes,
+        //          then a save failure on the first post-hold turn shuts the gate until 5 s retry succeeds.
         do {
             let clock = TestClock()
             let tv = FakeTV(clock: clock, screen: .home)
             await tv.setDispatchBehavior(.accept(switchTo: .launcher))
-            let corrupt = Data("not-json".utf8)
-            let probe = TurnSaveProbe(initialBytes: corrupt)
+            let probe = TurnSaveProbe()
             await probe.script([.fail, .succeed, .succeed, .succeed])
-            let (daemon, gate, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, savedBytes: corrupt)
+            let (daemon, gate, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, load: {
+                throw TestStorageError.diskFull
+            })
+            let initialSnap = await gate.snapshot()
+            #expect(initialSnap.recoveryKind == .unreadable)
+            #expect(initialSnap.restartHoldActive == true)
+            #expect(await probe.requests.isEmpty)
+
             let runTask = Task { await daemon.run() }
             defer { runTask.cancel() }
 
-            #expect(await stepUntil(clock: clock) { await gate.snapshot().storageBlocked == true })
+            // During the 10 s hold, no saves or sends happen.
+            await clock.advance(by: .seconds(9))
+            #expect(await gate.snapshot().restartHoldActive == true)
+            #expect(await probe.requests.isEmpty)
             #expect(await tv.sendCount == 0)
-            await clock.advance(by: .seconds(6))
-            #expect(await gate.snapshot().storageBlocked == false)
+
+            // Past the 10 s hold, the first turn tries to save sending -> fails -> storageBlocked == true.
+            #expect(await stepUntil(clock: clock, maxSteps: 100) { await gate.snapshot().storageBlocked == true })
             #expect(await tv.sendCount == 0)
+
+            // After 5 s retry succeeds, automatic return sends once and confirms opened!
             #expect(await stepUntil(clock: clock, maxSteps: 200) {
                 let sends = await tv.sendCount
-                let outcome = await gate.snapshot().lastTurn?.outcome
-                return sends == 1 && outcome == .opened
+                let snap = await gate.snapshot()
+                return !snap.storageBlocked && sends == 1 && snap.lastTurn?.outcome == .opened
             })
             runTask.cancel()
             await runTask.value
         }
+
+        // Point D: Real PrivateDirectory throwing loader (oversized Turn.json > 64 KiB) recovers as unreadable.
+        do {
+            let tempRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hafa-tv-turngate-loader-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: tempRoot) }
+            let dir = try PrivateDirectory(tempRoot.path)
+            let oversized = Data(repeating: 0x78, count: 70_000)
+            try dir.save(data: oversized, to: "Turn.json")
+            let clock = TestClock()
+            let gate = TurnGate(
+                load: { try dir.data("Turn.json", limit: 65536) },
+                now: clock.nowClosure(),
+                wallNow: clock.wallClosure(),
+                schedule: clock.scheduler(),
+                save: { _ in }
+            )
+            let snap = await gate.snapshot()
+            #expect(snap.recoveryKind == .unreadable)
+            #expect(snap.restartHoldActive == true)
+            await gate.shutdown()
+        }
+    }
+
+    // 14. Crash during powerOnReopen sets powerOnReopenBlocked across restarts without spending
+    //     any automatic tries, allows automaticReturn on .home, and clears on power/screen change.
+    @Test
+    func powerOnReopenCrashBlocksReopenAcrossRestartsWithoutSpendingAutomaticTries() async throws {
+        let clock = TestClock()
+        let tv = FakeTV(clock: clock, screen: .bootHome)
+
+        // Run 1: Crash right after powerOnReopen saves sending.
+        let probe1 = TurnSaveProbe()
+        let (daemon1, _, _) = await makeDaemon(tv: tv, clock: clock, probe: probe1)
+        let taskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+        await probe1.setOnSaveCompleted { req in
+            if let file = TurnFile.decoded(from: req.payload),
+               file.turn?.kind == .powerOnReopen, file.turn?.step == .sending {
+                await probe1.freeze()
+                taskBox.withLock { $0?.cancel() }
+            }
+        }
+        let run1 = Task { await daemon1.run() }
+        taskBox.withLock { $0 = run1 }
+        #expect(await stepUntil(clock: clock) { await probe1.savedBytes != nil })
+        await run1.value
+        #expect(await tv.sendCount == 0)
+
+        let crashedBytes = try #require(await probe1.savedBytes)
+        let crashedFile = try #require(TurnFile.decoded(from: crashedBytes))
+        #expect(crashedFile.turn?.kind == .powerOnReopen)
+        #expect(crashedFile.turn?.step == .sending)
+
+        // Run 2: Restart on .bootHome -> powerOnReopenBlocked == true, spentAutomaticTries == 0,
+        //        0 startup writes, and 0 sends even well past the 10 s hold!
+        let probe2 = TurnSaveProbe(initialBytes: crashedBytes)
+        let (daemon2, gate2, _) = await makeDaemon(tv: tv, clock: clock, probe: probe2, load: { crashedBytes })
+        let snap2 = await gate2.snapshot()
+        if case .open(let recovered) = snap2.recoveryKind {
+            #expect(recovered.kind == .powerOnReopen)
+            #expect(recovered.step == .sending)
+        } else {
+            Issue.record("Expected .open recoveryKind for crashed powerOnReopen")
+        }
+        #expect(snap2.lastTurn?.outcome == .unconfirmed)
+        #expect(snap2.powerOnReopenBlocked == true)
+        #expect(snap2.spentAutomaticTries == 0)
+        #expect(snap2.restartHoldActive == true)
+        let run2 = Task { await daemon2.run() }
+        defer { run2.cancel() }
+        await clock.advance(by: .seconds(15))
+        #expect(await tv.sendCount == 0)
+        #expect(await probe2.requests.isEmpty)
+        #expect(await gate2.snapshot().powerOnReopenBlocked == true)
+        #expect(await gate2.snapshot().spentAutomaticTries == 0)
+        run2.cancel()
+        await run2.value
+
+        // Run 3: Second restart from the exact same untouched Turn.json -> still blocked on .bootHome,
+        //        but once .home appears, automaticReturn runs at attempt 1 (all 3 tries intact!) and clears the block.
+        let probe3 = TurnSaveProbe(initialBytes: crashedBytes)
+        await tv.setDispatchBehavior(.accept(switchTo: .launcher))
+        let (daemon3, gate3, _) = await makeDaemon(tv: tv, clock: clock, probe: probe3, load: { crashedBytes })
+        #expect(await gate3.snapshot().powerOnReopenBlocked == true)
+        #expect(await gate3.snapshot().spentAutomaticTries == 0)
+        let run3 = Task { await daemon3.run() }
+        defer { run3.cancel() }
+        await clock.advance(by: .seconds(12))
+        #expect(await tv.sendCount == 0)
+
+        await tv.setScreen(.home)
+        #expect(await stepUntil(clock: clock) {
+            let sends = await tv.sendCount
+            let snap = await gate3.snapshot()
+            return sends == 1 && snap.activeTurn == nil &&
+                snap.lastTurn?.kind == .automaticReturn(attempt: 1) &&
+                snap.lastTurn?.outcome == .opened &&
+                snap.powerOnReopenBlocked == false
+        })
+        run3.cancel()
+        await run3.value
+
+        // Run 4: Screen/power change (.off) clears powerOnReopenBlocked so .bootHome can reopen again.
+        let tv4 = FakeTV(clock: clock, screen: .bootHome)
+        await tv4.scriptDispatches([
+            .accept(switchTo: .home),
+            .accept(switchTo: .launcher)
+        ])
+        let probe4 = TurnSaveProbe(initialBytes: crashedBytes)
+        let (daemon4, gate4, _) = await makeDaemon(tv: tv4, clock: clock, probe: probe4, load: { crashedBytes })
+        let run4 = Task { await daemon4.run() }
+        defer { run4.cancel() }
+        await clock.advance(by: .seconds(12))
+        #expect(await tv4.sendCount == 0)
+        #expect(await gate4.snapshot().powerOnReopenBlocked == true)
+
+        await tv4.setScreen(.off)
+        #expect(await stepUntil(clock: clock) { await gate4.snapshot().powerOnReopenBlocked == false })
+
+        await tv4.setScreen(.bootHome)
+        #expect(await stepUntil(clock: clock) {
+            let sends = await tv4.sendCount
+            let snap = await gate4.snapshot()
+            return sends == 2 && snap.activeTurn == nil &&
+                snap.lastTurn?.kind == .automaticReturn(attempt: 1) &&
+                snap.lastTurn?.outcome == .opened
+        })
+        run4.cancel()
+        await run4.value
     }
 }

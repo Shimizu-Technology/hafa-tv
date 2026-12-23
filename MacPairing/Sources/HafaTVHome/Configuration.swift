@@ -166,15 +166,6 @@ struct Configuration: Sendable, PrivateValue {
         _ = fsync(dfd)
     }
 
-    func loadTurnBytes() -> Data? {
-        do {
-            return try state.data("Turn.json", limit: 65536)
-        } catch {
-            // An unreadable or oversized Turn.json recovers as unreadable (10 s hold, then rewrite).
-            return Data()
-        }
-    }
-
     func makeTurnGate(
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         wallNow: @escaping @Sendable () -> Date = { Date() },
@@ -186,7 +177,7 @@ struct Configuration: Sendable, PrivateValue {
             try directory.save(data: request.payload, to: "Turn.json")
         }
         return TurnGate(
-            savedBytes: loadTurnBytes(),
+            load: { try directory.data("Turn.json", limit: 65536) },
             now: now,
             wallNow: wallNow,
             schedule: schedule,

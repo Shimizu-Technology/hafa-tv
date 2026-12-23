@@ -268,7 +268,6 @@ final class Daemon {
     }
 
     func run() async {
-        await gate.start()
         while !Task.isCancelled {
             do { try await session() }
             catch {
@@ -417,8 +416,9 @@ final class Daemon {
                     case .confirmingJellyfin: nextPoll = elapsed()
                     case .active:
                         if let handle = confirmingAutoTurn {
-                            _ = await gate.confirmOpened(for: handle)
-                            confirmingAutoTurn = nil
+                            if await gate.confirmOpened(for: handle, proofArrivedAt: runtime.now()) {
+                                confirmingAutoTurn = nil
+                            }
                         }
                         await gate.resetAutomaticTries()
                         watcher.activated()
@@ -446,8 +446,8 @@ final class Daemon {
 
                     // Feed fresh readings to confirm active turns before deciding on new work.
                     if let handle = confirmingPowerOnTurn {
-                        if screen == .home && observation.identity.isPresent {
-                            _ = await gate.confirmOpened(for: handle)
+                        if screen == .home && observation.identity.isPresent,
+                           await gate.confirmOpened(for: handle, proofArrivedAt: observation.arrivedAt) {
                             confirmingPowerOnTurn = nil
                         } else if await gate.snapshot().activeTurn?.handle != handle {
                             confirmingPowerOnTurn = nil
