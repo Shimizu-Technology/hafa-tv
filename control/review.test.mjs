@@ -2899,8 +2899,9 @@ test('rework 10d: close() waits for worker and cancels sleeps, step 4 awaits rec
     assert.equal(h.getRow(p.id).state, 'approving')
   })
 
-  // 2) close() cancels active busy sleeps immediately without advancing clock
+  // 2) close() cancels active busy sleeps immediately without advancing clock (both worker and pass)
   await t.test('close() cancels active sleeps immediately', async st => {
+    // Subcase A: worker busy sleep
     const h = await createHarness(st, { deferOpen: true })
     const p = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
     const realClient = h.makeClient()
@@ -2923,7 +2924,27 @@ test('rework 10d: close() waits for worker and cancels sleeps, step 4 awaits rec
 
     // Must resolve immediately without advancing fake clock!
     await store.close()
-    assert.equal(h.clock.pendingCount(), 0, 'close() must cancel all active sleeps and timers')
+    assert.equal(h.clock.pendingCount(), 0, 'close() must cancel all active worker sleeps and timers')
+
+    // Subcase B: pass busy sleep (no AbortSignal, cancelled exclusively via activeSleeps)
+    const h2 = await createHarness(st, { deferOpen: true })
+    const realClient2 = h2.makeClient()
+    let passBusyReturned
+    const onPassBusy = new Promise(r => { passBusyReturned = r })
+    const wrapped2 = {
+      ...realClient2,
+      async searchPage() {
+        passBusyReturned()
+        throw new ImmichError('busy')
+      }
+    }
+    const store2 = h2.openStore({ client: wrapped2, background: true })
+    await onPassBusy
+    for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r))
+    assert.ok(h2.clock.pendingCount() >= 1, 'pass must be in busy sleep timer')
+
+    await store2.close()
+    assert.equal(h2.clock.pendingCount(), 0, 'close() must cancel all active pass sleeps and timers')
   })
 
   // 3) Step 4 waits for reconciled() before running second live check
