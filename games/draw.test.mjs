@@ -29,6 +29,13 @@ function setupDrawRoom(seed = 1) {
   return { room, rng }
 }
 
+function drawFirstLine(room, now) {
+  const { game, players, stageNumber } = room.getState()
+  const { tokenHash } = players.find(p => p.id === game.turn.drawerId)
+  const ops = [{ op: 'start', color: 0, points: [[10, 10], [20, 10]] }]
+  return room.dispatch({ type: 'draw-batch', tokenHash, stage: stageNumber, seq: 1, ops }, now)
+}
+
 test('Draw and Guess full lifecycle: ready -> draw-watch (guesses refused) -> draw-guess -> reveal, drawer +10, drawing dropped on next turn', () => {
   const { room } = setupDrawRoom(101)
   const code = room.getState().code
@@ -367,6 +374,7 @@ test('Draw and Guess: <2 players present at turn start ends with message; lateco
     // Turn 1: tok-2 leaves during reveal -> only 1 connected at start of turn 2 -> results!
     let now = DRAW_READY_MS + DRAW_WATCH_MS
     room.tick(now)
+    drawFirstLine(room, now)
     const ans = room.getState().game.turn.answerIndex
     room.dispatch({ type: 'answer', tokenHash: 'tok-2', stage: room.getState().stageNumber, choice: ans }, now + 500)
     assert.equal(room.getState().game.stage, 'reveal')
@@ -391,6 +399,7 @@ test('Draw and Guess: <2 players present at turn start ends with message; lateco
     room.tick(now)
     const first = room.getState().game.turn.drawerId
     const guesser = first === 'p1' ? 'tok-2' : 'tok-1'
+    drawFirstLine(room, now)
     room.dispatch({ type: 'answer', tokenHash: guesser, stage: room.getState().stageNumber, choice: room.getState().game.turn.answerIndex }, now + 500)
     assert.equal(room.getState().game.stage, 'reveal')
 
@@ -489,6 +498,7 @@ test('Draw and Guess: kids pack tries + free faded repeats, 3 consecutive idle t
     let now = DRAW_READY_MS + DRAW_WATCH_MS
     room.tick(now)
     const ans1 = room.getState().game.turn.answerIndex
+    drawFirstLine(room, now)
     room.dispatch({ type: 'answer', tokenHash: 'tok-2', stage: room.getState().stageNumber, choice: ans1 }, now + 100)
     room.dispatch({ type: 'answer', tokenHash: 'tok-3', stage: room.getState().stageNumber, choice: ans1 }, now + 200)
     now += 200 + DRAW_REVEAL_MS + DRAW_READY_MS
@@ -509,4 +519,35 @@ test('Draw and Guess: kids pack tries + free faded repeats, 3 consecutive idle t
     assert.equal(room.view({ role: 'tv' }, now + 200).drawing.pointCount, 0)
     assert.equal(room.dispatch({ type: 'join', code, tokenHash: 'tok-2', avatar: 'avatar-02' }, now + 300).code, 'player-removed')
   }
+})
+
+test('Draw and Guess: a right guess at a blank canvas waits for the first line, or pays the drawer nothing', () => {
+  const start = () => {
+    const { room } = setupDrawRoom(311)
+    const code = room.getState().code
+    room.dispatch({ type: 'join', code, tokenHash: 'tok-1', avatar: 'avatar-01' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 'tok-2', avatar: 'avatar-02' }, 0)
+    room.dispatch({ type: 'start-game', tokenHash: 'tok-1', game: 'draw', packId: 'test-kids', stage: room.getState().stageNumber }, 0)
+    room.tick(DRAW_READY_MS)
+    room.tick(DRAW_READY_MS + DRAW_WATCH_MS)
+    const stage = room.getState().stageNumber
+    const choice = room.getState().game.turn.answerIndex
+    const res = room.dispatch({ type: 'answer', tokenHash: 'tok-2', stage, choice }, 11000)
+    assert.equal(res.ok, true)
+    assert.equal(room.getState().game.stage, 'draw-guess', 'nothing is drawn yet, so the turn goes on')
+    return { room, stage }
+  }
+  const score = (room, tokenHash, now) => room.view({ role: 'player', tokenHash }, now).score
+
+  const drawn = start()
+  const res = drawFirstLine(drawn.room, 12000)
+  assert.equal(res.ok, true)
+  assert.deepEqual(res.events.map(e => e.type), ['draw-batch', 'stage-changed'])
+  assert.equal(drawn.room.getState().game.stage, 'reveal')
+  assert.equal(score(drawn.room, 'tok-1', 12000), 10)
+
+  const blank = start()
+  blank.room.tick(DRAW_READY_MS + DRAW_NO_DRAW_SKIP_MS)
+  assert.equal(blank.room.getState().game.turn.skipReason, 'nothing-drawn')
+  assert.equal(score(blank.room, 'tok-1', DRAW_READY_MS + DRAW_NO_DRAW_SKIP_MS), 0)
 })

@@ -404,6 +404,8 @@ export function submitDrawGuess(game, pack, playerId, choice, now) {
 export function shouldEndDrawGuessEarly(game, players) {
   if (game.stage !== 'draw-guess') return false
   const turn = game.turn
+  // A lucky guess at a blank canvas doesn't end the turn or pay the drawer.
+  if (!turn.hasDrawn) return false
   const eligible = players.filter(p => Object.hasOwn(turn.responses, p.id))
   const nonAway = eligible.filter(p => !p.away)
   // Require at least one connected guesser to end early.

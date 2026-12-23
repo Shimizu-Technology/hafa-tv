@@ -11,6 +11,8 @@
 //   createRoom({ now, random, packs, avatars? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
+//                                       A refused command can still move the room on, because due timers
+//                                       run first. Always use the returned state and events.
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
 //     - view(viewer, now)              -> viewer-scoped projection (same as viewFor(state, viewer, now))
 //     - nextDeadline()                 -> timestamp (ms) of next scheduled transition, or null
@@ -238,12 +240,22 @@ function currentResultsStandings(state) {
 }
 
 function checkUnexpectedField(command) {
+  if (typeof command.type !== 'string' || !Object.hasOwn(COMMAND_KEYS, command.type)) {
+    return { unknownType: true }
+  }
   const allowed = COMMAND_KEYS[command.type]
-  if (!allowed) return { unknownType: true }
   for (const key of Object.keys(command)) {
     if (!allowed.has(key)) return { unexpectedField: key }
   }
   return null
+}
+
+function endDrawGuessIfDone(state, now, events) {
+  if (!shouldEndDrawGuessEarly(state.game, state.players)) return state
+  const stageNumber = state.stageNumber + 1
+  const { game, players } = finishDrawTurnToReveal(state.game, state.players, now)
+  events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
+  return { ...state, stageNumber, game, players }
 }
 
 function checkStage(state, stage, allowDrawWatch = false) {
@@ -1101,16 +1113,7 @@ export function stepRoom(state, command, now, random) {
         finished: res.finished,
       })
     }
-    if (res.finished && shouldEndDrawGuessEarly(nextState.game, nextState.players)) {
-      const stageNumber = nextState.stageNumber + 1
-      const { game: revealedGame, players: scoredPlayers } = finishDrawTurnToReveal(
-        nextState.game,
-        nextState.players,
-        now,
-      )
-      events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
-      nextState = { ...nextState, stageNumber, game: revealedGame, players: scoredPlayers }
-    }
+    if (res.finished) nextState = endDrawGuessIfDone(nextState, now, events)
     return { ok: true, status: 200, reply: res.reply, state: nextState, events }
   }
 
@@ -1134,7 +1137,7 @@ export function stepRoom(state, command, now, random) {
         events,
       }
     }
-    const nextState = { ...cur, game: res.game, lastActivityAt: now }
+    let nextState = { ...cur, game: res.game, lastActivityAt: now }
     if (!res.duplicate) {
       events.push({
         type: 'draw-batch',
@@ -1145,6 +1148,8 @@ export function stepRoom(state, command, now, random) {
         lineCount: res.drawing.lines.length,
         full: res.drawing.pointCount >= 8000 || res.drawing.lines.length >= 200,
       })
+      // Everyone may have guessed before the first line. The turn waited for it.
+      if (!cur.game.turn.hasDrawn) nextState = endDrawGuessIfDone(nextState, now, events)
     }
     return {
       ok: true,

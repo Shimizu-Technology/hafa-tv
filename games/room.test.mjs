@@ -236,6 +236,15 @@ test('client-sent points, times, choice 4, and unknown fields are refused', () =
   }
 })
 
+test('unknown command types are refused, including names every object has', () => {
+  const room = createRoom({ now: 0, random: mulberry32(1), packs: [makeKidsPack()] })
+  for (const type of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'nope', undefined, null, 7, ['tick']]) {
+    const res = room.dispatch({ type }, 0)
+    assert.equal(res.status, 400)
+    assert.equal(res.code, 'unknown-command')
+  }
+})
+
 test('every command in every wrong stage and from every wrong person is refused cleanly', () => {
   // Test across lobby, match (get-ready, question, reveal), draw (ready, draw-watch, draw-guess, reveal), results, closed
   const room = makeRoom(7)
