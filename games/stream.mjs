@@ -612,7 +612,10 @@ export function createRoomHub({
       return { ok: false, status: 409, code: 'not-joined' }
     }
     const stream = playerStreams.get(tokenHash)
-    if (!stream || stream.connectionId !== connection || player.connectionId !== connection) {
+    if (!stream) {
+      return { ok: false, status: 409, code: 'not-connected' }
+    }
+    if (stream.connectionId !== connection || player.connectionId !== connection) {
       return { ok: false, status: 409, code: 'replaced' }
     }
     return { ok: true, stream }

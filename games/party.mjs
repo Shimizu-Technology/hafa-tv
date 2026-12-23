@@ -66,6 +66,7 @@ export function createPartyHandler({
   getPort,
   assets = new Map(),
   bodyTimeout = BODY_TIMEOUT_MS,
+  allowMissingOrigin = false,
   report = () => {},
 } = {}) {
   return async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
@@ -107,7 +108,8 @@ export function createPartyHandler({
         if (site !== undefined && site !== 'same-origin') {
           throw new HttpError(403, 'site-denied')
         }
-        if (req.headers.origin !== `http://${host}`) {
+        const reqOrigin = req.headers.origin
+        if (!(allowMissingOrigin && reqOrigin === undefined) && reqOrigin !== `http://${host}`) {
           throw new HttpError(403, 'origin-denied')
         }
         if (expect) res.writeContinue?.()

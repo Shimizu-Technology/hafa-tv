@@ -63,10 +63,10 @@ export function hashToken(value) {
   return createHash('sha256').update(value).digest('hex')
 }
 
-export function parseGameCookie(req) {
+export function parseGameCookie(req, cookieName = COOKIE_NAME) {
   const header = req.headers.cookie
   if (typeof header !== 'string' || header === '') return { token: null, hash: null }
-  const prefix = `${COOKIE_NAME}=`
+  const prefix = `${cookieName}=`
   const matches = header
     .split(';')
     .map(part => part.trim())
@@ -77,10 +77,11 @@ export function parseGameCookie(req) {
   return { token: raw, hash: hashToken(raw) }
 }
 
-function setGameCookie(res, raw) {
+function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true } = {}) {
+  const secureFlag = secure ? ' Secure;' : ''
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE_NAME}=${raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE_S}`,
+    `${cookieName}=${raw}; Path=/;${secureFlag} HttpOnly; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE_S}`,
   )
 }
 
@@ -312,6 +313,9 @@ export function createGuestHandler({
   allowedPeer = () => true,
   assets = new Map(),
   bodyTimeout = BODY_TIMEOUT_MS,
+  cookieName = COOKIE_NAME,
+  cookieSecure = true,
+  allowMissingOrigin = false,
   report = () => {},
 } = {}) {
   const hub = providedHub ?? createRoomHub({
@@ -360,11 +364,14 @@ export function createGuestHandler({
       if (site !== undefined && site !== 'same-origin') {
         throw new HttpError(403, 'site-denied')
       }
-      if (req.method !== 'GET' && req.headers.origin !== origin.origin) {
-        throw new HttpError(403, 'origin-denied')
+      if (req.method !== 'GET') {
+        const reqOrigin = req.headers.origin
+        if (!(allowMissingOrigin && reqOrigin === undefined) && reqOrigin !== origin.origin) {
+          throw new HttpError(403, 'origin-denied')
+        }
       }
 
-      const cookie = parseGameCookie(req)
+      const cookie = parseGameCookie(req, cookieName)
 
       if (path === '/api/stream') {
         checkNoBody(req)
@@ -391,7 +398,7 @@ export function createGuestHandler({
         let tokenHash = cookie.hash
         if (!tokenHash) {
           const raw = nextToken()
-          setGameCookie(res, raw)
+          setGameCookie(res, raw, { cookieName, secure: cookieSecure })
           tokenHash = hashToken(raw)
         }
         writeJson(res, 200, hub.sessionView(tokenHash))

@@ -171,11 +171,16 @@ test('repeated join with active stream keeps existing connectionId; silent phone
   assert.equal(f.room.getState().players[0].connected, true)
 
   // 1 ms later (6000 ms total without here) -> stream ends and room gets disconnect.
+  // Because no other stream holds the seat, here/do get 409 not-connected (not replaced).
   f.advance(1)
   assert.equal(sA.res.writableEnded, true)
   assert.equal(f.room.getState().players[0].connected, false)
-  assert.equal(f.hub.here(tokA, open.connectionId).status, 409)
-  assert.equal(f.hub.here(tokA, open.connectionId).code, 'replaced')
+  const afterHere = f.hub.here(tokA, open.connectionId)
+  assert.equal(afterHere.status, 409)
+  assert.equal(afterHere.code, 'not-connected')
+  const afterDo = f.hub.playerCommand(tokA, open.connectionId, { type: 'set-name', name: 'AfterBlink' })
+  assert.equal(afterDo.status, 409)
+  assert.equal(afterDo.code, 'not-connected')
 })
 
 test('second tab gets fresh connectionId, old tab receives replaced and gets 409 on here/do', () => {
