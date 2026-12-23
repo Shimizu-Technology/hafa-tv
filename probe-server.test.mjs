@@ -421,3 +421,152 @@ test('duplex-pipe rejects probe handoff by default and accepts it only when opte
   const stillDeniedOther = parseInboundFrame('O{"probe":"other"}', { allowProbeHandoff: true })
   assert.equal(stillDeniedOther.ok, false)
 })
+
+test('TV_JS measures continuous requestAnimationFrame loop while drawing (0 slow frames despite 80 ms and 1500 ms gaps)', async t => {
+  const vm = await import('node:vm')
+  const dir = mkdtempSync(join(tmpdir(), 'synthetic-probe-raf-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const host = 'placeholder.shimizu-technology.com'
+  const { cert, key, ca } = makeCert(dir, host)
+
+  const srv = createProbeServer({
+    env: { NAME: host, CERT: cert, KEY: key, LOCAL: '127.0.0.1', TV: '127.0.0.1', PROBE_PORT: '0', PROBE_MODE: 'handoff' }
+  })
+  const info = await srv.listen()
+  t.after(() => srv.close())
+  const origin = `https://${host}:${info.port}`
+  const phonePath = new URL(info.phoneUrl).pathname
+
+  const tvJsRes = await httpsReq({ port: info.port, host, ca, path: '/tv.js' })
+  assert.equal(tvJsRes.status, 200)
+  const phoneHtml = await httpsReq({ port: info.port, host, ca, path: phonePath })
+  const session = /data-session="([^"]+)"/.exec(phoneHtml.body)?.[1]
+  assert.ok(session)
+
+  // Run the actual served TV_JS inside a simulated 60 Hz browser context with virtual clock!
+  let simTime = 1000
+  let nextTimerId = 1
+  const rafQueue = new Map()
+  const timeouts = new Map()
+  const sseListeners = {}
+  const inflightPosts = []
+
+  const fakeCtx2d = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: '', lineJoin: '',
+    fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+    getImageData() { return { data: [0, 0, 0, 255] } }
+  }
+  const fakeEl = () => ({
+    textContent: '', width: 500, height: 500,
+    getContext() { return fakeCtx2d },
+    getBoundingClientRect() { return { width: 100, height: 100 } }
+  })
+  const sandbox = {
+    performance: { now: () => simTime },
+    Date: { now: () => simTime },
+    navigator: { userAgent: 'SyntheticChrome/130' },
+    document: {
+      getElementById: () => fakeEl(),
+      createElementNS: () => ({}),
+      addEventListener() {}
+    },
+    requestAnimationFrame(cb) {
+      const id = nextTimerId++
+      rafQueue.set(id, cb)
+      return id
+    },
+    cancelAnimationFrame(id) { rafQueue.delete(id) },
+    setTimeout(cb, ms) {
+      const id = nextTimerId++
+      timeouts.set(id, { cb, at: simTime + (ms || 0) })
+      return id
+    },
+    clearTimeout(id) { timeouts.delete(id) },
+    EventSource: class FakeES {
+      constructor() {
+        this.onopen = null
+        this.onerror = null
+        setTimeout(() => { this.onopen?.() }, 0)
+      }
+      addEventListener(type, fn) { sseListeners[type] = fn }
+      close() {}
+    },
+    fetch(path, opts) {
+      const p = httpsReq({
+        port: info.port, host, ca,
+        method: opts?.method || 'GET',
+        path,
+        headers: opts?.method === 'POST' ? { Origin: origin } : {},
+        body: opts?.body || null
+      }).then(res => ({ ok: res.status === 200, json: async () => JSON.parse(res.body) }))
+      inflightPosts.push(p)
+      return p
+    }
+  }
+  sandbox.window = sandbox
+
+  vm.runInNewContext(tvJsRes.body, sandbox)
+
+  // Step 1 frame to trigger capability test rAF & EventSource open
+  function tickRaf(stepMs = 16.67) {
+    simTime += stepMs
+    const callbacks = [...rafQueue.entries()]
+    rafQueue.clear()
+    for (const [, cb] of callbacks) cb(simTime)
+  }
+  tickRaf(16.67)
+  await Promise.all(inflightPosts.splice(0))
+  await new Promise(r => setTimeout(r, 20))
+  await Promise.all(inflightPosts.splice(0))
+
+  // Stroke 1: 4 batches spaced 80 ms apart (each 80 ms gap has ~5 smooth 16.67 ms frames!)
+  for (let i = 1; i <= 4; i++) {
+    await httpsReq({
+      port: info.port, host, ca, method: 'POST', path: `${phonePath}/draw`,
+      headers: { Origin: origin, 'X-Probe-Session': session },
+      body: { points: [[i * 20, i * 20], [i * 20 + 10, i * 20 + 10]], newStroke: i === 1 }
+    })
+    sseListeners.batch({ data: JSON.stringify({ seq: i, mode: 'sse', points: [[i * 20, i * 20]], newStroke: i === 1 }) })
+    for (let f = 0; f < 5; f++) tickRaf(16.67)
+  }
+  // Finish active drawing window (500 ms of 16.67 ms frames -> loop stops cleanly)
+  for (let f = 0; f < 30; f++) tickRaf(16.67)
+  await Promise.all(inflightPosts.splice(0))
+
+  // 1500 ms idle pause between strokes (must NOT count as slow frame!)
+  simTime += 1500
+
+  // Stroke 2: 2 more batches spaced 80 ms apart on smooth 60 Hz frames
+  for (let i = 5; i <= 6; i++) {
+    await httpsReq({
+      port: info.port, host, ca, method: 'POST', path: `${phonePath}/draw`,
+      headers: { Origin: origin, 'X-Probe-Session': session },
+      body: { points: [[300, 300], [320, 320]], newStroke: i === 5 }
+    })
+    sseListeners.batch({ data: JSON.stringify({ seq: i, mode: 'sse', points: [[300, 300]], newStroke: i === 5 }) })
+    for (let f = 0; f < 5; f++) tickRaf(16.67)
+  }
+  for (let f = 0; f < 30; f++) tickRaf(16.67)
+  await Promise.all(inflightPosts.splice(0))
+
+  const smoothSummary = srv.summary()
+  assert.equal(smoothSummary.sse.batchesDrawn, 6)
+  assert.ok(smoothSummary.sse.frames >= 20, `Expected continuous rAF frames >= 20, got ${smoothSummary.sse.frames}`)
+  assert.equal(smoothSummary.sse.slowFramesOver34ms, 0,
+    `Fast 60 Hz frames must score 0 slow frames despite 80 ms/1500 ms gaps, got ${smoothSummary.sse.slowFramesOver34ms}`)
+
+  // Now inject ONE genuine 60 ms jank frame while drawing -> MUST count as 1 slow frame!
+  await httpsReq({
+    port: info.port, host, ca, method: 'POST', path: `${phonePath}/draw`,
+    headers: { Origin: origin, 'X-Probe-Session': session },
+    body: { points: [[400, 400]], newStroke: true }
+  })
+  sseListeners.batch({ data: JSON.stringify({ seq: 7, mode: 'sse', points: [[400, 400]], newStroke: true }) })
+  tickRaf(16.67)
+  tickRaf(60.0) // Genuine 60 ms dropped frame while drawing!
+  for (let f = 0; f < 30; f++) tickRaf(16.67)
+  await Promise.all(inflightPosts.splice(0))
+
+  const finalSummary = await srv.close()
+  assert.equal(finalSummary.sse.slowFramesOver34ms, 1)
+})

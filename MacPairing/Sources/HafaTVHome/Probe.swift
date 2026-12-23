@@ -609,6 +609,7 @@ final class LiveProbeTV: ProbeTV {
     private(set) var acknowledgedWarnings = 0
     private(set) var answeredUnexpectedLaunchPending = 0
     private(set) var isAutoReturnPaused = true
+    var currentHostState: HostState? { feed.event?.state }
 
     var recordedApps: Set<NativeApp> { tv.context.registry.mappings.keys.reduce(into: Set<NativeApp>()) { $0.insert($1) } }
     var hasRecordedHome: Bool { tv.home != nil }
