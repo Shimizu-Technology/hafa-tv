@@ -86,16 +86,21 @@
       if (requestedIcons[index] || available.indexOf(name) < 0) return
       var icon = requestedIcons[index] = new Image()
       icon.alt = ''
+      function forget() {
+        requestedIcons[index] = null
+        icon.onload = icon.onerror = null
+        icon.removeAttribute('src')
+      }
       icon.onload = function () {
         if (ended) return
         if (key === photoKey) buttons[index].querySelector('.art').appendChild(icon)
         // The key changed while this loaded. Ask again with the next key.
-        else requestedIcons[index] = null
+        else forget()
       }
       icon.onerror = function () {
         iconFailures[index] = (iconFailures[index] || 0) + 1
         // A retired key fails the same way as a bad file, so retry a few times.
-        if (!ended && iconFailures[index] < 5) requestedIcons[index] = null
+        if (!ended && iconFailures[index] < 5) forget()
       }
       icon.src = '/icons/' + key + '/' + name + '.jpg'
     })
