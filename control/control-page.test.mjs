@@ -87,7 +87,7 @@ function page(path, respond, storage = new Map()) {
       this.clicks = (this.clicks ?? 0) + 1
       this.fire('click')
     }
-    focus() { focused = this }
+    focus(options) { focused = this; this.lastFocusOptions = options }
     showModal() { this.open = true }
     close() { this.open = false }
     reportValidity() { return Boolean(this.value) }
@@ -1879,7 +1879,7 @@ test('nothing-to-show asks, resends with allowEmpty and current version, and ask
   assert.equal(f.screen.dialog.open, false)
   const choiceCalls = f.screen.calls.filter(c => c.path === '/api/tv-choice')
   assert.deepEqual(choiceCalls.map(c => [c.data.version, Boolean(c.data.allowEmpty)]), [
-    [2, false], [2, true], [3, true]
+    [2, false], [2, true], [3, false], [3, true]
   ])
   assert.equal(f.getChoice().version, 4)
 
@@ -1905,7 +1905,7 @@ test('nothing-to-show asks, resends with allowEmpty and current version, and ask
   assert.equal(f.screen.dialog.open, false)
   const removeCalls = f.screen.calls.filter(c => c.path === '/api/albums/' + a1 + '/remove')
   assert.deepEqual(removeCalls.map(c => [c.data.allowEmpty ?? false, c.data.choiceVersion]), [
-    [false, undefined], [true, 5], [true, 6]
+    [false, undefined], [true, 5], [false, undefined], [true, 6]
   ])
   assert.equal(f.getAlbums().some(a => a.id === a1), false)
 })
@@ -2063,8 +2063,9 @@ test('two owners changing choice at once keeps draft on 409, and lost reply neve
   hanging.screen.buttonByKey('choice-apply').fire('click')
   await setImmediate()
   assert.equal(hanging.screen.calls.filter(c => c.path === '/api/tv-choice').length, 1)
-  assert.match(hanging.screen.main.textContent, /may not have been saved/)
+  assert.match(hanging.screen.main.textContent, /Couldn’t confirm/)
   assert.equal(hanging.screen.buttonByKey('tick:' + a1).attributes.get('aria-pressed'), 'true')
+  assert.equal(hanging.screen.buttonByKey('choice-apply').disabled, false)
 })
 
 test('Photos counts handle 150-photo rotation cap and zero playing link, and 50 albums disables New album', async () => {
@@ -2120,4 +2121,710 @@ test('Photos counts handle 150-photo rotation cap and zero playing link, and 50 
   await setImmediate()
   assert.equal(maxAlbums.screen.buttonByKey('album-create').disabled, true)
   assert.match(maxAlbums.screen.main.textContent, /50-album limit/)
+})
+
+test('rework 1 (#1): slow picker save for Alpha keeps Beta picker, picks, and buttons untouched and reports failure by album name after Back', async () => {
+  const alpha = albumId(1)
+  const beta = albumId(2)
+  const photos = Array.from({ length: 6 }, (_, i) => albumPhoto(i + 1, 'shown', { albums: [] }))
+  let releaseAlpha
+  let failAlpha = false
+  const f = albumsHarness({
+    albums: [{ id: alpha, name: 'Alpha' }, { id: beta, name: 'Beta' }],
+    photos,
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/albums/' + alpha + '/photos') {
+        return new Promise((resolve, reject) => {
+          releaseAlpha = () => {
+            if (failAlpha) {
+              resolve({ status: 503, error: 'try-again' })
+              return
+            }
+            for (const id of data.add) {
+              const p = h.photos.find(item => item.id === id)
+              if (p && !p.albums.includes(alpha)) p.albums.push(alpha)
+            }
+            resolve({ ...h.albumListPayload(), ignored: 0 })
+          }
+        })
+      }
+    }
+  })
+  await setImmediate()
+
+  // Open Alpha picker, select photo 1, start slow save.
+  f.screen.buttonByKey('open:' + alpha).fire('click')
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  f.screen.buttonByKey('pick:' + photos[0].id).fire('click')
+  f.screen.buttonByKey('pick-save').fire('click')
+  assert.equal(f.screen.buttonByKey('pick-save').textContent, 'Saving…')
+
+  // Navigate Back twice to overview, then open Beta picker and select 5 photos.
+  f.screen.history.back()
+  f.screen.history.back()
+  assert.equal(f.screen.location.hash, '')
+  f.screen.buttonByKey('open:' + beta).fire('click')
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  assert.equal(f.screen.location.hash, '#album=' + beta + '&pick=1')
+  assert.equal(f.screen.buttonByKey('pick-save').textContent, 'Save changes')
+  for (let i = 1; i <= 5; i++) f.screen.buttonByKey('pick:' + photos[i].id).fire('click')
+  assert.match(f.screen.main.textContent, /5 to add/)
+  assert.equal(f.screen.buttonByKey('pick-save').disabled, false)
+
+  // Alpha's slow save finishes: Beta stays open with all 5 unsaved picks intact, and Alpha is announced by name.
+  releaseAlpha()
+  await setImmediate()
+  assert.equal(f.screen.location.hash, '#album=' + beta + '&pick=1')
+  assert.match(f.screen.main.textContent, /5 to add/)
+  for (let i = 1; i <= 5; i++) {
+    assert.equal(f.screen.buttonByKey('pick:' + photos[i].id).attributes.get('aria-pressed'), 'true')
+  }
+  assert.match(f.screen.notice.textContent, /Updated Alpha\./)
+
+  // Failed save on Alpha after Back announces the failure with Alpha's name.
+  failAlpha = true
+  f.screen.history.back()
+  f.screen.history.back()
+  f.screen.buttonByKey('open:' + alpha).fire('click')
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  f.screen.buttonByKey('pick:' + photos[1].id).fire('click')
+  f.screen.buttonByKey('pick-save').fire('click')
+  f.screen.history.back()
+  f.screen.history.back()
+  releaseAlpha()
+  await setImmediate()
+  assert.match(f.screen.notice.textContent, /Alpha:/)
+})
+
+test('rework 1 (#2): playing lines and Playing on the TV come from refreshed plays, never from the tap', async () => {
+  const xmas = albumId(1)
+  const hiddenOnly = albumId(2)
+  const pShown = albumPhoto(1, 'shown', { albums: [xmas] })
+  const pHidden = albumPhoto(2, 'hidden', { albums: [hiddenOnly] })
+  const f = albumsHarness({
+    choice: { mode: 'all', version: 1 },
+    albums: [{ id: xmas, name: 'Christmas' }, { id: hiddenOnly, name: 'Hidden Only' }],
+    photos: [pShown, pHidden]
+  })
+  await setImmediate()
+
+  // Apply Hidden Only (0 playing photos) with allowEmpty -> must NOT say "Now showing Hidden Only."
+  f.screen.buttonByKey('choice-albums').fire('click')
+  f.screen.buttonByKey('tick:' + hiddenOnly).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Now showing Hidden Only/)
+  assert.match(f.screen.main.textContent, /No photos are playing\. The TV is showing the plain background\./)
+  assert.doesNotMatch(f.screen.main.textContent, /On TV/)
+
+  // Open Hidden Only detail -> must NOT say "Playing on the TV".
+  f.screen.buttonByKey('open:' + hiddenOnly).fire('click')
+  assert.doesNotMatch(f.screen.main.textContent, /Playing on the TV/)
+  f.screen.buttonByKey('album-back').fire('click')
+
+  // Apply Christmas (has 1 shown photo) -> says "Now showing Christmas." and detail says "Playing on the TV".
+  f.screen.buttonByKey('tick:' + hiddenOnly).fire('click')
+  f.screen.buttonByKey('tick:' + xmas).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Now showing Christmas\./)
+  f.screen.buttonByKey('open:' + xmas).fire('click')
+  assert.match(f.screen.main.textContent, /Playing on the TV/)
+
+  // Hide Christmas's only photo on server -> next 3 s poll drops "Playing on the TV" and "Now showing Christmas."
+  f.getPhotos().find(p => p.id === pShown.id).state = 'hidden'
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Playing on the TV/)
+  f.screen.buttonByKey('album-back').fire('click')
+  assert.doesNotMatch(f.screen.main.textContent, /Now showing Christmas/)
+  assert.match(f.screen.main.textContent, /No photos are playing\. The TV is showing the plain background\./)
+})
+
+test('rework 1 (#3): album tick lists update rows in place on tick and 3 s refresh without resetting scrollTop', async () => {
+  const albums = Array.from({ length: 20 }, (_, i) => ({ id: albumId(i + 1), name: 'Album ' + (i + 1) }))
+  const p1 = albumPhoto(1, 'shown', { albums: [albums[0].id] })
+
+  // 1. /albums overview tick list
+  const f = albumsHarness({ albums, photos: [p1] })
+  await setImmediate()
+  f.screen.buttonByKey('choice-albums').fire('click')
+  const tickBtn = f.screen.buttonByKey('tick:' + albums[10].id)
+  const tickList = tickBtn.parentElement
+  tickList.scrollTop = 240
+  tickBtn.fire('click')
+  assert.equal(f.screen.buttonByKey('tick:' + albums[10].id), tickBtn)
+  assert.equal(tickBtn.parentElement, tickList)
+  assert.equal(tickList.scrollTop, 240)
+  assert.equal(tickBtn.attributes.get('aria-pressed'), 'true')
+
+  // 3 s poll keeps the same list node, button node, and scrollTop.
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('tick:' + albums[10].id), tickBtn)
+  assert.equal(tickList.scrollTop, 240)
+
+  // 2. Single photo view album tick list on /
+  const pf = albumsHarness({ path: '/', albums, photos: [p1] })
+  await setImmediate()
+  grid(pf.screen).children[0].querySelector('button').fire('click')
+  const photoTick = pf.screen.buttonByKey('photo-album:' + albums[10].id)
+  const photoTickList = photoTick.parentElement
+  photoTickList.scrollTop = 180
+  photoTick.fire('click')
+  await setImmediate()
+  assert.equal(pf.screen.buttonByKey('photo-album:' + albums[10].id), photoTick)
+  assert.equal(photoTick.parentElement, photoTickList)
+  assert.equal(photoTickList.scrollTop, 180)
+  assert.equal(photoTick.attributes.get('aria-pressed'), 'true')
+
+  pf.screen.tick(3000)
+  await setImmediate()
+  assert.equal(pf.screen.buttonByKey('photo-album:' + albums[10].id), photoTick)
+  assert.equal(photoTickList.scrollTop, 180)
+})
+
+test('rework 1 (#4): 3 s refresh preserves focus in Albums list, detail, and picker, and restores by data-control when data changes', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const p1 = albumPhoto(1, 'shown', { albums: [a1] })
+  const p2 = albumPhoto(2, 'shown', { albums: [] })
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }, { id: a2, name: 'Travel' }],
+    photos: [p1, p2]
+  })
+  await setImmediate()
+
+  // Overview: focus stays on exact same button across unchanged 3 s poll.
+  const openA1 = f.screen.buttonByKey('open:' + a1)
+  openA1.focus()
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement, openA1)
+
+  // Overview: when server renames a2, rebuild restores focus by data-control to open:a1.
+  f.getAlbums().find(a => a.id === a2).name = 'Trips'
+  f.getAlbums().find(a => a.id === a2).version += 1
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement.dataset.control, 'open:' + a1)
+
+  // Detail: focus stays across unchanged poll and restores on change.
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  const rmP1 = f.screen.buttonByKey('album-remove-photo:' + p1.id)
+  rmP1.focus()
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement, rmP1)
+  f.getPhotos().find(p => p.id === p2.id).albums.push(a1)
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement.dataset.control, 'album-remove-photo:' + p1.id)
+
+  // Picker: focus stays across unchanged poll and restores on library change.
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  const pickP1 = f.screen.buttonByKey('pick:' + p1.id)
+  pickP1.focus()
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement, pickP1)
+  f.getPhotos().push(albumPhoto(3, 'shown', { albums: [] }))
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement.dataset.control, 'pick:' + p1.id)
+})
+
+test('rework 1 (#5): closing a dialog restores focus by data-control with preventScroll or nearest neighbor when removed', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const a3 = albumId(3)
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'First' }, { id: a2, name: 'Second' }, { id: a3, name: 'Third' }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })]
+  })
+  await setImmediate()
+
+  // Open Rename on a2; background poll renames a1 so the list rebuilds and detaches original opener.
+  const renameBtn = f.screen.buttonByKey('rename:' + a2)
+  renameBtn.fire('click')
+  assert.equal(f.screen.dialog.open, true)
+  f.getAlbums().find(a => a.id === a1).name = 'First Renamed'
+  f.getAlbums().find(a => a.id === a1).version += 1
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(renameBtn.isConnected, false)
+
+  // Closing the dialog finds the rebuilt rename:a2 button and focuses it with preventScroll: true.
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+  assert.equal(f.screen.document.activeElement.dataset.control, 'rename:' + a2)
+  assert.equal(f.screen.document.activeElement.lastFocusOptions?.preventScroll, true)
+
+  // Removing a2 focuses neighbor open:a3 with preventScroll: true, never h1.
+  f.screen.buttonByKey('remove:' + a2).fire('click')
+  f.screen.button('Remove album', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.document.activeElement.dataset.control, 'open:' + a3)
+  assert.equal(f.screen.document.activeElement.lastFocusOptions?.preventScroll, true)
+})
+
+test('rework 1 (#6): lost reply reconciles saved state across rename, TV choice, picker batches, and Add to album without blaming others', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const p1 = albumPhoto(1, 'shown', { albums: [a1] })
+  const p2 = albumPhoto(2, 'shown', { albums: [] })
+
+  // 1. Rename lost reply where server DID commit -> re-read confirms saved, never blames someone else.
+  let loseRename = true
+  const rf = albumsHarness({
+    albums: [{ id: a1, name: 'Old Name' }],
+    photos: [p1],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/rename' && loseRename) {
+        loseRename = false
+        const target = h.albums.find(a => a.id === a1)
+        target.name = data.name.trim()
+        target.version += 1
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+  rf.screen.buttonByKey('rename:' + a1).fire('click')
+  const renameInput = rf.screen.dialog.querySelector('input')
+  renameInput.value = 'New Name'
+  renameInput.fire('input')
+  rf.screen.dialog.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(rf.screen.dialog.open, false)
+  assert.equal(rf.screen.notice.textContent, 'Album renamed.')
+  assert.doesNotMatch(rf.screen.main.textContent, /Someone else/)
+
+  // 2. TV choice lost reply where server DID commit -> re-read confirms saved, clears draft & error.
+  let loseChoice = true
+  const cf = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [p1],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/tv-choice' && loseChoice) {
+        loseChoice = false
+        h.setChoice({ mode: data.mode, version: h.choice.version + 1 })
+        h.albums.find(a => a.id === a1).onTv = true
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+  cf.screen.buttonByKey('choice-albums').fire('click')
+  cf.screen.buttonByKey('tick:' + a1).fire('click')
+  cf.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.match(cf.screen.main.textContent, /Now showing Family\./)
+  assert.doesNotMatch(cf.screen.main.textContent, /Someone else|Couldn’t confirm/)
+
+  // 3. Picker batch lost reply with both add and remove -> server committed both, re-read prunes both directions and finishes.
+  let losePick = true
+  const pf = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [p1, p2],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/photos' && losePick) {
+        losePick = false
+        for (const id of data.add) h.photos.find(p => p.id === id).albums.push(a1)
+        for (const id of data.remove) {
+          const item = h.photos.find(p => p.id === id)
+          item.albums = item.albums.filter(x => x !== a1)
+        }
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+  pf.screen.buttonByKey('open:' + a1).fire('click')
+  pf.screen.buttonByKey('album-add-photos').fire('click')
+  pf.screen.buttonByKey('pick:' + p1.id).fire('click') // remove p1
+  pf.screen.buttonByKey('pick:' + p2.id).fire('click') // add p2
+  pf.screen.buttonByKey('pick-save').fire('click')
+  await setImmediate()
+  assert.equal(pf.screen.location.hash, '#album=' + a1)
+  assert.equal(pf.screen.notice.textContent, 'Album updated.')
+  assert.doesNotMatch(pf.screen.main.textContent, /not saved/)
+
+  // 4. Picker lost reply when offline (re-read also fails) says "Couldn't confirm", not "not saved", and poll prunes both directions.
+  let failReads = false
+  const offlinePick = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [p1, p2],
+    onRequest(reqPath) {
+      if (reqPath === '/api/albums/' + a1 + '/photos') throw new TypeError('Load failed')
+      if (reqPath === '/api/photos' && failReads) throw new TypeError('Load failed')
+    }
+  })
+  await setImmediate()
+  offlinePick.screen.buttonByKey('open:' + a1).fire('click')
+  offlinePick.screen.buttonByKey('album-add-photos').fire('click')
+  offlinePick.screen.buttonByKey('pick:' + p1.id).fire('click')
+  offlinePick.screen.buttonByKey('pick:' + p2.id).fire('click')
+  failReads = true
+  offlinePick.screen.buttonByKey('pick-save').fire('click')
+  await setImmediate()
+  assert.match(offlinePick.screen.main.textContent, /Couldn’t confirm/)
+  assert.doesNotMatch(offlinePick.screen.main.textContent, /not saved/)
+  // Now server actually has both changes and connection comes back -> 3 s poll prunes both add and remove drafts.
+  offlinePick.getPhotos().find(p => p.id === p1.id).albums = []
+  offlinePick.getPhotos().find(p => p.id === p2.id).albums = [a1]
+  failReads = false
+  offlinePick.screen.tick(3000)
+  await setImmediate()
+  assert.equal(offlinePick.screen.buttonByKey('pick-save').disabled, true)
+  assert.match(offlinePick.screen.main.textContent, /Tap photos to include/)
+
+  // 5. Add to album dialog lost reply where server DID commit -> re-read confirms and closes dialog.
+  let loseAdd = true
+  const af = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Family', onTv: true }, { id: a2, name: 'Holiday', onTv: false }],
+    photos: [p1, { ...p2, state: 'hidden' }],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/photos' && loseAdd) {
+        loseAdd = false
+        for (const id of data.add) h.photos.find(p => p.id === id).albums.push(a1)
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+  af.screen.button('Hidden').fire('click')
+  toggle(af.screen, p2).fire('click')
+  await setImmediate()
+  af.screen.button('Add to album', feedback(af.screen)).fire('click')
+  af.screen.button('Family', af.screen.dialog).fire('click')
+  af.screen.button('Save', af.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(af.screen.dialog.open, false)
+  assert.equal(af.screen.notice.textContent, 'Albums updated.')
+})
+
+test('rework 1 (#7): old TV-choice draft stores baseVersion, warns with new choice on poll or reload, and blocks Apply until reviewed', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const photos = [albumPhoto(1, 'shown', { albums: [a1] }), albumPhoto(2, 'shown', { albums: [a2] })]
+  const f = albumsHarness({
+    choice: { mode: 'all', version: 1 },
+    albums: [{ id: a1, name: 'Family' }, { id: a2, name: 'Travel' }],
+    photos
+  })
+  await setImmediate()
+
+  // Owner drafts Family on version 1.
+  f.screen.buttonByKey('choice-albums').fire('click')
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, false)
+
+  // Another owner changes TV to Travel (version 2); 3 s poll arrives.
+  f.setChoice({ mode: 'albums', version: 2 })
+  f.getAlbums().find(a => a.id === a2).onTv = true
+  f.screen.tick(3000)
+  await setImmediate()
+
+  // Apply MUST be disabled, new choice Travel MUST be shown, and Keep my draft must be offered.
+  assert.equal(f.screen.buttonByKey('choice-apply').disabled, true)
+  assert.match(f.screen.main.textContent, /Someone else changed what the TV shows to Travel/)
+  assert.equal(f.screen.buttonByKey('choice-keep-draft').hidden, false)
+
+  // Reloading with the stale storage draft ALSO blocks Apply until reviewed.
+  const reloaded = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Family', onTv: false }, { id: a2, name: 'Travel', onTv: true }],
+    photos,
+    storage: f.screen.storage
+  })
+  await setImmediate()
+  assert.equal(reloaded.screen.buttonByKey('choice-apply').disabled, true)
+  assert.match(reloaded.screen.main.textContent, /Someone else changed what the TV shows to Travel/)
+
+  // Tapping Keep my draft acknowledges the change, re-enables Apply, and posts version 2.
+  reloaded.screen.buttonByKey('choice-keep-draft').fire('click')
+  assert.equal(reloaded.screen.buttonByKey('choice-apply').disabled, false)
+  reloaded.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  assert.equal(reloaded.screen.calls.filter(c => c.path === '/api/tv-choice').at(-1).data.version, 2)
+  assert.equal(reloaded.getChoice().version, 3)
+})
+
+test('rework 1 (#8): Cancel and Escape are blocked while Do it anyway or Remove album is sending and button shows working state', async () => {
+  const a1 = albumId(1)
+  const aEmpty = albumId(2)
+  let releaseChoice
+  let releaseRemove
+  const f = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Active', onTv: true }, { id: aEmpty, name: 'Empty', onTv: false }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/tv-choice' && data.allowEmpty) {
+        return new Promise(resolve => {
+          releaseChoice = () => {
+            h.setChoice({ mode: 'albums', version: h.choice.version + 1 })
+            h.albums.find(a => a.id === a1).onTv = false
+            h.albums.find(a => a.id === aEmpty).onTv = true
+            resolve(h.albumListPayload())
+          }
+        })
+      }
+      if (reqPath === '/api/albums/' + aEmpty + '/remove') {
+        return new Promise(resolve => {
+          releaseRemove = () => {
+            h.setAlbums(h.albums.filter(a => a.id !== aEmpty))
+            resolve(h.albumListPayload())
+          }
+        })
+      }
+    }
+  })
+  await setImmediate()
+
+  // 1. Do it anyway: while sending, Cancel is disabled, Escape does not close, proceed says Applying…
+  f.screen.buttonByKey('tick:' + a1).fire('click')
+  f.screen.buttonByKey('tick:' + aEmpty).fire('click')
+  f.screen.buttonByKey('choice-apply').fire('click')
+  await setImmediate()
+  const cancelBtn = f.screen.button('Cancel', f.screen.dialog)
+  const proceedBtn = f.screen.button('Do it anyway', f.screen.dialog)
+  proceedBtn.fire('click')
+  assert.equal(cancelBtn.disabled, true)
+  assert.equal(proceedBtn.disabled, true)
+  assert.equal(proceedBtn.textContent, 'Applying…')
+  cancelBtn.fire('click')
+  f.screen.dialog.fire('cancel')
+  assert.equal(f.screen.dialog.open, true)
+  releaseChoice()
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
+
+  // 2. Remove album: while sending, Cancel is disabled, Escape does not close, button says Removing…
+  f.screen.buttonByKey('remove:' + aEmpty).fire('click')
+  const rmCancel = f.screen.button('Cancel', f.screen.dialog)
+  const rmConfirm = f.screen.button('Remove album', f.screen.dialog)
+  rmConfirm.fire('click')
+  assert.equal(rmCancel.disabled, true)
+  assert.equal(rmConfirm.disabled, true)
+  assert.equal(rmConfirm.textContent, 'Removing…')
+  rmCancel.fire('click')
+  f.screen.dialog.fire('cancel')
+  assert.equal(f.screen.dialog.open, true)
+  releaseRemove()
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, false)
+})
+
+test('rework 1 (#9): 3 s photo poll does not rebuild upload rows when their text has not changed', async () => {
+  const a1 = albumId(1)
+  const pNew = albumPhoto(99, 'shown', { albums: [], plays: false, inRotation: false })
+  const f = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Family', onTv: true }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })]
+  })
+  await setImmediate()
+
+  pickFiles(f.screen, [synthFile('stay-put.jpg')])
+  await setImmediate()
+  f.getPhotos().push(pNew)
+  f.screen.uploads[0].respond(200, { photo: { id: pNew.id, state: 'shown', version: 1 } })
+  await setImmediate()
+
+  const row = uploadRows(f.screen)[0]
+  const addBtn = f.screen.button('Add to album', row)
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(uploadRows(f.screen)[0], row)
+  assert.equal(f.screen.button('Add to album', uploadRows(f.screen)[0]), addBtn)
+  assert.equal(addBtn.isConnected, true)
+})
+
+test('rework 1 (#10): stale choice-changed after allowEmpty retries without allowEmpty first and skips re-asking when safe', async () => {
+  const a1 = albumId(1)
+  const p1 = albumPhoto(1, 'shown', { albums: [a1] })
+  let staleFlip = true
+  const f = albumsHarness({
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Active', onTv: true }],
+    photos: [p1],
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/remove' && data.allowEmpty && staleFlip) {
+        staleFlip = false
+        // Another owner switched the TV to All photos, so removing Active no longer empties the TV.
+        h.setChoice({ mode: 'all', version: 3 })
+        return { status: 409, error: 'choice-changed', current: h.albumListPayload() }
+      }
+    }
+  })
+  await setImmediate()
+
+  f.screen.buttonByKey('remove:' + a1).fire('click')
+  f.screen.button('Remove album', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  f.screen.button('Do it anyway', f.screen.dialog).fire('click')
+  await setImmediate()
+
+  // Probed without allowEmpty, succeeded immediately, modal closed without re-asking!
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.getAlbums().length, 0)
+  const calls = f.screen.calls.filter(c => c.path === '/api/albums/' + a1 + '/remove')
+  assert.deepEqual(calls.map(c => Boolean(c.data.allowEmpty)), [false, true, false])
+})
+
+test('rework 1 (#11): photo filed into an album by someone else under Not in an album is marked In an album with accurate count', async () => {
+  const a1 = albumId(1)
+  const p1 = albumPhoto(1, 'shown', { albums: [] })
+  const p2 = albumPhoto(2, 'shown', { albums: [] })
+  const f = albumsHarness({
+    path: '/',
+    choice: { mode: 'all', version: 1 },
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [p1, p2]
+  })
+  await setImmediate()
+
+  f.screen.button('Not in an album').fire('click')
+  const countLine = f.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
+  assert.equal(countLine.textContent, '2 photos not in an album')
+
+  // Another owner files p1 into Family -> 3 s poll marks tile 1 "In an album" and updates count to 1.
+  f.getPhotos().find(p => p.id === p1.id).albums.push(a1)
+  f.screen.tick(3000)
+  await setImmediate()
+  const tile1 = grid(f.screen).children[0]
+  assert.equal(tile1.classes.has('photo-moved'), true)
+  assert.match(tile1.textContent, /In an album/)
+  assert.equal(countLine.textContent, '1 photo not in an album')
+
+  // File p2 as well -> count says 0 photos not in an album while moved tiles remain visible.
+  f.getPhotos().find(p => p.id === p2.id).albums.push(a1)
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(countLine.textContent, '0 photos not in an album')
+})
+
+test('rework 1 (#12): Back from an album restores overview scroll position', async () => {
+  const albums = Array.from({ length: 30 }, (_, i) => ({ id: albumId(i + 1), name: 'Album ' + (i + 1) }))
+  const f = albumsHarness({ albums, photos: [] })
+  await setImmediate()
+
+  f.screen.scroll(1250)
+  assert.equal(f.screen.scrollY, 1250)
+  f.screen.buttonByKey('open:' + albums[24].id).fire('click')
+  assert.equal(f.screen.scrollY, 0)
+
+  f.screen.buttonByKey('album-back').fire('click')
+  assert.equal(f.screen.scrollY, 1250)
+  assert.equal(f.screen.document.activeElement.dataset.control, 'open:' + albums[24].id)
+})
+
+test('rework 1 (#13): an upload hidden later uses its current Hidden state instead of saying because the TV is showing', async () => {
+  const a1 = albumId(1)
+  const pNew = albumPhoto(77, 'shown', { albums: [], plays: false, inRotation: false })
+  const f = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [{ id: a1, name: 'Family', onTv: true }],
+    photos: [albumPhoto(1, 'shown', { albums: [a1] })]
+  })
+  await setImmediate()
+
+  pickFiles(f.screen, [synthFile('later-hidden.jpg')])
+  await setImmediate()
+  f.getPhotos().push(pNew)
+  f.screen.uploads[0].respond(200, { photo: { id: pNew.id, state: 'shown', version: 1 } })
+  await setImmediate()
+  assert.match(uploadRows(f.screen)[0].textContent, /Added\. Not playing, because the TV is showing Family\./)
+
+  // Now hide the uploaded photo on server and let 3 s poll run.
+  f.getPhotos().find(p => p.id === pNew.id).state = 'hidden'
+  f.screen.tick(3000)
+  await setImmediate()
+  const rowText = uploadRows(f.screen)[0].textContent
+  assert.match(rowText, /Received · Hidden/)
+  assert.doesNotMatch(rowText, /because the TV is showing/)
+  assert.equal(uploadRows(f.screen)[0].querySelectorAll('button').some(b => b.textContent === 'Add to album'), false)
+})
+
+test('rework 1 (#14): cancelling the empty question in Add to album reports what was already saved', async () => {
+  const a1 = albumId(1)
+  const a2 = albumId(2)
+  const aOther = albumId(3)
+  const pTarget = albumPhoto(2, 'hidden', { albums: [a2], plays: false })
+  const f = albumsHarness({
+    path: '/',
+    choice: { mode: 'albums', version: 2 },
+    albums: [
+      { id: a1, name: 'Archive', onTv: false },
+      { id: a2, name: 'Featured', onTv: false },
+      { id: aOther, name: 'Other', onTv: true }
+    ],
+    photos: [pTarget]
+  })
+  await setImmediate()
+
+  // Restore pTarget (in Featured, while TV is showing Other) -> offers Add to album.
+  f.screen.button('Hidden').fire('click')
+  toggle(f.screen, pTarget).fire('click')
+  await setImmediate()
+  const addBtn = f.screen.button('Add to album', feedback(f.screen))
+  // Open Add to album: pTarget is currently in Featured.
+  addBtn.fire('click')
+  assert.equal(f.screen.dialog.open, true)
+  // Meanwhile TV switches to Featured (so pTarget is now the sole playing photo).
+  f.getAlbums().find(a => a.id === aOther).onTv = false
+  f.getAlbums().find(a => a.id === a2).onTv = true
+  f.setChoice({ mode: 'albums', version: 3 })
+  // Owner adds Archive and removes Featured, then taps Save.
+  f.screen.button('Archive', f.screen.dialog).fire('click')
+  f.screen.button('Featured', f.screen.dialog).fire('click')
+  f.screen.button('Save', f.screen.dialog).fire('click')
+  await setImmediate()
+  // Add to Archive succeeded, removing from Featured triggered empty confirmation.
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+  await setImmediate()
+  assert.match(feedback(f.screen).textContent, /Added to Archive\./)
+  assert.match(feedback(f.screen).textContent, /Kept in Featured/)
+})
+
+test('rework 1 (#15): single copy of empty confirmation and album-name list, and no dead ternary check', () => {
+  const controlSrc = readFileSync(new URL('./public/control.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(albumsScript, /function albumFormatNames\b/)
+  assert.doesNotMatch(albumsScript, /function openEmptyConfirm\b/)
+  assert.doesNotMatch(controlSrc, /node\('p', ''\)\.append \?/)
+})
+
+test('rework 1 (#16): photo picker places change summary, Cancel, and Save changes in a sticky bottom footer clear of the home bar', async () => {
+  const a1 = albumId(1)
+  const photos = Array.from({ length: 12 }, (_, i) => albumPhoto(i + 1, 'shown', { albums: [] }))
+  const f = albumsHarness({ albums: [{ id: a1, name: 'Phone Album' }], photos })
+  await setImmediate()
+
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  f.screen.buttonByKey('pick:' + photos[0].id).fire('click')
+  f.screen.buttonByKey('pick:' + photos[1].id).fire('click')
+
+  const picker = f.screen.main.querySelectorAll('section').find(s => s.className?.includes('album-picker'))
+  const footer = picker.lastChild
+  assert.equal(footer.className, 'album-picker-footer')
+  assert.match(footer.textContent, /2 to add/)
+  assert.ok(f.screen.buttonByKey('pick-cancel'))
+  assert.equal(footer.contains(f.screen.buttonByKey('pick-cancel')), true)
+  assert.equal(footer.contains(f.screen.buttonByKey('pick-save')), true)
+
+  const css = readFileSync(new URL('./public/control.css', import.meta.url), 'utf8')
+  assert.match(css, /\.album-picker-footer\s*\{[^}]*position:\s*sticky/s)
+  assert.match(css, /\.album-picker-footer\s*\{[^}]*env\(safe-area-inset-bottom/s)
 })
