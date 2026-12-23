@@ -141,6 +141,36 @@
     return 'loading'
   }
 
+  function errorCode(res) {
+    return res && res.data && typeof res.data.error === 'string' ? res.data.error : null
+  }
+
+  function classifyConnectionError(res, sentConnectionId, activeConnectionId) {
+    if (!res || res.ok) return 'none'
+    const err = errorCode(res)
+    if (res.status === 410 || err === 'room-closed') return 'closed'
+    if (res.status === 403 && err === 'player-removed') return 'removed'
+    if (!sentConnectionId || sentConnectionId !== activeConnectionId) return 'ignore'
+    if (res.status === 409 && err === 'replaced') return 'replaced'
+    if (res.status === 409 && (err === 'not-connected' || err === 'not-joined')) return 'reconnect'
+    return 'none'
+  }
+
+  function shouldRestartOnHashChange(ctx, nextHashCode) {
+    const code = normalizeCodeInput(nextHashCode)
+    if (code.length !== 4) return false
+    if (!ctx || typeof ctx !== 'object') return true
+    const inActiveGame = Boolean(!ctx.terminal && ctx.view && ctx.view.status === 'playing')
+    return !inActiveGame
+  }
+
+  function choicesQuestionKey(view) {
+    if (!view || !Array.isArray(view.choices)) return ''
+    const roundPart = view.game === 'draw' ? 'draw:' + view.turnNumber : 'match:' + view.questionNumber
+    const sig = view.choices.map(c => String(c.index) + ':' + String(c.key || c.word || '')).join('|')
+    return roundPart + ':' + sig
+  }
+
   // Pure drawing sampler & batcher matching section 7 & games/drawing.mjs rules:
   // - samples <= 60 Hz, drops points closer than 4 units (dx^2 + dy^2 < 16)
   // - flushes at most 128 points and 128 ops per batch, one request at a time
@@ -324,8 +354,8 @@
             return res
           }
           const status = res ? res.status : 0
-          const code = res && res.data && res.data.code
-          if (status === 409 && code === 'page-full') {
+          const err = errorCode(res)
+          if (status === 409 && err === 'page-full') {
             inFlight = null
             queue = []
             pageFull = true
@@ -333,8 +363,8 @@
             if (clearPending) return runPendingClear()
             return res
           }
-          if (status === 409 && code === 'batch-gap') {
-            const expected = res.data && res.data.details && res.data.details.expectedSeq
+          if (status === 409 && err === 'batch-gap') {
+            const expected = res.data && res.data.expectedSeq
             if (Number.isInteger(expected)) nextSeq = expected
             inFlight = null
             serverLineOpen = false
@@ -351,7 +381,13 @@
             if (clearPending) return runPendingClear()
             return res
           }
-          if (status === 403 || status === 404 || status === 410 || (status === 409 && (code === 'replaced' || code === 'stale-stage' || code === 'wrong-stage'))) {
+          if (status === 409 && err === 'not-connected') {
+            // Wi-Fi blink / disconnected stream: keep exact same batch + seq to resend on new connection!
+            batch.retryCount += 1
+            batch.waitingRetry = true
+            return res
+          }
+          if (status === 403 || status === 404 || status === 410 || (status === 409 && (err === 'replaced' || err === 'stale-stage' || err === 'wrong-stage'))) {
             inFlight = null
             queue = []
             return res
@@ -473,6 +509,10 @@
     normalizeCodeInput,
     reconnectDelay,
     parseConnectionEvent,
+    errorCode,
+    classifyConnectionError,
+    shouldRestartOnHashChange,
+    choicesQuestionKey,
     phoneScreenForState,
     createDrawBatcher,
   }
@@ -514,6 +554,7 @@
     localStrokeCount: 0,
     pageFullMessage: null,
     reconnecting: false,
+    fromClosed: false,
   }
 
   let stream = null
@@ -533,6 +574,10 @@
   let timerSync = null
   let rafId = null
   let lastRenderedScreen = null
+  let mountedShell = null // { screen, dynamicSlot, nameSlot }
+  let mountedNameEditor = null // persistent DOM for lobby/results name input
+  let mountedChoices = null // { key, shell, scoreEl, tagEl, timerFill, buttons, footer, footerKey }
+  let activeDrawerTimerFill = null
 
   function nowMono() {
     return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
@@ -678,28 +723,40 @@
     }
   }
 
-  function handleCommandError(res) {
-    if (!res || res.ok) return false
-    const code = res.data && res.data.code
-    if (res.status === 409 && code === 'replaced') {
+  function handleCommandError(res, sentConnectionId) {
+    const action = classifyConnectionError(res, sentConnectionId, state.connectionId)
+    if (action === 'replaced') {
       enterTerminal('replaced')
       return true
     }
-    if (res.status === 410 || code === 'room-closed') {
+    if (action === 'closed') {
       enterTerminal('closed')
       return true
     }
-    if (res.status === 403 && code === 'player-removed') {
+    if (action === 'removed') {
       enterTerminal('removed')
+      return true
+    }
+    if (action === 'reconnect') {
+      handleStreamInterrupted()
       return true
     }
     return false
   }
 
   async function sendDo(payload) {
-    if (!state.connectionId) return { ok: false, status: 0, data: null }
-    const res = await postJson('/api/do', { connection: state.connectionId, ...payload })
-    handleCommandError(res)
+    const usedConnId = state.connectionId
+    if (!usedConnId) return { ok: false, status: 409, data: { error: 'not-connected' } }
+    const res = await postJson('/api/do', { connection: usedConnId, ...payload })
+    const action = classifyConnectionError(res, usedConnId, state.connectionId)
+    if (action === 'ignore') {
+      // Stale response for an older connection ID: never show replaced, allow retryable callers to resend.
+      if (res.status === 409 && (errorCode(res) === 'replaced' || errorCode(res) === 'not-connected')) {
+        return { ok: false, status: 409, data: { error: 'not-connected' } }
+      }
+      return res
+    }
+    handleCommandError(res, usedConnId)
     return res
   }
 
@@ -838,12 +895,14 @@
   function startHereTimer() {
     stopHereTimer()
     hereTimer = setInterval(() => {
-      if (document.hidden || !state.connectionId || state.terminal) return
-      postJson('/api/here', { connection: state.connectionId }).then(handleCommandError)
+      const usedConnId = state.connectionId
+      if (document.hidden || !usedConnId || state.terminal) return
+      postJson('/api/here', { connection: usedConnId }).then(res => handleCommandError(res, usedConnId))
     }, HERE_INTERVAL_MS)
   }
 
   function closeStream() {
+    state.connectionId = null
     if (silenceTimer) {
       clearTimeout(silenceTimer)
       silenceTimer = null
@@ -943,17 +1002,21 @@
     }
 
     es.addEventListener('connection', ev => {
+      if (stream !== es) return
       heard()
       const connId = parseConnectionEvent(ev.data)
       if (connId) {
         state.connectionId = connId
         startHereTimer()
         requestWakeLock()
-        postJson('/api/here', { connection: connId }).then(handleCommandError)
+        postJson('/api/here', { connection: connId }).then(res => handleCommandError(res, connId))
+        // Immediately resend any waiting drawing batch on the new connection with the same seq.
+        batcher.flush()
       }
     })
 
     es.addEventListener('state', ev => {
+      if (stream !== es) return
       heard()
       try {
         const nextView = JSON.parse(ev.data)
@@ -962,10 +1025,12 @@
     })
 
     es.addEventListener('beat', () => {
+      if (stream !== es) return
       heard()
     })
 
     es.addEventListener('replaced', () => {
+      if (stream !== es) return
       enterTerminal('replaced')
     })
 
@@ -1029,6 +1094,7 @@
     const res = await postJson('/api/room', { code })
     if (res.ok && res.data) {
       state.banner = null
+      state.fromClosed = false
       state.roomInfo = res.data
       if (res.data.full) {
         state.terminal = 'full'
@@ -1036,11 +1102,18 @@
       render()
       return
     }
-    if (res.status === 410) {
+    const err = errorCode(res)
+    if (res.status === 410 || err === 'room-closed') {
+      if (state.fromClosed) {
+        state.roomInfo = null
+        state.banner = { text: 'The next game is starting. Check the TV and try again.', isError: false }
+        render()
+        return
+      }
       enterTerminal('closed')
       return
     }
-    if (res.status === 404) {
+    if (res.status === 404 || err === 'wrong-code') {
       state.roomInfo = null
       state.banner = { text: MESSAGES.wrongCode, isError: true }
       render()
@@ -1060,34 +1133,35 @@
       state.roomInfo = null
       state.banner = null
       state.terminal = null
+      state.fromClosed = false
       openStream()
       return
     }
-    const code = res.data && res.data.code
-    if (res.status === 409 && code === 'avatar-taken') {
+    const err = errorCode(res)
+    if (res.status === 409 && err === 'avatar-taken') {
       state.banner = { text: MESSAGES.avatarTaken, isError: false }
-      if (state.roomInfo && res.data && res.data.details && Array.isArray(res.data.details.takenAvatars)) {
-        state.roomInfo = { ...state.roomInfo, takenAvatars: res.data.details.takenAvatars }
+      if (state.roomInfo && res.data && Array.isArray(res.data.takenAvatars)) {
+        state.roomInfo = { ...state.roomInfo, takenAvatars: res.data.takenAvatars }
       }
       render()
       return
     }
-    if (res.status === 409 && code === 'room-full') {
+    if (res.status === 409 && err === 'room-full') {
       state.terminal = 'full'
       render()
       return
     }
-    if (res.status === 404 && code === 'wrong-code') {
+    if (res.status === 404 && err === 'wrong-code') {
       state.roomInfo = null
       state.banner = { text: MESSAGES.wrongCode, isError: true }
       render()
       return
     }
-    if (res.status === 403 && code === 'player-removed') {
+    if (res.status === 403 && err === 'player-removed') {
       enterTerminal('removed')
       return
     }
-    if (res.status === 410 || code === 'room-closed') {
+    if (res.status === 410 || err === 'room-closed') {
       enterTerminal('closed')
       return
     }
@@ -1185,60 +1259,97 @@
     return track
   }
 
-  function buildNameEditor(view) {
+  function ensureNameEditor() {
+    if (mountedNameEditor) return mountedNameEditor
     const wrap = el('div', '')
     const toggle = el('button', 'disclosure-btn')
     toggle.type = 'button'
-    toggle.setAttribute('aria-expanded', state.nameOpen ? 'true' : 'false')
-    const hasName = Boolean(view.you && view.you.name)
-    toggle.appendChild(el('span', '', hasName ? 'Name: ' + view.you.name : 'Add a name'))
-    toggle.appendChild(el('span', '', state.nameOpen ? '−' : '+'))
+    const toggleLabel = el('span', '', 'Add a name')
+    const toggleIcon = el('span', '', '+')
+    toggle.appendChild(toggleLabel)
+    toggle.appendChild(toggleIcon)
+
+    const panel = el('div', 'disclosure-panel')
+    panel.hidden = true
+    const form = el('form', 'name-form')
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.className = 'name-input'
+    input.maxLength = 12
+    input.placeholder = 'Optional (up to 12)'
+    input.setAttribute('aria-label', 'Your name')
+    input.addEventListener('input', () => {
+      state.nameDraft = input.value
+    })
+    const saveBtn = el('button', 'btn btn-secondary', 'Save')
+    saveBtn.type = 'submit'
+    form.appendChild(input)
+    form.appendChild(saveBtn)
+    panel.appendChild(form)
+
+    const errorEl = el('div', 'alert-pill is-error', '')
+    errorEl.hidden = true
+    panel.appendChild(errorEl)
+
     toggle.addEventListener('click', () => {
       state.nameOpen = !state.nameOpen
-      state.nameDraft = (view.you && view.you.name) || ''
       state.nameError = null
-      render()
-    })
-    wrap.appendChild(toggle)
-
-    if (state.nameOpen) {
-      const panel = el('div', 'disclosure-panel')
-      const form = el('form', 'name-form')
-      const input = document.createElement('input')
-      input.type = 'text'
-      input.className = 'name-input'
-      input.maxLength = 12
-      input.placeholder = 'Optional (up to 12)'
-      input.value = state.nameDraft !== null ? state.nameDraft : ((view.you && view.you.name) || '')
-      input.setAttribute('aria-label', 'Your name')
-      input.addEventListener('input', () => {
-        state.nameDraft = input.value
-      })
-      const saveBtn = el('button', 'btn btn-secondary', 'Save')
-      saveBtn.type = 'submit'
-      form.appendChild(input)
-      form.appendChild(saveBtn)
-      form.addEventListener('submit', async ev => {
-        ev.preventDefault()
-        state.nameError = null
-        const val = input.value.trim()
-        const res = await sendDo({ type: 'set-name', name: val === '' ? '' : val })
-        if (res && res.ok) {
-          state.nameOpen = false
-          state.nameDraft = null
-          render()
-        } else if (res && res.status === 400) {
-          state.nameError = 'Use up to 12 letters or numbers.'
-          render()
-        }
-      })
-      panel.appendChild(form)
-      if (state.nameError) {
-        panel.appendChild(el('div', 'alert-pill is-error', state.nameError))
+      if (state.nameOpen) {
+        const currentName = (state.view && state.view.you && state.view.you.name) || ''
+        state.nameDraft = currentName
+        input.value = currentName
       }
-      wrap.appendChild(panel)
+      syncNameEditor(state.view)
+      if (state.nameOpen) input.focus()
+    })
+
+    form.addEventListener('submit', async ev => {
+      ev.preventDefault()
+      state.nameError = null
+      const val = input.value.trim()
+      const res = await sendDo({ type: 'set-name', name: val === '' ? '' : val })
+      if (res && res.ok) {
+        state.nameOpen = false
+        state.nameDraft = null
+        syncNameEditor(state.view)
+      } else if (res && res.status === 400) {
+        state.nameError = 'Use up to 12 letters or numbers.'
+        syncNameEditor(state.view)
+      }
+    })
+
+    wrap.appendChild(toggle)
+    wrap.appendChild(panel)
+    mountedNameEditor = { wrap, toggle, toggleLabel, toggleIcon, panel, input, errorEl }
+    return mountedNameEditor
+  }
+
+  function syncNameEditor(view) {
+    const ed = ensureNameEditor()
+    const hasName = Boolean(view && view.you && view.you.name)
+    ed.toggle.setAttribute('aria-expanded', state.nameOpen ? 'true' : 'false')
+    ed.toggleLabel.textContent = hasName ? 'Name: ' + view.you.name : 'Add a name'
+    ed.toggleIcon.textContent = state.nameOpen ? '−' : '+'
+    ed.panel.hidden = !state.nameOpen
+    if (!state.nameOpen) {
+      ed.input.value = (view && view.you && view.you.name) || ''
     }
-    return wrap
+    ed.errorEl.textContent = state.nameError || ''
+    ed.errorEl.hidden = !state.nameError
+    return ed.wrap
+  }
+
+  function ensurePersistentShell(screenName) {
+    if (mountedShell && mountedShell.screen === screenName && rootEl.contains(mountedShell.dynamicSlot)) {
+      return mountedShell
+    }
+    clearNode(rootEl)
+    const dynamicSlot = el('div', 'screen-dynamic')
+    const nameSlot = el('div', 'secondary-stack name-editor-slot')
+    rootEl.appendChild(dynamicSlot)
+    rootEl.appendChild(nameSlot)
+    mountedShell = { screen: screenName, dynamicSlot, nameSlot }
+    return mountedShell
   }
 
   function buildHostMoreGames(view) {
@@ -1407,8 +1518,9 @@
   }
 
   function renderLobby(view) {
-    clearNode(rootEl)
-    rootEl.appendChild(buildPlayerBar(view, true))
+    const shell = ensurePersistentShell('lobby')
+    clearNode(shell.dynamicSlot)
+    shell.dynamicSlot.appendChild(buildPlayerBar(view, true))
 
     const you = view.you || {}
     if (you.isHost) {
@@ -1430,14 +1542,14 @@
 
       heroBtn.addEventListener('click', () => {
         if (!kidsPack) return
-        sendDo({ type: 'start-game', game: 'match', packId: kidsPack.id, stage: view.stageNumber })
+        const stage = state.view ? state.view.stageNumber : view.stageNumber
+        sendDo({ type: 'start-game', game: 'match', packId: kidsPack.id, stage })
       })
-      rootEl.appendChild(heroBtn)
+      shell.dynamicSlot.appendChild(heroBtn)
 
       const sec = el('div', 'secondary-stack')
       sec.appendChild(buildHostMoreGames(view))
-      sec.appendChild(buildNameEditor(view))
-      rootEl.appendChild(sec)
+      shell.dynamicSlot.appendChild(sec)
     } else {
       const card = el('section', 'center-card')
       const wrap = el('div', 'hero-animal-wrap')
@@ -1445,11 +1557,13 @@
       card.appendChild(wrap)
       card.appendChild(el('h1', 'screen-title', view.message || MESSAGES.waitingForHost))
       card.appendChild(el('p', 'screen-copy', 'Watch the TV when the game starts.'))
-      rootEl.appendChild(card)
+      shell.dynamicSlot.appendChild(card)
+    }
 
-      const sec = el('div', 'secondary-stack')
-      sec.appendChild(buildNameEditor(view))
-      rootEl.appendChild(sec)
+    const nameEditor = syncNameEditor(view)
+    if (nameEditor.parentNode !== shell.nameSlot) {
+      clearNode(shell.nameSlot)
+      shell.nameSlot.appendChild(nameEditor)
     }
   }
 
@@ -1493,30 +1607,73 @@
   }
 
   function renderChoicesPlay(view, isReveal) {
-    clearNode(rootEl)
-    const shell = el('div', 'play-shell')
-
-    const head = el('div', 'play-head')
-    const me = el('div', 'play-me')
-    me.appendChild(makeArtImg(view.you && view.you.avatar, avatarLabel(view.you && view.you.avatar)))
-    me.appendChild(el('span', 'play-me-score', String((view.you && view.you.score) || 0) + ' pts'))
-    head.appendChild(me)
+    const qKey = choicesQuestionKey(view)
+    const choices = view.choices || []
     const tagText = view.game === 'draw'
       ? 'Turn ' + view.turnNumber + ' of ' + view.totalTurns
       : 'Picture ' + view.questionNumber + ' of ' + view.totalQuestions
-    head.appendChild(el('span', 'play-round-tag', tagText))
-    shell.appendChild(head)
 
-    shell.appendChild(buildTimerBar())
+    if (!mountedChoices || mountedChoices.key !== qKey || !rootEl.contains(mountedChoices.shell)) {
+      clearNode(rootEl)
+      const shell = el('div', 'play-shell')
 
-    const grid = el('div', 'choice-grid')
-    grid.setAttribute('role', 'group')
-    grid.setAttribute('aria-label', 'Answer choices')
+      const head = el('div', 'play-head')
+      const me = el('div', 'play-me')
+      me.appendChild(makeArtImg(view.you && view.you.avatar, avatarLabel(view.you && view.you.avatar)))
+      const scoreEl = el('span', 'play-me-score', '')
+      me.appendChild(scoreEl)
+      head.appendChild(me)
+      const tagEl = el('span', 'play-round-tag', tagText)
+      head.appendChild(tagEl)
+      shell.appendChild(head)
 
-    const choices = view.choices || []
+      const track = buildTimerBar()
+      const timerFill = activeTimerFill
+      shell.appendChild(track)
+
+      const grid = el('div', 'choice-grid')
+      grid.setAttribute('role', 'group')
+      grid.setAttribute('aria-label', 'Answer choices')
+
+      const buttons = []
+      for (const choice of choices) {
+        const idx = choice.index
+        const choiceLabel = choice.word || artLabel(choice.key)
+        const btn = el('button', 'choice-card')
+        btn.type = 'button'
+        if (choice.key) {
+          btn.appendChild(makeArtImg(choice.key, ''))
+        } else if (choice.word) {
+          btn.appendChild(el('span', 'choice-word', choice.word))
+        }
+        const badge = el('span', 'choice-badge', '✓')
+        badge.setAttribute('aria-hidden', 'true')
+        badge.hidden = true
+        btn.appendChild(badge)
+
+        btn.addEventListener('click', () => {
+          if (btn.disabled || !state.view) return
+          sendDo({ type: 'answer', stage: state.view.stageNumber, choice: idx })
+        })
+        grid.appendChild(btn)
+        buttons.push({ btn, idx, choiceLabel, badge })
+      }
+      shell.appendChild(grid)
+
+      const footer = el('div', 'play-footer')
+      shell.appendChild(footer)
+      rootEl.appendChild(shell)
+      mountedChoices = { key: qKey, shell, scoreEl, tagEl, timerFill, buttons, footer, footerKey: null }
+    }
+
+    // Update buttons, score, timer, and footer in place so taps in flight never drop.
+    activeTimerFill = mountedChoices.timerFill
+    mountedChoices.scoreEl.textContent = String((view.you && view.you.score) || 0) + ' pts'
+    mountedChoices.tagEl.textContent = tagText
+
     const faded = new Set(view.fadedChoices || [])
-    for (const choice of choices) {
-      const idx = choice.index
+    for (const item of mountedChoices.buttons) {
+      const idx = item.idx
       const isFaded = !isReveal && faded.has(idx)
       const isSelected = view.selectedChoice === idx
       const isRight = isReveal && view.answerIndex === idx
@@ -1527,57 +1684,47 @@
       else if (isFaded || isOtherOnReveal) cls += ' is-faded'
       else if (isSelected) cls += ' is-selected'
 
-      const btn = el('button', cls)
-      btn.type = 'button'
-      btn.disabled = isReveal || Boolean(view.finished) || isFaded
-      const choiceLabel = choice.word || artLabel(choice.key)
-      btn.setAttribute('aria-label', isRight ? choiceLabel + ', right answer' : choiceLabel)
-
-      if (choice.key) {
-        btn.appendChild(makeArtImg(choice.key, ''))
-      } else if (choice.word) {
-        btn.appendChild(el('span', 'choice-word', choice.word))
-      }
+      item.btn.className = cls
+      item.btn.disabled = isReveal || Boolean(view.finished) || isFaded
+      item.btn.setAttribute('aria-label', isRight ? item.choiceLabel + ', right answer' : item.choiceLabel)
 
       if (isRight) {
-        const badge = el('span', 'choice-badge', '✓')
-        badge.setAttribute('aria-hidden', 'true')
-        btn.appendChild(badge)
+        item.badge.className = 'choice-badge'
+        item.badge.hidden = false
       } else if (!isReveal && isSelected && view.finished) {
-        const badge = el('span', 'choice-badge is-locked', '✓')
-        badge.setAttribute('aria-hidden', 'true')
-        btn.appendChild(badge)
+        item.badge.className = 'choice-badge is-locked'
+        item.badge.hidden = false
+      } else {
+        item.badge.hidden = true
       }
-
-      if (!btn.disabled) {
-        btn.addEventListener('click', () => {
-          sendDo({ type: 'answer', stage: view.stageNumber, choice: idx })
-        })
-      }
-      grid.appendChild(btn)
     }
-    shell.appendChild(grid)
 
-    const footer = el('div', 'play-footer')
-    if (isReveal) {
-      if (view.skipped) {
-        footer.appendChild(el('span', 'alert-pill', view.message || 'Skipped'))
-      } else if (view.ownPoints > 0) {
-        footer.appendChild(el('span', 'points-pill', '+' + view.ownPoints))
-      }
-    } else if (view.canSkipDrawing) {
-      const skipBtn = el('button', 'chip-btn', 'Skip drawing')
-      skipBtn.type = 'button'
-      skipBtn.addEventListener('click', () => {
-        openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', () => {
-          sendDo({ type: 'skip-drawing', stage: view.stageNumber })
+    const footerKey = isReveal
+      ? (view.skipped ? 'skip:' + (view.message || 'Skipped') : (view.ownPoints > 0 ? 'pts:' + view.ownPoints : 'none'))
+      : (view.canSkipDrawing ? 'can-skip' : 'none')
+
+    if (mountedChoices.footerKey !== footerKey) {
+      mountedChoices.footerKey = footerKey
+      clearNode(mountedChoices.footer)
+      if (isReveal) {
+        if (view.skipped) {
+          mountedChoices.footer.appendChild(el('span', 'alert-pill', view.message || 'Skipped'))
+        } else if (view.ownPoints > 0) {
+          mountedChoices.footer.appendChild(el('span', 'points-pill', '+' + view.ownPoints))
+        }
+      } else if (view.canSkipDrawing) {
+        const skipBtn = el('button', 'chip-btn', 'Skip drawing')
+        skipBtn.type = 'button'
+        skipBtn.addEventListener('click', () => {
+          openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', () => {
+            if (!state.view) return
+            sendDo({ type: 'skip-drawing', stage: state.view.stageNumber })
+          })
         })
-      })
-      footer.appendChild(skipBtn)
+        mountedChoices.footer.appendChild(skipBtn)
+      }
     }
-    shell.appendChild(footer)
 
-    rootEl.appendChild(shell)
     setTimerSync(view.timeLeftMs, view.durationMs || (isReveal ? 4000 : 30000))
   }
 
@@ -1655,6 +1802,7 @@
   function renderDrawDrawerCanvas(view) {
     // Preserve live canvas DOM across draw-watch -> draw-guess state updates!
     if (lastRenderedScreen === 'draw-drawer-canvas' && activeCanvas && document.getElementById('drawer-shell')) {
+      activeTimerFill = activeDrawerTimerFill
       updateDrawerNotice()
       setTimerSync(view.drawTimeLeftMs, view.drawDurationMs || 60000)
       return
@@ -1677,6 +1825,7 @@
     shell.appendChild(top)
 
     shell.appendChild(buildTimerBar())
+    activeDrawerTimerFill = activeTimerFill
 
     const notice = el('div', 'drawer-notice')
     notice.id = 'drawer-notice'
@@ -1785,8 +1934,9 @@
   }
 
   function renderResults(view) {
-    clearNode(rootEl)
-    rootEl.appendChild(buildPlayerBar(view, true))
+    const shell = ensurePersistentShell('results')
+    clearNode(shell.dynamicSlot)
+    shell.dynamicSlot.appendChild(buildPlayerBar(view, true))
 
     const you = view.you || {}
     const card = el('section', 'center-card')
@@ -1822,7 +1972,8 @@
       replayBtn.appendChild(iconWrap)
       replayBtn.addEventListener('click', () => {
         if (!replayPackId) return
-        sendDo({ type: 'start-game', game: replayGame, packId: replayPackId, stage: view.stageNumber })
+        const stage = state.view ? state.view.stageNumber : view.stageNumber
+        sendDo({ type: 'start-game', game: replayGame, packId: replayPackId, stage })
       })
       card.appendChild(replayBtn)
     } else {
@@ -1842,13 +1993,18 @@
       card.appendChild(list)
     }
 
-    rootEl.appendChild(card)
+    shell.dynamicSlot.appendChild(card)
 
     if (you.isHost) {
       const sec = el('div', 'secondary-stack')
       sec.appendChild(buildHostMoreGames(view))
-      sec.appendChild(buildNameEditor(view))
-      rootEl.appendChild(sec)
+      shell.dynamicSlot.appendChild(sec)
+    }
+
+    const nameEditor = syncNameEditor(view)
+    if (nameEditor.parentNode !== shell.nameSlot) {
+      clearNode(shell.nameSlot)
+      shell.nameSlot.appendChild(nameEditor)
     }
   }
 
@@ -1882,6 +2038,25 @@
       card.appendChild(playHere)
     } else {
       card.appendChild(el('h1', 'screen-title', MESSAGES.closed))
+      const nextBtn = el('button', 'btn btn-primary', 'Join the next game')
+      nextBtn.type = 'button'
+      nextBtn.addEventListener('click', () => {
+        state.terminal = null
+        state.roomInfo = null
+        state.view = null
+        state.banner = null
+        state.code = ''
+        state.checkedSession = true
+        state.fromClosed = true
+        try {
+          if (typeof history !== 'undefined' && history.replaceState && typeof location !== 'undefined') {
+            history.replaceState(null, '', location.pathname)
+          }
+        } catch {}
+        postJson('/api/session', {})
+        render()
+      })
+      card.appendChild(nextBtn)
     }
     rootEl.appendChild(card)
   }
@@ -1910,6 +2085,14 @@
       activeCanvas = null
       activeCanvasCtx = null
       activePointerId = null
+      activeDrawerTimerFill = null
+    }
+    if (screen !== 'match-question' && screen !== 'match-reveal' &&
+        screen !== 'draw-guesser-guess' && screen !== 'draw-guesser-reveal') {
+      mountedChoices = null
+    }
+    if (screen !== 'lobby' && screen !== 'results') {
+      mountedShell = null
     }
     activeTimerFill = null
     activeCountdownEl = null
@@ -1975,9 +2158,22 @@
 
   window.addEventListener('hashchange', () => {
     const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
-    if (hashCode.length === 4 && (!state.view || state.view.status === 'unjoined') && !state.terminal) {
-      checkRoom(hashCode)
-    }
+    if (!shouldRestartOnHashChange(state, hashCode)) return
+    closeStream()
+    stopReconnectTimer()
+    stopDrawLoop()
+    setReconnecting(false)
+    state.terminal = null
+    state.roomInfo = null
+    state.view = null
+    state.banner = null
+    state.code = hashCode
+    state.moreOpen = false
+    state.nameOpen = false
+    state.nameDraft = null
+    state.nameError = null
+    state.fromClosed = false
+    bootstrap()
   })
 
   render()

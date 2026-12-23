@@ -147,6 +147,13 @@ input {
   min-height: 0;
 }
 
+.screen-dynamic {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+
 body.playing-locked .phone-root {
   height: 100%;
   padding: 8px 12px 10px;
