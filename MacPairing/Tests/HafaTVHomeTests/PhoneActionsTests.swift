@@ -2411,7 +2411,7 @@ struct PhoneActionsTests {
         #expect(goRes.outcome == .working)
 
         let askARes = await askA.value
-        #expect(askARes == .refused(.unreachable))
+        #expect(askARes == .refused(.busy))
 
         #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 60) {
             (await h.state()).last?.outcome == .throughHome
@@ -2576,20 +2576,21 @@ struct PhoneActionsTests {
         #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
             (await h.state()).last?.outcome == .opened
         })
+        let age = try #require(await h.state().last?.age) // 0, or one step of the clock.
 
-        // Jump wall clock forward +2 hours while monotonic advances only +5 s -> age must be 5,000 ms (NOT expired)!
+        // Jump wall clock forward +2 hours while monotonic advances only +5 s -> 5,000 ms older (NOT expired)!
         clock.shiftWall(by: 7200)
         await clock.advance(by: .seconds(5))
         let afterForwardJump = await h.state()
         #expect(afterForwardJump.last?.id == t.id)
-        #expect(afterForwardJump.last?.age == 5_000)
+        #expect(afterForwardJump.last?.age == age + 5_000)
 
-        // Jump wall clock backward -4 hours while monotonic advances another +5 s -> age must be 10,000 ms (never 0/negative)!
+        // Jump wall clock backward -4 hours while monotonic advances another +5 s -> 10,000 ms older (never 0/negative)!
         clock.shiftWall(by: -14400)
         await clock.advance(by: .seconds(5))
         let afterBackwardJump = await h.state()
         #expect(afterBackwardJump.last?.id == t.id)
-        #expect(afterBackwardJump.last?.age == 10_000)
+        #expect(afterBackwardJump.last?.age == age + 10_000)
         await h.stop()
 
         // After restart with a saved date in the future -> counts as 1 hour old (3,600,000 ms, expired in state).
@@ -2718,10 +2719,10 @@ struct PhoneActionsTests {
         #expect(PhoneActions.wholeMilliseconds(-Double.infinity) == 0)
         #expect(PhoneActions.wholeMilliseconds(-1e100) == 0)
         #expect(PhoneActions.wholeMilliseconds(0) == 0)
-        #expect(PhoneActions.wholeMilliseconds(Double.infinity) == Int64.max)
-        #expect(PhoneActions.wholeMilliseconds(1e100) == Int64.max)
-        #expect(PhoneActions.wholeMilliseconds(1e308) == Int64.max)
-        #expect(PhoneActions.wholeMilliseconds(Double(Int64.max)) == Int64.max)
+        #expect(PhoneActions.wholeMilliseconds(Double.infinity) == PhoneActions.mostMilliseconds)
+        #expect(PhoneActions.wholeMilliseconds(1e100) == PhoneActions.mostMilliseconds)
+        #expect(PhoneActions.wholeMilliseconds(1e308) == PhoneActions.mostMilliseconds)
+        #expect(PhoneActions.wholeMilliseconds(Double(Int64.max)) == PhoneActions.mostMilliseconds)
 
         // Damaged far-past Turn.json date and far-future Pause.json date never trap in state or go.
         let clock = PhoneTestClock()
@@ -2746,12 +2747,12 @@ struct PhoneActionsTests {
         await h.waitConnectedAndPolled()
 
         let st = await h.state()
-        #expect(st.pause?.left == Int64.max)
+        #expect(st.pause?.left == PhoneActions.mostMilliseconds)
         #expect(st.last == nil) // far-past action is >1 hour old
         guard case .result(let row1) = await h.daemon.phoneActions.handle(.go(ticket: farPastID)) else {
             Issue.record("expected clamped row 1 result"); await h.stop(); return
         }
-        #expect(row1.age == Int64.max)
+        #expect(row1.age == PhoneActions.mostMilliseconds)
         await h.stop()
     }
 

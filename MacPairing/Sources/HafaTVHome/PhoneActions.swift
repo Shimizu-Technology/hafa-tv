@@ -768,7 +768,10 @@ actor PhoneActions {
                 }
             }
             emitLog("phoneAskRefused")
-            return .refused(.unreachable)
+            // A turn that opened during the read stopped it. The TV is fine.
+            let snap = await gate.snapshot()
+            let interrupted = snap.activeTurn != nil || snap.restartHoldActive || snap.turnCount != startTurnCount
+            return .refused(interrupted ? .busy : .unreachable)
         }
 
         guard !isShutDown else { return .refused(.failed) }
@@ -1668,22 +1671,24 @@ actor PhoneActions {
         }
     }
 
+    /// The largest whole number JavaScript keeps exactly. The control server refuses more.
+    static let mostMilliseconds: Int64 = 9_007_199_254_740_991
+
     static func wholeMilliseconds(_ duration: Duration) -> Int64 {
         guard duration > .zero else { return 0 }
         let secs = duration.components.seconds
         let msFromAtto = duration.components.attoseconds / 1_000_000_000_000_000
         let (secMs, mulOverflow) = secs.multipliedReportingOverflow(by: 1000)
-        if mulOverflow { return Int64.max }
+        if mulOverflow { return mostMilliseconds }
         let (total, addOverflow) = secMs.addingReportingOverflow(msFromAtto)
-        if addOverflow { return Int64.max }
-        return max(0, total)
+        if addOverflow { return mostMilliseconds }
+        return min(max(0, total), mostMilliseconds)
     }
 
     static func wholeMilliseconds(_ interval: TimeInterval) -> Int64 {
         guard !interval.isNaN, interval > 0 else { return 0 }
         let scaled = (interval * 1000).rounded(.down)
-        let maxSafe = Double(Int64.max).nextDown
-        guard scaled.isFinite, scaled < maxSafe else { return Int64.max }
+        guard scaled < Double(mostMilliseconds) else { return mostMilliseconds }
         return Int64(scaled)
     }
 }
