@@ -420,7 +420,13 @@ test('a hide and a message in the same millisecond preserve both changes in the 
   const config = photoConfiguration()
   const owner = actor()
   const [p1, p2, p3] = await seed(config, { photos: 3, owner, now })
-  const control = await startControl(config, { now })
+  let step2Manifest = null
+  const control = await startControl(config, {
+    now,
+    photoCheckpoint(step) {
+      if (step === 2) step2Manifest = published(config)
+    }
+  })
   t.after(() => control.close())
   const f = client(control)
 
@@ -428,7 +434,12 @@ test('a hide and a message in the same millisecond preserve both changes in the 
   assert.equal((await f.post('/api/settings/speed', { seconds: 15, version: 1 }, owner.browser)).status, 200)
   assert.equal((await f.post('/api/settings/message', { text: 'Stay on TV', expiry: '4h', version: 1 }, owner.browser)).status, 200)
   const beforeHide = published(config)
+  step2Manifest = null
   assert.equal((await f.post('/api/photos/' + p1.id + '/hide', { version: 1 }, owner.browser)).status, 200)
+  assert.ok(step2Manifest, 'hide ran pre-commit removal publish')
+  assert.equal(step2Manifest.photos.includes(p1.id), false)
+  assert.equal(step2Manifest.seconds, 15, 'removal step preserves speed')
+  assert.equal(step2Manifest.message?.text, 'Stay on TV', 'removal step preserves message')
   const afterHide = published(config)
   assert.equal(afterHide.photos.includes(p1.id), false)
   assert.equal(afterHide.photos.length, 2)
