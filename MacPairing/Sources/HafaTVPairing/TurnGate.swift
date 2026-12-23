@@ -191,6 +191,7 @@ package struct TurnGateSnapshot: Equatable, Sendable {
     package let activeTurn: ActiveTurnInfo?
     package let lastTurn: TurnRecord?
     package let lastPhoneAction: PhoneActionRecord?
+    package let lastPhoneActionMonotonic: ContinuousClock.Instant?
     package let storageBlocked: Bool
     package let restartHoldActive: Bool
     package let spentAutomaticTries: Int
@@ -243,6 +244,7 @@ package actor TurnGate {
     private var active: ActiveTurn?
     private var lastTurn: TurnRecord?
     private var lastPhoneAction: PhoneActionRecord?
+    private var lastPhoneActionMonotonic: ContinuousClock.Instant?
     private var spentAutomaticTries: Int
     private var automaticResetCount: UInt64 = 0
     private var powerOnReopenBlocked: Bool
@@ -303,13 +305,13 @@ package actor TurnGate {
 
         let closedTurn = TurnRecord(
             id: turn.id, turnNumber: turn.turnNumber, kind: turn.kind, step: .closed,
-            outcome: .unconfirmed, reason: nil, pauseEnded: turn.pauseEnded, updatedAt: wallNow
+            outcome: .unconfirmed, reason: nil, pauseEnded: turn.pauseEnded, updatedAt: turn.updatedAt
         )
         let recoveredPhone: PhoneActionRecord?
         if case .phone(let action) = turn.kind {
             recoveredPhone = PhoneActionRecord(
                 id: turn.id, action: action, outcome: .unconfirmed,
-                reason: nil, pauseEnded: turn.pauseEnded, updatedAt: wallNow
+                reason: nil, pauseEnded: turn.pauseEnded, updatedAt: turn.updatedAt
             )
         } else {
             recoveredPhone = file.lastPhoneAction
@@ -412,6 +414,7 @@ package actor TurnGate {
                 pauseEnded: false,
                 updatedAt: wallNow()
             )
+            lastPhoneActionMonotonic = current
         }
         armTurnTimer(delay: TurnLimits.preSendTimeout) { [weak self] token in
             await self?.handlePreSendTimeout(token: token)
@@ -443,6 +446,7 @@ package actor TurnGate {
                     pauseEnded: true,
                     updatedAt: wallNow()
                 )
+                lastPhoneActionMonotonic = now()
             }
             return true
         case .sent:
@@ -644,6 +648,14 @@ package actor TurnGate {
         return action
     }
 
+    /// Returns the recorded current or last phone action and its in-process monotonic timestamp
+    /// (`nil` when restored from disk across a restart) if its ID matches.
+    package func phoneActionEntry(for id: String) -> (record: PhoneActionRecord, monotonicUpdatedAt: ContinuousClock.Instant?)? {
+        reconcileClaimIfNeeded()
+        guard let action = lastPhoneAction, action.id == id else { return nil }
+        return (action, lastPhoneActionMonotonic)
+    }
+
     /// Current read-only snapshot of gate state.
     package func snapshot() -> TurnGateSnapshot {
         reconcileClaimIfNeeded()
@@ -655,6 +667,7 @@ package actor TurnGate {
             activeTurn: activeInfo,
             lastTurn: lastTurn,
             lastPhoneAction: lastPhoneAction,
+            lastPhoneActionMonotonic: lastPhoneActionMonotonic,
             storageBlocked: storageBlocked,
             restartHoldActive: holdActive,
             spentAutomaticTries: spentAutomaticTries,
@@ -836,6 +849,7 @@ package actor TurnGate {
                 pauseEnded: current.pauseEnded,
                 updatedAt: timestamp
             )
+            lastPhoneActionMonotonic = now()
         }
 
         if persist {

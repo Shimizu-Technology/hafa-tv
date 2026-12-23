@@ -885,6 +885,20 @@ struct TurnGateRestartTests {
         #expect(recovery.lastPhoneAction?.id == "ticket-open")
         #expect(recovery.lastPhoneAction?.outcome == .unconfirmed)
         #expect(recovery.lastPhoneAction?.pauseEnded == true)
+        #expect(recovery.lastTurn?.updatedAt == openTurn.updatedAt)
+        #expect(recovery.lastPhoneAction?.updatedAt == openTurn.updatedAt)
+
+        // Restarting 45 minutes later preserves the saved updatedAt instead of resetting it to wallNow.
+        let laterWall = clock.wallNow.addingTimeInterval(45 * 60)
+        let laterRecovery = TurnGate.recover(from: { bytes }, now: clock.now, wallNow: laterWall)
+        #expect(laterRecovery.lastTurn?.updatedAt == openTurn.updatedAt)
+        #expect(laterRecovery.lastPhoneAction?.updatedAt == openTurn.updatedAt)
+        let laterClock = ManualClock(start: clock.now, wallStart: laterWall)
+        let (laterGate, _, _) = makeGate(load: { bytes }, clock: laterClock)
+        let laterSnap = await laterGate.snapshot()
+        #expect(laterSnap.lastPhoneAction?.updatedAt == openTurn.updatedAt)
+        #expect(laterSnap.lastPhoneActionMonotonic == nil)
+        await laterGate.shutdown()
 
         let (gate1, _, probe1) = makeGate(load: { bytes }, clock: clock)
         // Startup writes nothing: open file remains on disk until the next turn saves `sending`.
