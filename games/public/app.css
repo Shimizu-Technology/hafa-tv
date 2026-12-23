@@ -722,6 +722,7 @@ body.playing-locked .phone-root {
 .choice-grid {
   flex: 1;
   min-height: 0;
+  padding: 4px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-rows: repeat(2, minmax(88px, 1fr));
@@ -780,8 +781,8 @@ body.playing-locked .phone-root {
 
 .choice-card.is-correct {
   border-color: var(--good);
-  box-shadow: 0 0 0 5px rgba(159, 243, 220, 0.72), 0 12px 26px rgba(0, 0, 0, 0.4);
-  transform: scale(1.04);
+  box-shadow: 0 0 0 4px rgba(159, 243, 220, 0.72), 0 12px 26px rgba(0, 0, 0, 0.4);
+  transform: scale(1.025);
   opacity: 1;
 }
 
@@ -1110,8 +1111,8 @@ body.playing-locked .phone-root {
   flex: 1;
 }
 
-/* Narrow phone polish (320x568) */
-@media (max-width: 350px) {
+/* Narrow phone polish (320x568) — crisp 3x2 palette next to Clear, no orphan dot */
+@media (max-width: 380px) {
   .phone-root {
     padding: 8px 10px 12px;
   }
@@ -1124,12 +1125,26 @@ body.playing-locked .phone-root {
     border-radius: 14px;
   }
   .canvas-wrap {
-    width: min(calc(100vw - 20px), calc(100dvh - 216px));
-    height: min(calc(100vw - 20px), calc(100dvh - 216px));
+    width: min(calc(100vw - 20px), calc(100dvh - 186px));
+    height: min(calc(100vw - 20px), calc(100dvh - 186px));
+  }
+  .drawer-tools {
+    flex-wrap: nowrap;
+    justify-content: center;
+    gap: 14px;
+  }
+  .color-row {
+    display: grid;
+    grid-template-columns: repeat(3, 48px);
+    gap: 8px;
   }
   .color-swatch {
     width: 48px;
     height: 48px;
+  }
+  .clear-btn {
+    min-height: 54px;
+    min-width: 84px;
   }
 }
 

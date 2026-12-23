@@ -86,14 +86,14 @@ body {
   font-size: 1.35vw;
   font-weight: 700;
   letter-spacing: 0.02em;
-  margin-right: 1vw;
 }
 
 .end-game-btn {
+  margin-left: 1vw;
   padding: 0.85vh 1.5vw;
   border-radius: 999px;
   border: 0.14vw solid rgba(255, 255, 255, 0.32);
-  background: rgba(8, 19, 28, 0.78);
+  background: rgba(8, 19, 28, 0.88);
   color: #ffffff;
   font: inherit;
   font-size: 1.2vw;
@@ -103,6 +103,11 @@ body {
   pointer-events: none;
   transform: translateY(-0.4vh);
   transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.stage[data-screen="closed"] .end-game-btn,
+.stage[data-screen="connecting"] .end-game-btn {
+  display: none;
 }
 
 .stage.controls-visible .end-game-btn,
@@ -230,14 +235,15 @@ body {
 /* Shared QR card (24vw in lobby and results) */
 .qr-panel {
   flex: 0 0 auto;
-  width: 31vw;
+  align-self: center;
+  width: 30vw;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 2.6vh 2vw;
+  padding: 3.2vh 2.2vw;
   border-radius: 2vw;
-  background: rgba(15, 36, 52, 0.82);
+  background: rgba(15, 36, 52, 0.84);
   border: 0.16vw solid rgba(159, 243, 220, 0.26);
   box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.38);
 }
@@ -917,8 +923,8 @@ body {
 
 /* Compact player grid in Draw sidebar */
 .draw-players-grid {
-  margin-top: auto;
-  padding-top: 1.8vh;
+  margin-top: 2.2vh;
+  padding-top: 0.4vh;
   display: flex;
   flex-wrap: wrap;
   margin-left: -0.5vw;

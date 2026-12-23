@@ -1973,6 +1973,13 @@
     }
   })
 
+  window.addEventListener('hashchange', () => {
+    const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
+    if (hashCode.length === 4 && (!state.view || state.view.status === 'unjoined') && !state.terminal) {
+      checkRoom(hashCode)
+    }
+  })
+
   render()
   bootstrap()
 }(typeof window !== 'undefined' ? window : globalThis))
