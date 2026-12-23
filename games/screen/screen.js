@@ -1101,6 +1101,19 @@
     }
   })
 
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('online', function () {
+      if (!document.hidden && !stream) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = null
+        }
+        reconnectAttempt = 0
+        openStream()
+      }
+    })
+  }
+
   render()
   openStream()
 }(typeof window !== 'undefined' ? window : this))

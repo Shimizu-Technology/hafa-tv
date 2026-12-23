@@ -2156,6 +2156,15 @@
     }
   })
 
+  window.addEventListener('online', () => {
+    if (document.hidden || state.terminal) return
+    if (state.view && state.view.status !== 'unjoined' && !stream) {
+      stopReconnectTimer()
+      reconnectAttempt = 0
+      openStream()
+    }
+  })
+
   window.addEventListener('hashchange', () => {
     const hashCode = normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : '')
     if (!shouldRestartOnHashChange(state, hashCode)) return
