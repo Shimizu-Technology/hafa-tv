@@ -1,0 +1,38 @@
+# Hafa TV control
+
+Run the control server with Node 22.13 or later. It serves the pages in `public/` directly.
+
+| Environment variable | Value |
+| --- | --- |
+| `HAFA_CONTROL_STATE` | Absolute path to the service's private data directory |
+| `HAFA_CONTROL_NAME` | DNS name for the control page |
+| `HAFA_CONTROL_PORT` | HTTPS port used in invite links |
+| `HAFA_CONTROL_INTERFACE` | Local interface for the HTTPS listener |
+| `HAFA_CONTROL_TLS` | Directory containing `identity.pem`, the certificate chain followed by its matching private key |
+| `HAFA_CONTROL_TLS_UID`, `HAFA_CONTROL_TLS_GID` | Numeric owner and group IDs for the shared TLS material |
+
+Run `node control/cli.mjs serve` as the control service account. Use `serve --private` to open the local administration socket by itself. That mode uses the configured name and port when preparing a link for the next HTTPS session.
+
+Run these commands as the control service account on the same host, with `HAFA_CONTROL_STATE` set to the server's directory.
+
+1. `node control/cli.mjs first-owner` prints the first owner's invite link. Open it in the browser to approve and tap **Ask to join**.
+2. Compare the code on that device, then run `node control/cli.mjs confirm CODE` on the host.
+3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
+
+Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+
+## Startup permissions
+
+Prepare the state directory for the account running the service. That account must own the directory and its SQLite files. The directory uses mode `0700`. Existing SQLite files must be regular files with one link and mode `0600`. The server creates the database and the local socket in this directory.
+
+The TLS directory and `identity.pem` must both belong to the owner and group configured by `HAFA_CONTROL_TLS_UID` and `HAFA_CONTROL_TLS_GID`. The directory uses mode `0750` and the PEM uses mode `0640`. Use a regular PEM file with one link. The control service account needs group read access when the TLS material belongs to a different account.
+
+With your own paths in the environment, set the modes after assigning ownership:
+
+```sh
+chmod 0700 "${HAFA_CONTROL_STATE:?set the state directory}"
+chmod 0750 "${HAFA_CONTROL_TLS:?set the TLS directory}"
+chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
+```
+
+If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.

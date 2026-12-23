@@ -1,0 +1,288 @@
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
+
+const day = 86_400_000
+export const token = () => randomBytes(32).toString('base64url')
+export const isToken = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
+export const hash = value => createHash('sha256').update(value).digest('hex')
+export const isRole = value => value === 'owner' || value === 'member'
+
+export class ControlError extends Error {
+  constructor(status, code, details = {}) {
+    super(code)
+    this.status = status
+    this.details = details
+  }
+}
+
+function requireName(value) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (!/[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u.test(name) || name.length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
+    throw new ControlError(400, 'invalid-name')
+  }
+  return name
+}
+
+export function deviceStore(db, now, nextCode = randomInt) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS devices (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      token_hash TEXT UNIQUE NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('active', 'removed')),
+      created INTEGER NOT NULL, last_seen INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS invites (
+      id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      purpose TEXT NOT NULL CHECK (purpose IN ('normal', 'first-owner', 'replace-owner')),
+      target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
+      created INTEGER NOT NULL, expires INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled'))
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS joins (
+      id TEXT PRIMARY KEY, invite TEXT NOT NULL REFERENCES invites(id),
+      token_hash TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('waiting', 'approved', 'declined')),
+      created INTEGER NOT NULL, UNIQUE (invite, token_hash)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS recent_codes ON joins(created, code);
+    CREATE UNIQUE INDEX IF NOT EXISTS waiting_codes ON joins(code) WHERE state = 'waiting';
+    CREATE UNIQUE INDEX IF NOT EXISTS waiting_tokens ON joins(token_hash) WHERE state = 'waiting';
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY, actor TEXT REFERENCES devices(id), action TEXT NOT NULL,
+      device TEXT REFERENCES devices(id), photo TEXT, created INTEGER NOT NULL
+    ) STRICT;
+  `)
+
+  const byToken = db.prepare('SELECT id, name, role, state, last_seen FROM devices WHERE token_hash = ?')
+  const activeById = db.prepare("SELECT id, role FROM devices WHERE id = ? AND state = 'active'")
+  const bySecret = db.prepare('SELECT * FROM invites WHERE secret_hash = ?')
+  const lookupInvite = secret => isToken(secret) ? bySecret.get(hash(secret)) : null
+  const byInviteId = db.prepare('SELECT * FROM invites WHERE id = ?')
+  const activeOwners = db.prepare("SELECT id FROM devices WHERE role = 'owner' AND state = 'active'")
+  const latestJoin = db.prepare(`
+    SELECT joins.*, invites.expires, invites.state AS invite_state FROM joins
+    JOIN invites ON invites.id = joins.invite
+    WHERE joins.token_hash = ?
+    ORDER BY (joins.state = 'waiting') DESC, joins.rowid DESC LIMIT 1
+  `)
+  const decline = db.prepare("UPDATE joins SET state = 'declined' WHERE invite = ? AND state = 'waiting'")
+  const setCancelled = db.prepare("UPDATE invites SET state = 'cancelled' WHERE id = ? AND state = 'open'")
+
+  function event(actor, action, device) {
+    const time = now()
+    db.prepare('INSERT INTO events (actor, action, device, created) VALUES (?, ?, ?, ?)')
+      .run(actor, action, device, time)
+    db.prepare('DELETE FROM events WHERE created <= ?').run(time - 90 * day)
+  }
+
+  function identity(tokenHash) {
+    if (!tokenHash) return { state: 'signed-out' }
+    const device = byToken.get(tokenHash)
+    if (device) return device.state === 'active' ? device : { state: 'removed' }
+    const join = latestJoin.get(tokenHash)
+    if (!join) return { state: 'signed-out' }
+    if (join.invite_state === 'cancelled') return { state: 'cancelled' }
+    if (join.state === 'declined' && join.invite_state === 'used') return { state: 'declined' }
+    if (join.expires <= now() && join.invite_state === 'open') return { state: 'expired' }
+    if (join.state === 'waiting') return { state: 'waiting', code: join.code }
+    return { state: 'declined' }
+  }
+
+  function inviteState(invite) {
+    if (!invite) return 'invalid-invite'
+    if (invite.state !== 'open') return invite.state
+    if (invite.expires <= now()) return 'expired'
+    if (invite.purpose === 'normal' && activeById.get(invite.inviter)?.role !== 'owner') return 'cancelled'
+    return 'open'
+  }
+
+  function requireOpen(invite) {
+    const state = inviteState(invite)
+    if (state !== 'open') throw new ControlError(state === 'invalid-invite' ? 404 : 409, state)
+  }
+
+  function cancel(id) {
+    setCancelled.run(id)
+    decline.run(id)
+  }
+
+  function cancelInvalidHostInvites() {
+    const owners = activeOwners.all()
+    const candidates = db.prepare("SELECT id, purpose, target_device FROM invites WHERE state = 'open' AND purpose <> 'normal'").all()
+    for (const invite of candidates) {
+      const valid = invite.purpose === 'first-owner'
+        ? owners.length === 0
+        : owners.length === 1 && owners[0].id === invite.target_device
+      if (!valid) cancel(invite.id)
+    }
+  }
+
+  function createInvite(role, purpose, inviter = null, target = null) {
+    if (!isRole(role)) throw new ControlError(400, 'invalid-role')
+    const secret = token()
+    const id = randomUUID()
+    const created = now()
+    db.prepare(`
+      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open')
+    `).run(id, hash(secret), role, purpose, target, inviter, created, created + day)
+    return { id, secret, expires: created + day }
+  }
+
+  function remove(id, actor) {
+    const device = activeById.get(id)
+    if (!device) throw new ControlError(404, 'device-unavailable')
+    if (device.role === 'owner' && activeOwners.all().length <= 1) {
+      throw new ControlError(409, 'last-owner')
+    }
+    db.prepare("UPDATE devices SET state = 'removed' WHERE id = ?").run(id)
+    for (const invite of db.prepare("SELECT id FROM invites WHERE inviter = ? AND state = 'open'").all(id)) {
+      cancel(invite.id)
+    }
+    cancelInvalidHostInvites()
+    event(actor, 'device-removed', id)
+  }
+
+  function approve(join, invite, name, actor) {
+    const id = randomUUID()
+    const time = now()
+    db.prepare("UPDATE invites SET state = 'used' WHERE id = ?").run(invite.id)
+    db.prepare("UPDATE joins SET state = 'approved' WHERE id = ?").run(join.id)
+    decline.run(invite.id)
+    db.prepare(`
+      INSERT INTO devices (id, name, role, token_hash, state, created, last_seen)
+      VALUES (?, ?, ?, ?, 'active', ?, ?)
+    `).run(id, name, invite.role, join.token_hash, time, time)
+    if (invite.role === 'owner') cancelInvalidHostInvites()
+    event(actor, 'device-approved', id)
+    return { id }
+  }
+
+  function devices() {
+    return db.prepare(`
+      SELECT id, name, role, created, last_seen AS lastSeen FROM devices
+      WHERE state = 'active' ORDER BY created, id
+    `).all()
+  }
+
+  cancelInvalidHostInvites()
+
+  return {
+    identity,
+    joinInviteState: secret => inviteState(lookupInvite(secret)),
+    devices,
+    touch(id) {
+      const time = now()
+      db.prepare('UPDATE devices SET last_seen = ? WHERE id = ? AND last_seen <= ?').run(time, id, time - 60_000)
+    },
+    overview() {
+      const time = now()
+      const invites = db.prepare(`
+        SELECT invites.id, invites.role, invites.expires FROM invites
+        JOIN devices ON devices.id = invites.inviter
+        WHERE invites.purpose = 'normal' AND invites.state = 'open'
+          AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
+        ORDER BY invites.created DESC, invites.id
+      `).all(time)
+      const waiting = db.prepare(`
+        SELECT joins.id, joins.name, joins.code, invites.role FROM joins
+        JOIN invites ON invites.id = joins.invite JOIN devices ON devices.id = invites.inviter
+        WHERE joins.state = 'waiting' AND invites.purpose = 'normal' AND invites.state = 'open'
+          AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
+        ORDER BY joins.created, joins.id
+      `).all(time)
+      return { devices: devices(), invites, waiting }
+    },
+    join(secret, rawName, tokenHash) {
+      if (!tokenHash) throw new ControlError(409, 'cookie-required')
+      const device = byToken.get(tokenHash)
+      if (device?.state === 'active') throw new ControlError(409, 'already-approved')
+      const invite = lookupInvite(secret)
+      requireOpen(invite)
+      const previous = db.prepare('SELECT state, code FROM joins WHERE invite = ? AND token_hash = ?')
+        .get(invite.id, tokenHash)
+      if (previous?.state === 'waiting') return { state: 'waiting', code: previous.code }
+      const state = identity(tokenHash).state
+      if (state === 'waiting') throw new ControlError(409, 'already-waiting')
+      if (previous || state !== 'signed-out') throw new ControlError(409, 'fresh-cookie-required')
+
+      const name = requireName(rawName)
+      db.prepare(`
+        UPDATE joins SET state = 'declined' WHERE state = 'waiting'
+          AND invite IN (SELECT id FROM invites WHERE expires <= ?)
+      `).run(now())
+      const count = db.prepare("SELECT COUNT(*) AS count FROM joins WHERE invite = ? AND state = 'waiting'")
+        .get(invite.id).count
+      if (count >= 5) throw new ControlError(409, 'invite-full')
+      const codes = new Set(db.prepare("SELECT code FROM joins WHERE created > ? OR state = 'waiting'")
+        .all(now() - day).map(row => row.code))
+      if (codes.size >= 10_000) throw new ControlError(503, 'try-again')
+      let candidate = nextCode(10_000)
+      let code = String(candidate).padStart(4, '0')
+      while (codes.has(code)) {
+        candidate = (candidate + 1) % 10_000
+        code = String(candidate).padStart(4, '0')
+      }
+      db.prepare("INSERT INTO joins VALUES (?, ?, ?, ?, ?, 'waiting', ?)")
+        .run(randomUUID(), invite.id, tokenHash, name, code, now())
+      return { state: 'waiting', code }
+    },
+    createInvite(role, actor) {
+      return createInvite(role, 'normal', actor)
+    },
+    cancelInvite(id) {
+      const invite = byInviteId.get(id)
+      if (invite?.purpose !== 'normal') throw new ControlError(404, 'invite-unavailable')
+      requireOpen(invite)
+      cancel(id)
+      return {}
+    },
+    confirm(id, code, name, actor) {
+      const join = db.prepare('SELECT * FROM joins WHERE id = ?').get(id)
+      if (!join) throw new ControlError(404, 'join-unavailable')
+      const invite = byInviteId.get(join.invite)
+      if (invite.purpose !== 'normal') throw new ControlError(403, 'approval-on-host')
+      if (join.code !== code) throw new ControlError(409, 'code-mismatch')
+      if (join.state === 'approved') return { alreadyApproved: true }
+      requireOpen(invite)
+      if (join.state !== 'waiting') throw new ControlError(409, 'join-unavailable')
+      return approve(join, invite, requireName(name), actor)
+    },
+    rename(id, rawName, actor) {
+      if (!activeById.get(id)) throw new ControlError(404, 'device-unavailable')
+      db.prepare('UPDATE devices SET name = ? WHERE id = ?').run(requireName(rawName), id)
+      event(actor, 'device-renamed', id)
+      return {}
+    },
+    remove(id, actor) {
+      remove(id, actor)
+      return {}
+    },
+    hostInvite(purpose, target = null) {
+      const owners = activeOwners.all()
+      if (purpose === 'first-owner' && owners.length) throw new ControlError(409, 'owner-exists')
+      if (purpose === 'replace-owner' && (owners.length !== 1 || owners[0].id !== target)) {
+        throw new ControlError(409, 'target-must-be-only-owner')
+      }
+      const earlier = db.prepare("SELECT id FROM invites WHERE purpose <> 'normal' AND state = 'open'").all()
+      for (const { id } of earlier) cancel(id)
+      return createInvite('owner', purpose, null, target)
+    },
+    hostConfirm(code) {
+      const join = db.prepare("SELECT * FROM joins WHERE code = ? AND state = 'waiting'").get(code)
+      if (!join) throw new ControlError(404, 'join-unavailable')
+      const invite = byInviteId.get(join.invite)
+      if (invite.purpose === 'normal') throw new ControlError(403, 'approval-in-browser')
+      requireOpen(invite)
+      const owners = activeOwners.all()
+      if (invite.purpose === 'first-owner' && owners.length) throw new ControlError(409, 'owner-exists')
+      if (invite.purpose === 'replace-owner' && (owners.length !== 1 || owners[0].id !== invite.target_device)) {
+        throw new ControlError(409, 'target-must-be-only-owner')
+      }
+      const result = approve(join, invite, join.name, null)
+      if (invite.purpose === 'replace-owner') remove(invite.target_device, null)
+      return { ...result, name: join.name, purpose: invite.purpose }
+    }
+  }
+}
