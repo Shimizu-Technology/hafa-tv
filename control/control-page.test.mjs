@@ -93,7 +93,10 @@ function page(path, respond, storage = new Map(), env = {}) {
     querySelector(selector) { return this.querySelectorAll(selector)[0] }
     getAttribute(name) { return this.attributes.get(name) ?? null }
     setAttribute(name, value) { this.attributes.set(name, value) }
-    removeAttribute(name) { this.attributes.delete(name) }
+    removeAttribute(name) {
+      this.attributes.delete(name)
+      if (name === 'src' && this.src) this.src = '' // As in a real page.
+    }
     addEventListener(name, callback) {
       const list = this.events.get(name) ?? []
       list.push(callback)
