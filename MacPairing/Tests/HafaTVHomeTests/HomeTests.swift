@@ -138,16 +138,16 @@ import HafaTVOperator
     // Home's MESSAGE differs between the Home key and power-on, so only the slot counts.
     #expect(screen(plain, plain) == .home)
     #expect(screen(addressed, addressed) == .home)
-    #expect(screen(addressed, plain) == .home)
-    #expect(screen(plain, addressed) == .home)
-    #expect(try screen(app(other), addressed) == .home)
+    #expect(screen(addressed, plain) == .bootHome)
+    #expect(screen(plain, addressed) == .bootHome)
+    #expect(try screen(app(other), addressed) == .bootHome)
     #expect(screen(plain, nil) == .unknown)
     #expect(try screen(app(first, space: 3), addressed) == .unknown)
     #expect(try screen(app(first, id: "different"), addressed) == .unknown)
     let slotOnly = { (slot: VizioAppIdentifier.Slot, home: VizioAppIdentifier?) in
         classify(.smartCastSlot(slot), registry: registry, home: home, launcher: first, jellyfin: other)
     }
-    #expect(slotOnly(plain.slot, addressed) == .home)
+    #expect(slotOnly(plain.slot, addressed) == .bootHome)
     #expect(try slotOnly(app(nil, id: "different").slot, addressed) == .unknown)
     #expect(slotOnly(plain.slot, nil) == .unknown)
 }
@@ -164,4 +164,14 @@ import HafaTVOperator
         let status = Report(screen: .unreachable, mode: mode, listening: false)
         #expect(status.takeover(live: false, paused: false) == mode.rawValue)
     }
+}
+
+@Test func powerOnHomeNeverCountsAsALaunchAndKeepsTheWakeEdge() {
+    var watcher = Watcher()
+    #expect(watcher.shouldLaunch(.off, at: 0, paused: false) == false)
+    for t in stride(from: 8.0, through: 40, by: 2) {
+        #expect(watcher.shouldLaunch(.bootHome, at: t, paused: false) == false)
+    }
+    // After the daemon reopens recorded Home, the wake edge still skips dwell.
+    #expect(watcher.shouldLaunch(.home, at: 42, paused: false) == true)
 }

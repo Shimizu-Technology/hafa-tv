@@ -3,6 +3,10 @@ import HafaTVPairing
 
 enum Screen: String, Codable {
     case off, otherInput, home, native, launcher, jellyfin, web, unknown, unreachable
+    /// Vizio Home in its power-on state: the recorded Home slot with a different
+    /// MESSAGE. The TV accepts launches here without switching, so the daemon
+    /// reopens the recorded Home first and never counts this as a launch attempt.
+    case bootHome
     // A generic Conjure reading could also be Jellyfin or another page.
     var canMatchLauncher: Bool { self == .launcher }
 
@@ -35,7 +39,7 @@ struct Watcher {
             since = nil
             switch screen {
             case .off: waking = true; activated()
-            case .unknown, .unreachable: break
+            case .unknown, .unreachable, .bootHome: break
             case .web, .launcher: waking = false
             default: waking = false; activated()
             }
@@ -90,9 +94,10 @@ func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: 
             return id.message == nil ? .web : .unknown
         }
         if registry.mappings.values.contains(where: { $0.readback.contains(id) }) { return .native }
-        return isHome(id.slot, home) ? .home : .unknown
+        guard isHome(id.slot, home) else { return .unknown }
+        return id.message == home?.message ? .home : .bootHome
     case .smartCastSlot(let slot):
-        return isHome(slot, home) ? .home : .unknown
+        return isHome(slot, home) ? .bootHome : .unknown
     default: return .unknown
     }
 }
@@ -100,7 +105,8 @@ func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: 
 /// Vizio Home reports one slot with different MESSAGE values: a local page
 /// address after the Home key and a bundle descriptor after power-on (seen on
 /// a V655-G9). Recording validates that the Home slot is used by no launcher
-/// runtime or favorite, so the slot alone identifies Home.
+/// runtime or favorite, so the slot alone identifies Home; the MESSAGE only
+/// tells the power-on state apart.
 private func isHome(_ slot: VizioAppIdentifier.Slot, _ home: VizioAppIdentifier?) -> Bool {
     guard let home else { return false }
     return slot == home.slot

@@ -347,7 +347,9 @@ Remove the temporary PIN file afterward. Never put digits on the command line.
    The watcher matches Home by app ID and namespace only. On the V655-G9,
    Vizio Home reports a local page address after the Home key and a bundle
    descriptor after power-on, so the MESSAGE can't identify it. Recording
-   guarantees no launcher runtime or favorite shares that slot.
+   guarantees no launcher runtime or favorite shares that slot. In the
+   power-on state the TV accepts a launch without switching, so the daemon
+   first reopens the recorded Home (at most every 10 s), then takes over.
 3. Run the printed install and bootstrap commands as an administrator. For a
    foreground check before loading, run `"$home" run` and stop with Ctrl-C.
    The daemon, recorder and pairing command share an exclusive lock.

@@ -163,6 +163,7 @@ final class Daemon {
         var opening: TimeInterval?
         let startup = now
         var checkEscape: TimeInterval?
+        var nextNormalize: TimeInterval = 0
         func send(_ action: OperatorAction, _ revision: Int) throws {
             guard child.send(action.line(revision: revision)) else { throw HomeError.child }
         }
@@ -226,8 +227,9 @@ final class Daemon {
                 let paused = try config.paused()
                 try publish(screen, paused ? .paused : .watching, listening: true)
                 lastMessage = ""
-                if let until = checkEscape, screen == .home || now >= until {
-                    log(screen == .home ? "Vizio Home observed." : "Vizio Home unconfirmed.")
+                let onHome = screen == .home || screen == .bootHome
+                if let until = checkEscape, onHome || now >= until {
+                    log(onHome ? "Vizio Home observed." : "Vizio Home unconfirmed.")
                     checkEscape = nil
                 }
                 // Never let a read started in a previous revision verify a
@@ -243,6 +245,14 @@ final class Daemon {
                 } else {
                     let ready = feed.escape != nil || [.idle, .active, .pageEnded, .ended, .acknowledged,
                         .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(event?.state)
+                    // Power-on Home ignores launches. Reopen the recorded Home (as the
+                    // Home key would), then the next poll sees Home and takes over.
+                    if screen == .bootHome, !paused, ready, opening == nil, now >= nextNormalize {
+                        nextNormalize = now + 10
+                        log("Vizio Home in power-on state. Reopening it before Hafa TV.")
+                        try checkDispatch(await tv.coordinator.openRecordedHome(on: tv.target,
+                            window: .init(deadline: .now + .seconds(4))))
+                    }
                     if watcher.shouldLaunch(screen, at: now, paused: paused || !ready || opening != nil) {
                         opening = now
                         try send(started ? .relaunch : .start, revision)
