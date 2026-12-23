@@ -15,14 +15,15 @@ export async function listenAdmin(path, command, report) {
       if (bytes.length + chunk.length > 1024) socket.destroy()
       else bytes = Buffer.concat([bytes, chunk])
     })
-    socket.on('end', () => {
+    socket.on('end', async () => {
+      socket.setTimeout(0)
       let result
       try {
         let input
         try { input = JSON.parse(bytes.toString('utf8')) } catch {
           throw new ControlError(400, 'invalid-command')
         }
-        result = { data: command(input) }
+        result = { data: await command(input) }
       } catch (error) {
         if (!(error instanceof ControlError)) report('controlCommandFailed')
         result = { error: error instanceof ControlError ? error.message : 'try-again' }
@@ -47,7 +48,7 @@ export async function listenAdmin(path, command, report) {
 
 export async function adminCommand(path, args) {
   const socket = createConnection(path)
-  socket.setTimeout(5_000, () => socket.destroy(Error('command-timeout')))
+  if (args[0] !== 'import') socket.setTimeout(5_000, () => socket.destroy(Error('command-timeout')))
   try {
     await once(socket, 'connect')
     socket.end(JSON.stringify(args))

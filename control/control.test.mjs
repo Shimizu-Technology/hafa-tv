@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { createConnection } from 'node:net'
 import { connect as connectTLS } from 'node:tls'
@@ -15,6 +16,11 @@ import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
+import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
+import { syntheticJpeg, syntheticPhotoId } from '../published.fixture.mjs'
+import { photoStore } from './photos.mjs'
+import { isJpeg } from '../photos.mjs'
+import { preparedJpeg } from './photo-files.mjs'
 
 const day = 86_400_000
 const idMissing = '00000000-0000-0000-0000-000000000000'
@@ -90,7 +96,7 @@ function configuration(overrides = {}) {
 async function fixture(t, options = {}) {
   let time = Date.now()
   const reports = []
-  const configs = configuration(options.config)
+  const configs = options.photos ? photoConfiguration(options.config) : configuration(options.config)
   const settings = { now: () => time, report: event => reports.push(event), ...options.settings }
   const control = await startControl(configs, settings)
   t.after(() => control.close())
@@ -137,7 +143,7 @@ async function fixture(t, options = {}) {
 }
 
 test('every HTTP route across anonymous, waiting, declined, removed, member and owner states', async t => {
-  const f = await fixture(t)
+  const f = await fixture(t, { photos: true })
   const owner = await f.firstOwner()
   const member = await f.addDevice(owner)
   const removed = await f.addDevice(owner)
@@ -160,6 +166,12 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/session': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/api/join-cookie': { method: 'POST', body: {}, status: [200, 200, 200, 200, 409, 409] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, status: [409, 200, 409, 409, 409, 409] },
+    '/api/photos': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
+    '/api/photos/:id/thumb': { method: 'GET', status: [403, 403, 403, 403, 404, 404] },
+    '/api/photos/:id/full': { method: 'GET', status: [403, 403, 403, 403, 404, 404] },
+    '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/devices': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
     '/api/invites': { method: 'POST', body: { role: 'member' }, status: [403, 403, 403, 403, 403, 200] },
     '/api/invites/cancel': { method: 'POST', body: { id: idMissing }, status: [403, 403, 403, 403, 403, 404] },
@@ -173,7 +185,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     for (const [path, route] of controlRoutes) {
       const { method, body, status } = checks[path]
       assert.equal(route.method, method, path)
-      const reply = await f.http(path, { cookie, method, body })
+      const reply = await f.http(path.replace(':id', syntheticPhotoId(0)), { cookie, method, body })
       assert.equal(reply.status, status[index], `${method} ${path}: ${index}`)
       if (!path.startsWith('/api/')) assert.doesNotMatch(reply.text, /Test owner|Test tablet/)
       if (reply.status === 403) assert.deepEqual(reply.data, { error: 'access-denied' })
@@ -1478,4 +1490,585 @@ test('TLS reload replaces a valid pair and retains it when an invalid pair is in
   await install(join(next, 'cert.pem'), join(dir, 'key.pem'), 'controlTLSRetained')
   assert.equal(await fingerprint(), original)
   assert.equal((await f.http('/')).status, 200)
+})
+
+function photoConfiguration(overrides) {
+  const config = configuration(overrides)
+  const fixtureRoot = realpathSync(root)
+  config.publishedDir = join(fixtureRoot, 'published-' + fixtureIndex)
+  config.statusDir = join(fixtureRoot, 'status-' + fixtureIndex)
+  for (const dir of [config.publishedDir, config.statusDir]) {
+    mkdirSync(dir)
+    chmodSync(dir, 0o750)
+  }
+  config.sharedGid = process.getegid()
+  config.statusUid = process.geteuid()
+  return config
+}
+
+function cleanJpeg(number = 0) {
+  const original = syntheticJpeg()
+  const sof = original.indexOf(Buffer.from([0xff, 0xc0]))
+  const jpeg = Buffer.concat([original.subarray(0, 20), original.subarray(sof)])
+  const qt = jpeg.indexOf(Buffer.from([0xff, 0xdb]))
+  jpeg[qt + 5] = 1 + (number % 255)
+  jpeg[qt + 6] = 1 + Math.floor(number / 255)
+  assert.ok(preparedJpeg(jpeg))
+  return jpeg
+}
+
+function published(config) {
+  return parseManifest(readFileSync(join(config.publishedDir, 'manifest.json')))
+}
+
+function readRows(config) {
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try { return db.prepare('SELECT id, state, version FROM photos ORDER BY added DESC, id DESC').all() }
+  finally { db.close() }
+}
+
+const photoURL = (id, action) => '/api/photos/' + id + '/' + action
+function change(f, actor, photo, action) {
+  return f.post(photoURL(photo.id, action), { version: photo.version }, actor.browser)
+}
+
+async function seedPhotos(config, { count, hidden = 0, waiting = 0, skipped = 0, owner, member, now }) {
+  const initial = await startControl({ ...config, private: true }, { now })
+  await initial.close()
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try {
+    const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, NULL, ?)')
+    const states = [...Array(count).fill('shown'), ...Array(hidden).fill('hidden'),
+      ...Array(waiting).fill('waiting'), ...Array(skipped).fill('skipped')]
+    const directory = join(config.state, 'photos')
+    const rows = states.map((state, index) => {
+      const id = syntheticPhotoId(index + 1)
+      add.run(id, state, 'fixture', hash(id), index, index)
+      const bytes = cleanJpeg(index)
+      for (const suffix of ['.jpg', '.thumb.jpg']) writeFileSync(join(directory, id + suffix), bytes, { mode: 0o600 })
+      return { id, state, version: 1 }
+    })
+    for (const [fixture, role] of [[owner, 'owner'], [member, 'member']]) {
+      if (!fixture) continue
+      db.prepare("INSERT INTO devices VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
+        .run(fixture.id, role, hash(fixture.browser.slice('__Host-hafa='.length)), Date.now(), Date.now())
+    }
+    return rows
+  } finally { db.close() }
+}
+
+const photoActor = () => ({ id: randomUUID(), browser: '__Host-hafa=' + token() })
+
+test('hide publishes immediately, stale changes return current state, and deletion removes both files', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner, member })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const original = published(config)
+  const hidden = await change(f, owner, photo, 'hide')
+  assert.equal(hidden.status, 200)
+  assert.equal(hidden.data.state, 'hidden')
+  assert.deepEqual(published(config).photos, [])
+  assert.notEqual(published(config).setId, original.setId)
+  assert.equal(existsSync(join(config.publishedDir, 'photos', photo.id + '.jpg')), false)
+  assert.equal((await f.http(photoURL(photo.id, 'full'), { cookie: member.browser })).status, 404)
+  assert.equal((await f.http(photoURL(photo.id, 'thumb'), { cookie: owner.browser })).status, 200)
+  const stale = await change(f, owner, photo, 'delete')
+  assert.equal(stale.status, 409)
+  assert.deepEqual(stale.data, { current: hidden.data, error: 'photo-changed' })
+  const restored = await change(f, owner, hidden.data, 'restore')
+  assert.equal(restored.status, 200)
+  assert.deepEqual(published(config).photos, [photo.id])
+  const deleted = await change(f, owner, restored.data, 'delete')
+  assert.equal(deleted.status, 200)
+  assert.deepEqual(published(config).photos, [])
+  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  await control.close()
+  assert.deepEqual(readRows(config), [])
+})
+
+test('member lists and image responses conceal every off-limits photo state', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [kept, removed, hidden, waiting, skipped] = await seedPhotos(config, {
+    count: 2, hidden: 1, waiting: 1, skipped: 1, owner, member
+  })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const cookie = member.browser
+  assert.equal((await change(f, owner, removed, 'delete')).status, 200)
+  assert.deepEqual((await f.http('/api/photos', { cookie })).data, {
+    shown: [{ ...kept, inRotation: true, onTV: false }]
+  })
+  const unknown = syntheticPhotoId(0)
+  for (const kind of ['thumb', 'full']) {
+    const allowed = await f.http(photoURL(kept.id, kind), { cookie })
+    assert.equal(allowed.status, 200)
+    assert.equal(allowed.headers['content-type'], 'image/jpeg')
+    assert.equal(allowed.headers['cache-control'], 'no-store')
+    const absent = await f.http(photoURL(unknown, kind), { cookie })
+    assert.equal(absent.status, 404)
+    for (const { id } of [hidden, waiting, skipped, removed]) {
+      const reply = await f.http(photoURL(id, kind), { cookie })
+      assert.equal(reply.status, absent.status)
+      assert.equal(reply.text, absent.text)
+      assert.equal(reply.headers['content-type'], absent.headers['content-type'])
+      assert.equal(reply.cookie, absent.cookie)
+    }
+  }
+  for (const action of ['hide', 'restore', 'delete']) {
+    const reply = await change(f, member, kept, action)
+    assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }])
+  }
+})
+
+test('in-flight list and image requests recheck photo state, role, and device access', async t => {
+  const config = photoConfiguration()
+  const actor = photoActor()
+  const member = photoActor()
+  const rows = await seedPhotos(config, { count: 3, hidden: 1, owner: actor, member })
+  let hold
+  const control = await startControl(config, {
+    async beforeReply(path) {
+      if (hold && hold.paths.has(path)) {
+        hold.arrived.emit(path)
+        await hold.release.promise
+      }
+    }
+  })
+  t.after(() => control.close())
+  function pause(paths) {
+    hold = { paths: new Set(paths), arrived: new EventEmitter(), release: Promise.withResolvers() }
+    const arrived = Promise.all(paths.map(path => once(hold.arrived, path)))
+    return { arrived, release: () => { hold.release.resolve(); hold = null } }
+  }
+  const f = client(control)
+  const paths = ['/api/photos', photoURL(rows[0].id, 'thumb'), photoURL(rows[0].id, 'full')]
+  const paused = pause(paths)
+  const requests = paths.map(path => f.http(path, { cookie: member.browser }))
+  await paused.arrived
+  assert.equal((await change(f, actor, rows[0], 'hide')).status, 200)
+  paused.release()
+  const [list, thumb, full] = await Promise.all(requests)
+  assert.ok(list.data.shown.every(photo => photo.id !== rows[0].id))
+  for (const reply of [thumb, full]) assert.deepEqual([reply.status, reply.data], [404, { error: 'not-found' }])
+
+  const memberPaths = [photoURL(rows[1].id, 'thumb'), photoURL(rows[2].id, 'full')]
+  const removal = pause(memberPaths)
+  const removed = memberPaths.map(path => f.http(path, { cookie: member.browser }))
+  await removal.arrived
+  const revoked = await f.post('/api/devices/remove', { id: member.id }, actor.browser)
+  removal.release()
+  assert.equal(revoked.status, 200)
+  for (const reply of await Promise.all(removed)) assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }])
+
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  deviceStore(db, Date.now)
+  const photos = photoStore(db, config, Date.now, () => {})
+  db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, NULL, ?)').run(rows[3].id, 'hidden', 'fixture', '', 1, 1)
+  let role = 'owner'
+  const roleTest = await standalone(t, {
+    routes: controlRoutes,
+    store: {
+      identity: () => ({ id: actor.id, state: 'active', role, last_seen: Date.now() }),
+      listPhotos: photos.listPhotos, visiblePhoto: photos.visiblePhoto, photoBytes: photos.photoBytes
+    },
+    beforeReply() { role = 'member' }
+  })
+  for (const kind of ['thumb', 'full']) {
+    role = 'owner'
+    const reply = await roleTest.http(photoURL(rows[3].id, kind))
+    assert.deepEqual([reply.status, reply.data], [404, { error: 'not-found' }])
+  }
+  role = 'owner'
+  assert.deepEqual((await roleTest.http('/api/photos')).data, { shown: [] })
+})
+
+test('private import converts every input, deduplicates both ways, remembers deletes and refuses metadata', async t => {
+  const config = photoConfiguration({ private: true })
+  const owner = photoActor()
+  await seedPhotos(config, { count: 0, owner })
+  const staging = mkdtempSync(join(root, 'staging-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const expected = join(staging, 'expected.txt')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(expected, 'a.jpg\nmissing.jpg\n')
+  function file(dir, name, bytes = syntheticJpeg(name)) { writeFileSync(join(dir, name), bytes) }
+  file(hidden, 'a.jpg')
+  file(shown, 'a.jpg')
+  file(shown, 'same-prepared.jpg')
+  file(shown, 'b.jpg', cleanJpeg(82))
+  file(shown, 'gps.jpg')
+  file(shown, 'comment.jpg')
+  const requested = []
+  const settings = {
+    async convertPhoto(path) {
+      const name = path.split('/').at(-1)
+      requested.push(name)
+      // The two a.jpg inputs share a source digest but convert to distinct bytes.
+      // same-prepared.jpg has a distinct source and shares the hidden rendition.
+      let jpeg = cleanJpeg(name === 'b.jpg' ? 2 : name === 'a.jpg' && path.startsWith(shown + '/') ? 3 : 1)
+      if (name === 'gps.jpg') {
+        const gpsExif = Buffer.from('ffe100244578696600004d4d002a00000008000188250004000000010000001a000000000000', 'hex')
+        jpeg = Buffer.concat([jpeg.subarray(0, 2), gpsExif, jpeg.subarray(2)])
+      }
+      let thumbnail = cleanJpeg(9)
+      if (name === 'comment.jpg') {
+        thumbnail = Buffer.concat([thumbnail.subarray(0, 2), Buffer.from('fffe00036d', 'hex'), thumbnail.subarray(2)])
+      }
+      assert.ok(isJpeg(jpeg) && isJpeg(thumbnail))
+      return { jpeg, thumbnail }
+    }
+  }
+  const args = ['import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected]
+  const privateControl = await startControl(config, settings)
+  t.after(() => privateControl.close())
+  assert.equal(privateControl.port, null)
+  const imported = (await adminCommand(privateControl.socket, args)).data
+  assert.equal(imported.hidden.added, 1)
+  assert.equal(imported.shown.added, 1)
+  assert.deepEqual(imported.shown.failed.map(row => row.name), ['comment.jpg', 'gps.jpg'])
+  assert.deepEqual(imported.missingHidden, ['missing.jpg'])
+  assert.deepEqual(imported.keptHidden, ['a.jpg', 'same-prepared.jpg'])
+  assert.deepEqual(requested, ['a.jpg', 'a.jpg', 'b.jpg', 'comment.jpg', 'gps.jpg', 'same-prepared.jpg'])
+  const rerun = (await adminCommand(privateControl.socket, args)).data
+  assert.equal(rerun.hidden.added + rerun.shown.added, 0)
+  assert.equal(requested.length, 12)
+  const { exitCode, result } = await new Promise((resolve, reject) => {
+    execFile(process.execPath, ['control/cli.mjs', ...args], { env: { ...process.env, HAFA_CONTROL_STATE: config.state } },
+      (error, stdout) => {
+        try { resolve({ exitCode: error?.code ?? 0, result: JSON.parse(stdout) }) } catch (failure) { reject(failure) }
+      })
+  })
+  assert.equal(exitCode, 1)
+  assert.equal(result.shown.failed.length, 2)
+  await privateControl.close()
+
+  const rows = readRows(config)
+  const web = await startControl({ ...config, private: false }, settings)
+  t.after(() => web.close())
+  const f = client(web)
+  assert.equal((await change(f, owner, rows.find(row => row.state === 'shown'), 'delete')).status, 200)
+  const restored = await change(f, owner, rows.find(row => row.state === 'hidden'), 'restore')
+  assert.equal(restored.status, 200)
+  const after = (await adminCommand(web.socket, args)).data
+  assert.equal(after.hidden.added + after.shown.added, 0)
+  assert.equal(after.shown.duplicate, 3)
+  assert.deepEqual(after.shown.failed.map(row => row.name), ['comment.jpg', 'gps.jpg'])
+  assert.deepEqual(published(config).photos, [restored.data.id])
+  await web.close()
+
+  const missingConverter = await startControl(config)
+  t.after(() => missingConverter.close())
+  const refused = (await adminCommand(missingConverter.socket, args)).data
+  assert.equal(refused.shown.failed.length, 5)
+  assert.ok(refused.shown.failed.every(photo => photo.reason === 'converter-unavailable'))
+})
+
+test('metadata checks reject valid JPEGs with EXIF, XMP, IPTC or a comment in either rendition', () => {
+  const jpeg = cleanJpeg()
+  for (const [marker, body] of [[0xe1, 'Exif\0\0'], [0xe1, 'http://ns.adobe.com/xap/1.0/\0'],
+    [0xed, 'Photoshop 3.0\0'], [0xfe, 'note']]) {
+    const length = Buffer.byteLength(body) + 2
+    const tagged = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, marker, 0, length]),
+      Buffer.from(body), jpeg.subarray(2)])
+    assert.ok(isJpeg(tagged))
+    assert.equal(preparedJpeg(tagged), false)
+  }
+})
+
+test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong-set TV status', async t => {
+  let time = Date.parse('2026-01-03T13:59:59Z')
+  const now = () => time
+  const owner = photoActor()
+  for (const count of [149, 150, 151, 240]) {
+    const config = photoConfiguration()
+    const rows = await seedPhotos(config, { count, owner, now })
+    const control = await startControl(config, { now })
+    try {
+      const f = client(control)
+      const request = () => f.http('/api/photos', { cookie: owner.browser })
+      const initial = published(config)
+      const newest = rows.slice().reverse()
+      const expected = day => count <= 150 ? newest.map(row => row.id) : [
+        ...newest.slice(0, 50).map(row => row.id),
+        ...newest.slice(50).map(row => ({
+          id: row.id, hash: createHash('sha256').update(day + row.id).digest('hex')
+        })).sort((a, b) => a.hash.localeCompare(b.hash)).slice(0, 100).map(row => row.id)
+      ]
+      assert.deepEqual(initial.photos, expected('2026-01-03'))
+      assert.equal((await request()).data.shown.filter(photo => photo.inRotation).length, Math.min(count, 150))
+      if (count !== 240) continue
+      const status = join(config.statusDir, 'now.json')
+      const [first, second] = initial.photos
+      const makeStatus = (updatedAt, setId = initial.setId, photos = [first, second]) =>
+        serializeNowStatus({ setId, photos, updatedAt })
+      async function marked(bytes) {
+        writeFileSync(status, bytes, { mode: 0o640 })
+        return (await request()).data.shown.filter(photo => photo.onTV).map(photo => photo.id)
+      }
+      assert.deepEqual(await marked(makeStatus(time)), [first, second])
+      assert.deepEqual(await marked(makeStatus(time - 15_000)), [])
+      assert.deepEqual(await marked(makeStatus(time + 1)), [])
+      assert.deepEqual(await marked(makeStatus(time, '0'.repeat(64))), [])
+      assert.deepEqual(await marked(makeStatus(time, initial.setId, [syntheticPhotoId(0)])), [])
+      assert.deepEqual(await marked(Buffer.from('{')), [])
+      await marked(makeStatus(time))
+      time += 1_000
+      for (let attempt = 0; attempt < 30 && published(config).setId === initial.setId; attempt++) await delay(50)
+      assert.deepEqual(published(config).photos, expected('2026-01-04'))
+      assert.notEqual(published(config).setId, initial.setId)
+      assert.deepEqual((await request()).data.shown.filter(photo => photo.onTV), [])
+    } finally { await control.close() }
+  }
+})
+
+async function crashServer(t, config, step, afterWrites) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { startControl } from './control/server.mjs'
+    const marker = Number(process.argv[2])
+    const writes = Number(process.argv[3])
+    let change = 0
+    const control = await startControl(JSON.parse(process.argv[1]), {
+      photoCheckpoint(step) {
+        if (step === 1) change++
+        if (change === writes && step === marker) process.kill(process.pid, 'SIGKILL')
+      }
+    })
+    process.stdout.write(JSON.stringify({ origin: control.origin, port: control.port }) + '\\n')
+  `, JSON.stringify(config), String(step), String(afterWrites)], {
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let errors = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk })
+  const exited = once(child, 'exit')
+  const closed = once(child, 'close')
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await exited
+  })
+  const ready = await Promise.race([
+    once(child.stdout, 'data').then(([data]) => JSON.parse(data)),
+    closed.then(result => { throw Error('Test server exited early: ' + result + '\n' + errors) })
+  ])
+  return { ...client(ready), exited }
+}
+
+test('SIGKILL at each publish step preserves committed hides and keeps uncommitted restores off the TV',
+  { timeout: 60_000 }, async t => {
+    const owner = photoActor()
+    for (const scenario of ['hide', 'restore', 'backfill']) {
+      const baseline = photoConfiguration()
+      const rows = await seedPhotos(baseline, { count: scenario === 'backfill' ? 152 : 1, hidden: 1, owner })
+      const control = await startControl(baseline)
+      await control.close()
+      const original = published(baseline).photos
+      const primary = rows.find(row => row.id === original[0])
+      for (let step = 1; step <= 5; step++) {
+        await t.test(scenario + ' at step ' + step, async t => {
+          const config = photoConfiguration()
+          cpSync(baseline.state, config.state, { recursive: true, preserveTimestamps: true })
+          cpSync(baseline.publishedDir, config.publishedDir, { recursive: true, preserveTimestamps: true })
+          chmodSync(config.state, 0o700)
+          chmodSync(join(config.state, 'photos'), 0o700)
+          chmodSync(join(config.publishedDir, 'photos'), 0o750)
+          const f = await crashServer(t, config, step, scenario === 'backfill' ? 2 : 1)
+          let target = scenario === 'restore' ? rows.at(-1) : primary
+          if (scenario === 'backfill') {
+            assert.equal((await change(f, owner, primary, 'hide')).status, 200)
+            const first = published(config)
+            assert.equal(first.photos.length, 150)
+            assert.ok(!first.photos.includes(primary.id))
+            target = rows.find(row => first.photos.includes(row.id) && !original.includes(row.id))
+            assert.ok(target)
+          }
+          const action = scenario === 'restore' ? 'restore' : 'hide'
+          // At steps before the reply, the TLS request ends without a response.
+          await assert.rejects(change(f, owner, target, action))
+          assert.deepEqual(await f.exited, [null, 'SIGKILL'])
+          const committed = step >= 3
+          const disk = published(config)
+          assert.equal(disk.photos.includes(target.id),
+            scenario === 'restore' ? step >= 4 : step < 2)
+          if (scenario === 'backfill') assert.ok(!disk.photos.includes(primary.id))
+          const stored = readRows(config).find(row => row.id === target.id)
+          assert.equal(stored.state, scenario === 'restore'
+            ? committed ? 'shown' : 'hidden'
+            : committed ? 'hidden' : 'shown')
+
+          const resumed = await startControl(config)
+          try {
+            const healed = published(config)
+            assert.equal(healed.photos.includes(target.id),
+              scenario === 'restore' ? committed : !committed)
+            if (scenario === 'backfill') {
+              assert.ok(!healed.photos.includes(primary.id))
+              assert.equal(healed.photos.length, 150)
+            }
+            assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(),
+              healed.photos.map(id => id + '.jpg').sort())
+          } finally { await resumed.close() }
+        })
+      }
+    }
+  })
+
+test('the manifest revision advances after restart with the wall clock held back', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  let now = Date.parse('2026-01-03T12:00:00Z')
+  const settings = { now: () => now }
+  const [photo] = await seedPhotos(config, { count: 1, owner, ...settings })
+  const first = await startControl(config, settings)
+  const initial = published(config)
+  await first.close()
+  now -= 60_000
+  const restarted = await startControl(config, settings)
+  t.after(() => restarted.close())
+  const hidden = await change(client(restarted), owner, photo, 'hide')
+  assert.equal(hidden.status, 200)
+  assert.equal(published(config).revision, initial.revision + 1)
+  assert.notEqual(published(config).setId, initial.setId)
+})
+
+test('failure at the post-rename folder sync reconciles before replying and never commits that hide', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner })
+  const failed = Promise.withResolvers()
+  let inject = false
+  const control = await startControl(config, {
+    photoCheckpoint(step) {
+      if (inject && step === 'manifest-renamed') {
+        inject = false
+        failed.resolve()
+        throw Error('test directory sync failure')
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  inject = true
+  const hide = change(f, owner, photo, 'hide')
+  await failed.promise
+  assert.deepEqual(published(config).photos, [])
+  const pending = await f.http('/api/photos', { cookie: owner.browser })
+  assert.deepEqual([pending.status, pending.data], [503, { error: 'photo-checking' }])
+  const result = await hide
+  assert.deepEqual([result.status, result.data], [503, { error: 'photo-checking' }])
+  assert.deepEqual(published(config).photos, [photo.id])
+  assert.deepEqual((await f.http('/api/photos', { cookie: owner.browser })).data.shown,
+    [{ ...photo, inRotation: true, onTV: false }])
+  assert.equal((await change(f, owner, photo, 'hide')).status, 200)
+  assert.deepEqual(published(config).photos, [])
+})
+
+test('a failure before the rename rolls back, and an addition failure retries from committed rows', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner })
+  let failAt
+  const control = await startControl(config, {
+    photoCheckpoint(step) {
+      if (step === failAt) {
+        failAt = undefined
+        throw Error('test publish failure')
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  failAt = 1
+  const failed = await change(f, owner, photo, 'hide')
+  assert.deepEqual([failed.status, failed.data], [503, { error: 'photo-change-failed' }])
+  assert.deepEqual(published(config).photos, [photo.id])
+  const hidden = await change(f, owner, photo, 'hide')
+  assert.equal(hidden.status, 200)
+  failAt = 'manifest-renamed'
+  const restored = await change(f, owner, hidden.data, 'restore')
+  assert.equal(restored.status, 200)
+  assert.equal(restored.data.version, 3)
+  assert.deepEqual(published(config).photos, [photo.id])
+})
+
+test('pipelined photo bytes are checked after the prior response gives up the socket', { timeout: 5000 }, async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner, member })
+  const first = Promise.withResolvers()
+  const queued = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const path = photoURL(photo.id, 'full')
+  const control = await startControl(config, {
+    beforeReply(url) {
+      if (url === '/api/session') {
+        first.resolve()
+        return release.promise
+      }
+      if (url === path) queued.resolve()
+    }
+  })
+  t.after(() => control.close())
+  const socket = connectTLS({ host: '127.0.0.1', port: control.port, rejectUnauthorized: false })
+  t.after(() => socket.destroy())
+  await once(socket, 'secureConnect')
+  const request = (url, connection) => [
+    'GET ' + url + ' HTTP/1.1', 'Host: ' + new URL(control.origin).host,
+    'Cookie: ' + member.browser, 'Connection: ' + connection, '', ''
+  ].join('\r\n')
+  const reply = (async () => {
+    const chunks = []
+    for await (const bytes of socket) chunks.push(bytes)
+    return Buffer.concat(chunks).toString()
+  })()
+  socket.write(request('/api/session', 'keep-alive') + request(path, 'close'))
+  await Promise.all([first.promise, queued.promise])
+  const hide = await change(client(control), owner, photo, 'hide')
+  release.resolve()
+  assert.equal(hide.status, 200)
+  assert.match(await reply, /HTTP\/1\.1 404 Not Found/)
+  assert.doesNotMatch(await reply, /image\/jpeg/)
+})
+
+test('a delayed hide reply cannot confirm a photo that another owner already restored', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner })
+  const paused = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const control = await startControl(config, {
+    beforeReply(path) {
+      if (path !== photoURL(photo.id, 'hide')) return
+      paused.resolve()
+      return release.promise
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+  const second = await f.post('/api/invites', { role: 'owner' }, owner.browser)
+  const joinCookie = (await f.post('/api/join-cookie', {})).cookie
+  const join = await f.post('/api/join', { secret: second.data.secret, name: 'Second owner' }, joinCookie)
+  const roster = await f.http('/api/devices', { cookie: owner.browser })
+  const waiting = roster.data.waiting.find(item => item.code === join.data.code)
+  assert.equal((await f.post('/api/joins/confirm', {
+    id: waiting.id, code: waiting.code, name: waiting.name
+  }, owner.browser)).status, 200)
+  const hide = change(f, owner, photo, 'hide')
+  await paused.promise
+  const visible = (await f.http('/api/photos', { cookie: joinCookie })).data
+  const restore = await change(f, { browser: joinCookie }, visible.hidden[0], 'restore')
+  release.resolve()
+  assert.equal(restore.status, 200)
+  assert.deepEqual(published(config).photos, [photo.id])
+  const reply = await hide
+  assert.deepEqual([reply.status, reply.data], [409, { current: restore.data, error: 'photo-changed' }])
 })

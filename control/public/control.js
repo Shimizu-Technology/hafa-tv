@@ -3,6 +3,7 @@ const nav = document.querySelector('nav')
 const dialog = document.querySelector('dialog')
 const notice = document.querySelector('#notice')
 const draftPrefix = 'hafa-control:'
+if (location.pathname === '/') history.scrollRestoration = 'manual'
 let viewer
 let poll
 let toast
@@ -10,6 +11,7 @@ let inviteLink
 let screenGeneration = 0
 let refreshSequence = 0
 let devicesView
+let photosView
 let discardDialogDraft
 let dialogOpener
 
@@ -91,7 +93,7 @@ async function api(path, data) {
   const reply = await fetch(path, options)
   if (reply.status === 204) return {}
   const value = await reply.json()
-  if (!reply.ok) throw Error(value.error)
+  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
   return value
 }
 
@@ -279,9 +281,288 @@ function renderNav() {
 
 function photos() {
   const heading = node('h1', 'Photos')
-  main.replaceChildren(panel(heading,
-    node('p', 'Photo controls are coming soon. You can bookmark this page to return on this device.')))
+  const refreshButton = button('Refresh', () => void refreshPhotos(view))
+  const loading = node('p', 'Loading photos…')
+  loading.role = 'status'
+  const recovery = node('div', '', 'photo-recovery stack')
+  const feedback = node('p', '', 'photo-message')
+  feedback.role = 'status'
+  const undoSlot = node('div', '', 'photo-undo')
+  const tabs = node('div', '', 'actions photo-tabs')
+  const grid = node('div', '', 'photo-grid')
+  const count = node('p', '', 'photo-count')
+  const collection = box(count, grid)
+  const full = node('section', '', 'photo-full stack')
+  const key = 'photos:' + viewer.id + ':'
+  const view = {
+    heading, refreshButton, loading, recovery, feedback, undoSlot, tabs, grid, count, collection, full, key,
+    filter: viewer.role === 'owner' && readDraft(key + 'filter') === 'hidden' ? 'hidden' : 'shown',
+    position: Number(readDraft(key + 'scroll')) || 0, sequence: 0
+  }
+  photosView = view
+  collection.hidden = full.hidden = true
+  const header = node('div', '', 'heading')
+  header.append(heading, refreshButton)
+  main.replaceChildren(header, tabs, feedback, undoSlot, loading, recovery, collection, full)
   enterScreen(heading)
+  void refreshPhotos(view)
+  poll = setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshPhotos(view, true)
+  }, 3000)
+}
+
+function photoMessage(view, text) {
+  view.feedback.textContent = text
+}
+
+function photoFragment() {
+  return /^#photo=([0-9a-f]{32})$/.exec(location.hash)?.[1]
+}
+
+function showPhoto(view, photo) {
+  savePhotoPosition(view)
+  history.pushState({ photo: photo.id }, '', '#photo=' + photo.id)
+  renderPhotos(view, true)
+}
+
+function backToPhotos(view) {
+  if (!photoFragment()) return
+  if (history.state?.photo === photoFragment()) history.back()
+  else {
+    history.replaceState(null, '', location.pathname)
+    renderPhotos(view, true)
+  }
+}
+
+function savePhotoPosition(view) {
+  if (!view.collection.hidden) saveDraft(view.key + 'scroll', String(window.scrollY))
+}
+
+function filterPhotos(view, filter) {
+  view.filter = filter
+  saveDraft(view.key + 'filter', filter)
+  saveDraft(view.key + 'scroll', '0')
+  window.scrollTo(0, 0)
+  renderPhotos(view)
+}
+
+function imageFor(photo, thumbnail) {
+  const image = node('img')
+  image.alt = thumbnail ? '' : 'Photo'
+  image.decoding = 'async'
+  if (thumbnail) image.loading = 'lazy'
+  image.src = '/api/photos/' + photo.id + (thumbnail ? '/thumb' : '/full')
+  return image
+}
+
+function photoActions(view, photo) {
+  const actions = node('div', '', 'actions photo-actions')
+  const hidden = photo.state === 'hidden'
+  if (!view.data.hidden) return actions
+  actions.append(
+    rowButton('change:' + photo.id, hidden ? 'Restore' : 'Hide',
+      opener => void changePhoto(view, photo, hidden ? 'restore' : 'hide', opener)),
+    rowButton('delete:' + photo.id, 'Delete…', opener => confirmPhotoDelete(view, photo, opener), 'danger')
+  )
+  return actions
+}
+
+function confirmPhotoDelete(view, photo, opener) {
+  const heading = node('h2', 'Delete photo?')
+  heading.id = 'dialog-title'
+  const cancel = button('Cancel', dismissDialog)
+  const confirm = button('Delete photo', () => void changePhoto(view, photo, 'delete', confirm), 'danger')
+  const actions = node('div', '', 'actions')
+  actions.append(cancel, confirm)
+  dialogOpener = opener
+  discardDialogDraft = undefined
+  dialog.replaceChildren(box(heading, node('p', 'This permanently removes the photo from Hafa TV.'), actions))
+  dialog.showModal()
+  cancel.focus()
+}
+
+function offerUndo(view, photo) {
+  clearTimeout(view.undoTimer)
+  const until = performance.now() + 10_000
+  const undo = button('Undo', opener => {
+    if (performance.now() < until) void changePhoto(view, photo, 'restore', opener.currentTarget)
+  })
+  view.undoSlot.replaceChildren(undo)
+  view.undoTimer = setTimeout(() => view.undoSlot.replaceChildren(), 10_000)
+}
+
+async function changePhoto(view, photo, action, opener) {
+  if (view.changing || view !== photosView || !view.data?.hidden) return
+  view.changing = true
+  opener.disabled = true
+  const deleting = action === 'delete'
+  photoMessage(view, 'Not sure yet, checking…')
+  try {
+    const result = await api('/api/photos/' + photo.id + '/' + action, { version: photo.version })
+    if (view !== photosView) return
+    if (deleting && dialog.open) dialog.close()
+    if (action === 'hide') {
+      photoMessage(view, 'Photo hidden.')
+      offerUndo(view, result)
+    } else photoMessage(view, deleting ? 'Photo deleted.' : 'Photo restored.')
+    await refreshPhotos(view)
+    if (action === 'restore' && view.data?.shown.find(item => item.id === photo.id)?.inRotation === false) {
+      photoMessage(view, 'Photo restored. It isn’t in today’s rotation.')
+    }
+  } catch (error) {
+    if (view !== photosView) return
+    if (deleting && dialog.open) dialog.close()
+    if (error.status === 409) {
+      photoMessage(view, error.current?.state === 'hidden' ? 'Someone already hid this photo.' :
+        'Someone already changed this photo.')
+    } else if (error.message === 'not-found') photoMessage(view, 'This photo is no longer available.')
+    else if (error.message === 'photo-change-failed') {
+      photoMessage(view, { hide: 'Couldn’t hide it. Try again.', restore: 'Couldn’t restore it. Try again.',
+        delete: 'Couldn’t delete it. Try again.' }[action])
+    } else if (error.message !== 'access-denied') photoMessage(view, 'Not sure yet, checking…')
+    await refreshPhotos(view)
+    if (view === photosView && view.feedback.textContent === 'Not sure yet, checking…' && view.data) {
+      photoMessage(view, 'The change couldn’t be confirmed. The list shows the latest photos.')
+    }
+  } finally {
+    opener.disabled = false
+    view.changing = false
+  }
+}
+
+function renderPhotos(view, navigate = false) {
+  if (!view.data) return
+  const selected = photoFragment()
+  const { shown, hidden } = view.data
+  const photos = (view.filter === 'hidden' ? hidden : shown) ?? shown
+  const photo = photos.find(item => item.id === selected)
+  if (selected && !photo) history.replaceState(null, '', location.pathname)
+
+  view.tabs.hidden = !!photo || !hidden
+  if (hidden && !view.tabs.childElementCount) {
+    for (const [key, label] of [['shown', 'Shown'], ['hidden', 'Hidden']]) {
+      const tab = button(label, () => filterPhotos(view, key))
+      tab.dataset.filter = key
+      view.tabs.append(tab)
+    }
+  }
+  for (const tab of view.tabs.children) tab.setAttribute('aria-pressed', String(tab.dataset.filter === view.filter))
+
+  if (photo) {
+    view.collection.hidden = true
+    view.full.hidden = false
+    const signature = JSON.stringify([photo, !!hidden])
+    if (view.full.dataset.signature === signature) return
+    view.full.dataset.signature = signature
+    const back = button('Back to photos', () => backToPhotos(view))
+    const bar = node('div', '', 'heading photo-full-bar')
+    bar.append(back, photoActions(view, photo))
+    view.full.replaceChildren(bar, imageFor(photo, false),
+      node('p', photo.onTV ? 'On TV now' : photo.state === 'hidden' ? 'Hidden' :
+        photo.inRotation ? 'In today’s rotation' : 'Outside today’s rotation'))
+    if (navigate) {
+      window.scrollTo(0, 0)
+      back.focus()
+    }
+    return
+  }
+  const returning = !view.full.hidden || navigate
+  view.full.hidden = true
+  view.full.replaceChildren()
+  delete view.full.dataset.signature
+  view.collection.hidden = false
+  const rotation = shown.filter(item => item.inRotation).length
+  const count = shown.length === 1 ? '1 photo' : shown.length + ' photos'
+  view.count.textContent = view.filter === 'hidden' ? '' :
+    count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
+  const signature = JSON.stringify([view.filter, photos, !!hidden])
+  if (view.grid.dataset.signature !== signature) {
+    view.grid.dataset.signature = signature
+    const active = document.activeElement.dataset.control
+    view.grid.replaceChildren(...photos.map(photo => {
+      const entry = node('article', '', 'photo-tile')
+      const open = rowButton('open:' + photo.id, '', () => showPhoto(view, photo), 'photo-open')
+      open.setAttribute('aria-label', photo.onTV ? 'Open photo, on TV now' : 'Open photo')
+      open.prepend(imageFor(photo, true))
+      if (photo.onTV) open.append(node('span', 'On TV now', 'photo-live'))
+      else if (photo.state === 'shown' && !photo.inRotation) open.append(node('span', 'Outside rotation', 'photo-out'))
+      const actions = photoActions(view, photo)
+      entry.append(open)
+      if (actions.childElementCount) entry.append(actions)
+      return entry
+    }))
+    if (active && !dialog.open) {
+      const target = Array.from(view.grid.querySelectorAll('[data-control]')).find(el => el.dataset.control === active)
+      const fallback = target ?? view.refreshButton
+      fallback.focus({ preventScroll: true })
+    }
+    if (!photos.length) {
+      const empty = view.filter === 'hidden' ? 'No hidden photos.' : 'No photos are shown yet.'
+      const next = view.filter === 'hidden'
+        ? button('See shown photos', () => filterPhotos(view, 'shown'))
+        : hidden?.length ? button('See hidden photos', () => filterPhotos(view, 'hidden'))
+          : button('Check again', () => void refreshPhotos(view))
+      view.grid.append(panel(node('h2', empty), next))
+    }
+  }
+  if (returning || view.position !== null) {
+    window.scrollTo(0, view.position ?? (Number(readDraft(view.key + 'scroll')) || 0))
+    view.position = null
+    if (returning) view.heading.focus({ preventScroll: true })
+  }
+}
+
+async function refreshPhotos(view, automatic = false) {
+  if (view !== photosView || (automatic && view.refreshing)) return
+  const sequence = ++view.sequence
+  const current = () => view === photosView && view.sequence === sequence
+  view.refreshing = true
+  try {
+    const data = await api('/api/photos')
+    if (!current()) return
+    if (!data.hidden && viewer.role === 'owner') {
+      viewer.role = 'member'
+      renderNav()
+      clearOwnerDrafts()
+      view.filter = 'shown'
+      saveDraft(view.key + 'filter', null)
+      view.tabs.replaceChildren()
+      view.undoSlot.replaceChildren()
+      photoMessage(view, '')
+      if (dialog.open) dialog.close()
+    }
+    view.data = data
+    view.recovery.replaceChildren()
+    view.loading.hidden = true
+    renderPhotos(view)
+    if (!view.changing && view.feedback.textContent === 'Not sure yet, checking…') {
+      photoMessage(view, 'The change couldn’t be confirmed. The list shows the latest photos.')
+    }
+  } catch (error) {
+    if (!current()) return
+    view.data = null
+    view.collection.hidden = view.full.hidden = view.tabs.hidden = true
+    view.grid.replaceChildren()
+    view.full.replaceChildren()
+    delete view.grid.dataset.signature
+    delete view.full.dataset.signature
+    if (dialog.open) dialog.close()
+    if (error.message === 'access-denied') {
+      view.undoSlot.replaceChildren()
+      photoMessage(view, '')
+      await load()
+      return
+    }
+    const line = node('p', error.message === 'photo-checking' ? 'Not sure yet, checking…' :
+      'Couldn’t load photos.', 'inline-error')
+    line.role = 'status'
+    view.recovery.replaceChildren(line, button('Try again', () => void refreshPhotos(view)))
+  } finally {
+    if (current()) {
+      view.loading.hidden = true
+      view.refreshing = false
+    }
+  }
 }
 
 const roleName = role => role === 'owner' ? 'Owner' : 'Member'
@@ -413,6 +694,7 @@ function showDialog(opener, title, description, label, action, { field, explicit
 function closeDialog() {
   dialog.close()
   if (dialogOpener.isConnected) dialogOpener.focus()
+  else if (photosView) photosView.refreshButton.focus()
   else restoreControl(devicesView, dialogOpener.dataset.control)
 }
 
@@ -585,7 +867,7 @@ async function load(message) {
   const generation = ++screenGeneration
   const inviteSecret = location.pathname === '/join' ? location.hash.slice(1) : ''
   clearTimeout(poll)
-  devicesView = null
+  devicesView = photosView = null
   nav.hidden = true
   if (dialog.open) dialog.close()
   main.setAttribute('aria-busy', 'true')
@@ -629,11 +911,19 @@ async function load(message) {
 
 window.addEventListener('hashchange', () => {
   if (location.pathname === '/join') void load()
+  else if (photosView) renderPhotos(photosView, true)
+})
+window.addEventListener('visibilitychange', () => {
+  if (photosView && document.visibilityState === 'visible') void refreshPhotos(photosView, true)
 })
 window.addEventListener('pagehide', () => {
+  if (photosView) {
+    savePhotoPosition(photosView)
+    main.replaceChildren()
+  }
   ++screenGeneration
   clearTimeout(poll)
-  devicesView = null
+  devicesView = photosView = null
   main.hidden = true
   nav.hidden = true
   if (dialog.open) dialog.close()

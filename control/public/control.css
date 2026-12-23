@@ -82,3 +82,29 @@ dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); ba
 dialog::backdrop { background: #1020189c; }
 #notice:not(:empty):not(.sr-only) { width: fit-content; margin-top: 12px; background: var(--wash); color: var(--ink); padding: 10px 14px; border-radius: 9px; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.photo-tabs, .photo-count, .photo-recovery { margin-top: 14px; }
+.photo-tabs [aria-pressed="true"] { background: var(--wash); border-color: var(--accent); }
+.photo-message:empty, .photo-undo:empty, .photo-recovery:empty, .photo-count:empty { display: none; }
+.photo-message { margin-top: 12px; color: var(--ink); }
+.photo-undo { margin-top: 6px; }
+.photo-recovery { justify-items: start; }
+.photo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(10px, 2vw, 18px); }
+.photo-grid > .panel { grid-column: 1 / -1; justify-items: start; }
+.photo-tile { min-width: 0; }
+.photo-open { display: block; position: relative; width: 100%; padding: 0; aspect-ratio: 1; border-radius: 12px; background: var(--wash); }
+.photo-open img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.photo-live, .photo-out { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 5px 7px; border-radius: 6px; font-size: .75rem; background: var(--surface); }
+.photo-live { color: var(--on-accent); background: var(--accent); }
+.photo-actions { margin-top: 5px; gap: 4px; }
+.photo-actions button { border-color: transparent; background: transparent; padding-inline: 8px; }
+.photo-actions button:hover { border-color: var(--accent); }
+.photo-full { margin-top: 14px; }
+.photo-full-bar { align-items: center; }
+.photo-full img { display: block; width: 100%; height: min(66vh, 760px); object-fit: contain; background: var(--wash); border-radius: 12px; }
+@media (min-width: 640px) {
+  .photo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 1000px) {
+  .photo-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}

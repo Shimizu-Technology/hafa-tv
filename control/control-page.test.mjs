@@ -85,6 +85,7 @@ function page(path, respond) {
   body.append(nav, notice, main, dialog)
   const document = {
     body, visibilityState: 'visible',
+    addEventListener: (name, callback) => windowEvents.set(name, callback),
     get activeElement() { return focused?.isConnected ? focused : body },
     querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload })[selector],
     createElement: tag => new Element(tag)
@@ -100,7 +101,7 @@ function page(path, respond) {
   }
   runInNewContext(script, {
     document, location, history, navigator: {}, AbortSignal,
-    window: { addEventListener: (name, callback) => windowEvents.set(name, callback) },
+    window: { scrollTo() {}, addEventListener: (name, callback) => windowEvents.set(name, callback) },
     sessionStorage: {
       getItem: key => storage.get(key) ?? null,
       setItem: (key, value) => storage.set(key, value),

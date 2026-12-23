@@ -1,7 +1,9 @@
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { METHODS } from 'node:http'
 import { types } from 'node:util'
+import { PHOTO_ID } from '../published-manifest.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 
 const json = 'application/json'
@@ -9,6 +11,7 @@ const cookieName = '__Host-hafa'
 const participant = ['signed-out', 'waiting', 'declined', 'cancelled', 'expired', 'removed']
 const sessionRoles = [...participant, 'member', 'owner']
 const owner = ['owner']
+const photoReaders = ['member', 'owner']
 const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
@@ -40,6 +43,17 @@ function write(roles, handler) {
   return { method: 'POST', roles, body: jsonBody, type: json, handler }
 }
 
+const photoAccess = ({ id, identity, store }) => store.visiblePhoto(id, identity)
+const photoImage = thumbnail => ({
+  ...read(photoReaders, ({ id, store }) => store.photoBytes(id, thumbnail)),
+  type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess
+})
+const photoChange = action => ({
+  ...write(owner, ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
+  param: PHOTO_ID,
+  visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
+})
+
 const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
@@ -59,6 +73,12 @@ export const controlRoutes = new Map(Object.entries({
     return {}
   }),
   '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
+  '/api/photos': read(photoReaders, ({ identity, store }) => store.listPhotos(identity)),
+  '/api/photos/:id/thumb': photoImage(true),
+  '/api/photos/:id/full': photoImage(false),
+  '/api/photos/:id/hide': photoChange('hide'),
+  '/api/photos/:id/restore': photoChange('restore'),
+  '/api/photos/:id/delete': photoChange('delete'),
   '/api/devices': read(owner, ({ store }) => store.overview()),
   '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id)),
   '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
@@ -321,7 +341,7 @@ function runHandler(handler, context) {
 
 export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
-  routes = controlRoutes, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
+  routes = controlRoutes, photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
   const limits = rateLimits(now)
@@ -404,9 +424,21 @@ export function controlHTTP({
       }, budget.signal, sender))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
-      const result = req.method !== 'GET' ? mutate(req, route, session, data, id) : null
+      const photoRoute = req.url === '/api/photos' || req.url.startsWith('/api/photos/')
+      let result
+      if (req.method !== 'GET') {
+        if (photoRoute) {
+          if (!response.socket) await once(response, 'socket', { signal: budget.signal })
+          photoReady()
+        }
+        const mutation = mutate(req, route, session, data, id)
+        result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
+      }
 
       if (beforeReply) await budget.wait(beforeReply(req.url))
+      // A pipelined response can be queued behind another request on this connection.
+      // Wait until it owns the socket before checking access and reading private bytes.
+      if (photoRoute && !response.socket) await once(response, 'socket', { signal: budget.signal })
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       let identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
@@ -425,10 +457,13 @@ export function controlHTTP({
         identity = store.identity(session.hash)
         authorize(route, identity)
       }
+      if (photoRoute) photoReady()
       // Both reads and serialization are synchronous after this check.
       const context = { identity, session, store, data, id }
-      // A write checked this inside its transaction and may have deleted the item since.
-      if (id !== undefined && !result) checkVisibility(route, context)
+      // Photo writes also check that the result still describes the photo at reply time.
+      if (id !== undefined && (photoRoute || !result)) {
+        checkVisibility(route, { ...context, payload: result?.result })
+      }
       let payload = result ? result.result : runHandler(route.handler, context)
       if (req.url === '/api/join') payload = identity
       if (id === undefined) checkVisibility(route, { ...context, payload })
@@ -438,6 +473,7 @@ export function controlHTTP({
       response.setHeader('Content-Type', route.type)
       response.end(route.type === json ? JSON.stringify(payload) : payload)
     } catch (error) {
+      if (budget?.signal.aborted) error = budget.signal.reason
       if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
