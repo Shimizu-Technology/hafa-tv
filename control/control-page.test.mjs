@@ -772,7 +772,7 @@ test('waiting list disables Show until the photo loads for 700 ms, stays off on 
   await setImmediate()
   screen.button('Waiting (2)').fire('click')
 
-  const show1 = () => screen.buttonByKey('review:show')
+  const show1 = () => screen.main.querySelectorAll('[data-control]').find(el => el.dataset.control.startsWith('review:show:'))
   assert.equal(show1().disabled, true)
   show1().fire('click')
   assert.equal(f.writes.size, 0)
@@ -3133,4 +3133,213 @@ test('rework 2 (#5): Escape keydown is blocked while a dialog request is in flig
   releaseRemove()
   await setImmediate()
   assert.equal(f.screen.dialog.open, false)
+})
+
+test('final rework (#1): pointerdown guard blocks clicks that lift on a different button, allows redraws of same control+label, and blocks Hide->Undo', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const makeBtn = (key, label) => ({ dataset: key ? { control: key } : {}, textContent: label })
+  function press(downBtn, upBtn, { x = 100, y = 100, detail = 1 } = {}) {
+    if (downBtn !== undefined) {
+      p.event('pointerdown', { isPrimary: true, pointerType: 'touch', target: { closest: () => downBtn } })
+    }
+    let stopped = false
+    const stop = () => { stopped = true }
+    p.event('click', {
+      target: { closest: () => upBtn },
+      clientX: x, clientY: y, detail,
+      preventDefault: stop, stopImmediatePropagation: stop
+    })
+    return !stopped
+  }
+
+  // Finger goes down on photo 1's Remove, list redraws, finger lifts on photo 2's Remove -> blocked!
+  const rm1 = makeBtn('album-remove-photo:p1', 'Remove')
+  const rm2 = makeBtn('album-remove-photo:p2', 'Remove')
+  assert.equal(press(rm1, rm2), false, 'finger lifting on a different button after redraw must be ignored')
+
+  // Normal slow press where list redraws with a new element for the SAME action + item + label -> allowed!
+  p.advance(800)
+  const rm1Redrawn = makeBtn('album-remove-photo:p1', 'Remove')
+  assert.equal(press(rm1, rm1Redrawn), true, 'same data-control and label after redraw must still work')
+
+  // Fair second press within 700ms after a redraw recreated the SAME button -> allowed!
+  p.advance(200)
+  const rm1RedrawnAgain = makeBtn('album-remove-photo:p1', 'Remove')
+  assert.equal(press(rm1RedrawnAgain, rm1RedrawnAgain), true, 'redraw must not block a fair second press on the same button')
+
+  // Hide and Undo share data-control="change:p1" but have different labels -> Hide then Undo is blocked!
+  p.advance(800)
+  const hideBtn = makeBtn('change:p1', 'Hide')
+  const undoBtn = makeBtn('change:p1', 'Undo')
+  assert.equal(press(hideBtn, hideBtn), true)
+  p.advance(150)
+  assert.equal(press(undoBtn, undoBtn), false, 'Hide then Undo within 700ms must stay two different buttons')
+
+  // Finger goes down on Hide, redraw changes it to Undo before lift -> blocked!
+  p.advance(800)
+  assert.equal(press(hideBtn, undoBtn), false, 'pointerdown on Hide lifting on Undo must be blocked')
+
+  // Keyboard click (detail === 0) ignores pointerdown mismatch.
+  assert.equal(press(rm1, rm2, { detail: 0 }), true, 'keyboard click (detail 0) is never blocked')
+})
+
+test('final rework (#3): lost reply of a 250-photo picker save with Refresh during re-check recovers cleanly instead of sticking on Saving', async () => {
+  const a1 = albumId(1)
+  const photos = Array.from({ length: 250 }, (_, i) => albumPhoto(i + 1, 'shown', { albums: [] }))
+  let postCount = 0
+  let staleGetResolvers = []
+  let interceptReads = false
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Big' }],
+    photos,
+    onRequest(reqPath, data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/photos') {
+        postCount++
+        if (postCount === 1) {
+          for (const id of data.add) {
+            const p = h.photos.find(x => x.id === id)
+            if (p) p.albums = [a1]
+          }
+          return h.albumListPayload()
+        }
+        interceptReads = true
+        throw new TypeError('Load failed')
+      }
+      if (reqPath === '/api/photos' && interceptReads) {
+        const d = Promise.withResolvers()
+        staleGetResolvers.push({ resolve: () => d.resolve(h.photosPayload()) })
+        return d.promise
+      }
+    }
+  })
+  await setImmediate()
+
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  f.screen.buttonByKey('album-add-photos').fire('click')
+  for (let i = 0; i < 4; i++) {
+    const more = f.screen.buttonByKey('pick-show-more')
+    if (more) more.fire('click')
+  }
+  for (const p of photos) {
+    f.screen.buttonByKey('pick:' + p.id).fire('click')
+  }
+
+  f.screen.buttonByKey('pick-save').fire('click')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('pick-save').textContent, 'Saving…')
+  assert.equal(staleGetResolvers.length, 1)
+
+  f.screen.buttonByKey('albums-refresh').fire('click')
+  assert.equal(staleGetResolvers.length, 2)
+
+  interceptReads = false
+  staleGetResolvers[0].resolve()
+  await setImmediate()
+  staleGetResolvers[1].resolve()
+  await setImmediate()
+  await setImmediate()
+  await setImmediate()
+
+  assert.equal(f.screen.buttonByKey('pick-save').textContent, 'Save changes')
+  assert.equal(f.screen.buttonByKey('pick-save').disabled, false)
+  assert.equal(f.screen.buttonByKey('pick-cancel').disabled, false)
+  assert.match(f.screen.main.textContent, /Saved 200 of 250 changes/)
+
+  // Exhausting all stale retries still returns unconfirmed and clears pickBusy.
+  postCount = 1
+  staleGetResolvers = []
+  interceptReads = true
+  f.screen.buttonByKey('pick-save').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('pick-save').textContent, 'Saving…')
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const prevLen = staleGetResolvers.length
+    f.screen.buttonByKey('albums-refresh').fire('click')
+    staleGetResolvers[prevLen - 1].resolve()
+    await setImmediate()
+    staleGetResolvers[prevLen].resolve()
+    await setImmediate()
+    if (f.screen.buttonByKey('pick-save').textContent === 'Save changes') break
+  }
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('pick-save').textContent, 'Save changes')
+  assert.equal(f.screen.buttonByKey('pick-save').disabled, false)
+  assert.equal(f.screen.buttonByKey('pick-cancel').disabled, false)
+  assert.match(f.screen.main.textContent, /Couldn’t confirm/)
+})
+
+test('final rework (#4): reconcileLostSingle does not treat a stale read as success and reports unconfirmed when removal did not save', async () => {
+  const a1 = albumId(1)
+  const p1 = albumPhoto(1, 'shown', { albums: [a1] })
+  const p2 = albumPhoto(2, 'shown', { albums: [a1] })
+  let interceptReads = false
+  let pendingReads = []
+  const f = albumsHarness({
+    albums: [{ id: a1, name: 'Family' }],
+    photos: [p1, p2],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/albums/' + a1 + '/photos') {
+        interceptReads = true
+        throw new TypeError('Load failed')
+      }
+      if (reqPath === '/api/photos' && interceptReads) {
+        const d = Promise.withResolvers()
+        pendingReads.push({ resolve: () => d.resolve(h.photosPayload()) })
+        return d.promise
+      }
+    }
+  })
+  await setImmediate()
+
+  f.screen.buttonByKey('open:' + a1).fire('click')
+  f.screen.buttonByKey('album-remove-photo:' + p1.id).fire('click')
+  await setImmediate()
+  assert.equal(pendingReads.length, 1)
+
+  f.screen.buttonByKey('albums-refresh').fire('click')
+  assert.equal(pendingReads.length, 2)
+
+  interceptReads = false
+  pendingReads[0].resolve()
+  await setImmediate()
+  pendingReads[1].resolve()
+  await setImmediate()
+  await setImmediate()
+
+  assert.ok(f.screen.buttonByKey('album-remove-photo:' + p1.id))
+  assert.equal(f.screen.buttonByKey('album-remove-photo:' + p1.id).disabled, false)
+  assert.match(f.screen.main.textContent, /Couldn’t confirm whether that photo was removed/)
+
+  pendingReads = []
+  interceptReads = true
+  f.screen.buttonByKey('album-remove-photo:' + p1.id).fire('click')
+  await setImmediate()
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const prevLen = pendingReads.length
+    f.screen.buttonByKey('albums-refresh').fire('click')
+    pendingReads[prevLen - 1].resolve()
+    await setImmediate()
+    pendingReads[prevLen].resolve()
+    await setImmediate()
+    if (!f.screen.buttonByKey('album-remove-photo:' + p1.id).disabled) break
+  }
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('album-remove-photo:' + p1.id).disabled, false)
+  assert.match(f.screen.main.textContent, /Couldn’t confirm whether that photo was removed/)
+})
+
+test('final rework (#5): held Enter and Space repeat keydowns are both prevented on buttons', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const btn = { tag: 'button' }
+  const fire = (key, repeat, targetBtn = btn) => p.event('keydown', {
+    key, repeat, target: { closest: () => targetBtn }
+  })
+  assert.equal(fire('Enter', false), false)
+  assert.equal(fire('Enter', true), true, 'held Enter must be prevented on a button')
+  assert.equal(fire(' ', false), false)
+  assert.equal(fire(' ', true), true, 'held Space must be prevented on a button')
+  assert.equal(fire(' ', true, null), false, 'held Space outside a button is not prevented')
 })
