@@ -38,8 +38,23 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 902, paused: false) == true)
 }
 
-@Test func unreachableBackoffAndRepairLatch() {
+@Test func boundedFailuresAndRepairLatch() {
     var watcher = Watcher()
+    #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == true)
+    // A refused launch does not call recordAutomaticSent, so it spends no try and sets no 15 s wait.
+    watcher.noteAutomaticLaunchStarted()
+    #expect(watcher.shouldLaunch(.home, at: 7, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 8, paused: false) == true)
+    // Sent try 1 waits 15 s; sent try 2 waits 60 s; sent try 3 stops further automatic retries.
+    watcher.recordAutomaticSent(at: 8)
+    #expect(watcher.shouldLaunch(.home, at: 22, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 23, paused: false) == true)
+    watcher.recordAutomaticSent(at: 23)
+    #expect(watcher.shouldLaunch(.home, at: 82, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 83, paused: false) == true)
+    watcher.recordAutomaticSent(at: 83)
+    #expect(watcher.shouldLaunch(.home, at: 9000, paused: false) == false)
     for i in 1...10 { _ = watcher.shouldLaunch(.unreachable, at: 9000 + Double(i), paused: false) }
     #expect(watcher.interval == 6)
     watcher.stopForRepair()
@@ -153,6 +168,9 @@ import HafaTVOperator
         let status = Report(screen: .unreachable, mode: mode, listening: false)
         #expect(status.takeover(live: false, paused: false) == mode.rawValue)
     }
+    let blocked = Report(screen: .home, mode: .storageBlocked, listening: true)
+    #expect(blocked.takeover(live: true, paused: false) == "storageBlocked")
+    #expect(blocked.takeover(live: false, paused: false) == "stopped")
 }
 
 @Test func powerOnHomeNeverCountsAsALaunchAndKeepsTheWakeEdge() {

@@ -22,10 +22,13 @@ enum Screen: String, Codable {
 struct Watcher {
     static let awake: TimeInterval = 0.75
     static let dwell: TimeInterval = 0.5
+    private static let retryDelays: [TimeInterval] = [15.0, 60.0, 300.0]
     private var since: TimeInterval?
     private var lastNormalize: TimeInterval = -.infinity
     private var normalizations = 0
     private var waking = false
+    private var sentAttempts = 0
+    private var nextAttempt: TimeInterval = 0
     private(set) var repair = false
     private(set) var interval: TimeInterval = awake
 
@@ -38,6 +41,8 @@ struct Watcher {
 
     mutating func stopForRepair() { repair = true }
     mutating func activated() {
+        sentAttempts = 0
+        nextAttempt = 0
         normalizations = 0
         since = nil
     }
@@ -59,8 +64,18 @@ struct Watcher {
         since = nil
     }
 
+    /// Records a sent automatic return so subsequent tries wait 15 s, then 60 s.
+    /// Refused checks never call this; they retry after TurnGate's 5 s refusal cooldown.
+    mutating func recordAutomaticSent(at now: TimeInterval) {
+        let delay = Self.retryDelays[min(sentAttempts, Self.retryDelays.count - 1)]
+        nextAttempt = now + delay
+        sentAttempts += 1
+        waking = false
+        since = nil
+    }
+
     /// Monotonic time. One power edge can skip dwell, never the input or
-    /// recorded Home checks. Automatic try budget and refusal wait live in TurnGate.
+    /// recorded Home checks. Sent tries wait 15 s then 60 s and stop at three.
     mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
         switch screen {
         case .off: interval = 1.5 // Just the power read in standby.
@@ -71,6 +86,8 @@ struct Watcher {
         if screen == .off {
             since = nil
             normalizations = 0
+            sentAttempts = 0
+            nextAttempt = 0
             waking = !repair && !paused
             return false
         }
@@ -78,6 +95,8 @@ struct Watcher {
             since = nil
             waking = false
             normalizations = 0
+            sentAttempts = 0
+            nextAttempt = 0
             return false
         }
         guard !repair, !paused else { since = nil; waking = false; return false }
@@ -87,6 +106,7 @@ struct Watcher {
             return false
         }
         since = since ?? now
+        guard sentAttempts < 3, now >= nextAttempt else { return false }
         if !waking, let since, now < since + Self.dwell {
             interval = Self.dwell
             return false

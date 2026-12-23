@@ -410,7 +410,7 @@ test('unattended child uses an in-memory journal and creates no disk journal fil
   await until(() => f.native.some(m => m.op === 'launch'))
   for (let i = 0; i < 200 && f.last().state !== 'nativeVerified'; i++) {
     f.advance(20)
-    await new Promise(resolve => setTimeout(resolve, 5))
+    await settle()
   }
   assert.equal(f.last().state, 'nativeVerified')
   assert.equal(existsSync(join(f.dir, 'Library')), false)

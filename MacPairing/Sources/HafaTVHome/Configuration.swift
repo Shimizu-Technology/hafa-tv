@@ -174,7 +174,7 @@ struct Configuration: Sendable, PrivateValue {
     ) -> TurnGate {
         let directory = state
         let persist: TurnSaveFunction = save ?? { request in
-            try directory.save(data: request.payload, to: "Turn.json")
+            try directory.save(data: request.payload, to: "Turn.json", replaceUnsafe: true)
         }
         return TurnGate(
             load: { try directory.data("Turn.json", limit: 65536) },

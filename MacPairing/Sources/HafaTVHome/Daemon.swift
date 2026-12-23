@@ -4,7 +4,7 @@ import HafaTVOperatorPairing
 import HafaTVPairing
 
 struct Report: Codable, Equatable {
-    enum Mode: String, Codable { case watching, paused, reconnecting, repair, journalBlocked, stopped }
+    enum Mode: String, Codable { case watching, paused, reconnecting, repair, journalBlocked, storageBlocked, stopped }
     let screen: Screen
     let mode: Mode
     let listening: Bool
@@ -14,6 +14,7 @@ struct Report: Codable, Equatable {
         switch mode {
         case .repair: "re-pair needed"
         case .reconnecting, .journalBlocked, .stopped: mode.rawValue
+        case .storageBlocked: live ? mode.rawValue : "stopped"
         case .watching, .paused: !live ? "stopped" : paused ? "paused" : "watching"
         }
     }
@@ -65,47 +66,6 @@ final class HostFeed {
     }
 }
 
-/// Serializes access to a single `PanelReader` so concurrent daemon polls and tile
-/// reads can never overlap on the underlying `PinnedTransport` and throw `.busy`.
-actor SerialPanelReader {
-    private let reader: PanelReader
-    private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(_ reader: PanelReader) { self.reader = reader }
-
-    var recovering: Bool { get async { await reader.recovering } }
-
-    func pollObserved() async throws -> PanelObservation {
-        await acquire()
-        defer { release() }
-        return try await reader.pollObserved()
-    }
-
-    func readCurrentAppObserved() async throws -> PanelObservation {
-        await acquire()
-        defer { release() }
-        return try await reader.readCurrentAppObserved()
-    }
-
-    private func acquire() async {
-        if !busy {
-            busy = true
-            return
-        }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    private func release() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.resume()
-        } else {
-            busy = false
-        }
-    }
-}
-
 protocol DaemonHostChannel: HostChannel {
     func observeTileProof(_ observation: PanelObservation, jellyfin: String) async
 }
@@ -118,7 +78,7 @@ struct DaemonRuntime: Sendable {
     let schedule: TurnTimerScheduler
     let sleep: @Sendable (Duration) async -> Void
     let connect: @Sendable (TurnGate) async throws -> Connection
-    let makeHost: @Sendable (Connection, SerialPanelReader, TurnGate) throws -> any DaemonHostChannel
+    let makeHost: @Sendable (Connection, TurnGate) throws -> any DaemonHostChannel
     let isPaused: @Sendable (Date) throws -> Bool
     let publishStatus: @Sendable (Report) throws -> Void
     let clearNowStatus: @Sendable () -> Void
@@ -135,12 +95,11 @@ struct DaemonRuntime: Sendable {
             schedule: TurnGate.defaultScheduler,
             sleep: { try? await Task.sleep(for: $0) },
             connect: { gate in try await config.connect(daemon: true, gate: gate) },
-            makeHost: { tv, pollReader, gate in
-                let dedicatedTileReader = tv.tileReader.map(SerialPanelReader.init)
-                let activeTileReader = dedicatedTileReader ?? pollReader
+            makeHost: { tv, gate in
+                guard let tilePanel = tv.tileReader else { throw HomeError.child }
                 let tileReader: @Sendable () async -> TileAppRead = {
                     do {
-                        return .observation(try await activeTileReader.readCurrentAppObserved())
+                        return .observation(try await tilePanel.readCurrentAppObserved())
                     } catch PairingFailure.pairingRejected {
                         return .pairingRejected
                     } catch let failure as PairingFailure {
@@ -213,6 +172,7 @@ final class Daemon {
     private let statusCleaner = NowStatusCleaner()
     private var report: Report?
     private var lastMessage = ""
+    private var storageBlockedLogged = false
 
     convenience init(_ config: Configuration) {
         let gate = config.makeTurnGate()
@@ -292,9 +252,18 @@ final class Daemon {
         await gate.shutdown()
     }
 
+    private func reportStorageBlocked(_ blocked: Bool) {
+        if blocked && !storageBlockedLogged {
+            storageBlockedLogged = true
+            log("Turn storage blocked. Retrying save every 5 s.")
+        } else if !blocked && storageBlockedLogged {
+            storageBlockedLogged = false
+            log("Turn storage recovered.")
+        }
+    }
+
     private func serve(_ tv: Connection) async throws {
-        let pollReader = SerialPanelReader(tv.reader)
-        let child = try runtime.makeHost(tv, pollReader, gate)
+        let child = try runtime.makeHost(tv, gate)
         let stream = try child.launch()
         let feed = HostFeed()
         let listener = Task {
@@ -302,7 +271,7 @@ final class Daemon {
             feed.consume(.closed)
         }
         let result: Result<Void, Error>
-        do { try await control(tv, reader: pollReader, child: child, feed: feed); result = .success(()) }
+        do { try await control(tv, child: child, feed: feed); result = .success(()) }
         catch { result = .failure(error) }
         _ = child.send(OperatorAction.stop.line(revision: 0))
         await child.close()
@@ -313,15 +282,15 @@ final class Daemon {
         try result.get()
     }
 
-    private func readObserved(_ tv: Connection, reader: SerialPanelReader) async throws -> (Screen, PanelObservation) {
-        let observation = try await reader.pollObserved()
+    private func readObserved(_ tv: Connection) async throws -> (Screen, PanelObservation) {
+        let observation = try await tv.reader.pollObserved()
         guard await tv.coordinator.isConnected else { throw HomeError.child }
         let screen = classify(observation.reading, registry: tv.context.registry, home: tv.home,
                               launcher: runtime.launcherURL, jellyfin: runtime.jellyfinURL)
         return (screen, observation)
     }
 
-    private func control(_ tv: Connection, reader: SerialPanelReader, child: any DaemonHostChannel, feed: HostFeed) async throws {
+    private func control(_ tv: Connection, child: any DaemonHostChannel, feed: HostFeed) async throws {
         var handled = 0, started = false, nextPoll = elapsed()
         var opening: TimeInterval?
         var firstHomePoll: TimeInterval?
@@ -365,7 +334,7 @@ final class Daemon {
                         let screen: Screen
                         let observation: PanelObservation
                         do {
-                            (screen, observation) = try await readObserved(tv, reader: reader)
+                            (screen, observation) = try await readObserved(tv)
                         } catch {
                             _ = await gate.refuse(for: handle, reason: .failed)
                             throw error
@@ -387,6 +356,7 @@ final class Daemon {
                             result = await tv.coordinator.openLauncher(on: tv.target, window: pass)
                             claimed = pass.wasClaimed
                             if claimed {
+                                watcher.recordAutomaticSent(at: elapsed())
                                 _ = await gate.tvAnswered(for: handle)
                             } else {
                                 let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
@@ -439,9 +409,12 @@ final class Daemon {
                 if opening == nil, elapsed() >= nextPoll, let revision = feed.event?.revision {
                     let event = feed.event
                     let pollStart = elapsed()
-                    let (screen, observation) = try await readObserved(tv, reader: reader)
+                    let (screen, observation) = try await readObserved(tv)
                     let paused = try runtime.isPaused(runtime.wallNow())
-                    try publish(screen, paused ? .paused : .watching, listening: true)
+                    let storageBlocked = await gate.snapshot().storageBlocked
+                    reportStorageBlocked(storageBlocked)
+                    let mode: Report.Mode = storageBlocked ? .storageBlocked : (paused ? .paused : .watching)
+                    try publish(screen, mode, listening: true)
                     lastMessage = ""
 
                     // Feed fresh readings to confirm active turns before deciding on new work.
@@ -485,13 +458,20 @@ final class Daemon {
                         nextPoll = pollStart + (confirmingPowerOnTurn != nil ? 0.25 : watcher.interval)
 
                         if watcher.shouldNormalize(screen, at: elapsed(), paused: blocked) {
-                            if case .taken(let handle) = await gate.take(.powerOnReopen) {
-                                if await gate.beginSending(for: handle) == .ready {
+                            switch await gate.take(.powerOnReopen) {
+                            case .refused(.storageUnavailable):
+                                reportStorageBlocked(true)
+                                try? publish(screen, .storageBlocked, listening: true)
+                            case .refused:
+                                break
+                            case .taken(let handle):
+                                let begin = await gate.beginSending(for: handle)
+                                if begin == .ready {
                                     let recheckScreen: Screen
                                     let recheckObs: PanelObservation
                                     let stillAllowed: Bool
                                     do {
-                                        (recheckScreen, recheckObs) = try await readObserved(tv, reader: reader)
+                                        (recheckScreen, recheckObs) = try await readObserved(tv)
                                         stillAllowed = try !runtime.isPaused(runtime.wallNow())
                                     } catch {
                                         _ = await gate.refuse(for: handle, reason: .failed)
@@ -517,11 +497,21 @@ final class Daemon {
                                             (recheckScreen != .bootHome || !recheckObs.identity.isPresent ? .changed : .timedOut)
                                         _ = await gate.refuse(for: handle, reason: reason)
                                     }
+                                } else if begin == .refused(.storageUnavailable) {
+                                    reportStorageBlocked(true)
+                                    try? publish(screen, .storageBlocked, listening: true)
                                 }
                             }
                         } else if launch {
-                            if case .taken(let handle) = await gate.take(.automaticReturn) {
-                                if await gate.beginSending(for: handle) == .ready {
+                            switch await gate.take(.automaticReturn) {
+                            case .refused(.storageUnavailable):
+                                reportStorageBlocked(true)
+                                try? publish(screen, .storageBlocked, listening: true)
+                            case .refused:
+                                break
+                            case .taken(let handle):
+                                let begin = await gate.beginSending(for: handle)
+                                if begin == .ready {
                                     let stillAllowed: Bool
                                     do {
                                         stillAllowed = try !runtime.isPaused(runtime.wallNow())
@@ -549,12 +539,15 @@ final class Daemon {
                                     } else {
                                         _ = await gate.refuse(for: handle, reason: !stillAllowed ? .refused : .cancelled)
                                     }
+                                } else if begin == .refused(.storageUnavailable) {
+                                    reportStorageBlocked(true)
+                                    try? publish(screen, .storageBlocked, listening: true)
                                 }
                             }
                         }
                     }
                     // Keep the three-failure grace period for transient read errors.
-                    if screen == .unknown, await reader.recovering { nextPoll = pollStart + 2 }
+                    if screen == .unknown, await tv.reader.recovering { nextPoll = pollStart + 2 }
                 }
                 // Still check coordinator health at least every 100 ms while idle.
                 let waiting = opening != nil || feed.event == nil

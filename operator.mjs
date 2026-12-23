@@ -16,7 +16,7 @@ const ACTIONS = new Set(['start', 'relaunch', 'launchAccepted', 'launchNotSent',
 // nativePending, nativeVerified, nativeAlreadyOpen and nativeNotSent are opt-in supervised seven-favorites states.
 const NATIVE_STATES = new Set(['nativePending', 'nativeVerified', 'nativeAlreadyOpen', 'nativeNotSent'])
 const NATIVE_TILES = new Set(ORDER.slice(1))
-const STATES = new Set(['vizioHome', 'idle', 'launchPending', 'waiting', 'comparing', 'matchSaved', 'active', 'selected',
+const STATES = new Set(['idle', 'launchPending', 'waiting', 'comparing', 'matchSaved', 'active', 'selected',
   'confirmingJellyfin', 'confirmedJellyfin', ...NATIVE_STATES, 'warning', 'acknowledged', 'pageEnded', 'ended', 'failed'])
 // Supervised warnings say whose TV they belong to: the selected one, another or unknown.
 const SETS = new Set(['this', 'other', 'unknown'])

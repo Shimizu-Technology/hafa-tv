@@ -685,23 +685,24 @@ package actor NativeBridgeHost {
         case .cancel(let seq, let gen, let targetSeq):
             guard await validateFreshness(seq: seq, generation: gen) else { return }
             guard let op = active, op.seq == targetSeq, !op.task.isCancelled else { return }
+            // Keep the slot until the coordinator reports any terminal outcome, but mark
+            // cancelled and send any pre-send reply before awaiting TurnGate so finishLaunch
+            // cannot interleave a duplicate reply.
+            op.task.cancel()
             if case .launch(let window) = op.kind, window.cancelBeforeSend() {
                 cancelledBeforeSend += 1
-                if let turnGate, let tile = tileTurn, tile.attempt == op.attempt {
-                    _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
-                    tileTurn = nil
-                }
                 sendControl(.launchResult(seq: targetSeq, generation: generation, status: .notSent, ended: false))
-            }
-            if case .current = op.kind {
+                if let turnGate, let tile = tileTurn, tile.attempt == op.attempt {
+                    tileTurn = nil
+                    _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
+                }
+            } else if case .current = op.kind {
                 if baseline?.attempt == op.attempt { baseline = nil }
                 if let turnGate, let handle = inFlightTileHandle {
                     inFlightTileHandle = nil
                     _ = await turnGate.refuse(for: handle, reason: .cancelled)
                 }
             }
-            // Keep the slot until the coordinator reports any terminal outcome.
-            op.task.cancel()
 
         case .stop(let seq, let gen):
             guard await validateFreshness(seq: seq, generation: gen) else { return }
@@ -880,43 +881,54 @@ package actor NativeBridgeHost {
         readRequests += 1
         let requestArrivedAt = now()
         let opDeadline = requestArrivedAt + .milliseconds(ttlMs)
-        let nowClock = now
         let task = Task { [weak self] in
             let takeResult = await turnGate.take(.tile)
             guard case .taken(let handle) = takeResult else {
                 await self?.finishGatedFirstCurrent(
                     seq: seq, attempt: attempt, deadline: opDeadline,
-                    requestArrivedAt: requestArrivedAt, readStartedAt: requestArrivedAt,
+                    requestArrivedAt: requestArrivedAt,
                     expectedLauncher: expectedLauncher,
                     handle: nil, read: nil
                 )
                 return
             }
-            let attached = await self?.attachInFlightTileHandle(handle, seq: seq) ?? false
-            guard attached, !Task.isCancelled else {
+            guard let self else {
                 _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                return
+            }
+            let attached = await self.attachInFlightTileHandle(handle, seq: seq)
+            guard attached, !Task.isCancelled else {
+                await self.finishGatedFirstCurrent(
+                    seq: seq, attempt: attempt, deadline: opDeadline,
+                    requestArrivedAt: requestArrivedAt,
+                    expectedLauncher: expectedLauncher,
+                    handle: handle, read: nil
+                )
                 return
             }
             let beginResult = await turnGate.beginSending(for: handle)
             guard beginResult == .ready else {
-                await self?.finishGatedFirstCurrent(
+                await self.finishGatedFirstCurrent(
                     seq: seq, attempt: attempt, deadline: opDeadline,
-                    requestArrivedAt: requestArrivedAt, readStartedAt: requestArrivedAt,
+                    requestArrivedAt: requestArrivedAt,
                     expectedLauncher: expectedLauncher,
                     handle: nil, read: nil
                 )
                 return
             }
             guard !Task.isCancelled else {
-                _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                await self.finishGatedFirstCurrent(
+                    seq: seq, attempt: attempt, deadline: opDeadline,
+                    requestArrivedAt: requestArrivedAt,
+                    expectedLauncher: expectedLauncher,
+                    handle: handle, read: nil
+                )
                 return
             }
-            // Stamp the reading's arrival time just before the read starts, not after it.
-            let readStartedAt = nowClock()
             let read = await tileAppReader()
-            await self?.finishGatedFirstCurrent(
+            await self.finishGatedFirstCurrent(
                 seq: seq, attempt: attempt, deadline: opDeadline,
-                requestArrivedAt: requestArrivedAt, readStartedAt: readStartedAt,
+                requestArrivedAt: requestArrivedAt,
                 expectedLauncher: expectedLauncher,
                 handle: handle, read: read
             )
@@ -936,7 +948,6 @@ package actor NativeBridgeHost {
         attempt: String,
         deadline: ContinuousClock.Instant,
         requestArrivedAt: ContinuousClock.Instant,
-        readStartedAt: ContinuousClock.Instant,
         expectedLauncher: String,
         handle: TurnHandle?,
         read: TileAppRead?
@@ -958,6 +969,7 @@ package actor NativeBridgeHost {
             return
         }
         guard let turnGate, let handle, let read else {
+            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled) }
             refusals.append(.busy)
             sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
             return
@@ -967,7 +979,7 @@ package actor NativeBridgeHost {
         case .observation(let obs):
             let currentTime = now()
             let notExpired = currentTime < deadline
-            let fresh = readStartedAt <= currentTime && currentTime < readStartedAt + TurnLimits.readingFreshness
+            let fresh = obs.arrivedAt <= currentTime && currentTime < obs.arrivedAt + TurnLimits.readingFreshness
             let exactRuntime: VizioAppIdentifier?
             if obs.identity.isPresent,
                case .smartCast(.app(let observed)) = obs.reading,
@@ -995,13 +1007,13 @@ package actor NativeBridgeHost {
             baseline = Baseline(
                 attempt: attempt,
                 observed: runtime,
-                expiresAt: min(deadline, readStartedAt + TurnLimits.readingFreshness)
+                expiresAt: min(deadline, obs.arrivedAt + TurnLimits.readingFreshness)
             )
             tileTurn = TileTurn(
                 handle: handle,
                 attempt: attempt,
                 requestArrivedAt: requestArrivedAt,
-                readingArrivedAt: readStartedAt,
+                readingArrivedAt: obs.arrivedAt,
                 proofAfter: obs.arrivedAt,
                 launchedApp: nil,
                 externalSent: false
@@ -1010,7 +1022,7 @@ package actor NativeBridgeHost {
             // Call markExternalSend only once the 1 s freshness window has passed with no
             // send request, with what is left of the 13 s from the reading request.
             let preSendGuard = requestArrivedAt + TurnLimits.preSendTimeout - .milliseconds(50)
-            let fallbackAt = min(readStartedAt + TurnLimits.readingFreshness, preSendGuard)
+            let fallbackAt = min(obs.arrivedAt + TurnLimits.readingFreshness, preSendGuard)
             let delay = max(.zero, now().duration(to: fallbackAt))
             armExternalTileTimer(for: handle, delay: delay)
 
@@ -1219,16 +1231,20 @@ package actor NativeBridgeHost {
         state = .stopped
         baseline = nil
         cancelExternalTileTimer()
-        if let turnGate, let handle = inFlightTileHandle {
-            inFlightTileHandle = nil
-            _ = await turnGate.refuse(for: handle, reason: .cancelled)
-        }
-        if let turnGate, let tile = tileTurn, tile.launchedApp == nil, !tile.externalSent {
+
+        let inFlightToRefuse = inFlightTileHandle
+        inFlightTileHandle = nil
+
+        let externalTileToMark: (handle: TurnHandle, remaining: Duration)?
+        if let tile = tileTurn, tile.launchedApp == nil, !tile.externalSent {
             // `currentResult(.app)` was already sent to the child, so it may have released Jellyfin.
             tileTurn?.externalSent = true
             let remaining = max(.zero, now().duration(to: tile.requestArrivedAt + TurnLimits.externalTileHold))
-            _ = await turnGate.markExternalSend(for: tile.handle, confirmationWindow: remaining)
+            externalTileToMark = (tile.handle, remaining)
+        } else {
+            externalTileToMark = nil
         }
+
         if case .violation(let v) = reason { violation = v }
         ending = switch reason {
         case _ where rejected: .pairingRejected
@@ -1239,10 +1255,11 @@ package actor NativeBridgeHost {
         var sentTerminalResult = false
         let pending = active
         active = nil
+        var cancelledLaunchHandle: TurnHandle?
         if case .launch(let window) = pending?.kind, pending?.task.isCancelled == false, window.cancelBeforeSend() {
             cancelledBeforeSend += 1
-            if let turnGate, let tile = tileTurn, tile.attempt == pending?.attempt {
-                _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
+            if let tile = tileTurn, tile.attempt == pending?.attempt {
+                cancelledLaunchHandle = tile.handle
                 tileTurn = nil
             }
             if let pending, case .parentStop = reason {
@@ -1261,7 +1278,20 @@ package actor NativeBridgeHost {
         let channel = channel
         let generation = generation
         let connection = connection
+        let turnGate = turnGate
+        // Assign shutdownTask before any await so a concurrent shutdown joins instead of running twice.
         let task = Task { [weak self] in
+            if let turnGate {
+                if let handle = inFlightToRefuse {
+                    _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                }
+                if let external = externalTileToMark {
+                    _ = await turnGate.markExternalSend(for: external.handle, confirmationWindow: external.remaining)
+                }
+                if let handle = cancelledLaunchHandle {
+                    _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                }
+            }
             if let connection { await coordinator.stop(connection: connection) }
             // Let a pending operation's result land, so a refusal it reported is part of how
             // this bridge ended. Bounded: an operation that ignores cancellation is left behind.
