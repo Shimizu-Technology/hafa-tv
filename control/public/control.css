@@ -463,6 +463,7 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 .review-skipped-section > button { justify-self: start; }
 .review-skipped-frame { border-radius: 12px; overflow: hidden; background: var(--wash); }
 .review-skipped-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.review-skipped-error { font-size: .85rem; font-weight: 600; margin-top: 4px; }
 
 /* Phone portrait & landscape From Immich viewport: maximize photo area, keep Skip/Approve fixed at bottom clear of home bar */
 @media (max-width: 640px), (max-height: 460px) {
