@@ -22,61 +22,106 @@ enum Screen: String, Codable {
 struct Watcher {
     static let awake: TimeInterval = 0.75
     static let dwell: TimeInterval = 0.5
+    private static let retryDelays: [TimeInterval] = [15.0, 60.0, 300.0]
     private var since: TimeInterval?
     private var lastNormalize: TimeInterval = -.infinity
     private var normalizations = 0
     private var waking = false
-    private var attempts = 0
-    private var next: TimeInterval = 0
+    private var nextAttempt: TimeInterval = 0
     private(set) var repair = false
     private(set) var interval: TimeInterval = awake
 
+    static func resetsAutomaticTries(for screen: Screen) -> Bool {
+        switch screen {
+        case .off, .otherInput, .native, .jellyfin: true
+        default: false
+        }
+    }
+
+    static func retryDelay(afterSentTries spent: Int) -> TimeInterval {
+        guard spent > 0 else { return 0 }
+        return retryDelays[min(spent - 1, retryDelays.count - 1)]
+    }
+
     mutating func stopForRepair() { repair = true }
     mutating func activated() {
-        attempts = 0
-        next = 0
+        nextAttempt = 0
         normalizations = 0
+        since = nil
     }
 
     // Keep the budget across child restarts. A stuck power-on screen must
-    // not cause an endless series of Home requests.
-    mutating func shouldNormalize(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
-        guard !repair, !paused, screen == .bootHome, normalizations < 3, now >= lastNormalize + 10 else { return false }
+    // not cause an endless series of Home requests. Tries count when sent.
+    func shouldNormalize(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
+        !repair && !paused && screen == .bootHome && normalizations < 3 && now >= lastNormalize + 10
+    }
+
+    mutating func recordNormalizationSent(at now: TimeInterval) {
         normalizations += 1
         lastNormalize = now
         waking = true
-        return true
+    }
+
+    mutating func noteAutomaticLaunchStarted() {
+        waking = false
+        since = nil
+    }
+
+    /// Starts the retry wait at start-up when TurnGate restores one or more spent automatic tries.
+    mutating func applyRestoredAutomaticTries(_ spent: Int, at now: TimeInterval) {
+        guard spent > 0 else { return }
+        nextAttempt = max(nextAttempt, now + Self.retryDelay(afterSentTries: spent))
+    }
+
+    /// Clears the automatic retry wait and normalization budget after TurnGate resets automatic tries.
+    mutating func resetAutomaticWait() {
+        nextAttempt = 0
+        normalizations = 0
+    }
+
+    /// Records a sent automatic return so subsequent tries wait 15 s, then 60 s.
+    /// TurnGate owns the spent try count; refused checks never call this.
+    mutating func recordAutomaticSent(spent: Int, at now: TimeInterval) {
+        nextAttempt = now + Self.retryDelay(afterSentTries: spent)
+        waking = false
+        since = nil
     }
 
     /// Monotonic time. One power edge can skip dwell, never the input or
-    /// recorded Home checks. A stuck Home gets at most three attempts.
-    mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
+    /// recorded Home checks. Sent tries are counted in TurnGate and wait 15 s then 60 s.
+    mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool, spentTries: Int = 0) -> Bool {
         switch screen {
         case .off: interval = 1.5 // Just the power read in standby.
         case .unreachable: interval = min(6, max(1.5, interval * 2))
         case .bootHome where now < lastNormalize + 2: interval = 0.25
         default: interval = Self.awake
         }
+        if screen == .off {
+            since = nil
+            normalizations = 0
+            nextAttempt = 0
+            waking = !repair && !paused
+            return false
+        }
+        if Self.resetsAutomaticTries(for: screen) {
+            since = nil
+            waking = false
+            normalizations = 0
+            nextAttempt = 0
+            return false
+        }
         guard !repair, !paused else { since = nil; waking = false; return false }
         guard screen == .home else {
             since = nil
-            switch screen {
-            case .off: waking = true; activated()
-            case .unknown, .unreachable, .bootHome: break
-            case .web, .launcher: waking = false
-            default: waking = false; activated()
-            }
+            if screen == .web || screen == .launcher { waking = false }
             return false
         }
         since = since ?? now
-        guard attempts < 3, now >= next else { return false }
+        guard spentTries < TurnLimits.maxAutomaticTries, now >= nextAttempt else { return false }
         if !waking, let since, now < since + Self.dwell {
             interval = Self.dwell
             return false
         }
-        waking = false
-        next = now + [15.0, 60, 300][attempts]
-        attempts += 1
         return true
     }
 }
@@ -137,27 +182,4 @@ func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: 
 private func isHome(_ slot: VizioAppIdentifier.Slot, _ home: VizioAppIdentifier?) -> Bool {
     guard let home else { return false }
     return slot == home.slot
-}
-
-/// The Back escape pauses takeover only while the viewer stays on Vizio Home.
-/// Once Home has been seen, leaving it (an app, another input, the launcher,
-/// or power off) ends the pause, so the next return to Home brings Hafa TV
-/// back. A manual `pause` from the command line is never cut short.
-struct EscapePause {
-    static let minutes = 3
-    private enum Phase { case idle, requested, onHome }
-    private var phase = Phase.idle
-
-    mutating func requested() { phase = .requested }
-    mutating func clear() { phase = .idle }
-
-    mutating func shouldResume(after screen: Screen) -> Bool {
-        switch (phase, screen) {
-        case (.idle, _): return false
-        case (_, .home), (_, .bootHome): phase = .onHome; return false
-        case (_, .unknown), (_, .unreachable): return false
-        case (.requested, _): return false // Home not shown yet
-        case (.onHome, _): phase = .idle; return true
-        }
-    }
 }

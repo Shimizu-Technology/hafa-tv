@@ -1290,7 +1290,7 @@ struct TurnPassAndCoordinatorTests {
         try await coordinator.pair(selected: gateTarget, confirmed: true, peer: peer) { try PIN("0000") }
 
         // 1. Standalone pass not made by any gate -> refused on openLauncher and launchNativeApp.
-        let standalone = LaunchWindow(deadline: .now + .seconds(10))
+        let standalone = LaunchWindow(readingArrivedAt: clock.now, turnDeadline: clock.now + .seconds(10), now: clock.nowClosure())
         #expect(await coordinator.openLauncher(on: gateTarget, window: standalone) == .notSent(.unavailable))
         #expect(await coordinator.launchNativeApp(.youtube, on: gateTarget, firmware: gateFirmware, window: standalone) == .notSent(.unavailable))
         #expect(await peer.fixedLaunches == 0)
@@ -1343,7 +1343,8 @@ struct TurnPassAndCoordinatorTests {
             clientID: UUID(), token: gateToken.bytes
         ))
         try await fileCoordinator.resume(selected: gateTarget, peer: channel)
-        #expect(await fileCoordinator.openRecordedHome(on: gateTarget, window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unavailable))
+        let unverifiedHome = LaunchWindow(readingArrivedAt: clock.now, turnDeadline: clock.now + .seconds(10), now: clock.nowClosure())
+        #expect(await fileCoordinator.openRecordedHome(on: gateTarget, window: unverifiedHome) == .notSent(.unavailable))
         #expect(await transport.dispatched.isEmpty)
 
         guard case .taken(let homeTurn) = await gate.take(.powerOnReopen) else { Issue.record("expected home turn"); return }
@@ -1368,7 +1369,9 @@ struct TurnPassAndCoordinatorTests {
         let peer = GatePeer()
         let coordinator = PairingCoordinator(store: store, launcher: gateLauncher, nativeApps: gateRegistry)
         try await coordinator.pair(selected: gateTarget, confirmed: true, peer: peer) { try PIN("0000") }
-        #expect(await coordinator.openLauncher(on: gateTarget, window: LaunchWindow(deadline: .now + .seconds(10))) == .acceptedByTV)
+        let clock = ManualClock()
+        let standalone = LaunchWindow(readingArrivedAt: clock.now, turnDeadline: clock.now + .seconds(10), now: clock.nowClosure())
+        #expect(await coordinator.openLauncher(on: gateTarget, window: standalone) == .acceptedByTV)
         #expect(await peer.fixedLaunches == 1)
         await coordinator.stop()
     }

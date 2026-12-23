@@ -194,6 +194,7 @@ package struct TurnGateSnapshot: Equatable, Sendable {
     package let storageBlocked: Bool
     package let restartHoldActive: Bool
     package let spentAutomaticTries: Int
+    package let automaticResetCount: UInt64
     package let powerOnReopenBlocked: Bool
     package let recoveryKind: TurnRecovery.Kind
 }
@@ -243,6 +244,7 @@ package actor TurnGate {
     private var lastTurn: TurnRecord?
     private var lastPhoneAction: PhoneActionRecord?
     private var spentAutomaticTries: Int
+    private var automaticResetCount: UInt64 = 0
     private var powerOnReopenBlocked: Bool
     private var automaticRefusalCooldownUntil: ContinuousClock.Instant?
     private var restartHoldUntil: ContinuousClock.Instant?
@@ -619,6 +621,7 @@ package actor TurnGate {
         }
         automaticRefusalCooldownUntil = nil
         powerOnReopenBlocked = false
+        automaticResetCount &+= 1
     }
 
     /// Returns the recorded current or last phone action if its ID matches.
@@ -642,6 +645,7 @@ package actor TurnGate {
             storageBlocked: storageBlocked,
             restartHoldActive: holdActive,
             spentAutomaticTries: spentAutomaticTries,
+            automaticResetCount: automaticResetCount,
             powerOnReopenBlocked: powerOnReopenBlocked,
             recoveryKind: recoveryKind
         )
