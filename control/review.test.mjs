@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -121,6 +121,7 @@ function createFakeClock(initialMs = BASE_TIME) {
 
 async function createHarness(t, opts = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hafa-review-')))
+  chownSync(dir, process.getuid(), process.getgid())
   const stateDir = join(dir, 'state')
   const publishedDir = join(dir, 'published')
   mkdirSync(stateDir, { mode: 0o700 })
