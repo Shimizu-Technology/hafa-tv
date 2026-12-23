@@ -118,17 +118,22 @@ private final class BundleMarker {}
     let bound = try #require(base.bound(to: String(repeating: "a", count: 64)))
 
     let legacy = try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons")
+    #expect(legacy.environment["PHOTOS"] == "/synthetic/photos")
     #expect(legacy.environment["PUBLISHED_PHOTOS"] == nil)
     #expect(legacy.environment["STATUS_DIR"] == nil)
 
-    let pub = try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons",
+    let pub = try bound.unattended(photos: nil, icons: "/synthetic/icons",
                                    published: "/synthetic/published", status: "/synthetic/status",
                                    publishedUID: 505, sharedGID: 606)
+    #expect(pub.environment["PHOTOS"] == nil)
     #expect(pub.environment["PUBLISHED_PHOTOS"] == "/synthetic/published")
     #expect(pub.environment["PUBLISHED_UID"] == "505")
     #expect(pub.environment["SHARED_GID"] == "606")
     #expect(pub.environment["STATUS_DIR"] == "/synthetic/status")
 
+    #expect(throws: ConfigurationError.invalidPath) {
+        try bound.unattended(photos: nil, icons: "/synthetic/icons")
+    }
     #expect(throws: ConfigurationError.invalidPath) {
         try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons",
                              published: "/synthetic/published", publishedUID: nil, sharedGID: 606)

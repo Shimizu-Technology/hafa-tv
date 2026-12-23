@@ -5,11 +5,14 @@ import HafaTVPairing
 import HafaTVOperatorPairing
 
 struct Settings: Decodable, PrivateValue {
-    let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, photosDir, stateDir: String
+    let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir: String
 
+    let photosDir: String?
     let iconsDir: String?
     var iconFolder: String { iconsDir ?? stateDir + "/icons" }
     let publishedDir: String?
+    let publishedOwner: String?
+    let sharedGroup: String?
     let statusDir: String?
 
     static func load(file: URL) throws -> Settings {
@@ -20,9 +23,6 @@ struct Settings: Decodable, PrivateValue {
 }
 
 struct Configuration: Sendable, PrivateValue {
-    static let publishedOwner = "_hafacontrol"
-    static let sharedGroup = "_hafashare"
-
     let settings: Settings
     let state: PrivateDirectory
     let store: FilePairingStore
@@ -62,6 +62,14 @@ struct Configuration: Sendable, PrivateValue {
         return !path.split(separator: "/").contains { $0 == "." || $0 == ".." }
     }
 
+    private static func validAccountName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 255, name != ".", name != ".." else { return false }
+        return name.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
+            byte == 45 || byte == 46 || byte == 95
+        }
+    }
+
     init(_ values: Settings, assets: URL,
          resolveUser: (String) -> uid_t? = Configuration.lookupUser,
          resolveGroup: (String) -> gid_t? = Configuration.lookupGroup) throws {
@@ -72,18 +80,23 @@ struct Configuration: Sendable, PrivateValue {
         store = FilePairingStore(state)
         launcher = try FixedLauncher(host: values.hostname)
         apps = FavoriteAppsSource(launcher: launcher, file: state.url.appendingPathComponent("Apps.json"))
-        _ = try PrivateDirectory(values.photosDir)
         if let published = values.publishedDir {
             guard Self.validSharedPath(published),
-                  let uid = resolveUser(Self.publishedOwner),
-                  let gid = resolveGroup(Self.sharedGroup) else { throw HomeError.config }
+                  let owner = values.publishedOwner, Self.validAccountName(owner),
+                  let group = values.sharedGroup, Self.validAccountName(group),
+                  let uid = resolveUser(owner),
+                  let gid = resolveGroup(group) else { throw HomeError.config }
             if let status = values.statusDir {
                 guard Self.validSharedPath(status) else { throw HomeError.config }
             }
             publishedUID = uid
             sharedGID = gid
         } else {
-            guard values.statusDir == nil else { throw HomeError.config }
+            guard values.statusDir == nil,
+                  values.publishedOwner == nil,
+                  values.sharedGroup == nil,
+                  let photosDir = values.photosDir else { throw HomeError.config }
+            _ = try PrivateDirectory(photosDir)
             publishedUID = nil
             sharedGID = nil
         }
@@ -119,7 +132,8 @@ struct Configuration: Sendable, PrivateValue {
         let base = try HostConfiguration(node: node, script: assets.appendingPathComponent("favorites-operator.mjs").path,
                                          from: env, entry: .favorites)
         guard let bound = base.bound(to: target.recoveryBinding) else { throw HomeError.config }
-        return try bound.unattended(photos: settings.photosDir, icons: settings.iconFolder,
+        return try bound.unattended(photos: settings.publishedDir == nil ? settings.photosDir : nil,
+                                    icons: settings.iconFolder,
                                     published: settings.publishedDir, status: settings.statusDir,
                                     publishedUID: publishedUID, sharedGID: sharedGID)
     }

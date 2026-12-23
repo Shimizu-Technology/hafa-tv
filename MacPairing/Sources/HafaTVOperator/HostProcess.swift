@@ -61,7 +61,7 @@ public struct HostConfiguration: Equatable, Sendable {
     }
 
     /// Only an already validated, TV-bound favorites host can opt in.
-    package func unattended(photos: String, icons: String,
+    package func unattended(photos: String? = nil, icons: String,
                             published: String? = nil, status: String? = nil,
                             publishedUID: uid_t? = nil, sharedGID: gid_t? = nil) throws -> HostConfiguration {
         func validSharedPath(_ path: String) -> Bool {
@@ -71,11 +71,9 @@ public struct HostConfiguration: Equatable, Sendable {
         }
         guard script.lastPathComponent == HostEntry.favorites.rawValue,
               environment[Self.bindingKey] != nil,
-              photos.hasPrefix("/"), !photos.utf8.contains(0),
               icons.hasPrefix("/"), !icons.utf8.contains(0) else { throw ConfigurationError.invalidPath }
         var env = environment
         env["HAFA_HOME"] = "1"
-        env["PHOTOS"] = photos
         env["ICONS"] = icons
         if let published {
             guard validSharedPath(published), let publishedUID, let sharedGID else { throw ConfigurationError.invalidPath }
@@ -86,8 +84,12 @@ public struct HostConfiguration: Equatable, Sendable {
                 guard validSharedPath(status) else { throw ConfigurationError.invalidPath }
                 env["STATUS_DIR"] = status
             }
-        } else if status != nil {
-            throw ConfigurationError.invalidPath
+        } else {
+            guard status == nil,
+                  let photos, photos.hasPrefix("/"), !photos.utf8.contains(0) else {
+                throw ConfigurationError.invalidPath
+            }
+            env["PHOTOS"] = photos
         }
         return HostConfiguration(node: node, script: script, environment: env)
     }

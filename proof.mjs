@@ -29,7 +29,9 @@ export function handler(host, tv, trial, report) {
 // Same restricted surface with the seven-tile simulator. The operator stays outside HTTP.
 export function gridHandler(host, tv, page, report, {
   jellyfinLocal, combinedTrial = false, nativeTrial = false,
-  photos, published, nowStatus, icons, clock, wallClock
+  photos, published, nowStatus, icons, clock, wallClock,
+  manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
+  schedule = setTimeout, cancel = clearTimeout
 } = {}) {
   if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
     throw Error('Combined grid requires a local frontend')
@@ -48,23 +50,84 @@ export function gridHandler(host, tv, page, report, {
     grid.set('/', grid.get('/').replace('<main id="proof-trial">',
       `<main id="proof-trial" data-jellyfin-local="${jellyfinLocal}"${mode}>`))
   }
+  if (published) {
+    grid.set('/', grid.get('/').replace('<main id="proof-trial"', '<main id="proof-trial" data-published-photos="true"'))
+  }
   grid.set('/', grid.get('/').replace('Navigation test only. Use the arrows to move and OK to check a tile.',
     'Checking the TV connection…'))
   grid.set('/proof.cjs', asset('grid.cjs'))
-  return serveProof(host, tv, page, report, grid, photos, clock, icons, { published, nowStatus, wallClock })
+  return serveProof(host, tv, page, report, grid, photos, clock, icons, {
+    published, nowStatus, wallClock, manifestTimeoutMs, photoTimeoutMs, schedule, cancel
+  })
 }
 
 // A page keeps photo access only while its signed session answers. Pages heartbeat every two
 // seconds and give up after nine without contact, so ten seconds covers one live page.
 export const PHOTO_GRACE = 10000
+export const MANIFEST_READ_TIMEOUT = 2000
+export const PHOTO_READ_TIMEOUT = 5000
+const MAX_INFLIGHT_READS = 2
 // Photo URLs carry a key that only the page holding the live, matched session receives.
 const PHOTO = /^\/photos\/([0-9a-f]{32})\/(0|[1-9]\d{0,2})$/
 
 const ICON = /^\/icons\/([0-9a-f]{32})\/([a-z]+)\.jpg$/
 
+function createReadLimiter(limitMs, schedule, cancel) {
+  let inFlight = 0
+  let stuck = 0
+  return function run(fn) {
+    if (stuck > 0 || inFlight >= MAX_INFLIGHT_READS) return Promise.resolve(null)
+    inFlight++
+    let timedOut = false
+    let settled = false
+    return new Promise(resolve => {
+      const timer = schedule(() => {
+        if (settled) return
+        timedOut = true
+        settled = true
+        stuck++
+        resolve(null)
+      }, limitMs)
+      timer?.unref?.()
+      Promise.resolve().then(fn).then(
+        value => {
+          inFlight--
+          if (timedOut) {
+            stuck--
+            return
+          }
+          if (settled) return
+          settled = true
+          cancel(timer)
+          resolve(value)
+        },
+        () => {
+          inFlight--
+          if (timedOut) {
+            stuck--
+            return
+          }
+          if (settled) return
+          settled = true
+          cancel(timer)
+          resolve(null)
+        }
+      )
+    })
+  }
+}
+
 function serveProof(host, tv, trial, report, assets, photos, clock = () => performance.now(), icons,
-  { published, nowStatus, wallClock = () => Date.now() } = {}) {
+  {
+    published, nowStatus, wallClock = () => Date.now(),
+    manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
+    schedule = setTimeout, cancel = clearTimeout
+  } = {}) {
   const pictures = published ? new Map() : (photos?.assets ?? new Map())
+  const limitManifest = published ? createReadLimiter(manifestTimeoutMs, schedule, cancel) : null
+  const limitPhoto = published ? createReadLimiter(photoTimeoutMs, schedule, cancel) : null
+  const readManifest = () => limitManifest(() => published.readManifest())
+  const readPhoto = id => limitPhoto(() => published.readPhoto(id))
   // Photos follow the signed session, not the listener or the address. A signed heartbeat that the
   // matched session answers with active issues a random key in a response header, readable only
   // by that page. Each photo URL must carry the current key, from the same session, within
@@ -79,24 +142,39 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     seen.add(label)
     report(label)
   }
-  function retireGrant(clearNow = true) {
-    if (!grant) return null
+  function clearNowStatus() {
+    if (!nowStatus) return
+    try { void nowStatus.clear() } catch {}
+  }
+  function updateNowStatus(setId, recent) {
+    if (!nowStatus) return
+    try { void nowStatus.update(setId, recent, wallClock()) } catch {}
+  }
+  // Retire a grant only if it is still the exact captured object so a stale request
+  // can never disturb its successor's grant.
+  function retireGrant(expected, clearNow = true) {
+    if (!expected || grant !== expected) return false
     grant = null
     photoEpoch++
     grantSeq++
-    return clearNow && nowStatus ? nowStatus.clear() : null
+    if (clearNow) clearNowStatus()
+    return true
   }
   function sync() {
-    if (grant && (clock() >= grant.until || holder() !== grant.session)) {
-      return retireGrant(true)
+    const current = grant
+    if (current && (clock() >= current.until || holder() !== current.session)) {
+      retireGrant(current, true)
     }
-    return null
   }
   function close() {
-    grant = null
+    const current = grant
+    if (current) {
+      retireGrant(current, true)
+      return
+    }
     photoEpoch++
     grantSeq++
-    return nowStatus ? nowStatus.clear() : Promise.resolve()
+    clearNowStatus()
   }
   const serve = async (req, res) => {
     const deny = () => { res.writeHead(404, {Connection: 'close'}); res.end() }
@@ -116,15 +194,13 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     if (photo || icon) {
       res.once?.('close', disconnected)
       try {
-        const current = !!grant && (photo || icon)[1] === grant.token
+        const activeGrant = grant && (photo || icon)[1] === grant.token ? grant : null
         // An operator Relaunch or Stop retires the session at once, without waiting for the page.
-        if (current && (clock() >= grant.until || holder() !== grant.session)) {
-          const clearing = retireGrant(true)
-          deny()
-          await clearing
-          return
+        if (activeGrant && (clock() >= activeGrant.until || holder() !== activeGrant.session)) {
+          retireGrant(activeGrant, true)
+          return deny()
         }
-        if (!current || !grant) return deny()
+        if (!activeGrant) return deny()
         if (icon) {
           const data = ICON_NAMES.includes(icon[2]) && icons?.get(icon[2])
           if (!data) return deny()
@@ -141,13 +217,11 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
           res.setHeader('Content-Type', type)
           return res.end(data)
         }
-        const activeGrant = grant
-        const manifest = await published.readManifest()
+        const manifest = await readManifest()
         if (grant !== activeGrant || clock() >= activeGrant.until || holder() !== activeGrant.session ||
             !manifest || manifest.setId !== activeGrant.setId) {
-          const clearing = grant === activeGrant ? retireGrant(true) : null
+          retireGrant(activeGrant, true)
           if (writable()) deny()
-          await clearing
           return
         }
         if (index >= manifest.photos.length) {
@@ -155,29 +229,29 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
           return
         }
         const photoId = manifest.photos[index]
-        const data = await published.readPhoto(photoId)
+        const data = await readPhoto(photoId)
         if (!data) {
           if (writable()) deny()
           return
         }
         // Recheck manifest, session, set ID and expiry together right after reading bytes and before sending.
-        const confirmed = await published.readManifest()
+        const confirmed = await readManifest()
         if (grant !== activeGrant || clock() >= activeGrant.until || holder() !== activeGrant.session ||
             !confirmed || confirmed.setId !== activeGrant.setId) {
-          const clearing = grant === activeGrant ? retireGrant(true) : null
+          retireGrant(activeGrant, true)
           if (writable()) deny()
-          await clearing
           return
         }
         if (!writable()) return
+        // If a newer manifest replaces the file just after this check, the page's
+        // 8-second lease (from heartbeat send time, before the switch) still covers it.
         const recent = activeGrant.recent.filter(id => id !== photoId)
         recent.push(photoId)
         if (recent.length > 2) recent.shift()
         activeGrant.recent = recent
-        const statusOp = nowStatus ? nowStatus.update(activeGrant.setId, activeGrant.recent, wallClock()) : null
+        updateNowStatus(activeGrant.setId, activeGrant.recent)
         res.setHeader('Content-Type', 'image/jpeg')
         res.end(data)
-        await statusOp
         return
       } finally {
         res.off?.('close', disconnected)
@@ -192,6 +266,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     if (req.method !== 'POST' || !['/begin','/event'].includes(req.url) ||
         req.headers.origin !== 'https://' + host || req.headers['content-type'] !== 'application/json') return deny()
     let data = ''
+    let ownedGrant = grant && req.headers['x-hafa-photos'] === grant.token ? grant : null
     res.once?.('close', disconnected)
     try {
       for await (const chunk of req) {
@@ -199,18 +274,17 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         data += chunk.toString('latin1')
       }
       const packet = JSON.parse(data)
-      // Only a page presenting the current key can change its grant, so a retired page's late
-      // request never disturbs its successor. Its choice ends the page whatever the result,
-      // so access closes before the choice is processed, including any storage wait.
-      const owns = !!grant && req.headers['x-hafa-photos'] === grant.token
+      // Only a page presenting the current key can change its exact grant object, so a retired
+      // page's late request never disturbs its successor. Its choice ends the page whatever the
+      // result, so access closes before the choice is processed, including any storage wait.
+      ownedGrant = grant && req.headers['x-hafa-photos'] === grant.token ? grant : null
       const event = req.url === '/event' ? packet?.[0] : null
       const heartbeat = event === 'pulse' || event === 'move'
       const choice = req.url === '/event' && !heartbeat && event !== 'focus'
-      let statusOp = null
-      if (choice && owns) statusOp = retireGrant(true)
+      if (choice && ownedGrant) retireGrant(ownedGrant, true)
       const epoch = photoEpoch
       const beforeSession = heartbeat ? holder() : null
-      if (!writable()) { await statusOp; return }
+      if (!writable()) return
       res.setHeader('Content-Type', 'application/json')
       const release = (value, dispatch) => {
         if (!writable()) { disconnected(); return false }
@@ -230,48 +304,47 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         const grantBefore = grant
         const epochBefore = photoEpoch
         const seqBefore = grantSeq
-        const manifest = await published.readManifest()
-        if (!writable()) { await statusOp; return }
+        const manifest = await readManifest()
+        if (!writable()) return
         // After the manifest read, recheck that this heartbeat's session is still the live one
         // and the grant hasn't moved on, so a late heartbeat never disturbs its successor.
         if (holder() === session && photoEpoch === epochBefore && grantSeq === seqBefore && grant === grantBefore) {
           if (!manifest) {
-            if (grant) {
-              grant = null
-              photoEpoch++
+            if (grantBefore) retireGrant(grantBefore, true)
+            else {
+              grantSeq++
+              clearNowStatus()
             }
-            grantSeq++
-            statusOp = nowStatus ? nowStatus.clear() : statusOp
             res.setHeader('X-Hafa-Photo-Count', '0')
           } else {
             const count = manifest.photos.length
-            const sameSet = owns && grant?.session === session && grant?.setId === manifest.setId && clock() < grant.until
+            const sameSet = ownedGrant !== null && grant === ownedGrant &&
+              ownedGrant.session === session && ownedGrant.setId === manifest.setId && clock() < ownedGrant.until
             if (sameSet) {
-              grant.until = clock() + PHOTO_GRACE
+              ownedGrant.until = clock() + PHOTO_GRACE
               grantSeq++
-              if (count > 0 && grant.recent.length > 0) {
-                statusOp = nowStatus ? nowStatus.update(grant.setId, grant.recent, wallClock()) : statusOp
+              if (count > 0 && ownedGrant.recent.length > 0) {
+                updateNowStatus(ownedGrant.setId, ownedGrant.recent)
               } else if (count === 0) {
-                statusOp = nowStatus ? nowStatus.clear() : statusOp
+                clearNowStatus()
               }
             } else {
-              const hadGrant = !!grant
+              if (grantBefore) retireGrant(grantBefore, false)
               grant = { token: randomBytes(16).toString('hex'), session, setId: manifest.setId,
                 until: clock() + PHOTO_GRACE, recent: [] }
-              if (hadGrant) photoEpoch++
               grantSeq++
-              statusOp = nowStatus ? nowStatus.clear() : statusOp
+              clearNowStatus()
             }
             res.setHeader('X-Hafa-Photos', grant.token)
             res.setHeader('X-Hafa-Photo-Count', String(count))
             if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
           }
-        } else if (grant && grant.session === session && holder() !== session) {
-          statusOp = retireGrant(true) ?? statusOp
+        } else if (grantBefore && grantBefore.session === session && holder() !== session) {
+          retireGrant(grantBefore, true)
         }
       } else if (session !== null) {
-        if (owns && grant?.session === session && clock() < grant.until) {
-          grant.until = clock() + PHOTO_GRACE
+        if (ownedGrant !== null && grant === ownedGrant && ownedGrant.session === session && clock() < ownedGrant.until) {
+          ownedGrant.until = clock() + PHOTO_GRACE
           grantSeq++
         } else {
           grant = { token: randomBytes(16).toString('hex'), session, until: clock() + PHOTO_GRACE }
@@ -280,20 +353,18 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         res.setHeader('X-Hafa-Photos', grant.token)
         res.setHeader('X-Hafa-Photo-Count', String(pictures.size))
         if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
-      } else if (owns && (!result || result.state === 'simulated')) {
-        statusOp = retireGrant(true) ?? statusOp
+      } else if (ownedGrant && (!result || result.state === 'simulated')) {
+        retireGrant(ownedGrant, true)
       }
-      if (!writable()) { await statusOp; return }
-      if (!result) { deny(); await statusOp; return }
+      if (!writable()) return
+      if (!result) return deny()
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
       res.end(JSON.stringify(result))
-      await statusOp
     } catch {
-      const clearing = grant && req.headers['x-hafa-photos'] === grant.token ? retireGrant(true) : null
+      retireGrant(ownedGrant, true)
       if (writable()) deny()
-      await clearing
     } finally {
       res.off?.('close', disconnected)
     }

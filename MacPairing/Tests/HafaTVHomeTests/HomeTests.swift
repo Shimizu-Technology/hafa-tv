@@ -246,11 +246,17 @@ import HafaTVOperator
     settings["iconsDir"] = "/synthetic/art"
     #expect(try decode(settings).iconFolder == "/synthetic/art")
     #expect(try decode(settings).publishedDir == nil)
+    #expect(try decode(settings).publishedOwner == nil)
+    #expect(try decode(settings).sharedGroup == nil)
     #expect(try decode(settings).statusDir == nil)
     settings["publishedDir"] = "/synthetic/shared/published"
+    settings["publishedOwner"] = "synthetic-publisher"
+    settings["sharedGroup"] = "synthetic-shared"
     settings["statusDir"] = "/synthetic/shared/status"
     let withPublished = try decode(settings)
     #expect(withPublished.publishedDir == "/synthetic/shared/published")
+    #expect(withPublished.publishedOwner == "synthetic-publisher")
+    #expect(withPublished.sharedGroup == "synthetic-shared")
     #expect(withPublished.statusDir == "/synthetic/shared/status")
 }
 
@@ -264,6 +270,7 @@ import HafaTVOperator
     let realRoot = URL(fileURLWithPath: String(cString: resolved))
     let state = root.appendingPathComponent("state")
     let photos = root.appendingPathComponent("photos")
+    let missingPhotos = root.appendingPathComponent("missing-legacy-photos")
     let assets = root.appendingPathComponent("assets")
     let shared = realRoot.appendingPathComponent("shared")
     let published = shared.appendingPathComponent("published")
@@ -284,8 +291,14 @@ import HafaTVOperator
     try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reviewFile.path)
 
     let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 2, count: 32))
+    let ownerName = "synthetic-publisher"
+    let groupName = "synthetic-shared"
 
-    func makeSettings(publishedDir: String? = nil, statusDir: String? = nil) throws -> Settings {
+    func makeSettings(photosDir: String? = photos.path,
+                      publishedDir: String? = nil,
+                      publishedOwner: String? = nil,
+                      sharedGroup: String? = nil,
+                      statusDir: String? = nil) throws -> Settings {
         var raw: [String: String] = [
             "hostname": "launcher.example.test",
             "localAddress": "10.0.0.10",
@@ -293,32 +306,47 @@ import HafaTVOperator
             "key": state.appendingPathComponent("key.pem").path,
             "jellyfinServer": "10.0.0.30",
             "reviewFile": reviewFile.path,
-            "photosDir": photos.path,
             "stateDir": state.path
         ]
+        if let photosDir { raw["photosDir"] = photosDir }
         if let publishedDir { raw["publishedDir"] = publishedDir }
+        if let publishedOwner { raw["publishedOwner"] = publishedOwner }
+        if let sharedGroup { raw["sharedGroup"] = sharedGroup }
         if let statusDir { raw["statusDir"] = statusDir }
         return try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(raw))
     }
 
-    // Without publishedDir: legacy environment unchanged and user/group lookup not required.
+    // Without publishedDir: legacy environment unchanged, photosDir verified, user/group lookup not required.
     let legacy = try Configuration(try makeSettings(), assets: assets, resolveUser: { _ in nil }, resolveGroup: { _ in nil })
     let legacyHost = try legacy.host(for: "10.0.0.20", target: target)
+    #expect(legacyHost.environment["PHOTOS"] == photos.path)
     #expect(legacyHost.environment["PUBLISHED_PHOTOS"] == nil)
     #expect(legacyHost.environment["PUBLISHED_UID"] == nil)
     #expect(legacyHost.environment["SHARED_GID"] == nil)
     #expect(legacyHost.environment["STATUS_DIR"] == nil)
 
-    // With publishedDir and statusDir: passes UID, GID, and paths to the child.
+    // Without publishedDir: missing legacy photosDir fails.
+    #expect(throws: (any Error).self) {
+        try Configuration(try makeSettings(photosDir: missingPhotos.path), assets: assets,
+                          resolveUser: { _ in nil }, resolveGroup: { _ in nil })
+    }
+    #expect(throws: HomeError.self) {
+        try Configuration(try makeSettings(photosDir: nil), assets: assets,
+                          resolveUser: { _ in nil }, resolveGroup: { _ in nil })
+    }
+
+    // With publishedDir: does NOT open or require legacy photosDir (even if photosDir points to a nonexistent path).
     let uid: uid_t = 555
     let gid: gid_t = getegid()
     let live = try Configuration(
-        try makeSettings(publishedDir: published.path, statusDir: status.path),
+        try makeSettings(photosDir: missingPhotos.path, publishedDir: published.path,
+                         publishedOwner: ownerName, sharedGroup: groupName, statusDir: status.path),
         assets: assets,
-        resolveUser: { $0 == Configuration.publishedOwner ? uid : nil },
-        resolveGroup: { $0 == Configuration.sharedGroup ? gid : nil }
+        resolveUser: { $0 == ownerName ? uid : nil },
+        resolveGroup: { $0 == groupName ? gid : nil }
     )
     let liveHost = try live.host(for: "10.0.0.20", target: target)
+    #expect(liveHost.environment["PHOTOS"] == nil)
     #expect(liveHost.environment["PUBLISHED_PHOTOS"] == published.path)
     #expect(liveHost.environment["PUBLISHED_UID"] == String(uid))
     #expect(liveHost.environment["SHARED_GID"] == String(gid))
@@ -338,23 +366,49 @@ import HafaTVOperator
     #expect(fm.fileExists(atPath: outside.path))
     try fm.removeItem(at: nowFile)
 
-    // Fail closed on missing account/group, statusDir without publishedDir, or unnormalized paths.
+    // Fail closed on missing/unresolvable account/group, statusDir/owner/group without publishedDir, or bad paths/names.
     #expect(throws: HomeError.self) {
-        try Configuration(try makeSettings(publishedDir: published.path), assets: assets,
-                          resolveUser: { _ in nil }, resolveGroup: { _ in gid })
+        try Configuration(try makeSettings(publishedDir: published.path, publishedOwner: nil, sharedGroup: groupName),
+                          assets: assets, resolveUser: { _ in uid }, resolveGroup: { _ in gid })
     }
     #expect(throws: HomeError.self) {
-        try Configuration(try makeSettings(publishedDir: published.path), assets: assets,
-                          resolveUser: { _ in uid }, resolveGroup: { _ in nil })
+        try Configuration(try makeSettings(publishedDir: published.path, publishedOwner: ownerName, sharedGroup: nil),
+                          assets: assets, resolveUser: { _ in uid }, resolveGroup: { _ in gid })
+    }
+    #expect(throws: HomeError.self) {
+        try Configuration(try makeSettings(publishedDir: published.path, publishedOwner: ownerName, sharedGroup: groupName),
+                          assets: assets, resolveUser: { _ in nil }, resolveGroup: { _ in gid })
+    }
+    #expect(throws: HomeError.self) {
+        try Configuration(try makeSettings(publishedDir: published.path, publishedOwner: ownerName, sharedGroup: groupName),
+                          assets: assets, resolveUser: { _ in uid }, resolveGroup: { _ in nil })
     }
     #expect(throws: HomeError.self) {
         try Configuration(try makeSettings(statusDir: status.path), assets: assets,
                           resolveUser: { _ in uid }, resolveGroup: { _ in gid })
     }
+    #expect(throws: HomeError.self) {
+        try Configuration(try makeSettings(publishedOwner: ownerName), assets: assets,
+                          resolveUser: { _ in uid }, resolveGroup: { _ in gid })
+    }
+    #expect(throws: HomeError.self) {
+        try Configuration(try makeSettings(sharedGroup: groupName), assets: assets,
+                          resolveUser: { _ in uid }, resolveGroup: { _ in gid })
+    }
+    for badName in ["", "..", "bad name", "bad/name"] {
+        #expect(throws: HomeError.self) {
+            try Configuration(try makeSettings(publishedDir: published.path, publishedOwner: badName, sharedGroup: groupName),
+                              assets: assets, resolveUser: { _ in uid }, resolveGroup: { _ in gid })
+        }
+        #expect(throws: HomeError.self) {
+            try Configuration(try makeSettings(publishedDir: published.path, publishedOwner: ownerName, sharedGroup: badName),
+                              assets: assets, resolveUser: { _ in uid }, resolveGroup: { _ in gid })
+        }
+    }
     for bad in ["relative/path", published.path + "/", "/tmp/../tmp/published"] {
         #expect(throws: HomeError.self) {
-            try Configuration(try makeSettings(publishedDir: bad), assets: assets,
-                              resolveUser: { _ in uid }, resolveGroup: { _ in gid })
+            try Configuration(try makeSettings(publishedDir: bad, publishedOwner: ownerName, sharedGroup: groupName),
+                              assets: assets, resolveUser: { _ in uid }, resolveGroup: { _ in gid })
         }
     }
 }

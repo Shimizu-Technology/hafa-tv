@@ -284,11 +284,14 @@ the plist arguments accordingly.
 }
 ```
 
-Optional keys for live photo publishing:
+Optional keys for live photo publishing (replace placeholders with local paths,
+account and group names):
 
 ```json
-  "publishedDir": "/Library/Application Support/HafaTVShared/published",
-  "statusDir": "/Library/Application Support/HafaTVShared/status"
+  "publishedDir": "/path/to/shared/published",
+  "publishedOwner": "<publisher account>",
+  "sharedGroup": "<shared group>",
+  "statusDir": "/path/to/shared/status"
 ```
 
 - The separate keeper handles DNS and certificate issuance. Point the name at
@@ -319,23 +322,27 @@ Optional keys for live photo publishing:
 ### Optional published photo set
 
 When `publishedDir` is omitted, the host loads prepared JPEGs from `photosDir`
-at startup as before. When `publishedDir` is set, the host ignores `photosDir`
-completely (keep `photosDir` in `config.json` as an empty 0700 folder so rolling
-back to an older binary shows no photos) and reads `manifest.json` from
-`publishedDir` before every heartbeat and every photo request.
+at startup as before. When `publishedDir` is set (together with `publishedOwner`
+and `sharedGroup`), the host never opens or reads `photosDir` (you may keep
+`photosDir` in `config.json` as an empty 0700 folder for rollback compatibility)
+and reads `manifest.json` from `publishedDir` before every heartbeat and every
+photo request, with a 2-second manifest read time limit so a stalled read never
+disables the launcher.
 
 Shared directories (`publishedDir`, `publishedDir/photos` and `statusDir`) use
-mode 0750 and shared files use mode 0640 under the shared group `_hafashare`
-(published files owned by `_hafacontrol`; `statusDir` and `now.json` owned by
-`agent`). Every open uses `O_NOFOLLOW` and verifies owner, group, mode, single
-link and size limits. A missing, malformed or unsafe manifest yields no key and
-count 0, clearing the backdrop while keeping the launcher tiles usable. Photo
-changes reach the TV without a restart: a changed manifest SHA-256 retires the
-old key immediately, and the page enforces an 8-second photo lease measured from
-heartbeat send time so removed photos leave the screen within 10 seconds at any
-slideshow speed. When `statusDir` is set, the host atomically writes the last
-two served photo IDs and current set ID to `status/now.json`, refreshes it on
-each valid heartbeat, and clears it when the set or session ends.
+mode 0750 and shared files use mode 0640 under the configured `sharedGroup`
+(published files owned by `publishedOwner`; `statusDir` and `now.json` owned by
+the service account). Every open uses `O_NOFOLLOW` and verifies owner, group,
+mode, single link and size limits. A missing, malformed, unsafe or timed-out
+manifest yields no key and count 0, clearing the backdrop while keeping the
+launcher tiles usable. Photo changes reach the TV without a restart: a changed
+manifest SHA-256 retires the old key immediately, and the host signals published
+mode to the page so it enforces an 8-second photo lease measured from heartbeat
+send time on both monotonic and wall clocks, ensuring removed photos leave the
+screen within 10 seconds at any slideshow speed. When `statusDir` is set, the
+host makes a best-effort atomic write of the last two served photo IDs and
+current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
+clears it when the set or session ends without blocking requests or shutdown.
 
 ### Optional private app icons
 

@@ -17,7 +17,6 @@ import { supervisedJournal } from './journal.mjs'
 import { createNativeBridge } from './native-bridge.mjs'
 import { channel, trackConnections } from './operator.mjs'
 import { photoSource, loadPhotos, loadIcons } from './photos.mjs'
-import { createPublishedReader, createNowStatusWriter } from './published.mjs'
 import { gridHandler } from './proof.mjs'
 import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
@@ -188,18 +187,24 @@ export function favoritesOperator({ env, input, output, unattended = false,
     try {
       const usePublished = unattended && typeof env.PUBLISHED_PHOTOS === 'string' && env.PUBLISHED_PHOTOS.length > 0
       const photos = usePublished ? undefined : photoSource(env.HOME, unattended ? () => loadPhotos(env.PHOTOS) : undefined)
-      const published = usePublished ? createPublishedReader({
-        dir: env.PUBLISHED_PHOTOS,
-        ownerUid: parseId(env.PUBLISHED_UID),
-        groupGid: parseId(env.SHARED_GID)
-      }) : undefined
-      const nowStatus = usePublished && typeof env.STATUS_DIR === 'string' && env.STATUS_DIR.length > 0
-        ? createNowStatusWriter({
+      // Load published-set modules only in published mode so the supervised Mac app
+      // bundle stays independent of them.
+      let published, nowStatus
+      if (usePublished) {
+        const mod = await import('./published.mjs')
+        published = mod.createPublishedReader({
+          dir: env.PUBLISHED_PHOTOS,
+          ownerUid: parseId(env.PUBLISHED_UID),
+          groupGid: parseId(env.SHARED_GID)
+        })
+        if (typeof env.STATUS_DIR === 'string' && env.STATUS_DIR.length > 0) {
+          nowStatus = mod.createNowStatusWriter({
             dir: env.STATUS_DIR,
             ownerUid: process.geteuid?.(),
             groupGid: parseId(env.SHARED_GID)
           })
-        : undefined
+        }
+      }
       const icons = new Map()
       if (unattended) loadIcons(env.ICONS).then(loaded => {
         for (const [name, data] of loaded) icons.set(name, data)
@@ -216,7 +221,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
       const timer = unattended && setInterval(renewal.reloadTLS(server, env, tls, notice => {
         if (operatorOut.writable) operatorOut.write(JSON.stringify({ notice }) + '\n')
       }), 30000)
-      shutdown = () => { clearInterval(timer); void serve.close(); closeServer() }
+      shutdown = () => { clearInterval(timer); serve.close(); closeServer() }
       await new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(8754, local, () => {
@@ -226,12 +231,12 @@ export function favoritesOperator({ env, input, output, unattended = false,
       })
     } catch {
       shutdown?.()
-      await serve?.close().catch(quiet)
+      serve?.close()
       return failed(await close(trial))
     }
     if (startup.signal.aborted) {
       shutdown()
-      await serve.close().catch(quiet)
+      serve.close()
       return quit(await close(trial))
     }
     server.on('error', () => {
@@ -241,8 +246,8 @@ export function favoritesOperator({ env, input, output, unattended = false,
     const supervised = Object.freeze({
       ...trial,
       tick() { trial.tick(); serve.sync() },
-      async close(options) {
-        await serve.close()
+      close(options) {
+        serve.close()
         return trial.close(options)
       }
     })

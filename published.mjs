@@ -205,63 +205,143 @@ export async function removeSharedFile(dir, filename, { ownerUid, groupGid, fs =
   }
 }
 
+const MANIFEST_READ_TIMEOUT_MS = 2000
+const PHOTO_READ_TIMEOUT_MS = 5000
+const MAX_INFLIGHT_READS = 2
+
+function createReadLimiter(limitMs, schedule, cancel) {
+  let inFlight = 0
+  let stuck = 0
+  return function run(fn) {
+    if (stuck > 0 || inFlight >= MAX_INFLIGHT_READS) return Promise.resolve(null)
+    inFlight++
+    let timedOut = false
+    let settled = false
+    return new Promise(resolve => {
+      const timer = schedule(() => {
+        if (settled) return
+        timedOut = true
+        settled = true
+        stuck++
+        resolve(null)
+      }, limitMs)
+      timer?.unref?.()
+      Promise.resolve().then(fn).then(
+        value => {
+          inFlight--
+          if (timedOut) {
+            stuck--
+            return
+          }
+          if (settled) return
+          settled = true
+          cancel(timer)
+          resolve(value)
+        },
+        () => {
+          inFlight--
+          if (timedOut) {
+            stuck--
+            return
+          }
+          if (settled) return
+          settled = true
+          cancel(timer)
+          resolve(null)
+        }
+      )
+    })
+  }
+}
+
 // Published-set reader used by the TV host on every heartbeat and every photo request.
-// Anything missing, malformed or unsafe returns null ("no photos").
-export function createPublishedReader({ dir, ownerUid, groupGid, fs = defaultFs }) {
+// Anything missing, malformed, unsafe or timed out returns null ("no photos").
+export function createPublishedReader({
+  dir, ownerUid, groupGid, fs = defaultFs,
+  manifestTimeoutMs = MANIFEST_READ_TIMEOUT_MS, photoTimeoutMs = PHOTO_READ_TIMEOUT_MS,
+  schedule = setTimeout, cancel = clearTimeout
+}) {
   const valid = validDirPath(dir) && validId(ownerUid) && validId(groupGid)
   const root = valid ? resolve(dir) : null
   const photosDir = root ? join(root, PHOTOS_SUBDIR) : null
+  const limitManifest = createReadLimiter(manifestTimeoutMs, schedule, cancel)
+  const limitPhoto = createReadLimiter(photoTimeoutMs, schedule, cancel)
   return Object.freeze({
-    async readManifest() {
-      if (!valid) return null
-      const bytes = await readSharedFile([root], MANIFEST_FILENAME, {
-        ownerUid, groupGid, maxBytes: MAX_MANIFEST_BYTES, fs
+    readManifest() {
+      if (!valid) return Promise.resolve(null)
+      return limitManifest(async () => {
+        const bytes = await readSharedFile([root], MANIFEST_FILENAME, {
+          ownerUid, groupGid, maxBytes: MAX_MANIFEST_BYTES, fs
+        })
+        return bytes ? parseManifest(bytes) : null
       })
-      return bytes ? parseManifest(bytes) : null
     },
-    async readPhoto(id) {
-      if (!valid || !isPhotoId(id)) return null
-      const bytes = await readSharedFile([root, photosDir], id + '.jpg', {
-        ownerUid, groupGid, maxBytes: MAX_PHOTO_BYTES, fs
+    readPhoto(id) {
+      if (!valid || !isPhotoId(id)) return Promise.resolve(null)
+      return limitPhoto(async () => {
+        const bytes = await readSharedFile([root, photosDir], id + '.jpg', {
+          ownerUid, groupGid, maxBytes: MAX_PHOTO_BYTES, fs
+        })
+        return bytes && isJpeg(bytes) ? bytes : null
       })
-      return bytes && isJpeg(bytes) ? bytes : null
     }
   })
 }
 
-// Serialized atomic writer for status/now.json ("On TV now").
-// Failures never disrupt the launcher or photos, and newer updates/clears supersede queued writes.
+// Best-effort atomic writer for status/now.json ("On TV now").
+// Keeps at most one write in progress and one pending (latest wins), never blocks callers.
 export function createNowStatusWriter({ dir, ownerUid = process.geteuid?.(), groupGid, fs = defaultFs }) {
   const valid = validDirPath(dir) && validId(ownerUid) && validId(groupGid)
-  let tail = Promise.resolve()
-  let generation = 0
+  let active = false
+  let pending = null
+  let idle = Promise.resolve()
+  let resolveIdle = null
 
-  function enqueue(work) {
-    const myGen = ++generation
-    const run = () => myGen === generation ? work() : false
-    tail = tail.then(run, run)
-    return tail
+  function pump() {
+    if (active || !pending) return
+    active = true
+    const work = pending
+    pending = null
+    Promise.resolve().then(work).catch(() => false).finally(() => {
+      active = false
+      if (pending) {
+        pump()
+      } else if (resolveIdle) {
+        const done = resolveIdle
+        resolveIdle = null
+        done()
+      }
+    })
+  }
+
+  function schedule(work) {
+    pending = work
+    if (!resolveIdle) {
+      idle = new Promise(resolve => { resolveIdle = resolve })
+    }
+    pump()
   }
 
   return Object.freeze({
     update(setId, photos, updatedAt) {
       if (!valid || !isSetId(setId) || !Array.isArray(photos) || photos.length === 0) {
-        return this.clear()
+        this.clear()
+        return
       }
       let bytes
       try {
         bytes = serializeNowStatus({ setId, photos: photos.slice(-2), updatedAt })
       } catch {
-        return Promise.resolve(false)
+        return
       }
-      return enqueue(() => writeSharedFile(dir, NOW_FILENAME, bytes, { ownerUid, groupGid, fs }))
+      schedule(() => writeSharedFile(dir, NOW_FILENAME, bytes, { ownerUid, groupGid, fs }))
     },
     clear() {
-      if (!valid) return Promise.resolve(false)
-      return enqueue(() => removeSharedFile(dir, NOW_FILENAME, { ownerUid, groupGid, fs }))
+      if (!valid) return
+      schedule(() => removeSharedFile(dir, NOW_FILENAME, { ownerUid, groupGid, fs }))
     },
     flush() {
-      return tail
+      return idle
     }
   })
 }

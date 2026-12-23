@@ -95,13 +95,27 @@
     photoKey = null
     if (backdrop && typeof backdrop.clear === 'function') backdrop.clear()
   }
-  function applyPhotos(response, sentAt) {
-    var leaseUntil = sentAt + PHOTO_LEASE
-    if (performance.now() >= leaseUntil) {
+  function applyPhotos(response, sentMono, sentWall) {
+    var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
+    if (!publishedPhotos) {
+      if (key && /^[0-9a-f]{32}$/.test(key)) {
+        photoKey = key
+        if (backdrop) backdrop.key(key, Number(response.headers.get('X-Hafa-Photo-Count')))
+        loadIcons(key, response.headers.get('X-Hafa-Icons'))
+      }
+      return
+    }
+    var nowMono = performance.now(), nowWall = Date.now()
+    var lease = {
+      monoFrom: sentMono, monoUntil: sentMono + PHOTO_LEASE,
+      wallFrom: sentWall, wallUntil: sentWall + PHOTO_LEASE
+    }
+    if (!isFinite(sentMono) || !isFinite(sentWall) || !isFinite(nowMono) || !isFinite(nowWall) ||
+        nowMono < lease.monoFrom || nowMono >= lease.monoUntil ||
+        nowWall < lease.wallFrom || nowWall >= lease.wallUntil) {
       clearPhotos()
       return
     }
-    var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
     if (!key || !/^[0-9a-f]{32}$/.test(key)) {
       clearPhotos()
       return
@@ -112,10 +126,10 @@
     if (count === 0 || count !== Math.floor(count) || count < 0 || count > 150) {
       if (backdrop) {
         if (typeof backdrop.clear === 'function') backdrop.clear()
-        else backdrop.key(key, 0, leaseUntil)
+        else backdrop.key(key, 0, lease)
       }
     } else if (backdrop) {
-      backdrop.key(key, count, leaseUntil)
+      backdrop.key(key, count, lease)
     }
     loadIcons(key, response.headers.get('X-Hafa-Icons'))
   }
@@ -126,11 +140,11 @@
     }
     if (photoKey) options.headers['X-Hafa-Photos'] = photoKey
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
-    var sentAt = performance.now()
+    var sentMono = performance.now(), sentWall = Date.now()
     return fetch(path, options).then(function (response) {
       if (!response.ok || !live()) throw Error()
       return Promise.resolve(response.json()).then(function (data) {
-        return { data: data, response: response, sentAt: sentAt }
+        return { data: data, response: response, sentMono: sentMono, sentWall: sentWall }
       })
     })
   }
@@ -211,7 +225,7 @@
         answering = session.activationPulse === true
       }
       if (reply.state === 'active' && (event === 'pulse' || event === 'move')) {
-        applyPhotos(result.response, result.sentAt)
+        applyPhotos(result.response, result.sentMono, result.sentWall)
       }
       arm()
       if (selected) return send(selected)
@@ -272,6 +286,8 @@
   window.addEventListener('blur', function () { held = false })
   window.addEventListener('pagehide', failed)
   document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
+  document.addEventListener('freeze', function () { if (publishedPhotos) clearPhotos() })
+  window.addEventListener('freeze', function () { if (publishedPhotos) clearPhotos() })
   function bind(button, index) {
     button.onclick = function () {
       if (!live() || !active || selected || held) return
@@ -288,6 +304,8 @@
   var local = root && root.getAttribute && root.getAttribute('data-jellyfin-local')
   var combined = root && root.getAttribute && root.getAttribute('data-combined-trial')
   var nativeOnly = root && root.getAttribute && root.getAttribute('data-native-trial')
+  var publishedAttr = root && root.getAttribute && root.getAttribute('data-published-photos')
+  var publishedPhotos = publishedAttr === 'true'
   var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
   var launcher = mode !== 'simulation'
   check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
@@ -298,6 +316,7 @@
         document.getElementById('jellyfin-trial') || buttons.length !== names.length ||
         (combined != null && (combined !== 'true' || !local)) ||
         (nativeOnly != null && (nativeOnly !== 'true' || local != null || combined != null)) ||
+        (publishedAttr != null && publishedAttr !== 'true') ||
         document.activeElement !== buttons[0] || (local != null && !ipv4(local)) || !live()) return failed()
     api = window.crypto.subtle
     encoder = new TextEncoder()
