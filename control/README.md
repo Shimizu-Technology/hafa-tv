@@ -20,3 +20,19 @@ Run these commands as the control service account on the same host, with `HAFA_C
 3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
 
 Run the control tests with `node --test control/control.test.mjs`. They start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+
+## Startup permissions
+
+Prepare the state directory for the account running the service. That account must own the directory and its SQLite files. The directory uses mode `0700`. Existing SQLite files must be regular files with one link and mode `0600`. The server creates the database and the local socket in this directory.
+
+The TLS directory and `identity.pem` must both belong to the owner and group configured by `HAFA_CONTROL_TLS_UID` and `HAFA_CONTROL_TLS_GID`. The directory uses mode `0750` and the PEM uses mode `0640`. Use a regular PEM file with one link. The control service account needs group read access when the TLS material belongs to a different account.
+
+With your own paths in the environment, set the modes after assigning ownership:
+
+```sh
+chmod 0700 "${HAFA_CONTROL_STATE:?set the state directory}"
+chmod 0750 "${HAFA_CONTROL_TLS:?set the TLS directory}"
+chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
+```
+
+If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.

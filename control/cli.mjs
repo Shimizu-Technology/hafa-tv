@@ -1,4 +1,4 @@
-import { socketPath, startControl } from './server.mjs'
+import { socketPath, startControl, StartupError } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 
 const [command, ...args] = process.argv.slice(2)
@@ -35,7 +35,7 @@ try {
     console.error('Usage: node control/cli.mjs serve [--private] | first-owner | replace-owner DEVICE | confirm CODE | devices')
     process.exitCode = 1
   }
-} catch {
-  console.error('controlUnavailable')
+} catch (error) {
+  console.error(error instanceof StartupError ? error.message : 'controlUnavailable')
   process.exitCode = 1
 }

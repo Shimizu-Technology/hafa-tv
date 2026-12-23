@@ -52,7 +52,7 @@ form { gap: 16px; }
 label { gap: 6px; font-weight: 600; }
 .controls { display: grid; gap: 16px; margin-top: 24px; align-items: start; }
 @media (min-width: 770px) {
-  .controls { grid-template-columns: minmax(250px, .8fr) minmax(360px, 1.2fr); }
+  .controls { grid-template-columns: minmax(360px, 1.2fr) minmax(250px, .8fr); }
 }
 button, input, select { font: inherit; min-height: 46px; border-radius: 9px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
 input, select { width: 100%; padding: 10px 12px; min-width: 0; }
@@ -70,7 +70,9 @@ button:disabled { cursor: wait; opacity: .67; }
 .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .row > div { min-width: 0; overflow-wrap: anywhere; }
 .details { font-size: .9rem; }
-.controls .stack > .stack { gap: 8px; }
+.device-lists { gap: 24px; }
+.device-lists > .stack + .stack { border-top: 1px solid var(--line); padding-top: 24px; }
+.share-slot:empty { display: none; }
 .invite-link { background: var(--wash); border-radius: 12px; padding: 14px; }
 .heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
