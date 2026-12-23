@@ -3021,3 +3021,126 @@ test('the real converter accepts prepared photo uploads and import over the shar
   assert.deepEqual(imported.data.shown.failed, [])
   assert.deepEqual(readdirSync(join(f.configs.state, 'work')), [])
 })
+
+test('a stalled upload that hits 408 frees its slot, closes the original and lets close() finish', { timeout: 5000 }, async t => {
+  const uploadRoute = controlRoutes.get('/api/photos/upload/:id')
+  const routes = new Map(controlRoutes)
+  routes.set('/api/photos/upload/:id', {
+    ...uploadRoute,
+    body: { ...uploadRoute.body, idleMs: 120 }
+  })
+  const handles = []
+  const originalOpen = fs.promises.open
+  const openMock = t.mock.method(fs.promises, 'open', async (path, ...args) => {
+    const handle = await originalOpen(path, ...args)
+    if (typeof path === 'string' && path.includes('input-')) handles.push(handle)
+    return handle
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    openMock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const f = await uploadFixture(t, { settings: { routes } })
+  const stalled = openPhotoUpload(f, f.member)
+  stalled.req.on('error', () => {})
+  t.after(() => stalled.req.destroy())
+  stalled.req.write(Buffer.of(7))
+  const reply = await stalled.result
+  assert.equal(reply.status, 408)
+  assert.equal(handles.length, 1)
+  assert.equal(handles[0].fd, -1)
+  assert.deepEqual(readdirSync(f.work), [])
+  const next = await send(f, f.member, Buffer.of(8))
+  assert.equal(next.status, 200)
+  assert.deepEqual(next.data, memberUploadReceipt)
+  await f.control.close()
+})
+
+test('owner actions clear the sentAgain mark until another repeat arrives', async t => {
+  const f = await uploadFixture(t)
+  const source = Buffer.from([21, 55])
+  assert.equal((await send(f, f.member, source)).status, 200)
+  assert.equal((await send(f, f.member, source)).status, 200)
+  let current = (await listPhotos(f, f.owner)).waiting[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'skip')).data
+  assert.equal((await listPhotos(f, f.owner)).skipped[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).skipped[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'reconsider')).data
+  assert.equal((await listPhotos(f, f.owner)).waiting[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).waiting[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'show')).data
+  assert.equal((await listPhotos(f, f.owner)).shown[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).shown[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'hide')).data
+  assert.equal((await listPhotos(f, f.owner)).hidden[0].sentAgain, undefined)
+
+  assert.equal((await send(f, f.member, source)).status, 200)
+  current = (await listPhotos(f, f.owner)).hidden[0]
+  assert.equal(current.sentAgain, true)
+
+  current = (await change(f, f.owner, current, 'restore')).data
+  assert.equal((await listPhotos(f, f.owner)).shown[0].sentAgain, undefined)
+})
+
+test('failing to save after writing prepared copies deletes both prepared files', async t => {
+  let failBeforeCommit = true
+  const f = await uploadFixture(t, {
+    settings: {
+      photoCheckpoint(stage) {
+        if (stage === 1 && failBeforeCommit) {
+          failBeforeCommit = false
+          throw Error('test before-commit failure')
+        }
+      }
+    }
+  })
+  const ownerId = uploadId()
+  const ownerReply = await send(f, f.owner, Buffer.of(14), ownerId)
+  assert.equal(ownerReply.status, 503)
+  assert.deepEqual(await uploadReceipt(f, f.owner, ownerId), { received: false })
+  assert.deepEqual((await listPhotos(f, f.owner)).shown, [])
+  assert.deepEqual(readdirSync(join(f.configs.state, 'photos')), [])
+
+  // Member uploads have changed = false, so test a failure after addPhoto inside the transaction.
+  const owner = photoActor()
+  const member = photoActor()
+  const tool = uploadTool()
+  const config = photoConfiguration({ converterPath: tool.tool })
+  await seedPhotos(config, { count: 0, owner, member })
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS upload_receipts (
+        device TEXT NOT NULL REFERENCES devices(id), request TEXT NOT NULL,
+        source_hash TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL,
+        PRIMARY KEY (device, request)
+      );
+      CREATE TRIGGER fail_receipt BEFORE INSERT ON upload_receipts
+      BEGIN SELECT RAISE(FAIL, 'test receipt failure'); END;
+    `)
+  } finally { db.close() }
+  const control = await startControl(config, { availableBytes: () => 20 * 1024 ** 3 })
+  t.after(() => control.close())
+  const c = client(control)
+  const memberId = uploadId()
+  const memberReply = await send(c, member, Buffer.of(15), memberId)
+  assert.equal(memberReply.status, 500)
+  assert.deepEqual(await uploadReceipt(c, member, memberId), { received: false })
+  assert.deepEqual((await listPhotos(c, owner)).waiting, [])
+  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+})

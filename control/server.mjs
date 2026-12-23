@@ -179,6 +179,7 @@ export async function startControl(config, {
           throw new ControlError(503, 'photo-checking')
         }
       }
+      photos.rolledBack()
       if (photos.renamed) {
         const recovery = reconcile()
         if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')

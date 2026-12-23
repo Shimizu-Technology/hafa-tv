@@ -115,6 +115,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 
       if (!existing && (importing || state === 'shown')) changed = true
       keep = !existing
+      if (keep) written.push(id)
       return {
         id, alreadyKnown: !!existing,
         ...(importing && {
@@ -160,6 +161,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let leftOut = [] // Shown photos whose files couldn't be used last time.
   let renamed = false
   let changed = false
+  const written = []
   const sameSet = photos => manifest?.photos.length === photos.length &&
     photos.every((id, index) => manifest.photos[index] === id)
 
@@ -266,7 +268,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   return {
-    begin() { renamed = changed = false },
+    begin() { renamed = changed = false; written.length = 0 },
     get renamed() { return renamed },
     get changed() { return changed },
     needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)) ||
@@ -281,9 +283,20 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       checkpoint(2)
     },
     committed() {
+      written.length = 0
       if (!changed) return
       checkpoint(3)
       finish({ mutation: true })
+    },
+    rolledBack() {
+      let removed = false
+      for (const id of written.splice(0)) {
+        if (select.get(id)) continue
+        try { discardPrepared(id); removed = true } catch { /* Start-up cleanup retries. */ }
+      }
+      if (removed) {
+        try { syncDirectory(assets) } catch { /* Start-up cleanup retries. */ }
+      }
     },
     finish,
     listPhotos: list,
@@ -329,7 +342,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         checkedAssets.delete(thumbName(id))
         tombstone.run(id)
         remove.run(id)
-      } else update.run(state, actor, time, id)
+      } else {
+        update.run(state, actor, time, id)
+        uploads.clearResend(id)
+      }
       event.run(actor, action, id, time)
       changed = true
       return action === 'delete' ? { id, state: 'deleted' } : select.get(id)

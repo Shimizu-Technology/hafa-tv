@@ -301,7 +301,9 @@ function photos() {
     heading, refreshButton, loading, recovery, feedback, tabs, grid, count, collection, full, key,
     filter: viewer.role === 'owner' && ['hidden', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
     position: Number(readDraft(key + 'scroll')) || 0, sequence: 0, epoch: 0,
-    tiles: new Map(), changes: new Map(), pending: new Map()
+    tiles: new Map(), changes: new Map(), pending: new Map(),
+    review: { id: null, ready: false, timer: null, image: null },
+    waitingShown: null, ownWaitingAction: null
   }
   view.uploads = uploadPanel({
     node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
@@ -365,8 +367,40 @@ function savePhotoPosition(view) {
   if (!view.collection.hidden) saveDraft(view.key + 'scroll', String(window.scrollY))
 }
 
+function clearReviewReady(view) {
+  if (!view?.review) return
+  clearTimeout(view.review.timer)
+  view.review = { id: null, ready: false, timer: null, image: null }
+}
+
+function watchReviewImage(view, photo, image) {
+  clearReviewReady(view)
+  view.review.id = photo.id
+  view.review.image = image
+  image.addEventListener('load', () => {
+    if (view !== photosView || view.review.image !== image || !image.isConnected) return
+    clearTimeout(view.review.timer)
+    view.review.timer = setTimeout(() => {
+      if (view !== photosView || view.review.image !== image || !image.isConnected) return
+      view.review.ready = true
+      renderPhotos(view)
+    }, 700)
+  })
+  image.addEventListener('error', () => {
+    if (view !== photosView || view.review.image !== image) return
+    clearTimeout(view.review.timer)
+    view.review.ready = false
+    renderPhotos(view)
+  })
+}
+
+function canShowWaiting(view, photo) {
+  return photo.state !== 'waiting' || (!photo.fileMissing && view.review.id === photo.id && view.review.ready)
+}
+
 function resetPhotoGrid(view) {
   view.epoch++
+  clearReviewReady(view)
   view.changes.clear()
   view.tiles.clear()
   view.grid.replaceChildren()
@@ -378,6 +412,8 @@ function resetPhotoGrid(view) {
 function filterPhotos(view, filter) {
   if (filter === view.filter) return
   view.filter = filter
+  view.waitingShown = null
+  view.ownWaitingAction = null
   saveDraft(view.key + 'filter', filter)
   saveDraft(view.key + 'scroll', '0')
   window.scrollTo(0, 0)
@@ -385,7 +421,7 @@ function filterPhotos(view, filter) {
   renderPhotos(view)
 }
 
-function imageFor(photo, thumbnail, description, open) {
+function imageFor(photo, thumbnail, description, open, onImage) {
   const frame = thumbnail ? node('div', '', 'photo-frame') : node('div', '', 'photo-image')
   if (photo.fileMissing) {
     if (thumbnail) {
@@ -421,6 +457,7 @@ function imageFor(photo, thumbnail, description, open) {
       if (!thumbnail) image.tabIndex = -1
       control.focus({ preventScroll: true })
     }
+    onImage?.(image)
     image.src = '/api/photos/' + photo.id + (thumbnail ? '/thumb' : '/full')
   }
 
@@ -437,13 +474,16 @@ function updatePhoto(view, result) {
   if (!current || result.version < current.version) return
   if (current.state === result.state) {
     Object.assign(current, result)
+    if (!result.sentAgain) delete current.sentAgain
     return
   }
   const from = view.data[current.state]
   from.splice(from.indexOf(current), 1)
   if (view.data[result.state]) {
     const to = view.data[result.state]
-    to.unshift({ ...current, ...result, inRotation: result.state === 'shown' && !current.fileMissing, onTV: false })
+    const updated = { ...current, ...result, inRotation: result.state === 'shown' && !current.fileMissing, onTV: false }
+    if (!result.sentAgain) delete updated.sentAgain
+    to.unshift(updated)
     const direction = ['waiting', 'skipped'].includes(result.state) ? 1 : -1
     to.sort((a, b) => direction * (a.added - b.added || a.id.localeCompare(b.id)))
   }
@@ -467,7 +507,7 @@ function photoActions(view, photo, description, full) {
       const control = rowButton('review:' + action, label, () => void changePhoto(view, photo, action),
         action === 'show' ? 'primary' : undefined)
       control.setAttribute('aria-label', label + ' ' + description)
-      control.disabled = !!pending || (action === 'show' && photo.fileMissing)
+      control.disabled = !!pending || (action === 'show' && !canShowWaiting(view, photo))
       actions.append(control)
     }
     return actions
@@ -527,6 +567,7 @@ function confirmPhotoDelete(view, photo, opener) {
 
 async function changePhoto(view, photo, action, { undo = false, content, confirm } = {}) {
   if (view !== photosView || viewer.role !== 'owner') return
+  if (action === 'show' && !canShowWaiting(view, photo)) return
   if (view.pending.has(photo.id)) {
     photoMessage(view, 'This change is still in progress.')
     return
@@ -548,6 +589,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     result = await api('/api/photos/' + photo.id + '/' + action, { version: photo.version })
     if (view !== photosView || viewer.role !== 'owner') return
     closeOrigin()
+    if (photo.state === 'waiting') view.ownWaitingAction = photo.id
     updatePhoto(view, result)
     view.changes.delete(photo.id)
     if (!undo && ['hide', 'restore'].includes(action) && view.epoch === epoch &&
@@ -562,6 +604,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       return
     }
     if (error.status === 409 && error.current) {
+      if (photo.state === 'waiting') view.ownWaitingAction = photo.id
       updatePhoto(view, error.current)
       view.changes.delete(photo.id)
       const current = findPhoto(view, photo.id)
@@ -572,6 +615,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       }
     } else if (error.status === 429) photoMessage(view, 'Wait a moment and try again.')
     else if (error.message === 'not-found') {
+      if (photo.state === 'waiting') view.ownWaitingAction = photo.id
       updatePhoto(view, { id: photo.id, state: 'deleted' })
       photoMessage(view, 'This photo is no longer available.')
     } else if (error.message === 'photo-change-failed') {
@@ -598,7 +642,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
 
 function renderPhotoActions(view, parent, photo, description, full) {
   const key = JSON.stringify([photo.id, photo.state, photo.version, photo.fileMissing, viewer.role, view.pending.get(photo.id),
-    view.changes.has(photo.id), view.filter, description])
+    view.changes.has(photo.id), view.filter, description, canShowWaiting(view, photo)])
   if (parent.dataset.actions === key) return
   parent.dataset.actions = key
   const active = parent.contains(document.activeElement) && document.activeElement.dataset.control
@@ -658,13 +702,16 @@ function renderPhotos(view, navigate = false) {
         view.position = null
       }
     }
-    if (view.fullImage.dataset.missing !== String(!!photo.fileMissing)) {
-      view.fullImage.dataset.missing = String(!!photo.fileMissing)
-      view.fullImage.replaceChildren(imageFor(photo, false, description))
+    const fullImageKey = photo.id + ':' + String(!!photo.fileMissing) + ':' + (photo.state === 'waiting')
+    if (view.fullImage.dataset.missing !== fullImageKey) {
+      view.fullImage.dataset.missing = fullImageKey
+      const watch = photo.state === 'waiting' ? img => watchReviewImage(view, photo, img) : undefined
+      view.fullImage.replaceChildren(imageFor(photo, false, description, undefined, watch))
     }
-    view.fullStatus.textContent = photo.sentAgain ? 'Sent again' :
-      photo.state === 'waiting' ? 'Waiting for review' : photo.state === 'skipped' ? 'Skipped' : photo.fileMissing ? '' : photo.onTV ? 'On TV now' : photo.state === 'hidden' ? 'Hidden' :
+    const stateText = photo.state === 'waiting' ? 'Waiting for review' : photo.state === 'skipped' ? 'Skipped' :
+      photo.state === 'hidden' ? 'Hidden' : photo.fileMissing ? '' : photo.onTV ? 'On TV now' :
       photo.inRotation ? 'In today’s rotation' : 'Outside today’s rotation'
+    view.fullStatus.textContent = photo.sentAgain ? (stateText ? stateText + ' · Sent again' : 'Sent again') : stateText
     renderPhotoActions(view, view.fullActions, photo, description, true)
   } else {
     view.full.replaceChildren()
@@ -684,10 +731,29 @@ function renderPhotos(view, navigate = false) {
   }
   view.grid.classList.toggle('photo-review-grid', reviewing)
   const displayed = view.filter === 'waiting' ? photos.slice(0, 1) : photos
+  if (!photo && view.filter === 'waiting') {
+    const nextWaiting = displayed[0]?.id ?? null
+    if (view.waitingShown && view.waitingShown !== nextWaiting) {
+      if (view.ownWaitingAction === view.waitingShown) view.ownWaitingAction = null
+      else {
+        const stillWaiting = photos.some(item => item.id === view.waitingShown)
+        photoMessage(view, stillWaiting
+          ? 'Someone else updated the waiting list. Showing a different photo.'
+          : nextWaiting
+            ? 'Someone else already acted on the previous photo. Showing the next one.'
+            : 'Someone else already acted on that photo.')
+      }
+    }
+    view.waitingShown = nextWaiting
+  } else {
+    view.waitingShown = null
+    view.ownWaitingAction = null
+  }
   if (reviewing) {
     const ids = new Set(displayed.map(item => item.id))
     for (const [id, tile] of view.tiles) {
       if (ids.has(id)) continue
+      if (view.review.id === id) clearReviewReady(view)
       if (tile.entry.contains(document.activeElement) && !dialog.open) {
         Array.from(view.tabs.children).find(tab => tab.dataset.filter === view.filter)?.focus({ preventScroll: true })
       }
@@ -724,13 +790,21 @@ function renderPhotos(view, navigate = false) {
     entry.classList.toggle('photo-owned', viewer.role === 'owner')
     entry.classList.toggle('photo-moved', item.state !== view.filter)
     const description = describePhoto(item, number)
-    const signature = JSON.stringify([item.state, item.onTV, item.inRotation, item.fileMissing, item.sentAgain, reviewing])
+    const signature = JSON.stringify([item.state, item.onTV, item.inRotation, item.fileMissing, reviewing])
     if (media.dataset.image !== signature) {
       media.dataset.image = signature
       const focused = media.contains(document.activeElement)
-      media.replaceChildren(imageFor(item, !reviewing, description, reviewing ? undefined : () => showPhoto(view, item)))
-      if (item.sentAgain) media.append(node('p', 'Sent again', 'photo-resend'))
+      const watch = reviewing && item.state === 'waiting' ? img => watchReviewImage(view, item, img) : undefined
+      media.replaceChildren(imageFor(item, !reviewing, description, reviewing ? undefined : () => showPhoto(view, item), watch))
+      tile.resend = null
       if (focused && !dialog.open) media.querySelector('button')?.focus({ preventScroll: true })
+    }
+    if (item.sentAgain && !tile.resend) {
+      tile.resend = node('p', 'Sent again', 'photo-resend')
+      media.append(tile.resend)
+    } else if (!item.sentAgain && tile.resend) {
+      tile.resend.remove()
+      tile.resend = null
     }
     renderPhotoActions(view, controls, item, description, false)
   }
@@ -1116,6 +1190,7 @@ async function load(message) {
   const generation = ++screenGeneration
   const inviteSecret = location.pathname === '/join' ? location.hash.slice(1) : ''
   clearTimeout(poll)
+  clearReviewReady(photosView)
   photosView?.uploads.stop()
   devicesView = photosView = null
   nav.hidden = true
@@ -1178,6 +1253,7 @@ window.addEventListener('online', () => {
 window.addEventListener('pagehide', () => {
   if (photosView) {
     savePhotoPosition(photosView)
+    clearReviewReady(photosView)
     photosView.uploads.stop()
     main.replaceChildren()
   }

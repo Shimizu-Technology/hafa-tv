@@ -232,23 +232,37 @@ function errorBody(error) {
   }
 }
 
+async function raceSignal(pending, signal) {
+  if (signal.aborted) {
+    Promise.resolve(pending).catch(() => {})
+    throw signal.reason
+  }
+  const abort = Promise.withResolvers()
+  const cancel = () => abort.reject(signal.reason)
+  signal.addEventListener('abort', cancel, { once: true })
+  try { return await Promise.race([abort.promise, pending]) } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
 async function readBody(req, rule, onCleanup, signal, identity, readUpload) {
   if (rule.kind === 'none') return null
   const progress = { exceeded: false }
   const chunks = bodyChunks(req, rule.size, progress)
   if (rule.kind === 'raw') {
     // Keep ownership of the iterator so returning early from a reader cannot bypass the ceiling.
-    const stream = { [Symbol.asyncIterator]: () => ({ next: () => chunks.next() }) }
+    const next = () => signal.aborted ? Promise.reject(signal.reason) : raceSignal(chunks.next(), signal)
+    const stream = { [Symbol.asyncIterator]: () => ({ next }) }
     let result
     try { result = await rule.read(stream, onCleanup, signal, identity, readUpload) } catch (error) {
       // Browsers can miss an answer sent while they are still uploading.
       if (error instanceof ControlError) {
-        try { await discard(chunks, signal) } catch { /* keep the reader's reason */ }
+        try { await discard(stream, signal) } catch { /* keep the reader's reason */ }
       }
       throw error
     }
     signal.throwIfAborted()
-    await discard(chunks, signal)
+    await discard(stream, signal)
     if (progress.exceeded) throw new ControlError(413, 'body-too-large')
     if (!req.complete) throw new ControlError(400, 'incomplete-body')
     return result
@@ -292,15 +306,7 @@ function requestBudget(req, rule, timeout) {
   req.socket.once('close', expire)
   return {
     signal,
-    async wait(pending) {
-      const abort = Promise.withResolvers()
-      const cancel = () => abort.reject(signal.reason)
-      signal.addEventListener('abort', cancel, { once: true })
-      if (signal.aborted) cancel()
-      try { return await Promise.race([abort.promise, pending]) } finally {
-        signal.removeEventListener('abort', cancel)
-      }
-    },
+    wait(pending) { return raceSignal(pending, signal) },
     clear() {
       clearTimeout(deadline)
       clearTimeout(idle)
@@ -436,6 +442,9 @@ export function controlHTTP({
     async function dispose(job) {
       try { await job() } catch { report('controlRequestCleanupFailed') }
     }
+    async function drainCleanup() {
+      while (cleanup.length) await dispose(cleanup.pop())
+    }
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
       const { route, session, id, identity: sender } = gate(req)
@@ -507,6 +516,7 @@ export function controlHTTP({
         await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal }).catch(() => {})
       }
       if (budget?.signal.aborted) error = budget.signal.reason
+      await drainCleanup()
       if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
@@ -520,7 +530,7 @@ export function controlHTTP({
       const left = pending.get(socket) - 1
       if (left) pending.set(socket, left)
       else pending.delete(socket)
-      for (const job of cleanup.reverse()) await dispose(job)
+      await drainCleanup()
     }
   }
 

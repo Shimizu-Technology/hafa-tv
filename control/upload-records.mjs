@@ -15,6 +15,7 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
     CREATE INDEX IF NOT EXISTS upload_receipt_age ON upload_receipts(created);
   `)
   const mark = db.prepare('INSERT OR IGNORE INTO photo_resends VALUES (?)')
+  const clear = db.prepare('DELETE FROM photo_resends WHERE photo = ?')
   const resends = db.prepare('SELECT photo FROM photo_resends')
   const receipt = db.prepare('SELECT source_hash, photo, role FROM upload_receipts WHERE device = ? AND request = ?')
   const save = db.prepare('INSERT INTO upload_receipts VALUES (?, ?, ?, ?, ?, ?)')
@@ -28,6 +29,7 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
 
   return {
     resends: () => new Set(resends.all().map(row => row.photo)),
+    clearResend: id => clear.run(id),
     prune: cutoff => prune.run(cutoff),
     receipt(id, identity) { return result(receipt.get(identity.id, id), identity) },
     upload(id, identity, { sourceHash, preparedHash, libraryHash, photo, thumbnail }) {
