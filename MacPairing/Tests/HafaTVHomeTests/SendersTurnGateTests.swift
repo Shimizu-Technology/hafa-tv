@@ -843,7 +843,7 @@ struct SendersTurnGateTests {
     }
 
     // 3. Power-on reopening uses TurnGate, confirms on .home, hands off to automatic return,
-    //    and NEVER uses up one of the three automatic returns (Lead Point 4).
+    //    and never uses up one of the three automatic returns.
     @Test
     func powerOnReopenUsesGateConfirmsOnHomeAndNeverSpendsAutomaticTries() async throws {
         // Part A: Normal power-on reopen -> confirms on .home -> automatic return opens Hafa TV.
@@ -1047,9 +1047,9 @@ struct SendersTurnGateTests {
         }
     }
 
-    // 6. Lead Point 1: Tiles do NOT call markExternalSend at reading request (so app tile pass works);
+    // 6. Tiles do not call markExternalSend at reading request (so app tile pass works);
     //    markExternalSend runs only after 1 s with no send request for the remainder of 13 s,
-    //    and a child lost before 1 s MUST NOT refuse (still holds remainder of 13 s).
+    //    and a child lost before 1 s must not refuse (still holds remainder of 13 s).
     //    Exact Jellyfin URL confirms early; generic .web does not.
     @Test
     func jellyfinTileHolds13sEvenIfChildDiesBefore1sAndDoesNotBlockAppTilePass() async throws {
@@ -1181,7 +1181,7 @@ struct SendersTurnGateTests {
         }
     }
 
-    // 7. Lead Point 2: NativeBridge stamps reading arrival time BEFORE the read starts, not after.
+    // 7. NativeBridge stamps reading arrival time before the read starts, not after.
     @Test
     func nativeBridgeStampsReadingArrivalTimeBeforeReadStarts() async throws {
         let clock = TestClock()
@@ -1247,8 +1247,8 @@ struct SendersTurnGateTests {
         await gate.shutdown()
     }
 
-    // 8. Lead Point 3: Tile during an active daemon poll CANNOT throw .busy or restart the TV session,
-    //    even when sharing one PanelReader backed by a strict single-exchange transport!
+    // 8. Tile during an active daemon poll cannot throw .busy or restart the TV session,
+    //    even when sharing one PanelReader backed by a strict single-exchange transport.
     @Test
     func tileDuringDaemonPollNeverThrowsBusyOrRestartsSession() async throws {
         let clock = TestClock()
@@ -1549,13 +1549,16 @@ struct SendersTurnGateTests {
             let (daemon, _, _) = await makeDaemon(tv: tv, clock: clock, probe: probe, state: state, savedBytes: persistedBytes)
             let taskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
             await probe.setOnSaveCompleted { req in
-                if let file = TurnFile.decoded(from: req.payload), file.turn?.step == .sending {
+                if let file = TurnFile.decoded(from: req.payload),
+                   file.turn?.kind == .automaticReturn(attempt: expectedAttempt),
+                   file.turn?.step == .sending {
                     // Simulate SIGKILL right after Turn.json is saved: freeze disk and stop task.
                     await probe.freeze()
                     taskBox.withLock { $0?.cancel() }
                 }
             }
             let runTask = Task { await daemon.run() }
+            defer { runTask.cancel() }
             taskBox.withLock { $0 = runTask }
             if expectedAttempt > 1 {
                 await clock.advance(by: .seconds(9))
@@ -1564,11 +1567,13 @@ struct SendersTurnGateTests {
             #expect(await stepUntil(clock: clock, maxSteps: 300) {
                 if let bytes = await probe.savedBytes,
                    let file = TurnFile.decoded(from: bytes),
+                   file.turn?.kind == .automaticReturn(attempt: expectedAttempt),
                    file.turn?.step == .sending {
                     return true
                 }
                 return false
             })
+            runTask.cancel()
             await runTask.value
             persistedBytes = await probe.savedBytes
             let rawBytes = try #require(persistedBytes)
