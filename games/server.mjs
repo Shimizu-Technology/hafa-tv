@@ -1,13 +1,14 @@
-// Hafa TV game server entrypoint (part 1: party screen + HTTPS guest server).
+// Hafa TV game server entrypoint (party screen or signed TV screen + HTTPS guest server).
 //
 // Reads configuration from environment variables, validates content, assets,
 // host name (including QR 62-byte ceiling), network interface, and TLS
 // material, binds the HTTPS guest server to the named interface's IPv4 address
-// and the plain HTTP party screen to 127.0.0.1, and stops cleanly on SIGTERM/SIGINT.
+// and either the plain HTTP party screen (127.0.0.1:8757) or the signed HTTPS
+// TV screen (LAN:8757 + private daemon socket), and stops cleanly on SIGTERM/SIGINT.
 
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   StartupError,
@@ -35,7 +36,13 @@ import {
 } from './party.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createRoom } from './room.mjs'
-import { createRoomHub } from './stream.mjs'
+import {
+  TV_SCREEN_DEFAULT_PORT,
+  createScreenServer,
+  loadTvScreenAssets,
+} from './screen.mjs'
+import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
+import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
 export const GUEST_DEFAULT_PORT = 8756
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -75,9 +82,11 @@ export function configFromEnv(env = process.env) {
     tlsDirectory: env.HAFA_GAMES_TLS,
     tlsUid: env.HAFA_GAMES_TLS_UID,
     tlsGid: env.HAFA_GAMES_TLS_GID,
+    socketPath: env.HAFA_GAMES_SOCKET,
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
     partyHost: PARTY_BIND_HOST,
+    screenPort: TV_SCREEN_DEFAULT_PORT,
   }
 }
 
@@ -94,7 +103,9 @@ export async function startGames(config, {
   screenDir = DEFAULT_SCREEN_DIR,
   guestAssets,
   partyAssets,
+  tvAssets,
   restartDelayMs = PARTY_RESTART_DELAY_MS,
+  socketReconnectMs = RECONNECT_MS,
   watchIntervalMs = 1_000,
   autoTimer = true,
   headerTimeout,
@@ -104,16 +115,24 @@ export async function startGames(config, {
   if (!config || typeof config !== 'object') {
     throw new StartupError('invalid-games-config')
   }
-  if (config.screen !== 'party') {
-    throw new StartupError('HAFA_GAMES_SCREEN must be "party" (part 1 supports party screen only)')
+  if (config.screen !== 'party' && config.screen !== 'tv') {
+    throw new StartupError('HAFA_GAMES_SCREEN must be "party" or "tv"')
   }
+  const isTv = config.screen === 'tv'
 
   const guestPort = config.guestPort ?? GUEST_DEFAULT_PORT
   const partyPort = config.partyPort ?? PARTY_DEFAULT_PORT
   const partyHost = config.partyHost ?? PARTY_BIND_HOST
-  assertLoopbackBind(partyHost)
+  const screenPort = config.screenPort ?? TV_SCREEN_DEFAULT_PORT
+
+  if (!isTv) {
+    assertLoopbackBind(partyHost)
+  } else if (typeof config.socketPath !== 'string' || !isAbsolute(config.socketPath)) {
+    throw new StartupError('invalid-games-socket')
+  }
 
   let origin = authority(config.name, guestPort, 'invalid-games-address')
+  let screenOrigin = isTv ? authority(config.name, screenPort, 'invalid-games-address') : null
   if (config.name.length > QR_MAX_HOST_LENGTH) {
     throw new StartupError('games-name-too-long')
   }
@@ -136,13 +155,20 @@ export async function startGames(config, {
 
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art }))
-  const resolvedPartyAssets = partyAssets ?? checkStartup('missing-party-assets', () =>
-    loadPartyAssets({ screenDir, art: content.art }))
+  const resolvedPartyAssets = !isTv
+    ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art })))
+    : null
+  const resolvedTvAssets = isTv
+    ? (tvAssets ?? checkStartup('missing-tv-assets', () => loadTvScreenAssets({ screenDir, art: content.art })))
+    : null
 
   const guestSockets = new Set()
   const partySockets = new Set()
+  const screenSockets = new Set()
   let guestServer = null
   let partyServer = null
+  let screenServer = null
+  let tvLink = null
   let watchTimer = null
   let restartTimer = null
   let closing = null
@@ -179,10 +205,15 @@ export async function startGames(config, {
     random,
     report,
     autoTimer,
+    allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     sseHeaders: GAME_SECURITY_HEADERS,
-    onRoomClosed: () => {
+    onRoomClosed: reason => {
       report('gamesRoomClosed')
       if (closed || closing) return
+      if (isTv) {
+        screenServer?.controller.handleRoomClosed(reason)
+        return
+      }
       if (restartTimer !== null) clearTimeout(restartTimer)
       restartTimer = setTimeout(() => {
         restartTimer = null
@@ -207,10 +238,13 @@ export async function startGames(config, {
         clearTimeout(restartTimer)
         restartTimer = null
       }
+      tvLink?.close()
+      screenServer?.controller.destroy()
       hub.destroy()
       await Promise.all([
         closeServer(guestServer, guestSockets),
         closeServer(partyServer, partySockets),
+        closeServer(screenServer, screenSockets),
       ])
     })()
     return closing
@@ -233,72 +267,78 @@ export async function startGames(config, {
       ...(socketIdle !== undefined ? { socketIdle } : {}),
     })
 
-    partyServer = createPartyServer({
-      hub,
-      assets: resolvedPartyAssets,
-      host: partyHost,
-      sockets: partySockets,
-      report,
-      ...(headerTimeout !== undefined ? { headerTimeout } : {}),
-      ...(bodyTimeout !== undefined ? { bodyTimeout } : {}),
-      ...(socketIdle !== undefined ? { socketIdle } : {}),
-    })
+    if (!isTv) {
+      partyServer = createPartyServer({
+        hub,
+        assets: resolvedPartyAssets,
+        host: partyHost,
+        sockets: partySockets,
+        report,
+        ...(headerTimeout !== undefined ? { headerTimeout } : {}),
+        ...(bodyTimeout !== undefined ? { bodyTimeout } : {}),
+        ...(socketIdle !== undefined ? { socketIdle } : {}),
+      })
 
-    guestServer.listen({ host: initial.address, port: guestPort })
-    partyServer.listen({ host: partyHost, port: partyPort })
-    await Promise.all([once(guestServer, 'listening'), once(partyServer, 'listening')])
+      guestServer.listen({ host: initial.address, port: guestPort })
+      partyServer.listen({ host: partyHost, port: partyPort })
+      await Promise.all([once(guestServer, 'listening'), once(partyServer, 'listening')])
+    } else {
+      tvLink = createTvLink({
+        socketPath: config.socketPath,
+        expectedUid: tlsUid,
+        expectedGid: tlsGid,
+        reconnectMs: socketReconnectMs,
+        onMessage: msg => screenServer?.controller.handleDaemonMessage(msg),
+        onDisconnect: () => screenServer?.controller.handleDaemonDisconnect(),
+        report,
+      })
+
+      screenServer = createScreenServer({
+        tls,
+        hub,
+        getOrigin: () => screenOrigin,
+        allowedPeer: peerGuard,
+        assets: resolvedTvAssets,
+        sockets: screenSockets,
+        createRoomForAttempt: () => makeNewRoom(origin),
+        sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
+        now,
+        autoTimer,
+        report,
+        ...(headerTimeout !== undefined ? { headerTimeout } : {}),
+        ...(bodyTimeout !== undefined ? { bodyTimeout } : {}),
+        ...(socketIdle !== undefined ? { socketIdle } : {}),
+      })
+
+      guestServer.listen({ host: initial.address, port: guestPort })
+      screenServer.listen({ host: initial.address, port: screenPort })
+      await Promise.all([once(guestServer, 'listening'), once(screenServer, 'listening')])
+    }
 
     const boundGuestPort = guestServer.address().port
-    const boundPartyPort = partyServer.address().port
     origin = authority(config.name, boundGuestPort, 'invalid-games-address')
 
-    const initialRoom = makeNewRoom(origin)
-    hub.setRoom(initialRoom.room, initialRoom.meta)
-    report('gamesRoomOpened')
-
-    if (watchIntervalMs > 0) {
-      let warned = false
-      let differentAddressCount = 0
-      let lastDifferentKey = null
-      watchTimer = setInterval(() => {
-        let current
-        try { current = address(config.interface) } catch { current = null }
-        if (current && current.address && current.netmask) {
-          if (current.address === initial.address && current.netmask === initial.netmask) {
-            differentAddressCount = 0
-            lastDifferentKey = null
-          } else {
-            const key = `${current.address}/${current.netmask}`
-            if (key === lastDifferentKey) {
-              differentAddressCount += 1
-            } else {
-              lastDifferentKey = key
-              differentAddressCount = 1
-            }
-            if (differentAddressCount >= 2) {
-              clearInterval(watchTimer)
-              watchTimer = null
-              report('gamesAddressChanged')
-              void close().then(onAddressChange)
-              return
-            }
-          }
-        }
-        try {
-          const next = readTLS(tlsConfig)
-          if (!next.equals(pem)) {
-            guestServer.setSecureContext(validateTLS(next, config.name))
-            pem = next
-            report('gamesTLSReloaded')
-          }
-          warned = false
-        } catch {
-          if (!warned) report('gamesTLSRetained')
-          warned = true
-        }
-      }, watchIntervalMs)
-      watchTimer.unref?.()
+    if (!isTv) {
+      const boundPartyPort = partyServer.address().port
+      const initialRoom = makeNewRoom(origin)
+      hub.setRoom(initialRoom.room, initialRoom.meta)
+      report('gamesRoomOpened')
+      startWatcher()
+      return {
+        close,
+        hub,
+        origin: origin.origin,
+        guestPort: boundGuestPort,
+        guestHost: initial.address,
+        partyPort: boundPartyPort,
+        partyOrigin: `http://${partyHost}:${boundPartyPort}`,
+      }
     }
+
+    const boundScreenPort = screenServer.address().port
+    screenOrigin = authority(config.name, boundScreenPort, 'invalid-games-address')
+    tvLink.start()
+    startWatcher()
 
     return {
       close,
@@ -306,12 +346,61 @@ export async function startGames(config, {
       origin: origin.origin,
       guestPort: boundGuestPort,
       guestHost: initial.address,
-      partyPort: boundPartyPort,
-      partyOrigin: `http://${partyHost}:${boundPartyPort}`,
+      screenPort: boundScreenPort,
+      screenOrigin: screenOrigin.origin,
+      screenController: screenServer.controller,
+      tvLink,
     }
   } catch (error) {
     await close()
     throw error
+  }
+
+  function startWatcher() {
+    if (watchIntervalMs <= 0) return
+    let warned = false
+    let differentAddressCount = 0
+    let lastDifferentKey = null
+    watchTimer = setInterval(() => {
+      let current
+      try { current = address(config.interface) } catch { current = null }
+      if (current && current.address && current.netmask) {
+        if (current.address === initial.address && current.netmask === initial.netmask) {
+          differentAddressCount = 0
+          lastDifferentKey = null
+        } else {
+          const key = `${current.address}/${current.netmask}`
+          if (key === lastDifferentKey) {
+            differentAddressCount += 1
+          } else {
+            lastDifferentKey = key
+            differentAddressCount = 1
+          }
+          if (differentAddressCount >= 2) {
+            clearInterval(watchTimer)
+            watchTimer = null
+            report('gamesAddressChanged')
+            void close().then(onAddressChange)
+            return
+          }
+        }
+      }
+      try {
+        const next = readTLS(tlsConfig)
+        if (!next.equals(pem)) {
+          const context = validateTLS(next, config.name)
+          guestServer.setSecureContext(context)
+          screenServer?.setSecureContext(context)
+          pem = next
+          report('gamesTLSReloaded')
+        }
+        warned = false
+      } catch {
+        if (!warned) report('gamesTLSRetained')
+        warned = true
+      }
+    }, watchIntervalMs)
+    watchTimer.unref?.()
   }
 }
 

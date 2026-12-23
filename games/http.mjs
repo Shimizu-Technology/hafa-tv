@@ -156,7 +156,12 @@ function hasIncomingBody(req) {
   return false
 }
 
-export async function readJsonBody(req, { allowEmpty = false, maxBytes = MAX_BODY_BYTES, timeoutMs = BODY_TIMEOUT_MS } = {}) {
+export async function readJsonBody(req, {
+  allowEmpty = false,
+  allowAnyJson = false,
+  maxBytes = MAX_BODY_BYTES,
+  timeoutMs = BODY_TIMEOUT_MS,
+} = {}) {
   if (req.headers['content-encoding']) {
     throw new HttpError(415, 'unsupported-content-type')
   }
@@ -230,7 +235,7 @@ export async function readJsonBody(req, { allowEmpty = false, maxBytes = MAX_BOD
     } catch {
       throw new HttpError(400, 'invalid-json')
     }
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    if (!allowAnyJson && (!value || typeof value !== 'object' || Array.isArray(value))) {
       throw new HttpError(400, 'invalid-json')
     }
     return value

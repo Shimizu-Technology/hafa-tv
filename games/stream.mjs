@@ -54,6 +54,7 @@ export function createRoomHub({
   onRoomClosed = () => {},
   report = () => {},
   autoTimer = true,
+  allAwayCloseMs = ALL_AWAY_CLOSE_MS,
   sseHeaders = {},
 } = {}) {
   let room = initialRoom
@@ -290,7 +291,7 @@ export function createRoomHub({
   }
 
   function allAwayCloseAt() {
-    if (!room) return null
+    if (!room || allAwayCloseMs === null || allAwayCloseMs === undefined) return null
     const state = room.getState()
     if (state.status === 'closed' || state.players.length === 0) return null
     let latestAwayAt = -Infinity
@@ -298,7 +299,7 @@ export function createRoomHub({
       if (!p.away || p.awayAt === null) return null
       if (p.awayAt > latestAwayAt) latestAwayAt = p.awayAt
     }
-    return latestAwayAt + ALL_AWAY_CLOSE_MS
+    return latestAwayAt + allAwayCloseMs
   }
 
   function processOverdue(targetNow) {
@@ -707,6 +708,14 @@ export function createRoomHub({
     return result
   }
 
+  function closeScreenStream() {
+    if (!screenStream) return
+    const s = screenStream
+    detachScreenStream(s)
+    endStreamSafely(s, false)
+    schedule()
+  }
+
   function destroy() {
     destroyed = true
     clearScheduledTimer()
@@ -737,6 +746,7 @@ export function createRoomHub({
     here,
     playerCommand,
     closeRoom,
+    closeScreenStream,
     tick,
     destroy,
     hasScreenStream: () => screenStream !== null,

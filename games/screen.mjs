@@ -1,0 +1,474 @@
+// Signed TV game screen HTTPS server (port 8757) and attempt coordinator.
+//
+// Answers only while a daemon attempt is open and only to the TV IPv4 address
+// named in `open`. Uses `choiceTrial` (unattended, no app choices, `End game`
+// signal) to prove the page is the TV, creates the room only at `matched`,
+// issues a 128-bit `/stream/<key>` key bound to the active session, and sends
+// `finish` only for signed End game or the 15-minute room idle timeout.
+
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:https'
+import { join } from 'node:path'
+import { choiceTrial } from '../choice.mjs'
+import {
+  BODY_TIMEOUT_MS,
+  GAME_SECURITY_HEADERS,
+  HEADER_TIMEOUT_MS,
+  applySecurityHeaders,
+  attachServerGuards,
+  readJsonBody,
+} from './http.mjs'
+
+export const TV_SCREEN_DEFAULT_PORT = 8757
+export const MAX_SCREEN_BODY_BYTES = 512
+export const ATTEMPT_MATCH_TIMEOUT_MS = 25_000
+export const SIGN_IN_WINDOW_MS = 10_000
+export const COMPARISON_WINDOW_MS = 15_000
+export const SILENCE_LIMIT_MS = 9_000
+export const END_GAME_SIGNAL = 'End game'
+
+const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
+const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+function defaultStreamKey() {
+  return randomBytes(16).toString('hex')
+}
+
+function keysMatch(candidate, expected) {
+  if (typeof candidate !== 'string' || typeof expected !== 'string') return false
+  if (candidate.length !== expected.length) return false
+  return timingSafeEqual(Buffer.from(candidate, 'ascii'), Buffer.from(expected, 'ascii'))
+}
+
+function hasNoBody(req) {
+  const len = req.headers['content-length']
+  return !req.headers['transfer-encoding'] && !(len !== undefined && Number(len) > 0)
+}
+
+export function loadTvScreenAssets({ screenDir, art }) {
+  const assets = new Map()
+  const files = [
+    ['/', 'tv.html', 'text/html; charset=utf-8'],
+    ['/screen/screen.js', 'screen.js', 'text/javascript; charset=utf-8'],
+    ['/screen/tv.js', 'tv.js', 'text/javascript; charset=utf-8'],
+    ['/screen/screen.css', 'screen.css', 'text/css; charset=utf-8'],
+  ]
+  for (const [route, file, type] of files) {
+    const bytes = readFileSync(join(screenDir, file))
+    assets.set(route, { type, bytes })
+  }
+  if (art) {
+    for (const [key, svg] of art) {
+      const bytes = Buffer.isBuffer(svg) ? svg : Buffer.from(svg, 'utf8')
+      assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
+    }
+  }
+  return assets
+}
+
+export function createTvScreenController({
+  hub,
+  getOrigin,
+  allowedPeer = () => true,
+  assets = new Map(),
+  createRoomForAttempt,
+  sendDaemon = () => false,
+  now = () => performance.now(),
+  nextStreamKey = defaultStreamKey,
+  bodyTimeout = BODY_TIMEOUT_MS,
+  autoTimer = true,
+  report = () => {},
+} = {}) {
+  let attempt = null
+  let timer = null
+  let destroyed = false
+
+  function clearTimer() {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  function nextDeadlineAt() {
+    if (destroyed || !attempt) return null
+    let earliest = Infinity
+    if (!attempt.matched) {
+      const openDue = attempt.openedAt + ATTEMPT_MATCH_TIMEOUT_MS
+      if (openDue < earliest) earliest = openDue
+    }
+    if (attempt.trial) {
+      if (attempt.focusedAt === null) {
+        const signInDue = attempt.beganAt + SIGN_IN_WINDOW_MS
+        if (signInDue < earliest) earliest = signInDue
+      } else {
+        const silenceDue = attempt.lastContactAt + SILENCE_LIMIT_MS
+        if (silenceDue < earliest) earliest = silenceDue
+        if (!attempt.matched) {
+          const cmpDue = attempt.focusedAt + COMPARISON_WINDOW_MS
+          if (cmpDue < earliest) earliest = cmpDue
+        }
+      }
+    }
+    return Number.isFinite(earliest) ? earliest : null
+  }
+
+  function schedule() {
+    clearTimer()
+    if (!autoTimer || destroyed) return
+    const due = nextDeadlineAt()
+    if (due === null) return
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, Math.ceil(due - now())))
+    timer = setTimeout(() => {
+      timer = null
+      tick()
+    }, delay)
+    timer.unref?.()
+  }
+
+  function teardownAttempt(reason) {
+    if (!attempt) return
+    const prev = attempt
+    attempt = null
+    clearTimer()
+    prev.trial?.stop()
+    if (hub?.getRoom?.()) {
+      hub.closeRoom(reason)
+    } else {
+      hub?.closeScreenStream?.()
+    }
+  }
+
+  function sync() {
+    if (destroyed || !attempt) return
+    const t = now()
+    if (!attempt.matched && t >= attempt.openedAt + ATTEMPT_MATCH_TIMEOUT_MS) {
+      report('tvAttemptMatchTimeout')
+      teardownAttempt('match-timeout')
+      return
+    }
+    if (attempt.trial && !attempt.trial.live()) {
+      report('tvSessionExpired')
+      teardownAttempt('tv-silent')
+    }
+  }
+
+  function tick() {
+    if (destroyed) return
+    sync()
+    hub?.tick?.()
+    sync()
+    schedule()
+  }
+
+  function handleDaemonMessage(msg) {
+    if (destroyed || !msg || typeof msg !== 'object') return
+    sync()
+
+    if (msg.type === 'open') {
+      if (attempt) {
+        teardownAttempt('replaced-attempt')
+      }
+      attempt = {
+        id: msg.attempt,
+        tv: msg.tv,
+        openedAt: now(),
+        began: false,
+        beganAt: null,
+        focusedAt: null,
+        lastContactAt: null,
+        trial: null,
+        matched: false,
+        streamKey: null,
+        finishing: false,
+        finishSent: false,
+      }
+      sendDaemon('armed', msg.attempt)
+      report('tvAttemptArmed')
+      schedule()
+      return
+    }
+
+    if (msg.type === 'matched') {
+      if (!attempt || attempt.id !== msg.attempt || attempt.matched || !attempt.trial) {
+        return
+      }
+      const comparison = attempt.trial.comparison()
+      if (!comparison || !attempt.trial.confirm(comparison)) {
+        sync()
+        schedule()
+        return
+      }
+      attempt.matched = true
+      attempt.streamKey = nextStreamKey()
+      const created = createRoomForAttempt()
+      hub.setRoom(created.room, created.meta)
+      report('gamesRoomOpened')
+      schedule()
+      return
+    }
+
+    if (msg.type === 'gone') {
+      if (!attempt || attempt.id !== msg.attempt) {
+        return
+      }
+      report('tvAttemptGone')
+      teardownAttempt('tv-gone')
+    }
+  }
+
+  function handleDaemonDisconnect() {
+    if (destroyed) return
+    if (attempt) {
+      report('tvAttemptSocketClosed')
+      teardownAttempt('socket-closed')
+    }
+  }
+
+  function handleRoomClosed(reason) {
+    if (destroyed) return
+    if (FINISH_REASONS.has(reason) && attempt && attempt.matched && !attempt.finishSent) {
+      attempt.finishing = true
+      attempt.finishSent = true
+      attempt.streamKey = null
+      sendDaemon('finish', attempt.id)
+      report(`tvFinishSent:${reason}`)
+      schedule()
+    }
+  }
+
+  function deny(req, res) {
+    if (res.destroyed || req.socket?.destroyed) return { isStream: false }
+    res.writeHead(404, { Connection: 'close' })
+    res.end('', () => {
+      if (!req.complete) req.socket?.destroy?.()
+    })
+    return { isStream: false }
+  }
+
+  async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
+    applySecurityHeaders(res)
+    sync()
+
+    const origin = typeof getOrigin === 'function' ? getOrigin() : getOrigin
+    if (
+      destroyed ||
+      !req.socket?.encrypted ||
+      !origin ||
+      req.headers.host !== origin.host ||
+      !allowedPeer(peer) ||
+      !attempt ||
+      peer !== attempt.tv
+    ) {
+      return deny(req, res)
+    }
+
+    const path = req.url
+    const asset = assets.get(path)
+    if (asset) {
+      if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      res.writeHead(200, { 'Content-Type': asset.type })
+      res.end(asset.bytes)
+      return { isStream: false }
+    }
+
+    const streamMatch = STREAM_PATH_RE.exec(path)
+    if (streamMatch) {
+      if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      const site = req.headers['sec-fetch-site']
+      if (site !== undefined && site !== 'same-origin') return deny(req, res)
+      if (
+        !attempt ||
+        !attempt.matched ||
+        attempt.finishing ||
+        !attempt.streamKey ||
+        !attempt.trial?.live() ||
+        !keysMatch(streamMatch[1], attempt.streamKey)
+      ) {
+        return deny(req, res)
+      }
+      hub.openScreenStream(req, res, { closeOnRoomClose: true })
+      return { isStream: true }
+    }
+
+    if (path !== '/begin' && path !== '/event') {
+      return deny(req, res)
+    }
+    if (req.method !== 'POST') return deny(req, res)
+    const site = req.headers['sec-fetch-site']
+    if (site !== undefined && site !== 'same-origin') return deny(req, res)
+    if (req.headers.origin !== origin.origin) return deny(req, res)
+
+    const capturedId = attempt.id
+    if (expect) res.writeContinue?.()
+
+    let packet
+    try {
+      packet = await readJsonBody(req, {
+        allowEmpty: false,
+        allowAnyJson: true,
+        maxBytes: MAX_SCREEN_BODY_BYTES,
+        timeoutMs: bodyTimeout,
+      })
+    } catch {
+      return deny(req, res)
+    }
+
+    if (destroyed || res.destroyed || req.socket?.destroyed) return { isStream: false }
+
+    sync()
+    if (!attempt || attempt.id !== capturedId || peer !== attempt.tv) {
+      return deny(req, res)
+    }
+
+    if (path === '/begin') {
+      if (packet !== null || attempt.began) {
+        return deny(req, res)
+      }
+      attempt.began = true
+      attempt.beganAt = now()
+      attempt.trial = choiceTrial(origin.origin, now, [], true, [END_GAME_SIGNAL])
+      const start = attempt.trial.begin()
+      if (!start) {
+        return deny(req, res)
+      }
+      schedule()
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(start))
+      return { isStream: false }
+    }
+
+    // POST /event
+    if (!attempt.trial || !Array.isArray(packet) || packet.length !== 3) {
+      return deny(req, res)
+    }
+    // `Vizio Home` is explicitly refused before `submit` because `choice.mjs` ends the session on it.
+    if (packet[0] === 'Vizio Home') {
+      return deny(req, res)
+    }
+
+    const reply = attempt.trial.submit(packet)
+    if (!reply) {
+      sync()
+      schedule()
+      return deny(req, res)
+    }
+
+    const eventTime = now()
+    attempt.lastContactAt = eventTime
+    const eventName = packet[0]
+    if (eventName === 'focus') {
+      attempt.focusedAt = eventTime
+      attempt.trial.beginComparison(eventTime + COMPARISON_WINDOW_MS)
+    }
+
+    sendDaemon('shown', attempt.id)
+
+    if (reply.state === 'active') {
+      if (eventName === 'move' && !attempt.finishing) {
+        hub.dispatch({ type: 'remote-key', key: 'move' })
+      } else if (eventName === END_GAME_SIGNAL && !attempt.finishing) {
+        hub.dispatch({ type: 'remote-key', key: 'end-game' })
+      } else if (eventName === 'pulse' && !attempt.finishing) {
+        hub.tick()
+      }
+    }
+
+    if (!attempt || attempt.id !== capturedId) {
+      return deny(req, res)
+    }
+
+    const responseBody = { state: reply.state, challenge: reply.challenge }
+    if (reply.state === 'active') {
+      if (attempt.finishing) {
+        responseBody.closing = true
+      } else if (attempt.streamKey) {
+        responseBody.stream = attempt.streamKey
+      }
+    }
+
+    schedule()
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify(responseBody))
+    return { isStream: false }
+  }
+
+  function destroy() {
+    if (destroyed) return
+    destroyed = true
+    clearTimer()
+    if (attempt) {
+      attempt.trial?.stop()
+      attempt = null
+    }
+  }
+
+  return Object.assign(handle, {
+    handleDaemonMessage,
+    handleDaemonDisconnect,
+    handleRoomClosed,
+    tick,
+    destroy,
+    getAttempt: () => (attempt ? {
+      id: attempt.id,
+      tv: attempt.tv,
+      began: attempt.began,
+      matched: attempt.matched,
+      finishing: attempt.finishing,
+      streamKey: attempt.streamKey,
+    } : null),
+  })
+}
+
+export function createScreenServer({
+  tls,
+  sockets = new Set(),
+  headerTimeout = HEADER_TIMEOUT_MS,
+  socketIdle = HEADER_TIMEOUT_MS,
+  ...options
+}) {
+  const controller = createTvScreenController(options)
+  const pending = new WeakMap()
+  const streamSockets = new WeakSet()
+
+  async function onRequest(req, res, expect = false) {
+    const socket = req.socket
+    pending.set(socket, (pending.get(socket) ?? 0) + 1)
+    try {
+      const outcome = await controller(req, res, { peer: socket.remoteAddress, expect })
+      if (outcome?.isStream) {
+        streamSockets.add(socket)
+      }
+    } finally {
+      const left = (pending.get(socket) ?? 1) - 1
+      if (left > 0) pending.set(socket, left)
+      else pending.delete(socket)
+    }
+  }
+
+  const server = createServer({
+    ...tls,
+    handshakeTimeout: headerTimeout,
+    headersTimeout: headerTimeout,
+    requestTimeout: 0,
+    connectionsCheckingInterval: 250,
+  }, (req, res) => void onRequest(req, res, false))
+
+  server.on('checkContinue', (req, res) => void onRequest(req, res, true))
+  attachServerGuards(server, {
+    allowedPeer: options.allowedPeer ?? (() => true),
+    sockets,
+    socketLimit: 16,
+    peerLimit: 16,
+    socketIdle,
+    streamSockets,
+    pending,
+  })
+
+  return Object.assign(server, {
+    controller,
+    headers: GAME_SECURITY_HEADERS,
+  })
+}

@@ -312,9 +312,9 @@ function partyPost(port, path, body) {
   })
 }
 
-test('startup refuses missing or non-party HAFA_GAMES_SCREEN, oversized host name, and invalid TLS', async () => {
+test('startup refuses missing or invalid HAFA_GAMES_SCREEN, oversized host name, and invalid TLS', async () => {
   const serverPath = new URL('./server.mjs', import.meta.url).pathname
-  for (const screen of [undefined, '', 'tv', 'other']) {
+  for (const screen of [undefined, '', 'other']) {
     const env = { ...process.env, HAFA_GAMES_NAME: 'games.example.test', HAFA_GAMES_INTERFACE: LOOPBACK_IFACE }
     if (screen === undefined) delete env.HAFA_GAMES_SCREEN
     else env.HAFA_GAMES_SCREEN = screen
@@ -322,7 +322,7 @@ test('startup refuses missing or non-party HAFA_GAMES_SCREEN, oversized host nam
       exec(process.execPath, [serverPath], { env, timeout: 4_000 }),
       err => {
         assert.equal(err.code, 1)
-        assert.match(err.stderr, /HAFA_GAMES_SCREEN must be "party"/)
+        assert.match(err.stderr, /HAFA_GAMES_SCREEN must be "party" or "tv"/)
         return true
       },
     )

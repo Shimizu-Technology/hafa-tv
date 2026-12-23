@@ -1,0 +1,913 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpsRequest } from 'node:https'
+import { createConnection, createServer as createNetServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
+import { after, before, test } from 'node:test'
+import { loadContent } from './content.mjs'
+import { GAME_SECURITY_HEADERS, hashToken } from './http.mjs'
+import { encodeQR } from './qr.mjs'
+import { ROOM_IDLE_MS, createRoom } from './room.mjs'
+import {
+  ATTEMPT_MATCH_TIMEOUT_MS,
+  COMPARISON_WINDOW_MS,
+  END_GAME_SIGNAL,
+  MAX_SCREEN_BODY_BYTES,
+  SIGN_IN_WINDOW_MS,
+  SILENCE_LIMIT_MS,
+  createTvScreenController,
+} from './screen.mjs'
+import { startGames } from './server.mjs'
+import { createRoomHub } from './stream.mjs'
+import { mulberry32 } from './test-helpers.mjs'
+
+const content = loadContent()
+const LOOPBACK_IFACE = process.platform === 'darwin' ? 'lo0' : 'lo'
+const ORIGIN = new URL('https://games.example.test:8757')
+const TV_IP = '192.0.2.10'
+const OTHER_IP = '192.0.2.20'
+const ATTEMPT_1 = '11111111111111111111111111111111'
+const ATTEMPT_2 = '22222222222222222222222222222222'
+const ATTEMPT_UNKNOWN = '99999999999999999999999999999999'
+
+function makeAssets() {
+  const assets = new Map([
+    ['/', { type: 'text/html; charset=utf-8', bytes: Buffer.from('<!doctype html><title>TV</title>') }],
+    ['/screen/screen.js', { type: 'text/javascript; charset=utf-8', bytes: Buffer.from('window.__s=1') }],
+    ['/screen/tv.js', { type: 'text/javascript; charset=utf-8', bytes: Buffer.from('window.__t=1') }],
+    ['/screen/screen.css', { type: 'text/css; charset=utf-8', bytes: Buffer.from('body{}') }],
+  ])
+  for (const [key, svg] of content.art) {
+    assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes: Buffer.from(svg, 'utf8') })
+  }
+  return assets
+}
+
+function makeSigner(originStr = ORIGIN.origin) {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const pub = publicKey.export({ format: 'der', type: 'spki' }).toString('base64')
+  return {
+    pub,
+    signPacket(id, challenge, event) {
+      const msg = Buffer.from(JSON.stringify([originStr, id, challenge, event]))
+      const sig = sign('sha256', msg, { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64')
+      return [event, event === 'focus' ? pub : null, sig]
+    },
+    comparisonFor(id) {
+      return createHash('sha256').update(JSON.stringify([originStr, id, pub])).digest('hex').slice(0, 12)
+    },
+  }
+}
+
+function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1' } = {}) {
+  let time = 10_000
+  const random = mulberry32(42)
+  const sentToDaemon = []
+  let keySeq = 0
+  let controller
+
+  const hub = createRoomHub({
+    room: null,
+    roomMeta: null,
+    now: () => time,
+    random,
+    autoTimer: false,
+    allAwayCloseMs: null,
+    sseHeaders: GAME_SECURITY_HEADERS,
+    onRoomClosed: reason => controller.handleRoomClosed(reason),
+  })
+
+  controller = createTvScreenController({
+    hub,
+    getOrigin: () => ORIGIN,
+    allowedPeer,
+    assets: makeAssets(),
+    createRoomForAttempt: () => {
+      const room = createRoom({ now: time, random, packs: content.packs, avatars: content.avatars })
+      const code = room.getState().code
+      return {
+        room,
+        meta: {
+          address: 'https://games.example.test:8756/',
+          code,
+          qr: encodeQR(`https://games.example.test:8756/#${code}`),
+        },
+      }
+    },
+    sendDaemon: (type, attempt) => {
+      sentToDaemon.push({ type, attempt, at: time })
+      return true
+    },
+    now: () => time,
+    nextStreamKey: () => String(++keySeq).padStart(32, 'a'),
+    autoTimer: false,
+  })
+
+  async function call(path, opts = {}) {
+    const {
+      method = 'GET',
+      peer = TV_IP,
+      encrypted = true,
+      host = ORIGIN.host,
+      body,
+      rawBody,
+      headers = {},
+    } = opts
+    const origin = Object.hasOwn(opts, 'origin') ? opts.origin : (method === 'POST' ? ORIGIN.origin : undefined)
+    const bodyBuf = rawBody !== undefined
+      ? Buffer.from(rawBody)
+      : body !== undefined
+        ? Buffer.from(JSON.stringify(body), 'utf8')
+        : null
+    const req = Readable.from(bodyBuf ? [bodyBuf] : [])
+    req.method = method
+    req.url = path
+    req.complete = true
+    req.headers = {}
+    if (host !== undefined) req.headers.host = host
+    if (origin !== undefined) req.headers.origin = origin
+    if (bodyBuf !== null && !('content-type' in headers)) req.headers['content-type'] = 'application/json'
+    if (bodyBuf !== null && !('content-length' in headers)) req.headers['content-length'] = String(bodyBuf.length)
+    for (const [k, v] of Object.entries(headers)) {
+      if (v === undefined) delete req.headers[k.toLowerCase()]
+      else req.headers[k.toLowerCase()] = v
+    }
+    req.socket = {
+      remoteAddress: peer,
+      encrypted,
+      destroyed: false,
+      destroy() { this.destroyed = true },
+      setTimeout() {},
+      setNoDelay() {},
+    }
+    req.setTimeout = () => {}
+
+    const res = new EventEmitter()
+    res.socket = req.socket
+    res.destroyed = false
+    res.writableEnded = false
+    res.statusCode = 200
+    const resHeaders = {}
+    res.setHeader = (k, v) => { resHeaders[k.toLowerCase()] = v }
+    res.getHeader = k => resHeaders[k.toLowerCase()]
+    res.writeHead = (status, extra = {}) => {
+      res.statusCode = status
+      for (const [k, v] of Object.entries(extra)) resHeaders[k.toLowerCase()] = v
+    }
+    res.flushHeaders = () => {}
+    const chunks = []
+    res.write = chunk => { chunks.push(Buffer.from(chunk)); return true }
+    res.end = (chunk, cb) => {
+      if (chunk) chunks.push(Buffer.from(chunk))
+      res.writableEnded = true
+      res.emit('close')
+      cb?.()
+    }
+    res.destroy = () => { res.destroyed = true; res.emit('close') }
+
+    const outcome = await controller(req, res, { peer })
+    const getText = () => Buffer.concat(chunks).toString('utf8')
+    const text = getText()
+    const ct = resHeaders['content-type'] ?? ''
+    return {
+      status: res.statusCode,
+      headers: resHeaders,
+      text,
+      getText,
+      data: ct.startsWith('application/json') && text ? JSON.parse(text) : null,
+      outcome,
+      res,
+      req,
+    }
+  }
+
+  async function openAndActivate(attemptId = ATTEMPT_1, tv = TV_IP) {
+    controller.handleDaemonMessage({ type: 'open', attempt: attemptId, tv })
+    const begin = await call('/begin', { method: 'POST', peer: tv, body: null })
+    assert.equal(begin.status, 200)
+    const signer = makeSigner()
+    const focus = await call('/event', {
+      method: 'POST',
+      peer: tv,
+      body: signer.signPacket(begin.data.id, begin.data.challenge, 'focus'),
+    })
+    assert.equal(focus.status, 200)
+    assert.equal(focus.data.state, 'comparing')
+    assert.equal(hub.getRoom(), null, 'room must not be created before matched')
+
+    controller.handleDaemonMessage({ type: 'matched', attempt: attemptId })
+    assert.ok(hub.getRoom() !== null, 'room must be created at matched')
+
+    const active = await call('/event', {
+      method: 'POST',
+      peer: tv,
+      body: signer.signPacket(begin.data.id, focus.data.challenge, 'pulse'),
+    })
+    assert.equal(active.status, 200)
+    assert.equal(active.data.state, 'active')
+    assert.match(active.data.stream, /^[0-9a-f]{32}$/)
+    return {
+      id: begin.data.id,
+      challenge: active.data.challenge,
+      streamKey: active.data.stream,
+      signer,
+    }
+  }
+
+  return {
+    hub,
+    controller,
+    sentToDaemon,
+    call,
+    openAndActivate,
+    now: () => time,
+    advance(ms) {
+      time += ms
+      controller.tick()
+    },
+  }
+}
+
+test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, body limit, second /begin, bad/replayed sig, Vizio Home, old attempt, expired stream key', async () => {
+  const h = makeHarness()
+
+  // 1. Nothing answers without an open attempt.
+  assert.equal((await h.call('/')).status, 404)
+  assert.equal((await h.call('/begin', { method: 'POST', body: null })).status, 404)
+  assert.equal((await h.call('/stream/' + 'a'.repeat(32))).status, 404)
+
+  // Open attempt for TV_IP -> sends `armed`.
+  h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+  assert.deepEqual(h.sentToDaemon.map(m => [m.type, m.attempt]), [['armed', ATTEMPT_1]])
+
+  // 2. Another address on subnet, mini's own address, outside subnet, non-TLS, wrong Host all get 404.
+  assert.equal((await h.call('/', { peer: OTHER_IP })).status, 404)
+  assert.equal((await h.call('/', { peer: '192.0.2.1' })).status, 404)
+  assert.equal((await h.call('/', { peer: '198.51.100.5' })).status, 404)
+  assert.equal((await h.call('/', { encrypted: false })).status, 404)
+  assert.equal((await h.call('/', { host: 'evil.example:8757' })).status, 404)
+  assert.equal((await h.call('/', { host: 'games.example.test' })).status, 404)
+
+  // 3. Matching TV gets assets with exact security headers and no CORS headers.
+  const page = await h.call('/')
+  assert.equal(page.status, 200)
+  for (const [k, v] of Object.entries(GAME_SECURITY_HEADERS)) {
+    assert.equal(page.headers[k.toLowerCase()], v, k)
+  }
+  assert.equal(page.headers['access-control-allow-origin'], undefined)
+  assert.equal((await h.call('/screen/screen.js')).status, 200)
+  assert.equal((await h.call('/screen/tv.js')).status, 200)
+  assert.equal((await h.call('/art/dog.svg')).status, 200)
+  assert.equal((await h.call('/key', { method: 'POST', body: { key: 'end' } })).status, 404)
+
+  // 4. Missing, null, or sibling Origin on POST -> 404; cross-site Sec-Fetch-Site -> 404; oversized body (> 512) -> 404.
+  assert.equal(MAX_SCREEN_BODY_BYTES, 512)
+  assert.equal((await h.call('/begin', { method: 'POST', origin: undefined, body: null })).status, 404)
+  assert.equal((await h.call('/begin', { method: 'POST', origin: 'null', body: null })).status, 404)
+  assert.equal((await h.call('/begin', { method: 'POST', origin: 'https://games.example.test:8756', body: null })).status, 404)
+  assert.equal((await h.call('/begin', { method: 'POST', headers: { 'sec-fetch-site': 'same-site' }, body: null })).status, 404)
+  assert.equal((await h.call('/begin', { method: 'POST', rawBody: ' '.repeat(513) })).status, 404)
+  assert.equal((await h.call('/begin', { method: 'POST', body: {} })).status, 404)
+
+  // 5. /begin works once per attempt; second /begin (reload or second page) gets 404!
+  const begin1 = await h.call('/begin', { method: 'POST', body: null })
+  assert.equal(begin1.status, 200)
+  assert.ok(begin1.data.id && begin1.data.challenge)
+  const begin2 = await h.call('/begin', { method: 'POST', body: null })
+  assert.equal(begin2.status, 404)
+
+  // 6. Altered signature or wrong key fails; valid focus succeeds and emits `shown`.
+  const signer = makeSigner()
+  const stranger = makeSigner()
+  const focusPkt = signer.signPacket(begin1.data.id, begin1.data.challenge, 'focus')
+  const alteredSig = stranger.signPacket(begin1.data.id, begin1.data.challenge, 'focus')[2]
+  assert.equal((await h.call('/event', { method: 'POST', body: ['focus', focusPkt[1], alteredSig] })).status, 404)
+  assert.equal((await h.call('/event', { method: 'POST', rawBody: JSON.stringify(['focus', 'x'.repeat(512), alteredSig]) })).status, 404)
+
+  const focusRes = await h.call('/event', { method: 'POST', body: focusPkt })
+  assert.equal(focusRes.status, 200)
+  assert.equal(focusRes.data.state, 'comparing')
+  assert.equal(focusRes.data.stream, undefined)
+  assert.equal(h.hub.getRoom(), null)
+  assert.deepEqual(h.sentToDaemon.at(-1), { type: 'shown', attempt: ATTEMPT_1, at: h.now() })
+
+  // 7. Replayed focus packet gets 404; End game before active gets 404.
+  assert.equal((await h.call('/event', { method: 'POST', body: focusPkt })).status, 404)
+  const earlyEnd = signer.signPacket(begin1.data.id, focusRes.data.challenge, END_GAME_SIGNAL)
+  assert.equal((await h.call('/event', { method: 'POST', body: earlyEnd })).status, 404)
+
+  // 8. Matched activates session and creates room; next pulse returns 128-bit stream key.
+  h.controller.handleDaemonMessage({ type: 'matched', attempt: ATTEMPT_1 })
+  assert.ok(h.hub.getRoom() !== null)
+  const pulse1 = signer.signPacket(begin1.data.id, focusRes.data.challenge, 'pulse')
+  const activeRes = await h.call('/event', { method: 'POST', body: pulse1 })
+  assert.equal(activeRes.status, 200)
+  assert.equal(activeRes.data.state, 'active')
+  const streamKey = activeRes.data.stream
+  assert.match(streamKey, /^[0-9a-f]{32}$/)
+
+  // 9. Replayed pulse fails; `Vizio Home` is refused BEFORE choice.mjs so session stays alive!
+  assert.equal((await h.call('/event', { method: 'POST', body: pulse1 })).status, 404)
+  const vizioPkt = signer.signPacket(begin1.data.id, activeRes.data.challenge, 'Vizio Home')
+  assert.equal((await h.call('/event', { method: 'POST', body: vizioPkt })).status, 404)
+  // Session is STILL alive after refused Vizio Home!
+  const movePkt = signer.signPacket(begin1.data.id, activeRes.data.challenge, 'move')
+  const moveRes = await h.call('/event', { method: 'POST', body: movePkt })
+  assert.equal(moveRes.status, 200)
+  assert.equal(moveRes.data.state, 'active')
+  assert.equal(moveRes.data.stream, streamKey)
+
+  // 10. Valid stream key opens SSE stream; wrong key or another peer gets 404.
+  assert.equal((await h.call('/stream/' + 'b'.repeat(32))).status, 404)
+  assert.equal((await h.call(`/stream/${streamKey}`, { peer: OTHER_IP })).status, 404)
+  const streamRes = await h.call(`/stream/${streamKey}`)
+  assert.equal(streamRes.status, 200)
+  assert.equal(streamRes.outcome.isStream, true)
+  assert.match(streamRes.text, /event: room/)
+  assert.match(streamRes.text, /event: state/)
+
+  // 11. New `open` replaces old attempt: old session, old stream key, and old attempt messages are dead!
+  h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_2, tv: TV_IP })
+  assert.equal(h.hub.getRoom(), null)
+  assert.equal(streamRes.res.writableEnded, true)
+  assert.equal((await h.call(`/stream/${streamKey}`)).status, 404)
+  assert.equal(
+    (await h.call('/event', { method: 'POST', body: signer.signPacket(begin1.data.id, moveRes.data.challenge, 'pulse') })).status,
+    404,
+  )
+  // No `finish` was sent for replacing an attempt.
+  assert.equal(h.sentToDaemon.some(m => m.type === 'finish'), false)
+  // `gone` for old attempt ATTEMPT_1 is ignored and leaves ATTEMPT_2 open.
+  h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+  assert.equal(h.controller.getAttempt()?.id, ATTEMPT_2)
+})
+
+test('5.01 screen deadlines: 25 s match cap, 10 s sign-in cap, 15 s comparison cap, and shown at 8.9 s vs 9.1 s', async () => {
+  // A. `matched` never arriving -> dropped at exact 25 s after `open` even while page keeps beating.
+  {
+    const h = makeHarness()
+    h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+    h.advance(11_000) // page loads late at +11 s
+    const begin = await h.call('/begin', { method: 'POST', body: null })
+    assert.equal(begin.status, 200)
+    const signer = makeSigner()
+    h.advance(1_000) // +12 s: focus -> comparison window goes to +27 s, but 25 s open cap wins!
+    let res = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, begin.data.challenge, 'focus') })
+    assert.equal(res.status, 200)
+
+    // Keep beating every 4 s until 24.9 s -> still open.
+    for (const step of [4_000, 4_000, 4_000, 900]) {
+      h.advance(step)
+      res = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, res.data.challenge, 'pulse') })
+      assert.equal(res.status, 200)
+    }
+    assert.equal(h.now(), 10_000 + ATTEMPT_MATCH_TIMEOUT_MS - 100)
+    // At 25.0 s -> dropped!
+    h.advance(100)
+    assert.equal(h.controller.getAttempt(), null)
+    assert.equal(
+      (await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, res.data.challenge, 'pulse') })).status,
+      404,
+    )
+    // Late `matched` is ignored.
+    h.controller.handleDaemonMessage({ type: 'matched', attempt: ATTEMPT_1 })
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(h.sentToDaemon.some(m => m.type === 'finish'), false)
+  }
+
+  // B. 10 s sign-in window from /begin.
+  {
+    const h = makeHarness()
+    h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+    const begin = await h.call('/begin', { method: 'POST', body: null })
+    assert.equal(begin.status, 200)
+    h.advance(SIGN_IN_WINDOW_MS)
+    const signer = makeSigner()
+    assert.equal(
+      (await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, begin.data.challenge, 'focus') })).status,
+      404,
+    )
+    assert.equal(h.controller.getAttempt(), null)
+  }
+
+  // C. 15 s comparison window after focus (before 25 s open cap).
+  {
+    const h = makeHarness()
+    h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+    const begin = await h.call('/begin', { method: 'POST', body: null })
+    const signer = makeSigner()
+    let res = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, begin.data.challenge, 'focus') })
+    assert.equal(res.status, 200)
+    h.advance(5_000)
+    res = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, res.data.challenge, 'pulse') })
+    assert.equal(res.status, 200)
+    h.advance(5_000)
+    res = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, res.data.challenge, 'pulse') })
+    assert.equal(res.status, 200)
+    h.advance(COMPARISON_WINDOW_MS - 10_000)
+    assert.equal(h.controller.getAttempt(), null)
+  }
+
+  // D. `shown` at 8.9 s stays alive; 9.1 s silence closes the room and sends NO `finish`!
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const streamRes = await h.call(`/stream/${sess.streamKey}`)
+    assert.equal(streamRes.status, 200)
+
+    // 8.9 s silent -> still alive, pulse succeeds and sends `shown`!
+    h.advance(SILENCE_LIMIT_MS - 100)
+    assert.ok(h.hub.getRoom() !== null)
+    const at89 = await h.call('/event', {
+      method: 'POST',
+      body: sess.signer.signPacket(sess.id, sess.challenge, 'pulse'),
+    })
+    assert.equal(at89.status, 200)
+    assert.equal(at89.data.state, 'active')
+    assert.equal(h.sentToDaemon.at(-1).type, 'shown')
+
+    // 9.1 s silent -> room closes immediately, stream ends with closed state, stream key dead, NO `finish`!
+    h.advance(SILENCE_LIMIT_MS + 100)
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(h.controller.getAttempt(), null)
+    assert.equal(streamRes.res.writableEnded, true)
+    assert.match(streamRes.getText(), /"status":"closed"/)
+    assert.equal((await h.call(`/stream/${sess.streamKey}`)).status, 404)
+    assert.equal(
+      (await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, at89.data.challenge, 'pulse') })).status,
+      404,
+    )
+    assert.equal(h.sentToDaemon.some(m => m.type === 'finish'), false)
+  }
+})
+
+test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 15-min idle sends finish; move resets idle; gone sends no finish', async () => {
+  // A. Back -> End game (signed `End game`): closes room, sends shown + finish, keeps accepting signed pulses with closing:true until gone.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const streamRes = await h.call(`/stream/${sess.streamKey}`)
+    assert.equal(streamRes.status, 200)
+
+    const endRes = await h.call('/event', {
+      method: 'POST',
+      body: sess.signer.signPacket(sess.id, sess.challenge, END_GAME_SIGNAL),
+    })
+    assert.equal(endRes.status, 200)
+    assert.equal(endRes.data.state, 'active')
+    assert.equal(endRes.data.closing, true)
+    assert.equal(endRes.data.stream, undefined)
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(streamRes.res.writableEnded, true)
+    assert.match(streamRes.getText(), /"status":"closed"/)
+    // Old stream key is dead immediately.
+    assert.equal((await h.call(`/stream/${sess.streamKey}`)).status, 404)
+    // Daemon got `shown` then `finish`.
+    const tail = h.sentToDaemon.slice(-2)
+    assert.deepEqual(tail.map(m => m.type), ['shown', 'finish'])
+
+    // Page keeps beating every 500 ms until `gone`, refreshing `shown` without sending a second `finish`.
+    let nextChallenge = endRes.data.challenge
+    for (let i = 0; i < 4; i++) {
+      h.advance(500)
+      const beat = await h.call('/event', {
+        method: 'POST',
+        body: sess.signer.signPacket(sess.id, nextChallenge, 'pulse'),
+      })
+      assert.equal(beat.status, 200)
+      assert.equal(beat.data.closing, true)
+      assert.equal(beat.data.stream, undefined)
+      nextChallenge = beat.data.challenge
+    }
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+    assert.equal(h.sentToDaemon.at(-1).type, 'shown')
+
+    // Daemon sends `gone` -> session ends, next pulse gets 404.
+    h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+    assert.equal(h.controller.getAttempt(), null)
+    assert.equal(
+      (await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, nextChallenge, 'pulse') })).status,
+      404,
+    )
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+  }
+
+  // B. 15 idle minutes sends `finish`; signed `move` resets the 15-min idle timer; pulses keep going until `gone`.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    let ch = sess.challenge
+
+    // Keep session alive with `pulse` for 10 minutes, then send one `move` at +10 min.
+    for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 5_000) {
+      h.advance(5_000)
+      const event = elapsed + 5_000 === 10 * 60_000 ? 'move' : 'pulse'
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, event) })
+      assert.equal(r.status, 200)
+      assert.equal(r.data.closing, undefined)
+      ch = r.data.challenge
+    }
+    // 14 more minutes (total 24 min since start, 14 min since `move`) -> still open!
+    for (let elapsed = 0; elapsed < 14 * 60_000; elapsed += 5_000) {
+      h.advance(5_000)
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+      assert.equal(r.status, 200)
+      assert.equal(r.data.closing, undefined)
+      ch = r.data.challenge
+    }
+    assert.ok(h.hub.getRoom() !== null)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
+
+    // 1 more minute (15 min since `move`) -> room closes with idle-timeout and sends `finish`!
+    for (let elapsed = 0; elapsed < 60_000; elapsed += 5_000) {
+      h.advance(5_000)
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+      assert.equal(r.status, 200)
+      ch = r.data.challenge
+      if (elapsed + 5_000 === 60_000) {
+        assert.equal(r.data.closing, true)
+      }
+    }
+    assert.equal(ROOM_IDLE_MS, 15 * 60_000)
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+
+    // Subsequent 500 ms pulse keeps refreshing `shown` with `closing: true`.
+    h.advance(500)
+    const afterIdle = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+    assert.equal(afterIdle.status, 200)
+    assert.equal(afterIdle.data.closing, true)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+  }
+
+  // C. `gone` during active play closes room, ends streams, sends NO `finish`.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const streamRes = await h.call(`/stream/${sess.streamKey}`)
+    assert.equal(streamRes.status, 200)
+    h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(streamRes.res.writableEnded, true)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
+  }
+
+  // D. All players away for > 60 s in TV mode does NOT close room (only 15-min idle does).
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    let ch = sess.challenge
+    const code = h.hub.getRoom().getState().code
+    const tok = hashToken('away-player')
+    assert.equal(h.hub.join(tok, code, 'avatar-01').ok, true)
+    // Advance 90 s (join timeout 10s + away 10s + 70s all-away) while TV keeps beating.
+    for (let i = 0; i < 18; i++) {
+      h.advance(5_000)
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+      assert.equal(r.status, 200)
+      ch = r.data.challenge
+    }
+    assert.ok(h.hub.getRoom() !== null, 'TV room stays open until 15-min idle even if players are away > 60 s')
+    assert.equal(h.hub.getRoom().getState().players[0].away, true)
+  }
+})
+
+test('two causes at once, late messages, and socket cut at every lifecycle step', async () => {
+  // 1. Two causes at once: 15-min idle already due + End game in the same instant -> exactly ONE finish.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    let ch = sess.challenge
+    for (let elapsed = 0; elapsed < ROOM_IDLE_MS - 5_000; elapsed += 5_000) {
+      h.advance(5_000)
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+      ch = r.data.challenge
+    }
+    h.advance(5_000) // idle-timeout fires right here!
+    const endRes = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, END_GAME_SIGNAL) })
+    assert.equal(endRes.status, 200)
+    assert.equal(endRes.data.closing, true)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+  }
+
+  // 2. Two causes at once: `gone` followed immediately by End game -> 404, ZERO finish.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+    const endRes = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, sess.challenge, END_GAME_SIGNAL) })
+    assert.equal(endRes.status, 404)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
+  }
+
+  // 3. Two causes at once: End game followed immediately by `gone` -> ONE finish, session ends cleanly.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const endRes = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, sess.challenge, END_GAME_SIGNAL) })
+    assert.equal(endRes.status, 200)
+    h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+    assert.equal(h.controller.getAttempt(), null)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+  }
+
+  // 4. Late / duplicate / unknown attempt messages are silently ignored.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const roomBefore = h.hub.getRoom()
+    h.controller.handleDaemonMessage({ type: 'matched', attempt: ATTEMPT_UNKNOWN })
+    h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_UNKNOWN })
+    h.controller.handleDaemonMessage({ type: 'matched', attempt: ATTEMPT_1 }) // duplicate matched
+    assert.equal(h.hub.getRoom(), roomBefore)
+    const p = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, sess.challenge, 'pulse') })
+    assert.equal(p.status, 200)
+  }
+
+  // 5. Socket cut at every step ends attempt & closes room, never sends `finish`.
+  for (const cutStep of ['after-open', 'after-begin', 'after-focus', 'after-matched', 'after-finish']) {
+    const h = makeHarness()
+    h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+    let begin, focus, active
+    if (cutStep !== 'after-open') {
+      begin = await h.call('/begin', { method: 'POST', body: null })
+    }
+    const signer = makeSigner()
+    if (cutStep !== 'after-open' && cutStep !== 'after-begin') {
+      focus = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, begin.data.challenge, 'focus') })
+    }
+    if (cutStep === 'after-matched' || cutStep === 'after-finish') {
+      h.controller.handleDaemonMessage({ type: 'matched', attempt: ATTEMPT_1 })
+      active = await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, focus.data.challenge, 'pulse') })
+    }
+    if (cutStep === 'after-finish') {
+      await h.call('/event', { method: 'POST', body: signer.signPacket(begin.data.id, active.data.challenge, END_GAME_SIGNAL) })
+    }
+
+    const finishesBeforeCut = h.sentToDaemon.filter(m => m.type === 'finish').length
+    h.controller.handleDaemonDisconnect()
+    assert.equal(h.controller.getAttempt(), null, `attempt cleared on disconnect at ${cutStep}`)
+    assert.equal(h.hub.getRoom(), null, `room closed on disconnect at ${cutStep}`)
+    assert.equal(
+      h.sentToDaemon.filter(m => m.type === 'finish').length,
+      finishesBeforeCut,
+      `socket cut never sends finish (${cutStep})`,
+    )
+    assert.equal((await h.call('/')).status, 404, `8757 stops answering after disconnect at ${cutStep}`)
+  }
+})
+
+// --- Real HTTPS + Unix socket integration with startGames({ screen: 'tv' }) ---
+
+let tmpRoot, tlsDir, sockDir, publicDir, screenDir
+
+function makeTempTLS(dir, hostName) {
+  mkdirSync(dir, { mode: 0o750 })
+  chmodSync(dir, 0o750)
+  const config = join(dir, 'openssl.cnf')
+  writeFileSync(
+    config,
+    `[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=${hostName}\n[ext]\nsubjectAltName=DNS:${hostName}\n`,
+  )
+  execFileSync('openssl', [
+    'req', '-config', config, '-new', '-newkey', 'rsa:2048', '-nodes',
+    '-x509', '-days', '1',
+    '-out', join(dir, 'cert.pem'),
+    '-keyout', join(dir, 'key.pem'),
+  ], { stdio: 'ignore' })
+  const identity = join(dir, 'identity.pem')
+  writeFileSync(identity, Buffer.concat([readFileSync(join(dir, 'cert.pem')), readFileSync(join(dir, 'key.pem'))]))
+  chmodSync(identity, 0o640)
+}
+
+before(() => {
+  tmpRoot = mkdtempSync(join(tmpdir(), 'htv-scr-'))
+  tlsDir = join(tmpRoot, 'games-tls')
+  sockDir = join(tmpRoot, 'games-tv')
+  makeTempTLS(tlsDir, 'games.example.test')
+  mkdirSync(sockDir, { mode: 0o750 })
+  chmodSync(sockDir, 0o750)
+
+  publicDir = join(tmpRoot, 'public')
+  mkdirSync(publicDir)
+  writeFileSync(join(publicDir, 'index.html'), '<!doctype html><title>Guest</title>')
+  writeFileSync(join(publicDir, 'app.js'), '')
+  writeFileSync(join(publicDir, 'app.css'), '')
+
+  screenDir = join(tmpRoot, 'screen')
+  mkdirSync(screenDir)
+  writeFileSync(join(screenDir, 'tv.html'), '<!doctype html><title>TV Screen</title>')
+  writeFileSync(join(screenDir, 'screen.js'), 'window.__screen=true')
+  writeFileSync(join(screenDir, 'tv.js'), 'window.__tv=true')
+  writeFileSync(join(screenDir, 'screen.css'), 'body{}')
+})
+
+after(() => {
+  if (tmpRoot) rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+})
+
+function sendHttps(port, originUrl, path, { method = 'GET', body, headers = {} } = {}) {
+  const origin = new URL(originUrl)
+  const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body), 'utf8')
+  const reqHeaders = {
+    Host: origin.host,
+    ...(method === 'POST' ? { Origin: origin.origin } : {}),
+    ...(bytes !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': String(bytes.length) } : {}),
+    ...headers,
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest({
+      host: '127.0.0.1',
+      port,
+      path,
+      method,
+      rejectUnauthorized: false,
+      headers: reqHeaders,
+    }, res => {
+      const parts = []
+      res.on('data', c => parts.push(c))
+      res.on('end', () => {
+        const text = Buffer.concat(parts).toString('utf8')
+        const ct = res.headers['content-type'] ?? ''
+        resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          text,
+          data: ct.startsWith('application/json') && text ? JSON.parse(text) : null,
+        })
+      })
+    })
+    req.on('error', reject)
+    req.end(bytes)
+  })
+}
+
+async function waitUntil(pred, timeoutMs = 3_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!pred()) {
+    if (Date.now() >= deadline) throw new Error('waitUntil timeout')
+    await delay(15)
+  }
+}
+
+test('startGames in tv mode wires real HTTPS 8757 + guest 8756 + private Unix socket with fake daemon', async t => {
+  const sockPath = join(sockDir, 'games.sock')
+  const daemonMsgs = []
+  let daemonSocket = null
+  const daemonSockets = new Set()
+  const daemonServer = createNetServer(sock => {
+    daemonSockets.add(sock)
+    daemonSocket = sock
+    let buf = ''
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      let idx
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        daemonMsgs.push(JSON.parse(buf.slice(0, idx)))
+        buf = buf.slice(idx + 1)
+      }
+    })
+    sock.on('close', () => {
+      daemonSockets.delete(sock)
+      if (daemonSocket === sock) daemonSocket = null
+    })
+    sock.on('error', () => sock.destroy())
+  })
+  daemonServer.listen(sockPath)
+  await once(daemonServer, 'listening')
+  chmodSync(sockPath, 0o660)
+  t.after(async () => {
+    for (const s of daemonSockets) s.destroy()
+    await new Promise(resolve => daemonServer.close(resolve))
+  })
+
+  // Missing HAFA_GAMES_SOCKET is refused at startup.
+  await assert.rejects(
+    startGames({
+      screen: 'tv',
+      name: 'games.example.test',
+      interface: LOOPBACK_IFACE,
+      tlsDirectory: tlsDir,
+      tlsUid: process.geteuid(),
+      tlsGid: process.getegid(),
+      guestPort: 0,
+      screenPort: 0,
+    }, { publicDir, screenDir }),
+    { message: 'invalid-games-socket' },
+  )
+
+  const games = await startGames({
+    screen: 'tv',
+    name: 'games.example.test',
+    interface: LOOPBACK_IFACE,
+    tlsDirectory: tlsDir,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    socketPath: sockPath,
+    guestPort: 0,
+    screenPort: 0,
+  }, {
+    publicDir,
+    screenDir,
+    allowedPeer: peer => peer === '127.0.0.1',
+    socketReconnectMs: 25,
+    watchIntervalMs: 0,
+  })
+  t.after(() => games.close())
+
+  await waitUntil(() => daemonSocket !== null)
+
+  // Before `open`: guest session sees `{ open: false }`, TV screen port returns 404.
+  const preGuest = await sendHttps(games.guestPort, games.origin, '/api/session', { method: 'POST' })
+  assert.equal(preGuest.status, 200)
+  assert.deepEqual(preGuest.data, { open: false })
+  assert.equal((await sendHttps(games.screenPort, games.screenOrigin, '/')).status, 404)
+
+  // Daemon sends `open` -> game server replies `armed`, TV page can load and sign in.
+  daemonSocket.write(`${JSON.stringify({ type: 'open', attempt: ATTEMPT_1, tv: '127.0.0.1' })}\n`)
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'armed' && m.attempt === ATTEMPT_1))
+
+  const html = await sendHttps(games.screenPort, games.screenOrigin, '/')
+  assert.equal(html.status, 200)
+  assert.match(html.text, /TV Screen/)
+
+  const begin = await sendHttps(games.screenPort, games.screenOrigin, '/begin', { method: 'POST', body: null })
+  assert.equal(begin.status, 200)
+  const signer = makeSigner(games.screenOrigin)
+  const focus = await sendHttps(games.screenPort, games.screenOrigin, '/event', {
+    method: 'POST',
+    body: signer.signPacket(begin.data.id, begin.data.challenge, 'focus'),
+  })
+  assert.equal(focus.status, 200)
+  assert.equal(focus.data.state, 'comparing')
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'shown' && m.attempt === ATTEMPT_1))
+
+  // Room still does not exist until `matched`.
+  assert.equal(games.hub.getRoom(), null)
+  daemonSocket.write(`${JSON.stringify({ type: 'matched', attempt: ATTEMPT_1 })}\n`)
+  await waitUntil(() => games.hub.getRoom() !== null)
+
+  // Active pulse returns stream key; guest port now sees open lobby!
+  const active = await sendHttps(games.screenPort, games.screenOrigin, '/event', {
+    method: 'POST',
+    body: signer.signPacket(begin.data.id, focus.data.challenge, 'pulse'),
+  })
+  assert.equal(active.status, 200)
+  assert.equal(active.data.state, 'active')
+  assert.match(active.data.stream, /^[0-9a-f]{32}$/)
+
+  const openGuest = await sendHttps(games.guestPort, games.origin, '/api/session', { method: 'POST' })
+  assert.equal(openGuest.status, 200)
+  assert.equal(openGuest.data.status, 'unjoined')
+
+  // Signed End game closes room and sends `finish`, keeping heartbeats alive until `gone`.
+  const endRes = await sendHttps(games.screenPort, games.screenOrigin, '/event', {
+    method: 'POST',
+    body: signer.signPacket(begin.data.id, active.data.challenge, END_GAME_SIGNAL),
+  })
+  assert.equal(endRes.status, 200)
+  assert.equal(endRes.data.closing, true)
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
+  assert.equal(games.hub.getRoom(), null)
+
+  // Daemon sends `gone` -> 8757 returns 404 again.
+  daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
+  await waitUntil(() => games.screenController.getAttempt() === null)
+  assert.equal((await sendHttps(games.screenPort, games.screenOrigin, '/')).status, 404)
+})
+
+test('default startGames tv mode peer guard refuses own IP on both guest and screen ports', async t => {
+  const sockPath = join(sockDir, 'own-ip.sock')
+  const games = await startGames({
+    screen: 'tv',
+    name: 'games.example.test',
+    interface: LOOPBACK_IFACE,
+    tlsDirectory: tlsDir,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    socketPath: sockPath,
+    guestPort: 0,
+    screenPort: 0,
+  }, {
+    publicDir,
+    screenDir,
+    socketReconnectMs: 500,
+    watchIntervalMs: 0,
+  })
+  t.after(() => games.close())
+
+  for (const port of [games.guestPort, games.screenPort]) {
+    const sock = createConnection({ host: '127.0.0.1', port })
+    t.after(() => sock.destroy())
+    await Promise.race([
+      once(sock, 'close'),
+      delay(1_500).then(() => { throw new Error(`expected own-IP peer rejected on port ${port}`) }),
+    ])
+  }
+})
