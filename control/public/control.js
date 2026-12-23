@@ -460,7 +460,6 @@ function describePhoto(photo, number) {
 function photoActions(view, photo, description, full) {
   const actions = node('div', '', 'actions photo-actions')
   if (viewer.role !== 'owner') return actions
-  const changed = view.changes.get(photo.id)
   const pending = view.pending.get(photo.id)
   if (photo.state === 'waiting' || photo.state === 'skipped') {
     const decisions = photo.state === 'waiting' ? [['show', 'Show'], ['skip', 'Skip']] : [['reconsider', 'Move to Waiting']]
@@ -474,7 +473,7 @@ function photoActions(view, photo, description, full) {
     return actions
   }
   const moved = photo.state !== view.filter
-  const undo = changed?.undo
+  const undo = view.changes.has(photo.id)
   const action = photo.state === 'hidden' ? 'restore' : 'hide'
   if (pending && pending !== 'delete') {
     const busy = rowButton('change:' + photo.id, pending === 'hide' ? 'Hiding…' : 'Restoring…',
@@ -534,15 +533,6 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
   }
   const epoch = view.epoch
   const selected = photoFragment()
-  if (undo) {
-    const change = view.changes.get(photo.id)
-    if (!change?.undo || performance.now() >= change.until) {
-      if (change) change.undo = false
-      renderPhotos(view)
-      photoMessage(view, 'Undo expired. You can still change this photo from its list.')
-      return
-    }
-  }
   view.pending.set(photo.id, action)
   if (confirm) {
     confirm.textContent = 'Deleting…'
@@ -560,14 +550,9 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     closeOrigin()
     updatePhoto(view, result)
     view.changes.delete(photo.id)
-    if (!undo && ['hide', 'restore'].includes(action) && view.epoch === epoch) {
-      const change = { version: result.version, undo: true, until: performance.now() + 10_000 }
-      view.changes.set(photo.id, change)
-      setTimeout(() => {
-        if (view !== photosView || view.changes.get(photo.id) !== change) return
-        change.undo = false
-        renderPhotos(view)
-      }, 10_000)
+    if (!undo && ['hide', 'restore'].includes(action) && view.epoch === epoch &&
+        findPhoto(view, photo.id)?.version === result.version) {
+      view.changes.set(photo.id, result.version)
     }
   } catch (error) {
     if (view !== photosView || viewer.role !== 'owner') return
@@ -582,7 +567,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       const current = findPhoto(view, photo.id)
       if (current) {
         const version = current.version
-        photoMessage(view, current.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.',
+        photoMessage(view, action === 'hide' && current.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.',
           () => findPhoto(view, photo.id)?.version === version)
       }
     } else if (error.status === 429) photoMessage(view, 'Wait a moment and try again.')
@@ -612,8 +597,8 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
 }
 
 function renderPhotoActions(view, parent, photo, description, full) {
-  const key = JSON.stringify([photo.id, photo.state, photo.fileMissing, viewer.role, view.pending.get(photo.id),
-    view.changes.get(photo.id)?.undo, view.filter, description])
+  const key = JSON.stringify([photo.id, photo.state, photo.version, photo.fileMissing, viewer.role, view.pending.get(photo.id),
+    view.changes.has(photo.id), view.filter, description])
   if (parent.dataset.actions === key) return
   parent.dataset.actions = key
   const active = parent.contains(document.activeElement) && document.activeElement.dataset.control
@@ -691,6 +676,12 @@ function renderPhotos(view, navigate = false) {
   view.count.textContent = !photos.length ? '' : view.filter !== 'shown' ? count + ' ' + view.filter :
     count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
 
+  if (view.tiles.size && ![...view.tiles.keys()].some(id => visible.has(id))) {
+    // Every photo that was here is gone, so there's nothing left to keep in place.
+    if (view.grid.contains(document.activeElement) && !dialog.open) view.refreshButton.focus({ preventScroll: true })
+    view.tiles.clear()
+    view.grid.replaceChildren()
+  }
   view.grid.classList.toggle('photo-review-grid', reviewing)
   const displayed = view.filter === 'waiting' ? photos.slice(0, 1) : photos
   if (reviewing) {
@@ -790,8 +781,8 @@ async function refreshPhotos(view, mode = 'background') {
       photoMessage(view, '')
     } else if (mode === 'manual') resetPhotoGrid(view)
     view.data = data
-    for (const [id, change] of view.changes) {
-      if (findPhoto(view, id)?.version !== change.version) view.changes.delete(id)
+    for (const [id, version] of view.changes) {
+      if (findPhoto(view, id)?.version !== version) view.changes.delete(id)
     }
     view.offline = false
     if (view.message?.checking) photoMessage(view, 'The change couldn’t be confirmed. The list is up to date.')

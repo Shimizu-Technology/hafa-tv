@@ -117,7 +117,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       keep = !existing
       return {
         id, alreadyKnown: !!existing,
-        ...(importing && { matchedStates: matches.map(row => row.photo && select.get(row.photo)?.state) })
+        ...(importing && {
+          matchedStates: matches.map(row => row.photo && select.get(row.photo)?.state),
+          fileMissing: matches.some(row => row.photo && !available(row.photo))
+        })
       }
     } finally {
       if (candidate && !keep) discardPrepared(candidate)
@@ -133,7 +136,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const signature = [dev, ino, size, ctimeMs, mtimeMs, uid, mode, nlink].join(':')
       const previous = checkedAssets.get(name)
       if (previous?.signature === signature) return previous.valid
-      const valid = preparedJpeg(readPhotoFile(path, privateFile))
+      const bytes = readPhotoFile(path, privateFile)
+      if (!bytes) throw Error('unreadable') // It may be readable next time, so don't remember it.
+      const valid = preparedJpeg(bytes)
       checkedAssets.set(name, { signature, valid })
       return valid
     } catch {
@@ -152,6 +157,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let revision = manifest?.revision ?? -1
   let publishedDate
   let purgeDate
+  let leftOut = [] // Shown photos whose files couldn't be used last time.
   let renamed = false
   let changed = false
   const sameSet = photos => manifest?.photos.length === photos.length &&
@@ -178,7 +184,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const time = now()
     const today = date.format(time)
     if (publishedDir) {
-      const usable = shown.all().filter(({ id }) => available(id))
+      const all = shown.all()
+      const usable = all.filter(({ id }) => available(id))
       let selected
       for (;;) {
         selected = tvSet(usable, today)
@@ -206,6 +213,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
           if (unavailable.has(usable[i].id)) usable.splice(i, 1)
         }
       }
+      leftOut = all.filter(photo => !usable.includes(photo)).map(({ id }) => id)
       // A previous attempt may have renamed a JPEG or manifest before its directory sync failed.
       if (recovering || starting) syncDirectory(output)
       if (!sameSet(selected)) publish(selected)
@@ -261,7 +269,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     begin() { renamed = changed = false },
     get renamed() { return renamed },
     get changed() { return changed },
-    needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)),
+    needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)) ||
+      leftOut.some(available),
     beforeCommit() {
       if (!changed) return
       checkpoint(1)
@@ -326,11 +335,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return action === 'delete' ? { id, state: 'deleted' } : select.get(id)
     },
     importPhoto(sourceHash, photo, thumbnail, state) {
-      const { alreadyKnown, matchedStates } = addPhoto({
+      const { alreadyKnown, matchedStates, fileMissing } = addPhoto({
         state, source: 'import', actor: null, digests: [sourceHash, digest(photo)], photo, thumbnail
       })
       if (!alreadyKnown) return { duplicate: false }
-      return { duplicate: true, hidden: matchedStates.includes('hidden'), shown: matchedStates.includes('shown') }
+      return {
+        duplicate: true, fileMissing,
+        hidden: matchedStates.includes('hidden'), shown: matchedStates.includes('shown'), deleted: matchedStates.includes(null)
+      }
     }
   }
 }
@@ -377,12 +389,16 @@ function readNames(path, errorCode) {
   } catch { throw new ControlError(400, errorCode) }
 }
 
+// The same name can differ in letter case or in how accents are stored.
+const comparableName = name => name.normalize('NFD').toLowerCase().normalize('NFC')
+
 export async function importPhotos(args, convert, insert) {
   const paths = importPaths(args)
   const expected = readNames(paths.get('--expect-hidden'), 'invalid-hidden-list')
   const accepted = paths.has('--accept-missing-hidden')
     ? readNames(paths.get('--accept-missing-hidden'), 'invalid-accepted-missing-list') : new Set()
   if ([...accepted].some(name => !expected.has(name))) throw new ControlError(400, 'invalid-accepted-missing-list')
+  const acceptedNames = new Set([...accepted].map(comparableName))
   const summary = () => ({ added: 0, duplicate: 0, skipped: 0, failed: [] })
   const result = { hidden: summary(), shown: summary(), missingHidden: [], acceptedMissingHidden: [], keptHidden: [] }
 
@@ -407,7 +423,7 @@ export async function importPhotos(args, convert, insert) {
         result[state].skipped++
         continue
       }
-      if (state === 'shown' && accepted.has(name)) {
+      if (state === 'shown' && acceptedNames.has(comparableName(name))) {
         failed.push({ name, reason: 'accepted-missing-hidden-name' })
         continue
       }
@@ -451,8 +467,12 @@ export async function importPhotos(args, convert, insert) {
         const receipt = await insert(sourceHash, photo, thumbnail, state)
         if (receipt.duplicate) {
           result[state].duplicate++
+          if (receipt.fileMissing) failed.push({ name, reason: 'stored-file-missing' })
           if (state === 'hidden' && receipt.shown) failed.push({ name, reason: 'already-shown' })
-          if (state === 'shown' && receipt.hidden) result.keptHidden.push(name)
+          // It matches two photos, and the shown one is still on the TV. A person has to look.
+          if (state === 'shown' && receipt.shown && (receipt.hidden || receipt.deleted)) {
+            failed.push({ name, reason: 'shown-but-also-hidden-or-deleted' })
+          } else if (state === 'shown' && receipt.hidden) result.keptHidden.push(name)
         } else result[state].added++
       } catch (error) {
         failed.push({ name, reason: error instanceof ControlError ? error.message : error.code ?? 'could-not-store-photo' })

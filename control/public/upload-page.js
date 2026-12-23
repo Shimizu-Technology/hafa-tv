@@ -117,7 +117,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       if (!busy && row.phase === 'unknown') action('Check receipt', () => void recover([row]))
       if (!busy && (row.phase === 'failed' || row.phase === 'unknown' || (row.phase === 'queued' && !row.file))) {
         if (row.file && !needsReplacement.has(row.error)) action('Retry', () => void retry(row))
-        else action('Choose file again', () => {
+        else action(needsReplacement.has(row.error) ? 'Choose another photo' : 'Choose file again', () => {
           retryRow = row
           retryPicker.click()
         })
