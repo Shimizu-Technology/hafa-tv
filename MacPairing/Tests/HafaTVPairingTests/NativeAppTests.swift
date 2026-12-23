@@ -63,6 +63,7 @@ private actor NativePad: LaunchTransport {
     private var dispatchSteps: [NativeStep]
     private var released = false
     private var closed = false
+    private var busy = false
     private(set) var holding = false
     private(set) var exchanged: [VizioRequest] = []
     private(set) var dispatched: [VizioRequest] = []
@@ -77,12 +78,18 @@ private actor NativePad: LaunchTransport {
     }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         exchanged.append(request)
         guard !exchangeSteps.isEmpty else { throw URLError(.timedOut) }
         return try await run(exchangeSteps.removeFirst(), request: request, isDispatch: false)
     }
 
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard window.claim() else { throw PairingFailure.unavailable }
         dispatched.append(request)
         guard !dispatchSteps.isEmpty else { throw URLError(.timedOut) }
@@ -133,8 +140,14 @@ private actor NativePad: LaunchTransport {
 
 private actor PlainFirmwareTransport: VizioTransport {
     nonisolated let leafSHA256 = alpha.leafSHA256
+    private var busy = false
     private var replies = [deviceInfoWithFW, deviceInfoWithFW]
-    func exchange(_ request: VizioRequest) throws -> Data { Data(replies.removeFirst().utf8) }
+    func exchange(_ request: VizioRequest) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
+        return Data(replies.removeFirst().utf8)
+    }
     func close() {}
 }
 

@@ -59,7 +59,11 @@ struct Home {
             case .status:
                 let status = try config.state.load("Status.json", as: Report.self) ??
                     Report(screen: .unreachable, mode: .stopped, listening: false)
-                try status.printStatus(paired: config.store.paired, paused: config.paused())
+                try status.printStatus(
+                    paired: config.store.paired,
+                    paused: config.paused(),
+                    phoneActionsIgnored: config.phoneActionsIgnored
+                )
             default:
                 let owner = try config.state.lock()
                 defer { try? owner.close() }

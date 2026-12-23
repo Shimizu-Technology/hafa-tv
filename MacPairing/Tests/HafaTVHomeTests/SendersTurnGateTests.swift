@@ -454,14 +454,16 @@ private actor FakeTV: LaunchTransport {
     }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
-        if enforceSingleExchange {
-            guard !exchanging else {
-                busyErrors += 1
-                throw PairingFailure.busy
-            }
-            exchanging = true
+        guard !exchanging else {
+            busyErrors += 1
+            throw PairingFailure.busy
         }
-        defer { if enforceSingleExchange { exchanging = false } }
+        exchanging = true
+        defer { exchanging = false }
+        return try await performExchange(request)
+    }
+
+    func performExchange(_ request: VizioRequest) async throws -> Data {
 
         readPaths.append(request.path)
         if request.path == "/state/device/deviceinfo" {
@@ -502,6 +504,16 @@ private actor FakeTV: LaunchTransport {
     }
 
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard !exchanging else {
+            busyErrors += 1
+            throw PairingFailure.busy
+        }
+        exchanging = true
+        defer { exchanging = false }
+        return try await performDispatch(request, window: window)
+    }
+
+    func performDispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
         if let hook = beforeDispatch { await hook() }
         let behavior = scriptedDispatches.isEmpty ? dispatchBehavior : scriptedDispatches.removeFirst()
         switch behavior {
@@ -564,6 +576,37 @@ private actor FakeTV: LaunchTransport {
     }
 }
 
+private actor SingleLaunchTransport: LaunchTransport {
+    nonisolated let leafSHA256 = testTarget.leafSHA256
+    private let tv: FakeTV
+    private var busy = false
+    private(set) var busyErrors = 0
+
+    init(_ tv: FakeTV) { self.tv = tv }
+
+    func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else {
+            busyErrors += 1
+            throw PairingFailure.busy
+        }
+        busy = true
+        defer { busy = false }
+        return try await tv.performExchange(request)
+    }
+
+    func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard !busy else {
+            busyErrors += 1
+            throw PairingFailure.busy
+        }
+        busy = true
+        defer { busy = false }
+        return try await tv.performDispatch(request, window: window)
+    }
+
+    func close() {}
+}
+
 /// Separate pinned-connection wrapper mimicking `Configuration.connect(daemon: true)`,
 /// where poll and tile `PanelReader`s each have their own single-exchange transport.
 private actor SingleExchangeTransport: VizioTransport {
@@ -581,7 +624,7 @@ private actor SingleExchangeTransport: VizioTransport {
         }
         exchanging = true
         defer { exchanging = false }
-        return try await tv.exchange(request)
+        return try await tv.performExchange(request)
     }
 
     func close() {}
@@ -974,20 +1017,23 @@ private func makeDaemon(
             state.bumpConnections()
             let store = TestPairingStore()
             let coordinator = PairingCoordinator(store: store, launcher: testLauncher, nativeApps: testRegistry, gate: gate)
-            let channel = VizioChannel(transport: tv, nativeApps: testRegistry)
+            let channel = VizioChannel(transport: SingleLaunchTransport(tv), nativeApps: testRegistry)
             try await coordinator.resume(selected: testTarget, peer: channel)
             let pollTransport = SingleExchangeTransport(tv)
             let tileTransport = SingleExchangeTransport(tv)
+            let phoneTransport = SingleExchangeTransport(tv)
             state.recordTransports(poll: pollTransport, tile: tileTransport)
             let reader = PanelReader(token: testToken, now: clock.nowClosure()) { pollTransport }
             let tileReader = PanelReader(token: testToken, now: clock.nowClosure()) { tileTransport }
+            let phoneReader = PanelReader(token: testToken, now: clock.nowClosure()) { phoneTransport }
             return Connection(
                 location: testLocation,
                 context: testContext,
                 home: testHome,
                 coordinator: coordinator,
                 reader: reader,
-                tileReader: tileReader
+                tileReader: tileReader,
+                phoneReader: phoneReader
             )
         },
         makeHost: { connection, gate in

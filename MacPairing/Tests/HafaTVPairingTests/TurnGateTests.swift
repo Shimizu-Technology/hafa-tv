@@ -267,13 +267,20 @@ private actor GateTransport: LaunchTransport {
     nonisolated let leafSHA256 = gateTarget.leafSHA256
     private let info = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-gate","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-gate-tv"}}}}"#
     private let ok = #"{"STATUS":{"RESULT":"SUCCESS"}}"#
+    private var busy = false
     private(set) var dispatched: [VizioRequest] = []
 
     func exchange(_ request: VizioRequest) throws -> Data {
-        Data(info.utf8)
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
+        return Data(info.utf8)
     }
 
     func dispatch(_ request: VizioRequest, window: LaunchWindow) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard window.claim() else { throw PairingFailure.unavailable }
         dispatched.append(request)
         return Data(ok.utf8)
@@ -285,6 +292,7 @@ private actor GateTransport: LaunchTransport {
 private actor TimedPanelTransport: VizioTransport {
     nonisolated let leafSHA256 = gateTarget.leafSHA256
     private let clock: ManualClock
+    private var busy = false
     private var replies: [(delay: Duration, body: String)]
 
     init(clock: ManualClock, replies: [(Duration, String)]) {
@@ -293,6 +301,9 @@ private actor TimedPanelTransport: VizioTransport {
     }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard !replies.isEmpty else { throw PairingFailure.unavailable }
         let next = replies.removeFirst()
         await clock.advance(by: next.delay)
@@ -885,6 +896,20 @@ struct TurnGateRestartTests {
         #expect(recovery.lastPhoneAction?.id == "ticket-open")
         #expect(recovery.lastPhoneAction?.outcome == .unconfirmed)
         #expect(recovery.lastPhoneAction?.pauseEnded == true)
+        #expect(recovery.lastTurn?.updatedAt == openTurn.updatedAt)
+        #expect(recovery.lastPhoneAction?.updatedAt == openTurn.updatedAt)
+
+        // Restarting 45 minutes later preserves the saved updatedAt instead of resetting it to wallNow.
+        let laterWall = clock.wallNow.addingTimeInterval(45 * 60)
+        let laterRecovery = TurnGate.recover(from: { bytes }, now: clock.now, wallNow: laterWall)
+        #expect(laterRecovery.lastTurn?.updatedAt == openTurn.updatedAt)
+        #expect(laterRecovery.lastPhoneAction?.updatedAt == openTurn.updatedAt)
+        let laterClock = ManualClock(start: clock.now, wallStart: laterWall)
+        let (laterGate, _, _) = makeGate(load: { bytes }, clock: laterClock)
+        let laterSnap = await laterGate.snapshot()
+        #expect(laterSnap.lastPhoneAction?.updatedAt == openTurn.updatedAt)
+        #expect(laterSnap.lastPhoneActionMonotonic == nil)
+        await laterGate.shutdown()
 
         let (gate1, _, probe1) = makeGate(load: { bytes }, clock: clock)
         // Startup writes nothing: open file remains on disk until the next turn saves `sending`.
@@ -2245,5 +2270,61 @@ struct TurnGateProtectionTests {
             await coordinator.stop()
             await gate.shutdown()
         }
+    }
+
+    @Test func phoneActionPassDeadlineAlreadyHomeAndTurnObserver() async throws {
+        let clock = ManualClock()
+        let probe = SaveProbe()
+        let gate = TurnGate(
+            load: { nil }, now: clock.nowClosure(), wallNow: clock.wallClosure(),
+            nextID: makeIDs(), schedule: clock.scheduler(), save: probe.function()
+        )
+        let observed = OSAllocatedUnfairLock<[(UInt64, ContinuousClock.Instant)]>(initialState: [])
+        await gate.setOnTurnTaken { number, instant in
+            observed.withLock { $0.append((number, instant)) }
+        }
+
+        // 1. alreadyHome persists in Turn.json and survives recovery.
+        guard case .taken(let homeTurn) = await gate.take(.phone(action: "return"), id: "00000000000000000000000000000001") else {
+            Issue.record("expected return turn"); return
+        }
+        #expect(await gate.markPauseEnded(for: homeTurn))
+        #expect(await gate.beginSending(for: homeTurn) == .ready)
+        #expect(await gate.refuse(for: homeTurn, reason: .alreadyHome))
+        await gate.flushWrites()
+
+        let savedBytes = try #require(await probe.lastSavedPayload)
+        let recovered = TurnGate.recover(from: { savedBytes }, now: clock.now, wallNow: clock.wallNow)
+        #expect(recovered.kind == .closed)
+        #expect(recovered.lastPhoneAction?.id == "00000000000000000000000000000001")
+        #expect(recovered.lastPhoneAction?.outcome == .notSent)
+        #expect(recovered.lastPhoneAction?.reason == .alreadyHome)
+        #expect(recovered.lastPhoneAction?.pauseEnded == true)
+
+        // 2. Caller-supplied pass deadline caps LaunchWindow claimability below the 1 s freshness window.
+        guard case .taken(let deadlineTurn) = await gate.take(.phone(action: "YouTube"), id: "00000000000000000000000000000002") else {
+            Issue.record("expected app turn"); return
+        }
+        #expect(await gate.beginSending(for: deadlineTurn) == .ready)
+        let readAt = clock.now
+        let ticketDeadline = readAt + .milliseconds(300)
+        let pass = try #require(await gate.issuePass(for: deadlineTurn, readingArrivedAt: readAt, deadline: ticketDeadline))
+        await clock.advance(by: .milliseconds(350))
+        #expect(!pass.claim())
+        #expect(await gate.refuse(for: deadlineTurn, reason: .timedOut))
+
+        // 3. Past-deadline issuePass returns nil immediately.
+        guard case .taken(let expiredTurn) = await gate.take(.phone(action: "YouTube"), id: "00000000000000000000000000000003") else {
+            Issue.record("expected second app turn"); return
+        }
+        #expect(await gate.beginSending(for: expiredTurn) == .ready)
+        let expiredReadAt = clock.now
+        #expect(await gate.issuePass(for: expiredTurn, readingArrivedAt: expiredReadAt, deadline: expiredReadAt) == nil)
+        #expect(await gate.refuse(for: expiredTurn, reason: .timedOut))
+
+        // 4. Observer saw every taken turn number in order.
+        let events = observed.withLock { $0 }
+        #expect(events.map(\.0) == [1, 2, 3])
+        await gate.shutdown()
     }
 }
