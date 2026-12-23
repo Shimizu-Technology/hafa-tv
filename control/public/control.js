@@ -74,8 +74,9 @@ function setStatus(line, error) {
   line.textContent = error ? (problem[error.message] ?? problem['try-again']) : ''
 }
 
-function notify(message) {
+function notify(message, announceOnly = false) {
   clearTimeout(toast)
+  notice.classList.toggle('sr-only', announceOnly)
   notice.textContent = message
   toast = setTimeout(() => { notice.textContent = '' }, 4000)
 }
@@ -238,7 +239,7 @@ function waiting(session, generation) {
   showEntry('Waiting for approval',
     node('p', 'Show this code to the person who invited you. This page will update when they approve your device.'),
     node('output', session.code, 'code'), line, retry)
-  notify('Waiting for approval.')
+  notify('Waiting for approval.', true)
 
   async function check() {
     clearTimeout(poll)
@@ -288,8 +289,11 @@ const ownerDraft = item => 'owner:' + viewer.id + ':' + item
 
 function inviteForm() {
   const form = node('form')
-  const label = node('label', 'Access')
+  const label = node('label', '', 'access-field')
+  const labelText = node('span', 'Access')
+  labelText.id = 'invite-access-label'
   const select = node('select')
+  select.setAttribute('aria-labelledby', labelText.id)
   for (const role of ['member', 'owner']) {
     const option = node('option', roleName(role))
     option.value = role
@@ -298,7 +302,7 @@ function inviteForm() {
   const draft = ownerDraft('invite-role')
   select.value = readDraft(draft) === 'owner' ? 'owner' : 'member'
   select.addEventListener('change', () => saveDraft(draft, select.value))
-  label.append(select)
+  label.append(labelText, select)
   const explanation = node('p', '', 'details')
   function explain() {
     explanation.textContent = select.value === 'owner'
@@ -375,14 +379,14 @@ function row(title, details, ...buttons) {
   return element
 }
 
-function showDialog(title, description, label, action, { field, explicit = false, discard } = {}) {
+function showDialog(opener, title, description, label, action, { field, explicit = false, discard } = {}) {
   const heading = node('h2', title)
   heading.id = 'dialog-title'
   const form = node('form')
   const error = status()
   const back = button('Back', dismissDialog)
   const generation = screenGeneration
-  dialogOpener = document.activeElement
+  dialogOpener = opener
   async function finish() {
     const message = await action()
     if (generation !== screenGeneration) return
@@ -408,7 +412,8 @@ function showDialog(title, description, label, action, { field, explicit = false
 
 function closeDialog() {
   dialog.close()
-  if (!dialogOpener?.isConnected) devicesView?.refreshButton.focus()
+  if (dialogOpener.isConnected) dialogOpener.focus()
+  else restoreControl(devicesView, dialogOpener.dataset.control)
 }
 
 function dismissDialog() {
@@ -421,13 +426,13 @@ dialog.addEventListener('cancel', event => {
   dismissDialog()
 })
 
-function editName(device, approval) {
+function editName(opener, device, approval) {
   const draft = ownerDraft((approval ? 'confirm:' : 'rename:') + device.id)
   const field = inputWithDraft('Device name', draft, device.name)
   const description = approval
     ? box(node('p', 'Check that they see this same code on their device.'), node('output', device.code, 'code'))
     : node('p', 'Use a name that helps you recognize this device.')
-  showDialog(approval ? 'Match the codes' : 'Rename device', description,
+  showDialog(opener, approval ? 'Match the codes' : 'Rename device', description,
     approval ? 'Codes match' : 'Save name', async () => {
       if (!field.input.reportValidity()) throw Error('invalid-name')
       const payload = { id: device.id, name: field.input.value }
@@ -450,8 +455,8 @@ function editName(device, approval) {
     }, { field, explicit: approval, discard: approval ? undefined : () => saveDraft(draft, null) })
 }
 
-function removeDevice(device) {
-  showDialog('Remove device?', node('p', device.name + ' will need a new invite to use Hafa TV again.'),
+function removeDevice(opener, device) {
+  showDialog(opener, 'Remove device?', node('p', device.name + ' will need a new invite to use Hafa TV again.'),
     'Remove device', async () => {
       await api('/api/devices/remove', { id: device.id })
       if (device.id === viewer.id) await load('Device removed.')
@@ -460,24 +465,28 @@ function removeDevice(device) {
 }
 
 function rowButton(key, label, action, className) {
-  const control = button(label, action, className)
+  const control = button(label, event => action(event.currentTarget), className)
   control.dataset.control = key
   return control
 }
 
 const deviceSections = [
-  ['waiting', 'Waiting for approval', 'New requests appear here automatically.', item =>
+  ['waiting', 'Waiting for approval', 'No devices waiting for approval.', item =>
     row(item.name, roleName(item.role) + ' · Code ' + item.code,
-      rowButton('review:' + item.id, 'Review code', () => editName(item, true), 'primary'))],
-  ['devices', 'Approved devices', 'No approved devices.', item =>
-    row(item.name, roleName(item.role) + (item.id === viewer.id ? ' · This device' : ''),
-      rowButton('rename:' + item.id, 'Rename', () => editName(item, false)),
-      rowButton('remove:' + item.id, 'Remove', () => removeDevice(item), 'danger'))],
+      rowButton('review:' + item.id, 'Review code', opener => editName(opener, item, true), 'primary'))],
+  ['devices', 'Approved devices', 'No approved devices.', (item, soleOwner) => {
+    const onlyOwner = item.role === 'owner' && soleOwner
+    const details = roleName(item.role) + (item.id === viewer.id ? ' · This device' : '')
+    return row(item.name, details + (onlyOwner ? ' · Add another owner before removing this device.' : ''),
+      rowButton('rename:' + item.id, 'Rename', opener => editName(opener, item, false)),
+      ...(onlyOwner ? [] : [rowButton('remove:' + item.id, 'Remove', opener => removeDevice(opener, item), 'danger')]))
+  }],
   ['invites', 'Open invites', 'No open invites.', item => {
     const expires = new Date(item.expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
-    return row(roleName(item.role) + ' invite', 'Expires ' + expires,
-      rowButton('cancel:' + item.id, 'Cancel invite', () => {
-        showDialog('Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
+    const recovery = inviteLink?.id === item.id ? '' : '. This link can’t be shown again. If you lost it, cancel this invite and make a new one.'
+    return row(roleName(item.role) + ' invite', 'Expires ' + expires + recovery,
+      rowButton('cancel:' + item.id, 'Cancel invite', opener => {
+        showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
           await api('/api/invites/cancel', { id: item.id })
           if (inviteLink?.id === item.id) {
             inviteLink = null
@@ -493,16 +502,15 @@ function mountDevices() {
   const share = node('div', '', 'share-slot')
   if (inviteLink) share.append(sharePanel())
   const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.'), inviteForm(), share)
-  const sections = deviceSections.map(([, title]) => box(node('h2', title), node('div')))
+  const sections = deviceSections.map(([, title]) => panel(node('h2', title), node('div')))
   const columns = node('div', '', 'controls')
-  const list = panel(...sections)
-  list.classList.add('device-lists')
-  columns.append(list, invite)
+  const [waiting, approved, openInvites] = sections
+  columns.append(box(waiting, invite), box(approved, openInvites))
   const heading = node('h1', 'Devices')
   const refreshButton = button('Refresh', () => void refresh())
   const error = node('p', 'Couldn’t refresh Devices.', 'inline-error')
   error.role = 'status'
-  const retry = button('Try again', () => void refresh())
+  const retry = button('Try again', event => void refresh({ opener: event.currentTarget }))
   const recovery = box(error, retry)
   recovery.hidden = true
   const loading = node('p', 'Loading devices…')
@@ -516,35 +524,49 @@ function mountDevices() {
 }
 
 function updateDevices(view, overview) {
+  if (inviteLink && !overview.invites.some(item => item.id === inviteLink.id)) {
+    const returnFocus = view.share.contains(document.activeElement)
+    inviteLink = null
+    view.share.replaceChildren()
+    if (returnFocus) view.refreshButton.focus()
+  }
   const active = document.activeElement
-  const key = active.dataset.control
+  const soleOwner = overview.devices.filter(device => device.role === 'owner').length === 1
   for (const [index, [kind, , empty, render]] of deviceSections.entries()) {
     const list = view.lists[index]
     const items = overview[kind]
-    const signature = JSON.stringify(items)
+    const signature = JSON.stringify([items, kind === 'invites' ? inviteLink?.id : null])
     if (list.dataset.signature === signature) continue
     list.dataset.signature = signature
-    list.replaceChildren(rows(items, empty, render))
-    if (!dialog.open && key && !active.isConnected) {
-      const replacement = Array.from(list.querySelectorAll('[data-control]')).find(control => control.dataset.control === key)
-      const target = replacement ?? view.refreshButton
-      target.focus()
-    }
+    list.parentElement.classList.toggle('empty-list', !items.length)
+    list.parentElement.firstChild.hidden = !items.length
+    list.replaceChildren(rows(items, empty, item => render(item, soleOwner)))
   }
+  if (!dialog.open && active.dataset.control && !active.isConnected) restoreControl(view, active.dataset.control)
   view.loading.hidden = true
   view.columns.hidden = false
 }
 
-async function refresh(automatic = false) {
+function restoreControl(view, key) {
+  if (!view) return
+  const replacement = Array.from(view.columns.querySelectorAll('[data-control]'))
+    .find(control => control.dataset.control === key)
+  const target = replacement ?? view.refreshButton
+  target.focus()
+}
+
+async function refresh({ automatic = false, opener } = {}) {
   const view = devicesView
   if (!view || (automatic && view.refreshing)) return
   view.refreshing = true
   const sequence = ++refreshSequence
   const current = () => view === devicesView && sequence === refreshSequence
+  const active = document.activeElement
   try {
     const overview = await api('/api/devices')
     if (!current()) return
-    if (document.activeElement === view.retry) view.refreshButton.focus()
+    if (!dialog.open && (document.activeElement === view.retry ||
+        (opener === view.retry && document.activeElement === active))) view.refreshButton.focus()
     view.recovery.hidden = true
     updateDevices(view, overview)
   } catch (error) {
@@ -582,7 +604,7 @@ async function load(message) {
         mountDevices()
         void refresh()
         poll = setInterval(() => {
-          if (document.visibilityState === 'visible') void refresh(true)
+          if (document.visibilityState === 'visible') void refresh({ automatic: true })
         }, 3000)
       } else photos()
       if (message) notify(message)

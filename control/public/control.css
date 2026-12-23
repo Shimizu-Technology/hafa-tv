@@ -56,12 +56,16 @@ label { gap: 6px; font-weight: 600; }
 }
 button, input, select { font: inherit; min-height: 46px; border-radius: 9px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
 input, select { width: 100%; padding: 10px 12px; min-width: 0; }
+select { appearance: none; padding-right: 36px; background: var(--surface); }
+.access-field { position: relative; }
+.access-field::after { content: ''; position: absolute; right: 16px; bottom: 20px; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
 button { padding: 10px 13px; font-weight: 680; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button:disabled { cursor: wait; opacity: .67; }
 .primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .danger { color: var(--danger); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+:is(h1, h2, h3, h4, h5, h6)[tabindex="-1"]:focus { outline: none; }
 .inline-error { color: var(--danger); }
 .code { display: inline-block; padding: 14px 20px; font-size: 2.15rem; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .16em; color: var(--accent); background: var(--wash); border-radius: 12px; width: fit-content; }
 .rows { padding: 0; margin: 0; list-style: none; }
@@ -70,11 +74,11 @@ button:disabled { cursor: wait; opacity: .67; }
 .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .row > div { min-width: 0; overflow-wrap: anywhere; }
 .details { font-size: .9rem; }
-.device-lists { gap: 24px; }
-.device-lists > .stack + .stack { border-top: 1px solid var(--line); padding-top: 24px; }
+.empty-list { padding-block: 11px; font-size: .9rem; }
 .share-slot:empty { display: none; }
 .invite-link { background: var(--wash); border-radius: 12px; padding: 14px; }
 .heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
 dialog::backdrop { background: #1020189c; }
-#notice:not(:empty) { position: fixed; z-index: 1; right: 16px; bottom: 16px; max-width: calc(100% - 32px); background: var(--ink); color: var(--surface); padding: 10px 14px; border-radius: 9px; pointer-events: none; }
+#notice:not(:empty):not(.sr-only) { width: fit-content; margin-top: 12px; background: var(--wash); color: var(--ink); padding: 10px 14px; border-radius: 9px; overflow-wrap: anywhere; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

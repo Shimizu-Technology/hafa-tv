@@ -111,7 +111,7 @@ function closeServer(server, sockets) {
 }
 
 export async function startControl(config, {
-  now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}
+  now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes
 } = {}) {
   const path = socketPath(config.state)
   const initial = config.private ? null : address(config.interface)
@@ -181,7 +181,7 @@ export async function startControl(config, {
       let pem = readTLS(config)
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets
+        store, transaction, now, report, beforeReply, sockets, routes
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { EventEmitter, once } from 'node:events'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { createConnection } from 'node:net'
 import { connect as connectTLS } from 'node:tls'
@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, before, after } from 'node:test'
 import { deviceStore, hash, token } from './devices.mjs'
-import { controlHTTP, controlRoutes } from './http.mjs'
+import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 
@@ -23,17 +23,21 @@ let fixtureIndex = 0
 before(() => {
   root = mkdtempSync(join(tmpdir(), 'ht-control-'))
   tlsDirectory = join(root, 'tls')
-  mkdirSync(tlsDirectory, { mode: 0o750 })
-  const config = join(root, 'openssl.cnf')
-  writeFileSync(config, '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\n')
-  execFileSync('openssl', ['req', '-config', config, '-new', '-newkey', 'rsa:2048', '-nodes',
-    '-x509', '-days', '1', '-out', join(tlsDirectory, 'cert.pem'), '-keyout', join(tlsDirectory, 'key.pem')],
-  { stdio: 'ignore' })
-  const identity = join(tlsDirectory, 'identity.pem')
-  writeFileSync(identity, Buffer.concat(['cert.pem', 'key.pem'].map(name => readFileSync(join(tlsDirectory, name)))))
-  chmodSync(identity, 0o640)
+  makeTLS(tlsDirectory)
 })
 after(() => { if (root) rmSync(root, { recursive: true, force: true }) })
+
+function makeTLS(directory, name = 'localhost') {
+  mkdirSync(directory, { mode: 0o750 })
+  const config = join(directory, 'openssl.cnf')
+  writeFileSync(config, `[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=${name}\n[ext]\nsubjectAltName=DNS:${name}\n`)
+  execFileSync('openssl', ['req', '-config', config, '-new', '-newkey', 'rsa:2048', '-nodes',
+    '-x509', '-days', '1', '-out', join(directory, 'cert.pem'), '-keyout', join(directory, 'key.pem')],
+  { stdio: 'ignore' })
+  const identity = join(directory, 'identity.pem')
+  writeFileSync(identity, Buffer.concat(['cert.pem', 'key.pem'].map(name => readFileSync(join(directory, name)))))
+  chmodSync(identity, 0o640)
+}
 
 function client(control) {
   const origin = new URL(control.origin)
@@ -443,11 +447,17 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ body: { kind: 'json', size: 0 } }, 'invalid-route-body'],
     [{ body: { kind: 'typo', size: 0 } }, 'invalid-route-body'],
     [{ body: { kind: 'json', size: 10, typo: true } }, 'invalid-route-body'],
+    [{ body: { kind: 'raw', size: 4, type: 'image/jpeg', read() {} } }, 'invalid-route-body'],
+    [{ body: { kind: 'raw', size: 4, type: 'image/jpeg', read() {}, ...uploadDeadlines, idleMs: 0 } }, 'invalid-route-body'],
+    [{ param: /[a-f]+/ }, 'invalid-route'],
     [{ type: 'image/jpeg' }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])
     assert.throws(() => controlHTTP({ routes }), { message: expected })
+  }
+  for (const [path, param] of [['/image/:id', undefined], ['/image/:id', /[a-f]+/g], ['/image/:id/:id', /[a-f]+/]]) {
+    assert.throws(() => controlHTTP({ routes: new Map([[path, syntheticRoute({ param })]]) }), /invalid-route/)
   }
 })
 
@@ -471,7 +481,7 @@ async function standalone(t, options = {}) {
   await once(server, 'listening')
   const { port } = server.address()
   origin = new URL('https://localhost:' + port)
-  return { ...client({ origin, port }), origin: origin.origin, port, sockets }
+  return { ...client({ origin, port }), origin: origin.origin, port, sockets, server }
 }
 
 test('bodyless non-GET checks Origin and authorizes inside its transaction', async t => {
@@ -516,7 +526,7 @@ test('raw body streams under a ceiling and bytes require current visibility', as
   const upload = syntheticRoute({
     method: 'PUT',
     body: {
-      kind: 'raw', type: 'application/octet-stream', size: 4,
+      kind: 'raw', type: 'application/octet-stream', size: 4, ...uploadDeadlines,
       async read(chunks, onCleanup) {
         staged++
         onCleanup(() => { staged-- })
@@ -615,10 +625,10 @@ test('per-peer connection capacity is released when a raw connection closes', as
   const f = await standalone(t)
   const held = []
   t.after(() => held.forEach(socket => socket.destroy()))
-  for (let i = 0; i < 16; i++) held.push(await openTCP(f.port))
+  for (let i = 0; i < 32; i++) held.push(await openTCP(f.port))
   const excess = await openTCP(f.port)
   await closedWithin(excess, 1000)
-  assert.equal(f.sockets.size, 16)
+  assert.equal(f.sockets.size, 32)
   const released = held.pop()
   const serverSide = [...f.sockets].find(socket => socket.remotePort === released.localPort)
   assert.ok(serverSide)
@@ -768,9 +778,10 @@ test('names made entirely of invisible characters are rejected without joining o
   const f = await fixture(t)
   const owner = await f.firstOwner()
   const invite = await f.makeInvite(owner)
-  const name = '\u200b\u200d\u034f\u00ad'
-  assert.deepEqual((await f.ask(invite.secret, name)).data, { error: 'invalid-name' })
-  assert.deepEqual((await f.post('/api/devices/rename', { id: owner.id, name }, owner.browser)).data, { error: 'invalid-name' })
+  for (const name of ['\u200b\u200d\u034f\u00ad', '\u2800', ' \u2800\u200b ']) {
+    assert.deepEqual((await f.ask(invite.secret, name)).data, { error: 'invalid-name' })
+    assert.deepEqual((await f.post('/api/devices/rename', { id: owner.id, name }, owner.browser)).data, { error: 'invalid-name' })
+  }
   const { data } = await f.http('/api/devices', { cookie: owner.browser })
   assert.equal(data.waiting.length, 0)
   assert.equal(data.devices[0].name, 'Test owner')
@@ -944,13 +955,23 @@ test('total connection capacity applies across several peers',
     const f = await standalone(t)
     const sockets = []
     t.after(() => sockets.forEach(socket => socket.destroy()))
-    for (let i = 0; i <= 128; i++) {
-      const socket = createConnection({ host: '127.0.0.1', port: f.port, localAddress: '127.0.0.' + (2 + i % 16) })
+    async function openPeer(lastOctet) {
+      const socket = createConnection({ host: '127.0.0.1', port: f.port, localAddress: '127.0.0.' + lastOctet })
       socket.on('error', () => {})
       sockets.push(socket)
       await once(socket, 'connect')
+      return socket
     }
-    await closedWithin(sockets.at(-1), 1000)
+    for (let i = 0; i < 32; i++) await openPeer(2)
+    await closedWithin(await openPeer(2), 1000)
+    const accepted = once(f.server, 'connection')
+    const spare = await openPeer(3)
+    const [spareServerSide] = await accepted
+    assert.ok(f.sockets.has(spareServerSide))
+    spare.destroy()
+    await closedWithin(spareServerSide, 1000)
+    for (let i = 0; i < 96; i++) await openPeer(4 + Math.floor(i / 32))
+    await closedWithin(await openPeer(7), 1000)
     assert.equal(f.sockets.size, 128)
   })
 
@@ -1011,4 +1032,303 @@ test('CLI exits with a restart status after its interface address changes', { ti
   assert.deepEqual(await exited, [1, null])
   assert.equal(String((await notice)[0]), 'controlAddressChanged\n')
   assert.equal(existsSync(join(config.state, 'control.sock')), false)
+})
+
+const syntheticOwner = { identity: () => ({ id: 'example-owner', state: 'active', role: 'owner' }), touch() {} }
+
+function rawUpload(read, deadlines = uploadDeadlines) {
+  return syntheticRoute({
+    method: 'PUT',
+    body: { kind: 'raw', type: 'application/octet-stream', size: 32, ...deadlines, read }
+  })
+}
+
+function openUpload(f, cookie) {
+  return f.open('/upload', { method: 'PUT', chunks: true, cookie,
+    headers: { Origin: f.origin, 'Content-Type': 'application/octet-stream' } })
+}
+
+test('thumbnail routes validate IDs, conceal hidden photos and leave the write allowance intact', async t => {
+  const shown = 'a'.repeat(32)
+  const hidden = 'b'.repeat(32)
+  const unknown = 'c'.repeat(32)
+  const data = Buffer.from([255, 216, 255, 217])
+  const readIds = []
+  const checkedIds = []
+  const f = await standalone(t, {
+    store: syntheticOwner,
+    routes: new Map([
+      ['/photos/:id/thumbnail', syntheticRoute({
+        method: 'GET', param: /^[0-9a-f]{32}$/, type: 'image/jpeg',
+        visible({ id }) { checkedIds.push(id); return id === shown },
+        handler({ id }) { readIds.push(id); return data }
+      })],
+      ['/write', syntheticRoute()]
+    ])
+  })
+  const thumbnail = id => f.http('/photos/' + id + '/thumbnail')
+  const write = () => f.http('/write', { method: 'PATCH', headers: { Origin: f.origin } })
+  const hiddenResponse = await thumbnail(hidden)
+  const unknownResponse = await thumbnail(unknown)
+  assert.equal(hiddenResponse.status, 404)
+  assert.equal(unknownResponse.status, 404)
+  assert.deepEqual(hiddenResponse.bytes, unknownResponse.bytes)
+  const comparableHeaders = ({ date, ...rest }) => rest
+  assert.deepEqual(comparableHeaders(hiddenResponse.headers), comparableHeaders(unknownResponse.headers))
+  for (const invalid of [shown.toUpperCase(), shown + '?x=1', shown + '?', shown + '/extra', 'a', '%61' + shown.slice(1)]) {
+    assert.equal((await thumbnail(invalid)).status, 404)
+  }
+  assert.equal((await f.http('/photos/' + shown + '/thumbnail?extra=1')).status, 404)
+  assert.deepEqual(checkedIds, [hidden, unknown])
+  assert.deepEqual(readIds, [])
+  for (let i = 0; i < 119; i++) assert.equal((await write()).status, 200)
+  for (let i = 0; i < 150; i++) {
+    const response = await thumbnail(shown)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.bytes, data)
+  }
+  assert.deepEqual(readIds, Array(150).fill(shown))
+  assert.deepEqual(checkedIds.slice(2), readIds)
+  assert.equal((await write()).status, 200)
+  assert.equal((await write()).status, 429)
+})
+
+test('byte routes require literal true from visibility and a Buffer from the handler', async t => {
+  let decision = { visible: true }
+  let bytes = Buffer.from('synthetic bytes')
+  const f = await standalone(t, {
+    store: syntheticOwner,
+    routes: new Map([['/image', syntheticRoute({
+      method: 'GET', type: 'image/jpeg', handler: () => bytes, visible: () => decision
+    })]])
+  })
+  assert.deepEqual((await f.http('/image')).data, { error: 'access-denied' })
+  decision = true
+  assert.deepEqual((await f.http('/image')).bytes, bytes)
+  bytes = 'synthetic bytes as a string'
+  const rejected = await f.http('/image')
+  assert.equal(rejected.status, 500)
+  assert.deepEqual(rejected.data, { error: 'try-again' })
+})
+
+test('oversized raw bodies fail when a reader returns early or catches the size error', async t => {
+  const consumed = Promise.withResolvers()
+  let caught
+  const calls = []
+  const early = rawUpload(async chunks => {
+    for await (const chunk of chunks) {
+      consumed.resolve()
+      return chunk
+    }
+  })
+  const swallowing = rawUpload(async chunks => {
+    try { for await (const _ of chunks) { /* consume */ } } catch (error) { caught = error }
+    return 'swallowed'
+  })
+  early.handler = swallowing.handler = ({ data }) => { calls.push(data); return {} }
+  const f = await standalone(t, {
+    store: syntheticOwner, routes: new Map([['/upload', early], ['/swallow', swallowing]])
+  })
+  const earlyCall = openUpload(f)
+  earlyCall.req.write('first')
+  await consumed.promise
+  earlyCall.req.end('x'.repeat(32))
+  assert.equal((await earlyCall.result).status, 413)
+  const caughtCall = f.open('/swallow', { method: 'PUT',
+    headers: { Origin: f.origin, 'Content-Type': 'application/octet-stream' } })
+  caughtCall.req.write('x'.repeat(32))
+  caughtCall.req.end('x')
+  assert.equal((await caughtCall.result).status, 413)
+  assert.equal(caught?.message, 'body-too-large')
+  assert.deepEqual(calls, [])
+})
+
+test('raw receive, idle and processing limits are independent of the ordinary request limit', { timeout: 5500 }, async t => {
+  let processFor = 0
+  let writes = 0
+  const deadlines = { receiveMs: 650, idleMs: 180, processMs: 350 }
+  const upload = rawUpload(async (chunks, _onCleanup, signal) => {
+    const data = []
+    for await (const chunk of chunks) data.push(chunk)
+    await delay(processFor, undefined, { signal })
+    return Buffer.concat(data).toString()
+  }, deadlines)
+  upload.handler = ({ data }) => { writes++; return { data } }
+  const f = await standalone(t, {
+    timeout: 90, store: syntheticOwner, routes: new Map([
+      ['/upload', upload], ['/ordinary', syntheticRoute({ method: 'GET' })]
+    ]),
+    beforeReply: path => path === '/ordinary' ? delay(200) : undefined
+  })
+  assert.equal((await f.http('/ordinary')).status, 408)
+
+  const steady = openUpload(f)
+  for (let i = 0; i < 5; i++) {
+    steady.req.write('a')
+    await delay(55)
+  }
+  steady.req.end('b')
+  assert.deepEqual((await steady.result).data, { data: 'aaaaab' })
+
+  const stalled = openUpload(f)
+  stalled.req.write('a')
+  const stalledAt = performance.now()
+  assert.equal((await stalled.result).status, 408)
+  assert.ok(performance.now() - stalledAt < 450, 'the idle timer expires before the receive timer')
+
+  const neverFinishes = openUpload(f)
+  neverFinishes.req.write('a')
+  const feed = setInterval(() => neverFinishes.req.write('a'), 45)
+  try { assert.equal((await neverFinishes.result).status, 408) } finally { clearInterval(feed) }
+
+  processFor = 170
+  const processing = openUpload(f)
+  processing.req.end('ab')
+  assert.deepEqual((await processing.result).data, { data: 'ab' })
+
+  processFor = 600
+  const processingTooLong = openUpload(f)
+  processingTooLong.req.end('ab')
+  const processingAt = performance.now()
+  assert.equal((await processingTooLong.result).status, 408)
+  assert.ok(performance.now() - processingAt < 550, 'the processing timer expires before the receive timer')
+  assert.equal(writes, 2)
+})
+
+test('shutdown promptly aborts raw receive, idle receive and processing', { timeout: 7000 }, async t => {
+  for (const phase of ['receiving', 'stalled', 'processing']) {
+    const started = Promise.withResolvers()
+    const cleaned = Promise.withResolvers()
+    let wrote = false
+    const upload = rawUpload(async (chunks, onCleanup, signal) => {
+      onCleanup(cleaned.resolve)
+      for await (const _ of chunks) {
+        if (phase !== 'processing') started.resolve()
+      }
+      if (phase === 'processing') {
+        started.resolve()
+        await delay(30_000, undefined, { signal })
+      }
+    })
+    upload.handler = () => { wrote = true; return {} }
+    const f = await fixture(t, { settings: { routes: new Map([...controlRoutes, ['/upload', upload]]) } })
+    const owner = await f.firstOwner()
+    const call = openUpload({ ...f, origin: f.control.origin }, owner.browser)
+    const disconnected = assert.rejects(call.result, { code: 'ECONNRESET' })
+    call.req.write('a')
+    if (phase === 'processing') call.req.end('b')
+    await started.promise
+    const feed = phase === 'receiving' ? setInterval(() => call.req.write('a'), 20) : undefined
+    const start = performance.now()
+    try {
+      await Promise.all([f.control.close(), disconnected, cleaned.promise])
+    } finally {
+      clearInterval(feed)
+    }
+    assert.ok(performance.now() - start < 2000, phase)
+    assert.equal(wrote, false)
+  }
+})
+
+test('a promise returned by a write aborts the transaction', async t => {
+  let asyncInvoked = false
+  const late = Promise.withResolvers()
+  const routes = new Map([
+    ...controlRoutes,
+    ['/promise', syntheticRoute({ handler({ store: { rename }, identity: { id } }) {
+      rename(id, 'Rolled back', id)
+      return Promise.resolve().then(() => rename(id, 'Outside the transaction', id)).catch(error => {
+        late.resolve(error.message)
+        throw error
+      })
+    } })],
+    ['/async', syntheticRoute({ async handler() { asyncInvoked = true; return {} } })]
+  ])
+  const f = await fixture(t, { settings: { routes } })
+  const owner = await f.firstOwner()
+  for (const path of ['/promise', '/async']) {
+    assert.equal((await f.http(path, {
+      method: 'PATCH', cookie: owner.browser, headers: { Origin: f.control.origin }
+    })).status, 500)
+  }
+  assert.equal(await late.promise, 'write-outside-transaction')
+  assert.equal((await f.http('/api/session', { cookie: owner.browser })).data.name, 'Test owner')
+  assert.equal(asyncInvoked, false)
+})
+
+test('duplicate control cookies never identify a signed-in device', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const unrelated = '__Host-hafa=' + token()
+  assert.equal((await f.http('/api/session', { cookie: 'unrelated=ok; ' + owner.browser })).data.state, 'active')
+  for (const cookie of [owner.browser + '; ' + unrelated, unrelated + '; ' + owner.browser, owner.browser + '; ' + owner.browser]) {
+    assert.deepEqual((await f.http('/api/session', { cookie })).data, { state: 'signed-out' })
+    assert.equal((await f.http('/api/devices', { cookie })).status, 403)
+  }
+})
+
+test('the page cannot confirm first-owner or replace-owner requests', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const store = deviceStore(db, Date.now)
+  const findJoin = db.prepare('SELECT id FROM joins WHERE token_hash = ?')
+  const browser = token()
+  // Supply an authorized browser at the HTTP boundary to exercise the purpose
+  // check even for a first-owner invite, when no active owner exists.
+  const f = await standalone(t, {
+    store: { ...store, identity: session => session === hash(browser) ? syntheticOwner.identity() : store.identity(session) }
+  })
+  let ownerId
+  for (const purpose of ['first-owner', 'replace-owner']) {
+    const invite = store.hostInvite(purpose, ownerId)
+    const waiting = await f.post('/api/join', { secret: invite.secret, name: 'Test device' }, '__Host-hafa=' + token())
+    const cookie = waiting.cookie
+    assert.equal(waiting.data.state, 'waiting')
+    const { id } = findJoin.get(hash(cookie.slice('__Host-hafa='.length)))
+    const reply = await f.post('/api/joins/confirm', { id, code: waiting.data.code, name: 'Test device' }, '__Host-hafa=' + browser)
+    assert.equal(reply.status, 403)
+    assert.deepEqual(reply.data, { error: 'approval-on-host' })
+    assert.equal((await f.http('/api/session', { cookie })).data.state, 'waiting')
+    ownerId = store.hostConfirm(waiting.data.code).id
+    assert.equal((await f.http('/api/session', { cookie })).data.id, ownerId)
+  }
+})
+
+test('TLS reload replaces a valid pair and retains it when an invalid pair is installed', { timeout: 9000 }, async t => {
+  const dir = join(root, 'tls-reload')
+  const next = join(root, 'tls-next')
+  const wrong = join(root, 'tls-wrong-name')
+  makeTLS(dir)
+  makeTLS(next)
+  makeTLS(wrong, 'other.invalid')
+  const events = new EventEmitter()
+  const f = await fixture(t, {
+    config: { tlsDirectory: dir },
+    settings: { report: event => events.emit('tls', event) }
+  })
+  async function fingerprint() {
+    const socket = connectTLS({ host: '127.0.0.1', port: f.control.port, rejectUnauthorized: false })
+    try {
+      await once(socket, 'secureConnect')
+      return socket.getPeerCertificate().fingerprint256
+    } finally { socket.destroy() }
+  }
+  async function install(cert, key, expected) {
+    const reported = once(events, 'tls')
+    const temporary = join(dir, 'pending.pem')
+    writeFileSync(temporary, Buffer.concat([readFileSync(cert), readFileSync(key)]), { mode: 0o640 })
+    renameSync(temporary, join(dir, 'identity.pem'))
+    assert.deepEqual(await reported, [expected])
+  }
+  const original = await fingerprint()
+  await install(join(next, 'cert.pem'), join(next, 'key.pem'), 'controlTLSReloaded')
+  const replacement = await fingerprint()
+  assert.notEqual(replacement, original)
+  await install(join(wrong, 'cert.pem'), join(wrong, 'key.pem'), 'controlTLSRetained')
+  assert.equal(await fingerprint(), replacement)
+  await install(join(dir, 'cert.pem'), join(dir, 'key.pem'), 'controlTLSReloaded')
+  assert.equal(await fingerprint(), original)
+  await install(join(next, 'cert.pem'), join(dir, 'key.pem'), 'controlTLSRetained')
+  assert.equal(await fingerprint(), original)
+  assert.equal((await f.http('/')).status, 200)
 })

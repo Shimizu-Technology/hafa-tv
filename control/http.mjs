@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { METHODS } from 'node:http'
+import { types } from 'node:util'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 
 const json = 'application/json'
@@ -12,11 +13,12 @@ const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'param'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
+export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
 const socketLimit = 128
-const peerLimit = 16
+const peerLimit = 32
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
@@ -70,9 +72,19 @@ export const controlRoutes = new Map(Object.entries({
 }))
 
 function validateRoutes(routes) {
+  const exact = new Map()
+  const parameterized = []
+  const segment = /^[-a-zA-Z0-9_~.]+$/
   for (const [path, route] of routes) {
+    if (typeof path !== 'string') throw Error('invalid-route')
+    const segments = path.split('/').slice(1)
+    const idIndex = segments.indexOf(':id')
+    const takesId = idIndex !== -1
+    const validPath = path.startsWith('/') && (path === '/' ||
+      segments.every((part, index) => (index === idIndex || segment.test(part)) && part !== '.' && part !== '..'))
     if (!route || Object.keys(route).some(key => !routeKeys.has(key)) ||
-        !path.startsWith('/') || !methods.has(route.method) ||
+        !validPath || !methods.has(route.method) ||
+        (takesId ? !(route.param instanceof RegExp) || !['', 'u'].includes(route.param.flags) : 'param' in route) ||
         typeof route.handler !== 'function' ||
         typeof route.type !== 'string' || !mediaType.test(route.type.split(';')[0]) || /[^ -~]/.test(route.type) ||
         ('visible' in route && typeof route.visible !== 'function') ||
@@ -86,14 +98,32 @@ function validateRoutes(routes) {
       throw Error('invalid-route-access')
     }
     const rule = route.body
+    const deadlineKeys = Object.keys(uploadDeadlines)
     if (!rule || !Number.isSafeInteger(rule.size) || !['none', 'json', 'raw'].includes(rule.kind) ||
-        Object.keys(rule).some(key => !['kind', 'size', 'type', 'read'].includes(key)) ||
+        Object.keys(rule).some(key => !['kind', 'size', ...(rule.kind === 'raw' ? ['type', 'read', ...deadlineKeys] : [])].includes(key)) ||
         (rule.kind === 'none' ? rule.size !== 0 : rule.size <= 0 || route.method === 'GET') ||
-        (rule.kind === 'raw'
-          ? typeof rule.read !== 'function' || typeof rule.type !== 'string' || !mediaType.test(rule.type)
-          : 'read' in rule || 'type' in rule)) {
+        (rule.kind === 'raw' && (typeof rule.read !== 'function' || typeof rule.type !== 'string' || !mediaType.test(rule.type) ||
+          deadlineKeys.some(key => !Number.isInteger(rule[key]) || rule[key] <= 0 || rule[key] > 2 ** 31 - 1)))) {
       throw Error('invalid-route-body')
     }
+    if (takesId) parameterized.push({ route, segments, idIndex })
+    else exact.set(path, route)
+  }
+  return path => {
+    const literal = exact.get(path)
+    if (literal) return { route: literal }
+    if (!path.startsWith('/')) throw new ControlError(404, 'not-found')
+    const parts = path.split('/').slice(1)
+    let match
+    for (const { route, segments, idIndex } of parameterized) {
+      const id = parts[idIndex]
+      if (parts.length !== segments.length || !segment.test(id) || id === '.' || id === '..' ||
+          !segments.every((part, index) => index === idIndex || parts[index] === part) || route.param.exec(id)?.[0] !== id) continue
+      if (match) throw new ControlError(404, 'not-found')
+      match = { route, id }
+    }
+    if (match) return match
+    throw new ControlError(404, 'not-found')
   }
 }
 
@@ -151,14 +181,15 @@ async function* bodyChunks(req, limit, progress) {
   }
 }
 
-async function readBody(req, rule, onCleanup) {
+async function readBody(req, rule, onCleanup, signal) {
   if (rule.kind === 'none') return null
   const progress = { exceeded: false }
   const chunks = bodyChunks(req, rule.size, progress)
   if (rule.kind === 'raw') {
     // Keep ownership of the iterator so returning early from a reader cannot bypass the ceiling.
     const stream = { [Symbol.asyncIterator]: () => ({ next: () => chunks.next() }) }
-    const result = await rule.read(stream, onCleanup)
+    const result = await rule.read(stream, onCleanup, signal)
+    signal.throwIfAborted()
     for await (const _ of chunks) { /* drain and validate the remainder */ }
     if (progress.exceeded) throw new ControlError(413, 'body-too-large')
     if (!req.complete) throw new ControlError(400, 'incomplete-body')
@@ -173,6 +204,52 @@ async function readBody(req, rule, onCleanup) {
     throw new ControlError(400, 'invalid-json')
   }
   throw new ControlError(400, 'invalid-json')
+}
+
+function requestBudget(req, response, rule, timeout) {
+  const controller = new AbortController()
+  const { signal } = controller
+  const expire = () => controller.abort(new ControlError(408, 'request-timeout'))
+  let deadline = setTimeout(expire, rule.kind === 'raw' ? rule.receiveMs : timeout)
+  let idle
+  let receiving = rule.kind === 'raw'
+  function progress() {
+    if (!receiving) return
+    clearTimeout(idle)
+    if (req.complete) {
+      // The parser can finish while the reader is still handling a buffered chunk.
+      receiving = false
+      clearTimeout(deadline)
+      deadline = setTimeout(expire, rule.processMs)
+    } else {
+      idle = setTimeout(expire, rule.idleMs)
+    }
+  }
+  if (receiving) {
+    req.on('readable', progress)
+    req.once('end', progress)
+    progress()
+  }
+  response.once('close', expire)
+  return {
+    signal,
+    async wait(pending) {
+      const abort = Promise.withResolvers()
+      const cancel = () => abort.reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once: true })
+      if (signal.aborted) cancel()
+      try { return await Promise.race([abort.promise, pending]) } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+    },
+    clear() {
+      clearTimeout(deadline)
+      clearTimeout(idle)
+      req.off('readable', progress)
+      req.off('end', progress)
+      response.off('close', expire)
+    }
+  }
 }
 
 function rateLimits(now) {
@@ -197,19 +274,44 @@ function rateLimits(now) {
   }
 }
 
+function runWrite(handler, context) {
+  if (types.isAsyncFunction(handler)) throw Error('invalid-write-handler')
+  let running = true
+  const store = new Proxy(context.store, {
+    get(target, key) {
+      const value = Reflect.get(target, key)
+      if (typeof value !== 'function') return value
+      return (...args) => {
+        if (!running) throw Error('write-outside-transaction')
+        return Reflect.apply(value, target, args)
+      }
+    }
+  })
+  try {
+    const result = handler({ ...context, store })
+    if (typeof result?.then === 'function') {
+      if (types.isPromise(result)) Promise.prototype.then.call(result, undefined, () => {})
+      throw Error('invalid-write-result')
+    }
+    return result
+  } finally {
+    running = false
+  }
+}
+
 export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
-  routes = controlRoutes, sockets = new Set()
+  routes = controlRoutes, sockets = new Set(), timeout = requestDeadline
 }) {
-  validateRoutes(routes)
+  const matchRoute = validateRoutes(routes)
   const limits = rateLimits(now)
+  const pending = new WeakMap()
 
   function gate(req) {
     const origin = getOrigin()
     if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
-    const route = routes.get(req.url)
-    if (!route) throw new ControlError(404, 'not-found')
+    const { route, id } = matchRoute(req.url)
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
     const session = sessionCookie(req)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
@@ -220,10 +322,16 @@ export function controlHTTP({
     }
     if (req.method !== 'GET' && req.headers.origin !== origin.origin) throw new ControlError(403, 'origin-denied')
     checkBody(req, route.body)
-    return { route, session }
+    return { route, session, id }
   }
 
-  function mutate(req, route, session, data) {
+  function checkVisibility(route, context) {
+    if (route.visible && route.visible(context) !== true) {
+      throw context.id === undefined ? new ControlError(403, 'access-denied') : new ControlError(404, 'not-found')
+    }
+  }
+
+  function mutate(req, route, session, data, id) {
     return transaction(() => {
       const identity = store.identity(session.hash)
       authorize(route, identity)
@@ -249,24 +357,38 @@ export function controlHTTP({
         limits.check(bucket, 120)
         limits.take(bucket)
       }
-      const result = route.handler({ identity, session, data, store })
+      const context = { identity, session, data, store, id }
+      checkVisibility(route, context)
+      const result = runWrite(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
       return { result, selfRemoval: route.allowSelfRemoval && identity.id === data?.id }
     })
   }
 
   async function handle(req, response, expect = false) {
+    const socket = req.socket
+    pending.set(socket, (pending.get(socket) ?? 0) + 1)
     const cleanup = []
+    let budget
+    async function dispose(job) {
+      try { await job() } catch { report('controlRequestCleanupFailed') }
+    }
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
-      const { route, session } = gate(req)
+      const { route, session, id } = gate(req)
+      budget = requestBudget(req, response, route.body, timeout)
       if (expect) response.writeContinue()
-      const data = await readBody(req, route.body, dispose => cleanup.push(dispose))
-      if (response.destroyed) return
-      const result = req.method !== 'GET' ? mutate(req, route, session, data) : null
+      const data = await budget.wait(readBody(req, route.body, job => {
+        if (budget.signal.aborted) void dispose(job)
+        else cleanup.push(job)
+      }, budget.signal))
+      budget.signal.throwIfAborted()
+      if (response.destroyed || socket.destroyed) return
+      const result = req.method !== 'GET' ? mutate(req, route, session, data, id) : null
 
-      if (beforeReply) await beforeReply(req.url)
-      if (response.destroyed) return
+      if (beforeReply) await budget.wait(beforeReply(req.url))
+      budget.signal.throwIfAborted()
+      if (response.destroyed || socket.destroyed) return
       let identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
       if (result?.selfRemoval && identity.state === 'removed') {
         response.writeHead(204)
@@ -284,34 +406,36 @@ export function controlHTTP({
         authorize(route, identity)
       }
       // Both reads and serialization are synchronous after this check.
-      let payload = result ? result.result : route.handler({ identity, session, store })
+      const context = { identity, session, store, data, id }
+      if (id !== undefined) checkVisibility(route, context)
+      let payload = result ? result.result : route.handler(context)
       if (req.url === '/api/join') payload = identity
-      if (route.visible && route.visible({ identity, session, store, data, payload }) !== true) {
-        throw new ControlError(403, 'access-denied')
-      }
+      if (id === undefined) checkVisibility(route, { ...context, payload })
       if (!route.public && session.token && (identity.state === 'active' || identity.state === 'waiting' ||
         req.url === '/api/join-cookie' || req.url === '/api/join')) setCookie(response, session.token)
       if (route.type !== json && !Buffer.isBuffer(payload)) throw Error('invalid-byte-response')
       response.setHeader('Content-Type', route.type)
       response.end(route.type === json ? JSON.stringify(payload) : payload)
     } catch (error) {
-      if (response.destroyed) return
+      if (response.destroyed || socket.destroyed) return
       const known = error instanceof ControlError
       if (!known) report('controlRequestFailed')
       const status = known ? error.status : 500
-      if (!req.complete || expect || status === 400) response.setHeader('Connection', 'close')
+      if (!req.complete || expect || status === 400 || status === 408) response.setHeader('Connection', 'close')
       response.writeHead(status, { 'Content-Type': json })
       response.end(JSON.stringify({ error: known ? error.message : 'try-again' }),
         status === 400 ? () => req.socket.destroy() : undefined)
     } finally {
-      for (const dispose of cleanup.reverse()) {
-        try { await dispose() } catch { report('controlRequestCleanupFailed') }
-      }
+      budget?.clear()
+      const left = pending.get(socket) - 1
+      if (left) pending.set(socket, left)
+      else pending.delete(socket)
+      for (const job of cleanup.reverse()) await dispose(job)
     }
   }
 
   const server = createServer({
-    ...tls, handshakeTimeout: headerDeadline, requestTimeout: requestDeadline,
+    ...tls, handshakeTimeout: headerDeadline, requestTimeout: 0,
     headersTimeout: headerDeadline, connectionsCheckingInterval: 250
   }, handle)
   const peers = new Map()
@@ -331,7 +455,9 @@ export function controlHTTP({
       else peers.delete(peer)
     })
   })
-  server.setTimeout(requestDeadline, socket => socket.destroy())
+  server.setTimeout(requestDeadline, socket => {
+    if (!pending.has(socket)) socket.destroy()
+  })
   server.on('checkContinue', (req, response) => void handle(req, response, true))
   server.on('checkExpectation', (_req, response) => {
     response.writeHead(417, { ...headers, Connection: 'close' })

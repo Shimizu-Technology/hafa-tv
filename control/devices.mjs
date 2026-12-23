@@ -15,7 +15,7 @@ export class ControlError extends Error {
 
 function requireName(value) {
   const name = typeof value === 'string' ? value.trim() : ''
-  if (!/[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}]/u.test(name) || name.length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
+  if (!/[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u.test(name) || name.length > 64 || /[\p{Cc}\p{Bidi_Control}]/u.test(name)) {
     throw new ControlError(400, 'invalid-name')
   }
   return name
