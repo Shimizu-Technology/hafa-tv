@@ -7,6 +7,7 @@ import { join, isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
+import { albumStore } from './albums.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { controlHTTP } from './http.mjs'
 import { listenAdmin } from './socket.mjs'
@@ -116,7 +117,7 @@ function closeServer(server, sockets) {
 
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
-  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, maxPhotos
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos
 } = {}) {
   const path = socketPath(config.state)
   const initial = config.private ? null : address(config.interface)
@@ -125,7 +126,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing, uploads
+  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -136,6 +137,7 @@ export async function startControl(config, {
       clearInterval(photoTimer)
       await Promise.all([closeServer(server, sockets), admin?.close(), uploads?.close()])
       await importing?.catch(() => {})
+      await warming?.catch(() => {})
       db?.close()
     })()
     return closing
@@ -242,10 +244,38 @@ export async function startControl(config, {
       markChanged: () => photos.markChanged(),
       isPublished: (active, time) => !reconciling && photos.isSettingsPublished(active, time)
     })
+    const albums = albumStore(db, now, photos)
+    const requirePublished = () => {
+      if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
+    }
+    function listPhotos(identity) {
+      const result = photos.listPhotos(identity)
+      if (identity.role !== 'owner') return result
+      const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
+      const { choice, albums: albumList } = albums.list(playable)
+      const states = albums.photoStates(playable)
+      const withAlbums = items => items.map(photo => {
+        const state = states.get(photo.id)
+        return { ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false }
+      })
+      return {
+        ...result,
+        shown: withAlbums(result.shown),
+        hidden: withAlbums(result.hidden),
+        choice,
+        albums: albumList
+      }
+    }
     Object.assign(store, {
-      listPhotos: photos.listPhotos, visiblePhoto: photos.visiblePhoto,
+      listPhotos, visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
+      listAlbums: () => { requirePublished(); return albums.list() },
+      createAlbum: name => { requirePublished(); return albums.create(name) },
+      renameAlbum: (id, version, name) => { requirePublished(); return albums.rename(id, version, name) },
+      removeAlbum: (id, version, options) => { requirePublished(); return albums.remove(id, version, options) },
+      changeAlbumPhotos: (id, options) => { requirePublished(); return albums.changePhotos(id, options) },
+      chooseTv: (version, mode, ids, options) => { requirePublished(); return albums.choose(version, mode, ids, options) },
       readSettings: settings.readSettings, setSpeed: settings.setSpeed,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage
     })
@@ -307,6 +337,8 @@ export async function startControl(config, {
         }
       }, 1_000)
     }
+    warming = photos.warmUp(stopped.signal, warmUpStep)
+    void warming.catch(() => {})
     return { close, origin: origin.origin, port: server?.address().port ?? null, socket: path }
   } catch (error) {
     await close()

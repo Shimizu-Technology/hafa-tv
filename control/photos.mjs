@@ -1,10 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, closeSync, fstatSync, lstatSync, readFileSync, readSync, openSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
+import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
   DEFAULT_SECONDS, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
   PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from '../published-manifest.mjs'
+import { createAlbumTables } from './albums.mjs'
 import { ControlError } from './devices.mjs'
 import {
   atomicPhotoFile, directory, discardFile, preparedJpeg, readPhotoFile, syncDirectory
@@ -13,6 +15,29 @@ import {
 import { uploadRecords } from './upload-records.mjs'
 
 const retention = 90 * 24 * 60 * 60 * 1_000
+const warmUpBatch = 10
+const nextTurn = signal => yieldTurn(undefined, { signal })
+
+function waitStep(step, signal) {
+  if (signal?.aborted) return Promise.resolve()
+  const pending = Promise.resolve(step(signal))
+  if (!signal) return pending
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      pending.catch(() => {})
+      resolve()
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    pending.then(
+      () => { signal.removeEventListener('abort', stop); resolve() },
+      error => {
+        signal.removeEventListener('abort', stop)
+        if (signal.aborted) resolve()
+        else reject(error)
+      }
+    )
+  })
+}
 const date = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit'
 })
@@ -47,9 +72,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     CREATE INDEX IF NOT EXISTS digest_photo ON digests(photo);
     CREATE INDEX IF NOT EXISTS event_age ON events(created);
   `)
+  createAlbumTables(db)
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
   const shown = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
+  const tvPhotos = db.prepare('SELECT id, added FROM tv_photos ORDER BY added DESC, id DESC')
+  const inTv = db.prepare('SELECT 1 FROM tv_photos WHERE id = ?')
   const hidden = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'hidden' ORDER BY added DESC, id DESC")
+  const warmable = db.prepare("SELECT id FROM photos WHERE state IN ('shown', 'hidden') ORDER BY added DESC, id DESC")
   const review = db.prepare("SELECT id, state, version, added FROM photos WHERE state = ? ORDER BY added, id")
   const known = db.prepare('SELECT photo FROM digests WHERE hash = ?')
   const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
@@ -203,7 +232,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const time = now()
     const today = date.format(time)
     if (publishedDir) {
-      const all = shown.all()
+      const all = tvPhotos.all()
       const usable = all.filter(({ id }) => available(id))
       let selected
       for (;;) {
@@ -288,6 +317,22 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   return {
     begin() { renamed = changed = false; written.length = 0 },
     markChanged() { changed = true },
+    playable() {
+      return tvPhotos.all().map(({ id }) => id).filter(available)
+    },
+    photoStatus(id) {
+      if (!isPhotoId(id)) return null
+      const row = select.get(id)
+      if (!row) return null
+      const plays = Boolean(inTv.get(id)) && available(id)
+      return {
+        id: row.id,
+        state: row.state,
+        version: row.version,
+        plays,
+        inRotation: plays && Boolean(manifest?.photos.includes(id))
+      }
+    },
     get renamed() { return renamed },
     get changed() { return changed },
     isSettingsPublished,
@@ -297,7 +342,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (!changed) return
       checkpoint(1)
       if (manifest) {
-        const remaining = manifest.photos.filter(id => select.get(id)?.state === 'shown')
+        const remaining = manifest.photos.filter(id => Boolean(inTv.get(id)))
         if (remaining.length !== manifest.photos.length) publish(remaining, currentSettings(now()))
       }
       checkpoint(2)
@@ -319,6 +364,45 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
     },
     finish,
+    async warmUp(signal, step = nextTurn) {
+      if (!publishedDir || signal?.aborted) return
+      const queue = []
+      for (const { id } of warmable.all()) {
+        if (checkedAssets.has(fullName(id)) && checkedAssets.has(thumbName(id))) continue
+        queue.push(id)
+      }
+      if (!queue.length) return
+      await waitStep(step, signal)
+      let checked = 0
+      for (const id of queue) {
+        if (signal?.aborted) return
+        if (!select.get(id)) continue
+        const full = fullName(id)
+        let ok = checkedAssets.get(full)?.valid ?? false
+        if (!checkedAssets.has(full)) {
+          if (checked >= warmUpBatch) {
+            checked = 0
+            await waitStep(step, signal)
+            if (signal?.aborted) return
+            if (!select.get(id)) continue
+          }
+          ok = validAsset(full)
+          checked++
+        }
+        if (!ok) continue
+        const thumb = thumbName(id)
+        if (!checkedAssets.has(thumb)) {
+          if (checked >= warmUpBatch) {
+            checked = 0
+            await waitStep(step, signal)
+            if (signal?.aborted) return
+            if (!select.get(id)) continue
+          }
+          validAsset(thumb)
+          checked++
+        }
+      }
+    },
     listPhotos: list,
     addPhoto,
     uploadPhoto(id, identity, prepared) {

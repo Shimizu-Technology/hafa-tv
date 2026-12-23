@@ -90,6 +90,8 @@ Prepare the new release, then run `update` from it. It installs the TV service f
 - After `update`, both services return to the version before it. The TV shows the published photos, without anything hidden since.
 - If the step was stopped before it replaced anything, the version in place starts again.
 
+Rolling back to a version from before albums ignores any album choice and publishes every shown photo. Before rolling back past albums, hide anything that mustn't play.
+
 The old photo folder is always left empty. Anything found in it is set aside in a dated `photos-archive-…` folder beside it.
 
 After a power cut in the middle of a step, run `rollback`. It first repairs a version that was only half replaced and brings the service back.

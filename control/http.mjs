@@ -5,6 +5,7 @@ import { METHODS } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
 import { PHOTO_ID } from '../published-manifest.mjs'
+import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
@@ -18,8 +19,10 @@ const photoReaders = ['member', 'owner']
 const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
+const choiceBody = { kind: 'json', size: 4096 }
+const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'param'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -49,11 +52,11 @@ function write(roles, handler) {
 const photoAccess = ({ id, identity, store }) => store.visiblePhoto(id, identity)
 const photoImage = thumbnail => ({
   ...read(photoReaders, ({ id, store }) => store.photoBytes(id, thumbnail)),
-  type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess
+  type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess, photoState: true
 })
 const photoChange = action => ({
   ...write(owner, ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
-  param: PHOTO_ID,
+  param: PHOTO_ID, photoState: true,
   visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
 })
 
@@ -64,9 +67,11 @@ const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
   '/tv': shell,
+  '/albums': shell,
   '/join': shell,
   '/devices': shell,
   '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
+  '/albums.js': readAsset('albums.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readAsset('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
@@ -82,24 +87,61 @@ export const controlRoutes = new Map(Object.entries({
     return {}
   }),
   '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
-  '/api/photos': read(photoReaders, ({ identity, store }) => store.listPhotos(identity)),
+  '/api/photos': { ...read(photoReaders, ({ identity, store }) => store.listPhotos(identity)), photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
     ...write(photoReaders, ({ id, data, identity, store }) => store.uploadPhoto(id, identity, data)),
     param: PHOTO_ID,
+    photoState: true,
     body: {
       kind: 'raw', size: MAX_INPUT_BYTES, type: 'application/octet-stream', ...uploadDeadlines,
       read: readPhotoUpload
     }
   },
-  '/api/photos/receipt/:id': { ...read(photoReaders, ({ id, identity, store }) => store.uploadReceipt(id, identity)), param: PHOTO_ID },
+  '/api/photos/receipt/:id': {
+    ...read(photoReaders, ({ id, identity, store }) => store.uploadReceipt(id, identity)),
+    param: PHOTO_ID,
+    photoState: true
+  },
   '/api/photos/:id/show': photoChange('show'),
   '/api/photos/:id/skip': photoChange('skip'),
   '/api/photos/:id/reconsider': photoChange('reconsider'),
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/albums': { ...read(owner, ({ store }) => store.listAlbums()), photoState: true },
+  '/api/albums/create': {
+    ...write(owner, ({ data, store }) => store.createAlbum(data.name)),
+    photoState: true
+  },
+  '/api/albums/:id/rename': {
+    ...write(owner, ({ id, data, store }) => store.renameAlbum(id, data.version, data.name)),
+    param: ALBUM_ID,
+    photoState: true
+  },
+  '/api/albums/:id/remove': {
+    ...write(owner, ({ id, data, store }) => store.removeAlbum(id, data.version, {
+      allowEmpty: data.allowEmpty, choiceVersion: data.choiceVersion
+    })),
+    param: ALBUM_ID,
+    photoState: true
+  },
+  '/api/albums/:id/photos': {
+    ...write(owner, ({ id, data, store }) => store.changeAlbumPhotos(id, {
+      add: data.add, remove: data.remove, allowEmpty: data.allowEmpty, choiceVersion: data.choiceVersion
+    })),
+    param: ALBUM_ID,
+    body: albumPhotosBody,
+    photoState: true
+  },
+  '/api/tv-choice': {
+    ...write(owner, ({ data, store }) => store.chooseTv(data.version, data.mode, data.albums, {
+      allowEmpty: data.allowEmpty
+    })),
+    body: choiceBody,
+    photoState: true
+  },
   '/api/settings': read(photoReaders, ({ identity, store }) => store.readSettings(identity)),
   '/api/settings/speed': {
     ...write(owner, ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
@@ -145,7 +187,8 @@ function validateRoutes(routes) {
         (route.public !== true && route.type !== json && !route.visible) ||
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
-        ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET'))) {
+        ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
+        ('photoState' in route && (route.photoState !== true || route.public === true))) {
       throw Error('invalid-route')
     }
     if ('public' in route
@@ -476,7 +519,7 @@ export function controlHTTP({
       }, budget.signal, sender, readUpload))
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
-      const photoRoute = req.url === '/api/photos' || req.url.startsWith('/api/photos/')
+      const photoRoute = route.photoState === true
       const settingsWrite = req.method !== 'GET' && req.url.startsWith('/api/settings/')
       const uploadSender = route.body.read === readPhotoUpload ? sender : null
       // Give member commits a common reply window after preparation, including repeats.
