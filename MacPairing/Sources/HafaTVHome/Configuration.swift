@@ -217,6 +217,25 @@ struct Configuration: Sendable, PrivateValue {
         _ = fsync(dfd)
     }
 
+    func makeTurnGate(
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        wallNow: @escaping @Sendable () -> Date = { Date() },
+        schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
+        save: TurnSaveFunction? = nil
+    ) -> TurnGate {
+        let directory = state
+        let persist: TurnSaveFunction = save ?? { request in
+            try directory.save(data: request.payload, to: "Turn.json", replaceUnsafe: true)
+        }
+        return TurnGate(
+            load: { try directory.data("Turn.json", limit: 65536) },
+            now: now,
+            wallNow: wallNow,
+            schedule: schedule,
+            save: persist
+        )
+    }
+
     func pause(_ minutes: Int) throws {
         try state.save(Date().addingTimeInterval(Double(minutes) * 60), to: "Pause.json")
     }
@@ -286,7 +305,7 @@ extension Configuration {
         log("Paired.")
     }
 
-    func connect(daemon: Bool, probeTargets: [ProbeWebTarget] = []) async throws -> Connection {
+    func connect(daemon: Bool, gate: TurnGate? = nil, probeTargets: [ProbeWebTarget] = []) async throws -> Connection {
         guard try store.paired else { throw PairingFailure.forgetRequired }
         let (location, candidate) = try await find()
         _ = try state.data("Apps.json")
@@ -300,16 +319,17 @@ extension Configuration {
         }
         let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: base.firmware,
             runtime: base.runtime, mappings: base.mappings, recordedHome: home)
-        let coordinator = store.coordinator(launcher: launcher, registry: registry)
+        let coordinator = store.coordinator(launcher: launcher, registry: registry, gate: gate)
         do {
             let channel = try candidate.openChannel(nativeApps: registry, probeTargets: probeTargets)
             try await coordinator.resume(selected: candidate.target, peer: channel)
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
+            let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
-                              home: home, coordinator: coordinator, reader: reader)
+                              home: home, coordinator: coordinator, reader: reader, tileReader: tileReader)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -326,10 +346,28 @@ struct Connection: Sendable {
     let home: VizioAppIdentifier?
     let coordinator: PairingCoordinator
     let reader: PanelReader
+    let tileReader: PanelReader?
     var target: Target { context.registry.target }
+
+    init(
+        location: Location,
+        context: FavoriteAppsContext,
+        home: VizioAppIdentifier?,
+        coordinator: PairingCoordinator,
+        reader: PanelReader,
+        tileReader: PanelReader? = nil
+    ) {
+        self.location = location
+        self.context = context
+        self.home = home
+        self.coordinator = coordinator
+        self.reader = reader
+        self.tileReader = tileReader
+    }
 
     func close() async {
         await reader.close()
+        if let tileReader { await tileReader.close() }
         await coordinator.stop()
     }
 

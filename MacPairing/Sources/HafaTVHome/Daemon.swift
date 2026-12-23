@@ -3,10 +3,8 @@ import HafaTVOperator
 import HafaTVOperatorPairing
 import HafaTVPairing
 
-private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-
 struct Report: Codable, Equatable {
-    enum Mode: String, Codable { case watching, paused, reconnecting, repair, journalBlocked, stopped }
+    enum Mode: String, Codable { case watching, paused, reconnecting, repair, journalBlocked, storageBlocked, stopped }
     let screen: Screen
     let mode: Mode
     let listening: Bool
@@ -16,6 +14,7 @@ struct Report: Codable, Equatable {
         switch mode {
         case .repair: "re-pair needed"
         case .reconnecting, .journalBlocked, .stopped: mode.rawValue
+        case .storageBlocked: live ? mode.rawValue : "stopped"
         case .watching, .paused: !live ? "stopped" : paused ? "paused" : "watching"
         }
     }
@@ -34,24 +33,23 @@ struct Report: Codable, Equatable {
 @MainActor
 final class HostFeed {
     private(set) var event: HostEvent?
-    private(set) var escape: Int?
     private(set) var probeHandoffSent = false
     private(set) var failed = false
     private var revision = 0
     private var sleeper: Task<Void, Never>?
 
-    // A fresh pipe revision interrupts the poll timer, including launchPending
-    // after a durable journal write. Never sleep past an unhandled revision.
-    func wait(after handled: Int, for delay: TimeInterval) async {
+    // A fresh pipe revision interrupts the poll timer, including launchPending.
+    // Never sleep past an unhandled revision.
+    func wait(
+        after handled: Int,
+        for delay: TimeInterval,
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) async {
         guard !failed, revision == handled, delay > 0 else { return }
-        let task = Task<Void, Never> { try? await Task.sleep(for: .seconds(delay)) }
+        let task = Task<Void, Never> { await sleep(.seconds(delay)) }
         sleeper = task
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         sleeper = nil
-    }
-
-    private static func escapeLine(_ revision: Int) -> Data {
-        Data("{\"revision\":\(revision),\"state\":\"vizioHome\"}".utf8)
     }
 
     func resetProbeHandoffNotice() { probeHandoffSent = false }
@@ -63,18 +61,74 @@ final class HostFeed {
         if data == Data(#"{"notice":"tlsReloaded"}"#.utf8) { log("Launcher certificate reloaded."); return }
         if data == Data(#"{"notice":"tlsRetained"}"#.utf8) { log("Certificate reload failed. Previous context retained."); return }
         if data == Data(#"{"notice":"probeHandoffSent"}"#.utf8) { probeHandoffSent = true; sleeper?.cancel(); return }
-        if let escape, data == Self.escapeLine(escape) { return }
         if let next = try? HostEvent(line: data) {
             if next == event { return }
             guard next.revision == revision + 1 else { failed = true; return }
             event = next
-            escape = nil
             revision = next.revision
-        } else if data == Self.escapeLine(revision + 1) {
-            revision += 1
-            escape = revision
-            event = nil
         } else { failed = true }
+    }
+}
+
+protocol DaemonHostChannel: HostChannel {
+    func observeTileProof(_ observation: PanelObservation, jellyfin: String) async
+}
+
+extension FavoritesHost: DaemonHostChannel {}
+
+struct DaemonRuntime: Sendable {
+    let now: @Sendable () -> ContinuousClock.Instant
+    let wallNow: @Sendable () -> Date
+    let schedule: TurnTimerScheduler
+    let sleep: @Sendable (Duration) async -> Void
+    let connect: @Sendable (TurnGate) async throws -> Connection
+    let makeHost: @Sendable (Connection, TurnGate) throws -> any DaemonHostChannel
+    let isPaused: @Sendable (Date) throws -> Bool
+    let publishStatus: @Sendable (Report) throws -> Void
+    let clearNowStatus: @Sendable () -> Void
+    let launcherURL: String
+    let jellyfinURL: String
+    let reconfirmDevice: @Sendable () async throws -> Void
+
+    static func live(_ config: Configuration) -> DaemonRuntime {
+        let launcherURL = "https://\(config.settings.hostname):8754/"
+        let jellyfinURL = "http://\(config.settings.localAddress):8753/web/index.html"
+        return DaemonRuntime(
+            now: { ContinuousClock.now },
+            wallNow: { Date() },
+            schedule: TurnGate.defaultScheduler,
+            sleep: { try? await Task.sleep(for: $0) },
+            connect: { gate in try await config.connect(daemon: true, gate: gate) },
+            makeHost: { tv, gate in
+                guard let tilePanel = tv.tileReader else { throw HomeError.child }
+                let tileReader: @Sendable () async -> TileAppRead = {
+                    do {
+                        return .observation(try await tilePanel.readCurrentAppObserved())
+                    } catch PairingFailure.pairingRejected {
+                        return .pairingRejected
+                    } catch let failure as PairingFailure {
+                        return .failed(failure)
+                    } catch {
+                        return .failed(.unavailable)
+                    }
+                }
+                return FavoritesHost(
+                    configuration: try config.host(for: tv.location.address, target: tv.target),
+                    coordinator: tv.coordinator,
+                    context: tv.context,
+                    generation: 1,
+                    turnGate: gate,
+                    expectedLauncher: launcherURL,
+                    tileAppReader: tileReader
+                )
+            },
+            isPaused: { now in try config.paused(at: now) },
+            publishStatus: { value in try config.state.save(value, to: "Status.json") },
+            clearNowStatus: { config.clearNowStatus() },
+            launcherURL: launcherURL,
+            jellyfinURL: jellyfinURL,
+            reconfirmDevice: { _ = try await config.find() }
+        )
     }
 }
 
@@ -115,28 +169,47 @@ private final class NowStatusCleaner: @unchecked Sendable {
 
 @MainActor
 final class Daemon {
-    let config: Configuration
+    let gate: TurnGate
+    private let runtime: DaemonRuntime
+    private let origin: ContinuousClock.Instant
     var watcher = Watcher()
     private let statusCleaner = NowStatusCleaner()
     private var report: Report?
     private var lastMessage = ""
+    private var storageBlockedLogged = false
+    private var seenAutomaticResets: UInt64 = 0
 
-    init(_ config: Configuration) { self.config = config }
+    convenience init(_ config: Configuration) {
+        let gate = config.makeTurnGate()
+        self.init(gate: gate, runtime: .live(config))
+    }
+
+    init(gate: TurnGate, runtime: DaemonRuntime) {
+        self.gate = gate
+        self.runtime = runtime
+        self.origin = runtime.now()
+    }
+
+    private func elapsed() -> TimeInterval {
+        let delta = origin.duration(to: runtime.now())
+        return Double(delta.components.seconds) + Double(delta.components.attoseconds) / 1e18
+    }
 
     private func publish(_ screen: Screen, _ mode: Report.Mode, listening: Bool) throws {
-        let value = Report(screen: screen, mode: mode, listening: listening)
+        let nowWall = runtime.wallNow()
+        let value = Report(screen: screen, mode: mode, listening: listening, updated: nowWall)
         if let report, report.mode == mode, report.screen == screen, report.listening == listening,
-           abs(report.updated.timeIntervalSinceNow) < 15 { return }
+           abs(nowWall.timeIntervalSince(report.updated)) < 15 { return }
         if report?.screen != screen || report?.mode != mode {
             log("TV \(screen.rawValue), takeover \(mode.rawValue).")
         }
-        try config.state.save(value, to: "Status.json")
+        try runtime.publishStatus(value)
         report = value
     }
 
     private func session() async throws {
         do {
-            let connection = try await config.connect(daemon: true)
+            let connection = try await runtime.connect(gate)
             do { try await serve(connection) }
             catch {
                 await connection.close()
@@ -147,7 +220,7 @@ final class Daemon {
             // A recycled lease during either connection or polling is not a
             // certificate change. Re-inspect without sending a credential.
             // A different pin on the same stable ID throws forgetRequired.
-            _ = try await config.find()
+            try await runtime.reconfirmDevice()
             throw HomeError.offline
         }
     }
@@ -156,10 +229,13 @@ final class Daemon {
         log(message)
         try? publish(.unreachable, mode, listening: false)
         // Stay up for launchd without restarting the host or retrying the TV.
-        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        while !Task.isCancelled { await runtime.sleep(.seconds(3600)) }
     }
 
     func run() async {
+        let startupSnap = await gate.snapshot()
+        seenAutomaticResets = startupSnap.automaticResetCount
+        watcher.applyRestoredAutomaticTries(startupSnap.spentAutomaticTries, at: elapsed())
         while !Task.isCancelled {
             do { try await session() }
             catch {
@@ -175,17 +251,27 @@ final class Daemon {
                 }
                 let message = diagnostic(error)
                 if message != lastMessage { log(message); lastMessage = message }
-                _ = watcher.shouldLaunch(.unreachable, at: now, paused: false)
+                _ = watcher.shouldLaunch(.unreachable, at: elapsed(), paused: false)
                 try? publish(.unreachable, .reconnecting, listening: false)
-                try? await Task.sleep(for: .seconds(watcher.interval))
+                await runtime.sleep(.seconds(watcher.interval))
             }
         }
         try? publish(.unreachable, .stopped, listening: false)
+        await gate.shutdown()
+    }
+
+    private func reportStorageBlocked(_ blocked: Bool) {
+        if blocked && !storageBlockedLogged {
+            storageBlockedLogged = true
+            log("Turn storage blocked. Retrying save every 5 s.")
+        } else if !blocked && storageBlockedLogged {
+            storageBlockedLogged = false
+            log("Turn storage recovered.")
+        }
     }
 
     private func serve(_ tv: Connection) async throws {
-        let child = FavoritesHost(configuration: try config.host(for: tv.location.address, target: tv.target),
-                                  coordinator: tv.coordinator, context: tv.context, generation: 1)
+        let child = try runtime.makeHost(tv, gate)
         let stream = try child.launch()
         let feed = HostFeed()
         let listener = Task {
@@ -197,159 +283,299 @@ final class Daemon {
         catch { result = .failure(error) }
         _ = child.send(OperatorAction.stop.line(revision: 0))
         await child.close()
-        let currentConfig = config
-        statusCleaner.trigger { currentConfig.clearNowStatus() }
+        let clear = runtime.clearNowStatus
+        statusCleaner.trigger { clear() }
         listener.cancel()
         await listener.value
         try result.get()
     }
 
-    private func read(_ tv: Connection) async throws -> Screen {
-        let settings = config.settings
-        let reading = try await tv.reader.poll()
+    private func readObserved(_ tv: Connection) async throws -> (Screen, PanelObservation) {
+        let observation = try await tv.reader.pollObserved()
         guard await tv.coordinator.isConnected else { throw HomeError.child }
-        return classify(reading, registry: tv.context.registry, home: tv.home,
-                        launcher: "https://\(settings.hostname):8754/",
-                        jellyfin: "http://\(settings.localAddress):8753/web/index.html")
+        let screen = classify(observation.reading, registry: tv.context.registry, home: tv.home,
+                              launcher: runtime.launcherURL, jellyfin: runtime.jellyfinURL)
+        return (screen, observation)
     }
 
-    private func control(_ tv: Connection, child: FavoritesHost, feed: HostFeed) async throws {
-        var handled = 0, started = false, nextPoll = now
+    private func control(_ tv: Connection, child: any DaemonHostChannel, feed: HostFeed) async throws {
+        var handled = 0, started = false, nextPoll = elapsed()
         var opening: TimeInterval?
         var firstHomePoll: TimeInterval?
         var accepted: TimeInterval?
+        var pendingAutoTurn: TurnHandle?
+        var confirmingAutoTurn: TurnHandle?
+        var confirmingPowerOnTurn: TurnHandle?
+
         func ms(_ start: TimeInterval, _ end: TimeInterval) -> Int {
             Int(((end - start) * 1000).rounded())
         }
-        let startup = now
-        var checkEscape: TimeInterval?
-        var escape = EscapePause()
+        let startup = elapsed()
         func send(_ action: OperatorAction, _ revision: Int) throws {
             guard child.send(action.line(revision: revision)) else { throw HomeError.child }
         }
+        func refusePendingAuto(reason: TurnRefusalReason) async {
+            guard let handle = pendingAutoTurn else { return }
+            pendingAutoTurn = nil
+            _ = await gate.refuse(for: handle, reason: reason)
+        }
 
-        while !Task.isCancelled {
-            guard !feed.failed, await tv.coordinator.isConnected else { throw HomeError.child }
-            if let revision = feed.escape, handled != revision {
-                handled = revision
-                try config.pause(EscapePause.minutes)
-                escape.requested()
-                log("Vizio Home requested. Takeover paused until the TV leaves Vizio Home (at most \(EscapePause.minutes) minutes).")
-                let screen = try await read(tv)
-                if screen == .launcher || screen == .web {
-                    let result = await tv.coordinator.openRecordedHome(on: tv.target, window: .init(deadline: .now + .seconds(4)))
-                    try checkDispatch(result)
-                    if result.mayHaveReachedTV { checkEscape = now + 10 }
-                }
-                nextPoll = screen == .unknown ? now + 2 : now
-            }
-            if let event = feed.event, event.revision != handled {
-                handled = event.revision
-                switch event.state {
-                case .failed: throw HomeError.child
-                case .warning:
-                    guard event.set == .selected else { throw HomeError.journalBlocked }
-                    log("Previous dispatch unconfirmed. No choice will be replayed.")
-                    opening = nil
-                    try send(.acknowledge, handled)
-                case .launchPending:
-                    guard let requested = opening else { throw HomeError.child }
-                    let pending = now
-                    let screen = try await read(tv)
-                    if screen == .unknown { nextPoll = now + 2 }
-                    let allowed = try !config.paused()
-                    let result: LauncherDispatch
-                    let checked = now
-                    if screen == .home, allowed, !feed.failed, now - requested < 6, feed.event == event {
-                        result = await tv.coordinator.openLauncher(on: tv.target,
-                            window: LaunchWindow(deadline: .now + .seconds(2)))
-                    } else { result = .notSent(.cancelled) }
-                    let replied = now
-                    try checkDispatch(result)
-                    if result == .acceptedByTV {
-                        accepted = replied
-                        log("Takeover ms: child=\(ms(requested, pending)) recheck=\(ms(pending, checked)) TV=\(ms(checked, replied)).")
-                    }
-                    let action = result == .acceptedByTV ? "launchAccepted" : "launchNotSent"
-                    guard child.send(Data("{\"action\":\"\(action)\",\"revision\":\(handled)}\n".utf8)) else {
+        do {
+            while !Task.isCancelled {
+                guard !feed.failed, await tv.coordinator.isConnected else { throw HomeError.child }
+                if let event = feed.event, event.revision != handled {
+                    handled = event.revision
+                    switch event.state {
+                    case .failed:
+                        await refusePendingAuto(reason: .cancelled)
                         throw HomeError.child
-                    }
-                    opening = nil
-                case .comparing:
-                    if let accepted { log("TV acceptance to signed focus: \(ms(accepted, now)) ms.") }
-                    nextPoll = now
-                case .confirmingJellyfin: nextPoll = now
-                case .active:
-                    watcher.activated()
-                    if let accepted { log("Signed launcher active \(ms(accepted, now)) ms after acceptance.") }
-                    accepted = nil
-                case .confirmedJellyfin: log("Jellyfin index served to TV. Web runtime observed. Playback unknown.")
-                case .nativeVerified: log("Recorded app observed after dispatch.")
-                case .nativeNotSent: log("Native command not sent.")
-                case .nativeAlreadyOpen: log("Recorded app already open.")
-                default: break
-                }
-            }
-            if opening.map({ now - $0 > 10 }) == true { throw HomeError.child }
-            if feed.event == nil && feed.escape == nil && now - startup > 15 { throw HomeError.child }
-            if opening == nil, now >= nextPoll, let revision = feed.event?.revision ?? feed.escape {
-                let event = feed.event
-                let pollStart = now
-                let screen = try await read(tv)
-                var paused = try config.paused()
-                if !paused { escape.clear() }
-                if paused, escape.shouldResume(after: screen) {
-                    try config.state.remove("Pause.json")
-                    paused = false
-                    log("Left Vizio Home. Takeover resumed.")
-                }
-                try publish(screen, paused ? .paused : .watching, listening: true)
-                lastMessage = ""
-                let onHome = screen == .home || screen == .bootHome
-                if let until = checkEscape, onHome || now >= until {
-                    log(onHome ? "Vizio Home observed." : "Vizio Home unconfirmed.")
-                    checkEscape = nil
-                }
-                // Never let a read started in a previous revision verify a
-                // newer handoff or dispatch a stale launcher request.
-                guard revision == (feed.event?.revision ?? feed.escape), !feed.failed else { continue }
-                if let event, event.state == .comparing || event.state == .confirmingJellyfin {
-                    if event.state == .comparing, screen.canMatchLauncher {
-                        try send(.match, revision)
-                    } else if event.state == .confirmingJellyfin, screen == .web || screen == .jellyfin {
-                        try send(.confirmJellyfin, revision)
-                    }
-                    nextPoll = pollStart + (screen == .unknown ? 0.5 : 0.25)
-                } else {
-                    let ready = feed.escape != nil || [.idle, .active, .pageEnded, .ended, .acknowledged,
-                        .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(event?.state)
-                    // Poll start times keep the confirming read one dwell apart
-                    // even when individual SmartCast requests take variable time.
-                    let blocked = paused || !ready
-                    if !onHome || blocked { firstHomePoll = nil }
-                    else if firstHomePoll == nil { firstHomePoll = pollStart }
-                    let launch = watcher.shouldLaunch(screen, at: pollStart, paused: blocked)
-                    nextPoll = pollStart + watcher.interval
-                    if watcher.shouldNormalize(screen, at: now, paused: blocked) {
-                        log("Vizio Home in power-on state. Reopening it before Hafa TV.")
-                        try checkDispatch(await tv.coordinator.openRecordedHome(on: tv.target,
-                            window: .init(deadline: .now + .seconds(4))))
-                        nextPoll = now
-                    } else if launch {
-                        if let firstHomePoll { log("First Home poll to launcher request: \(ms(firstHomePoll, now)) ms.") }
-                        firstHomePoll = nil
+                    case .warning:
+                        guard event.set == .selected else { throw HomeError.journalBlocked }
+                        log("Previous dispatch unconfirmed. No choice will be replayed.")
+                        await refusePendingAuto(reason: .cancelled)
+                        opening = nil
+                        try send(.acknowledge, handled)
+                    case .launchPending:
+                        guard let requested = opening, let handle = pendingAutoTurn else { throw HomeError.child }
+                        pendingAutoTurn = nil
+                        let pending = elapsed()
+                        let screen: Screen
+                        let observation: PanelObservation
+                        do {
+                            (screen, observation) = try await readObserved(tv)
+                        } catch {
+                            _ = await gate.refuse(for: handle, reason: .failed)
+                            throw error
+                        }
+                        if screen == .unknown { nextPoll = elapsed() + 2 }
+                        let allowed: Bool
+                        do {
+                            allowed = try !runtime.isPaused(runtime.wallNow())
+                        } catch {
+                            _ = await gate.refuse(for: handle, reason: .failed)
+                            throw error
+                        }
+                        let checked = elapsed()
+                        let result: LauncherDispatch
+                        var claimed = false
+                        if screen == .home, observation.identity.isPresent, allowed, !feed.failed,
+                           feed.event == event, await tv.coordinator.isConnected,
+                           let pass = await gate.issuePass(for: handle, readingArrivedAt: observation.arrivedAt) {
+                            result = await tv.coordinator.openLauncher(on: tv.target, window: pass)
+                            claimed = pass.wasClaimed
+                            if claimed {
+                                _ = await gate.tvAnswered(for: handle)
+                                let spent = await gate.snapshot().spentAutomaticTries
+                                watcher.recordAutomaticSent(spent: spent, at: elapsed())
+                            } else {
+                                let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
+                                _ = await gate.refuse(for: handle, reason: reason)
+                            }
+                        } else {
+                            let reason: TurnRefusalReason = !allowed ? .refused :
+                                (screen != .home || !observation.identity.isPresent ? .changed : .timedOut)
+                            _ = await gate.refuse(for: handle, reason: reason)
+                            result = .notSent(.cancelled)
+                        }
+                        let replied = elapsed()
+                        if result == .acceptedByTV {
+                            confirmingAutoTurn = handle
+                            accepted = replied
+                            log("Takeover ms: child=\(ms(requested, pending)) recheck=\(ms(pending, checked)) TV=\(ms(checked, replied)).")
+                        }
+                        try checkDispatch(result)
+                        let action = result == .acceptedByTV ? "launchAccepted" : "launchNotSent"
+                        guard child.send(Data("{\"action\":\"\(action)\",\"revision\":\(handled)}\n".utf8)) else {
+                            throw HomeError.child
+                        }
+                        opening = nil
+                    case .comparing:
+                        if let accepted { log("TV acceptance to signed focus: \(ms(accepted, elapsed())) ms.") }
+                        nextPoll = elapsed()
+                    case .confirmingJellyfin: nextPoll = elapsed()
+                    case .active:
+                        if let handle = confirmingAutoTurn {
+                            if await gate.confirmOpened(for: handle, proofArrivedAt: runtime.now()) {
+                                confirmingAutoTurn = nil
+                            }
+                        }
+                        await gate.resetAutomaticTries()
+                        seenAutomaticResets = await gate.snapshot().automaticResetCount
+                        watcher.activated()
+                        if let accepted { log("Signed launcher active \(ms(accepted, elapsed())) ms after acceptance.") }
                         accepted = nil
-                        opening = now
-                        try send(started ? .relaunch : .start, revision)
-                        started = true
+                    case .confirmedJellyfin: log("Jellyfin index served to TV. Web runtime observed. Playback unknown.")
+                    case .nativeVerified: log("Recorded app observed after dispatch.")
+                    case .nativeNotSent: log("Native command not sent.")
+                    case .nativeAlreadyOpen: log("Recorded app already open.")
+                    default: break
                     }
                 }
-                // Keep the three-failure grace period for transient read errors.
-                if screen == .unknown, await tv.reader.recovering { nextPoll = pollStart + 2 }
+                if let requested = opening, elapsed() - requested > 10 {
+                    await refusePendingAuto(reason: .timedOut)
+                    throw HomeError.child
+                }
+                if feed.event == nil && elapsed() - startup > 15 { throw HomeError.child }
+                if opening == nil, elapsed() >= nextPoll, let revision = feed.event?.revision {
+                    let event = feed.event
+                    let pollStart = elapsed()
+                    let (screen, observation) = try await readObserved(tv)
+                    let paused = try runtime.isPaused(runtime.wallNow())
+                    let storageBlocked = await gate.snapshot().storageBlocked
+                    reportStorageBlocked(storageBlocked)
+                    let mode: Report.Mode = storageBlocked ? .storageBlocked : (paused ? .paused : .watching)
+                    try publish(screen, mode, listening: true)
+                    lastMessage = ""
+
+                    // Feed fresh readings to confirm active turns before deciding on new work.
+                    if let handle = confirmingPowerOnTurn {
+                        if screen == .home && observation.identity.isPresent,
+                           await gate.confirmOpened(for: handle, proofArrivedAt: observation.arrivedAt) {
+                            confirmingPowerOnTurn = nil
+                        } else if await gate.snapshot().activeTurn?.handle != handle {
+                            confirmingPowerOnTurn = nil
+                        }
+                    }
+                    if let handle = confirmingAutoTurn, await gate.snapshot().activeTurn?.handle != handle {
+                        confirmingAutoTurn = nil
+                    }
+                    await child.observeTileProof(observation, jellyfin: runtime.jellyfinURL)
+
+                    if Watcher.resetsAutomaticTries(for: screen) {
+                        await gate.resetAutomaticTries()
+                    }
+
+                    let gateSnap = await gate.snapshot()
+                    if gateSnap.automaticResetCount != seenAutomaticResets {
+                        seenAutomaticResets = gateSnap.automaticResetCount
+                        watcher.resetAutomaticWait()
+                    }
+
+                    // Never let a read started in a previous revision verify a
+                    // newer handoff or dispatch a stale launcher request.
+                    guard revision == feed.event?.revision, !feed.failed else { continue }
+                    if let event, event.state == .comparing || event.state == .confirmingJellyfin {
+                        if event.state == .comparing, screen.canMatchLauncher {
+                            try send(.match, revision)
+                        } else if event.state == .confirmingJellyfin, screen == .web || screen == .jellyfin {
+                            try send(.confirmJellyfin, revision)
+                        }
+                        nextPoll = pollStart + (screen == .unknown ? 0.5 : 0.25)
+                    } else {
+                        let ready = [.idle, .active, .pageEnded, .ended, .acknowledged,
+                            .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(event?.state)
+                        // Poll start times keep the confirming read one dwell apart
+                        // even when individual SmartCast requests take variable time.
+                        let blocked = paused || !ready
+                        let onHome = screen == .home || screen == .bootHome
+                        if !onHome || blocked { firstHomePoll = nil }
+                        else if firstHomePoll == nil { firstHomePoll = pollStart }
+                        let launch = watcher.shouldLaunch(
+                            screen, at: pollStart, paused: blocked,
+                            spentTries: gateSnap.spentAutomaticTries
+                        )
+                        nextPoll = pollStart + (confirmingPowerOnTurn != nil ? 0.25 : watcher.interval)
+
+                        if watcher.shouldNormalize(screen, at: elapsed(), paused: blocked) {
+                            switch await gate.take(.powerOnReopen) {
+                            case .refused(.storageUnavailable):
+                                reportStorageBlocked(true)
+                                try? publish(screen, .storageBlocked, listening: true)
+                            case .refused:
+                                break
+                            case .taken(let handle):
+                                let begin = await gate.beginSending(for: handle)
+                                if begin == .ready {
+                                    let recheckScreen: Screen
+                                    let recheckObs: PanelObservation
+                                    let stillAllowed: Bool
+                                    do {
+                                        (recheckScreen, recheckObs) = try await readObserved(tv)
+                                        stillAllowed = try !runtime.isPaused(runtime.wallNow())
+                                    } catch {
+                                        _ = await gate.refuse(for: handle, reason: .failed)
+                                        throw error
+                                    }
+                                    if recheckScreen == .bootHome, recheckObs.identity.isPresent, stillAllowed,
+                                       !feed.failed, await tv.coordinator.isConnected,
+                                       let pass = await gate.issuePass(for: handle, readingArrivedAt: recheckObs.arrivedAt) {
+                                        log("Vizio Home in power-on state. Reopening it before Hafa TV.")
+                                        let result = await tv.coordinator.openRecordedHome(on: tv.target, window: pass)
+                                        if pass.wasClaimed {
+                                            watcher.recordNormalizationSent(at: elapsed())
+                                            _ = await gate.tvAnswered(for: handle)
+                                            if result == .acceptedByTV { confirmingPowerOnTurn = handle }
+                                        } else {
+                                            let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
+                                            _ = await gate.refuse(for: handle, reason: reason)
+                                        }
+                                        try checkDispatch(result)
+                                        nextPoll = elapsed()
+                                    } else {
+                                        let reason: TurnRefusalReason = !stillAllowed ? .refused :
+                                            (recheckScreen != .bootHome || !recheckObs.identity.isPresent ? .changed : .timedOut)
+                                        _ = await gate.refuse(for: handle, reason: reason)
+                                    }
+                                } else if begin == .refused(.storageUnavailable) {
+                                    reportStorageBlocked(true)
+                                    try? publish(screen, .storageBlocked, listening: true)
+                                }
+                            }
+                        } else if launch {
+                            switch await gate.take(.automaticReturn) {
+                            case .refused(.storageUnavailable):
+                                reportStorageBlocked(true)
+                                try? publish(screen, .storageBlocked, listening: true)
+                            case .refused:
+                                break
+                            case .taken(let handle):
+                                let begin = await gate.beginSending(for: handle)
+                                if begin == .ready {
+                                    let stillAllowed: Bool
+                                    do {
+                                        stillAllowed = try !runtime.isPaused(runtime.wallNow())
+                                    } catch {
+                                        _ = await gate.refuse(for: handle, reason: .failed)
+                                        throw error
+                                    }
+                                    if stillAllowed, !feed.failed, revision == feed.event?.revision,
+                                       await tv.coordinator.isConnected {
+                                        watcher.noteAutomaticLaunchStarted()
+                                        if let firstHomePoll { log("First Home poll to launcher request: \(ms(firstHomePoll, elapsed())) ms.") }
+                                        firstHomePoll = nil
+                                        accepted = nil
+                                        opening = elapsed()
+                                        pendingAutoTurn = handle
+                                        do {
+                                            try send(started ? .relaunch : .start, revision)
+                                            started = true
+                                        } catch {
+                                            pendingAutoTurn = nil
+                                            opening = nil
+                                            _ = await gate.refuse(for: handle, reason: .cancelled)
+                                            throw error
+                                        }
+                                    } else {
+                                        _ = await gate.refuse(for: handle, reason: !stillAllowed ? .refused : .cancelled)
+                                    }
+                                } else if begin == .refused(.storageUnavailable) {
+                                    reportStorageBlocked(true)
+                                    try? publish(screen, .storageBlocked, listening: true)
+                                }
+                            }
+                        }
+                    }
+                    // Keep the three-failure grace period for transient read errors.
+                    if screen == .unknown, await tv.reader.recovering { nextPoll = pollStart + 2 }
+                }
+                // Still check coordinator health at least every 100 ms while idle.
+                let waiting = opening != nil || feed.event == nil
+                await feed.wait(after: handled, for: waiting ? 0.1 : min(0.1, nextPoll - elapsed()), sleep: runtime.sleep)
             }
-            // Still check coordinator health at least every 100 ms while idle.
-            let waiting = opening != nil || (feed.event == nil && feed.escape == nil)
-            await feed.wait(after: handled, for: waiting ? 0.1 : min(0.1, nextPoll - now))
+            await refusePendingAuto(reason: .cancelled)
+        } catch {
+            await refusePendingAuto(reason: .cancelled)
+            throw error
         }
     }
 

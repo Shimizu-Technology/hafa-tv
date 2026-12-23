@@ -1,6 +1,32 @@
 import CryptoKit
 import Foundation
 
+/// Canonical identity of one `/app/current` reply, separate from any display name.
+/// An incomplete or odd reply has no identity (`sha256 == nil`) and equals nothing, itself included.
+package struct ReadingIdentity: Equatable, Sendable, PrivateValue {
+    package let sha256: String?
+    package var isPresent: Bool { sha256 != nil }
+
+    package static let none = ReadingIdentity(sha256: nil)
+
+    init(sha256: String?) {
+        self.sha256 = sha256
+    }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        guard let left = lhs.sha256, let right = rhs.sha256 else { return false }
+        return left == right
+    }
+}
+
+/// A panel reading together with its raw-value identity and the monotonic moment
+/// its reply arrived, kept apart from display classification.
+package struct PanelObservation: Sendable, PrivateValue {
+    package let reading: PanelReading
+    package let identity: ReadingIdentity
+    package let arrivedAt: ContinuousClock.Instant
+}
+
 package enum PanelReading: Equatable, Sendable, PrivateValue {
     case off, otherInput, smartCast(CurrentAppReading), unknown
     /// SmartCast app whose MESSAGE is not a fixed address (for example Vizio Home
@@ -70,16 +96,27 @@ package actor PanelReader {
     private var failures = 0
     package var recovering: Bool { failures > 0 }
     private let token: PairingToken
+    private let now: @Sendable () -> ContinuousClock.Instant
 
-    package init(candidate: PairingCandidate, registry: VerifiedNativeAppRegistry, store: FilePairingStore) throws {
+    package init(
+        candidate: PairingCandidate,
+        registry: VerifiedNativeAppRegistry,
+        store: FilePairingStore,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) throws {
         guard registry.target == candidate.target, registry.firmware == candidate.firmware else {
             throw PairingFailure.forgetRequired
         }
         let endpoint = try candidate.endpoint.withNativeApps(registry)
-        try self.init(target: candidate.target, store: store) { PinnedTransport(endpoint, pollTimeout: 2) }
+        try self.init(target: candidate.target, store: store, now: now) { PinnedTransport(endpoint, pollTimeout: 2) }
     }
 
-    init(target: Target, store: FilePairingStore, connect: @escaping @Sendable () -> any VizioTransport) throws {
+    init(
+        target: Target,
+        store: FilePairingStore,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        connect: @escaping @Sendable () -> any VizioTransport
+    ) throws {
         guard try store.matches(target), case .credential(let record) = try store.read(target.account) else {
             throw PairingFailure.forgetRequired
         }
@@ -87,21 +124,43 @@ package actor PanelReader {
             // Persist before returning to the recorder or waiting for child
             // shutdown. A storage failure must still stop the live session.
             try? store.block(target)
-        }, connect: connect)
+        }, now: now, connect: connect)
     }
 
-    package init(token: PairingToken, onDenial: @escaping @Sendable () -> Void = {},
-                 connect: @escaping @Sendable () -> any VizioTransport) {
+    package init(
+        token: PairingToken,
+        onDenial: @escaping @Sendable () -> Void = {},
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        connect: @escaping @Sendable () -> any VizioTransport
+    ) {
         self.onDenial = onDenial
         transport = connect()
         reconnect = connect
         self.token = token
+        self.now = now
     }
 
     /// Recording still requires two definite readings. Only the watcher
     /// tolerates transport failures, and it never retries a command.
     package func poll() async throws -> PanelReading {
-        try await pollDetailed().panel
+        try await pollObserved().reading
+    }
+
+    package func pollObserved() async throws -> PanelObservation {
+        do {
+            let observation = try await readObserved()
+            failures = 0
+            return observation
+        } catch PairingFailure.unavailable {
+            try Task.checkCancellation()
+            failures += 1
+            if failures >= 3 { throw PairingFailure.unavailable }
+            if failures == 2 {
+                await transport.close()
+                transport = reconnect() // same endpoint, registry and TLS pin
+            }
+            return PanelObservation(reading: .unknown, identity: .none, arrivedAt: now())
+        }
     }
 
     /// Same three-strike rule and reconnect as `poll()`, preserving detailed
@@ -171,7 +230,39 @@ package actor PanelReader {
     }
 
     package func read() async throws -> PanelReading {
-        try await readDetailed().panel
+        try await readObserved().reading
+    }
+
+    /// Reads power, input and current app, recording the raw app identity and
+    /// the monotonic moment the reply arrived apart from display classification.
+    package func readObserved() async throws -> PanelObservation {
+        guard let on = Self.power(try await get(Self.powerPath)) else {
+            return PanelObservation(reading: .unknown, identity: .none, arrivedAt: now())
+        }
+        guard on else {
+            return PanelObservation(reading: .off, identity: .none, arrivedAt: now())
+        }
+        guard let smartCast = Self.smartCast(try await get(Self.inputPath)) else {
+            return PanelObservation(reading: .unknown, identity: .none, arrivedAt: now())
+        }
+        guard smartCast else {
+            return PanelObservation(reading: .otherInput, identity: .none, arrivedAt: now())
+        }
+        return try await readCurrentAppObserved()
+    }
+
+    /// Reads only `/app/current`, returning the reading, raw-value identity and arrival time.
+    package func readCurrentAppObserved() async throws -> PanelObservation {
+        let data = try await get(NativeAppLaunch.currentAppPath)
+        let arrivedAt = now()
+        let reading = NativeAppLaunch.decodeCurrentApp(data)
+        let panel: PanelReading
+        if reading == .unknown, let slot = Self.slot(data) {
+            panel = .smartCastSlot(slot)
+        } else {
+            panel = .smartCast(reading)
+        }
+        return PanelObservation(reading: panel, identity: Self.identity(of: data), arrivedAt: arrivedAt)
     }
 
     package func readDetailed() async throws -> DetailedPanelReading {
@@ -227,6 +318,42 @@ package actor PanelReader {
         return DetailedPanelReading(panel: panel, power: "on", inputName: inputName,
                                     appID: appID, namespace: namespace, rawMessage: rawMessage,
                                     fingerprint: fullFP, slotFingerprint: slotFP)
+    }
+
+    /// SHA-256 of the raw app `VALUE` object with keys sorted, from a `SUCCESS` reply
+    /// with exactly one app. Any incomplete or odd reply yields `.none` (no identity,
+    /// equal to nothing including itself).
+    package static func identity(of data: Data) -> ReadingIdentity {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["STATUS"] as? [String: Any])?["RESULT"] as? String == "SUCCESS" else {
+            return .none
+        }
+        let hasItem = root.keys.contains("ITEM")
+        let hasItems = root.keys.contains("ITEMS")
+        guard hasItem != hasItems else { return .none }
+        let item: [String: Any]
+        if hasItem {
+            guard let single = root["ITEM"] as? [String: Any] else { return .none }
+            item = single
+        } else {
+            guard let items = root["ITEMS"] as? [Any], items.count == 1,
+                  let single = items[0] as? [String: Any] else { return .none }
+            item = single
+        }
+        guard let value = item["VALUE"] as? [String: Any], !value.isEmpty,
+              let appID = value["APP_ID"] as? String, !appID.isEmpty,
+              let namespace = value["NAME_SPACE"] as? NSNumber,
+              CFGetTypeID(namespace) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(namespace),
+              JSONSerialization.isValidJSONObject(value),
+              let canonical = try? JSONSerialization.data(
+                withJSONObject: value,
+                options: [.sortedKeys, .withoutEscapingSlashes]
+              ) else {
+            return .none
+        }
+        let digest = SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined()
+        return ReadingIdentity(sha256: digest)
     }
 
     /// APP_ID and NAME_SPACE of a SUCCESS `/app/current` reply, ignoring MESSAGE.

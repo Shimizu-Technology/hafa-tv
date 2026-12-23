@@ -636,7 +636,7 @@ final class LiveProbeTV: ProbeTV {
             feed.consume(.closed)
         }
         let deadline = ProcessInfo.processInfo.systemUptime + 15
-        while feed.event == nil && feed.escape == nil && !feed.failed && ProcessInfo.processInfo.systemUptime < deadline {
+        while feed.event == nil && !feed.failed && ProcessInfo.processInfo.systemUptime < deadline {
             try Task.checkCancellation()
             await feed.wait(after: 0, for: 0.1)
         }
@@ -717,9 +717,6 @@ final class LiveProbeTV: ProbeTV {
 
     func pumpHost() async throws {
         guard !feed.failed, await tv.coordinator.isConnected else { throw HomeError.offline }
-        if let escapeRev = feed.escape, escapeRev != handledRevision {
-            handledRevision = escapeRev
-        }
         if let event = feed.event, event.revision != handledRevision {
             handledRevision = event.revision
             switch event.state {
@@ -814,8 +811,8 @@ final class LiveProbeTV: ProbeTV {
 
         // Only when the probe explicitly ends its pause does the normal Watcher automatic return run.
         if !isAutoReturnPaused, !openingAutoReturn,
-           let revision = feed.event?.revision ?? feed.escape {
-            let ready = feed.escape != nil || [.idle, .active, .pageEnded, .ended, .acknowledged,
+           let revision = feed.event?.revision {
+            let ready = [.idle, .active, .pageEnded, .ended, .acknowledged,
                 .nativeVerified, .nativeNotSent, .nativeAlreadyOpen, .confirmedJellyfin].contains(feed.event?.state)
             let reading = try await readDetailed(elapsedMs: 0)
             let screen = toScreen(reading)
@@ -828,6 +825,7 @@ final class LiveProbeTV: ProbeTV {
                 let ms = Int(((ProcessInfo.processInfo.systemUptime - sendStart) * 1000).rounded())
                 let outcome = convertDispatch(result, replyMs: ms)
                 recordedAutoSends.append("normalizeHome:\(outcome.label)\(outcome.replyMs.map { "(\($0)ms)" } ?? "")")
+                watcher.recordNormalizationSent(at: ProcessInfo.processInfo.systemUptime)
                 switch result {
                 case .acceptedByTV:
                     break
@@ -870,7 +868,7 @@ final class LiveProbeTV: ProbeTV {
 
     func launchLauncher() async throws -> ProbeDispatchOutcome {
         guard await isConnected() else { throw HomeError.offline }
-        let currentRev = feed.event?.revision ?? feed.escape ?? handledRevision
+        let currentRev = feed.event?.revision ?? handledRevision
         let action: OperatorAction = startedLauncher ? .relaunch : .start
         guard child.send(action.line(revision: currentRev)) else { throw HomeError.child }
         startedLauncher = true
