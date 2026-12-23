@@ -206,6 +206,7 @@ export function tvScreen({
       renderExpiry()
     })
     choice.dataset.expiry = value
+    choice.dataset.control = 'tv-expiry:' + value
     expiryButtons.set(value, choice)
     expiryGroup.append(choice)
   }
@@ -274,6 +275,7 @@ export function tvScreen({
     for (const preset of SPEED_PRESETS) {
       const control = button(preset + 's', () => selectSpeed(preset))
       control.dataset.seconds = String(preset)
+      control.dataset.control = 'tv-speed:' + preset
       speedPresets.set(preset, control)
       presetGroup.append(control)
     }

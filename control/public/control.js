@@ -555,6 +555,7 @@ function openAddToAlbum(view, photo, opener) {
       err.hidden = true
       syncButtons()
     }, 'album-tick')
+    control.dataset.control = 'add-to-album:' + album.id
     const mark = node('span', '', 'album-check')
     mark.setAttribute('aria-hidden', 'true')
     const name = node('span', album.name, 'album-tick-name')
@@ -935,6 +936,7 @@ function imageFor(photo, thumbnail, description, open, onImage) {
   if (photo.fileMissing) {
     if (thumbnail) {
       const missing = button('File missing', open, 'photo-open')
+      missing.dataset.control = 'open-photo:' + photo.id
       missing.setAttribute('aria-label', 'File missing. Open ' + description)
       frame.append(missing)
     } else frame.append(node('p', 'File missing'))
@@ -948,6 +950,7 @@ function imageFor(photo, thumbnail, description, open, onImage) {
     if (thumbnail) image.loading = 'lazy'
     const control = thumbnail ? button('', open, 'photo-open') : image
     if (thumbnail) {
+      control.dataset.control = 'open-photo:' + photo.id
       const notPlaying = photo.state === 'shown' && photo.plays === false
       control.setAttribute('aria-label', 'Open ' + description +
         (photo.onTV ? ', on TV now' : notPlaying ? ', isn’t playing' : ''))
@@ -959,6 +962,7 @@ function imageFor(photo, thumbnail, description, open, onImage) {
     image.addEventListener('error', () => {
       if (frame.firstChild !== control) return
       const retry = button('Retry image', () => request(document.activeElement === retry), 'photo-retry')
+      retry.dataset.control = 'retry-photo:' + photo.id
       retry.setAttribute('aria-label', 'Retry image for ' + description)
       const focused = document.activeElement === control
       frame.replaceChildren(retry)
@@ -1016,7 +1020,7 @@ function photoActions(view, photo, description, full) {
   if (photo.state === 'waiting' || photo.state === 'skipped') {
     const decisions = photo.state === 'waiting' ? [['show', 'Show'], ['skip', 'Skip']] : [['reconsider', 'Move to Waiting']]
     for (const [action, label] of decisions) {
-      const control = rowButton('review:' + action, label, () => void changePhoto(view, photo, action),
+      const control = rowButton('review:' + action + ':' + photo.id, label, () => void changePhoto(view, photo, action),
         action === 'show' ? 'primary' : undefined)
       control.setAttribute('aria-label', label + ' ' + description)
       control.disabled = !!pending || (action === 'show' && !canShowWaiting(view, photo))
@@ -1286,6 +1290,7 @@ function renderPhotos(view, navigate = false) {
     for (const [key, label] of tabs) {
       const tab = button(label, () => filterPhotos(view, key))
       tab.dataset.filter = key
+      tab.dataset.control = 'photo-filter:' + key
       view.tabs.append(tab)
     }
   }
@@ -2086,21 +2091,56 @@ window.addEventListener('pageshow', event => {
 })
 // The second tap of a double tap can land on a button that has just appeared there. Ignore it.
 let lastTap = { time: -Infinity }
+let pressed = null
+function controlSnapshot(control) {
+  if (!control) return null
+  return {
+    control,
+    key: control.dataset?.control || '',
+    label: (control.textContent ?? '').trim()
+  }
+}
+function sameControl(a, b) {
+  if (!a || !b) return false
+  if (a.control === b.control) return true
+  return Boolean(a.key) && a.key === b.key && a.label === b.label
+}
+document.addEventListener('pointerdown', event => {
+  if (event.isPrimary === false) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const control = event.target?.closest?.('button, a') ?? null
+  pressed = controlSnapshot(control) ?? { control: null, key: '', label: '' }
+}, true)
+document.addEventListener('pointercancel', event => {
+  if (event.isPrimary === false) return
+  pressed = null
+}, true)
 document.addEventListener('click', event => {
-  const control = event.target.closest('button, a')
-  if (!control || !event.detail) return // Keyboards and screen readers have no detail.
+  const control = event.target?.closest?.('button, a')
+  if (!event.detail) return // Keyboards and screen readers have no detail.
+  const down = pressed
+  pressed = null
+  if (!control) return
+  const current = controlSnapshot(control)
+  if (down && !sameControl(down, current)) {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    return
+  }
   const time = performance.now()
   const near = Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40
-  if (time - lastTap.time < 700 && near && control !== lastTap.control) {
+  if (time - lastTap.time < 700 && near && !sameControl(current, lastTap)) {
     lastTap.time = time
     event.preventDefault()
     event.stopImmediatePropagation()
     return
   }
-  lastTap = { time, x: event.clientX, y: event.clientY, control }
+  lastTap = { time, x: event.clientX, y: event.clientY, ...current }
 }, true)
 document.addEventListener('keydown', event => {
-  if (event.repeat && event.key === 'Enter' && event.target.closest('button')) event.preventDefault()
+  if (event.repeat && (event.key === 'Enter' || event.key === ' ') && event.target?.closest?.('button')) {
+    event.preventDefault()
+  }
 }, true)
 document.querySelector('#reload').addEventListener('click', () => location.reload())
 focusHeading(main.querySelector('h1'))
