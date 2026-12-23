@@ -1,0 +1,1810 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { webcrypto } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import * as fsPromises from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import {
+  MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_PHOTO_BYTES, MAX_PHOTOS,
+  NOW_FILENAME, manifestSetId, parseManifest, parseNowStatus,
+  serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE
+} from './published-manifest.mjs'
+import { createNowStatusWriter, createPublishedReader } from './published.mjs'
+import { createPublishedFixture, syntheticJpeg, syntheticPhotoId } from './published.fixture.mjs'
+import { gridHandler, PHOTO_GRACE } from './proof.mjs'
+
+const MANIFEST_READ_TIMEOUT = 2000
+import { favoritesOperator } from './favorites-operator.mjs'
+import { APPROVED_VERSION } from './jellyfin-operator.mjs'
+import { supervisedJournal } from './journal.mjs'
+import { vmGrid } from './served-grid.fixture.mjs'
+
+const homeJs = readFileSync(new URL('./home.cjs', import.meta.url), 'utf8')
+const gridJs = readFileSync(new URL('./grid.cjs', import.meta.url), 'utf8')
+
+const ID1 = syntheticPhotoId(1)
+const ID2 = syntheticPhotoId(2)
+const ID3 = syntheticPhotoId(3)
+
+function tempDir(t) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hafa-pub-test-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+// --- 1. Manifest & status format tests ---
+
+test('manifest serialization and parsing validate schema, ignore unknown fields, and key setId by SHA-256', () => {
+  const empty = serializeManifest({ revision: 0, photos: [] })
+  const parsedEmpty = parseManifest(empty)
+  assert.deepEqual(parsedEmpty, { v: 1, revision: 0, photos: [], setId: manifestSetId(empty) })
+
+  const bytes1 = serializeManifest({ revision: 42, photos: [ID1, ID2] })
+  const bytes2 = serializeManifest({ revision: 42, photos: [ID2, ID1] })
+  assert.notEqual(manifestSetId(bytes1), manifestSetId(bytes2), 'same revision with different photos has a different setId')
+
+  // Unknown top-level fields are ignored by readers.
+  const future = Buffer.from(JSON.stringify({ v: 1, revision: 42, photos: [ID1], speed: 12, message: { text: 'Hi' } }))
+  const parsedFuture = parseManifest(future)
+  assert.equal(parsedFuture.revision, 42)
+  assert.deepEqual(parsedFuture.photos, [ID1])
+  assert.equal(parsedFuture.setId, manifestSetId(future))
+
+  // Max photos (150) succeeds; 151 fails.
+  const maxIds = Array.from({ length: MAX_PHOTOS }, (_, i) => syntheticPhotoId(i + 1))
+  assert.equal(parseManifest(serializeManifest({ revision: 1, photos: maxIds })).photos.length, MAX_PHOTOS)
+  assert.throws(() => serializeManifest({ revision: 1, photos: [...maxIds, syntheticPhotoId(MAX_PHOTOS + 1)] }))
+
+  // Invalid manifests return null.
+  const badInputs = [
+    Buffer.alloc(0),
+    Buffer.from([0xff, 0xfe, 0xfd]),
+    Buffer.from('not json'),
+    Buffer.from('[]'),
+    Buffer.from('null'),
+    Buffer.from(JSON.stringify({ v: 2, revision: 1, photos: [] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: -1, photos: [] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1.5, photos: [] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: '1', photos: [] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: 'nope' })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [ID1, ID1] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: ['A'.repeat(32)] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: ['../' + ID1] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: ['short'] })),
+    Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [...maxIds, syntheticPhotoId(999)] })),
+    Buffer.concat([Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [] })), Buffer.alloc(MAX_MANIFEST_BYTES, 0x20)])
+  ]
+  for (const bad of badInputs) assert.equal(parseManifest(bad), null)
+})
+
+test('status now.json format accepts 1 or 2 photos with setId and updatedAt and rejects extra fields', () => {
+  const setId = 'a'.repeat(64)
+  const one = serializeNowStatus({ setId, photos: [ID1], updatedAt: 1700000000000 })
+  assert.deepEqual(parseNowStatus(one), { v: 1, setId, photos: [ID1], updatedAt: 1700000000000 })
+  const two = serializeNowStatus({ setId, photos: [ID1, ID2], updatedAt: 1700000001000 })
+  assert.deepEqual(parseNowStatus(two), { v: 1, setId, photos: [ID1, ID2], updatedAt: 1700000001000 })
+  for (const bad of [
+    Buffer.from(JSON.stringify({ v: 1, setId, photos: [], updatedAt: 1 })),
+    Buffer.from(JSON.stringify({ v: 1, setId, photos: [ID1, ID2, ID3], updatedAt: 1 })),
+    Buffer.from(JSON.stringify({ v: 1, setId, photos: [ID1, ID1], updatedAt: 1 })),
+    Buffer.from(JSON.stringify({ v: 1, setId: 'bad', photos: [ID1], updatedAt: 1 })),
+    Buffer.from(JSON.stringify({ v: 1, setId, photos: [ID1], updatedAt: 1, extra: true }))
+  ]) {
+    assert.equal(parseNowStatus(bad), null)
+  }
+})
+
+// --- 2. Shared-file reader negative tests (injectable IDs, modes, links, sizes, swaps) ---
+
+test('published reader validates owner, group, mode, symlinks, hard links, size limits, and JPEGs', async t => {
+  const fx = createPublishedFixture({ photos: [ID1, ID2] })
+  t.after(() => fx.cleanup())
+
+  const reader = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
+  const manifest = await reader.readManifest()
+  assert.equal(manifest.setId, fx.setId)
+  assert.deepEqual(manifest.photos, [ID1, ID2])
+  const bytes = await reader.readPhoto(ID1)
+  assert.ok(Buffer.isBuffer(bytes) && bytes.length >= 128)
+  assert.equal(await reader.readPhoto('../' + ID1), null)
+  assert.equal(await reader.readPhoto(ID3), null)
+
+  // Wrong owner UID and wrong group GID on directories (injectable so they run on Ubuntu and macOS without root).
+  const wrongOwner = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid + 1, groupGid: fx.groupGid })
+  assert.equal(await wrongOwner.readManifest(), null)
+  assert.equal(await wrongOwner.readPhoto(ID1), null)
+  const wrongGroup = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid + 1 })
+  assert.equal(await wrongGroup.readManifest(), null)
+  assert.equal(await wrongGroup.readPhoto(ID1), null)
+
+  // Wrong owner UID and wrong group GID reaching the FILE check (directories match expected UID/GID, file mismatches).
+  for (const field of ['uid', 'gid']) {
+    let fileStatCalls = 0
+    const targetPaths = new Set([fx.manifestPath, join(fx.photosDir, ID1 + '.jpg')])
+    const expectedUid = fx.ownerUid + 10
+    const expectedGid = fx.groupGid + 20
+    const fakeStat = (st, path) => {
+      const isTarget = targetPaths.has(path)
+      if (isTarget) fileStatCalls++
+      return {
+        isDirectory: () => st.isDirectory(),
+        isFile: () => st.isFile(),
+        dev: st.dev,
+        ino: st.ino,
+        mode: st.mode,
+        nlink: st.nlink,
+        size: st.size,
+        uid: isTarget && field === 'uid' ? expectedUid + 1 : expectedUid,
+        gid: isTarget && field === 'gid' ? expectedGid + 1 : expectedGid
+      }
+    }
+    const fileMismatchFs = {
+      ...fsPromises,
+      async open(path, flags) {
+        const fh = await fsPromises.open(path, flags)
+        const origStat = fh.stat.bind(fh)
+        fh.stat = async () => fakeStat(await origStat(), path)
+        return fh
+      },
+      async lstat(path) {
+        return fakeStat(await fsPromises.lstat(path), path)
+      }
+    }
+    const r = createPublishedReader({ dir: fx.dir, ownerUid: expectedUid, groupGid: expectedGid, fs: fileMismatchFs })
+    assert.equal(await r.readManifest(), null, `file wrong ${field} rejects manifest`)
+    assert.ok(fileStatCalls >= 1, `wrong ${field} test reached manifest file stat check`)
+    const beforePhoto = fileStatCalls
+    assert.equal(await r.readPhoto(ID1), null, `file wrong ${field} rejects photo`)
+    assert.ok(fileStatCalls > beforePhoto, `wrong ${field} test reached photo file stat check`)
+  }
+
+  // Wrong modes on manifest, photo, photos/, and published/.
+  for (const mode of [0o600, 0o644, 0o660]) {
+    chmodSync(fx.manifestPath, mode)
+    assert.equal(await reader.readManifest(), null, `manifest mode ${mode.toString(8)} must be rejected`)
+  }
+  chmodSync(fx.manifestPath, SHARED_FILE_MODE)
+  assert.ok(await reader.readManifest())
+
+  const p1 = join(fx.photosDir, ID1 + '.jpg')
+  for (const mode of [0o600, 0o644, 0o660]) {
+    chmodSync(p1, mode)
+    assert.equal(await reader.readPhoto(ID1), null, `photo mode ${mode.toString(8)} must be rejected`)
+  }
+  chmodSync(p1, SHARED_FILE_MODE)
+  assert.ok(await reader.readPhoto(ID1))
+
+  for (const mode of [0o700, 0o755, 0o770]) {
+    chmodSync(fx.photosDir, mode)
+    assert.equal(await reader.readPhoto(ID1), null, `photos/ mode ${mode.toString(8)} must be rejected`)
+  }
+  chmodSync(fx.photosDir, SHARED_DIR_MODE)
+
+  for (const mode of [0o700, 0o755, 0o770]) {
+    chmodSync(fx.dir, mode)
+    assert.equal(await reader.readManifest(), null, `published/ mode ${mode.toString(8)} must be rejected`)
+    assert.equal(await reader.readPhoto(ID1), null, `published/ mode ${mode.toString(8)} must reject photos`)
+  }
+  chmodSync(fx.dir, SHARED_DIR_MODE)
+
+  // Hard links (nlink === 2) rejected on manifest and photo.
+  const manifestAlias = join(fx.dir, 'manifest-alias.json')
+  linkSync(fx.manifestPath, manifestAlias)
+  assert.equal(await reader.readManifest(), null, 'hard-linked manifest rejected')
+  rmSync(manifestAlias)
+  assert.ok(await reader.readManifest())
+
+  const photoAlias = join(fx.photosDir, 'photo-alias.jpg')
+  linkSync(p1, photoAlias)
+  assert.equal(await reader.readPhoto(ID1), null, 'hard-linked photo rejected')
+  rmSync(photoAlias)
+  assert.ok(await reader.readPhoto(ID1))
+
+  // Symlinks rejected on manifest, photo, publishedDir, and ancestor.
+  const other = tempDir(t)
+  const realManifest = join(other, 'm.json')
+  writeFileSync(realManifest, readFileSync(fx.manifestPath))
+  chmodSync(realManifest, SHARED_FILE_MODE)
+  rmSync(fx.manifestPath)
+  symlinkSync(realManifest, fx.manifestPath)
+  assert.equal(await reader.readManifest(), null, 'symlinked manifest rejected')
+  rmSync(fx.manifestPath)
+  fx.publish([ID1, ID2])
+
+  const realPhoto = join(other, 'p.jpg')
+  writeFileSync(realPhoto, syntheticJpeg('sym'))
+  chmodSync(realPhoto, SHARED_FILE_MODE)
+  rmSync(p1)
+  symlinkSync(realPhoto, p1)
+  assert.equal(await reader.readPhoto(ID1), null, 'symlinked photo rejected')
+  assert.ok(await reader.readPhoto(ID2), 'sibling valid photo still readable')
+  rmSync(p1)
+  fx.publish([ID1, ID2])
+
+  const linkedDir = join(other, 'published-link')
+  symlinkSync(fx.dir, linkedDir)
+  const linkedReader = createPublishedReader({ dir: linkedDir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
+  assert.equal(await linkedReader.readManifest(), null, 'symlinked publishedDir rejected')
+  assert.equal(await linkedReader.readPhoto(ID1), null, 'symlinked publishedDir rejects photos')
+
+  const linkedAncestor = join(other, 'ancestor-link')
+  symlinkSync(fx.root, linkedAncestor)
+  const ancestorReader = createPublishedReader({
+    dir: join(linkedAncestor, 'published'), ownerUid: fx.ownerUid, groupGid: fx.groupGid
+  })
+  assert.equal(await ancestorReader.readManifest(), null, 'ancestor symlink rejected')
+
+  // Oversized manifest (> 64 KiB) and oversized photo (> 4 MiB) and non-JPEG rejected.
+  writeFileSync(fx.manifestPath, Buffer.concat([
+    Buffer.from('{"v":1,"revision":9,"photos":[],"pad":"'),
+    Buffer.alloc(MAX_MANIFEST_BYTES, 0x61),
+    Buffer.from('"}')
+  ]))
+  chmodSync(fx.manifestPath, SHARED_FILE_MODE)
+  assert.equal(await reader.readManifest(), null, 'oversized manifest rejected')
+  fx.publish([ID1, ID2])
+
+  writeFileSync(p1, Buffer.concat([syntheticJpeg('huge'), Buffer.alloc(MAX_PHOTO_BYTES)]))
+  chmodSync(p1, SHARED_FILE_MODE)
+  assert.equal(await reader.readPhoto(ID1), null, 'oversized photo rejected')
+
+  writeFileSync(p1, Buffer.from('<svg/>'))
+  chmodSync(p1, SHARED_FILE_MODE)
+  assert.equal(await reader.readPhoto(ID1), null, 'non-JPEG rejected')
+
+  // Directory in place of photo file rejected.
+  rmSync(p1)
+  mkdirSync(p1, { mode: SHARED_DIR_MODE })
+  chmodSync(p1, SHARED_DIR_MODE)
+  assert.equal(await reader.readPhoto(ID1), null, 'directory in place of photo rejected')
+})
+
+test('published reader rejects a file or directory swapped during a read', async t => {
+  const fx = createPublishedFixture({ photos: [ID1, ID2] })
+  t.after(() => fx.cleanup())
+
+  // Swap manifest.json mid-read (right after open, before read finishes).
+  let swappedManifest = false
+  const swapManifestFs = {
+    ...fsPromises,
+    async open(path, flags) {
+      const fh = await fsPromises.open(path, flags)
+      if (path === fx.manifestPath && !swappedManifest) {
+        swappedManifest = true
+        const tmp = join(fx.dir, '.swap.tmp')
+        writeFileSync(tmp, serializeManifest({ revision: 99, photos: [ID2] }))
+        chmodSync(tmp, SHARED_FILE_MODE)
+        renameSync(tmp, fx.manifestPath)
+      }
+      return fh
+    }
+  }
+  const reader1 = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: swapManifestFs })
+  assert.equal(await reader1.readManifest(), null, 'manifest swapped during read is rejected')
+  // Subsequent clean read sees the new manifest.
+  const next = await reader1.readManifest()
+  assert.equal(next.revision, 99)
+  assert.deepEqual(next.photos, [ID2])
+
+  // Swap a photo file mid-read.
+  let swappedPhoto = false
+  const photoPath = join(fx.photosDir, ID2 + '.jpg')
+  const swapPhotoFs = {
+    ...fsPromises,
+    async open(path, flags) {
+      const fh = await fsPromises.open(path, flags)
+      if (path === photoPath && !swappedPhoto) {
+        swappedPhoto = true
+        const origRead = fh.read.bind(fh)
+        fh.read = async (...args) => {
+          const result = await origRead(...args)
+          const tmp = join(fx.photosDir, '.swap-photo.tmp')
+          writeFileSync(tmp, syntheticJpeg('replacement'))
+          chmodSync(tmp, SHARED_FILE_MODE)
+          renameSync(tmp, photoPath)
+          return result
+        }
+      }
+      return fh
+    }
+  }
+  const reader2 = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: swapPhotoFs })
+  assert.equal(await reader2.readPhoto(ID2), null, 'photo swapped during read is rejected')
+
+  // File growing past size limit during read (fstat initially under limit, read returns more).
+  const growFs = {
+    ...fsPromises,
+    async open(path, flags) {
+      const fh = await fsPromises.open(path, flags)
+      if (path === fx.manifestPath) {
+        fh.read = async (buf, offset, length) => {
+          buf.fill(0x20, offset, offset + length)
+          return { bytesRead: length, buffer: buf }
+        }
+      }
+      return fh
+    }
+  }
+  const reader3 = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: growFs })
+  assert.equal(await reader3.readManifest(), null, 'file growing past limit mid-read is rejected')
+
+  // Swap published/ directory during readManifest().
+  let swappedRootDuringManifest = false
+  const swapRootManifestFs = {
+    ...fsPromises,
+    async open(path, flags) {
+      const fh = await fsPromises.open(path, flags)
+      if (path === fx.manifestPath && !swappedRootDuringManifest) {
+        swappedRootDuringManifest = true
+        const origRead = fh.read.bind(fh)
+        fh.read = async (...args) => {
+          const result = await origRead(...args)
+          const replacement = join(fx.root, 'published-replacement-m')
+          mkdirSync(replacement, { mode: SHARED_DIR_MODE })
+          chmodSync(replacement, SHARED_DIR_MODE)
+          const backup = join(fx.root, 'published-old-m')
+          renameSync(fx.dir, backup)
+          renameSync(replacement, fx.dir)
+          return result
+        }
+      }
+      return fh
+    }
+  }
+  const reader4 = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: swapRootManifestFs })
+  assert.equal(await reader4.readManifest(), null, 'published/ directory swapped during readManifest is rejected')
+  assert.equal(swappedRootDuringManifest, true)
+  rmSync(fx.dir, { recursive: true, force: true })
+  renameSync(join(fx.root, 'published-old-m'), fx.dir)
+
+  // Swap published/photos/ directory during readPhoto().
+  let swappedPhotosDir = false
+  const swapPhotosDirFs = {
+    ...fsPromises,
+    async open(path, flags) {
+      const fh = await fsPromises.open(path, flags)
+      if (path === photoPath && !swappedPhotosDir) {
+        swappedPhotosDir = true
+        const origRead = fh.read.bind(fh)
+        fh.read = async (...args) => {
+          const result = await origRead(...args)
+          const replacement = join(fx.dir, 'photos-replacement')
+          mkdirSync(replacement, { mode: SHARED_DIR_MODE })
+          chmodSync(replacement, SHARED_DIR_MODE)
+          const backup = join(fx.dir, 'photos-old')
+          renameSync(fx.photosDir, backup)
+          renameSync(replacement, fx.photosDir)
+          return result
+        }
+      }
+      return fh
+    }
+  }
+  const reader5 = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: swapPhotosDirFs })
+  assert.equal(await reader5.readPhoto(ID2), null, 'photos/ directory swapped during readPhoto is rejected')
+  assert.equal(swappedPhotosDir, true)
+  rmSync(fx.photosDir, { recursive: true, force: true })
+  renameSync(join(fx.dir, 'photos-old'), fx.photosDir)
+
+  // Swap parent published/ directory during readPhoto().
+  let swappedRootDuringPhoto = false
+  const swapRootPhotoFs = {
+    ...fsPromises,
+    async open(path, flags) {
+      const fh = await fsPromises.open(path, flags)
+      if (path === photoPath && !swappedRootDuringPhoto) {
+        swappedRootDuringPhoto = true
+        const origRead = fh.read.bind(fh)
+        fh.read = async (...args) => {
+          const result = await origRead(...args)
+          const replacement = join(fx.root, 'published-replacement-p')
+          mkdirSync(replacement, { mode: SHARED_DIR_MODE })
+          chmodSync(replacement, SHARED_DIR_MODE)
+          const backup = join(fx.root, 'published-old-p')
+          renameSync(fx.dir, backup)
+          renameSync(replacement, fx.dir)
+          return result
+        }
+      }
+      return fh
+    }
+  }
+  const reader6 = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: swapRootPhotoFs })
+  assert.equal(await reader6.readPhoto(ID2), null, 'published/ directory swapped during readPhoto is rejected')
+  assert.equal(swappedRootDuringPhoto, true)
+})
+
+// --- 3. Status writer ("On TV now") tests ---
+
+test('now status writer creates 0640 file atomically under umask 077, serializes clear, and refuses unsafe dirs', async t => {
+  const fx = createPublishedFixture({ photos: [ID1, ID2], withStatus: true })
+  t.after(() => fx.cleanup())
+  const nowPath = join(fx.statusDir, NOW_FILENAME)
+
+  const prevUmask = process.umask(0o077)
+  t.after(() => process.umask(prevUmask))
+
+  const writer = createNowStatusWriter({ dir: fx.statusDir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
+  writer.update(fx.setId, [ID1, ID2], 1700000005000)
+  await writer.flush()
+  const st = statSync(nowPath)
+  assert.equal(st.mode & 0o7777, SHARED_FILE_MODE, 'explicit mode 0640 despite umask 077')
+  assert.equal(st.gid, fx.groupGid)
+  assert.equal(st.nlink, 1)
+  assert.deepEqual(parseNowStatus(readFileSync(nowPath)), {
+    v: 1, setId: fx.setId, photos: [ID1, ID2], updatedAt: 1700000005000
+  })
+
+  // Rapid update followed by clear never leaves a stale file behind.
+  writer.update(fx.setId, [ID1], 1700000006000)
+  writer.clear()
+  await writer.flush()
+  assert.equal(existsSync(nowPath), false)
+
+  // Unsafe status directory (wrong mode) is refused cleanly without throwing.
+  chmodSync(fx.statusDir, 0o755)
+  writer.update(fx.setId, [ID1], 1700000007000)
+  await writer.flush()
+  assert.equal(existsSync(nowPath), false)
+  chmodSync(fx.statusDir, SHARED_DIR_MODE)
+
+  // Symlinked now.json is refused on clear.
+  const target = join(fx.root, 'outside.txt')
+  writeFileSync(target, 'keep')
+  symlinkSync(target, nowPath)
+  writer.clear()
+  await writer.flush()
+  assert.equal(readFileSync(target, 'utf8'), 'keep')
+})
+
+test('status writer keeps at most one write in progress and one pending and never blocks requests or shutdown', async t => {
+  const fx = createPublishedFixture({ photos: [ID1, ID2], withStatus: true })
+  t.after(() => fx.cleanup())
+  const nowPath = join(fx.statusDir, NOW_FILENAME)
+
+  // 1. Coalescing: stall first write, queue 8 updates + 1 clear -> only 1 in flight and 1 pending (latest wins).
+  let opens = 0, releaseFirst = null
+  const slowFs = {
+    ...fsPromises,
+    async open(path, flags, mode) {
+      opens++
+      if (opens === 1) await new Promise(resolve => { releaseFirst = resolve })
+      return fsPromises.open(path, flags, mode)
+    }
+  }
+  const writer = createNowStatusWriter({ dir: fx.statusDir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: slowFs })
+  writer.update(fx.setId, [ID1], 1)
+  const wait = async pred => {
+    const end = Date.now() + 2000
+    while (!pred()) { assert(Date.now() < end, 'wait timed out'); await new Promise(r => setImmediate(r)) }
+  }
+  await wait(() => opens === 1)
+  assert.equal(opens, 1, 'first write started')
+  for (let i = 2; i <= 8; i++) writer.update(fx.setId, [ID1, ID2], i)
+  writer.clear()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(opens, 1, 'at most one write in progress while stalled')
+  releaseFirst()
+  await writer.flush()
+  // writeSharedFile opens dir + tmp (2 opens) + removeSharedFile opens dir (1 open) = 3 opens total,
+  // NOT 9 separate operations!
+  assert.equal(opens, 3, 'coalesced intermediate writes down to one pending clear')
+  assert.equal(existsSync(nowPath), false, 'latest pending clear won')
+
+  // 2. Completely hung status I/O never holds up photo requests, heartbeats, choices, or serve.close().
+  const hungFs = {
+    ...fsPromises,
+    open: () => new Promise(() => {}),
+    unlink: () => new Promise(() => {})
+  }
+  const hungStatus = createNowStatusWriter({ dir: fx.statusDir, ownerUid: fx.ownerUid, groupGid: fx.groupGid, fs: hungFs })
+  const h = hostHarness(t, { photos: [ID1, ID2], customStatus: hungStatus })
+  const r1 = await h.event('pulse')
+  assert.match(r1.key, /^[0-9a-f]{32}$/)
+  const p0 = await h.photo(r1.key, 0)
+  assert.equal(p0.status, 200, 'photo request returns without waiting for status I/O')
+  const r2 = await h.event('pulse', r1.key)
+  assert.equal(r2.key, r1.key, 'heartbeat returns without waiting for status I/O')
+  const choice = await h.event('YouTube', r1.key)
+  assert.equal(choice.status, 200, 'choice returns without waiting for status I/O')
+  h.serve.close()
+})
+
+// --- 4. TV host (proof.mjs) tests in published mode with fake clocks ---
+
+function hostHarness(t, {
+  photos = [ID1, ID2], wrapReader, withStatus = true, customStatus,
+  onSubmit, manifestTimeoutMs, photoTimeoutMs, schedule, cancel
+} = {}) {
+  const fx = createPublishedFixture({ photos, withStatus })
+  t.after(() => fx.cleanup())
+  const host = 'tv.example.test:8754', tv = '192.0.2.10'
+  let now = 0, wall = 1700000000000, live = true, session = 'sess-1'
+  const replies = {}
+  const tiles = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock'].map(name => ({ name, enabled: true, reason: '' }))
+  const trial = {
+    live: () => live ? session : null,
+    begin: () => live ? { id: 'syn', challenge: 'c', tiles } : null,
+    submit: async (packet, signal, release) => {
+      if (onSubmit) return onSubmit(packet, signal, release)
+      return packet[0] in replies ? replies[packet[0]] : { state: 'active', challenge: 'next' }
+    },
+    comparison: () => 'abcdabcdabcd'
+  }
+  const baseReader = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
+  const published = wrapReader ? wrapReader(baseReader, fx) : baseReader
+  const nowStatus = customStatus !== undefined
+    ? customStatus
+    : withStatus
+      ? createNowStatusWriter({ dir: fx.statusDir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
+      : undefined
+  // Provide a non-empty legacy photos map to prove published mode NEVER reads it.
+  const legacy = { assets: new Map([['/photos/0', ['image/jpeg', syntheticJpeg('legacy')]]]) }
+  const serve = gridHandler(host, tv, trial, () => {}, {
+    photos: legacy, published, nowStatus, clock: () => now, wallClock: () => wall,
+    ...(manifestTimeoutMs !== undefined ? { manifestTimeoutMs } : {}),
+    ...(photoTimeoutMs !== undefined ? { photoTimeoutMs } : {}),
+    ...(schedule ? { schedule } : {}),
+    ...(cancel ? { cancel } : {})
+  })
+
+  async function get(url) {
+    const headers = {}
+    let status = 200, body
+    await serve({ url, method: 'GET', headers: { host }, socket: { encrypted: true, remoteAddress: tv } }, {
+      setHeader(k, v) { headers[k.toLowerCase()] = v }, writeHead(code) { status = code }, end(data) { body = data }
+    })
+    return { status, headers, body }
+  }
+  async function post(url, value, key) {
+    const headers = {}
+    let status = 200, body
+    const req = {
+      url, method: 'POST', socket: { encrypted: true, remoteAddress: tv },
+      headers: { host, origin: 'https://' + host, 'content-type': 'application/json', ...(key ? { 'x-hafa-photos': key } : {}) },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(value)) }
+    }
+    await serve(req, {
+      setHeader(k, v) { headers[k.toLowerCase()] = v }, writeHead(code) { status = code }, end(d) { body = d },
+      writable: true, socket: { writable: true }
+    })
+    return { status, headers, body, key: headers['x-hafa-photos'], count: headers['x-hafa-photo-count'] }
+  }
+  const flushNow = () => nowStatus ? nowStatus.flush() : Promise.resolve()
+  const readNow = async () => {
+    await flushNow()
+    const p = join(fx.statusDir, NOW_FILENAME)
+    return existsSync(p) ? parseNowStatus(readFileSync(p)) : null
+  }
+  return {
+    fx, serve, replies, get, post, readNow, flushNow,
+    event: (name, key) => post('/event', [name, null, 'c2ln'], key),
+    photo: (key, i = 0) => get('/photos/' + key + '/' + i),
+    get now() { return now }, set now(v) { now = v },
+    get wall() { return wall }, set wall(v) { wall = v },
+    get live() { return live }, set live(v) { live = v },
+    get session() { return session }, set session(v) { session = v }
+  }
+}
+
+test('host reads manifest live, ignores legacy photos, signals published mode, retires keys on set change, handles missing/bad files and now.json', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2] })
+
+  // GET / signals published mode explicitly and does not inject legacy photo count.
+  const html = (await h.get('/')).body
+  assert.doesNotMatch(html, /data-photos=/)
+  assert.match(html, /data-published-photos="true"/)
+
+  // First heartbeat gets key bound to set 1.
+  const r1 = await h.event('pulse')
+  assert.equal(r1.count, '2')
+  assert.match(r1.key, /^[0-9a-f]{32}$/)
+  assert.equal(await h.readNow(), null, 'no status before a photo is served')
+
+  // Serving photo 0 and 1 updates now.json with last two IDs.
+  const p0 = await h.photo(r1.key, 0)
+  assert.equal(p0.status, 200)
+  assert.deepEqual(await h.readNow(), { v: 1, setId: h.fx.setId, photos: [ID1], updatedAt: h.wall })
+
+  h.wall += 2000
+  const p1 = await h.photo(r1.key, 1)
+  assert.equal(p1.status, 200)
+  assert.deepEqual(await h.readNow(), { v: 1, setId: h.fx.setId, photos: [ID1, ID2], updatedAt: h.wall })
+
+  // Valid heartbeat with unchanged set refreshes now.json updatedAt (keeps single/steady photo fresh).
+  h.now += 2000
+  h.wall += 2000
+  const r1b = await h.event('pulse', r1.key)
+  assert.equal(r1b.key, r1.key)
+  assert.equal((await h.readNow()).updatedAt, h.wall)
+
+  // Publish new manifest removing ID1 and adding ID3 -> old key immediately returns 404!
+  h.fx.publish([ID2, ID3], { prune: true })
+  assert.equal((await h.photo(r1.key, 0)).status, 404, 'old key refused as soon as manifest changes')
+  assert.equal(await h.readNow(), null, 'now.json cleared when set ID changes')
+
+  // Next heartbeat gets a new key and serves the new set.
+  const r2 = await h.event('pulse', r1.key)
+  assert.notEqual(r2.key, r1.key)
+  assert.equal(r2.count, '2')
+  assert.equal((await h.photo(r2.key, 1)).status, 200)
+  assert.deepEqual((await h.readNow()).photos, [ID3])
+
+  // Corrupting one JPEG answers 404 for that photo while the other still serves 200.
+  writeFileSync(join(h.fx.photosDir, ID2 + '.jpg'), Buffer.from('corrupt'))
+  chmodSync(join(h.fx.photosDir, ID2 + '.jpg'), SHARED_FILE_MODE)
+  assert.equal((await h.photo(r2.key, 0)).status, 404)
+  assert.equal((await h.photo(r2.key, 1)).status, 200)
+
+  // Missing/corrupt manifest: no key, count 0, clears now.json; restoring manifest restores photos.
+  writeFileSync(h.fx.manifestPath, 'broken json')
+  chmodSync(h.fx.manifestPath, SHARED_FILE_MODE)
+  const bad = await h.event('pulse', r2.key)
+  assert.equal(bad.key, undefined)
+  assert.equal(bad.count, '0')
+  assert.equal(await h.readNow(), null)
+  assert.equal((await h.photo(r2.key, 1)).status, 404)
+
+  h.fx.publish([ID1])
+  const restored = await h.event('pulse', r2.key)
+  assert.match(restored.key, /^[0-9a-f]{32}$/)
+  assert.equal(restored.count, '1')
+  assert.equal((await h.photo(restored.key, 0)).status, 200)
+  assert.deepEqual((await h.readNow()).photos, [ID1])
+
+  // Session expiry via sync() clears now.json and retires grant.
+  h.now += PHOTO_GRACE
+  h.serve.sync()
+  assert.equal(await h.readNow(), null)
+  assert.equal((await h.photo(restored.key, 0)).status, 404)
+})
+
+test('revision, expiry, or session changing during a photo disk read blocks sending bytes', async t => {
+  let pausePhoto = null
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    wrapReader: base => ({
+      readManifest: () => base.readManifest(),
+      async readPhoto(id) {
+        const bytes = await base.readPhoto(id)
+        if (pausePhoto) await new Promise(resolve => { pausePhoto = resolve })
+        return bytes
+      }
+    })
+  })
+
+  const waitPaused = async () => {
+    const end = Date.now() + 2000
+    while (typeof pausePhoto !== 'function') {
+      assert(Date.now() < end, 'expected readPhoto to pause')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+
+  // Case 1: Revision changes while photo bytes are being read from disk.
+  const r1 = await h.event('pulse')
+  pausePhoto = true
+  const inFlight1 = h.photo(r1.key, 0)
+  await waitPaused()
+  h.fx.publish([ID2], { prune: true })
+  pausePhoto()
+  pausePhoto = null
+  const res1 = await inFlight1
+  assert.equal(res1.status, 404, 'must refuse photo when manifest changed mid-read')
+  assert.equal(res1.body, undefined)
+  assert.equal(await h.readNow(), null)
+
+  // Case 2: Grant expires while photo bytes are being read from disk.
+  const r2 = await h.event('pulse')
+  pausePhoto = true
+  const inFlight2 = h.photo(r2.key, 0)
+  await waitPaused()
+  h.now += PHOTO_GRACE
+  pausePhoto()
+  pausePhoto = null
+  assert.equal((await inFlight2).status, 404, 'must refuse photo when grant expired mid-read')
+
+  // Case 3: Session ends while photo bytes are being read from disk.
+  const r3 = await h.event('pulse')
+  pausePhoto = true
+  const inFlight3 = h.photo(r3.key, 0)
+  await waitPaused()
+  h.session = 'sess-2'
+  pausePhoto()
+  pausePhoto = null
+  assert.equal((await inFlight3).status, 404, 'must refuse photo when session changed mid-read')
+})
+
+test('a late heartbeat delayed in manifest read cannot issue a key or disturb its successor grant', async t => {
+  const waiters = []
+  let pausedCount = 0
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    wrapReader: base => ({
+      readPhoto: id => base.readPhoto(id),
+      async readManifest() {
+        const manifest = await base.readManifest()
+        if (waiters.length) {
+          const gate = waiters.shift()
+          pausedCount++
+          await gate
+        }
+        return manifest
+      }
+    })
+  })
+  const waitFor = async pred => {
+    const end = Date.now() + 2000
+    while (!pred()) { assert(Date.now() < end, 'gate wait timed out'); await new Promise(r => setImmediate(r)) }
+  }
+
+  // Establish session 1 grant.
+  const r1 = await h.event('pulse')
+  assert.equal((await h.photo(r1.key, 0)).status, 200)
+
+  // Start a heartbeat for session 1 that stalls in readManifest.
+  let releaseLate
+  waiters.push(new Promise(resolve => { releaseLate = resolve }))
+  const latePulse = h.event('pulse', r1.key)
+  await waitFor(() => pausedCount === 1)
+
+  // Session 2 replaces session 1 and gets its own grant.
+  h.session = 'sess-2'
+  const r2 = await h.event('pulse')
+  assert.match(r2.key, /^[0-9a-f]{32}$/)
+  assert.notEqual(r2.key, r1.key)
+  assert.equal((await h.photo(r2.key, 1)).status, 200)
+
+  // Now session 1's late heartbeat finishes reading the manifest.
+  releaseLate()
+  const lateResult = await latePulse
+  assert.equal(lateResult.key, undefined, 'late heartbeat from retired session receives no key')
+  assert.equal((await h.photo(r2.key, 1)).status, 200, 'successor grant stays intact')
+  assert.deepEqual((await h.readNow()).photos, [ID2], 'successor now.json stays intact')
+
+  // Same session: overlapping slower heartbeat with stale manifest cannot overwrite newer heartbeat grant.
+  let releaseStale
+  waiters.push(new Promise(resolve => { releaseStale = resolve }))
+  const stalePulse = h.event('pulse', r2.key)
+  await waitFor(() => pausedCount === 2)
+
+  h.fx.publish([ID3])
+  const freshPulse = await h.event('pulse', r2.key)
+  assert.notEqual(freshPulse.key, r2.key)
+  assert.equal(freshPulse.count, '1')
+
+  releaseStale()
+  const staleRes = await stalePulse
+  assert.equal(staleRes.key, undefined, 'stale overlapping heartbeat gets no key')
+  assert.equal((await h.photo(freshPulse.key, 0)).status, 200, 'newer manifest grant stays intact')
+})
+
+test('old request finishing after a successor grant is installed cannot revoke the successor (rejected, simulated, error, choice)', async t => {
+  const gates = []
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    onSubmit: async packet => {
+      if (gates.length) {
+        const next = gates.shift()
+        return await next(packet)
+      }
+      return { state: 'active', challenge: 'next' }
+    }
+  })
+
+  for (const [label, outcome] of [
+    ['rejected heartbeat', () => null],
+    ['simulated reply', () => ({ state: 'simulated' })],
+    ['handler error', () => { throw new Error('synthetic failure') }],
+    ['late choice', () => ({ state: 'nativeChoice' })]
+  ]) {
+    h.session = 'old-' + label
+    const oldPulse = await h.event('pulse')
+    assert.match(oldPulse.key, /^[0-9a-f]{32}$/)
+
+    let releaseOld
+    gates.push(() => new Promise((resolve, reject) => {
+      releaseOld = () => {
+        try { resolve(outcome()) } catch (err) { reject(err) }
+      }
+    }))
+    const inFlightOld = h.event(label === 'late choice' ? 'YouTube' : 'pulse', oldPulse.key)
+    await new Promise(resolve => setImmediate(resolve))
+
+    // Successor session installs its own grant while the old request is awaiting trial.submit.
+    h.session = 'new-' + label
+    const successor = await h.event('pulse')
+    assert.match(successor.key, /^[0-9a-f]{32}$/)
+    assert.notEqual(successor.key, oldPulse.key)
+    assert.equal((await h.photo(successor.key, 0)).status, 200)
+
+    // Old request finishes with rejection / simulated / error / choice -> must NOT retire successor grant!
+    releaseOld()
+    await inFlightOld
+    assert.equal((await h.photo(successor.key, 0)).status, 200, `${label} must not revoke successor grant`)
+    assert.deepEqual((await h.readNow()).photos, [ID1], `${label} must not clear successor status`)
+  }
+})
+
+test('a photo request that finishes after a successor grant exists cannot revoke it', async t => {
+  let gate = null
+  const pause = () => gate ? gate() : undefined
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    wrapReader: base => ({
+      async readManifest() { const value = await base.readManifest(); await pause(); return value },
+      async readPhoto(id) { const value = await base.readPhoto(id); return value }
+    })
+  })
+  // The first pause holds the read before the photo bytes, the second the recheck after them.
+  for (const pausedRead of [1, 2]) {
+    h.session = 'old-' + pausedRead
+    const old = await h.event('pulse')
+    let reads = 0, release
+    gate = () => ++reads === pausedRead ? new Promise(resolve => { release = resolve }) : undefined
+    const late = h.photo(old.key, 0)
+    const end = Date.now() + 3000
+    while (!release) { assert(Date.now() < end); await new Promise(resolve => setImmediate(resolve)) }
+    gate = null
+    h.session = 'new-' + pausedRead
+    const successor = await h.event('pulse')
+    assert.notEqual(successor.key, old.key)
+    release()
+    assert.equal((await late).status, 404, 'the old session gets no photo')
+    assert.equal((await h.photo(successor.key, 0)).status, 200, `read ${pausedRead} must not revoke the successor`)
+  }
+})
+
+test('stalled manifest and photo reads time out without piling up, ignore late results, and Enter still dispatches a choice', async t => {
+  // 1. Reader-level timeout (2s default for manifest) and anti-pileup with fake scheduler.
+  const fx = createPublishedFixture({ photos: [ID1, ID2] })
+  t.after(() => fx.cleanup())
+  const scheduled = []
+  let seq = 0
+  const fakeSchedule = (fn, ms) => {
+    const entry = { id: ++seq, fn, ms, cancelled: false }
+    scheduled.push(entry)
+    return entry
+  }
+  const fakeCancel = entry => { if (entry) entry.cancelled = true }
+  let openManifestCalls = 0, releaseStuckManifest = null
+  let openPhotoCalls = 0, releaseStuckPhoto = null
+  const stallFs = {
+    ...fsPromises,
+    open(path, flags) {
+      if (path === fx.manifestPath) {
+        openManifestCalls++
+        if (openManifestCalls === 1) return new Promise(resolve => { releaseStuckManifest = () => resolve(fsPromises.open(path, flags)) })
+      }
+      if (path === join(fx.photosDir, ID1 + '.jpg')) {
+        openPhotoCalls++
+        if (openPhotoCalls === 1) return new Promise(resolve => { releaseStuckPhoto = () => resolve(fsPromises.open(path, flags)) })
+      }
+      return fsPromises.open(path, flags)
+    }
+  }
+  const reader = createPublishedReader({
+    dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid,
+    fs: stallFs, schedule: fakeSchedule, cancel: fakeCancel
+  })
+
+  const waitCond = async pred => {
+    const end = Date.now() + 2000
+    while (!pred()) { assert(Date.now() < end, 'stall wait timed out'); await new Promise(r => setImmediate(r)) }
+  }
+  const stalledManifest = reader.readManifest()
+  await waitCond(() => releaseStuckManifest !== null)
+  assert.equal(scheduled.length, 1)
+  assert.equal(scheduled[0].ms, MANIFEST_READ_TIMEOUT, 'manifest timeout defaults to 2000ms')
+  // Fire 2s timeout.
+  scheduled[0].fn()
+  assert.equal(await stalledManifest, null, 'stalled manifest resolves null on timeout')
+  // Subsequent reads while stuck must not pile up more fs.open calls!
+  assert.equal(await reader.readManifest(), null)
+  assert.equal(await reader.readManifest(), null)
+  assert.equal(openManifestCalls, 1, 'stuck manifest read did not pile up more reads')
+  // Release late read -> late result is ignored, then the next read succeeds.
+  releaseStuckManifest()
+  const recovers = async read => {
+    const end = Date.now() + 3000
+    for (;;) {
+      const value = await read()
+      if (value) return value
+      assert(Date.now() < end, 'reads did not resume')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+  const recovered = await recovers(() => reader.readManifest())
+  assert.equal(recovered.setId, fx.setId)
+  assert.equal(openManifestCalls, 2, 'recovery reads the file again, never the timed-out result')
+
+  // Stalled photo read times out and does not pile up.
+  const beforePhotoTimers = scheduled.length
+  const stalledPhoto = reader.readPhoto(ID1)
+  await waitCond(() => releaseStuckPhoto !== null)
+  assert.equal(scheduled.length, beforePhotoTimers + 1)
+  scheduled.at(-1).fn()
+  assert.equal(await stalledPhoto, null, 'stalled photo resolves null on timeout')
+  assert.equal(await reader.readPhoto(ID1), null)
+  assert.equal(openPhotoCalls, 1, 'stuck photo read did not pile up more reads')
+  releaseStuckPhoto()
+  assert.ok(Buffer.isBuffer(await recovers(() => reader.readPhoto(ID1))), 'photo reads resume once stuck read clears')
+  assert.equal(openPhotoCalls, 2, 'recovery reads the photo again')
+
+  // 2. Host + page integration: stalled manifest times out at 2s, heartbeat returns valid active reply
+  //    with count 0 and no key, no pileup on subsequent heartbeats, late result ignored, Enter dispatches a choice!
+  const hostTimers = []
+  let hostTimerSeq = 0
+  const hostSchedule = (fn, ms) => {
+    const entry = { id: ++hostTimerSeq, fn, ms, cancelled: false }
+    hostTimers.push(entry)
+    return entry
+  }
+  const hostCancel = entry => { if (entry) entry.cancelled = true }
+  let manifestCalls = 0, stallManifest = false, releaseLateManifest = null
+  const dispatched = []
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    schedule: hostSchedule,
+    cancel: hostCancel,
+    onSubmit: async packet => {
+      if (packet[0] === 'YouTube') {
+        dispatched.push(packet[0])
+        return { state: 'simulated' }
+      }
+      return { state: 'active', challenge: 'next-' + manifestCalls }
+    },
+    wrapReader: base => ({
+      readPhoto: id => base.readPhoto(id),
+      async readManifest() {
+        manifestCalls++
+        if (stallManifest) {
+          const m = await base.readManifest()
+          await new Promise(resolve => { releaseLateManifest = resolve })
+          return m
+        }
+        return base.readManifest()
+      }
+    })
+  })
+
+  // Establish initial photos grant.
+  const r1 = await h.event('pulse')
+  assert.match(r1.key, /^[0-9a-f]{32}$/)
+  assert.equal(r1.count, '2')
+
+  // Now stall manifest reads!
+  stallManifest = true
+  const callsBeforeStall = manifestCalls
+  const hb1 = h.event('pulse', r1.key)
+  await waitCond(() => releaseLateManifest !== null)
+  const activeTimeout = hostTimers.find(tm => !tm.cancelled && tm.ms === MANIFEST_READ_TIMEOUT)
+  assert.ok(activeTimeout, 'host arms a 2s manifest read timeout')
+  activeTimeout.fn()
+  const res1 = await hb1
+  assert.equal(res1.status, 200, 'heartbeat still returns valid 200 on manifest timeout')
+  assert.equal(JSON.parse(res1.body).state, 'active')
+  assert.equal(res1.key, undefined, 'no key on manifest timeout')
+  assert.equal(res1.count, '0', 'count 0 on manifest timeout')
+  assert.equal((await h.photo(r1.key, 0)).status, 404, 'old photo key retired on timeout')
+
+  // Three more heartbeats while still stuck must NOT pile up more readManifest calls!
+  for (let i = 0; i < 3; i++) {
+    const r = await h.event('pulse')
+    assert.equal(r.status, 200)
+    assert.equal(JSON.parse(r.body).state, 'active')
+    assert.equal(r.key, undefined)
+    assert.equal(r.count, '0')
+  }
+  assert.equal(manifestCalls, callsBeforeStall + 1, 'stuck manifest read never piles up more reads')
+
+  // Late manifest resolves -> ignored (does not reinstate key).
+  releaseLateManifest()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await h.photo(r1.key, 0)).status, 404, 'late manifest result is ignored')
+
+  // Verify with real served grid page (vmGrid) that stalled manifest clears photos while Enter dispatches a choice!
+  stallManifest = true
+  let releasePageStall = null
+  const pageTimers = []
+  const hPage = hostHarness(t, {
+    photos: [ID1, ID2],
+    schedule: (fn, ms) => { const e = { fn, ms, cancelled: false }; pageTimers.push(e); return e },
+    cancel: e => { if (e) e.cancelled = true },
+    onSubmit: async packet => {
+      if (packet[0] === 'focus') return { state: 'comparing', challenge: 'c1' }
+      if (packet[0] === 'YouTube') {
+        dispatched.push('page-YouTube')
+        return { state: 'simulated' }
+      }
+      return { state: 'active', challenge: 'c-' + Date.now() + '-' + Math.random() }
+    },
+    wrapReader: base => ({
+      readPhoto: id => base.readPhoto(id),
+      async readManifest() {
+        await new Promise(resolve => { releasePageStall = resolve })
+        return base.readManifest()
+      }
+    })
+  })
+  let pageTime = 0
+  const pageHttp = async (path, { method = 'POST', body = null, photoKey } = {}) => {
+    const r = method === 'GET' ? await hPage.get(path) : await hPage.post(path, body, photoKey)
+    return { code: r.status, data: r.body, headers: r.headers }
+  }
+  const f = {
+    origin: 'https://tv.example.test:8754',
+    http: pageHttp,
+    now: () => pageTime,
+    elapse(ms) { pageTime += ms }
+  }
+  const page = await vmGrid(f)
+  const waitPage = async pred => {
+    const end = Date.now() + 3000
+    while (!pred()) { assert(Date.now() < end, 'page timed out'); await new Promise(r => setImmediate(r)) }
+  }
+  await waitPage(() => page.comparing)
+  page.advance(500) // triggers first active pulse -> stalls in readManifest
+  await waitPage(() => releasePageStall !== null)
+  const pendingTimer = pageTimers.find(tm => !tm.cancelled && tm.ms === MANIFEST_READ_TIMEOUT)
+  assert.ok(pendingTimer)
+  pendingTimer.fn()
+  await waitPage(() => page.replies.length >= 3)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photos'], undefined)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photo-count'], '0')
+  // Press ArrowRight and Enter while manifest is stuck -> choice MUST dispatch!
+  page.press('ArrowRight')
+  assert.equal(page.focused, 'YouTube')
+  page.press('Enter')
+  await waitPage(() => dispatched.includes('page-YouTube'))
+  assert.match(page.status, /YouTube choice verified/)
+  releasePageStall()
+})
+
+// --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
+
+function browserHarness({ rotate = 8000, decode = null, onEvent = null, published = true } = {}) {
+  const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
+  const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
+  const origin = 'https://tv.example.test:8754'
+  const id = 'syn-session'
+  const handlers = {}, timers = new Map(), layers = [], images = [], events = []
+  let mono = 0, wall = 1700000000000, timerClock = 0, seq = 0, challenge = 'c0', pubKey = null, errors = []
+
+  const backdropHost = {
+    appendChild(node) { node.parentNode = backdropHost; layers.push(node) },
+    removeChild(node) { const i = layers.indexOf(node); if (i >= 0) layers.splice(i, 1); node.parentNode = null },
+    replaceChild(node, old) { const i = layers.indexOf(old); if (i >= 0) layers[i] = node; node.parentNode = backdropHost }
+  }
+  const rootAttrs = published ? { 'data-published-photos': 'true' } : {}
+  const elements = {
+    clock: {}, status: {}, check: {}, focused: {},
+    'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
+    backdrop: backdropHost
+  }
+  const on = (name, fn, capture) => {
+    const list = handlers[name] ||= []
+    if (capture) list.unshift(fn)
+    else list.push(fn)
+  }
+  const buttons = names.map(name => ({
+    textContent: name,
+    setAttribute(k, v) { this[k] = v },
+    addEventListener(k, fn) { this[k + 'Listener'] = fn },
+    focus() { document.activeElement = this; this.onfocus(); this.focusListener?.() }
+  }))
+  const document = {
+    hidden: false, body: { className: '' },
+    addEventListener: on,
+    getElementById: name => elements[name],
+    querySelector: sel => sel === 'main' ? elements['proof-trial'] : null,
+    querySelectorAll: sel => sel === 'nav button' ? buttons : [],
+    createElement: tag => ({ tag, children: [], style: {}, appendChild(c) { this.children.push(c); c.parentNode = this }, getContext: () => ({ drawImage() {} }) })
+  }
+  class FakeImage {
+    constructor() {
+      this.style = {}
+      this.className = ''
+      if (decode) this.decode = () => decode(this)
+      images.push(this)
+    }
+    removeAttribute(name) { delete this[name] }
+  }
+  let responsePlan = () => ({ key: 'a'.repeat(32), count: 3 })
+  async function fetch(path, options) {
+    try {
+      const body = JSON.parse(options.body)
+      if (path === '/begin') {
+        return { ok: true, headers: { get: () => null }, json: async () => ({ id, challenge, tiles }) }
+      }
+      const [event, pub] = body
+      if (event === 'focus') pubKey = pub
+      events.push(event)
+      challenge = 'c' + events.length
+      if (names.includes(event)) {
+        return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'simulated' }) }
+      }
+      if (event === 'focus') {
+        return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'comparing', challenge }) }
+      }
+      const plan = onEvent ? await onEvent(event, options.headers['X-Hafa-Photos'] ?? null) : responsePlan(event)
+      if (plan.rawReply !== undefined) {
+        return {
+          ok: true,
+          headers: { get: n => n === 'X-Hafa-Photos' ? (plan.key ?? null) : n === 'X-Hafa-Photo-Count' ? (plan.count ?? null) : null },
+          json: async () => plan.rawReply
+        }
+      }
+      return {
+        ok: true,
+        headers: {
+          get: n => n === 'X-Hafa-Photos' ? (plan.key ?? null)
+            : n === 'X-Hafa-Photo-Count' ? (plan.count === undefined ? null : String(plan.count))
+            : null
+        },
+        json: async () => ({ state: 'active', challenge })
+      }
+    } catch (e) { errors.push(e); throw e }
+  }
+  const win = {
+    isSecureContext: true, crypto: webcrypto, addEventListener: on,
+    hafaPhotoTiming: { rotate },
+    matchMedia: () => ({ matches: false })
+  }
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [wall])) }
+    static now() { return wall }
+  }
+  const ctx = {
+    window: win, document, Image: FakeImage, location: { origin }, Date: FakeDate,
+    btoa, TextEncoder, fetch, performance: { now: () => mono },
+    Math: Object.assign(Object.create(Math), { random: () => 0 }),
+    setTimeout(fn, ms) { timers.set(++seq, { fn, at: timerClock + ms }); return seq },
+    clearTimeout(n) { timers.delete(n) }, setInterval() {}
+  }
+  runInNewContext(homeJs, ctx)
+  runInNewContext(gridJs, ctx)
+
+  function advance(ms, { freezeMono = false, freezeWall = false } = {}) {
+    const end = timerClock + ms
+    for (;;) {
+      const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+      if (!next || next[1].at > end) break
+      timers.delete(next[0])
+      const delta = next[1].at - timerClock
+      timerClock = next[1].at
+      if (!freezeMono) mono += delta
+      if (!freezeWall) wall += delta
+      next[1].fn()
+    }
+    const rem = end - timerClock
+    timerClock = end
+    if (!freezeMono) mono += rem
+    if (!freezeWall) wall += rem
+  }
+  async function until(pred) {
+    const deadline = Date.now() + 3000
+    while (!pred()) {
+      if (errors.length) throw errors[0]
+      assert(Date.now() < deadline, 'browser harness timed out')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+  function emit(type, props = {}) {
+    let stopped = false
+    const ev = { ...props, preventDefault() {}, stopImmediatePropagation() { stopped = true } }
+    for (const fn of handlers[type] || []) { fn(ev); if (stopped) break }
+  }
+  return {
+    window: win, images, layers, events, buttons, document, elements,
+    get time() { return mono },
+    get wall() { return wall },
+    hasTimerAt: at => [...timers.values()].some(tm => tm.at === at),
+    jump(ms) { mono += ms; wall += ms },
+    stepMono(delta) { mono += delta },
+    stepWall(delta) { wall += delta },
+    advance,
+    advanceWithFrozenMono(ms) { advance(ms, { freezeMono: true }) },
+    // A sleeping device: timers and performance.now() stop, wall time does not.
+    sleep(ms) { wall += ms },
+    until, emit,
+    setPlan(fn) { responsePlan = fn },
+    shown: () => layers.filter(n => n.className === 'on'),
+    press(key) { emit('keydown', { key }); emit('keyup', { key }) },
+    async heartbeat(ms = 2000) {
+      advance(ms)
+      await until(() => [...timers.values()].some(tm => tm.at === timerClock + 2000))
+    },
+    async activate() {
+      await until(() => events.includes('focus') && [...timers.values()].some(tm => tm.at === 500))
+      advance(500)
+      await until(() => elements.check.textContent?.includes('Test only') &&
+        [...timers.values()].some(tm => tm.at === timerClock + 2000))
+    }
+  }
+}
+
+test('page enforces 8s photo lease from heartbeat send time: late reply, hanging heartbeat, and Enter dispatches a choice', async () => {
+  const K1 = '1'.repeat(32)
+  const K2 = '2'.repeat(32)
+  let mode = 'normal', releaseHang = null, releaseLate = null
+  const b = browserHarness({
+    onEvent: async () => {
+      if (mode === 'delay-5s') {
+        await new Promise(resolve => { releaseLate = resolve })
+        return { key: K1, count: 2 }
+      }
+      if (mode === 'hang') {
+        await new Promise(resolve => { releaseHang = resolve })
+        return { key: K2, count: 2 }
+      }
+      return { key: mode === 'k2' ? K2 : K1, count: 2 }
+    }
+  })
+
+  // 1. Reply delayed 5s from send time keeps photos only until sendTime + 8000 (3s after arrival), not arrival + 8000.
+  mode = 'delay-5s'
+  await b.until(() => b.events.includes('focus') && b.hasTimerAt(500))
+  b.advance(500) // sends first pulse at t=500 -> lease ends at t=8500
+  await b.until(() => releaseLate !== null)
+  b.advance(5000) // t=5500
+  mode = 'hang'
+  releaseLate()
+  releaseLate = null
+  await b.until(() => b.images.length === 1 && b.hasTimerAt(7500))
+  b.images[0].onload()
+  assert.equal(b.shown().length, 1, 'photo shows while inside lease')
+
+  // Next heartbeat fires at t=7500 (5500 + 2000) and hangs!
+  b.advance(2000) // t=7500
+  await b.until(() => releaseHang !== null)
+  assert.equal(b.shown().length, 1, 'photo still shown at t=7500')
+
+  // At t=8499 (just before sendTime 500 + 8000 = 8500): still visible.
+  b.advance(999) // t=8499
+  assert.equal(b.shown().length, 1)
+
+  // At t=8500 (8s from send time of last valid reply): photos CLEAR, while launcher watchdog (5500 + 9000 = 14500) is still alive!
+  b.advance(1) // t=8500
+  assert.equal(b.layers.length, 0, 'photos cleared at 8s from heartbeat send time')
+  assert.equal(b.shown().length, 0)
+
+  // Tiles remain usable after photo lease lapse: move AND dispatch choice on Enter!
+  b.press('ArrowRight')
+  assert.equal(b.document.activeElement, b.buttons[1], 'tiles stay usable after photos clear')
+  b.press('Enter')
+  // In-flight heartbeat owns the current challenge; releasing it sends the queued choice!
+  releaseHang()
+  releaseHang = null
+  await b.until(() => b.events.includes('YouTube') && b.elements.status.textContent?.includes('YouTube choice verified'))
+
+  // 2. Reply arriving 8.1s after send time (before 9s launcher watchdog) is refused for photos before reaching backdrop,
+  //    and tiles still dispatch a choice!
+  let mode2 = 'delay-8.1s', releaseLate2 = null
+  const b2 = browserHarness({
+    onEvent: async () => {
+      if (mode2 === 'delay-8.1s') {
+        await new Promise(resolve => { releaseLate2 = resolve })
+        return { key: K1, count: 3 }
+      }
+      return { key: K2, count: 2 }
+    }
+  })
+  await b2.until(() => b2.events.includes('focus') && b2.hasTimerAt(500))
+  b2.advance(500) // focus reply was at t=0, pulse sent at t=500 -> lease ends at t=8500, watchdog at 9000
+  await b2.until(() => releaseLate2 !== null)
+  b2.advance(8100) // t=8600 (> 8500 lease end, < 9000 contact+9000 watchdog!)
+  releaseLate2()
+  releaseLate2 = null
+  await b2.until(() => b2.elements.check.textContent?.includes('Test only') && b2.hasTimerAt(10600))
+  assert.equal(b2.images.length, 0, 'expired reply refused before reaching backdrop')
+  assert.equal(b2.layers.length, 0)
+  // Next timely heartbeat restores photos, then Enter dispatches a choice!
+  mode2 = 'normal'
+  b2.advance(2000)
+  await b2.until(() => b2.images.length === 1)
+  assert.ok(b2.images[0].src.startsWith('/photos/' + K2 + '/'))
+  b2.press('ArrowRight')
+  b2.press('Enter')
+  await b2.until(() => b2.events.includes('YouTube') && b2.elements.status.textContent?.includes('YouTube choice verified'))
+})
+
+test('paused performance.now(), backwards clocks, hidden/suspended/resume events clear photos and restore on next heartbeat', async () => {
+  const K1 = '1'.repeat(32)
+  const K2 = '2'.repeat(32)
+
+  // 1. Frozen performance.now() while wall clock advances -> lease MUST expire at 8s wall time (no infinite rearming!).
+  let hang = false
+  const b1 = browserHarness({
+    onEvent: async () => hang ? new Promise(() => {}) : { key: K1, count: 2 }
+  })
+  await b1.activate()
+  b1.images[0].onload()
+  assert.equal(b1.shown().length, 1)
+  hang = true
+  b1.advanceWithFrozenMono(7999)
+  assert.equal(b1.shown().length, 1, 'still shown just before 8s wall time')
+  b1.advanceWithFrozenMono(1)
+  assert.equal(b1.layers.length, 0, 'cleared at 8s wall time even with performance.now() frozen')
+  assert.equal(b1.shown().length, 0)
+
+  // 1b. The device sleeps and wakes with no hidden, freeze or resume event.
+  let asleep = false
+  const b1b = browserHarness({
+    onEvent: async () => asleep ? new Promise(() => {}) : { key: K1, count: 2 }
+  })
+  await b1b.activate()
+  b1b.images[0].onload()
+  assert.equal(b1b.shown().length, 1)
+  asleep = true
+  b1b.sleep(60000)
+  b1b.advance(250)
+  assert.equal(b1b.layers.length, 0, 'cleared within 250 ms of waking')
+
+  // 2. Wall clock going backwards OR performance.now() going backwards clears photos immediately.
+  for (const which of ['wall', 'mono']) {
+    let plan = { key: K1, count: 2 }
+    const bb = browserHarness({ onEvent: async () => plan })
+    await bb.activate()
+    bb.images[0].onload()
+    bb.images[1].onload()
+    assert.equal(bb.shown().length, 1)
+    // Step back by less than the time since the lease began, well before it ends.
+    bb.advance(1000)
+    assert.equal(bb.shown().length, 1)
+    if (which === 'wall') bb.stepWall(-600)
+    else bb.stepMono(-600)
+    bb.advance(250)
+    assert.equal(bb.layers.length, 0, `backwards ${which} clock clears photos`)
+  }
+
+  // 3. Reply arriving after wall clock stepped backwards since send is refused for photos.
+  let releaseBack = null
+  const bBack = browserHarness({
+    onEvent: async () => {
+      await new Promise(resolve => { releaseBack = resolve })
+      return { key: K1, count: 2 }
+    }
+  })
+  await bBack.until(() => bBack.events.includes('focus') && bBack.hasTimerAt(500))
+  bBack.advance(500)
+  await bBack.until(() => releaseBack !== null)
+  bBack.stepWall(-500)
+  releaseBack()
+  await bBack.until(() => bBack.elements.check.textContent?.includes('Test only'))
+  assert.equal(bBack.images.length, 0, 'reply with backwards wall clock refused')
+
+  // 4. Freeze clears photos immediately; resume + next valid heartbeat brings photos back!
+  let plan4 = { key: K1, count: 2 }
+  const b4 = browserHarness({ onEvent: async () => plan4 })
+  await b4.activate()
+  b4.images[0].onload()
+  assert.equal(b4.shown().length, 1)
+  b4.emit('freeze')
+  assert.equal(b4.layers.length, 0, 'freeze clears photos immediately')
+  assert.equal(b4.images[0].src, undefined)
+  // Next valid heartbeat after resume restores photos!
+  b4.emit('resume')
+  plan4 = { key: K2, count: 2 }
+  await b4.heartbeat(2000)
+  await b4.until(() => b4.images.some(img => img.src && img.src.startsWith('/photos/' + K2 + '/')))
+  b4.images.at(-1).onload()
+  assert.equal(b4.shown().length, 1, 'photos return on next valid heartbeat after freeze')
+
+  // 5. Standalone published home.cjs: visibilitychange (hidden), pagehide, and resume with expired lease clear right away,
+  //    and a subsequent valid heartbeat restores photos!
+  const handlers = {}, timers = new Map(), layers = [], images = []
+  let mono = 1000, wall = 1700000000000, tSeq = 0
+  const host = {
+    appendChild(n) { n.parentNode = host; layers.push(n) },
+    removeChild(n) { const i = layers.indexOf(n); if (i >= 0) layers.splice(i, 1); n.parentNode = null },
+    replaceChild(n, o) { const i = layers.indexOf(o); if (i >= 0) layers[i] = n; n.parentNode = host }
+  }
+  const on = (name, fn) => { (handlers[name] ||= []).push(fn) }
+  const emit = name => { for (const fn of handlers[name] || []) fn({}) }
+  const doc = {
+    hidden: false, body: { className: '' }, addEventListener: on,
+    getElementById: id => id === 'backdrop' ? host : { textContent: '' },
+    querySelector: () => ({ getAttribute: n => n === 'data-published-photos' ? 'true' : null }),
+    querySelectorAll: () => Array.from({ length: 7 }, () => ({ setAttribute() {}, focus() {} })),
+    createElement: () => ({ style: {}, appendChild() {}, getContext: () => ({ drawImage() {} }) })
+  }
+  const win = { isSecureContext: true, crypto: {}, addEventListener: on, matchMedia: () => ({ matches: false }) }
+  class Img { constructor() { this.style = {}; this.className = ''; images.push(this) } removeAttribute(n) { delete this[n] } }
+  class D extends Date { constructor(...a) { super(...(a.length ? a : [wall])) } static now() { return wall } }
+  runInNewContext(homeJs, {
+    window: win, document: doc, Image: Img, Date: D, performance: { now: () => mono },
+    Math: Object.assign(Object.create(Math), { random: () => 0 }),
+    setTimeout(fn, ms) { timers.set(++tSeq, { fn, ms }); return tSeq },
+    clearTimeout(id) { timers.delete(id) }, setInterval() {}
+  })
+  const grantLease = () => ({ monoFrom: mono, monoUntil: mono + 8000, wallFrom: wall, wallUntil: wall + 8000 })
+
+  const shownCount = () => layers.filter(n => n.className === 'on').length
+  win.hafaBackdrop.key(K1, 2, grantLease())
+  images.at(-1).onload()
+  assert.equal(shownCount(), 1)
+  // Hidden clears right away.
+  doc.hidden = true
+  emit('visibilitychange')
+  assert.equal(layers.length, 0, 'visibilitychange hidden clears photos immediately in published mode')
+  // Visible + next valid heartbeat restores photos.
+  doc.hidden = false
+  emit('visibilitychange')
+  win.hafaBackdrop.key(K1, 2, grantLease())
+  images.at(-1).onload()
+  assert.equal(shownCount(), 1, 'next valid heartbeat restores photos after visibilitychange')
+  // pagehide clears right away.
+  emit('pagehide')
+  assert.equal(layers.length, 0, 'pagehide clears photos immediately in published mode')
+  // Next valid heartbeat restores photos.
+  win.hafaBackdrop.key(K2, 2, grantLease())
+  images.at(-1).onload()
+  assert.equal(shownCount(), 1)
+  // Resume with expired lease (clock jumped past 8s without timer firing) clears right away!
+  wall += 9000
+  emit('resume')
+  assert.equal(layers.length, 0, 'resume with expired lease clears photos immediately')
+  // Next valid heartbeat brings photos back!
+  win.hafaBackdrop.key(K2, 2, grantLease())
+  images.at(-1).onload()
+  assert.equal(shownCount(), 1, 'next valid heartbeat restores photos after expired resume')
+})
+
+test('without publishedDir legacy timing is unchanged: 5-second heartbeat delay keeps photos past 8s from send time', async t => {
+  // Host without published does NOT set data-published-photos.
+  const legacyServe = gridHandler('tv.example.test:8754', '192.0.2.10', {
+    live: () => 's1', begin: () => ({ id: 'syn', challenge: 'c' }), submit: async () => ({ state: 'active', challenge: 'n' }),
+    comparison: () => 'abcdabcdabcd'
+  }, () => {}, { photos: { assets: new Map([['/photos/0', ['image/jpeg', syntheticJpeg('legacy')]]]) } })
+  let legacyHtml
+  await legacyServe(
+    { url: '/', method: 'GET', headers: { host: 'tv.example.test:8754' }, socket: { encrypted: true, remoteAddress: '192.0.2.10' } },
+    { setHeader() {}, writeHead() {}, end(d) { legacyHtml = d } }
+  )
+  assert.doesNotMatch(legacyHtml, /data-published-photos/)
+  assert.match(legacyHtml, /data-photos="1"/)
+
+  // Page without data-published-photos keeps photos across a 5-second heartbeat delay (past 8s from send time!).
+  const K1 = '1'.repeat(32)
+  let releaseDelay = null
+  const b = browserHarness({
+    published: false,
+    onEvent: async () => {
+      await new Promise(resolve => { releaseDelay = resolve })
+      return { key: K1, count: 2 }
+    }
+  })
+  await b.until(() => b.events.includes('focus') && b.hasTimerAt(500))
+  b.advance(500) // sends first pulse at t=500
+  await b.until(() => releaseDelay !== null)
+  b.advance(5000) // 5s heartbeat delay -> arrives at t=5500
+  releaseDelay()
+  releaseDelay = null
+  await b.until(() => b.images.length === 1 && b.hasTimerAt(7500))
+  b.images[0].onload()
+  assert.equal(b.shown().length, 1)
+
+  // Next heartbeat fires at t=7500 and is ALSO delayed 5s (arrives at t=12500, within 9s watchdog of contact=5500).
+  b.advance(2000) // t=7500
+  await b.until(() => releaseDelay !== null)
+  // At t=8500 (8s after first heartbeat send time 500!): published mode would clear here, legacy mode MUST keep photos!
+  b.advance(1000) // t=8500
+  assert.equal(b.shown().length, 1, 'legacy mode keeps photos past 8s from send time')
+  b.advance(4000) // t=12500 (5s delay on heartbeat 2)
+  releaseDelay()
+  releaseDelay = null
+  await b.until(() => b.hasTimerAt(14500))
+  assert.equal(b.shown().length, 1, 'legacy mode keeps photos uninterrupted across 5s heartbeat delays')
+})
+
+test('page checks deadline and key on decode, handles hiding during fade/preload, 5s & 60s speeds, and zero/restored counts', async () => {
+  const K1 = '1'.repeat(32), K2 = '2'.repeat(32), K3 = '3'.repeat(32)
+
+  // 1. Decode finishing after lease ended (even if clock jumped without timer firing) or after key changed.
+  const decoders = []
+  let plan = { key: K1, count: 3 }
+  const b1 = browserHarness({
+    decode: () => new Promise(resolve => decoders.push(resolve)),
+    onEvent: async () => plan
+  })
+  await b1.activate()
+  assert.equal(b1.images.length, 1)
+  b1.images[0].onload()
+  // Key changes while image 0 is decoding -> old decode resolves and must not show.
+  plan = { key: K2, count: 2 }
+  b1.advance(2000)
+  await b1.until(() => b1.images.length === 2)
+  decoders.shift()()
+  await Promise.resolve()
+  assert.equal(b1.shown().length, 0, 'decode for retired key never shows')
+
+  // Image 1 (under K2) starts decoding; clock jumps past lease (without firing leaseTimer) -> decode resolves and must not show!
+  b1.images[1].onload()
+  b1.jump(8500)
+  decoders.shift()()
+  await Promise.resolve()
+  assert.equal(b1.shown().length, 0, 'decode finishing past lease never shows')
+  assert.equal(b1.layers.length, 0)
+
+  // 2. Hiding during a fade AND during a preload drops retiring, front, and next immediately.
+  plan = { key: K1, count: 3 }
+  const b2 = browserHarness({ rotate: 5000, onEvent: async () => plan })
+  await b2.activate()
+  b2.images[0].onload()
+  b2.images[1].onload()
+  await b2.heartbeat(2000) // t=2500
+  await b2.heartbeat(2000) // t=4500
+  b2.advance(1000) // t=5500 -> fade in progress (5500..6700)
+  assert.equal(b2.layers.length, 2, 'fade in progress: front and retiring in DOM')
+  assert.equal(b2.shown()[0], b2.images[1], 'photo 1 is fading in')
+  // Hide RIGHT IN THE MIDDLE OF THE FADE at t=6500 (200ms before fade cleanup at t=6700)!
+  plan = { key: K2, count: 1 }
+  await b2.heartbeat(1000) // t=6500
+  await b2.until(() => b2.images.some(img => img.src && img.src.startsWith('/photos/' + K2 + '/')))
+  assert.equal(b2.images[0].src, undefined, 'retiring photo cleared mid-fade')
+  assert.equal(b2.images[1].src, undefined, 'front photo cleared mid-fade')
+  // Also hide during preload of K2's photo -> count drops to 0 (last photo removed)!
+  plan = { key: K3, count: 0 }
+  await b2.heartbeat(2000)
+  await b2.until(() => b2.layers.length === 0)
+  assert.ok(b2.images.every(img => !img.src), 'preloaded photo cleared when count hits 0')
+  // Adding photos back restores backdrop without restart!
+  plan = { key: '4'.repeat(32), count: 2 }
+  await b2.heartbeat(2000)
+  await b2.until(() => b2.images.some(img => img.src && img.src.startsWith('/photos/' + '4'.repeat(32) + '/')))
+  b2.images.at(-1).onload()
+  assert.equal(b2.shown().length, 1)
+  // Drop back to 0 photos and verify tiles dispatch a choice on Enter!
+  plan = { key: K3, count: 0 }
+  await b2.heartbeat(2000)
+  await b2.until(() => b2.layers.length === 0)
+  b2.press('ArrowRight')
+  assert.equal(b2.document.activeElement, b2.buttons[1])
+  b2.press('Enter')
+  await b2.until(() => b2.events.includes('YouTube') && b2.elements.status.textContent?.includes('YouTube choice verified'))
+
+  // 3. Slideshow speeds of 5s and 60s per photo: removed photo leaves within 10s (both via heartbeat and via lease expiry).
+  for (const rotate of [5000, 60000]) {
+    let hang = false
+    let speedPlan = { key: K1, count: 2 }
+    const bs = browserHarness({
+      rotate,
+      onEvent: async () => hang ? new Promise(() => {}) : speedPlan
+    })
+    await bs.activate()
+    bs.images[0].onload()
+    bs.images[1].onload()
+    assert.equal(bs.shown().length, 1)
+    // Normal heartbeat removes it in <= 2s (well under 10s).
+    speedPlan = { key: K2, count: 1 }
+    await bs.heartbeat(2000)
+    await bs.until(() => bs.images.some(img => img.src && img.src.startsWith('/photos/' + K2 + '/')))
+    assert.equal(bs.images[0].src, undefined, `rotate=${rotate}: old photo cleared on key change`)
+    bs.images.at(-1).onload()
+    assert.equal(bs.shown().length, 1)
+    // Even if heartbeats hang completely, lease clears within 8s (never waiting 60s!).
+    hang = true
+    bs.advance(8000)
+    assert.equal(bs.layers.length, 0, `rotate=${rotate}: cleared by 8s lease even when heartbeat hangs`)
+  }
+
+  // 4. Malformed reply body never applies X-Hafa-Photos headers.
+  const bBad = browserHarness({
+    onEvent: async () => ({ key: K1, count: 3, rawReply: { state: 'active' } }) // missing challenge
+  })
+  await bBad.until(() => bBad.events.includes('focus') && bBad.hasTimerAt(500))
+  bBad.advance(500)
+  await bBad.until(() => bBad.elements.status.textContent?.includes('unconfirmed'))
+  assert.equal(bBad.images.length, 0, 'invalid heartbeat body must not grant photos')
+})
+
+test('home.cjs and grid.cjs keep ES5 style for the older TV browser', () => {
+  for (const [name, source] of [['home.cjs', homeJs], ['grid.cjs', gridJs]]) {
+    const code = source.replace(/\/\/[^\n]*/g, '')
+    assert.doesNotMatch(code, /\b(?:const|let|class)\b/, name + ' must stay ES5')
+    assert.doesNotMatch(code, /=>|`/, name + ' must not use arrows or template literals')
+  }
+})
+
+// --- 6. Supervised Mac app packaging + favorites-operator.mjs integration tests ---
+
+test('supervised Mac Favorites bundle imports favorites-operator.mjs without published.mjs', async t => {
+  const script = readFileSync(new URL('./MacPairing/build-operator.sh', import.meta.url), 'utf8')
+  const baseMatch = script.match(/resources=\(([\s\S]*?)\)/)
+  const favMatch = script.match(/elif \[\[ \$favorites == true \]\]; then\s+resources\+=\(([\s\S]*?)\)/)
+  assert.ok(baseMatch && favMatch, 'build-operator.sh defines base and favorites resource lists')
+  const resources = [
+    ...baseMatch[1].trim().split(/\s+/),
+    ...favMatch[1].trim().split(/\s+/)
+  ]
+  assert.ok(resources.includes('favorites-operator.mjs'))
+  assert.equal(resources.includes('published.mjs'), false, 'Favorites bundle does not ship published.mjs')
+  assert.equal(resources.includes('published-manifest.mjs'), false, 'Favorites bundle does not ship published-manifest.mjs')
+
+  const staged = tempDir(t)
+  for (const name of resources) {
+    copyFileSync(new URL('./' + name, import.meta.url), join(staged, name))
+  }
+  const mod = await import(pathToFileURL(join(staged, 'favorites-operator.mjs')).href)
+  assert.equal(typeof mod.favoritesOperator, 'function')
+  assert.equal(typeof mod.favoritesSettings, 'function')
+})
+
+test('unattended favorites-operator with publishedDir ignores legacy photosDir, updates live, writes/clears now.json, and dispatches choices', async t => {
+  const dir = tempDir(t)
+  const legacyPhotos = join(dir, 'legacy-photos')
+  mkdirSync(legacyPhotos, { mode: 0o700 })
+  writeFileSync(join(legacyPhotos, 'a000000000000000.jpg'), syntheticJpeg('legacy'), { mode: 0o600 })
+  writeFileSync(join(dir, 'cert.pem'), 'synthetic cert')
+  writeFileSync(join(dir, 'key.pem'), 'synthetic key')
+
+  const fx = createPublishedFixture({ photos: [], withStatus: true })
+  t.after(() => fx.cleanup())
+  // Remove manifest initially so no published set exists yet.
+  rmSync(fx.manifestPath)
+
+  const LOCAL = '10.0.0.10', TV = '10.0.0.20', JELLYFIN = '10.0.0.30', NAME = 'launcher.example.test'
+  const host = NAME + ':8754', origin = 'https://' + host, TV_A = 'a'.repeat(64)
+  const review = {
+    launcherHost: NAME, frontendAddress: LOCAL, serverAddress: JELLYFIN, operatorApproved: true,
+    trustedLan: true, storageReviewed: true, provenanceVerified: true, licenseCompatible: true,
+    browserCompatible: true, tvLayoutVerified: true, approvedVersion: '10.11.6'
+  }
+  const runtime = [{ appId: '17', namespace: 4 }]
+  const services = { YouTube: [{ appId: 'syn-1', namespace: 5 }] }
+
+  const input = new PassThrough(), output = new PassThrough()
+  const lines = [], nativeOps = []
+  let time = 0, tick = null, handler = null, exit = null, pending = '', launched = false
+  output.on('data', chunk => {
+    pending += chunk.toString()
+    let end
+    while ((end = pending.indexOf('\n')) !== -1) {
+      const frame = pending.slice(0, end)
+      pending = pending.slice(end + 1)
+      const body = JSON.parse(frame.slice(1))
+      if (frame[0] === 'O') lines.push(body)
+      else {
+        nativeOps.push(body)
+        if (body.op === 'stop') input.write('N' + JSON.stringify({ op: 'stopped', seq: body.seq, generation: body.generation }) + '\n')
+        else if (body.op === 'current') input.write('N' + JSON.stringify({
+          op: 'currentResult', seq: body.seq, generation: body.generation, status: 'app',
+          appId: launched ? 'syn-1' : '17', namespace: launched ? 5 : 4, ended: false
+        }) + '\n')
+        else if (body.op === 'launch') {
+          launched = true
+          input.write('N' + JSON.stringify({ op: 'launchResult', seq: body.seq, generation: body.generation, status: 'accepted', ended: false }) + '\n')
+        }
+      }
+    }
+  })
+  input.write('N' + JSON.stringify({ op: 'ready', generation: 1, binding: TV_A, firmware: 'syn-fw', runtime, services }) + '\n')
+
+  const makeListener = () => {
+    const srv = new EventEmitter()
+    srv.listening = false
+    srv.listen = (_, __, done) => { srv.listening = true; done() }
+    srv.close = done => { srv.listening = false; done?.() }
+    srv.closeAllConnections = () => {}
+    return srv
+  }
+  const operator = favoritesOperator({
+    env: {
+      LOCAL, TV, NAME, CERT: join(dir, 'cert.pem'), KEY: join(dir, 'key.pem'), HOME: dir,
+      JELLYFIN, JELLYFIN_REVIEW: JSON.stringify(review), TV_BINDING: TV_A,
+      PHOTOS: legacyPhotos,
+      PUBLISHED_PHOTOS: fx.dir,
+      PUBLISHED_UID: String(fx.ownerUid),
+      SHARED_GID: String(fx.groupGid),
+      STATUS_DIR: fx.statusDir
+    },
+    input, output, unattended: true, readTLS: () => ({}), now: () => time, handshakeTimeoutMs: 1000,
+    schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
+    openJournal: binding => supervisedJournal(dir, binding),
+    fetchVersion: () => APPROVED_VERSION,
+    quickConnectEnabled: () => true,
+    createFrontend: makeListener,
+    createLauncher: (_, serve) => { handler = serve; return makeListener() }
+  })
+  operator.done.then(code => { exit = code })
+  t.after(() => { if (exit === null) input.end() })
+
+  const until = async pred => {
+    const end = Date.now() + 3000
+    while (!pred()) { assert(Date.now() < end, 'operator timed out'); await new Promise(r => setImmediate(r)) }
+  }
+  await until(() => lines.length > 0)
+  const send = action => {
+    const count = lines.length
+    input.write('O' + JSON.stringify({ action, revision: lines.at(-1).revision }) + '\n')
+    return until(() => lines.length > count).then(() => lines.at(-1))
+  }
+  const http = async (path, { method = 'POST', body = null, signal, photoKey } = {}) => {
+    const res = new EventEmitter()
+    let code = 200, data
+    const headers = {}
+    res.setHeader = (k, v) => { headers[k.toLowerCase()] = v }
+    res.statusCode = 200
+    res.writeHead = v => { code = res.statusCode = v }
+    res.end = v => { data = v }
+    signal?.addEventListener('abort', () => res.emit('close'), { once: true })
+    await handler({
+      method, url: path, socket: { remoteAddress: TV, encrypted: true },
+      headers: { host, origin, 'content-type': 'application/json', ...(photoKey ? { 'x-hafa-photos': photoKey } : {}) },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) }
+    }, res)
+    return { code, data, headers }
+  }
+
+  assert.equal((await send('start')).state, 'launchPending')
+  assert.equal((await send('launchAccepted')).state, 'waiting')
+  const f = { origin, http, unattended: true, now: () => time, elapse(ms) { time += ms } }
+  const page = await vmGrid(f)
+  await until(() => page.comparing)
+  assert.equal((await send('match')).state, 'matchSaved')
+  const count0 = page.replies.length
+  page.advance(100)
+  await until(() => page.replies.length >= count0 + 2)
+  assert.equal(lines.at(-1).state, 'active')
+
+  // No published manifest yet: legacy photosDir is ignored, no key issued, count is 0.
+  assert.equal(page.replies.at(-1).headers['x-hafa-photos'], undefined)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photo-count'], '0')
+
+  // Publish 2 photos live without restarting the host!
+  fx.publish([ID1, ID2])
+  const count1 = page.replies.length
+  page.advance(2000)
+  await until(() => page.replies.length > count1)
+  const key1 = page.replies.at(-1).headers['x-hafa-photos']
+  assert.match(key1, /^[0-9a-f]{32}$/)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photo-count'], '2')
+
+  const img = await http('/photos/' + key1 + '/0', { method: 'GET' })
+  assert.equal(img.code, 200)
+  const nowPath = join(fx.statusDir, NOW_FILENAME)
+  await until(() => existsSync(nowPath) && parseNowStatus(readFileSync(nowPath))?.photos?.[0] === ID1)
+
+  // Remove the photo live -> old key fails immediately, next heartbeat gets new key and count 1.
+  fx.publish([ID2], { prune: true })
+  assert.equal((await http('/photos/' + key1 + '/0', { method: 'GET' })).code, 404)
+  const count2 = page.replies.length
+  page.advance(2000)
+  await until(() => page.replies.length > count2)
+  const key2 = page.replies.at(-1).headers['x-hafa-photos']
+  assert.notEqual(key2, key1)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photo-count'], '1')
+  assert.equal((await http('/photos/' + key2 + '/0', { method: 'GET' })).code, 200)
+  await until(() => existsSync(nowPath) && parseNowStatus(readFileSync(nowPath))?.photos?.[0] === ID2)
+
+  // Remove manifest again -> count drops to 0, no key, AND pressing Enter still dispatches a tile choice!
+  rmSync(fx.manifestPath)
+  const count3 = page.replies.length
+  page.advance(2000)
+  await until(() => page.replies.length > count3)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photos'], undefined)
+  assert.equal(page.replies.at(-1).headers['x-hafa-photo-count'], '0')
+  page.press('ArrowRight')
+  assert.equal(page.focused, 'YouTube')
+  page.press('Enter')
+  await until(() => nativeOps.some(op => op.op === 'launch' && op.app === 'YouTube'))
+  for (let i = 0; i < 200 && lines.at(-1).state !== 'nativeVerified'; i++) {
+    time += 20
+    tick?.()
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal(lines.at(-1).state, 'nativeVerified')
+
+  // Stopping the operator clears status/now.json cleanly and exits 0.
+  assert.equal((await send('stop')).state, 'ended')
+  await until(() => exit !== null)
+  assert.equal(exit, 0)
+  await until(() => !existsSync(nowPath))
+  assert.ok(tick === null || typeof tick === 'function')
+})

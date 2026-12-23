@@ -326,6 +326,42 @@ test('unattended launcher stays usable past the supervised deadline only with fr
   await until(() => f.exit !== null)
 })
 
+test('an icon that arrives after its key was replaced is requested again', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const http = f.http
+  let key
+  f.http = async (path, options) => {
+    const reply = await http(path, options)
+    if (key && reply.headers['x-hafa-photos']) reply.headers['x-hafa-photos'] = key
+    reply.headers['x-hafa-icons'] = 'youtube'
+    return reply
+  }
+  const page = await activate(f)
+  assert.equal(page.images.length, 1)
+  key = 'b'.repeat(32)
+  const pulse = async () => {
+    const count = page.replies.length
+    page.advance(2000)
+    await until(() => page.replies.length > count)
+    await settle()
+  }
+  await pulse()
+  page.images[0].onload()
+  assert.equal(page.icon(1), undefined, 'the retired key cannot add an icon')
+  await pulse()
+  assert.equal(page.images.length, 2)
+  page.images[1].onerror()
+  await pulse()
+  assert.equal(page.images.length, 3, 'a failed load is retried')
+  page.images[2].onload()
+  assert.equal(page.icon(1), page.images[2])
+  await pulse()
+  assert.equal(page.images.length, 3, 'a loaded icon is not requested again')
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
 test('private icons enhance the unattended row only after a grant and successful image load', async t => {
   const f = await fixture(t, { unattended: true })
   await f.started()
