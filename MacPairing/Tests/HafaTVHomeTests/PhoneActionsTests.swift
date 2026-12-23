@@ -260,6 +260,21 @@ private final class StepGate: @unchecked Sendable {
         }
     }
 
+    func enterAndWaitIgnoringCancel() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let (done, waiters): (Bool, [CheckedContinuation<Void, Never>]) = state.withLock { s in
+                s.entered = true
+                let w = s.waiters
+                s.waiters.removeAll()
+                if s.released { return (true, w) }
+                s.releaseCont = cont
+                return (false, w)
+            }
+            for w in waiters { w.resume() }
+            if done { cont.resume() }
+        }
+    }
+
     func waitEntered() async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             let already: Bool = state.withLock { s in
@@ -432,6 +447,7 @@ private actor FakePhoneTV: LaunchTransport {
     nonisolated let leafSHA256 = phoneTarget.leafSHA256
 
     private let clock: PhoneTestClock
+    private var busy = false
     private(set) var screen: FakeScreen
     private(set) var dispatchMode: FakeDispatchMode = .accept(switchTo: nil)
     private var scriptedDispatches: [FakeDispatchMode] = []
@@ -454,6 +470,13 @@ private actor FakePhoneTV: LaunchTransport {
     func resetReadCount() { appReadCount = 0 }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
+        return try await performExchange(request)
+    }
+
+    func performExchange(_ request: VizioRequest) async throws -> Data {
         if request.path == "/state/device/deviceinfo" {
             let body = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-s3","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-phone-tv"}}}}"#
             return Data(body.utf8)
@@ -485,6 +508,13 @@ private actor FakePhoneTV: LaunchTransport {
     }
 
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
+        return try await performDispatch(request, window: window)
+    }
+
+    func performDispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
         let mode = scriptedDispatches.isEmpty ? dispatchMode : scriptedDispatches.removeFirst()
         switch mode {
         case .failBeforeClaim:
@@ -550,18 +580,67 @@ private actor FakePhoneTV: LaunchTransport {
 private actor PhoneReaderTransport: VizioTransport {
     nonisolated let leafSHA256 = phoneTarget.leafSHA256
     private let tv: FakePhoneTV
+    private var busy = false
+    private(set) var busyErrors = 0
     private var holdGate: StepGate?
+    private var ignoreCancelOnHold = false
 
     init(_ tv: FakePhoneTV) { self.tv = tv }
-    func setHold(_ gate: StepGate?) { holdGate = gate }
+    func setHold(_ gate: StepGate?, ignoreCancel: Bool = false) {
+        holdGate = gate
+        ignoreCancelOnHold = ignoreCancel
+    }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else {
+            busyErrors += 1
+            throw PairingFailure.busy
+        }
+        busy = true
+        defer { busy = false }
         if request.path == PanelReader.powerPath, let hold = holdGate {
+            let keepIgnoringCancel = ignoreCancelOnHold
             holdGate = nil
-            await hold.enterAndWait()
+            ignoreCancelOnHold = false
+            if keepIgnoringCancel {
+                await hold.enterAndWaitIgnoringCancel()
+            } else {
+                await hold.enterAndWait()
+            }
             try Task.checkCancellation()
         }
-        return try await tv.exchange(request)
+        return try await tv.performExchange(request)
+    }
+
+    func close() {}
+}
+
+private actor SinglePhoneLaunchTransport: LaunchTransport {
+    nonisolated let leafSHA256 = phoneTarget.leafSHA256
+    private let tv: FakePhoneTV
+    private var busy = false
+    private(set) var busyErrors = 0
+
+    init(_ tv: FakePhoneTV) { self.tv = tv }
+
+    func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else {
+            busyErrors += 1
+            throw PairingFailure.busy
+        }
+        busy = true
+        defer { busy = false }
+        return try await tv.performExchange(request)
+    }
+
+    func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard !busy else {
+            busyErrors += 1
+            throw PairingFailure.busy
+        }
+        busy = true
+        defer { busy = false }
+        return try await tv.performDispatch(request, window: window)
     }
 
     func close() {}
@@ -773,10 +852,13 @@ private func makeConnection(
         nativeApps: phoneRegistry,
         gate: gate
     )
-    let channel = VizioChannel(transport: tv, nativeApps: phoneRegistry)
+    let launchTransport = SinglePhoneLaunchTransport(tv)
+    let pollTransport = PhoneReaderTransport(tv)
+    let tileTransport = PhoneReaderTransport(tv)
+    let channel = VizioChannel(transport: launchTransport, nativeApps: phoneRegistry)
     try await coordinator.resume(selected: phoneTarget, peer: channel)
-    let pollReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { tv }
-    let tileReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { tv }
+    let pollReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { pollTransport }
+    let tileReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { tileTransport }
     let phoneReader = PanelReader(token: phoneToken, now: clock.nowClosure()) { phoneTransport }
     return Connection(
         location: phoneLocation,

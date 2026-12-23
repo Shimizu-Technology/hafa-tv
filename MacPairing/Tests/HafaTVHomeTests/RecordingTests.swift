@@ -6,9 +6,13 @@ import HafaTVOperatorPairing
 
 private actor DeniedPanel: VizioTransport {
     nonisolated let leafSHA256 = Data(repeating: 1, count: 32)
+    private var busy = false
     private(set) var paths: [String] = []
 
-    func exchange(_ request: VizioRequest) -> Data {
+    func exchange(_ request: VizioRequest) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         paths.append(request.path)
         return Data(#"{"STATUS":{"RESULT":"PAIRING_DENIED"}}"#.utf8)
     }

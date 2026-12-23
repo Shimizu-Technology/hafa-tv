@@ -30,6 +30,7 @@ private actor Pad: LaunchTransport {
     private var steps: [Step]
     private var released = false
     private var closed = false
+    private var busy = false
     private(set) var holding = false
     private(set) var exchanged: [VizioRequest] = []
     private(set) var dispatched: [VizioRequest] = []
@@ -40,11 +41,17 @@ private actor Pad: LaunchTransport {
         self.replies = replies
     }
     func exchange(_ request: VizioRequest) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         exchanged.append(request)
         guard !replies.isEmpty else { throw URLError(.timedOut) }
         return Data(replies.removeFirst().utf8)
     }
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard window.claim() else { throw PairingFailure.unavailable }
         dispatched.append(request)
         guard !steps.isEmpty else { throw URLError(.timedOut) }
@@ -82,8 +89,14 @@ private actor Pad: LaunchTransport {
 /// A transport that predates launch support.
 private actor Plain: VizioTransport {
     nonisolated let leafSHA256 = alpha.leafSHA256
+    private var busy = false
     private var replies = [deviceInfo, deviceInfo]
-    func exchange(_ request: VizioRequest) throws -> Data { Data(replies.removeFirst().utf8) }
+    func exchange(_ request: VizioRequest) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
+        return Data(replies.removeFirst().utf8)
+    }
     func close() {}
 }
 

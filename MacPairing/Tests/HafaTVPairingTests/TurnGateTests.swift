@@ -267,13 +267,20 @@ private actor GateTransport: LaunchTransport {
     nonisolated let leafSHA256 = gateTarget.leafSHA256
     private let info = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"MODEL_NAME":"V655-G9","VERSION":"synthetic-fw-gate","SYSTEM_INFO":{"SERIAL_NUMBER":"synthetic-gate-tv"}}}}"#
     private let ok = #"{"STATUS":{"RESULT":"SUCCESS"}}"#
+    private var busy = false
     private(set) var dispatched: [VizioRequest] = []
 
     func exchange(_ request: VizioRequest) throws -> Data {
-        Data(info.utf8)
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
+        return Data(info.utf8)
     }
 
     func dispatch(_ request: VizioRequest, window: LaunchWindow) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard window.claim() else { throw PairingFailure.unavailable }
         dispatched.append(request)
         return Data(ok.utf8)
@@ -285,6 +292,7 @@ private actor GateTransport: LaunchTransport {
 private actor TimedPanelTransport: VizioTransport {
     nonisolated let leafSHA256 = gateTarget.leafSHA256
     private let clock: ManualClock
+    private var busy = false
     private var replies: [(delay: Duration, body: String)]
 
     init(clock: ManualClock, replies: [(Duration, String)]) {
@@ -293,6 +301,9 @@ private actor TimedPanelTransport: VizioTransport {
     }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard !replies.isEmpty else { throw PairingFailure.unavailable }
         let next = replies.removeFirst()
         await clock.advance(by: next.delay)
