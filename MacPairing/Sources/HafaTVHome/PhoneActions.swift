@@ -50,6 +50,8 @@ enum PhoneActionLimits {
     static let retiredTicketRetention: Duration = .seconds(60)
     static let askTimeout: Duration = .seconds(6)
     static let askMinInterval: Duration = .seconds(1)
+    static let pauseMinInterval: Duration = .seconds(1)
+    static let stopAskWaitTimeout: Duration = .seconds(2)
     static let maxActiveTickets = 8
     static let lastActionRetentionMs: Int64 = 3_600_000
     static let confirmPollInterval: Duration = .milliseconds(250)
@@ -216,12 +218,113 @@ enum SocketResponse: Equatable, Sendable, Encodable {
 
 struct PhoneActionHooks: Sendable {
     var onAskBeforeRead: (@Sendable () async -> Void)?
+    var afterGoSnapshot: (@Sendable (String) async -> Void)?
+    var beforeGoTake: (@Sendable (String) async -> Void)?
     var beforeBeginSending: (@Sendable (TurnHandle) async -> Void)?
     var afterSendingSaved: (@Sendable (TurnHandle) async -> Void)?
+    var beforeIssuePass: (@Sendable (TurnHandle) async -> Void)?
     var afterLastLook: (@Sendable (TurnHandle) async -> Void)?
     var afterSend: (@Sendable (TurnHandle, Bool) async -> Void)?
 
     static let none = PhoneActionHooks()
+}
+
+/// Tracks at most one active read on `phoneReader` so reads never overlap on the
+/// single-exchange transport, and `go` can stop and wait for any in-flight read with a limit.
+private final class PhoneReadSlot: @unchecked Sendable {
+    private struct Entry {
+        let id: UUID
+        let cancel: @Sendable () -> Void
+        var waiters: [@Sendable () -> Void]
+    }
+
+    private let state = OSAllocatedUnfairLock<Entry?>(initialState: nil)
+
+    var isBusy: Bool {
+        state.withLock { $0 != nil }
+    }
+
+    func tryBegin(id: UUID, cancel: @escaping @Sendable () -> Void) -> Bool {
+        state.withLock { current in
+            guard current == nil else { return false }
+            current = Entry(id: id, cancel: cancel, waiters: [])
+            return true
+        }
+    }
+
+    func finish(id: UUID) {
+        let waiters: [@Sendable () -> Void] = state.withLock { current in
+            guard let entry = current, entry.id == id else { return [] }
+            current = nil
+            return entry.waiters
+        }
+        for wake in waiters { wake() }
+    }
+
+    func cancelCurrent() {
+        let cancelFn: (@Sendable () -> Void)? = state.withLock { $0?.cancel }
+        cancelFn?()
+    }
+
+    func stopAndWait(timeout: Duration, schedule: @escaping TurnTimerScheduler) async -> Bool {
+        let initialCancel: (@Sendable () -> Void)? = state.withLock { $0?.cancel }
+        guard let initialCancel else { return true }
+        initialCancel()
+        if !isBusy { return true }
+
+        let waitState = OSAllocatedUnfairLock<(
+            done: Bool,
+            cont: CheckedContinuation<Bool, Never>?,
+            timer: (any TurnTimerHandle)?
+        )>(initialState: (false, nil, nil))
+
+        let resolve: @Sendable (Bool) -> Void = { idle in
+            let (cont, timer): (CheckedContinuation<Bool, Never>?, (any TurnTimerHandle)?) = waitState.withLock { s in
+                guard !s.done else { return (nil, nil) }
+                s.done = true
+                let c = s.cont
+                let t = s.timer
+                s.cont = nil
+                s.timer = nil
+                return (c, t)
+            }
+            timer?.cancel()
+            cont?.resume(returning: idle)
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                let immediate: Bool? = state.withLock { current in
+                    guard var entry = current else { return true }
+                    if Task.isCancelled { return false }
+                    let registered: Bool = waitState.withLock { s in
+                        guard !s.done else { return false }
+                        s.cont = cont
+                        return true
+                    }
+                    guard registered else { return false }
+                    entry.waiters.append { resolve(true) }
+                    current = entry
+                    return nil
+                }
+                if let immediate {
+                    cont.resume(returning: immediate)
+                    return
+                }
+                let timer = schedule(timeout) {
+                    resolve(false)
+                }
+                let shouldCancelTimer: Bool = waitState.withLock { s in
+                    if s.done { return true }
+                    s.timer = timer
+                    return false
+                }
+                if shouldCancelTimer { timer.cancel() }
+            }
+        } onCancel: {
+            resolve(false)
+        }
+    }
 }
 
 // MARK: - Phone Actions Coordinator
@@ -285,16 +388,22 @@ actor PhoneActions {
     private let setPause: @Sendable (Date) throws -> Void
     private let clearPause: @Sendable () throws -> Void
     private let nextTicketID: @Sendable () -> String
-    private let emitLog: @Sendable (String) -> Void
+    private let logLimiter: EventLogLimiter
     private let hooks: PhoneActionHooks
 
     private let turnTimes = OSAllocatedUnfairLock<[UInt64: ContinuousClock.Instant]>(initialState: [:])
+    private let pauseIOQueue = DispatchQueue(label: "hafa.tv.pause-io", qos: .utility)
+    private let pauseIOSequence = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    private let phoneReadSlot = PhoneReadSlot()
 
     private var tvStatus: TVStatus = .unreachable
     private var connection: ActiveConnection?
     private var childActive = false
     private var lastReading: CachedReading?
     private var pauseUntil: Date?
+    private var appliedPauseSeq: UInt64 = 0
+    private var lastPauseChangeAt: ContinuousClock.Instant?
+    private var pauseIOInFlight = false
 
     private var activeTickets: [String: Ticket] = [:]
     private var retiredTickets: [String: RetiredTicket] = [:]
@@ -304,7 +413,6 @@ actor PhoneActions {
     private var confirmingTurn: ConfirmingTurn?
     private var executionTask: Task<Void, Never>?
     private var confirmationTask: Task<Void, Never>?
-    private let askTasks = OSAllocatedUnfairLock<[UUID: Task<Void, Never>]>(initialState: [:])
     private var isShutDown = false
 
     init(
@@ -335,8 +443,33 @@ actor PhoneActions {
         self.setPause = setPause
         self.clearPause = clearPause
         self.nextTicketID = nextTicketID
-        self.emitLog = log
+        self.logLimiter = EventLogLimiter(now: now, emit: log)
         self.hooks = hooks
+    }
+
+    private func emitLog(_ word: String) {
+        logLimiter.log(word)
+    }
+
+    private func runPauseIO<T: Sendable>(
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> (value: T, seq: UInt64) {
+        let queue = pauseIOQueue
+        let seqLock = pauseIOSequence
+        return try await withCheckedThrowingContinuation { cont in
+            queue.async {
+                do {
+                    let value = try work()
+                    let seq = seqLock.withLock { s -> UInt64 in
+                        s &+= 1
+                        return s
+                    }
+                    cont.resume(returning: (value, seq))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
     }
 
     static func randomTicketID() -> String {
@@ -361,8 +494,10 @@ actor PhoneActions {
                 }
             }
         }
-        if let saved = try? readPause() {
-            pauseUntil = saved > wallNow() ? saved : nil
+        do {
+            syncPause(try readPause())
+        } catch {
+            // Leave cached pause unset if Pause.json cannot be read at startup.
         }
     }
 
@@ -431,12 +566,7 @@ actor PhoneActions {
         activeTickets.removeAll()
         retiredTickets.removeAll()
         confirmingTurn = nil
-        let pendingAsks = askTasks.withLock { map -> [Task<Void, Never>] in
-            let list = Array(map.values)
-            map.removeAll()
-            return list
-        }
-        for task in pendingAsks { task.cancel() }
+        phoneReadSlot.cancelCurrent()
         let exec = executionTask
         executionTask = nil
         exec?.cancel()
@@ -459,9 +589,9 @@ actor PhoneActions {
         case .go(let ticket):
             return await handleGo(ticketID: ticket)
         case .pause(let minutes):
-            return handlePause(minutes: minutes)
+            return await handlePause(minutes: minutes)
         case .resume:
-            return handleResume()
+            return await handleResume()
         }
     }
 
@@ -480,7 +610,12 @@ actor PhoneActions {
         let reading = currentWireReading(isLive: isLive, current: current)
         let actions = effectiveActions().map(\.rawValue)
         let pause = currentWirePause()
-        let last = formatLastAction(snap.lastPhoneAction, includeExpired: false)
+        let last = formatLastAction(
+            snap.lastPhoneAction,
+            monotonicUpdatedAt: snap.lastPhoneActionMonotonic,
+            current: current,
+            includeExpired: false
+        )
 
         return .state(WireState(
             reading: reading,
@@ -494,11 +629,27 @@ actor PhoneActions {
 
     // MARK: - pause / resume
 
-    private func handlePause(minutes: PhonePauseMinutes) -> SocketResponse {
+    private func handlePause(minutes: PhonePauseMinutes) async -> SocketResponse {
+        guard !isShutDown else { return .refused(.failed) }
+        let current = now()
+        if pauseIOInFlight || (lastPauseChangeAt.map { current < $0 + PhoneActionLimits.pauseMinInterval } ?? false) {
+            emitLog("phonePauseFailed")
+            return .refused(.failed)
+        }
+        lastPauseChangeAt = current
+        pauseIOInFlight = true
+        defer { pauseIOInFlight = false }
+
         let until = wallNow().addingTimeInterval(Double(minutes.rawValue) * 60)
+        let writer = setPause
         do {
-            try setPause(until)
-            pauseUntil = until
+            let (_, seq) = try await runPauseIO {
+                try writer(until)
+            }
+            if seq > appliedPauseSeq {
+                appliedPauseSeq = seq
+                pauseUntil = until
+            }
             emitLog("phonePauseSet")
             let leftMs = Self.wholeMilliseconds(until.timeIntervalSince(wallNow()))
             return .pause(WirePause(left: max(1, leftMs)))
@@ -508,10 +659,26 @@ actor PhoneActions {
         }
     }
 
-    private func handleResume() -> SocketResponse {
+    private func handleResume() async -> SocketResponse {
+        guard !isShutDown else { return .refused(.failed) }
+        let current = now()
+        if pauseIOInFlight || (lastPauseChangeAt.map { current < $0 + PhoneActionLimits.pauseMinInterval } ?? false) {
+            emitLog("phonePauseFailed")
+            return .refused(.failed)
+        }
+        lastPauseChangeAt = current
+        pauseIOInFlight = true
+        defer { pauseIOInFlight = false }
+
+        let clearer = clearPause
         do {
-            try clearPause()
-            pauseUntil = nil
+            let (_, seq) = try await runPauseIO {
+                try clearer()
+            }
+            if seq > appliedPauseSeq {
+                appliedPauseSeq = seq
+                pauseUntil = nil
+            }
             emitLog("phonePauseCleared")
             return .pause(nil)
         } catch {
@@ -559,6 +726,10 @@ actor PhoneActions {
             emitLog("phoneAskRefused")
             return .refused(.busy)
         }
+        if inFlightAsks > 0 || phoneReadSlot.isBusy {
+            emitLog("phoneAskRefused")
+            return .refused(.tooSoon)
+        }
         if let lastAskAt, startTime < lastAskAt + PhoneActionLimits.askMinInterval {
             emitLog("phoneAskRefused")
             return .refused(.tooSoon)
@@ -585,11 +756,16 @@ actor PhoneActions {
         case .success(let obs):
             observation = obs
         case .failure(let error):
-            if let pairingError = error as? PairingFailure,
-               pairingError == .pairingRejected || pairingError == .forgetRequired {
-                noteNeedsPairing()
-                emitLog("phoneAskRefused")
-                return .refused(.needsPairing)
+            if let pairingError = error as? PairingFailure {
+                if pairingError == .pairingRejected || pairingError == .forgetRequired {
+                    noteNeedsPairing()
+                    emitLog("phoneAskRefused")
+                    return .refused(.needsPairing)
+                }
+                if pairingError == .busy {
+                    emitLog("phoneAskRefused")
+                    return .refused(.tooSoon)
+                }
             }
             emitLog("phoneAskRefused")
             return .refused(.unreachable)
@@ -700,12 +876,20 @@ actor PhoneActions {
 
     private func handleGo(ticketID: String) async -> SocketResponse {
         let snap = await gate.snapshot()
+        if let hook = hooks.afterGoSnapshot {
+            await hook(ticketID)
+        }
         let current = now()
         reconcileTickets(turnCount: snap.turnCount, current: current)
 
         // Row 1: ID of the current or last phone action.
         if let last = snap.lastPhoneAction, last.id == ticketID,
-           let result = formatLastAction(last, includeExpired: true) {
+           let result = formatLastAction(
+               last,
+               monotonicUpdatedAt: snap.lastPhoneActionMonotonic,
+               current: current,
+               includeExpired: true
+           ) {
             return .result(result)
         }
 
@@ -735,11 +919,27 @@ actor PhoneActions {
                 ))
             }
 
+            if let hook = hooks.beforeGoTake {
+                await hook(ticketID)
+            }
+
             switch await gate.take(.phone(action: ticket.what.rawValue), id: ticket.id) {
             case .taken(let handle):
-                cancelAllActiveTickets(reason: .changed, at: current)
+                guard handle.turnNumber == ticket.turnCount + 1 else {
+                    _ = await gate.refuse(for: handle, reason: .changed)
+                    cancelAllActiveTickets(reason: .changed, at: now())
+                    emitLog("phoneGoNotSent")
+                    return .result(WireResult(
+                        id: ticket.id,
+                        what: ticket.what.rawValue,
+                        outcome: .changed,
+                        pauseEnded: false,
+                        age: 0
+                    ))
+                }
+                cancelAllActiveTickets(reason: .changed, at: now())
                 emitLog("phoneGoStarted")
-                executionTask = Task { [weak self] in
+                executionTask = Task(priority: .utility) { [weak self] in
                     await self?.executePhoneTurn(handle: handle, ticket: ticket, connection: conn)
                 }
                 return .result(WireResult(
@@ -752,15 +952,20 @@ actor PhoneActions {
 
             case .refused(.busy), .refused(.restartHold):
                 retiredTickets[ticketID] = RetiredTicket(
-                    id: ticketID, what: ticket.what, outcome: .changed, retiredAt: current
+                    id: ticketID, what: ticket.what, outcome: .changed, retiredAt: now()
                 )
                 return .result(WireResult(
                     id: ticketID, what: ticket.what.rawValue, outcome: .busy, pauseEnded: false, age: 0
                 ))
 
             case .refused(.duplicateID):
-                if let existing = await gate.phoneAction(for: ticketID),
-                   let result = formatLastAction(existing, includeExpired: true) {
+                if let existing = await gate.phoneActionEntry(for: ticketID),
+                   let result = formatLastAction(
+                       existing.record,
+                       monotonicUpdatedAt: existing.monotonicUpdatedAt,
+                       current: now(),
+                       includeExpired: true
+                   ) {
                     return .result(result)
                 }
                 return .result(WireResult(
@@ -769,7 +974,7 @@ actor PhoneActions {
 
             case .refused:
                 retiredTickets[ticketID] = RetiredTicket(
-                    id: ticketID, what: ticket.what, outcome: .notSent, retiredAt: current
+                    id: ticketID, what: ticket.what, outcome: .notSent, retiredAt: now()
                 )
                 return .result(WireResult(
                     id: ticketID, what: ticket.what.rawValue, outcome: .notSent, pauseEnded: false, age: 0
@@ -780,6 +985,28 @@ actor PhoneActions {
         // Row 4: a ticket that ran out or was cancelled (kept 1 minute).
         if let retired = retiredTickets[ticketID] {
             let ageMs = Self.wholeMilliseconds(retired.retiredAt.duration(to: current))
+            return .result(WireResult(
+                id: ticketID,
+                what: retired.what.rawValue,
+                outcome: retired.outcome,
+                pauseEnded: false,
+                age: ageMs
+            ))
+        }
+
+        // Recheck gate before Row 5 so a concurrent `go` with the same ID that just took the turn
+        // reports Row 1 instead of `mayHaveSent`.
+        if let existing = await gate.phoneActionEntry(for: ticketID),
+           let result = formatLastAction(
+               existing.record,
+               monotonicUpdatedAt: existing.monotonicUpdatedAt,
+               current: now(),
+               includeExpired: true
+           ) {
+            return .result(result)
+        }
+        if let retired = retiredTickets[ticketID] {
+            let ageMs = Self.wholeMilliseconds(retired.retiredAt.duration(to: now()))
             return .result(WireResult(
                 id: ticketID,
                 what: retired.what.rawValue,
@@ -802,20 +1029,45 @@ actor PhoneActions {
     // MARK: - Phone Turn Execution
 
     private func executePhoneTurn(handle: TurnHandle, ticket: Ticket, connection conn: ActiveConnection) async {
+        // 0. Stop any in-flight `ask` (or leftover confirm) read on `phoneReader` and wait for it
+        // with a limit before anything else, including ending Return's pause.
+        let readerIdle = await phoneReadSlot.stopAndWait(
+            timeout: PhoneActionLimits.stopAskWaitTimeout,
+            schedule: schedule
+        )
+        guard !Task.isCancelled, !isShutDown else { return }
+        guard readerIdle else {
+            _ = await gate.refuse(for: handle, reason: .failed)
+            emitLog("phoneGoNotSent")
+            return
+        }
+
         // 1. Return ends the pause and restores automatic tries once it has the turn, before beginSending.
         if ticket.what == .return {
+            let reader = readPause
+            let clearer = clearPause
+            let wallClock = wallNow
             let hadActivePause: Bool
+            let completedSeq: UInt64
             do {
-                let currentPause = try readPause()
-                hadActivePause = (currentPause ?? .distantPast) > wallNow()
-                try clearPause()
+                let result = try await runPauseIO {
+                    let currentPause = try reader()
+                    let active = (currentPause ?? .distantPast) > wallClock()
+                    try clearer()
+                    return active
+                }
+                hadActivePause = result.value
+                completedSeq = result.seq
             } catch {
                 emitLog("phonePauseFailed")
                 _ = await gate.refuse(for: handle, reason: .failed)
                 emitLog("phoneGoNotSent")
                 return
             }
-            pauseUntil = nil
+            if completedSeq > appliedPauseSeq {
+                appliedPauseSeq = completedSeq
+                pauseUntil = nil
+            }
             if hadActivePause {
                 _ = await gate.markPauseEnded(for: handle)
                 emitLog("phonePauseCleared")
@@ -870,10 +1122,10 @@ actor PhoneActions {
             return
         }
 
-        // 4. The last look: power, input, then current app.
+        // 4. The last look: power, input, then current app (exclusively on `phoneReader`).
         let observation: PanelObservation
         do {
-            observation = try await conn.reader.readObserved()
+            observation = try await readObservedExclusive(reader: conn.reader)
         } catch PairingFailure.pairingRejected, PairingFailure.forgetRequired {
             noteNeedsPairing()
             _ = await gate.refuse(for: handle, reason: .failed)
@@ -948,6 +1200,19 @@ actor PhoneActions {
             return
         }
 
+        if let hook = hooks.beforeIssuePass {
+            await hook(handle)
+        }
+
+        // Recheck connection right before issuing the pass, with nothing awaited in between.
+        guard !Task.isCancelled, !isShutDown,
+              tvStatus == .connected,
+              self.connection?.id == conn.id else {
+            _ = await gate.refuse(for: handle, reason: .failed)
+            emitLog("phoneGoNotSent")
+            return
+        }
+
         // 5. Issue the gate's one-use pass bounded by 1 s freshness, 8 s pre-send, and ticket 15 s.
         guard let pass = await gate.issuePass(
             for: handle,
@@ -964,6 +1229,11 @@ actor PhoneActions {
             await hook(handle)
         }
         guard !Task.isCancelled, !isShutDown else { return }
+        guard tvStatus == .connected, self.connection?.id == conn.id else {
+            _ = await gate.refuse(for: handle, reason: .failed)
+            emitLog("phoneGoNotSent")
+            return
+        }
 
         // 6. Send once through PairingCoordinator.
         let dispatchResult: LauncherDispatch
@@ -1015,7 +1285,7 @@ actor PhoneActions {
     private func startConfirmationLoop(handle: TurnHandle, what: PhoneAction) {
         confirmationTask?.cancel()
         confirmingTurn = ConfirmingTurn(handle: handle, what: what)
-        confirmationTask = Task { [weak self] in
+        confirmationTask = Task(priority: .utility) { [weak self] in
             await self?.runConfirmationLoop(handle: handle)
         }
     }
@@ -1050,7 +1320,7 @@ actor PhoneActions {
 
             guard let conn = connection, tvStatus == .connected else { continue }
             do {
-                let obs = try await conn.reader.readObserved()
+                let obs = try await readObservedExclusive(reader: conn.reader)
                 let screen = classify(
                     obs.reading,
                     registry: conn.registry,
@@ -1096,6 +1366,8 @@ actor PhoneActions {
         guard matched else { return }
         if await gate.confirmOpened(for: confirming.handle, proofArrivedAt: observation.arrivedAt) {
             confirmingTurn = nil
+            confirmationTask?.cancel()
+            confirmationTask = nil
             emitLog("phoneGoConfirmed")
         }
     }
@@ -1222,9 +1494,25 @@ actor PhoneActions {
         return WirePause(left: ms)
     }
 
-    private func formatLastAction(_ record: PhoneActionRecord?, includeExpired: Bool) -> WireResult? {
+    private func formatLastAction(
+        _ record: PhoneActionRecord?,
+        monotonicUpdatedAt: ContinuousClock.Instant?,
+        current: ContinuousClock.Instant,
+        includeExpired: Bool
+    ) -> WireResult? {
         guard let record else { return nil }
-        let ageMs = Self.wholeMilliseconds(wallNow().timeIntervalSince(record.updatedAt))
+        let ageMs: Int64
+        if let mono = monotonicUpdatedAt {
+            ageMs = Self.wholeMilliseconds(mono.duration(to: current))
+        } else {
+            let interval = wallNow().timeIntervalSince(record.updatedAt)
+            if interval.isNaN || interval < 0 {
+                // Saved date from the future (or NaN) counts as an hour old.
+                ageMs = PhoneActionLimits.lastActionRetentionMs
+            } else {
+                ageMs = Self.wholeMilliseconds(interval)
+            }
+        }
         if !includeExpired, record.outcome != nil, ageMs >= PhoneActionLimits.lastActionRetentionMs {
             return nil
         }
@@ -1274,11 +1562,36 @@ actor PhoneActions {
         return Self.randomTicketID()
     }
 
+    private func readObservedExclusive(reader: PanelReader) async throws -> PanelObservation {
+        let slotID = UUID()
+        let taskHolder = OSAllocatedUnfairLock<Task<PanelObservation, Error>?>(initialState: nil)
+        let cancel: @Sendable () -> Void = {
+            taskHolder.withLock { $0 }?.cancel()
+        }
+        guard phoneReadSlot.tryBegin(id: slotID, cancel: cancel) else {
+            throw PairingFailure.busy
+        }
+        let slot = phoneReadSlot
+        let task = Task<PanelObservation, Error>(priority: .utility) {
+            defer { slot.finish(id: slotID) }
+            return try await reader.readObserved()
+        }
+        taskHolder.withLock { $0 = task }
+        if Task.isCancelled {
+            task.cancel()
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     private func readWithTimeout(
         reader: PanelReader,
         timeout: Duration
     ) async -> Result<PanelObservation, Error> {
-        let taskID = UUID()
+        let slotID = UUID()
         let state = OSAllocatedUnfairLock<(
             done: Bool,
             result: Result<PanelObservation, Error>?,
@@ -1309,13 +1622,21 @@ actor PhoneActions {
             cont?.resume(returning: result)
         }
 
-        let askTaskStore = askTasks
-        let result: Result<PanelObservation, Error> = await withTaskCancellationHandler {
+        let cancelAll: @Sendable () -> Void = {
+            resolve(.failure(PairingFailure.cancelled))
+        }
+        guard phoneReadSlot.tryBegin(id: slotID, cancel: cancelAll) else {
+            return .failure(PairingFailure.busy)
+        }
+
+        let slot = phoneReadSlot
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 let timer = schedule(timeout) {
                     resolve(.failure(PairingFailure.unavailable))
                 }
-                let task = Task {
+                let task = Task(priority: .utility) {
+                    defer { slot.finish(id: slotID) }
                     do {
                         let obs = try await reader.readObserved()
                         resolve(.success(obs))
@@ -1340,26 +1661,29 @@ actor PhoneActions {
                     timer.cancel()
                     task.cancel()
                     cont.resume(returning: immediate)
-                } else {
-                    askTaskStore.withLock { $0[taskID] = task }
                 }
             }
         } onCancel: {
             resolve(.failure(PairingFailure.cancelled))
         }
-        _ = askTaskStore.withLock { $0.removeValue(forKey: taskID) }
-        return result
     }
 
-    private static func wholeMilliseconds(_ duration: Duration) -> Int64 {
+    static func wholeMilliseconds(_ duration: Duration) -> Int64 {
         guard duration > .zero else { return 0 }
         let secs = duration.components.seconds
         let msFromAtto = duration.components.attoseconds / 1_000_000_000_000_000
-        return max(0, secs * 1000 + msFromAtto)
+        let (secMs, mulOverflow) = secs.multipliedReportingOverflow(by: 1000)
+        if mulOverflow { return Int64.max }
+        let (total, addOverflow) = secMs.addingReportingOverflow(msFromAtto)
+        if addOverflow { return Int64.max }
+        return max(0, total)
     }
 
-    private static func wholeMilliseconds(_ interval: TimeInterval) -> Int64 {
-        guard interval.isFinite, interval > 0 else { return 0 }
-        return Int64((interval * 1000).rounded(.down))
+    static func wholeMilliseconds(_ interval: TimeInterval) -> Int64 {
+        guard !interval.isNaN, interval > 0 else { return 0 }
+        let scaled = (interval * 1000).rounded(.down)
+        let maxSafe = Double(Int64.max).nextDown
+        guard scaled.isFinite, scaled < maxSafe else { return Int64.max }
+        return Int64(scaled)
     }
 }
