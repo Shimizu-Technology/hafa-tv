@@ -158,7 +158,7 @@ function closeServer(server, sockets) {
 
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
-  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {},
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep,
   reviewClock, reviewCheckpoint, immichLimits
 } = {}) {
   const path = socketPath(config.state)
@@ -169,7 +169,7 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, review, closing, reconciling, importing, keyChanging, uploads
+  let db, server, admin, timer, photoTimer, store, photos, review, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -179,7 +179,7 @@ export async function startControl(config, {
       clearInterval(timer)
       clearInterval(photoTimer)
       await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close()])
-      await Promise.allSettled([importing, keyChanging, reconciling])
+      await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
     return closing
@@ -381,8 +381,9 @@ export async function startControl(config, {
     function listPhotos(identity) {
       const result = photos.listPhotos(identity)
       if (identity.role !== 'owner') return result
-      const { choice, albums: albumList } = albums.list()
-      const states = albums.photoStates()
+      const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
+      const { choice, albums: albumList } = albums.list(playable)
+      const states = albums.photoStates(playable)
       const withAlbums = items => items.map(photo => {
         const state = states.get(photo.id)
         return { ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false }
@@ -474,6 +475,8 @@ export async function startControl(config, {
     if (immichConfig && initialKey) {
       review.setClient(createImmichClient({ ...immichConfig, key: initialKey, limits: immichLimits }))
     }
+    warming = photos.warmUp(stopped.signal, warmUpStep)
+    void warming.catch(() => {})
     return { close, origin: origin.origin, port: server?.address().port ?? null, socket: path }
   } catch (error) {
     await close()
