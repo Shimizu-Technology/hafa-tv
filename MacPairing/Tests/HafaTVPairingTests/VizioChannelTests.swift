@@ -12,6 +12,7 @@ private actor Script: VizioTransport {
     nonisolated let leafSHA256 = Data(repeating: 7, count: 32)
     private var replies: [String]
     private let delay: Int?
+    private var busy = false
     private var release: CheckedContinuation<Void, Never>?
     private(set) var requests: [VizioRequest] = []
     private(set) var closes = 0
@@ -22,6 +23,9 @@ private actor Script: VizioTransport {
     }
     func exchange(_ request: VizioRequest) async throws -> Data {
         try Task.checkCancellation()
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         requests.append(request)
         guard !replies.isEmpty else { throw URLError(.timedOut) }
         let reply = replies.removeFirst()
