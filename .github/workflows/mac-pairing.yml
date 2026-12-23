@@ -10,7 +10,7 @@ permissions:
 jobs:
   pairing:
     runs-on: macos-15
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
