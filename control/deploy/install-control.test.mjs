@@ -1,1212 +1,526 @@
-import test, { describe } from 'node:test'
+import test, { after, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { createHash } from 'node:crypto'
-import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync
-} from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
+import { FakeMac, sharedGid } from './fake-mac.fixture.mjs'
 
-const execFileAsync = promisify(execFile)
-const REPO_DIR = resolve(new URL('../..', import.meta.url).pathname)
-const INSTALLER = join(REPO_DIR, 'control/deploy/install-control.sh')
-const PYTHON3_BIN = existsSync('/usr/bin/python3') ? '/usr/bin/python3' : 'python3'
+const script = fileURLToPath(new URL('./install-control.sh', import.meta.url))
+const installed = ['account', 'folders', 'code', 'private']
+const staged = [...installed, 'stage']
+const live = [...staged, 'switch', 'network']
+const base = { concurrency: 4, timeout: 900_000 }
 
-// Minimal valid JPEG payloads (SOI + marker + EOI) for synthetic fixtures only.
-function syntheticJpeg(tag) {
-  const payload = Buffer.from(tag, 'utf8')
-  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0x00, payload.length + 2]), payload, Buffer.from([0xff, 0xd9])])
+async function works(mac, step, options) {
+  const result = await mac.run(step, options)
+  assert.equal(result.code, 0, `${step}:\n${result.text}`)
+  assert.deepEqual(mac.problems, [])
+  return result
 }
 
-function sha256(buf) {
-  return createHash('sha256').update(buf).digest('hex')
+// The step has to fail, and for the reason the test is about.
+async function fails(mac, step, reason) {
+  const result = await mac.run(step)
+  assert.notEqual(result.code, 0, `${step} should have failed:\n${result.text}`)
+  assert.match(result.text, reason)
+  assert.deepEqual(mac.problems, [])
+  return result
 }
 
-function snapshotTree(dir) {
-  const out = {}
-  function walk(cur, rel) {
-    for (const name of readdirSync(cur).sort()) {
-      const full = join(cur, name)
-      const key = rel ? `${rel}/${name}` : name
-      const st = lstatSync(full)
-      if (st.isSymbolicLink()) {
-        out[key] = { type: 'link' }
-      } else if (st.isDirectory()) {
-        out[key] = { type: 'dir', mode: st.mode & 0o7777 }
-        walk(full, key)
-      } else if (st.isFile()) {
-        out[key] = { type: 'file', mode: st.mode & 0o7777, sha: sha256(readFileSync(full)) }
-      }
-    }
-  }
-  walk(dir, '')
-  return out
+const old = { tv: 'old', shown: [] }
+function check(mac, { tv, control, shown }, note = '') {
+  mac.settle()
+  assert.ok(mac.listening(), 'the TV service listens ' + note)
+  assert.equal(mac.jobs['com.shimizu.hafa-tv-home'].program.split(' ')[0], tv, 'TV version ' + note)
+  assert.deepEqual(mac.showing().sort(), shown.map(name => 'photo ' + name), 'photos on the TV ' + note)
+  if (control) assert.equal(mac.jobs['com.shimizu.hafa-control'].version, control, 'control version ' + note)
+  assert.deepEqual(readdirSync(mac.photos), [], 'old photo folder ' + note)
+  assert.ok(existsSync(mac.archive), 'archive ' + note)
+  assert.ok(!existsSync(join(mac.install, 'unfinished')), 'nothing unfinished ' + note)
+  assert.deepEqual(mac.problems, [], note)
 }
 
-function createHarness(t, opts = {}) {
-  const base = mkdtempSync(join(tmpdir(), 'hafa-ctrl-install-'))
-  t.after(() => rmSync(base, { recursive: true, force: true }))
-
-  const root = join(base, 'root')
-  const binDir = join(base, 'fake-bin')
-  const stateDir = join(base, 'fake-state')
-  const buildDir = join(base, 'build')
-  mkdirSync(root, { mode: 0o755 })
-  mkdirSync(binDir, { mode: 0o755 })
-  mkdirSync(stateDir, { mode: 0o700 })
-  mkdirSync(buildDir, { mode: 0o755 })
-
-  const ownersFile = join(stateDir, 'owners.json')
-  const dsclFile = join(stateDir, 'dscl.json')
-  const launchdFile = join(stateDir, 'launchd.json')
-  const callsFile = join(stateDir, 'calls.log')
-  const faultsFile = join(stateDir, 'faults.json')
-  const runtimeFile = join(stateDir, 'runtime.json')
-
-  const owners = {}
-  const recordOwner = (absPath, owner, group) => {
-    owners[resolve(absPath)] = { owner, group }
-  }
-
-  // Initial fake directory service with pre-existing TV service user `agent`.
-  const dsclInit = {
-    Users: {
-      root: { UniqueID: '0', PrimaryGroupID: '0', UserShell: '/bin/sh', NFSHomeDirectory: '/var/root', Password: '*' },
-      agent: { UniqueID: '501', PrimaryGroupID: '20', UserShell: '/bin/zsh', NFSHomeDirectory: '/Users/agent', Password: '*' },
-      ...(opts.extraUsers || {})
-    },
-    Groups: {
-      wheel: { PrimaryGroupID: '0', GroupMembership: ['root'] },
-      staff: { PrimaryGroupID: '20', GroupMembership: ['agent'] },
-      ...(opts.extraGroups || {})
+describe('the installer, end to end', base, () => {
+  test('every step runs twice, and a dry run changes nothing', async t => {
+    const mac = await FakeMac.create(t)
+    for (const step of [...installed, 'verify', 'stage', 'switch', 'network', 'update', 'rollback']) {
+      if (step === 'network') mac.certificate()
+      if (step === 'update') mac.release('two')
+      const before = mac.picture()
+      const plan = await works(mac, step, { dry: true })
+      assert.match(plan.text, /Dry run of '\w+'. Nothing was changed/)
+      if (step !== 'verify') assert.match(plan.text, /^\+ /m)
+      assert.equal(mac.picture(), before, step + ' --dry-run')
+      assert.equal(plan.changes, 0)
+      await works(mac, step)
+      const after = mac.picture()
+      await works(mac, step)
+      // A second update keeps the version it just replaced, which is the same release.
+      if (step !== 'update') assert.equal(mac.picture(), after, step + ' twice')
+      if (step === 'switch') check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+      if (step === 'update') check(mac, { tv: 'two', control: 'two', shown: ['a', 'b', 'c'] })
     }
-  }
-  writeFileSync(dsclFile, JSON.stringify(dsclInit, null, 2))
-  writeFileSync(launchdFile, JSON.stringify({
-    loaded: { 'com.shimizu.hafa-tv-home': true }
-  }, null, 2))
-  writeFileSync(callsFile, '')
-  writeFileSync(faultsFile, JSON.stringify({}, null, 2))
-  writeFileSync(runtimeFile, JSON.stringify({
-    tvStatus: 'paired=yes reachable=yes power=off app=off takeover=watching host=listening',
-    tvValidateOk: true,
-    pgrepRunning: false,
-    lsofPorts: []
-  }, null, 2))
-
-  // Build synthetic TV service layout inside temporary root.
-  const tvLib = join(root, 'Users/agent/.local/lib/hafa-tv-home')
-  const tvAssets = join(tvLib, 'assets')
-  const tvState = join(root, 'Users/agent/.local/share/hafa-tv-home')
-  const tvPhotos = join(tvState, 'photos')
-  const tvHidden = join(tvState, 'removed-photos')
-  const launchDaemons = join(root, 'Library/LaunchDaemons')
-  for (const d of [
-    join(root, 'Users'), join(root, 'Users/agent'), join(root, 'Users/agent/.local'),
-    join(root, 'Users/agent/.local/lib'), join(root, 'Users/agent/.local/share'),
-    join(root, 'Library'), join(root, 'Library/Application Support'),
-    launchDaemons, join(root, 'usr'), join(root, 'usr/local'), join(root, 'usr/local/lib'),
-    join(root, 'var'), join(root, 'var/db')
-  ]) {
-    mkdirSync(d, { recursive: true, mode: 0o755 })
-    recordOwner(d, 'root', 'wheel')
-  }
-  recordOwner(join(root, 'Users/agent'), 'agent', 'staff')
-  recordOwner(join(root, 'Users/agent/.local'), 'agent', 'staff')
-  recordOwner(join(root, 'Users/agent/.local/lib'), 'agent', 'staff')
-  recordOwner(join(root, 'Users/agent/.local/share'), 'agent', 'staff')
-
-  for (const d of [tvLib, tvAssets, tvState, tvPhotos, tvHidden]) {
-    mkdirSync(d, { recursive: true, mode: 0o700 })
-    chmodSync(d, 0o700)
-    recordOwner(d, 'agent', 'staff')
-  }
-
-  // Synthetic TV binary (version 1) that reads runtimeFile for status/validate.
-  const tvBinScript = (version) => `#!/usr/bin/env python3
-import json, os, sys
-calls = os.environ["FAKE_CALLS_FILE"]
-rt_path = os.environ["FAKE_RUNTIME_FILE"]
-with open(calls, "a", encoding="utf-8") as fh:
-    fh.write("hafa-tv-home(${version}) " + " ".join(sys.argv[1:]) + "\\n")
-rt = json.load(open(rt_path, "r", encoding="utf-8"))
-cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-if cmd == "status":
-    print(rt["tvStatus"])
-    sys.exit(0)
-if cmd == "validate":
-    cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
-    cfg = json.load(open(cfg_path, "r", encoding="utf-8"))
-    if not rt.get("tvValidateOk", True):
-        print("validate failed", file=sys.stderr)
-        sys.exit(1)
-    print("Configuration valid.")
-    sys.exit(0)
-sys.exit(1)
-`
-  const tvBinPath = join(tvLib, 'hafa-tv-home')
-  writeFileSync(tvBinPath, tvBinScript('v1'))
-  chmodSync(tvBinPath, 0o700)
-  recordOwner(tvBinPath, 'agent', 'staff')
-
-  const tvAssetPath = join(tvAssets, 'favorites-operator.mjs')
-  writeFileSync(tvAssetPath, '// synthetic v1 asset\n')
-  chmodSync(tvAssetPath, 0o600)
-  recordOwner(tvAssetPath, 'agent', 'staff')
-
-  const tvConfigPath = join(tvLib, 'config.json')
-  writeFileSync(tvConfigPath, JSON.stringify({
-    hostname: 'launcher.example.test',
-    localAddress: '192.0.2.10',
-    certificate: join(tvState, 'acme/launcher.crt'),
-    key: join(tvState, 'acme/launcher.key'),
-    jellyfinServer: '192.0.2.10',
-    reviewFile: join(tvState, 'review.txt'),
-    stateDir: tvState,
-    photosDir: tvPhotos
-  }, null, 2))
-  chmodSync(tvConfigPath, 0o600)
-  recordOwner(tvConfigPath, 'agent', 'staff')
-
-  const pairingPath = join(tvState, 'Pairing.json')
-  writeFileSync(pairingPath, '{"token":"synthetic-secret"}\n')
-  chmodSync(pairingPath, 0o600)
-  recordOwner(pairingPath, 'agent', 'staff')
-
-  const tvPlistPath = join(launchDaemons, 'com.shimizu.hafa-tv-home.plist')
-  writeFileSync(tvPlistPath, '<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>com.shimizu.hafa-tv-home</string></dict></plist>\n')
-  chmodSync(tvPlistPath, 0o644)
-  recordOwner(tvPlistPath, 'root', 'wheel')
-
-  // Synthetic shown & hidden photos
-  const shownPhotos = {
-    '0000000000000001.jpg': syntheticJpeg('shown-one'),
-    '0000000000000002.jpg': syntheticJpeg('shown-two'),
-    '0000000000000003.jpg': syntheticJpeg('shown-three')
-  }
-  const hiddenPhotos = {
-    '000000000000000a.jpg': syntheticJpeg('hidden-one'),
-    '000000000000000b.jpg': syntheticJpeg('hidden-two')
-  }
-  for (const [name, buf] of Object.entries(shownPhotos)) {
-    const p = join(tvPhotos, name)
-    writeFileSync(p, buf)
-    chmodSync(p, 0o600)
-    recordOwner(p, 'agent', 'staff')
-  }
-  for (const [name, buf] of Object.entries(hiddenPhotos)) {
-    const p = join(tvHidden, name)
-    writeFileSync(p, buf)
-    chmodSync(p, 0o600)
-    recordOwner(p, 'agent', 'staff')
-  }
-
-  // Synthetic pre-built binaries outside HAFA_ROOT
-  const converterBin = join(buildDir, 'hafa-photo-convert')
-  writeFileSync(converterBin, '#!/bin/sh\nexit 0\n')
-  chmodSync(converterBin, 0o755)
-  const newTvBin = join(buildDir, 'hafa-tv-home')
-  writeFileSync(newTvBin, tvBinScript('v2'))
-  chmodSync(newTvBin, 0o755)
-
-  writeFileSync(ownersFile, JSON.stringify(owners, null, 2))
-
-  // Helper to create executable fake commands in binDir
-  const makeFake = (name, body) => {
-    const p = join(binDir, name)
-    writeFileSync(p, body)
-    chmodSync(p, 0o755)
-    return p
-  }
-
-  // Fake chown: records logical owner:group in ownersFile and logs call.
-  const fakeChown = makeFake('chown', `#!/usr/bin/env python3
-import json, os, sys
-calls = os.environ["FAKE_CALLS_FILE"]
-owners_file = os.environ["FAKE_OWNERS_FILE"]
-faults = json.load(open(os.environ["FAKE_FAULTS_FILE"], "r", encoding="utf-8"))
-with open(calls, "a", encoding="utf-8") as fh:
-    fh.write("chown " + " ".join(sys.argv[1:]) + "\\n")
-
-args = sys.argv[1:]
-recursive = False
-if args and args[0] == "-R":
-    recursive = True
-    args = args[1:]
-spec = args[0]
-paths = args[1:]
-if ":" in spec:
-    owner, group = spec.split(":", 1)
-else:
-    owner, group = spec, ""
-
-fail_match = faults.get("chown_fail_substr")
-if fail_match and any(fail_match in p for p in paths):
-    sys.exit(1)
-
-owners = json.load(open(owners_file, "r", encoding="utf-8")) if os.path.exists(owners_file) else {}
-def set_one(p):
-    norm = os.path.normpath(p)
-    prev = owners.get(norm, {"owner": "root", "group": "wheel"})
-    owners[norm] = {"owner": owner or prev["owner"], "group": group or prev["group"]}
-
-for p in paths:
-    set_one(p)
-    if recursive and os.path.isdir(p) and not os.path.islink(p):
-        for r, dirs, files in os.walk(p):
-            for name in dirs + files:
-                set_one(os.path.join(r, name))
-
-with open(owners_file, "w", encoding="utf-8") as fh:
-    json.dump(owners, fh, indent=2, sort_keys=True)
-`)
-
-  // Fake dscl: manages Users and Groups JSON DB and logs calls.
-  const fakeDscl = makeFake('dscl', `#!/usr/bin/env python3
-import json, os, sys
-calls = os.environ["FAKE_CALLS_FILE"]
-db_file = os.environ["FAKE_DSCL_FILE"]
-faults = json.load(open(os.environ["FAKE_FAULTS_FILE"], "r", encoding="utf-8"))
-with open(calls, "a", encoding="utf-8") as fh:
-    fh.write("dscl " + " ".join(sys.argv[1:]) + "\\n")
-
-args = sys.argv[1:]
-if len(args) < 2 or args[0] != ".":
-    sys.exit(2)
-op = args[1]
-db = json.load(open(db_file, "r", encoding="utf-8"))
-
-if op == "-create":
-    path = args[2]
-    _, kind, name = path.split("/", 2)
-    key = args[3] if len(args) >= 4 else None
-    val = args[4] if len(args) >= 5 else None
-    if key is not None and faults.get("dscl_fail_on") == key:
-        sys.exit(1)
-    db.setdefault(kind, {}).setdefault(name, {})
-    if key is not None:
-        db[kind][name][key] = val
-    json.dump(db, open(db_file, "w", encoding="utf-8"), indent=2, sort_keys=True)
-    sys.exit(0)
-
-if op == "-delete":
-    path = args[2]
-    _, kind, name = path.split("/", 2)
-    db.get(kind, {}).pop(name, None)
-    json.dump(db, open(db_file, "w", encoding="utf-8"), indent=2, sort_keys=True)
-    sys.exit(0)
-
-if op == "-list":
-    path = args[2]
-    attr = args[3]
-    kind = path.lstrip("/")
-    for name, rec in sorted(db.get(kind, {}).items()):
-        if attr in rec and rec[attr] is not None:
-            print(f"{name} {rec[attr]}")
-    sys.exit(0)
-
-if op == "-read":
-    path = args[2]
-    parts = [p for p in path.split("/") if p]
-    if len(parts) != 2:
-        sys.exit(1)
-    kind, name = parts
-    rec = db.get(kind, {}).get(name)
-    if rec is None:
-        sys.exit(1)
-    if len(args) == 3:
-        for k, v in sorted(rec.items()):
-            if isinstance(v, list):
-                print(f"{k}: " + " ".join(v))
-            else:
-                print(f"{k}: {v}")
-        sys.exit(0)
-    key = args[3]
-    if key not in rec:
-        sys.exit(1)
-    v = rec[key]
-    if isinstance(v, list):
-        print(f"{key}: " + " ".join(v))
-    else:
-        print(f"{key}: {v}")
-    sys.exit(0)
-
-sys.exit(2)
-`)
-
-  // Fake dseditgroup: edits and checks GroupMembership in dscl DB.
-  const fakeDseditgroup = makeFake('dseditgroup', `#!/usr/bin/env python3
-import json, os, sys
-calls = os.environ["FAKE_CALLS_FILE"]
-db_file = os.environ["FAKE_DSCL_FILE"]
-faults = json.load(open(os.environ["FAKE_FAULTS_FILE"], "r", encoding="utf-8"))
-with open(calls, "a", encoding="utf-8") as fh:
-    fh.write("dseditgroup " + " ".join(sys.argv[1:]) + "\\n")
-
-args = sys.argv[1:]
-db = json.load(open(db_file, "r", encoding="utf-8"))
-
-if args[:2] == ["-o", "checkmember"] and args[2] == "-m":
-    member, group = args[3], args[4]
-    rec = db.get("Groups", {}).get(group)
-    if not rec:
-        sys.exit(64)
-    members = rec.get("GroupMembership", [])
-    if member in members:
-        print(f"yes {member} is a member of {group}")
-        sys.exit(0)
-    print(f"no {member} is NOT a member of {group}")
-    sys.exit(1)
-
-if args[:2] == ["-o", "edit"] and args[2] == "-a" and args[4] == "-t" and args[5] == "user":
-    member, group = args[3], args[6]
-    if faults.get("dseditgroup_fail"):
-        sys.exit(1)
-    rec = db.get("Groups", {}).get(group)
-    if not rec:
-        sys.exit(64)
-    members = rec.setdefault("GroupMembership", [])
-    if member not in members:
-        members.append(member)
-    json.dump(db, open(db_file, "w", encoding="utf-8"), indent=2, sort_keys=True)
-    sys.exit(0)
-
-sys.exit(2)
-`)
-
-  // Fake launchctl: tracks loaded jobs in launchdFile and logs calls.
-  const fakeLaunchctl = makeFake('launchctl', `#!/usr/bin/env python3
-import json, os, plistlib, sys
-calls = os.environ["FAKE_CALLS_FILE"]
-ld_file = os.environ["FAKE_LAUNCHD_FILE"]
-faults = json.load(open(os.environ["FAKE_FAULTS_FILE"], "r", encoding="utf-8"))
-with open(calls, "a", encoding="utf-8") as fh:
-    fh.write("launchctl " + " ".join(sys.argv[1:]) + "\\n")
-
-args = sys.argv[1:]
-state = json.load(open(ld_file, "r", encoding="utf-8"))
-loaded = state.setdefault("loaded", {})
-
-if args[0] == "print":
-    label = args[1].split("/", 1)[1]
-    sys.exit(0 if loaded.get(label) else 113)
-
-if args[0] == "bootout":
-    label = args[1].split("/", 1)[1]
-    if faults.get("launchctl_bootout_fail") == label:
-        sys.exit(1)
-    if not faults.get("launchctl_refuse_unload") == label:
-        loaded.pop(label, None)
-    json.dump(state, open(ld_file, "w", encoding="utf-8"), indent=2, sort_keys=True)
-    sys.exit(0)
-
-if args[0] == "bootstrap":
-    plist_path = args[2]
-    data = plistlib.load(open(plist_path, "rb"))
-    label = data["Label"]
-    if faults.get("launchctl_bootstrap_fail") == label:
-        sys.exit(1)
-    loaded[label] = True
-    json.dump(state, open(ld_file, "w", encoding="utf-8"), indent=2, sort_keys=True)
-    sys.exit(0)
-
-sys.exit(2)
-`)
-
-  // Fake lsof & pgrep: read runtimeFile and log calls.
-  const fakeLsof = makeFake('lsof', `#!/usr/bin/env python3
-import json, os, sys
-with open(os.environ["FAKE_CALLS_FILE"], "a", encoding="utf-8") as fh:
-    fh.write("lsof " + " ".join(sys.argv[1:]) + "\\n")
-rt = json.load(open(os.environ["FAKE_RUNTIME_FILE"], "r", encoding="utf-8"))
-ports = [str(p) for p in rt.get("lsofPorts", [])]
-joined = " ".join(sys.argv[1:])
-for p in ports:
-    if f"iTCP:{p}" in joined:
-        print(f"node 99999 agent 10u IPv4 TCP *:{p} (LISTEN)")
-        sys.exit(0)
-sys.exit(1)
-`)
-
-  const fakePgrep = makeFake('pgrep', `#!/usr/bin/env python3
-import json, os, sys
-with open(os.environ["FAKE_CALLS_FILE"], "a", encoding="utf-8") as fh:
-    fh.write("pgrep " + " ".join(sys.argv[1:]) + "\\n")
-rt = json.load(open(os.environ["FAKE_RUNTIME_FILE"], "r", encoding="utf-8"))
-if rt.get("pgrepRunning"):
-    print("99998")
-    sys.exit(0)
-sys.exit(1)
-`)
-
-  // Fake node wrapper: intercepts `cli.mjs import ...` to perform a realistic synthetic
-  // hidden-first import and shared-contract publish so staging/hash verification is end-to-end.
-  const fakeNode = makeFake('fake-node', `#!/usr/bin/env python3
-import hashlib, json, os, subprocess, sys
-with open(os.environ["FAKE_CALLS_FILE"], "a", encoding="utf-8") as fh:
-    fh.write("node " + " ".join(sys.argv[1:]) + "\\n")
-faults = json.load(open(os.environ["FAKE_FAULTS_FILE"], "r", encoding="utf-8"))
-
-if len(sys.argv) >= 3 and sys.argv[2] == "import":
-    if faults.get("import_fail"):
-        print("synthetic import failure", file=sys.stderr)
-        sys.exit(1)
-    args = sys.argv[3:]
-    opts = {}
-    i = 0
-    while i < len(args):
-        opts[args[i]] = args[i + 1]
-        i += 2
-    shown_dir = opts["--shown"]
-    hidden_dir = opts["--hidden"]
-    expect_file = opts["--expect-hidden"]
-    pub_dir = os.environ["HAFA_CONTROL_PUBLISHED"]
-    pub_photos = os.path.join(pub_dir, "photos")
-    state_dir = os.environ["HAFA_CONTROL_STATE"]
-
-    # Touch control.sqlite with 0600 owned by _hafacontrol
-    db_path = os.path.join(state_dir, "control.sqlite")
-    open(db_path, "wb").write(b"synthetic-sqlite")
-    os.chmod(db_path, 0o600)
-    subprocess.check_call([os.environ["HAFA_CHOWN_CMD"], "_hafacontrol:_hafashare", db_path])
-
-    expected_hidden = [l.strip() for l in open(expect_file, "r", encoding="utf-8").read().splitlines() if l.strip()]
-    actual_hidden = sorted(os.listdir(hidden_dir))
-    for name in expected_hidden:
-        if name not in actual_hidden:
-            print(f"missing expected hidden file: {name}", file=sys.stderr)
-            sys.exit(1)
-
-    hidden_hashes = set()
-    for name in actual_hidden:
-        data = open(os.path.join(hidden_dir, name), "rb").read()
-        hidden_hashes.add(hashlib.sha256(data).hexdigest())
-
-    # Clear old published JPEGs and publish shown photos not in hidden
-    for name in os.listdir(pub_photos):
-        os.unlink(os.path.join(pub_photos, name))
-
-    ids = []
-    pub_hashes = {}
-    seen = set()
-    for idx, name in enumerate(sorted(os.listdir(shown_dir)), start=1):
-        data = open(os.path.join(shown_dir, name), "rb").read()
-        digest = hashlib.sha256(data).hexdigest()
-        if digest in hidden_hashes or digest in seen:
-            continue
-        seen.add(digest)
-        pid = hashlib.sha256(("id:" + name + ":" + digest).encode("utf-8")).hexdigest()[:32]
-        dst = os.path.join(pub_photos, pid + ".jpg")
-        open(dst, "wb").write(data)
-        os.chmod(dst, 0o640)
-        subprocess.check_call([os.environ["HAFA_CHOWN_CMD"], "_hafacontrol:_hafashare", dst])
-        ids.append(pid)
-        pub_hashes[pid] = digest
-
-    manifest = json.dumps({"v": 1, "revision": 1, "photos": ids}).encode("utf-8")
-    mpath = os.path.join(pub_dir, "manifest.json")
-    open(mpath, "wb").write(manifest)
-    os.chmod(mpath, 0o640)
-    subprocess.check_call([os.environ["HAFA_CHOWN_CMD"], "_hafacontrol:_hafashare", mpath])
-    print(json.dumps({
-        "shownCount": len(ids),
-        "hiddenCount": len(actual_hidden),
-        "publishedCount": len(ids),
-        "publishedHashes": pub_hashes
-    }))
-    sys.exit(0)
-
-os.execv(sys.argv[0], sys.argv)
-`)
-
-  // Fake run-as: enforces genuine POSIX owner/group/other permission checks against
-  // real chmod modes + fake chown ledger + fake dscl group memberships for isolation probes,
-  // and executes commands while recording every call.
-  const fakeRunAs = makeFake('run-as', `#!/usr/bin/env python3
-import json, os, stat, subprocess, sys
-
-calls = os.environ["FAKE_CALLS_FILE"]
-owners_file = os.environ["FAKE_OWNERS_FILE"]
-dscl_file = os.environ["FAKE_DSCL_FILE"]
-hafa_root = os.environ["HAFA_ROOT"]
-
-user = sys.argv[1]
-cmd = sys.argv[2:]
-with open(calls, "a", encoding="utf-8") as fh:
-    fh.write(f"run-as {user} " + " ".join(cmd) + "\\n")
-
-# Permission probe invoked by verify: run_as <user> python3 - <target>
-if len(cmd) == 3 and cmd[1] == "-" and cmd[2].startswith(hafa_root):
-    target = os.path.normpath(cmd[2])
-    owners = json.load(open(owners_file, "r", encoding="utf-8"))
-    db = json.load(open(dscl_file, "r", encoding="utf-8"))
-
-    # Determine all groups this user belongs to (primary + GroupMembership).
-    user_rec = db.get("Users", {}).get(user, {})
-    user_pgid = user_rec.get("PrimaryGroupID")
-    user_groups = set()
-    for gname, grec in db.get("Groups", {}).items():
-        if grec.get("PrimaryGroupID") == user_pgid or user in grec.get("GroupMembership", []):
-            user_groups.add(gname)
-
-    def can_access(path, need_read, need_exec):
-        st = os.lstat(path)
-        mode = st.st_mode & 0o7777
-        entry = owners.get(os.path.normpath(path), {"owner": "root", "group": "wheel"})
-        if user == "root":
-            return True
-        if user == entry["owner"]:
-            bits = (mode >> 6) & 7
-        elif entry["group"] in user_groups:
-            bits = (mode >> 3) & 7
-        else:
-            bits = mode & 7
-        if need_read and not (bits & 4):
-            return False
-        if need_exec and not (bits & 1):
-            return False
-        return True
-
-    # Walk every directory component from HAFA_ROOT to target.
-    rel = os.path.relpath(target, hafa_root)
-    parts = [] if rel == "." else rel.split(os.sep)
-    cur = hafa_root
-    for i, part in enumerate(parts):
-        cur = os.path.join(cur, part)
-        if not os.path.exists(cur):
-            sys.exit(2)
-        is_last = (i == len(parts) - 1)
-        if not is_last:
-            if not can_access(cur, False, True):
-                sys.exit(13)
-        else:
-            is_dir = os.path.isdir(cur)
-            if not can_access(cur, True, is_dir):
-                sys.exit(13)
-    sys.exit(0)
-
-env = os.environ.copy()
-env["FAKE_RUN_AS_USER"] = user
-res = subprocess.run(cmd, env=env)
-sys.exit(res.returncode)
-`)
-
-  // Private config file outside the repository (mode 0600).
-  const configPath = join(base, 'private-control.env')
-  const writeConfig = (overrides = {}) => {
-    const cfg = {
-      CONTROL_HOST: 'control.example.test',
-      CONTROL_PORT: '8755',
-      CONTROL_INTERFACE: 'en0',
-      TV_SERVICE_USER: 'agent',
-      CONTROL_USER: '_hafacontrol',
-      SHARED_GROUP: '_hafashare',
-      CONTROL_UID: 'auto',
-      SHARED_GID: 'auto',
-      NODE_BIN: fakeNode,
-      CONTROL_CODE_DIR: '/usr/local/lib/hafa-control',
-      CONTROL_STATE_DIR: '/Library/Application Support/HafaControl',
-      CONTROL_STAGING_DIR: '/Library/Application Support/HafaControl-staging',
-      SHARED_ROOT_DIR: '/Library/Application Support/HafaTVShared',
-      LAUNCH_DAEMONS_DIR: '/Library/LaunchDaemons',
-      INSTALLER_STATE_DIR: '/var/db/hafa-control-install',
-      TV_HOME_LIB_DIR: '/Users/agent/.local/lib/hafa-tv-home',
-      TV_HOME_STATE_DIR: '/Users/agent/.local/share/hafa-tv-home',
-      TV_HOME_CONFIG: '/Users/agent/.local/lib/hafa-tv-home/config.json',
-      TV_HOME_PLIST_LABEL: 'com.shimizu.hafa-tv-home',
-      CONTROL_PLIST_LABEL: 'com.shimizu.hafa-control',
-      LEGACY_PHOTOS_DIR: '/Users/agent/.local/share/hafa-tv-home/photos',
-      LEGACY_HIDDEN_DIR: '/Users/agent/.local/share/hafa-tv-home/removed-photos',
-      LEGACY_PHOTOS_ARCHIVE_DIR: '/Users/agent/.local/share/hafa-tv-home/cutover-photos-archive',
-      ROLLBACK_BUNDLE_DIR: '/Users/agent/.local/share/hafa-tv-home/cutover-rollback-bundle',
-      CONVERTER_BIN: converterBin,
-      NEW_TV_HOME_BIN: newTvBin,
-      ...overrides
-    }
-    const text = Object.entries(cfg).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
-    writeFileSync(configPath, text)
-    chmodSync(configPath, 0o600)
-  }
-  writeConfig(opts.configOverrides)
-
-  const baseEnv = () => ({
-    PATH: `${binDir}:/usr/bin:/bin`,
-    HOME: base,
-    PYTHON3_BIN,
-    HAFA_TEST_MODE: '1',
-    HAFA_ROOT: root,
-    HAFA_DSCL_CMD: fakeDscl,
-    HAFA_DSEDITGROUP_CMD: fakeDseditgroup,
-    HAFA_LAUNCHCTL_CMD: fakeLaunchctl,
-    HAFA_LSOF_CMD: fakeLsof,
-    HAFA_CHOWN_CMD: fakeChown,
-    HAFA_PGREP_CMD: fakePgrep,
-    HAFA_RUN_AS_CMD: fakeRunAs,
-    HAFA_FAKE_OWNERS_FILE: ownersFile,
-    HAFA_STOP_TIMEOUT: '0',
-    FAKE_CALLS_FILE: callsFile,
-    FAKE_OWNERS_FILE: ownersFile,
-    FAKE_DSCL_FILE: dsclFile,
-    FAKE_LAUNCHD_FILE: launchdFile,
-    FAKE_FAULTS_FILE: faultsFile,
-    FAKE_RUNTIME_FILE: runtimeFile
   })
 
-  async function run(step, extraArgs = [], { expectFail = false, env = {} } = {}) {
-    try {
-      const { stdout, stderr } = await execFileAsync('/bin/bash', [INSTALLER, step, '--config', configPath, ...extraArgs], {
-        env: { ...baseEnv(), ...env },
-        encoding: 'utf8'
-      })
-      if (expectFail) assert.fail(`Expected step '${step}' to fail, but it succeeded:\n${stdout}`)
-      return { status: 0, stdout, stderr }
-    } catch (error) {
-      if (!expectFail) {
-        assert.fail(`Step '${step}' failed unexpectedly (exit ${error.code}):\nSTDOUT:\n${error.stdout}\nSTDERR:\n${error.stderr}`)
-      }
-      return {
-        status: error.code ?? 1,
-        stdout: String(error.stdout || ''),
-        stderr: String(error.stderr || '')
-      }
-    }
-  }
-
-  function setRuntime(patch) {
-    const cur = JSON.parse(readFileSync(runtimeFile, 'utf8'))
-    writeFileSync(runtimeFile, JSON.stringify({ ...cur, ...patch }, null, 2))
-  }
-
-  function setFaults(patch) {
-    writeFileSync(faultsFile, JSON.stringify(patch, null, 2))
-  }
-
-  function installSyntheticPem() {
-    const pemPath = join(root, 'Library/Application Support/HafaTVShared/control-tls/identity.pem')
-    writeFileSync(pemPath, '-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n')
-    chmodSync(pemPath, 0o640)
-    const cur = JSON.parse(readFileSync(ownersFile, 'utf8'))
-    cur[resolve(pemPath)] = { owner: 'agent', group: '_hafashare' }
-    writeFileSync(ownersFile, JSON.stringify(cur, null, 2))
-    return pemPath
-  }
-
-  const readJson = p => JSON.parse(readFileSync(p, 'utf8'))
-  const readCalls = () => readFileSync(callsFile, 'utf8')
-  const clearCalls = () => writeFileSync(callsFile, '')
-
-  return {
-    base, root, binDir, configPath, writeConfig, run, baseEnv,
-    setRuntime, setFaults, installSyntheticPem,
-    ownersFile, dsclFile, launchdFile, callsFile,
-    tvLib, tvAssets, tvState, tvPhotos, tvHidden, tvConfigPath, pairingPath, tvPlistPath,
-    readJson, readCalls, clearCalls, shownPhotos, hiddenPhotos
-  }
-}
-
-describe('control installer', { concurrency: 6 }, () => {
-test('safety guards refuse live root without root, HAFA_TEST_MODE on /, real system binaries, and unsafe configs', async t => {
-  const h = createHarness(t)
-
-  // 1. Live root (HAFA_ROOT unset) refuses non-root execution (only when running non-root).
-  if (process.getuid && process.getuid() !== 0) {
-    const r = await h.run('account', ['--dry-run'], {
-      expectFail: true,
-      env: { HAFA_ROOT: '/', HAFA_TEST_MODE: '0' }
+  test('installs what later parts add, leaves tests out, and passes the real settings', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    assert.deepEqual(readdirSync(join(mac.code, 'control')).sort(), ['cli.mjs', 'later-part.mjs', 'public', 'server.mjs'])
+    assert.deepEqual(readdirSync(join(mac.code, 'control/public')).sort(), ['index.html', 'later.js'])
+    assert.ok(!readdirSync(mac.code).some(name => /test|fixture/.test(name)))
+    const env = () => mac.jobs['com.shimizu.hafa-control'].env
+    const shared = join(mac.root, 'Library/Application Support/HafaTVShared')
+    assert.deepEqual(env(), {
+      Label: 'com.shimizu.hafa-control', UserName: '_hafacontrol', PATH: '/usr/bin:/bin', StandardOutPath: '/dev/null',
+      StandardErrorPath: mac.path('private/var/log/hafa-control.log'),
+      HAFA_CONTROL_STATE: mac.path('Library/Application Support/HafaControl'), HAFA_CONTROL_NAME: 'control.example.test',
+      HAFA_CONTROL_PORT: '8755', HAFA_CONTROL_INTERFACE: 'en0', HAFA_CONTROL_TLS: shared + '/control-tls',
+      HAFA_CONTROL_TLS_UID: '501', HAFA_CONTROL_TLS_GID: '361', HAFA_CONTROL_PUBLISHED: shared + '/published',
+      HAFA_CONTROL_SHARED_GID: '361', HAFA_CONTROL_STATUS: shared + '/status', HAFA_CONTROL_STATUS_UID: '501',
+      HAFA_CONTROL_CONVERTER: join(mac.code, 'hafa-photo-convert')
     })
-    assert.match(r.stderr, /require root/i)
-  }
-
-  // 2. HAFA_TEST_MODE=1 with HAFA_ROOT=/ refuses immediately.
-  const r2 = await h.run('account', ['--dry-run'], {
-    expectFail: true,
-    env: { HAFA_ROOT: '/', HAFA_TEST_MODE: '1' }
+    mac.configure({ HAFA_CONTROL_IMMICH: 'http://127.0.0.1:2000', HAFA_CONTROL_IMMICH_FROM: '2000-01-02' })
+    await works(mac, 'private')
+    assert.equal(env().HAFA_CONTROL_IMMICH, 'http://127.0.0.1:2000')
+    assert.equal(env().HAFA_CONTROL_IMMICH_FROM, '2000-01-02')
+    // Node runs as the control account, before launchd is asked to start the job.
+    const names = mac.calls.map(call => call.name + ' ' + call.user + ' ' + call.args.join(' '))
+    const node = names.findIndex(name => /^node _hafacontrol .*node:sqlite/.test(name))
+    assert.ok(node >= 0 && node < names.findIndex(name => name.includes('bootstrap')))
   })
-  assert.match(r2.stderr, /HAFA_TEST_MODE=1 requires a temporary HAFA_ROOT/)
+})
 
-  // 3. Real system binary (e.g. /usr/bin/chown or /bin/ls) in test mode is refused.
-  const realBin = existsSync('/usr/sbin/chown') ? '/usr/sbin/chown' : '/bin/chown'
-  const r3 = await h.run('account', ['--dry-run'], {
-    expectFail: true,
-    env: { HAFA_CHOWN_CMD: realBin }
+describe('settings and accounts', base, () => {
+  test('refuses to run without sudo, or with an unknown step or option', () => {
+    const run = (args, env = {}) => spawnSync('/bin/bash', [script, ...args], { env, encoding: 'utf8' })
+    if (process.getuid() !== 0) assert.match(run(['account']).stderr, /Run this with sudo/)
+    assert.match(run(['account'], { HAFA_TEST_ROOT: '/usr' }).stderr, /no fake commands|is for tests/)
   })
-  assert.match(r3.stderr, /refuses real system binary/i)
 
-  // 4. Config file inside repo is refused.
-  const inRepoCfg = join(REPO_DIR, 'control/deploy/config.example.env')
-  let inRepoErr = ''
-  try {
-    await execFileAsync('/bin/bash', [INSTALLER, 'account', '--config', inRepoCfg, '--dry-run'], {
-      env: h.baseEnv(),
-      encoding: 'utf8'
+  test('refuses bad settings before changing anything', async t => {
+    const mac = await FakeMac.create(t)
+    const before = mac.records
+    for (const [changes, reason] of [
+      [{ CONTROL_HOST: undefined }, /CONTROL_HOST is missing or wrong/],
+      [{ CONTROL_HOST: 'a|b.test' }, /CONTROL_HOST is missing or wrong/],
+      [{ CONTROL_UID: 'auto' }, /CONTROL_UID is missing or wrong/],
+      [{ SHARED_GID: '501' }, /SHARED_GID is missing or wrong/],
+      [{ SHOWN_DIR: '/Users/../Library' }, /can't contain '\.\.'/],
+      [{ HIDDEN_DIR: 'relative' }, /HIDDEN_DIR is missing or wrong/],
+      [{ SHARED_ROOT_DIR: '/Library' }, /unknown setting: SHARED_ROOT_DIR/],
+      [{ HAFA_CONTROL_IMMICH: 'http://127.0.0.1:2000' }, /HAFA_CONTROL_IMMICH_FROM is missing/]
+    ]) {
+      mac.configure(changes)
+      await fails(mac, 'account', reason)
+    }
+    mac.configure()
+    const config = join(mac.install, 'config')
+    chmodSync(config, 0o644)
+    await fails(mac, 'account', /mode 0600/)
+    unlinkSync(config)
+    await fails(mac, 'account', /config is missing/)
+    assert.deepEqual(mac.records, before)
+    assert.equal(mac.changes, 0)
+  })
+
+  test('adds both members, although one already belongs through its primary group', async t => {
+    const mac = await FakeMac.create(t)
+    await works(mac, 'account')
+    assert.equal(mac.records['/Groups/_hafashare'].GroupMembership, 'agent _hafacontrol')
+    assert.deepEqual(mac.records['/Users/_hafacontrol'], {
+      UniqueID: '360', PrimaryGroupID: '361', Password: '*', UserShell: '/usr/bin/false',
+      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV control'
     })
-    assert.fail('expected in-repo config to be refused')
-  } catch (error) {
-    inRepoErr = String(error.stderr || '')
-  }
-  assert.match(inRepoErr, /outside the repository/i)
-
-  // 5. Config file with loose permissions (0644) is refused.
-  chmodSync(h.configPath, 0o644)
-  const r5 = await h.run('account', ['--dry-run'], { expectFail: true })
-  assert.match(r5.stderr, /mode 0600/)
-  chmodSync(h.configPath, 0o600)
-})
-
-test('dry-run prints exact plan and changes nothing at every step', async t => {
-  const h = createHarness(t)
-
-  const checkDryRunNoMutation = async (step, extraArgs = []) => {
-    const beforeTree = snapshotTree(h.root)
-    const beforeDscl = readFileSync(h.dsclFile, 'utf8')
-    const beforeLaunchd = readFileSync(h.launchdFile, 'utf8')
-    const beforeOwners = readFileSync(h.ownersFile, 'utf8')
-
-    const res = await h.run(step, [...extraArgs, '--dry-run'])
-    assert.match(res.stdout, /\[dry-run\]/, `${step} --dry-run must print plan`)
-
-    assert.deepEqual(snapshotTree(h.root), beforeTree, `${step} --dry-run must not mutate filesystem`)
-    assert.equal(readFileSync(h.dsclFile, 'utf8'), beforeDscl, `${step} --dry-run must not mutate dscl`)
-    assert.equal(readFileSync(h.launchdFile, 'utf8'), beforeLaunchd, `${step} --dry-run must not mutate launchd`)
-    assert.equal(readFileSync(h.ownersFile, 'utf8'), beforeOwners, `${step} --dry-run must not mutate ownership`)
-  }
-
-  await checkDryRunNoMutation('account')
-  await h.run('account')
-
-  await checkDryRunNoMutation('folders')
-  await h.run('folders')
-
-  await checkDryRunNoMutation('code')
-  await h.run('code')
-
-  h.installSyntheticPem()
-  await checkDryRunNoMutation('verify')
-
-  await checkDryRunNoMutation('launchd', ['--mode', 'private'])
-  await h.run('launchd', ['--mode', 'private'])
-
-  await checkDryRunNoMutation('stage')
-  await h.run('stage')
-
-  await checkDryRunNoMutation('clean-staging')
-  await h.run('clean-staging')
-
-  await checkDryRunNoMutation('switch')
-  await h.run('switch')
-
-  await checkDryRunNoMutation('launchd', ['--mode', 'network'])
-  await checkDryRunNoMutation('rollback')
-  await h.run('rollback')
-
-  await checkDryRunNoMutation('uninstall')
-  await checkDryRunNoMutation('uninstall', ['--remove-photo-database'])
-})
-
-test('full cutover flow: every step runs twice idempotently, rollback shows no photos, re-switch and network mode succeed', async t => {
-  const h = createHarness(t)
-
-  // Every step run twice
-  await h.run('account')
-  await h.run('account')
-  const dscl = h.readJson(h.dsclFile)
-  assert.equal(dscl.Users._hafacontrol.UserShell, '/usr/bin/false')
-  assert.equal(dscl.Users._hafacontrol.NFSHomeDirectory, '/var/empty')
-  assert.equal(dscl.Users._hafacontrol.Password, '*')
-  assert.equal(dscl.Users._hafacontrol.IsHidden, '1')
-  assert.deepEqual([...dscl.Groups._hafashare.GroupMembership].sort(), ['_hafacontrol', 'agent'])
-
-  await h.run('folders')
-  await h.run('folders')
-
-  await h.run('code')
-  await h.run('code')
-  const privPlist = readFileSync(join(h.root, 'usr/local/lib/hafa-control/com.shimizu.hafa-control.private.plist'), 'utf8')
-  const netPlist = readFileSync(join(h.root, 'usr/local/lib/hafa-control/com.shimizu.hafa-control.network.plist'), 'utf8')
-  assert.match(privPlist, /<string>--private<\/string>/)
-  assert.doesNotMatch(netPlist, /<string>--private<\/string>/)
-  assert.match(netPlist, /<key>KeepAlive<\/key>\s*<true\/>/)
-  assert.match(netPlist, /<key>Umask<\/key>\s*<integer>63<\/integer>/)
-
-  h.installSyntheticPem()
-  await h.run('verify')
-  await h.run('verify')
-
-  await h.run('launchd', ['--mode', 'private'])
-  await h.run('launchd', ['--mode', 'private'])
-  assert.equal(h.readJson(h.launchdFile).loaded['com.shimizu.hafa-control'], true)
-
-  await h.run('stage')
-  await h.run('stage')
-  const manifest = JSON.parse(readFileSync(join(h.root, 'Library/Application Support/HafaTVShared/published/manifest.json'), 'utf8'))
-  assert.equal(manifest.photos.length, 3)
-
-  await h.run('clean-staging')
-  await h.run('clean-staging')
-  assert.equal(existsSync(join(h.root, 'Library/Application Support/HafaControl-staging')), false)
-
-  // Switch (with TV on launcher)
-  h.setRuntime({ tvStatus: 'paired=yes reachable=yes power=on app=launcher takeover=watching host=listening' })
-  await h.run('switch')
-  // Confirm legacy photosDir is completely empty and archive has the 3 old photos
-  assert.deepEqual(readdirSync(h.tvPhotos), [])
-  assert.equal(readdirSync(join(h.tvState, 'cutover-photos-archive')).length, 3)
-  const newCfg = JSON.parse(readFileSync(h.tvConfigPath, 'utf8'))
-  assert.equal(newCfg.publishedDir, join(h.root, 'Library/Application Support/HafaTVShared/published'))
-  assert.equal(newCfg.publishedOwner, '_hafacontrol')
-  assert.equal(newCfg.sharedGroup, '_hafashare')
-  assert.equal(newCfg.statusDir, join(h.root, 'Library/Application Support/HafaTVShared/status'))
-  // Switch run a second time is idempotent
-  await h.run('switch')
-
-  // Rollback rehearsal: restores v1 binary and original config (without publishedDir), photosDir stays empty!
-  const bundleBefore = readFileSync(join(h.tvState, 'cutover-rollback-bundle/bundle.json'), 'utf8')
-  await h.run('rollback')
-  await h.run('rollback')
-  const rolledCfg = JSON.parse(readFileSync(h.tvConfigPath, 'utf8'))
-  assert.equal(rolledCfg.publishedDir, undefined)
-  assert.deepEqual(readdirSync(h.tvPhotos), [], 'rolled-back host must find photosDir empty and show no photos')
-  assert.match(readFileSync(join(h.tvLib, 'hafa-tv-home'), 'utf8'), /hafa-tv-home\(v1\)/)
-
-  // Re-switch after rollback preserves original rollback bundle and brings publishedDir back live
-  await h.run('switch')
-  assert.equal(readFileSync(join(h.tvState, 'cutover-rollback-bundle/bundle.json'), 'utf8'), bundleBefore)
-  assert.match(readFileSync(join(h.tvLib, 'hafa-tv-home'), 'utf8'), /hafa-tv-home\(v2\)/)
-  assert.equal(JSON.parse(readFileSync(h.tvConfigPath, 'utf8')).publishedDir, join(h.root, 'Library/Application Support/HafaTVShared/published'))
-
-  // Network mode now succeeds (and reruns idempotently)
-  await h.run('launchd', ['--mode', 'network'])
-  await h.run('launchd', ['--mode', 'network'])
-  const activeCtrlPlist = readFileSync(join(h.root, 'Library/LaunchDaemons/com.shimizu.hafa-control.plist'), 'utf8')
-  assert.doesNotMatch(activeCtrlPlist, /--private/)
-
-  // Verify fake commands were actually recorded (never real system binaries)
-  const calls = h.readCalls()
-  assert.match(calls, /^dscl /m)
-  assert.match(calls, /^dseditgroup /m)
-  assert.match(calls, /^launchctl /m)
-  assert.match(calls, /^lsof /m)
-  assert.match(calls, /^chown /m)
-  assert.match(calls, /^hafa-tv-home\(v1\) status/m)
-})
-
-test('account handles taken numeric IDs and refuses existing account with different settings', async t => {
-  // 1. Auto mode skips already-taken ID 350 and picks 351.
-  const h1 = createHarness(t, {
-    extraUsers: { _taken: { UniqueID: '350', PrimaryGroupID: '350', UserShell: '/usr/bin/false', NFSHomeDirectory: '/var/empty', Password: '*', IsHidden: '1' } },
-    extraGroups: { _takeng: { PrimaryGroupID: '350', GroupMembership: [] } }
+    // Stopped halfway: the record exists with some of its values.
+    delete mac.records['/Users/_hafacontrol'].IsHidden
+    delete mac.records['/Groups/_hafashare'].GroupMembership
+    await works(mac, 'account')
+    assert.equal(mac.records['/Users/_hafacontrol'].IsHidden, '1')
+    mac.records['/Groups/_hafashare'].GroupMembership += ' guest'
+    await fails(mac, 'account', /should hold exactly/)
   })
-  await h1.run('account')
-  const db1 = h1.readJson(h1.dsclFile)
-  assert.equal(db1.Users._hafacontrol.UniqueID, '351')
-  assert.equal(db1.Groups._hafashare.PrimaryGroupID, '351')
 
-  // 2. Explicit UID/GID already taken by another user/group is refused.
-  const h2 = createHarness(t, {
-    extraUsers: { _other: { UniqueID: '377', PrimaryGroupID: '20' } },
-    extraGroups: { _otherg: { PrimaryGroupID: '378', GroupMembership: [] } },
-    configOverrides: { CONTROL_UID: '377', SHARED_GID: '379' }
+  test('refuses a taken ID and an account with other settings', async t => {
+    const mac = await FakeMac.create(t)
+    mac.records['/Users/_other'] = { UniqueID: '360' }
+    await fails(mac, 'account', /UniqueID 360 already belongs to _other/)
+    delete mac.records['/Users/_other']
+    mac.records['/Groups/_other'] = { PrimaryGroupID: '361' }
+    await fails(mac, 'account', /PrimaryGroupID 361 already belongs to _other/)
+    delete mac.records['/Groups/_other']
+    mac.records['/Users/_hafacontrol'] = { UniqueID: '360', UserShell: '/bin/zsh' }
+    await fails(mac, 'account', /already has UserShell '\/bin\/zsh'/)
+    assert.equal(mac.changes, 0)
   })
-  assert.match((await h2.run('account', [], { expectFail: true })).stderr, /377 is already taken/)
-  h2.writeConfig({ CONTROL_UID: '379', SHARED_GID: '378' })
-  assert.match((await h2.run('account', [], { expectFail: true })).stderr, /378 is already taken/)
+})
 
-  // 3. Account already exists with different UserShell (or IsHidden/NFSHomeDirectory/Password) is refused.
-  const h3 = createHarness(t, {
-    extraUsers: {
-      _hafacontrol: {
-        UniqueID: '360', PrimaryGroupID: '360',
-        UserShell: '/bin/bash', NFSHomeDirectory: '/var/empty', Password: '*', IsHidden: '1'
+describe('folders, access and releases', base, () => {
+  test('refuses a link where a folder should be, and folders others can change', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup('account')
+    const library = mac.path('Library/Application Support')
+    symlinkSync(mac.state, mac.shared)
+    mac.sweep()
+    await fails(mac, 'folders', /HafaTVShared is a link/)
+    unlinkSync(mac.shared)
+    chmodSync(library, 0o775)
+    await fails(mac, 'folders', /Only root may own or change .*Application Support/)
+    chmodSync(library, 0o755)
+    await works(mac, 'folders')
+    renameSync(mac.shared + '/published', mac.shared + '/moved')
+    symlinkSync(mac.state, mac.shared + '/published')
+    mac.sweep()
+    await fails(mac, 'folders', /published is a link/)
+  })
+
+  test('installs only from a release that root alone can change', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup('account', 'folders')
+    const file = join(mac.source, 'control/public/index.html')
+    chmodSync(file, 0o664)
+    await fails(mac, 'code', /Only root may own or change the files/)
+    chmodSync(file, 0o644)
+    mac.owners.set(mac.key(mac.source), { uid: 501, gid: 20 })
+    await fails(mac, 'code', /Only root may own or change/)
+    mac.owners.set(mac.key(mac.source), { uid: 0, gid: 0 })
+    unlinkSync(join(mac.source, 'bin/hafa-photo-convert'))
+    await fails(mac, 'code', /hafa-photo-convert is missing/)
+    mac.release('one')
+    unlinkSync(join(mac.source, 'control/later-part.mjs'))
+    await fails(mac, 'code', /later-part/)
+    assert.ok(!existsSync(mac.code), 'nothing was installed')
+  })
+
+  test('verify notices access that is too wide or too narrow', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    const state = mac.path('Library/Application Support/HafaControl')
+    for (const [path, wrong, reason] of [
+      [mac.state, 0o755, /_hafacontrol must not have access/],
+      [mac.lib, 0o755, /_hafacontrol must not have access/],
+      [state, 0o755, /HafaControl is '360 361 755 Directory'/],
+      [mac.shared + '/status', 0o770, /status is '501 361 770/],
+      [mac.path('private/var/log/hafa-control.log'), 0o644, /hafa-control\.log is wrong/],
+      [join(mac.code, 'control/cli.mjs'), 0o666, /Only root may own or change the files/]
+    ]) {
+      const right = lstatSync(path).mode & 0o777
+      chmodSync(path, wrong)
+      await fails(mac, 'verify', reason)
+      chmodSync(path, right)
+    }
+    mac.records['/Groups/_hafashare'].GroupMembership = '_hafacontrol'
+    await fails(mac, 'verify', /should hold exactly/)
+  })
+})
+
+describe('staging', base, () => {
+  test('stops when anything is missing or fails, and publishes nothing it should not', async t => {
+    const mac = await FakeMac.create(t)
+    await fails(mac, 'stage', /no PrimaryGroupID|has no/)
+    await mac.setup(...installed)
+    const list = join(mac.install, 'expected-hidden')
+    unlinkSync(list)
+    await fails(mac, 'stage', /expected-hidden must list the photos/)
+    mac.write(list, '\n\n', 0o600)
+    await fails(mac, 'stage', /expected-hidden must list the photos/)
+    mac.write(list, 'x.jpg\ny.jpg\n', 0o600)
+
+    const photo = join(mac.hiddenPhotos, 'x.jpg'), away = join(mac.state, 'x.jpg')
+    renameSync(photo, away)
+    await fails(mac, 'stage', /Missing from the hidden folder: x\.jpg/)
+    assert.deepEqual(mac.library.size && [...mac.library.values()], ['hidden'], 'no photo is shown')
+    // The person running this knows the photo is gone for good.
+    mac.write(join(mac.install, 'accepted-missing-hidden'), 'x.jpg\n', 0o600)
+    renameSync(away, join(mac.photos, 'x.jpg'))
+    await fails(mac, 'stage', /x\.jpg accepted-missing-hidden-name/)
+    unlinkSync(join(mac.install, 'accepted-missing-hidden'))
+    renameSync(join(mac.photos, 'x.jpg'), photo)
+
+    mac.write(join(mac.photos, 'd.jpg'), 'damaged', 0o600)
+    mac.sweep()
+    await fails(mac, 'stage', /d\.jpg damaged/)
+    unlinkSync(join(mac.photos, 'd.jpg'))
+    assert.ok(!existsSync(join(mac.install, 'staged')))
+    await fails(mac, 'switch', /Run 'stage' first/)
+    assert.ok(mac.listening())
+    assert.match((await works(mac, 'stage')).text, /Published photos: 3/)
+    assert.ok(!existsSync(mac.path('Library/Application Support/HafaControl-staging')))
+  })
+
+  test('refuses a published set that is wrong or has photos from an earlier try', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    const manifest = join(mac.shared, 'published/manifest.json')
+    const publish = mac.publish
+    mac.publish = function () { publish.call(this); chmodSync(manifest, 0o644) }
+    await fails(mac, 'stage', /published set has a wrong owner or mode/)
+    mac.publish = publish
+    unlinkSync(join(mac.photos, 'c.jpg'))
+    await fails(mac, 'stage', /has 3 photos\. It should have 2/)
+  })
+
+  test('refuses a link instead of a photo folder, and a folder the TV service does not read', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    renameSync(mac.photos, mac.photos + '-real')
+    symlinkSync(mac.photos + '-real', mac.photos)
+    mac.sweep()
+    await fails(mac, 'stage', /photos should be a folder/)
+    unlinkSync(mac.photos)
+    renameSync(mac.photos + '-real', mac.photos)
+    mac.configure({ SHOWN_DIR: '/Users/agent/.local/share/hafa-tv-home/other' })
+    mac.write(join(mac.state, 'other/z.jpg'), 'photo z')
+    mac.sweep()
+    await fails(mac, 'stage', /isn't the photosDir/)
+  })
+})
+
+describe('switching', base, () => {
+  test('stops nothing while someone may be watching, or when a check fails', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    for (const [app, reason] of [['native', /Someone may be watching/], ['otherInput', /Someone may be watching/],
+      ['jellyfin', /Someone may be watching/], ['web', /Someone may be watching/], ['unknown', /can't say whether/]]) {
+      mac.app = app
+      mac.settle()
+      await fails(mac, 'switch', reason)
+    }
+    mac.app = 'off'
+    mac.settle()
+    mac.write(join(mac.photos, 'new.jpg'), 'photo new', 0o600)
+    await fails(mac, 'switch', /photos changed since 'stage'/)
+    unlinkSync(join(mac.photos, 'new.jpg'))
+    unlinkSync(join(mac.source, 'home.html'))
+    await fails(mac, 'switch', /Fatal: bad version/)
+    assert.ok(!mac.calls.some(call => call.args[0] === 'bootout'))
+    assert.deepEqual(mac.showing(), ['photo a', 'photo b', 'photo c'])
+    assert.ok(!existsSync(mac.archive))
+    mac.release('one')
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', shown: ['a', 'b', 'c'] })
+  })
+
+  test('waits for a slow stop, and says how to start the service that never stops', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    mac.stopSeconds = 1000
+    const { text } = await fails(mac, 'switch', /still running after 45 seconds/)
+    assert.match(text, /THE TV SERVICE IS NOT RUNNING NORMALLY/)
+    assert.ok(!existsSync(mac.archive))
+    assert.ok(mac.follow(text))
+    assert.ok(mac.listening())
+    mac.stopSeconds = 40
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', shown: ['a', 'b', 'c'] })
+  })
+
+  test('a photo hidden while the service stops never comes back', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    mac.whileStopping = () => {
+      if (!existsSync(join(mac.photos, 'a.jpg'))) return
+      renameSync(join(mac.photos, 'a.jpg'), join(mac.hiddenPhotos, 'a.jpg'))
+    }
+    const { text } = await fails(mac, 'switch', /photos changed while the TV service was stopping/)
+    mac.isHidden = photo => photo === 'photo a' || FakeMac.prototype.isHidden.call(mac, photo)
+    assert.match(text, /sudo launchctl bootstrap system .*com\.shimizu\.hafa-tv-home\.plist/)
+    await works(mac, 'rollback')
+    check(mac, old)
+    await fails(mac, 'switch', /Run 'stage' first/)
+    await fails(mac, 'stage', /photos were already handed over/)
+    // The runbook's way back.
+    rmSync(mac.photos, { recursive: true })
+    renameSync(mac.archive, mac.photos)
+    await fails(mac, 'stage', /a\.jpg already-shown/)
+    assert.deepEqual(mac.problems, [])
+  })
+})
+
+describe('after any failed command, the printed command brings the TV service back', base, () => {
+  let printed = 0
+  for (const [how, first] of [['fail', 1], ['fail', 2], ['SIGTERM', 1], ['SIGTERM', 2]]) test(`${how}, from ${first}`, async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    const saved = mac.save()
+    t.after(saved.remove)
+    for (let stopAt = first; ; stopAt += 2) {
+      const { code, text, changes } = await mac.run('switch', { stopAt, how })
+      if (changes < stopAt) break
+      const note = `${how} at change ${stopAt}:\n${text}`
+      mac.settle()
+      if (code !== 0 && !mac.listening()) {
+        printed++
+        assert.match(text, /THE TV SERVICE IS NOT RUNNING NORMALLY/, note)
+        assert.ok(mac.follow(text), note)
       }
-    },
-    extraGroups: { _hafashare: { PrimaryGroupID: '360', GroupMembership: ['agent', '_hafacontrol'] } }
+      assert.ok(mac.listening(), note)
+      if (how === 'fail' && code !== 0) assert.match(text, /Stopped: /, note)
+      assert.deepEqual(mac.problems, [], note)
+      saved.restore()
+    }
   })
-  assert.match((await h3.run('account', [], { expectFail: true })).stderr, /different UserShell/)
+  after(() => assert.ok(printed >= 8, `only ${printed} failures left the service stopped`))
+})
 
-  // 4. Existing shared group with an unexpected extra member is refused.
-  const h4 = createHarness(t, {
-    extraGroups: { _hafashare: { PrimaryGroupID: '360', GroupMembership: ['agent', 'stranger'] } }
+describe('going back', base, () => {
+  test('works when the new version crashes, was stopped, or says nothing useful', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    assert.match((await works(mac, 'rollback')).text, /nothing to go back to/)
+    assert.equal(mac.showing().length, 3)
+    mac.release('one', { tv: 'crashes' })
+    // The old service is killed, so a status that says "listening" is left behind.
+    const { text } = await fails(mac, 'switch', /hasn't said it's listening after 90 seconds/)
+    assert.match(text, /sudo launchctl kickstart -k/)
+    await works(mac, 'rollback')
+    check(mac, old)
+
+    mac.release('one')
+    await works(mac, 'switch')
+    mac.hide('photo a')
+    check(mac, { tv: 'one', shown: ['b', 'c'] })
+    mac.app = 'native'
+    mac.settle()
+    await fails(mac, 'rollback', /Someone may be watching/)
+    check(mac, { tv: 'one', shown: ['b', 'c'] })
+    mac.app = 'unknown'
+    mac.settle()
+    await works(mac, 'rollback')
+    check(mac, old)
+    mac.app = undefined
+    mac.settle()
+    await works(mac, 'switch')
+    mac.stopNow('com.shimizu.hafa-tv-home')
+    await works(mac, 'rollback')
+    check(mac, old)
   })
-  assert.match((await h4.run('account', [], { expectFail: true })).stderr, /unexpected member.*stranger/)
+
+  test('works after a crash loop starts later, with someone\'s photos back in the old folder', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.hide('photo a')
+    mac.write(join(mac.lib, 'hafa-tv-home'), readFileSync(join(mac.lib, 'hafa-tv-home'), 'utf8').replace('works', 'crashes'), 0o700)
+    mac.write(join(mac.lib, 'config.json'), 'not JSON', 0o600)
+    mac.write(join(mac.photos, 'a.jpg'), 'photo a', 0o600)
+    mac.reboot()
+    mac.settle(40)
+    await works(mac, 'rollback')
+    check(mac, old)
+    assert.equal(readdirSync(mac.state).filter(name => name.startsWith('photos-archive')).length, 2)
+  })
+
+  test('undoes a broken update of either service', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const one = { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] }
+    mac.release('two', { tv: 'crashes' })
+    await fails(mac, 'update', /hasn't said it's listening/)
+    assert.equal(mac.jobs['com.shimizu.hafa-control'].version, 'one', 'the control server waits for the TV service')
+    // Trying again must not make the broken version the one to go back to.
+    await fails(mac, 'update', /hasn't said it's listening/)
+    await works(mac, 'rollback')
+    check(mac, one)
+    mac.release('two', { control: 'crashes' })
+    await fails(mac, 'update', /control server doesn't answer\. See why: sudo tail/)
+    await works(mac, 'rollback')
+    check(mac, one)
+    assert.equal(mac.jobs['com.shimizu.hafa-control'].mode, 'network')
+    mac.app = 'native'
+    mac.settle()
+    await fails(mac, 'update', /Someone may be watching/)
+  })
+
+  test('the network step needs a certificate and a switched TV service', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    await fails(mac, 'network', /still shows its old photo folder/)
+    await fails(mac, 'update', /Run 'switch' before the first update/)
+    await works(mac, 'switch')
+    await fails(mac, 'code', /'update' replaces them in the right order/)
+    await fails(mac, 'network', /no control certificate yet/)
+    assert.ok(mac.controlRuns())
+    mac.curl = () => ({ code: 35 })
+    mac.certificate()
+    await fails(mac, 'network', /control server doesn't answer/)
+  })
 })
 
-test('verify catches isolation breaches, widened TV private data, wrong shared modes, and extra group members', async t => {
-  const h = createHarness(t)
-  await h.run('account')
-  await h.run('folders')
-  await h.run('code')
-  h.installSyntheticPem()
-  await h.run('verify')
+// Stops the installer dead at every change it makes, sometimes halfway through a
+// copy or a delete, and restarts the Mac. Then the step runs again and is rolled
+// back, and separately it's rolled back straight away.
+const photos = { a: ['a', 'b', 'c'], b: ['b', 'c'] }
+for (const { step, setup, done, back, untouched } of [
+  { step: 'switch', setup: mac => mac.setup(...staged), done: { tv: 'one', control: 'one', shown: photos.a }, back: old },
+  { step: 'update', done: { tv: 'two', control: 'two', shown: photos.b }, back: { tv: 'one', control: 'one', shown: photos.b }, untouched: old,
+    setup: async mac => { await mac.setup(...live); mac.hide('photo a'); mac.release('two') } },
+  { step: 'rollback', done: { tv: 'one', control: 'one', shown: photos.b }, back: { tv: 'one', control: 'one', shown: photos.b },
+    setup: async mac => { await mac.setup(...live); mac.hide('photo a'); mac.release('two'); await mac.setup('update') } }
+]) {
+  describe(`killed at any point of ${step}`, base, () => {
+    let next = 1, last = Infinity
+    for (const worker of [1, 2, 3, 4]) test('worker ' + worker, async t => {
+      const mac = await FakeMac.create(t)
+      await setup(mac)
+      const start = mac.save()
+      t.after(start.remove)
+      for (let stopAt; (stopAt = next++) <= last;) {
+        const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+        if (code === 0) { last = Math.min(last, stopAt); break }
+        assert.equal(code, 'SIGKILL')
+        const note = `(killed at change ${stopAt} of ${step})`
+        mac.reboot()
+        assert.deepEqual(mac.problems, [], note)
+        const begun = existsSync(join(mac.install, 'unfinished')) || !existsSync(mac.lib + '.previous')
+        const killed = mac.save()
+        await works(mac, step)
+        check(mac, done, 'after a second run ' + note)
+        await works(mac, 'rollback')
+        check(mac, back, 'after a second run and a rollback ' + note)
+        killed.restore()
+        killed.remove()
+        await works(mac, 'rollback')
+        if (step === 'switch' && !existsSync(mac.archive)) assert.equal(mac.showing().length, 3, 'nothing had been replaced ' + note)
+        // Before it begins replacing anything, going back means undoing the step before.
+        else check(mac, begun || !untouched ? back : untouched, 'after a rollback ' + note)
+        start.restore()
+      }
+    })
+    after(() => assert.ok(last > 10 && last < 100, `${last} points`))
+  })
+}
 
-  // Widened TV private state directory (0755 -> _hafacontrol can read Pairing.json!)
-  chmodSync(h.tvState, 0o755)
-  assert.match((await h.run('verify', [], { expectFail: true })).stderr, /Wrong mode|Isolation breach/)
-  chmodSync(h.tvState, 0o700)
-
-  // Widened control state directory (0755 -> agent can read HafaControl!)
-  const ctrlState = join(h.root, 'Library/Application Support/HafaControl')
-  chmodSync(ctrlState, 0o755)
-  assert.match((await h.run('verify', [], { expectFail: true })).stderr, /Wrong mode|Isolation breach/)
-  chmodSync(ctrlState, 0o700)
-
-  // Broken shared access (published mode 0700 -> agent can't read)
-  const pubDir = join(h.root, 'Library/Application Support/HafaTVShared/published')
-  chmodSync(pubDir, 0o700)
-  assert.match((await h.run('verify', [], { expectFail: true })).stderr, /Wrong mode|Shared access/)
-  chmodSync(pubDir, 0o750)
-
-  // Extra member added to _hafashare
-  const db = h.readJson(h.dsclFile)
-  db.Groups._hafashare.GroupMembership.push('stranger')
-  writeFileSync(h.dsclFile, JSON.stringify(db, null, 2))
-  assert.match((await h.run('verify', [], { expectFail: true })).stderr, /membership mismatch/)
-})
-
-test('symlink where a folder or file should be is refused without following it', async t => {
-  const h = createHarness(t)
-  await h.run('account')
-
-  // 1. Symlink where HafaControl should be
-  const decoy = join(h.base, 'decoy-dir')
-  mkdirSync(decoy, { mode: 0o755 })
-  const ctrlState = join(h.root, 'Library/Application Support/HafaControl')
-  symlinkSync(decoy, ctrlState)
-  assert.match((await h.run('folders', [], { expectFail: true })).stderr, /symlink/i)
-  assert.equal(lstatSync(decoy).mode & 0o7777, 0o755, 'symlink target must not be modified')
-  rmSync(ctrlState)
-
-  await h.run('folders')
-  await h.run('code')
-
-  // 2. Symlink where published/ should be
-  const pubDir = join(h.root, 'Library/Application Support/HafaTVShared/published')
-  rmSync(pubDir, { recursive: true })
-  symlinkSync(decoy, pubDir)
-  assert.match((await h.run('verify', [], { expectFail: true })).stderr, /symlink/i)
-  rmSync(pubDir)
-  await h.run('folders')
-
-  // 3. Symlink where HafaControl-staging should be
-  await h.run('launchd', ['--mode', 'private'])
-  const staging = join(h.root, 'Library/Application Support/HafaControl-staging')
-  symlinkSync(decoy, staging)
-  assert.match((await h.run('stage', [], { expectFail: true })).stderr, /symlink/i)
-  assert.match((await h.run('clean-staging', [], { expectFail: true })).stderr, /symlink/i)
-  assert.equal(existsSync(decoy), true, 'clean-staging must never follow or delete symlink target')
-  rmSync(staging)
-
-  // 4. Symlink inside LEGACY_PHOTOS_DIR is refused by stage
-  const evilLink = join(h.tvPhotos, 'link.jpg')
-  symlinkSync(h.pairingPath, evilLink)
-  assert.match((await h.run('stage', [], { expectFail: true })).stderr, /Unsafe entry|symlink/i)
-  rmSync(evilLink)
-})
-
-test('step ordering and TV-showing-app guards refuse unsafe transitions', async t => {
-  const h = createHarness(t)
-
-  // Out-of-order steps
-  assert.match((await h.run('folders', [], { expectFail: true })).stderr, /does not exist|account/)
-  await h.run('account')
-  assert.match((await h.run('code', [], { expectFail: true })).stderr, /Missing expected dir|folders/)
-  await h.run('folders')
-  assert.match((await h.run('launchd', ['--mode', 'private'], { expectFail: true })).stderr, /Missing expected file|code/)
-  await h.run('code')
-  assert.match((await h.run('stage', [], { expectFail: true })).stderr, /plist not installed|launchd/)
-  await h.run('launchd', ['--mode', 'private'])
-  assert.match((await h.run('switch', [], { expectFail: true })).stderr, /No staging receipt/)
-  await h.run('stage')
-
-  // Refuses switch while staging folder still exists
-  assert.match((await h.run('switch', [], { expectFail: true })).stderr, /clean-staging/)
-  await h.run('clean-staging')
-
-  // Refuses network mode before switch
-  h.installSyntheticPem()
-  assert.match((await h.run('launchd', ['--mode', 'network'], { expectFail: true })).stderr, /before 'switch'/)
-
-  // Refuses switch when TV is showing any app or unknown screen
-  for (const app of ['native', 'jellyfin', 'web', 'otherInput', 'home', 'bootHome', 'unknown', 'unreachable']) {
-    h.setRuntime({ tvStatus: `paired=yes reachable=yes power=on app=${app} takeover=watching host=listening` })
-    const r = await h.run('switch', [], { expectFail: true })
-    assert.match(r.stderr, /Refusing to interrupt TV/, `switch must refuse when app=${app}`)
-    assert.equal(h.readJson(h.launchdFile).loaded['com.shimizu.hafa-tv-home'], true, 'TV daemon must stay loaded')
-    assert.equal(readdirSync(h.tvPhotos).length, 3, 'photos must remain untouched')
+// A plain one-colour PNG. The converter goes by contents, not by name.
+function picture(color) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc32(body), body.length + 4)
+    return out
   }
+  const size = Buffer.from([0, 0, 0, 64, 0, 0, 0, 64, 8, 2, 0, 0, 0])
+  const rows = Buffer.concat(Array(64).fill(Buffer.from([0, ...Array(64).fill(color).flat()])))
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', size), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
 
-  // Network mode also refuses if identity.pem is missing
-  h.setRuntime({ tvStatus: 'paired=yes reachable=yes power=off app=off takeover=watching host=listening' })
-  await h.run('switch')
-  rmSync(join(h.root, 'Library/Application Support/HafaTVShared/control-tls/identity.pem'))
-  assert.match((await h.run('launchd', ['--mode', 'network'], { expectFail: true })).stderr, /Missing control TLS certificate/)
-})
-
-test('switch refuses when old daemon, Node child, or ports 8753/8754 refuse to stop', async t => {
-  await Promise.all([
-    ['launchd job refuses unload', { faults: { launchctl_refuse_unload: 'com.shimizu.hafa-tv-home' } }],
-    ['daemon or Node child still running', { runtime: { pgrepRunning: true } }],
-    ['listener still on 8753', { runtime: { lsofPorts: [8753] } }],
-    ['listener still on 8754', { runtime: { lsofPorts: [8754] } }]
-  ].map(async ([label, patch]) => {
-    const h = createHarness(t)
-    await h.run('account')
-    await h.run('folders')
-    await h.run('code')
-    await h.run('launchd', ['--mode', 'private'])
-    await h.run('stage')
-    await h.run('clean-staging')
-    if (patch.faults) h.setFaults(patch.faults)
-    if (patch.runtime) h.setRuntime(patch.runtime)
-
-    const r = await h.run('switch', [], { expectFail: true })
-    assert.match(r.stderr, /refused to stop cleanly/i, label)
-    assert.match(r.stderr, /RECOVERY:/, label)
-    // Photos must NOT have been archived and config.json must NOT have been changed!
-    assert.equal(readdirSync(h.tvPhotos).length, 3, `${label}: photos must remain untouched`)
-    assert.equal(JSON.parse(readFileSync(h.tvConfigPath, 'utf8')).publishedDir, undefined, `${label}: config untouched`)
-  }))
-})
-
-test('switch refuses when photos change between staging and switching', async t => {
-  const h = createHarness(t)
-  await h.run('account')
-  await h.run('folders')
-  await h.run('code')
-  await h.run('launchd', ['--mode', 'private'])
-  await h.run('stage')
-  await h.run('clean-staging')
-
-  // Case 1: New photo added to shown folder after staging
-  const extra = join(h.tvPhotos, '0000000000000099.jpg')
-  writeFileSync(extra, syntheticJpeg('late-addition'))
-  chmodSync(extra, 0o600)
-  const r1 = await h.run('switch', [], { expectFail: true })
-  assert.match(r1.stderr, /Photos changed between staging and switch/)
-  assert.equal(h.readJson(h.launchdFile).loaded['com.shimizu.hafa-tv-home'], true, 'TV service was not stopped')
-
-  // Case 2: Hidden folder changed after staging
-  rmSync(extra)
-  const extraHidden = join(h.tvHidden, '000000000000009c.jpg')
-  writeFileSync(extraHidden, syntheticJpeg('late-hidden'))
-  chmodSync(extraHidden, 0o600)
-  const r2 = await h.run('switch', [], { expectFail: true })
-  assert.match(r2.stderr, /Photos changed between staging and switch/)
-
-  // Rerunning stage + clean-staging + switch resolves it cleanly
-  await h.run('stage')
-  await h.run('clean-staging')
-  await h.run('switch')
-  assert.deepEqual(readdirSync(h.tvPhotos), [])
-})
-
-test('each step failing halfway can be cleanly rerun and rolled back without exposing hidden photos', async t => {
-  const h = createHarness(t)
-
-  // 1. account fails halfway (after setting UniqueID, before UserShell) -> rerun completes cleanly
-  h.setFaults({ dscl_fail_on: 'UserShell' })
-  assert.match((await h.run('account', [], { expectFail: true })).stderr, /UserShell/)
-  h.setFaults({})
-  await h.run('account')
-  assert.equal(h.readJson(h.dsclFile).Users._hafacontrol.UserShell, '/usr/bin/false')
-
-  // 2. folders fails halfway -> rerun completes cleanly
-  h.setFaults({ chown_fail_substr: 'status' })
-  await h.run('folders', [], { expectFail: true })
-  h.setFaults({})
-  await h.run('folders')
-
-  // 3. code fails halfway -> rerun completes cleanly
-  h.setFaults({ chown_fail_substr: 'hafa-photo-convert' })
-  await h.run('code', [], { expectFail: true })
-  h.setFaults({})
-  await h.run('code')
-
-  // 4. launchd fails halfway (bootstrap fails) -> rerun completes cleanly
-  h.setFaults({ launchctl_bootstrap_fail: 'com.shimizu.hafa-control' })
-  await h.run('launchd', ['--mode', 'private'], { expectFail: true })
-  h.setFaults({})
-  await h.run('launchd', ['--mode', 'private'])
-
-  // 5. stage fails halfway (import fails) -> TV untouched, rerun succeeds
-  h.setFaults({ import_fail: true })
-  assert.match((await h.run('stage', [], { expectFail: true })).stderr, /TV service is untouched/)
-  assert.equal(readdirSync(h.tvPhotos).length, 3)
-  h.setFaults({})
-  await h.run('stage')
-  await h.run('clean-staging')
-
-  // 6. switch fails halfway (after archiving photos and installing new config, validate fails!)
-  h.setRuntime({ tvValidateOk: false })
-  const swFail = await h.run('switch', [], { expectFail: true })
-  assert.match(swFail.stderr, /failed validation/)
-  assert.match(swFail.stderr, /rollback/)
-  // photosDir is ALREADY empty, so hidden photos can never become showable
-  assert.deepEqual(readdirSync(h.tvPhotos), [])
-
-  // Rollback recovers cleanly even though the daemon is currently stopped!
-  h.setRuntime({ tvValidateOk: true })
-  await h.run('rollback')
-  assert.equal(h.readJson(h.launchdFile).loaded['com.shimizu.hafa-tv-home'], true)
-  assert.equal(JSON.parse(readFileSync(h.tvConfigPath, 'utf8')).publishedDir, undefined)
-  assert.deepEqual(readdirSync(h.tvPhotos), [], 'rollback shows no photos')
-
-  // Then switch succeeds on rerun!
-  await h.run('switch')
-  assert.equal(JSON.parse(readFileSync(h.tvConfigPath, 'utf8')).publishedDir,
-    join(h.root, 'Library/Application Support/HafaTVShared/published'))
-})
-
-test('rollback refuses if legacy photosDir is non-empty', async t => {
-  const h = createHarness(t)
-  await h.run('account')
-  await h.run('folders')
-  await h.run('code')
-  await h.run('launchd', ['--mode', 'private'])
-  await h.run('stage')
-  await h.run('clean-staging')
-  await h.run('switch')
-
-  // Put a stray file back into photosDir -> rollback MUST refuse!
-  writeFileSync(join(h.tvPhotos, 'stray.jpg'), syntheticJpeg('stray'))
-  assert.match((await h.run('rollback', [], { expectFail: true })).stderr, /non-empty/)
-})
-
-test('uninstall refuses while TV uses publishedDir, preserves photo DB by default, removes it only when asked by name', async t => {
-  const h = createHarness(t)
-  await h.run('account')
-  await h.run('folders')
-  await h.run('code')
-  h.installSyntheticPem()
-  await h.run('launchd', ['--mode', 'private'])
-  await h.run('stage')
-  await h.run('clean-staging')
-  await h.run('switch')
-
-  // Refuses while TV service config still references publishedDir
-  assert.match((await h.run('uninstall', [], { expectFail: true })).stderr, /publishedDir.*rollback/s)
-
-  // After rollback, uninstall removes installer artifacts but PRESERVES photo database and TV files
-  await h.run('rollback')
-  await h.run('uninstall')
-
-  assert.equal(existsSync(join(h.root, 'Library/LaunchDaemons/com.shimizu.hafa-control.plist')), false)
-  assert.equal(existsSync(join(h.root, 'usr/local/lib/hafa-control')), false)
-  assert.equal(existsSync(join(h.root, 'Library/Application Support/HafaTVShared')), false)
-  assert.equal(existsSync(join(h.root, 'Library/Application Support/HafaControl/control.sqlite')), true, 'photo DB preserved by default')
-  assert.equal(existsSync(h.pairingPath), true, 'TV pairing data untouched')
-  assert.equal(existsSync(join(h.tvState, 'cutover-photos-archive')), true, 'photo archive untouched')
-  const db = h.readJson(h.dsclFile)
-  assert.equal(db.Users._hafacontrol, undefined)
-  assert.equal(db.Groups._hafashare, undefined)
-  assert.ok(db.Users.agent, 'TV service user agent is never removed')
-
-  // Explicit --remove-photo-database removes HafaControl too, still leaving TV files intact
-  await h.run('uninstall', ['--remove-photo-database'])
-  assert.equal(existsSync(join(h.root, 'Library/Application Support/HafaControl')), false)
-  assert.equal(existsSync(h.pairingPath), true)
-  assert.equal(existsSync(join(h.tvState, 'cutover-photos-archive')), true)
-})
+// Runs 'stage' against a real control server and converter. Set HAFATV_CONTROL_RELEASE to a checkout.
+test('stages into the real control server', {
+  skip: !(process.env.HAFATV_CONTROL_RELEASE && process.env.HAFATV_PHOTO_CONVERT), timeout: 120_000
+}, async t => {
+  const gid = process.getgroups().find(id => id >= 200 && id < 500 && id !== sharedGid)
+  assert.ok(gid, 'needs a group with an ID between 200 and 499')
+  const mac = await FakeMac.create(t, { realControl: process.env.HAFATV_CONTROL_RELEASE, gid })
+  for (const [i, name] of ['a', 'b', 'c'].entries()) mac.write(join(mac.photos, name + '.jpg'), picture([80 * i, 40, 200]), 0o600)
+  for (const [i, name] of ['x', 'y'].entries()) mac.write(join(mac.hiddenPhotos, name + '.jpg'), picture([250, 90 * i, 10]), 0o600)
+  await mac.setup(...installed)
+  const { text } = await works(mac, 'stage')
+  t.diagnostic(text.trim().replaceAll('\n', ' | '))
+  assert.match(text, /shown: 3 in the folder, 3 added/)
+  assert.match((await works(mac, 'stage')).text, /shown: 3 in the folder, 0 added, 3 already known/)
+  renameSync(join(mac.hiddenPhotos, 'x.jpg'), join(mac.state, 'x.jpg'))
+  await fails(mac, 'stage', /Missing from the hidden folder: x\.jpg/)
+  assert.match(mac.log, /controlReady/)
+  assert.doesNotMatch(mac.log, /controlCommandFailed|controlRollbackFailed|Reconciling/)
 })
