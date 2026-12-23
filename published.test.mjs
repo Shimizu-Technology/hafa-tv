@@ -2189,6 +2189,30 @@ test('host backward clock jump compared with monotonic clock treats earlier mess
   assert.deepEqual(JSON.parse(rThird.body).home, { seconds: 10, message: { text: 'Third message', left: 58_000 } })
 })
 
+test('ordinary drift between the two clocks never takes a message down', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2] })
+  const DAY = 24 * 60 * 60 * 1000
+  h.fx.publish([ID1, ID2], { message: { text: 'All week', until: h.wall + 7 * DAY } })
+  let key
+  // The monotonic clock runs 20 parts per million fast for five days of heartbeats.
+  for (let minute = 0; minute < 5 * 24 * 60; minute += 10) {
+    h.now += 600_000
+    h.wall += 600_000 - 12
+    const reply = await h.event('pulse', key)
+    key = reply.key
+    assert.equal(JSON.parse(reply.body).home.message?.text, 'All week')
+  }
+  // The same drift over one long gap, and a small step back by the time service.
+  h.now += DAY
+  h.wall += DAY - 1728
+  const gap = await h.event('pulse', key)
+  assert.equal(JSON.parse(gap.body).home.message?.text, 'All week')
+  h.now += 5
+  h.wall -= 200
+  const step = await h.event('move', gap.key)
+  assert.equal(JSON.parse(step.body).home.message?.text, 'All week')
+})
+
 test('page applies speed to current photo (60s to 5s halfway and 5s to 60s) without reset, reshuffle or reload', async () => {
   const K1 = '1'.repeat(32)
   let home = { seconds: 60, message: null }

@@ -67,25 +67,16 @@ export const PHOTO_GRACE = 10000
 export const MANIFEST_READ_TIMEOUT = 2000
 export const PHOTO_READ_TIMEOUT = 5000
 const MAX_INFLIGHT_READS = 2
-const DEFAULT_SECONDS = 8
-const MIN_SECONDS = 5
-const MAX_SECONDS = 60
-const MAX_MESSAGE_LENGTH = 120
+// Allowed difference between the wall and monotonic clocks: a small step, plus the most
+// a time service may slew (500 parts per million) since the last heartbeat.
+const CLOCK_STEP_MS = 1000
+const CLOCK_SLEW = 0.0005
+// Messages last at most seven days. The Mac Favorites bundle has no published-manifest.mjs to import.
 const MAX_MESSAGE_AHEAD_MS = 8 * 24 * 60 * 60 * 1000
-const CLOCK_DRIFT_TOLERANCE_MS = 1000
-const FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 // Photo URLs carry a key that only the page holding the live, matched session receives.
 const PHOTO = /^\/photos\/([0-9a-f]{32})\/(0|[1-9]\d{0,2})$/
 
 const ICON = /^\/icons\/([0-9a-f]{32})\/([a-z]+)\.jpg$/
-
-function hostMessageText(raw) {
-  if (typeof raw !== 'string' || FORBIDDEN_MESSAGE_CHARS.test(raw)) return null
-  const text = raw.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/ +/g, ' ').trim().normalize('NFC')
-  if (FORBIDDEN_MESSAGE_CHARS.test(text)) return null
-  const count = [...text].length
-  return count >= 1 && count <= MAX_MESSAGE_LENGTH ? text : null
-}
 
 function createReadLimiter(limitMs, schedule, cancel) {
   let inFlight = 0
@@ -151,50 +142,27 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // so speed or message changes do not blink photos, while the grant still records the full
   // manifest setId for now.json.
   let grant = null, photoEpoch = 0, grantSeq = 0
-  let lastWall = null, maxWallOffset = null, messageBlockedSetId = null
+  let lastMono = null, lastOffset = null, messageBlockedSetId = null
   const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
-  // Compare wall and monotonic clocks on every published heartbeat. If the Mac's wall clock
-  // jumps backward, treat messages as expired until a new manifest (setId) arrives.
+  // If the Mac's wall clock jumps backward, an earlier message could come back. Withhold
+  // messages until a new manifest (setId) arrives. Compare with the last heartbeat only, so
+  // ordinary drift between the two clocks over days never looks like a jump.
   function checkClockJump(nowMono, nowWall, currentSetId) {
-    if (!Number.isFinite(nowMono) || !Number.isFinite(nowWall)) {
-      messageBlockedSetId = currentSetId ?? '__pending__'
-      return true
-    }
     const offset = nowWall - nowMono
-    const jumped = lastWall !== null &&
-      (nowWall < lastWall || offset < maxWallOffset - CLOCK_DRIFT_TOLERANCE_MS)
-    if (jumped) {
+    if (lastOffset !== null &&
+        offset < lastOffset - CLOCK_STEP_MS - CLOCK_SLEW * (nowMono - lastMono)) {
       messageBlockedSetId = currentSetId ?? '__pending__'
-      lastWall = nowWall
-      maxWallOffset = offset
-      return true
+    } else if (currentSetId) {
+      if (messageBlockedSetId === '__pending__') messageBlockedSetId = currentSetId
+      else if (messageBlockedSetId !== currentSetId) messageBlockedSetId = null
     }
-    lastWall = nowWall
-    if (maxWallOffset === null || offset > maxWallOffset) maxWallOffset = offset
-    if (messageBlockedSetId === '__pending__' && currentSetId) {
-      messageBlockedSetId = currentSetId
-    } else if (messageBlockedSetId !== null && currentSetId && currentSetId !== messageBlockedSetId) {
-      messageBlockedSetId = null
-    }
-    return false
+    lastMono = nowMono
+    lastOffset = offset
   }
-  function buildHomeSettings(manifest, nowWall) {
-    const seconds = typeof manifest.seconds === 'number' && Number.isInteger(manifest.seconds) &&
-      manifest.seconds >= MIN_SECONDS && manifest.seconds <= MAX_SECONDS
-      ? manifest.seconds : DEFAULT_SECONDS
-    let message = null
-    if (manifest.message && typeof manifest.message === 'object' && !Array.isArray(manifest.message) &&
-        messageBlockedSetId !== manifest.setId && Number.isFinite(nowWall)) {
-      const text = hostMessageText(manifest.message.text)
-      const until = manifest.message.until
-      if (text !== null && typeof until === 'number' && Number.isSafeInteger(until) && until >= 0) {
-        const left = until - nowWall
-        if (left > 0 && left <= MAX_MESSAGE_AHEAD_MS) {
-          message = { text, left }
-        }
-      }
-    }
-    return { seconds, message }
+  // The manifest reader has already checked the speed and the message text.
+  function homeSettings({ seconds, message, setId }, nowWall) {
+    const left = message && messageBlockedSetId !== setId ? message.until - nowWall : 0
+    return { seconds, message: left > 0 && left <= MAX_MESSAGE_AHEAD_MS ? { text: message.text, left } : null }
   }
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
@@ -406,7 +374,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             res.setHeader('X-Hafa-Photos', grant.token)
             res.setHeader('X-Hafa-Photo-Count', String(count))
             if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
-            responseBody = { ...result, home: buildHomeSettings(manifest, nowWall) }
+            responseBody = { ...result, home: homeSettings(manifest, nowWall) }
           }
         } else if (grantBefore && grantBefore.session === session && holder() !== session) {
           retireGrant(grantBefore, true)

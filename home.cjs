@@ -419,7 +419,7 @@
         msgLease = leaseSpec
         msgLastMono = nowMono
         msgLastWall = nowWall
-        if (messageEl) messageEl.textContent = text
+        if (messageEl && messageEl.textContent !== text) messageEl.textContent = text
         armMessageLease()
       },
       clearMessage: function () {
