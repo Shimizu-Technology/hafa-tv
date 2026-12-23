@@ -57,7 +57,7 @@ package enum TurnOutcome: String, Codable, Equatable, Sendable {
 
 /// Why a turn closed without sending or failed to enter `sending`.
 package enum TurnRefusalReason: String, Error, Codable, Equatable, Sendable {
-    case refused, changed, alreadyOpen, timedOut, cancelled, storageUnavailable, failed
+    case refused, changed, alreadyOpen, alreadyHome, timedOut, cancelled, storageUnavailable, failed
 }
 
 /// Why `TurnGate.take` declined to open a new turn.
@@ -263,6 +263,7 @@ package actor TurnGate {
     private var turnTimer: (any TurnTimerHandle)?
     private var saveRetryToken: UInt64 = 0
     private var saveRetryTimer: (any TurnTimerHandle)?
+    private var onTurnTaken: (@Sendable (UInt64, ContinuousClock.Instant) -> Void)?
 
     package static let defaultScheduler: TurnTimerScheduler = { delay, action in
         TaskTimerHandle(delay: delay, action: action)
@@ -415,7 +416,13 @@ package actor TurnGate {
         armTurnTimer(delay: TurnLimits.preSendTimeout) { [weak self] token in
             await self?.handlePreSendTimeout(token: token)
         }
+        onTurnTaken?(turnNumber, current)
         return .taken(handle)
+    }
+
+    /// Registers an observer invoked synchronously whenever any turn is taken.
+    package func setOnTurnTaken(_ observer: (@Sendable (UInt64, ContinuousClock.Instant) -> Void)?) {
+        onTurnTaken = observer
     }
 
     /// Marks that a pause was ended under this turn before the last look.
@@ -485,8 +492,13 @@ package actor TurnGate {
 
     /// Issues the single one-use `LaunchWindow` after `sending` is saved and the last look completed.
     /// Requires the reading to have arrived at or after `sending` was saved, and not in the future.
-    /// Not claimable later than 1 s after `readingArrivedAt`, nor past the turn's 8 s pre-send limit.
-    package func issuePass(for handle: TurnHandle, readingArrivedAt: ContinuousClock.Instant) -> LaunchWindow? {
+    /// Not claimable later than 1 s after `readingArrivedAt`, nor past the turn's 8 s pre-send limit
+    /// or an optional caller-supplied deadline (such as a phone ticket's 15 s window).
+    package func issuePass(
+        for handle: TurnHandle,
+        readingArrivedAt: ContinuousClock.Instant,
+        deadline: ContinuousClock.Instant? = nil
+    ) -> LaunchWindow? {
         reconcileClaimIfNeeded()
         guard var current = active, current.handle == handle,
               current.step == .sending(saved: true),
@@ -497,13 +509,14 @@ package actor TurnGate {
         }
         let currentTime = now()
         guard readingArrivedAt >= savedAt, readingArrivedAt <= currentTime else { return nil }
+        let turnCap = deadline.map { min(current.preSendDeadline, $0) } ?? current.preSendDeadline
         let readingDeadline = readingArrivedAt + TurnLimits.readingFreshness
-        let effectiveDeadline = min(readingDeadline, current.preSendDeadline)
+        let effectiveDeadline = min(readingDeadline, turnCap)
         guard currentTime < effectiveDeadline else { return nil }
 
         let pass = LaunchWindow(
             readingArrivedAt: readingArrivedAt,
-            turnDeadline: current.preSendDeadline,
+            turnDeadline: turnCap,
             now: now
         )
         current.pass = pass
