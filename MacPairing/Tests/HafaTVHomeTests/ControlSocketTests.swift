@@ -218,7 +218,7 @@ struct ControlSocketTests {
         try Data(review.utf8).write(to: reviewFile)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reviewFile.path)
 
-        func makeSettings(phoneActions: [String]? = nil, shared: Bool = false) throws -> Settings {
+        func makeSettings(phoneActions: Any? = nil, shared: Bool = false) throws -> Settings {
             var dict: [String: Any] = [
                 "hostname": "launcher.example.test",
                 "localAddress": "10.0.0.10",
@@ -243,6 +243,7 @@ struct ControlSocketTests {
         // Default is empty and socket is off without shared folder settings.
         let legacy = try Configuration(try makeSettings(), assets: assets, resolveUser: { _ in nil }, resolveGroup: { _ in nil })
         #expect(legacy.phoneActions.isEmpty)
+        #expect(legacy.phoneActionsIgnored == false)
         #expect(legacy.controlSocketConfig == nil)
 
         // All six allowed phone actions parse cleanly, and socket config appears with shared settings.
@@ -254,17 +255,54 @@ struct ControlSocketTests {
             resolveGroup: { _ in getegid() }
         )
         #expect(shared.phoneActions.map(\.rawValue) == allSix)
+        #expect(shared.phoneActionsIgnored == false)
         #expect(shared.controlSocketConfig == ControlSocketConfig(
             statusDir: status.path, allowedUID: geteuid(), sharedGID: getegid()
         ))
 
-        // Spotify, game, Jellyfin, wrong case, duplicates and unknown values fail at startup.
-        for bad in [["Spotify"], ["game"], ["Jellyfin"], ["youtube"], ["Return"], ["YouTube", "YouTube"], [""], ["unknown"]] {
-            #expect(throws: HomeError.self) {
-                try Configuration(try makeSettings(phoneActions: bad), assets: assets,
-                                  resolveUser: { _ in nil }, resolveGroup: { _ in nil })
-            }
+        // Item 12: Wrong words, duplicates, and non-list values must NOT stop the service.
+        // The whole list counts as empty and phoneActionsIgnored is flagged for log + status.
+        let badLists: [Any] = [
+            ["Spotify"],
+            ["game"],
+            ["Jellyfin"],
+            ["youtube"],
+            ["Return"],
+            ["YouTube", "YouTube"],
+            ["YouTube", "unknown"],
+            [""],
+            "YouTube",
+            42,
+            true,
+            ["return": true],
+            ["YouTube", 123],
+            ["YouTube", NSNull()]
+        ]
+        for bad in badLists {
+            let cfg = try Configuration(
+                try makeSettings(phoneActions: bad),
+                assets: assets,
+                resolveUser: { _ in nil },
+                resolveGroup: { _ in nil }
+            )
+            #expect(cfg.phoneActions.isEmpty)
+            #expect(cfg.phoneActionsIgnored == true)
         }
+
+        // Explicit JSON null counts as absent (empty, not ignored).
+        let nullCfg = try Configuration(
+            try makeSettings(phoneActions: NSNull()),
+            assets: assets,
+            resolveUser: { _ in nil },
+            resolveGroup: { _ in nil }
+        )
+        #expect(nullCfg.phoneActions.isEmpty)
+        #expect(nullCfg.phoneActionsIgnored == false)
+
+        // status shows phoneActions=ignored only when invalid phoneActions were ignored.
+        let report = Report(screen: .launcher, mode: .watching, listening: true)
+        #expect(!report.statusLine(paired: true, paused: false, phoneActionsIgnored: false).contains("phoneActions="))
+        #expect(report.statusLine(paired: true, paused: false, phoneActionsIgnored: true).contains("phoneActions=ignored"))
     }
 
     @Test func socketSetupModeLeftoverSocketAndLeftoverNonSocket() throws {
@@ -416,6 +454,14 @@ struct ControlSocketTests {
             Data("{\"command\":\"pause\",\"minutes\":\"15\"}\n".utf8),
             Data("{\"command\":\"pause\",\"minutes\":true}\n".utf8),
             Data("{\"command\":\"resume\",\"minutes\":15}\n".utf8),
+            // Item 10: strict JSON refuses any backslash and any trailing comma.
+            Data("{\"command\":\"\\u0073tate\"}\n".utf8),
+            Data("{\"command\":\"ask\",\"what\":\"YouTube\\/\"}\n".utf8),
+            Data("{\"command\":\"state\",}\n".utf8),
+            Data("{\"command\":\"state\" , }\n".utf8),
+            Data("{\"command\":\"ask\",\"what\":\"YouTube\",}\n".utf8),
+            Data("{\"command\":\"pause\",\"minutes\":15,}\n".utf8),
+            Data("{\"command\":\"resume\",}\n".utf8),
             Data("{\"command\":\"state\"}\n{\"command\":\"state\"}\n".utf8),
             Data((String(repeating: " ", count: 1020) + "{\"command\":\"state\"}\n").utf8),
             Data("{\"command\":\"state\"}".utf8) // EOF without newline
@@ -569,6 +615,7 @@ struct ControlSocketTests {
             "controlSocketFailed",
             "controlSocketRejectedPeer",
             "controlSocketLimitReached",
+            "phoneActionsIgnored",
             "phoneAskIssued",
             "phoneAskRefused",
             "phoneGoStarted",
@@ -625,5 +672,75 @@ struct ControlSocketTests {
         for entry in emitted {
             #expect(allowedWords.contains(entry), "unexpected non-fixed log entry: \(entry)")
         }
+    }
+
+    // Item 2: repeated event words emit at most once per 10 s with skipped count, while phoneGo* always emit.
+    @Test func logRateLimiterCapsEachWordAtOncePer10sWithSkippedCountAndAlwaysWritesPhoneGo() async throws {
+        let clock = SocketTestClock()
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let limiter = EventLogLimiter(now: clock.nowClosure(), emit: { line in
+            lines.withLock { $0.append(line) }
+        })
+
+        // 200 rapid phoneAskRefused within 10 s -> only 1 line written.
+        for _ in 0..<200 {
+            limiter.log("phoneAskRefused")
+        }
+        #expect(lines.withLock { $0 } == ["phoneAskRefused"])
+
+        // Other event words have independent buckets.
+        for _ in 0..<50 {
+            limiter.log("controlSocketRejectedPeer")
+        }
+        #expect(lines.withLock { $0 } == ["phoneAskRefused", "controlSocketRejectedPeer"])
+
+        // Real send lines (phoneGo*) are ALWAYS written, never suppressed.
+        for word in ["phoneGoStarted", "phoneGoSent", "phoneGoConfirmed", "phoneGoNotSent", "phoneGoUnconfirmed", "phoneGoStarted"] {
+            limiter.log(word)
+        }
+        #expect(lines.withLock { $0.filter { $0.hasPrefix("phoneGo") }.count } == 6)
+
+        // At 9.999 s still suppressed; at 10.000 s next line reports exact skipped count.
+        await clock.advance(by: .milliseconds(9_999))
+        limiter.log("phoneAskRefused")
+        #expect(lines.withLock { $0.filter { $0.hasPrefix("phoneAskRefused") }.count } == 1)
+
+        await clock.advance(by: .milliseconds(1))
+        limiter.log("phoneAskRefused")
+        limiter.log("controlSocketRejectedPeer")
+        let emitted = lines.withLock { $0 }
+        #expect(emitted.contains("phoneAskRefused skipped=200"))
+        #expect(emitted.contains("controlSocketRejectedPeer skipped=49"))
+
+        // After another 10 s with no suppressed calls in between, no skipped suffix.
+        await clock.advance(by: .seconds(10))
+        limiter.log("phoneAskRefused")
+        #expect(lines.withLock { $0.last } == "phoneAskRefused")
+
+        // Real ControlSocket also enforces the 10 s limiter on peer rejections.
+        let root = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let status = try makeStatusDir(in: root)
+        let sockLogs = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let wrongUID = geteuid() == 0 ? uid_t(1) : geteuid() + 1
+        let sock = ControlSocket(
+            config: ControlSocketConfig(statusDir: status.path, allowedUID: wrongUID, sharedGID: getegid()),
+            now: clock.nowClosure(),
+            schedule: clock.scheduler(),
+            log: { line in sockLogs.withLock { $0.append(line) } }
+        ) { _ in .pause(nil) }
+        try sock.start()
+        defer { sock.stop() }
+
+        for _ in 0..<15 {
+            _ = try await roundTrip(sock.socketPath, line: Data("{\"command\":\"state\"}\n".utf8))
+        }
+        #expect(sockLogs.withLock { $0.filter { $0.hasPrefix("controlSocketRejectedPeer") } } == ["controlSocketRejectedPeer"])
+        await clock.advance(by: .seconds(10))
+        _ = try await roundTrip(sock.socketPath, line: Data("{\"command\":\"state\"}\n".utf8))
+        #expect(sockLogs.withLock { $0.filter { $0.hasPrefix("controlSocketRejectedPeer") } } == [
+            "controlSocketRejectedPeer",
+            "controlSocketRejectedPeer skipped=14"
+        ])
     }
 }

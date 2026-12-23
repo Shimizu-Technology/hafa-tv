@@ -76,6 +76,7 @@ private final class PhoneTestClock: @unchecked Sendable {
 
     var now: ContinuousClock.Instant { lock.withLock { current } }
     var wallNow: Date { lock.withLock { wall } }
+    func shiftWall(by seconds: TimeInterval) { lock.withLock { wall = wall.addingTimeInterval(seconds) } }
     func nowClosure() -> @Sendable () -> ContinuousClock.Instant { { [self] in self.now } }
     func wallClosure() -> @Sendable () -> Date { { [self] in self.wallNow } }
     func scheduler() -> TurnTimerScheduler { { [self] delay, action in self.schedule(after: delay, action: action) } }
@@ -380,18 +381,25 @@ private final class FakePauseStore: @unchecked Sendable {
     private let lock = NSLock()
     private var until: Date?
     private var readCalls = 0
+    private var writeCalls = 0
+    private var clearCalls = 0
     private var failSet = false
     private var failClear = false
     private var failRead = false
+    private var setHoldGate: StepGate?
 
     init(until: Date? = nil) { self.until = until }
 
     var currentUntil: Date? { lock.withLock { until } }
     var reads: Int { lock.withLock { readCalls } }
+    var writes: Int { lock.withLock { writeCalls } }
+    var clears: Int { lock.withLock { clearCalls } }
     func setFail(set: Bool = false, clear: Bool = false, read: Bool = false) {
         lock.withLock { failSet = set; failClear = clear; failRead = read }
     }
+    func setBlockOnWrite(_ gate: StepGate?) { lock.withLock { setHoldGate = gate } }
     func resetReadCount() { lock.withLock { readCalls = 0 } }
+    func resetWriteCounts() { lock.withLock { writeCalls = 0; clearCalls = 0 } }
     func setDirect(_ date: Date?) { lock.withLock { until = date } }
 
     func read() throws -> Date? {
@@ -403,6 +411,20 @@ private final class FakePauseStore: @unchecked Sendable {
     }
 
     func set(_ date: Date) throws {
+        let gate: StepGate? = lock.withLock {
+            writeCalls += 1
+            defer { setHoldGate = nil }
+            return setHoldGate
+        }
+        if let gate {
+            // Blocking wait on a background thread (mimics F_FULLFSYNC blocking disk I/O).
+            let sem = DispatchSemaphore(value: 0)
+            Task.detached {
+                await gate.enterAndWait()
+                sem.signal()
+            }
+            sem.wait()
+        }
         try lock.withLock {
             if failSet { throw PhoneTestError.diskFull }
             until = date
@@ -411,6 +433,7 @@ private final class FakePauseStore: @unchecked Sendable {
 
     func clear() throws {
         try lock.withLock {
+            clearCalls += 1
             if failClear { throw PhoneTestError.diskFull }
             until = nil
         }
@@ -888,6 +911,7 @@ private struct Harness {
     static func start(
         screen: FakeScreen = .launcher,
         phoneActions: [PhoneAction] = [.return, .youtube, .netflix, .hulu],
+        phoneActionsIgnored: Bool = false,
         clock: PhoneTestClock = PhoneTestClock(),
         turnStore: FakeTurnStore = FakeTurnStore(),
         pauseStore: FakePauseStore = FakePauseStore(),
@@ -895,6 +919,7 @@ private struct Harness {
         socketConfig: ControlSocketConfig? = nil,
         connectBehavior: (@Sendable (Int, TurnGate) async throws -> Connection?)? = nil,
         autoActivate: Bool = true,
+        phoneLog: @escaping @Sendable (String) -> Void = { _ in },
         hooks: PhoneActionHooks = .none
     ) async -> Harness {
         let tv = FakePhoneTV(clock: clock, screen: screen)
@@ -942,9 +967,10 @@ private struct Harness {
             setPause: { try pauseStore.set($0) },
             clearPause: { try pauseStore.clear() },
             phoneActions: phoneActions,
+            phoneActionsIgnored: phoneActionsIgnored,
             socketConfig: socketConfig,
             nextTicketID: makeTicketIDs(),
-            phoneLog: { _ in },
+            phoneLog: phoneLog,
             phoneHooks: hooks
         )
         let daemon = Daemon(gate: gate, runtime: runtime)
@@ -2138,6 +2164,7 @@ struct PhoneActionsTests {
             let pauseObj = try #require(pauseReply["pause"] as? [String: Any])
             #expect((pauseObj["left"] as? NSNumber)?.int64Value == 3_600_000)
 
+            await clock.advance(by: .seconds(1))
             let resumeReply = try await query(#"{"command":"resume"}"#)
             #expect(resumeReply["pause"] is NSNull)
 
@@ -2170,11 +2197,14 @@ struct PhoneActionsTests {
         #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m15)) == .refused(.failed))
         #expect((await h.state()).pause == nil)
         pauseStore.setFail(set: false)
+        await clock.advance(by: .seconds(1))
         #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m240)) == .pause(WirePause(left: 14_400_000)))
         pauseStore.setFail(clear: true)
+        await clock.advance(by: .seconds(1))
         #expect(await h.daemon.phoneActions.handle(.resume) == .refused(.failed))
         #expect((await h.state()).pause != nil)
         pauseStore.setFail(clear: false)
+        await clock.advance(by: .seconds(1))
         #expect(await h.daemon.phoneActions.handle(.resume) == .pause(nil))
         #expect((await h.state()).pause == nil)
 
@@ -2284,5 +2314,468 @@ struct PhoneActionsTests {
         #expect(await h2.tv.sendCount == 0)
         await directConn.close()
         await h2.stop()
+    }
+
+    // Item 1 (unit): pause and resume share a 1/s rate limit touching no disk when refused,
+    // and blocking disk sync inside setPause never blocks PhoneActions actor calls (state / daemon poll).
+    @MainActor
+    @Test func pauseAndResumeShareOnePerSecondLimitAndNeverBlockActorOrTouchDiskWhenRefused() async throws {
+        let clock = PhoneTestClock()
+        let pauseStore = FakePauseStore()
+        let h = await Harness.start(screen: .native(.netflix), clock: clock, pauseStore: pauseStore)
+        await h.waitConnectedAndPolled()
+
+        // Block setPause on disk to prove the PhoneActions actor remains responsive while disk sync runs.
+        let diskHold = StepGate()
+        pauseStore.setBlockOnWrite(diskHold)
+        pauseStore.resetWriteCounts()
+
+        let slowPause = Task { await h.daemon.phoneActions.handle(.pause(minutes: .m15)) }
+        await diskHold.waitEntered()
+
+        // While setPause is blocked on disk I/O, state() and observeDaemonPoll must answer immediately,
+        // and another pause/resume is refused without touching disk!
+        let stDuringIO = await h.state()
+        #expect(stDuringIO.reading.on == .app)
+        #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m60)) == .refused(.failed))
+        #expect(await h.daemon.phoneActions.handle(.resume) == .refused(.failed))
+        #expect(pauseStore.writes == 1)
+        #expect(pauseStore.clears == 0)
+
+        diskHold.release()
+        let firstPause = await slowPause.value
+        #expect(firstPause == .pause(WirePause(left: 900_000)))
+
+        // Faster than 1 s after pause: both pause and resume refused with zero disk touches.
+        await clock.advance(by: .milliseconds(999))
+        #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m60)) == .refused(.failed))
+        #expect(await h.daemon.phoneActions.handle(.resume) == .refused(.failed))
+        #expect(pauseStore.writes == 1)
+        #expect(pauseStore.clears == 0)
+
+        // At 1.000 s: resume succeeds.
+        await clock.advance(by: .milliseconds(1))
+        #expect(await h.daemon.phoneActions.handle(.resume) == .pause(nil))
+        #expect(pauseStore.clears == 1)
+
+        // Faster than 1 s after resume: pause refused without touching disk.
+        await clock.advance(by: .milliseconds(500))
+        #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m15)) == .refused(.failed))
+        #expect(pauseStore.writes == 1)
+
+        // At 1.000 s after resume: pause succeeds.
+        await clock.advance(by: .milliseconds(500))
+        #expect(await h.daemon.phoneActions.handle(.pause(minutes: .m15)) == .pause(WirePause(left: 900_000)))
+        #expect(pauseStore.writes == 2)
+
+        await h.stop()
+    }
+
+    // Item 3: overlapping ask gets tooSoon; go stops and waits for an in-flight ask before touching pause or reading;
+    // a wedged ask past the wait limit refuses go without deleting Return's pause; zero transport busy errors.
+    @MainActor
+    @Test func askStoppedAndAwaitedBeforeGoAndPauseAndConcurrentAskGetsTooSoon() async throws {
+        let clock = PhoneTestClock()
+        let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(30 * 60))
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.return, .youtube],
+            clock: clock,
+            pauseStore: pauseStore
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .home))
+
+        // Phone B gets a Return ticket while paused.
+        guard case .ticket(let returnTicket) = await h.daemon.phoneActions.handle(.ask(what: .return)) else {
+            Issue.record("expected return ticket"); await h.stop(); return
+        }
+
+        // Advance past the 1 s ask interval so Phone A can start an ask that stalls on phoneReader.
+        await clock.advance(by: .seconds(1))
+        let askHold = StepGate()
+        await h.phoneTransport.setHold(askHold)
+        let askA = Task { await h.daemon.phoneActions.handle(.ask(what: .youtube)) }
+        await askHold.waitEntered()
+
+        // While Phone A is reading, another ask (even >1 s later) immediately gets tooSoon with 0 busy errors.
+        await clock.advance(by: .seconds(2))
+        #expect(await h.daemon.phoneActions.handle(.ask(what: .youtube)) == .refused(.tooSoon))
+        #expect(await h.phoneTransport.busyErrors == 0)
+
+        // Phone B sends go(returnTicket) while Phone A's ask is in flight:
+        // go cancels Phone A's read, waits for it to exit phoneReader cleanly, then ends pause and sends Return!
+        guard case .result(let goRes) = await h.daemon.phoneActions.handle(.go(ticket: returnTicket.id)) else {
+            Issue.record("expected go result"); await h.stop(); return
+        }
+        #expect(goRes.outcome == .working)
+
+        let askARes = await askA.value
+        #expect(askARes == .refused(.unreachable))
+
+        #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 60) {
+            (await h.state()).last?.outcome == .throughHome
+        })
+        let finalState = await h.state()
+        #expect(finalState.last?.pauseEnded == true)
+        #expect(pauseStore.currentUntil == nil)
+        #expect(await h.tv.sendCount == 1)
+        #expect(await h.phoneTransport.busyErrors == 0)
+        await h.stop()
+
+        // Part 2: If an in-flight ask read ignores cancellation past the wait limit,
+        // Return refuses without deleting Pause.json and sends nothing!
+        let clock2 = PhoneTestClock()
+        let pauseStore2 = FakePauseStore(until: clock2.wallNow.addingTimeInterval(30 * 60))
+        let h2 = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.return, .youtube],
+            clock: clock2,
+            pauseStore: pauseStore2
+        )
+        await h2.waitConnectedAndPolled()
+
+        guard case .ticket(let retTicket2) = await h2.daemon.phoneActions.handle(.ask(what: .return)) else {
+            Issue.record("expected return ticket 2"); await h2.stop(); return
+        }
+        await clock2.advance(by: .seconds(1))
+        let wedgedHold = StepGate()
+        await h2.phoneTransport.setHold(wedgedHold, ignoreCancel: true)
+        let wedgedAsk = Task { await h2.daemon.phoneActions.handle(.ask(what: .youtube)) }
+        await wedgedHold.waitEntered()
+
+        _ = await h2.daemon.phoneActions.handle(.go(ticket: retTicket2.id))
+        // Advance past stopAskWaitTimeout (2 s).
+        #expect(await stepClock(clock2, step: .milliseconds(250), maxSteps: 20) {
+            (await h2.state()).last?.outcome == .notSent
+        })
+        let st2 = await h2.state()
+        #expect(st2.last?.pauseEnded == false)
+        #expect(pauseStore2.currentUntil != nil) // Pause was NOT deleted!
+        #expect(await h2.tv.sendCount == 0)
+        #expect(await h2.phoneTransport.busyErrors == 0)
+
+        wedgedHold.release()
+        _ = await wedgedAsk.value
+        await h2.stop()
+    }
+
+    // Item 4: a phone action cut off by a crash preserves its saved updatedAt across restarts so its age and hour run on.
+    @MainActor
+    @Test func crashRecoveredPhoneActionPreservesSavedUpdatedAtAndExpiresAfterOneHour() async throws {
+        let clock = PhoneTestClock()
+        let originalDate = clock.wallNow.addingTimeInterval(-45 * 60) // 45 minutes ago
+        let id = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0"
+        let openTurn = TurnRecord(
+            id: id, turnNumber: 4, kind: .phone(action: "YouTube"),
+            step: .sending, outcome: nil, reason: nil, pauseEnded: false, updatedAt: originalDate
+        )
+        let openPhone = PhoneActionRecord(
+            id: id, action: "YouTube", outcome: nil, reason: nil, pauseEnded: false, updatedAt: originalDate
+        )
+        let bytes = try TurnFile(turn: openTurn, lastPhoneAction: openPhone).encoded()
+
+        // First restart at +45 min: age must be 45 min (2,700,000 ms), NOT 0!
+        let h1 = await Harness.start(screen: .native(.netflix), clock: clock, initialTurnBytes: bytes)
+        await h1.waitConnectedAndPolled()
+        let st1 = await h1.state()
+        let last1 = try #require(st1.last)
+        #expect(last1.id == id)
+        #expect(last1.outcome == .unconfirmed)
+        #expect(last1.age == Int64(45 * 60 * 1000))
+        await h1.stop()
+
+        // Second restart at +61 min (with the same untouched open file): age is 61 min -> expired in state!
+        let clock2 = PhoneTestClock(start: clock.now, wallStart: originalDate.addingTimeInterval(61 * 60))
+        let h2 = await Harness.start(screen: .native(.netflix), clock: clock2, initialTurnBytes: bytes)
+        await h2.waitConnectedAndPolled()
+        #expect((await h2.state()).last == nil)
+        guard case .result(let row1) = await h2.daemon.phoneActions.handle(.go(ticket: id)) else {
+            Issue.record("expected row 1 result"); await h2.stop(); return
+        }
+        #expect(row1.outcome == .unconfirmed)
+        #expect(row1.age == 61 * 60 * 1000)
+        await h2.stop()
+    }
+
+    // Item 5: a pause cleared on the CLI clears cached state while TV is unreachable; read errors skip instead of clearing.
+    @MainActor
+    @Test func cliResumeWhileUnreachableClearsCachedPauseAndReadErrorSkips() async throws {
+        let clock = PhoneTestClock()
+        let pauseStore = FakePauseStore(until: clock.wallNow.addingTimeInterval(30 * 60))
+        let h = await Harness.start(
+            clock: clock,
+            pauseStore: pauseStore,
+            connectBehavior: { _, _ in throw HomeError.offline }
+        )
+
+        #expect(await waitFor { (await h.state()).reading.on == .unreachable })
+        #expect((await h.state()).pause != nil)
+
+        // While readPause throws an error, cached pause is skipped (kept, not wiped).
+        pauseStore.setFail(read: true)
+        await clock.advance(by: .seconds(2))
+        #expect((await h.state()).pause != nil)
+
+        // CLI clears Pause.json (readPause returns nil without error) -> state.pause clears to nil!
+        pauseStore.setFail(read: false)
+        pauseStore.setDirect(nil)
+        #expect(await stepClock(clock, step: .seconds(1), maxSteps: 10) {
+            (await h.state()).pause == nil
+        })
+        await h.stop()
+    }
+
+    // Item 6: a question ticket must not send on a connection the service dropped right before issuePass.
+    @MainActor
+    @Test func questionTicketRefusesToSendWhenConnectionDropsRightBeforeIssuePass() async throws {
+        let clock = PhoneTestClock()
+        let dropHookCalled = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let daemonBox = OSAllocatedUnfairLock<Daemon?>(initialState: nil)
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.youtube],
+            clock: clock,
+            hooks: PhoneActionHooks(beforeIssuePass: { _ in
+                dropHookCalled.withLock { $0 = true }
+                if let d = daemonBox.withLock({ $0 }) {
+                    await d.phoneActions.noteDisconnected()
+                }
+            })
+        )
+        daemonBox.withLock { $0 = h.daemon }
+        await h.waitConnectedAndPolled()
+
+        guard case .ticket(let ticket) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected question ticket"); await h.stop(); return
+        }
+        #expect(ticket.question == true)
+
+        _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
+        #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 30) {
+            (await h.state()).last?.outcome == .notSent
+        })
+        #expect(dropHookCalled.withLock { $0 } == true)
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    // Item 7: ages use monotonic clock while the process lives, saved date only after restart,
+    // never below 0, and a saved date from the future counts as an hour old.
+    @MainActor
+    @Test func actionAgesUseMonotonicClockWhileAliveAndSavedDateAfterRestartWithFutureAsOneHour() async throws {
+        let clock = PhoneTestClock()
+        let h = await Harness.start(screen: .native(.netflix), phoneActions: [.youtube], clock: clock)
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+
+        guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
+        #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
+            (await h.state()).last?.outcome == .opened
+        })
+
+        // Jump wall clock forward +2 hours while monotonic advances only +5 s -> age must be 5,000 ms (NOT expired)!
+        clock.shiftWall(by: 7200)
+        await clock.advance(by: .seconds(5))
+        let afterForwardJump = await h.state()
+        #expect(afterForwardJump.last?.id == t.id)
+        #expect(afterForwardJump.last?.age == 5_000)
+
+        // Jump wall clock backward -4 hours while monotonic advances another +5 s -> age must be 10,000 ms (never 0/negative)!
+        clock.shiftWall(by: -14400)
+        await clock.advance(by: .seconds(5))
+        let afterBackwardJump = await h.state()
+        #expect(afterBackwardJump.last?.id == t.id)
+        #expect(afterBackwardJump.last?.age == 10_000)
+        await h.stop()
+
+        // After restart with a saved date in the future -> counts as 1 hour old (3,600,000 ms, expired in state).
+        let clock2 = PhoneTestClock()
+        let futureDate = clock2.wallNow.addingTimeInterval(300) // +5 minutes in the future
+        let futureID = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+        let savedTurn = TurnRecord(
+            id: futureID, turnNumber: 2, kind: .phone(action: "YouTube"),
+            step: .closed, outcome: .opened, reason: nil, pauseEnded: false, updatedAt: futureDate
+        )
+        let savedPhone = PhoneActionRecord(
+            id: futureID, action: "YouTube", outcome: .opened, reason: nil, pauseEnded: false, updatedAt: futureDate
+        )
+        let bytes = try TurnFile(turn: savedTurn, lastPhoneAction: savedPhone).encoded()
+        let h2 = await Harness.start(screen: .native(.netflix), clock: clock2, initialTurnBytes: bytes)
+        await h2.waitConnectedAndPolled()
+        #expect((await h2.state()).last == nil)
+        guard case .result(let row1) = await h2.daemon.phoneActions.handle(.go(ticket: futureID)) else {
+            Issue.record("expected row 1 for future date"); await h2.stop(); return
+        }
+        #expect(row1.outcome == .opened)
+        #expect(row1.age == PhoneActionLimits.lastActionRetentionMs)
+        await h2.stop()
+    }
+
+    // Item 8: a second `go` with the same ID racing right before the turn is taken returns Row 1, not `mayHaveSent`.
+    @MainActor
+    @Test func concurrentSecondGoForSameTicketBeforeTakeReturnsRow1NotMayHaveSent() async throws {
+        let clock = PhoneTestClock()
+        let firstSnapshotHold = StepGate()
+        let callCount = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.youtube],
+            clock: clock,
+            hooks: PhoneActionHooks(afterGoSnapshot: { _ in
+                let idx = callCount.withLock { c -> Int in c += 1; return c }
+                if idx == 1 {
+                    // Hold the first racing caller right after its stale gate.snapshot() while the second takes the turn.
+                    await firstSnapshotHold.enterAndWait()
+                }
+            })
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+
+        guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+
+        // Caller 1 gets a stale snapshot (turn not taken yet) and pauses.
+        let caller1 = Task { await h.daemon.phoneActions.handle(.go(ticket: t.id)) }
+        await firstSnapshotHold.waitEntered()
+
+        // Caller 2 takes the turn with the same ticket ID.
+        guard case .result(let res2) = await h.daemon.phoneActions.handle(.go(ticket: t.id)) else {
+            Issue.record("expected caller 2 result"); await h.stop(); return
+        }
+        #expect(res2.outcome == .working)
+
+        // Release Caller 1: it finds ticket removed from activeTickets and must recheck gate before Row 5!
+        firstSnapshotHold.release()
+        guard case .result(let res1) = await caller1.value else {
+            Issue.record("expected caller 1 result"); await h.stop(); return
+        }
+        #expect(res1.id == t.id)
+        #expect(res1.what == "YouTube")
+        #expect(res1.outcome != .mayHaveSent)
+        #expect(res1.outcome == .working || res1.outcome == .opened)
+
+        #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 40) {
+            (await h.state()).last?.outcome == .opened
+        })
+        #expect(await h.tv.sendCount == 1)
+        await h.stop()
+    }
+
+    // Item 9: `go` refuses as `changed` when another turn opens AND closes between the ticket check and `gate.take`.
+    @MainActor
+    @Test func goRefusesAsChangedWhenAnotherTurnOpensAndClosesBetweenCheckAndTake() async throws {
+        let clock = PhoneTestClock()
+        let beforeTakeHold = StepGate()
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            phoneActions: [.youtube],
+            clock: clock,
+            hooks: PhoneActionHooks(beforeGoTake: { _ in
+                await beforeTakeHold.enterAndWait()
+            })
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+
+        guard case .ticket(let t) = await h.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+
+        let goTask = Task { await h.daemon.phoneActions.handle(.go(ticket: t.id)) }
+        await beforeTakeHold.waitEntered()
+
+        // Another turn opens AND closes completely before `go` calls `gate.take`.
+        guard case .taken(let otherTurn) = await h.gate.take(.tile) else {
+            Issue.record("expected tile turn"); beforeTakeHold.release(); await h.stop(); return
+        }
+        #expect(await h.gate.refuse(for: otherTurn, reason: .cancelled))
+        await h.gate.flushWrites()
+
+        beforeTakeHold.release()
+        guard case .result(let goRes) = await goTask.value else {
+            Issue.record("expected go result"); await h.stop(); return
+        }
+        #expect(goRes.id == t.id)
+        #expect(goRes.what == "YouTube")
+        #expect(goRes.outcome == .changed)
+        #expect(goRes.pauseEnded == false)
+        #expect(await h.tv.sendCount == 0)
+        #expect((await h.state()).last?.outcome == .changed)
+        await h.stop()
+    }
+
+    // Item 11: damaged saved dates (extreme finite or non-finite TimeIntervals) clamp without crashing.
+    @MainActor
+    @Test func damagedSavedDatesClampWithoutCrashing() async throws {
+        // Direct clamping checks across extreme values.
+        #expect(PhoneActions.wholeMilliseconds(Double.nan) == 0)
+        #expect(PhoneActions.wholeMilliseconds(-Double.infinity) == 0)
+        #expect(PhoneActions.wholeMilliseconds(-1e100) == 0)
+        #expect(PhoneActions.wholeMilliseconds(0) == 0)
+        #expect(PhoneActions.wholeMilliseconds(Double.infinity) == Int64.max)
+        #expect(PhoneActions.wholeMilliseconds(1e100) == Int64.max)
+        #expect(PhoneActions.wholeMilliseconds(1e308) == Int64.max)
+        #expect(PhoneActions.wholeMilliseconds(Double(Int64.max)) == Int64.max)
+
+        // Damaged far-past Turn.json date and far-future Pause.json date never trap in state or go.
+        let clock = PhoneTestClock()
+        let farPastID = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
+        let farPastDate = Date(timeIntervalSinceReferenceDate: -1e100)
+        let savedTurn = TurnRecord(
+            id: farPastID, turnNumber: 1, kind: .phone(action: "YouTube"),
+            step: .closed, outcome: .opened, reason: nil, pauseEnded: false, updatedAt: farPastDate
+        )
+        let savedPhone = PhoneActionRecord(
+            id: farPastID, action: "YouTube", outcome: .opened, reason: nil, pauseEnded: false, updatedAt: farPastDate
+        )
+        let bytes = try TurnFile(turn: savedTurn, lastPhoneAction: savedPhone).encoded()
+        let pauseStore = FakePauseStore(until: Date(timeIntervalSinceReferenceDate: 1e100))
+
+        let h = await Harness.start(
+            screen: .native(.netflix),
+            clock: clock,
+            pauseStore: pauseStore,
+            initialTurnBytes: bytes
+        )
+        await h.waitConnectedAndPolled()
+
+        let st = await h.state()
+        #expect(st.pause?.left == Int64.max)
+        #expect(st.last == nil) // far-past action is >1 hour old
+        guard case .result(let row1) = await h.daemon.phoneActions.handle(.go(ticket: farPastID)) else {
+            Issue.record("expected clamped row 1 result"); await h.stop(); return
+        }
+        #expect(row1.age == Int64.max)
+        await h.stop()
+    }
+
+    // Item 12 (daemon): invalid phoneActions logs one line at startup, treats list as empty, and keeps automatic return working.
+    @MainActor
+    @Test func daemonWithIgnoredPhoneActionsLogsOnceAndKeepsAutomaticReturnWorking() async throws {
+        let clock = PhoneTestClock()
+        let logs = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let h = await Harness.start(
+            screen: .home,
+            phoneActions: [],
+            phoneActionsIgnored: true,
+            clock: clock,
+            phoneLog: { word in logs.withLock { $0.append(word) } }
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .launcher))
+
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
+            (await h.state()).live == true
+        })
+        #expect((await h.state()).actions.isEmpty)
+        #expect(logs.withLock { $0.filter { $0 == "phoneActionsIgnored" }.count } == 1)
+        #expect(await h.tv.sendCount == 1)
+        await h.stop()
     }
 }
