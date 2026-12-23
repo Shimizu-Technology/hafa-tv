@@ -250,8 +250,9 @@ export async function startControl(config, {
     function listPhotos(identity) {
       const result = photos.listPhotos(identity)
       if (identity.role !== 'owner') return result
-      const { choice, albums: albumList } = albums.list()
-      const states = albums.photoStates()
+      const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
+      const { choice, albums: albumList } = albums.list(playable)
+      const states = albums.photoStates(playable)
       const withAlbums = items => items.map(photo => {
         const state = states.get(photo.id)
         return { ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false }

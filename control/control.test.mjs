@@ -3896,6 +3896,57 @@ test('switching albums when copying a new photo fails removes the old album whil
     [pB1.id + '.jpg', pB2.id + '.jpg'].sort())
 })
 
+test('owner GET /api/photos checks each photo file once per request', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3, h1] = await seedPhotos(config, { count: 3, hidden: 1, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const albumA = (await f.post('/api/albums/create', { name: 'Album A' }, owner.browser)).data.albums[0]
+  await f.post(`/api/albums/${albumA.id}/photos`, { add: [p1.id, p2.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  const assetsDir = join(realpathSync(config.state), 'photos')
+  rmSync(join(assetsDir, p2.id + '.jpg'))
+
+  // Warm the asset cache before measuring per-request file checks.
+  assert.equal((await f.http('/api/photos', { cookie: owner.browser })).status, 200)
+
+  const counts = new Map()
+  let counting = false
+  overrideFileOperation(t, 'lstatSync', original => (path, ...rest) => {
+    if (counting && typeof path === 'string' && path.startsWith(assetsDir + '/')) {
+      const name = path.slice(assetsDir.length + 1)
+      counts.set(name, (counts.get(name) ?? 0) + 1)
+    }
+    return original(path, ...rest)
+  })
+
+  counting = true
+  const reply = await f.http('/api/photos', { cookie: owner.browser })
+  counting = false
+
+  assert.equal(reply.status, 200)
+  assert.equal(reply.data.albums[0].leaves, 1)
+  assert.equal(reply.data.shown.find(p => p.id === p1.id).plays, true)
+  assert.equal(reply.data.shown.find(p => p.id === p2.id).plays, false)
+  assert.equal(reply.data.shown.find(p => p.id === p2.id).fileMissing, true)
+  assert.equal(reply.data.shown.find(p => p.id === p3.id).plays, false)
+  assert.equal(reply.data.hidden.find(p => p.id === h1.id).plays, false)
+
+  // Each photo's files are checked once (not re-checked in albums.list or albums.photoStates).
+  assert.deepEqual(Object.fromEntries([...counts].sort()), Object.fromEntries([
+    [p1.id + '.jpg', 1],
+    [p1.id + '.thumb.jpg', 1],
+    [p2.id + '.jpg', 1],
+    [p3.id + '.jpg', 1],
+    [p3.id + '.thumb.jpg', 1],
+    [h1.id + '.jpg', 1],
+    [h1.id + '.thumb.jpg', 1]
+  ].sort()))
+})
+
 test('SIGKILL at each publish step when a chosen album is dropped, removed or loses a photo never leaves outside photos after commit',
   { timeout: 60_000 }, async t => {
     const owner = photoActor()
