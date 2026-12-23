@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- install-games.sh fills in the names between at signs. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.shimizu.hafa-games</string>
+  <key>UserName</key><string>_hafagames</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NODE@</string>
+    <string>@CODE@/games/server.mjs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/bin:/bin</string>
+    <key>HAFA_GAMES_SCREEN</key><string>tv</string>
+    <key>HAFA_GAMES_NAME</key><string>@NAME@</string>
+    <key>HAFA_GAMES_INTERFACE</key><string>@INTERFACE@</string>
+    <key>HAFA_GAMES_TLS</key><string>@TLS@</string>
+    <key>HAFA_GAMES_TLS_UID</key><string>@TV_UID@</string>
+    <key>HAFA_GAMES_TLS_GID</key><string>@GAMES_GID@</string>
+    <key>HAFA_GAMES_SOCKET</key><string>@LINK@/games.sock</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ExitTimeOut</key><integer>30</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>@LOG@</string>
+</dict>
+</plist>

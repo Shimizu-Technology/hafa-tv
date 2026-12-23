@@ -1,0 +1,489 @@
+#!/bin/bash
+# Installs the Hafa TV game service on the Mac that runs the TV service.
+# README.md beside this file is the runbook.
+#
+# How it stays safe:
+# - It never stops, starts or changes the TV service or the control service.
+# - Root only works in folders that root alone can change. Anything inside the
+#   shared folders is done as the account that owns them.
+# - A new version is built beside the old one as FOLDER.new and swapped in by
+#   rename. Only a version that has worked is kept as FOLDER.previous.
+# - A step that stopped halfway is finished by running it again.
+set -euo pipefail
+shopt -s nullglob
+umask 077
+warn() { printf '%s\n' "$*" >&2; }
+die() { warn "Stopped: $*"; EXPLAINED=1; exit 1; }
+
+usage() {
+  cat <<'TEXT'
+Usage: sudo install-games.sh STEP [--dry-run]
+
+  account    create the game account and its group with the TV account
+  folders    create the certificate folder, the socket folder and the log
+  code       install the game server from this release
+  start      start the game server, or restart it on the installed version
+  verify     check accounts and folders, and who can and can't open what
+  rollback   go back to the last version that worked, and start it
+
+--dry-run prints every command that would change something and runs none.
+TEXT
+}
+
+# --- Fixed places -----------------------------------------------------------
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ROOT=${HAFA_TEST_ROOT:-}
+if [ "$(id -u)" = 0 ]; then
+  [ -z "$ROOT" ] || die "HAFA_TEST_ROOT is for tests. A real run can't use it."
+else
+  [ -n "$ROOT" ] || die "Run this with sudo."
+  ROOT=$(cd "$ROOT" && pwd -P)
+  [ -x "$ROOT/fakes/launchctl" ] || die "HAFA_TEST_ROOT has no fake commands."
+  PATH=$ROOT/fakes:$PATH
+fi
+export PATH
+
+RELEASE=$(cd "$(dirname "$0")/../.." && pwd -P)
+cd / # The service accounts can't read the folder this was started from.
+
+TV_USER=agent
+CONTROL_USER=_hafacontrol
+GAMES_USER=_hafagames
+GROUP=_hafagameshare
+
+INSTALL=$ROOT/private/var/db/hafa-games-install
+CONFIG=$INSTALL/config
+CODE=$ROOT/usr/local/lib/hafa-games
+SHARED="$ROOT/Library/Application Support/HafaTVShared"
+TLS=$SHARED/games-tls   # The keeper writes identity.pem here.
+LINK=$SHARED/games-tv   # The TV service makes games.sock here.
+LOG=$ROOT/private/var/log/hafa-games.log
+NODE=$ROOT/opt/homebrew/bin/node
+JOB=com.shimizu.hafa-games
+PLIST=$ROOT/Library/LaunchDaemons/$JOB.plist
+
+# Other people's folders. 'verify' checks that the game account is kept out of them.
+CONTROL_STATE="$ROOT/Library/Application Support/HafaControl"
+TV_LIB=$ROOT/Users/agent/.local/lib/hafa-tv-home
+TV_STATE=$ROOT/Users/agent/.local/share/hafa-tv-home
+
+# --- Running things ---------------------------------------------------------
+
+DRY='' DOING='' EXPLAINED=''
+run() {
+  if [ -n "$DRY" ]; then printf '+'; printf ' %q' "$@"; printf '\n'; return; fi
+  DOING=$*
+  "$@"
+}
+as() { # ACCOUNT COMMAND...
+  local account=$1; shift
+  if [ "$account" = root ]; then "$@"; else sudo -n -H -u "$account" -- "$@"; fi
+}
+
+wait_for() { # SECONDS PROBLEM COMMAND...
+  local left=$1 problem=$2; shift 2
+  if [ -n "$DRY" ]; then echo "+ wait up to $left s for: $*"; return; fi
+  until "$@"; do
+    [ "$left" -gt 0 ] || die "$problem"
+    left=$((left - 1))
+    sleep 1
+  done
+}
+
+GAMES_STOPPED=
+finish() {
+  local code=$?
+  trap - EXIT INT TERM HUP
+  set +e
+  [ "$code" = 0 ] || [ -n "$EXPLAINED" ] || warn "Stopped: '$STEP' failed (code $code). Last change it tried: ${DOING:-none}"
+  if [ "$code" != 0 ] && [ -n "$GAMES_STOPPED" ]; then
+    warn "The game service isn't running normally. The TV and the control page aren't affected. Try one of:"
+    warn "  sudo $0 start"
+    warn "  sudo $0 rollback"
+  fi
+  exit "$code"
+}
+
+# --- Who can change a path --------------------------------------------------
+
+# Reads "owner mode path" lines. Prints the links, and what anyone but root owns or can write to.
+not_roots() { awk '$1 != 0 || $2 ~ /^l/ || substr($2, 6, 1) == "w" || substr($2, 9, 1) == "w"'; }
+allow_acl() { awk '/^ [0-9]+: / { if ($0 ~ / allow /) print path $0; next } { path = $0 "\n" }'; }
+
+root_path() { # Root alone controls this path and every folder above it.
+  local path=$1 paths=() bad
+  while [ -n "$path" ] && [ "$path" != "$ROOT" ]; do
+    if [ -e "$path" ] || [ -L "$path" ]; then paths+=("$path"); else [ -n "$DRY" ] || die "$path is missing."; fi
+    path=${path%/*}
+  done
+  bad=$(stat -f '%u %Sp %N' "${paths[@]}" | not_roots)
+  [ -z "$bad" ] || die "Only root may own or change $1. Found: $bad"
+  bad=$(ls -lde "${paths[@]}" | allow_acl)
+  [ -z "$bad" ] || die "$1 has an access rule that allows access. Found: $bad"
+}
+
+root_tree() { # The same for everything inside a folder.
+  local bad
+  root_path "$1"
+  bad=$(find "$1" -exec stat -f '%u %Sp %N' {} + | not_roots)
+  [ -z "$bad" ] || die "Only root may own or change the files in $1. Found: $bad"
+  bad=$(find "$1" -exec ls -lde {} + | allow_acl)
+  [ -z "$bad" ] || die "Files in $1 have an access rule that allows access. Found: $bad"
+}
+
+folder() { # PATH OWNER GROUP MODE
+  root_path "${1%/*}"
+  [ ! -L "$1" ] || die "$1 is a link. It should be a folder."
+  [ -d "$1" ] || run mkdir "$1"
+  run chmod -N "$1" # Drops access rules inherited from the parent folder.
+  run chown "$2:$3" "$1"
+  run chmod "$4" "$1"
+}
+
+expect_folder() { # PATH OWNER GROUP MODE HOW-TO-FIX
+  local now
+  root_path "${1%/*}"
+  now=$(stat -f '%u %g %Lp %HT' "$1") || die "$1 is missing. $5"
+  [ "$now" = "$2 $3 $4 Directory" ] || die "$1 is '$now'. It should be '$2 $3 $4 Directory'. $5"
+  [ -z "$(ls -lde "$1" | sed -n '/^ [0-9]*: /p')" ] || die "$1 has access rules. It should have none. $5"
+}
+
+shared_folder() { expect_folder "$SHARED" 0 0 755 "The control service's installer makes it."; }
+
+can() { as "$1" test "$2" "$3" || die "$1 should have access to $3 (test $2)."; }
+cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test $2)."; }
+
+closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
+  local access
+  if ! as "$2" test -e "$3"; then
+    case "$3" in *.sock|*.pem) echo "Not there yet, so not checked: $3"; return ;; esac
+    die "$3 is missing, so there's no telling whether $1 is kept out of it."
+  fi
+  for access in -r -w -x; do cannot "$1" "$access" "$3"; done
+}
+
+# --- Settings ---------------------------------------------------------------
+
+GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID=''
+
+setting() { # NAME PATTERN
+  [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
+}
+
+load_config() {
+  local key value
+  root_path "$CONFIG"
+  [ "$(stat -f '%Lp %HT' "$CONFIG")" = '600 Regular File' ] || die "$CONFIG must be a file with mode 0600."
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    case "$key" in
+      ''|'#'*) ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID) printf -v "$key" '%s' "$value" ;;
+      *) die "$CONFIG has an unknown setting: $key" ;;
+    esac
+  done < "$CONFIG"
+  setting GAMES_HOST '[a-z][a-z0-9-]*(\.[a-z0-9-]+)+'
+  [ ${#GAMES_HOST} -le 43 ] || die "GAMES_HOST is too long for the QR code. It can have 43 letters."
+  setting GAMES_INTERFACE '[a-z]+[0-9]+'
+  setting GAMES_UID '[2-4][0-9][0-9]'
+  setting GAMES_GID '[2-4][0-9][0-9]'
+  TV_UID=$(attribute "/Users/$TV_USER" UniqueID)
+  [ -n "$TV_UID" ] || die "This Mac has no $TV_USER account."
+}
+
+# --- Account and group ------------------------------------------------------
+
+# One value from a directory record. dscl may put a dsAttrType prefix before the
+# name, and puts a value with spaces on the next line.
+attribute() { # RECORD NAME
+  { dscl . -read "$1" "$2" 2>/dev/null || true; } | awk -v name="$2:" '
+    { sub(/^dsAttrType[A-Za-z]*:/, "") }
+    /^ / { if (found) value = value $0; next }
+    { found = index($0, name) == 1 }
+    found { value = substr($0, length(name) + 1) }
+    END { sub(/^ +/, "", value); print value }'
+}
+
+record() { # could|make|has RECORD NAME VALUE...
+  local how=$1 path=$2 now; shift 2
+  while [ $# -gt 0 ]; do
+    now=$(attribute "$path" "$1")
+    if [ "$now" != "$2" ]; then
+      [ -z "$now" ] || die "$path already has $1 '$now', not '$2'. Sort that out by hand first."
+      [ "$how" != has ] || die "$path has no $1. Run 'account'."
+      [ "$how" != make ] || run dscl . -create "$path" "$1" "$2"
+    fi
+    shift 2
+  done
+}
+
+records() { # could: nothing is in the way. make: fill in what's unset. has: all of it is there.
+  record "$1" "/Groups/$GROUP" PrimaryGroupID "$GAMES_GID" Password '*' RealName 'Hafa TV game files'
+  record "$1" "/Users/$GAMES_USER" UniqueID "$GAMES_UID" PrimaryGroupID "$GAMES_GID" Password '*' \
+    UserShell /usr/bin/false NFSHomeDirectory /var/empty IsHidden 1 RealName 'Hafa TV games'
+}
+
+members() { # Exactly the two accounts, and nobody through another group.
+  local now
+  now=$(attribute "/Groups/$GROUP" GroupMembership | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')
+  [ "$now" = "$GAMES_USER $TV_USER " ] || die "$GROUP should hold exactly $GAMES_USER and $TV_USER. It holds: $now"
+  [ -z "$(attribute "/Groups/$GROUP" NestedGroups)" ] || die "$GROUP should hold no other group."
+}
+
+ids_free() {
+  id_free Users UniqueID "$GAMES_UID" "$GAMES_USER"
+  id_free Groups PrimaryGroupID "$GAMES_GID" "$GROUP"
+  id_free Users PrimaryGroupID "$GAMES_GID" "$GAMES_USER"
+}
+id_free() { # Users|Groups ATTRIBUTE ID OUR-NAME
+  local other
+  other=$(dscl . -list "/$1" "$2" | awk -v id="$3" -v ours="$4" '$NF == id && $1 != ours { print $1 }')
+  [ -z "$other" ] || die "$2 $3 already belongs to $other. Choose a free one."
+}
+
+step_account() {
+  local path
+  ids_free
+  records could
+  for path in "/Groups/$GROUP" "/Users/$GAMES_USER"; do
+    dscl . -read "$path" >/dev/null 2>&1 || run dscl . -create "$path"
+  done
+  records make
+  # Always add both. A membership check says yes through the primary group alone.
+  run dseditgroup -o edit -a "$TV_USER" -t user "$GROUP"
+  run dseditgroup -o edit -a "$GAMES_USER" -t user "$GROUP"
+  run records has
+  run members
+}
+
+# --- Folders and access -----------------------------------------------------
+
+step_folders() {
+  records has
+  members
+  shared_folder
+  folder "$TLS" "$TV_UID" "$GAMES_GID" 750
+  folder "$LINK" "$TV_UID" "$GAMES_GID" 750
+  root_path "${LOG%/*}"
+  [ ! -L "$LOG" ] || die "$LOG is a link."
+  [ -f "$LOG" ] || run touch "$LOG"
+  run chown "$GAMES_UID:0" "$LOG"
+  run chmod 600 "$LOG"
+}
+
+ready() { # Everything 'account', 'folders' and 'code' set up is still as it should be.
+  local path
+  ids_free
+  records has
+  members
+  shared_folder
+  for path in "$TLS" "$LINK"; do expect_folder "$path" "$TV_UID" "$GAMES_GID" 750 "Run 'folders'."; done
+  [ "$(stat -f '%u %Lp %HT' "$LOG")" = "$GAMES_UID 600 Regular File" ] || die "$LOG is wrong. Run 'folders'."
+  [ -d "$CODE" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
+  root_tree "$CODE"
+}
+
+step_verify() {
+  local path
+  ready
+  # These come first. If sudo couldn't act as an account, every "can't open" below would look right.
+  for path in "$GAMES_USER" "$CONTROL_USER" "$TV_USER"; do can "$path" -x "$SHARED"; done
+  can "$GAMES_USER" -r "$CODE/games/server.mjs"
+  for path in "$TLS" "$LINK"; do
+    can "$TV_USER" -w "$path"
+    can "$GAMES_USER" -r "$path"
+    can "$GAMES_USER" -x "$path"
+    cannot "$GAMES_USER" -w "$path"
+  done
+  for path in "$SHARED" "$CODE" "$CODE/games/server.mjs"; do cannot "$GAMES_USER" -w "$path"; done
+  # Photos and the control page.
+  for path in "$CONTROL_STATE" "$CONTROL_STATE/control.sock" "$SHARED/published"; do
+    closed "$GAMES_USER" "$CONTROL_USER" "$path"
+  done
+  # Phone actions, the control page's certificate, pairing and the TV service's own files.
+  for path in "$SHARED/status" "$SHARED/status/tv.sock" "$SHARED/control-tls" "$SHARED/control-tls/identity.pem" \
+    "$TV_LIB" "$TV_STATE" "$TV_STATE/Pairing.json" "$TV_STATE/photos"; do
+    closed "$GAMES_USER" "$TV_USER" "$path"
+  done
+  for path in "$INSTALL" "$ROOT/private/var/db/hafa-control-install"; do closed "$GAMES_USER" root "$path"; done
+  # And the control account can't reach the games.
+  for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock"; do closed "$CONTROL_USER" "$TV_USER" "$path"; done
+  cannot "$CONTROL_USER" -r "$LOG"
+}
+
+# --- Versions ---------------------------------------------------------------
+
+drop() { # Renamed first, so a half-deleted version never keeps its name.
+  run rm -rf "$1.trash"
+  if [ -e "$1" ]; then
+    run mv "$1" "$1.trash"
+    run rm -rf "$1.trash"
+  fi
+}
+
+add() { [[ " ${FILES[*]} " == *" $1 "* ]] || FILES+=("$1"); }
+
+# Fills FILES with what the server needs: its first file, whatever that imports, and
+# so on. A module that names a folder beside itself (MODULE_DIR) brings that folder's files.
+find_files() {
+  local at=0 file next found path
+  FILES=(games/server.mjs)
+  while [ "$at" -lt "${#FILES[@]}" ]; do
+    file=${FILES[$at]}
+    at=$((at + 1))
+    [ -f "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
+    case "$file" in *.mjs) ;; *) continue ;; esac
+    found=$(sed -nE -e "s/.*(from|import)[ (]*['\"](\.\.?\/[^'\"]+)['\"].*/\2/p" \
+      -e "s/.*MODULE_DIR, '([^']+)'.*/\.\/\1/p" "$RELEASE/$file")
+    for next in $found; do
+      path=$(cd "$RELEASE/$(dirname "$file")/$(dirname "$next")" && pwd -P)/${next##*/} || die "$file uses $next, which is missing."
+      [[ $path == "$RELEASE"/* ]] || die "$file uses $next, which is outside the release."
+      if [ -d "$path" ]; then
+        for path in "$path"/*; do add "${path#"$RELEASE"/}"; done
+      else
+        add "${path#"$RELEASE"/}"
+      fi
+    done
+  done
+  add "games/deploy/$JOB.plist.tmpl"
+}
+
+sums() { (cd "$1" && shasum -a 256 "${FILES[@]}" 2>/dev/null); }
+same_release() {
+  [ -d "$CODE" ] || return 1
+  [ "$(find "$CODE" -type f ! -path "$CODE/worked" | wc -l)" -eq "${#FILES[@]}" ] && [ "$(sums "$CODE")" = "$(sums "$RELEASE")" ]
+}
+
+copy_files() { COPYFILE_DISABLE=1 tar -C "$RELEASE" -cf - "${FILES[@]}" | tar -C "$CODE.new" -xf -; }
+
+check_code() { # FOLDER. The server's modules and pages all load, as the account that runs them.
+  as "$GAMES_USER" "$NODE" --input-type=module -e "$LOAD_ALL" "$1" || die "The game server in $1 doesn't load."
+}
+# shellcheck disable=SC2016
+LOAD_ALL='
+  const games = process.argv[1] + "/games/"
+  const { DEFAULT_PUBLIC_DIR: publicDir, DEFAULT_SCREEN_DIR: screenDir } = await import(games + "server.mjs")
+  const { art, rejectedPacks } = (await import(games + "content.mjs")).loadContent()
+  if (rejectedPacks.length) throw Error("a word pack is damaged")
+  ;(await import(games + "http.mjs")).loadGuestAssets({ publicDir, art })
+  ;(await import(games + "screen.mjs")).loadTvScreenAssets({ screenDir, art })'
+
+step_code() {
+  records has
+  root_path "${CODE%/*}"
+  root_tree "$RELEASE" # Root installs only from a folder that root alone can change.
+  find_files
+  run rm -rf "$CODE.new" "$CODE.trash"
+  if same_release; then echo "This release is already installed."; return; fi
+  run mkdir "$CODE.new"
+  run copy_files
+  run chown -R 0:0 "$CODE.new"
+  run chmod -R u=rwX,go=rX "$CODE.new"
+  run check_code "$CODE.new"
+  # The running server has read its files already, so it doesn't notice the swap.
+  if [ -e "$CODE/worked" ]; then
+    drop "$CODE.previous"
+    run mv "$CODE" "$CODE.previous"
+  else
+    drop "$CODE" # Never seen working, so it isn't worth going back to.
+  fi
+  run mv "$CODE.new" "$CODE"
+  echo "Run 'start' to use this version."
+}
+
+# --- Stopping and starting --------------------------------------------------
+
+stopped() {
+  local found=0
+  ! launchctl print "system/$JOB" >/dev/null 2>&1 || return 1
+  pgrep -u "$GAMES_UID" -f "${CODE//./\\.}/games/server\\.mjs" >/dev/null || found=$?
+  [ "$found" = 1 ] # 1 means none. Anything else is a match or an error.
+}
+
+certificate() { # The server's own checks: owner, mode, host name, dates and key.
+  as "$GAMES_USER" "$NODE" --input-type=module -e "$CHECK_CERTIFICATE" "$CODE" "$TLS" "$TV_UID" "$GAMES_GID" "$GAMES_HOST"
+}
+# shellcheck disable=SC2016
+CHECK_CERTIFICATE='
+  const [code, tlsDirectory, uid, gid, name] = process.argv.slice(1)
+  const { readTLS, validateTLS } = await import(code + "/lan-tls.mjs")
+  try { validateTLS(readTLS({ tlsDirectory, tlsUid: Number(uid), tlsGid: Number(gid) }), name) }
+  catch (error) { console.error(error.message); process.exit(1) }'
+
+# The server closes connections from this Mac's own address before the TLS handshake, so
+# asking it for a page from here can't work. It opens the port only after it has accepted
+# the certificate, so our job's own process holding the port at this address is the proof.
+answers() {
+  local pid
+  pid=$(launchctl print "system/$JOB" 2>/dev/null | awk '$1 == "pid" { print $3; exit }')
+  [ -n "$pid" ] && [ -n "$(lsof -nP -t -a -p "$pid" "-iTCP@$ADDRESS:8756" -sTCP:LISTEN)" ]
+}
+
+write_plist() {
+  local new=$PLIST.new
+  sed -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
+    -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \
+    "$CODE/games/deploy/$JOB.plist.tmpl" > "$new"
+  ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
+  plutil -lint "$new" >/dev/null || die "The launchd file is not valid."
+  chown 0:0 "$new"
+  chmod 644 "$new"
+  mv "$new" "$PLIST"
+}
+
+step_start() {
+  local other
+  ready
+  root_path "${PLIST%/*}"
+  check_code "$CODE"
+  certificate || die "There's no good certificate copy for $GAMES_HOST in $TLS. See 'The certificate' in the runbook."
+  ADDRESS=$(ipconfig getifaddr "$GAMES_INTERFACE") || die "$GAMES_INTERFACE has no address."
+  other=$(lsof -nP -t -a -u "^$GAMES_UID" -iTCP:8756 -iTCP:8757 -sTCP:LISTEN || true)
+  [ -z "$other" ] || die "Another program uses port 8756 or 8757 (process ${other//$'\n'/, }). If it's the party version, stop that first."
+  [ -n "$DRY" ] || GAMES_STOPPED=1
+  # bootout can report an error while the job is still shutting down. Only the wait decides.
+  ! launchctl print "system/$JOB" >/dev/null 2>&1 || run launchctl bootout "system/$JOB" || true
+  wait_for 45 "The game server is still running after 45 seconds." stopped
+  run write_plist
+  run launchctl bootstrap system "$PLIST"
+  wait_for 30 "The game server didn't open its port. See why: sudo tail -20 $LOG" answers
+  run touch "$CODE/worked"
+  GAMES_STOPPED=
+  echo "From a phone on the home Wi-Fi, open https://$GAMES_HOST:8756/ and check that the page loads with no warning."
+}
+
+step_rollback() {
+  root_path "${CODE%/*}"
+  if [ -d "$CODE.previous" ]; then
+    root_tree "$CODE.previous"
+    drop "$CODE"
+    run mv "$CODE.previous" "$CODE"
+  else
+    echo "There's no earlier version to go back to, so this starts the one that's installed."
+    run rm -rf "$CODE.trash"
+  fi
+  step_start
+}
+
+# --- Command line -----------------------------------------------------------
+
+STEP=${1:-}
+case "$STEP" in
+  account|folders|code|start|verify|rollback) ;;
+  *) usage; exit 2 ;;
+esac
+case "${2:-}" in
+  '') ;;
+  --dry-run) DRY=1 ;;
+  *) usage; exit 2 ;;
+esac
+[ $# -le 2 ] || { usage; exit 2; }
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+for tool in awk dscl dseditgroup find ipconfig launchctl lsof pgrep plutil shasum stat sudo tar; do
+  command -v "$tool" >/dev/null || die "$tool isn't on this Mac."
+done
+load_config
+"step_$STEP"
+if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi
