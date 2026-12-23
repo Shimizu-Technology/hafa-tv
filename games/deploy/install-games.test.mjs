@@ -501,7 +501,7 @@ test("the installed copy runs, and closes connections from the Mac's own address
   try {
     assert.deepEqual(await get(open.guestPort), { status: 200, names: 'DNS:' + host })
     assert.equal((await get(open.guestPort, '/art/dog.svg')).status, 200)
-    assert.equal((await get(open.screenPort)).status, 404, 'no attempt, so no game screen')
+    assert.ok((await get(open.screenPort)).error, 'no game being opened, so the connection is closed')
   } finally { await open.close() }
   // Why 'start' looks at the port's owner instead of asking for a page.
   const walled = await startGames(config, { address })

@@ -84,7 +84,7 @@ Add one line, `HAFA_GAMES_HOST=` and the same name as `GAMES_HOST`, with no spac
 The server refuses this Mac's own address, before it even shows its certificate. So `start` can't ask it for a page. It checks the certificate copy with the server's own rules, and then that the new server holds the port, which it only opens after accepting that certificate. The rest needs another device on the home Wi-Fi:
 
 1. `https://games.example.test:8756/` (with the real name) opens with no warning.
-2. `https://games.example.test:8757/` shows an empty page or an error. That's the game screen, and it only answers the TV, while the TV service is opening a game.
+2. `https://games.example.test:8757/` shows an error, because the connection is closed. That's the game screen, and it only answers the TV, while the TV service is opening a game.
 3. Away from the home Wi-Fi, neither opens.
 
 ## Last: tell the TV service
