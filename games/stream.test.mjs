@@ -337,7 +337,8 @@ test('slow screen past 256 KiB unsent is cut off without delaying or affecting p
   const code = f.room.getState().code
   const tokA = hashToken('player-a')
 
-  const slowScreen = makeMockStream({ writableLength: STREAM_HIGH_WATER_BYTES + 1 })
+  assert.equal(STREAM_HIGH_WATER_BYTES, 256 * 1024)
+  const slowScreen = makeMockStream({ writableLength: 256 * 1024 + 1 })
   f.hub.openScreenStream(slowScreen.req, slowScreen.res)
   // Screen exceeded high water mark immediately on first write and was cut off.
   assert.equal(slowScreen.res.destroyed, true)

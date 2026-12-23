@@ -210,10 +210,11 @@ test('body limit (4 KiB), command allowlist, rate limits (5/s cmds, 10/min room 
   const guestSess = await f.call('/api/session', { method: 'POST' })
 
   // Oversized body (> 4096 bytes) -> 413.
+  assert.equal(MAX_BODY_BYTES, 4096)
   const big = await f.call('/api/room', {
     method: 'POST',
     cookie: hostSess.cookie,
-    rawBody: JSON.stringify({ code: 'A'.repeat(MAX_BODY_BYTES + 10) }),
+    rawBody: JSON.stringify({ code: 'A'.repeat(4096 + 10) }),
   })
   assert.equal(big.status, 413)
 

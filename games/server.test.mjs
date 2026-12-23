@@ -819,19 +819,27 @@ test('stalled upload and half-open connection never block another phone or clean
   ])
   assert.equal(exitCode, 0)
 
-  // 6. Per-peer connection limit (16) destroys the 17th concurrent socket immediately.
+  // 6. Per-peer connection limit (16) destroys the 17th concurrent socket immediately
+  //    (use a separate server with normal 10 s handshakeTimeout so timeout cannot mask the limit).
+  const limitServer = await startGames(baseConfig(), {
+    publicDir,
+    screenDir,
+    allowedPeer: peer => peer === '127.0.0.1',
+    watchIntervalMs: 0,
+  })
+  t.after(() => limitServer.close())
   const extras = []
   for (let i = 0; i < 16; i++) {
-    const s = createConnection({ host: '127.0.0.1', port: games.guestPort })
+    const s = createConnection({ host: '127.0.0.1', port: limitServer.guestPort })
     t.after(() => s.destroy())
     await once(s, 'connect')
     extras.push(s)
   }
-  const seventeenth = createConnection({ host: '127.0.0.1', port: games.guestPort })
+  const seventeenth = createConnection({ host: '127.0.0.1', port: limitServer.guestPort })
   t.after(() => seventeenth.destroy())
   await Promise.race([
     once(seventeenth, 'close'),
-    delay(1_000).then(() => { throw new Error('17th socket from same peer was not rejected') }),
+    delay(400).then(() => { throw new Error('17th socket from same peer was not rejected') }),
   ])
   for (const s of extras) s.destroy()
 })
