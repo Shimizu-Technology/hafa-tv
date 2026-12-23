@@ -4,6 +4,14 @@ import HafaTVOperator
 import HafaTVPairing
 import HafaTVOperatorPairing
 
+/// Decoded representation of `phoneActions` in settings so an invalid shape
+/// (anything other than an array of strings) never stops the service.
+enum PhoneActionsSetting: Equatable, Sendable, PrivateValue {
+    case absent
+    case list([String])
+    case invalid
+}
+
 struct Settings: Decodable, PrivateValue {
     let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir: String
 
@@ -14,7 +22,36 @@ struct Settings: Decodable, PrivateValue {
     let publishedOwner: String?
     let sharedGroup: String?
     let statusDir: String?
-    let phoneActions: [String]?
+    let phoneActions: PhoneActionsSetting
+
+    private enum CodingKeys: String, CodingKey {
+        case hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir
+        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostname = try c.decode(String.self, forKey: .hostname)
+        localAddress = try c.decode(String.self, forKey: .localAddress)
+        certificate = try c.decode(String.self, forKey: .certificate)
+        key = try c.decode(String.self, forKey: .key)
+        jellyfinServer = try c.decode(String.self, forKey: .jellyfinServer)
+        reviewFile = try c.decode(String.self, forKey: .reviewFile)
+        stateDir = try c.decode(String.self, forKey: .stateDir)
+        photosDir = try c.decodeIfPresent(String.self, forKey: .photosDir)
+        iconsDir = try c.decodeIfPresent(String.self, forKey: .iconsDir)
+        publishedDir = try c.decodeIfPresent(String.self, forKey: .publishedDir)
+        publishedOwner = try c.decodeIfPresent(String.self, forKey: .publishedOwner)
+        sharedGroup = try c.decodeIfPresent(String.self, forKey: .sharedGroup)
+        statusDir = try c.decodeIfPresent(String.self, forKey: .statusDir)
+        if !c.contains(.phoneActions) || (try? c.decodeNil(forKey: .phoneActions)) == true {
+            phoneActions = .absent
+        } else if let words = try? c.decode([String].self, forKey: .phoneActions) {
+            phoneActions = .list(words)
+        } else {
+            phoneActions = .invalid
+        }
+    }
 
     static func load(file: URL) throws -> Settings {
         let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
@@ -34,6 +71,7 @@ struct Configuration: Sendable, PrivateValue {
     let publishedUID: uid_t?
     let sharedGID: gid_t?
     let phoneActions: [PhoneAction]
+    let phoneActionsIgnored: Bool
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -102,15 +140,32 @@ struct Configuration: Sendable, PrivateValue {
             publishedUID = nil
             sharedGID = nil
         }
-        var parsedActions: [PhoneAction] = []
-        var seenActions: Set<PhoneAction> = []
-        for raw in values.phoneActions ?? [] {
-            guard let action = PhoneAction(rawValue: raw), seenActions.insert(action).inserted else {
-                throw HomeError.config
+        switch values.phoneActions {
+        case .absent:
+            phoneActions = []
+            phoneActionsIgnored = false
+        case .invalid:
+            phoneActions = []
+            phoneActionsIgnored = true
+        case .list(let rawList):
+            var parsedActions: [PhoneAction] = []
+            var seenActions: Set<PhoneAction> = []
+            var invalidEntry = false
+            for raw in rawList {
+                guard let action = PhoneAction(rawValue: raw), seenActions.insert(action).inserted else {
+                    invalidEntry = true
+                    break
+                }
+                parsedActions.append(action)
             }
-            parsedActions.append(action)
+            if invalidEntry {
+                phoneActions = []
+                phoneActionsIgnored = true
+            } else {
+                phoneActions = parsedActions
+                phoneActionsIgnored = false
+            }
         }
-        phoneActions = parsedActions
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),

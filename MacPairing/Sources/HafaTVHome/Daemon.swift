@@ -19,12 +19,17 @@ struct Report: Codable, Equatable {
         }
     }
 
-    func printStatus(paired: Bool, paused: Bool) {
+    func statusLine(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) -> String {
         let live = abs(updated.timeIntervalSinceNow) < 35
         let value = live ? screen : .unreachable
         let takeover = takeover(live: live, paused: paused)
-        print("paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
-              "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")")
+        let suffix = phoneActionsIgnored ? " phoneActions=ignored" : ""
+        return "paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
+               "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")\(suffix)"
+    }
+
+    func printStatus(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) {
+        print(statusLine(paired: paired, paused: paused, phoneActionsIgnored: phoneActionsIgnored))
     }
 }
 
@@ -89,6 +94,7 @@ struct DaemonRuntime: Sendable {
     let jellyfinURL: String
     let reconfirmDevice: @Sendable () async throws -> Void
     let phoneActions: [PhoneAction]
+    let phoneActionsIgnored: Bool
     let socketConfig: ControlSocketConfig?
     let nextTicketID: @Sendable () -> String
     let phoneLog: @Sendable (String) -> Void
@@ -111,6 +117,7 @@ struct DaemonRuntime: Sendable {
         setPause: @escaping @Sendable (Date) throws -> Void = { _ in },
         clearPause: @escaping @Sendable () throws -> Void = {},
         phoneActions: [PhoneAction] = [],
+        phoneActionsIgnored: Bool = false,
         socketConfig: ControlSocketConfig? = nil,
         nextTicketID: @escaping @Sendable () -> String = PhoneActions.randomTicketID,
         phoneLog: @escaping @Sendable (String) -> Void = log,
@@ -132,6 +139,7 @@ struct DaemonRuntime: Sendable {
         self.jellyfinURL = jellyfinURL
         self.reconfirmDevice = reconfirmDevice
         self.phoneActions = phoneActions
+        self.phoneActionsIgnored = phoneActionsIgnored
         self.socketConfig = socketConfig
         self.nextTicketID = nextTicketID
         self.phoneLog = phoneLog
@@ -180,6 +188,7 @@ struct DaemonRuntime: Sendable {
             setPause: { try config.setPause($0) },
             clearPause: { try config.clearPause() },
             phoneActions: config.phoneActions,
+            phoneActionsIgnored: config.phoneActionsIgnored,
             socketConfig: config.controlSocketConfig
         )
     }
@@ -304,10 +313,14 @@ final class Daemon {
     }
 
     func run() async {
+        if runtime.phoneActionsIgnored {
+            runtime.phoneLog("phoneActionsIgnored")
+        }
         await phoneActions.start()
         if let socketConfig = runtime.socketConfig {
             let socket = ControlSocket(
                 config: socketConfig,
+                now: runtime.now,
                 schedule: runtime.schedule,
                 log: runtime.phoneLog
             ) { [phoneActions] command in
@@ -339,8 +352,11 @@ final class Daemon {
                     break
                 }
                 await phoneActions.noteDisconnected()
-                if let saved = try? runtime.readPause() {
+                do {
+                    let saved = try runtime.readPause()
                     await phoneActions.syncPause(saved)
+                } catch {
+                    // Keep cached pause when Pause.json cannot be read.
                 }
                 let message = diagnostic(error)
                 if message != lastMessage { log(message); lastMessage = message }
@@ -406,7 +422,13 @@ final class Daemon {
         var confirmingPowerOnTurn: TurnHandle?
 
         func ms(_ start: TimeInterval, _ end: TimeInterval) -> Int {
-            Int(((end - start) * 1000).rounded())
+            let scaled = ((end - start) * 1000).rounded()
+            guard scaled.isFinite else { return scaled.sign == .minus ? Int.min : Int.max }
+            let maxSafe = Double(Int.max).nextDown
+            let minSafe = Double(Int.min)
+            if scaled >= maxSafe { return Int.max }
+            if scaled <= minSafe { return Int.min }
+            return Int(scaled)
         }
         let startup = elapsed()
         func send(_ action: OperatorAction, _ revision: Int) throws {
