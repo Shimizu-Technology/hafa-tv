@@ -399,6 +399,7 @@ function page(count, { key = KEY, reduced = false, hidden = false, decode, rando
   } }
   runInNewContext(js, {
     window, document, Image, Math: Object.assign(Object.create(Math), { random }),
+    performance: { now: () => now }, // Real time passing on a busy machine would bring the next photo early.
     setTimeout(fn, ms) { timers.set(++id, { fn, at: now + ms }); return id },
     clearTimeout(id) { timers.delete(id) }, setInterval() {}
   })
