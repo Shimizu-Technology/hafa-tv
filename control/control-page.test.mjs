@@ -965,6 +965,9 @@ test('a video over 40 MB is told that videos are not supported', async () => {
   assert.match(rows[2].textContent, /over 40 MB/)
 })
 
+// Hours each choice lasts from the fixture's 2:00 PM Guam clock.
+const HOURS_UP = { '1h': 1, '4h': 4, midnight: 10, '3d': 72, '7d': 168 }
+
 function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
   let state = {
     seconds: 8,
@@ -976,6 +979,7 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     ...initial
   }
   let getError = null
+  let heldRead = null
   const viewFor = current => role.role === 'owner'
     ? structuredClone(current)
     : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(current)
@@ -983,6 +987,10 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     if (path === '/api/session') return role
     if (path === '/api/settings') {
       if (getError) return getError
+      if (heldRead) {
+        const early = viewFor(state)
+        return heldRead.then(() => early)
+      }
       return viewFor(state)
     }
     if (onPost) {
@@ -996,7 +1004,7 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     if (path === '/api/settings/message') {
       state = {
         ...state,
-        message: { text: data.text.trim(), until: state.serverTime + 3_600_000 },
+        message: { text: data.text.trim(), until: state.serverTime + HOURS_UP[data.expiry] * 3_600_000 },
         messageVersion: state.messageVersion + 1
       }
       return viewFor(state)
@@ -1011,7 +1019,8 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     screen,
     getState: () => state,
     setState(patch) { state = { ...state, ...patch } },
-    setGetError(error) { getError = error }
+    setGetError(error) { getError = error },
+    holdReads(promise) { heldRead = promise }
   }
 }
 
@@ -1066,6 +1075,12 @@ test('TV message counts emoji as one character, refuses over-limit text without 
   textarea.value = exact120
   textarea.fire('input')
   assert.equal(count.textContent, '120 / 120')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.at(-1).data.text, exact120)
+  assert.equal(textarea.value, '')
+  const posted = () => f.screen.calls.filter(c => c.path === '/api/settings/message').length
+  assert.equal(posted(), 1)
 
   // 121 emoji is refused with a clear reason without cutting the draft.
   const over121 = '😀'.repeat(121)
@@ -1075,7 +1090,7 @@ test('TV message counts emoji as one character, refuses over-limit text without 
   f.screen.main.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(textarea.value, over121)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 0)
+  assert.equal(posted(), 1)
   assert.match(f.screen.main.textContent, /too long/i)
 
   // Spaces-only is refused.
@@ -1084,7 +1099,7 @@ test('TV message counts emoji as one character, refuses over-limit text without 
   assert.equal(count.textContent, '0 / 120')
   f.screen.main.querySelector('form').fire('submit')
   await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 0)
+  assert.equal(posted(), 1)
 
   // Markup posts and renders as literal textContent.
   const markup = '<b>Dinner</b><script>alert(1)</script>'
@@ -1217,4 +1232,137 @@ test('TV Clear preserves an unrelated text draft and an owner downgraded to memb
   await setImmediate()
   assert.equal(f.screen.main.querySelector('input'), undefined)
   assert.deepEqual(f.screen.nav.querySelectorAll('a').filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
+})
+
+function type(f, text) {
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = text
+  textarea.fire('input')
+  return textarea
+}
+
+function line(f, name) {
+  return f.screen.main.querySelectorAll('p').find(p => p.className?.split(' ').includes(name))
+}
+
+test('TV posts the chosen expiry and shows when the message leaves', async () => {
+  const f = tvPage()
+  await setImmediate()
+  type(f, 'Dinner at 6')
+  f.screen.button('4 hours').fire('click')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.at(-1).data, { text: 'Dinner at 6', expiry: '4h', version: 1 })
+  assert.equal(line(f, 'tv-live-until').textContent, 'Leaves at 6:00 PM')
+})
+
+test('TV keeps what is typed or chosen while a save is still sending', async () => {
+  const waiting = []
+  const f = tvPage({}, {
+    onPost: (path, data, state) => new Promise(resolve => waiting.push(() => {
+      f.setState(path === '/api/settings/speed'
+        ? { seconds: data.seconds, secondsVersion: state.secondsVersion + 1 }
+        : { message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: state.messageVersion + 1 })
+      resolve(f.getState())
+    }))
+  })
+  await setImmediate()
+  const textarea = type(f, 'First')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  type(f, 'Second')
+  waiting.shift()()
+  await setImmediate()
+  assert.equal(line(f, 'tv-live-text').textContent, 'First')
+  assert.equal(textarea.value, 'Second')
+
+  f.screen.button('30s').fire('click')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  f.screen.button('8s').fire('click') // the speed it had before this save
+  waiting.shift()()
+  await setImmediate()
+  assert.equal(f.getState().seconds, 30)
+  assert.equal(f.screen.main.querySelector('input').value, '8')
+  assert.equal(f.screen.button('Save speed').disabled, false)
+})
+
+test('TV ignores a read that started before a save', async () => {
+  const f = tvPage({
+    message: { text: 'Dinner at 6', until: Date.parse('2026-12-23T14:00:00Z') }
+  }, {
+    onPost() {
+      f.setState({ message: null, messageVersion: 2, published: false })
+      return f.getState()
+    }
+  })
+  await setImmediate()
+  let release
+  f.holdReads(new Promise(resolve => { release = resolve }))
+  f.screen.tick(3000)
+  await setImmediate()
+  f.holdReads(null)
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  release()
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Clearing from the TV/)
+  assert.doesNotMatch(f.screen.main.textContent, /Dinner at 6/)
+
+  // Polling carries on after the dropped read.
+  f.setState({ published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Cleared\./)
+})
+
+test('TV confirms a waiting save only for that save, and says when a message ran out first', async () => {
+  const unpublished = {
+    onPost(path, data, state) {
+      f.setState(path === '/api/settings/speed'
+        ? { seconds: data.seconds, secondsVersion: state.secondsVersion + 1, published: false }
+        : { message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: state.messageVersion + 1, published: false })
+      return f.getState()
+    }
+  }
+  let f = tvPage({}, unpublished)
+  await setImmediate()
+  type(f, 'Mine')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.screen.button('15s').fire('click')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  const until = f.getState().message.until
+  f.setState({ message: { text: 'Theirs', until }, messageVersion: 3, published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Theirs/)
+  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+  assert.match(f.screen.main.textContent, /Slideshow speed saved\./)
+
+  f = tvPage({}, unpublished)
+  await setImmediate()
+  type(f, 'Mine')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.setState({ message: null, published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+  assert.match(f.screen.main.textContent, /ran out before it reached the TV/)
+})
+
+test('TV drops the can’t-reach notice as soon as a save gets through', async () => {
+  const f = tvPage()
+  await setImmediate()
+  f.setGetError({ status: 503, error: 'try-again' })
+  f.screen.tick(3000)
+  await setImmediate()
+  const offline = line(f, 'tv-offline')
+  assert.equal(offline.hidden, false)
+  type(f, 'Dinner at 6')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(offline.hidden, true)
 })

@@ -124,7 +124,10 @@ export function tvScreen({
     offline: false,
     busyMessage: false,
     busySpeed: false,
-    pendingPublish: null,
+    // The change this page saved that the TV has not been given yet, by the
+    // version the save returned. Someone else's later change is not this one.
+    pendingMessage: null,
+    pendingSpeed: null,
     expiry: initialExpiry,
     speedDraft: Number.isInteger(savedSpeedDraft) && savedSpeedDraft >= MIN_SECONDS && savedSpeedDraft <= MAX_SECONDS
       ? savedSpeedDraft : null,
@@ -301,7 +304,8 @@ export function tvScreen({
     if (!Number.isInteger(value) || value < MIN_SECONDS || value > MAX_SECONDS) return
     setInline(speedError, '')
     setInline(speedStatus, '')
-    if (view.data && value === view.data.seconds) {
+    // While a save is on its way the old speed is still a choice worth keeping.
+    if (view.data && !view.busySpeed && value === view.data.seconds) {
       view.speedDraft = null
       saveDraft(draftSpeedKey, null)
     } else {
@@ -359,7 +363,7 @@ export function tvScreen({
       clearButton.hidden = false
       clearButton.disabled = view.busyMessage
       replaceHint.hidden = false
-    } else if (pending && view.pendingPublish === 'clear') {
+    } else if (pending && view.pendingMessage?.kind === 'clear') {
       currentWrap.classList.toggle('tv-empty', true)
       currentHeading.textContent = 'Clearing from the TV'
       currentText.textContent = ''
@@ -415,11 +419,34 @@ export function tvScreen({
     renderSpeed()
   }
 
-  function applySettings(data, { fromPoll = false } = {}) {
+  // Says a saved change is done only when the TV was given that exact change.
+  function settlePending(data) {
+    const message = view.pendingMessage
+    if (message && data.messageVersion !== message.version) {
+      view.pendingMessage = null
+    } else if (message && data.published) {
+      view.pendingMessage = null
+      const text = message.kind === 'clear' ? 'Cleared.'
+        : activeMessage() ? 'Message is on the TV.'
+          : 'That message’s time ran out before it reached the TV.'
+      setInline(messageStatus, text)
+      notify(text, true)
+    }
+    const speed = view.pendingSpeed
+    if (speed && data.secondsVersion !== speed.version) {
+      view.pendingSpeed = null
+    } else if (speed && data.published) {
+      view.pendingSpeed = null
+      setInline(speedStatus, 'Slideshow speed saved.')
+      notify('Slideshow speed saved.', true)
+    }
+  }
+
+  function applySettings(data) {
+    view.offline = false
     if (viewer.role === 'owner' && typeof data.seconds !== 'number') {
       onRoleChange('member')
     }
-    const wasUnpublished = view.data?.published === false || view.pendingPublish !== null
     view.data = data
     if (typeof data.serverTime === 'number') {
       view.serverTime = data.serverTime
@@ -429,27 +456,19 @@ export function tvScreen({
       view.speedDraft = null
       saveDraft(draftSpeedKey, null)
     }
-    if (data.published && wasUnpublished && view.pendingPublish) {
-      const done = view.pendingPublish
-      view.pendingPublish = null
-      if (done === 'clear') {
-        setInline(messageStatus, 'Cleared.')
-        notify('Cleared.', true)
-      } else if (done === 'post') {
-        setInline(messageStatus, 'Message is on the TV.')
-        notify('Message is on the TV.', true)
-      } else if (done === 'speed') {
-        setInline(speedStatus, 'Slideshow speed saved.')
-        notify('Slideshow speed saved.', true)
-      }
-    } else if (fromPoll && data.published && !view.pendingPublish && view.data?.published) {
-      // Clear stale "Still trying" notice naturally via renderNotices.
-    }
+    settlePending(data)
     content.hidden = false
     loading.hidden = true
     recovery.replaceChildren()
     render()
     schedulePoll()
+  }
+
+  // A read that started before a save can come back after it with the old state.
+  function applySaved(data) {
+    view.sequence += 1
+    view.refreshing = false
+    applySettings(data)
   }
 
   async function postMessage() {
@@ -477,17 +496,19 @@ export function tvScreen({
         version: view.data.messageVersion
       })
       if (!view.active) return
-      textarea.value = ''
-      saveDraft(draftTextKey, null)
+      // Anything typed while this was sending is a new draft.
+      if (textarea.value === raw) {
+        textarea.value = ''
+        saveDraft(draftTextKey, null)
+      }
+      view.pendingMessage = null
       if (result.published === false) {
-        view.pendingPublish = 'post'
-        setInline(messageStatus, '')
+        view.pendingMessage = { kind: 'post', version: result.messageVersion }
       } else {
-        view.pendingPublish = null
         setInline(messageStatus, 'Message posted to the TV.')
         notify('Message posted to the TV.', true)
       }
-      applySettings(result)
+      applySaved(result)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') {
@@ -495,7 +516,7 @@ export function tvScreen({
         return
       }
       if (error.status === 409 && error.current) {
-        applySettings(error.current)
+        applySaved(error.current)
         setInline(messageError, error.current.message
           ? 'Someone else updated the message. Review what’s on the TV now, then tap Post again to replace it.'
           : 'Someone else cleared the message. Tap Post again to send yours.')
@@ -519,15 +540,14 @@ export function tvScreen({
         version: view.data.messageVersion
       })
       if (!view.active) return
+      view.pendingMessage = null
       if (result.published === false) {
-        view.pendingPublish = 'clear'
-        setInline(messageStatus, '')
+        view.pendingMessage = { kind: 'clear', version: result.messageVersion }
       } else {
-        view.pendingPublish = null
         setInline(messageStatus, 'Cleared.')
         notify('Cleared.', true)
       }
-      applySettings(result)
+      applySaved(result)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') {
@@ -535,7 +555,7 @@ export function tvScreen({
         return
       }
       if (error.status === 409 && error.current) {
-        applySettings(error.current)
+        applySaved(error.current)
         setInline(messageError, error.current.message
           ? 'Someone else updated the message. Review it before clearing.'
           : 'The message was already cleared.')
@@ -562,17 +582,14 @@ export function tvScreen({
         version: view.data.secondsVersion
       })
       if (!view.active) return
-      view.speedDraft = null
-      saveDraft(draftSpeedKey, null)
+      view.pendingSpeed = null
       if (result.published === false) {
-        view.pendingPublish = 'speed'
-        setInline(speedStatus, '')
+        view.pendingSpeed = { version: result.secondsVersion }
       } else {
-        view.pendingPublish = null
         setInline(speedStatus, 'Slideshow speed saved.')
         notify('Slideshow speed saved.', true)
       }
-      applySettings(result)
+      applySaved(result)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') {
@@ -580,7 +597,7 @@ export function tvScreen({
         return
       }
       if (error.status === 409 && error.current) {
-        applySettings(error.current)
+        applySaved(error.current)
         const currentSpeed = error.current.seconds
         setInline(speedError, typeof currentSpeed !== 'number'
           ? 'Speed changed on another device.'
@@ -604,8 +621,7 @@ export function tvScreen({
     try {
       const data = await api('/api/settings')
       if (!current()) return
-      view.offline = false
-      applySettings(data, { fromPoll: mode === 'background' })
+      applySettings(data)
     } catch (error) {
       if (!current()) return
       if (error.message === 'access-denied') {
