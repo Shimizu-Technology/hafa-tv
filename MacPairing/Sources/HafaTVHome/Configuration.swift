@@ -166,6 +166,34 @@ struct Configuration: Sendable, PrivateValue {
         _ = fsync(dfd)
     }
 
+    func loadTurnBytes() -> Data? {
+        do {
+            return try state.data("Turn.json", limit: 65536)
+        } catch {
+            // An unreadable or oversized Turn.json recovers as unreadable (10 s hold, then rewrite).
+            return Data()
+        }
+    }
+
+    func makeTurnGate(
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        wallNow: @escaping @Sendable () -> Date = { Date() },
+        schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
+        save: TurnSaveFunction? = nil
+    ) -> TurnGate {
+        let directory = state
+        let persist: TurnSaveFunction = save ?? { request in
+            try directory.save(data: request.payload, to: "Turn.json")
+        }
+        return TurnGate(
+            savedBytes: loadTurnBytes(),
+            now: now,
+            wallNow: wallNow,
+            schedule: schedule,
+            save: persist
+        )
+    }
+
     func pause(_ minutes: Int) throws {
         try state.save(Date().addingTimeInterval(Double(minutes) * 60), to: "Pause.json")
     }
@@ -235,7 +263,7 @@ extension Configuration {
         log("Paired.")
     }
 
-    func connect(daemon: Bool) async throws -> Connection {
+    func connect(daemon: Bool, gate: TurnGate? = nil) async throws -> Connection {
         guard try store.paired else { throw PairingFailure.forgetRequired }
         let (location, candidate) = try await find()
         _ = try state.data("Apps.json")
@@ -249,7 +277,7 @@ extension Configuration {
         }
         let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: base.firmware,
             runtime: base.runtime, mappings: base.mappings, recordedHome: home)
-        let coordinator = store.coordinator(launcher: launcher, registry: registry)
+        let coordinator = store.coordinator(launcher: launcher, registry: registry, gate: gate)
         do {
             try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)

@@ -404,6 +404,21 @@ package final class NativeBridgeLineReader: @unchecked Sendable {
     }
 }
 
+/// Result of a tile's read-only `/app/current` observation under `TurnGate`.
+package enum TileAppRead: Sendable {
+    case observation(PanelObservation)
+    case failed(PairingFailure)
+    case pairingRejected
+
+    var endsSession: Bool {
+        switch self {
+        case .observation: false
+        case .failed(let failure): CurrentAppRead.failed(failure).endsSession
+        case .pairingRejected: true
+        }
+    }
+}
+
 /// Parent-side bridge connecting one connected PairingCoordinator session to one private Node child.
 /// Enforces monotonic sequence freshness, single in-flight serialization, fresh baseline prerequisite,
 /// one-use LaunchWindow per attempt, and immediate revocation on Cancel, Stop, EOF, or protocol violation.
@@ -416,6 +431,15 @@ package actor NativeBridgeHost {
         let attempt: String
         let observed: VizioAppIdentifier
         let expiresAt: ContinuousClock.Instant
+    }
+
+    private struct TileTurn {
+        let handle: TurnHandle
+        let attempt: String
+        let requestArrivedAt: ContinuousClock.Instant
+        let readingArrivedAt: ContinuousClock.Instant
+        var launchedApp: NativeApp?
+        var externalSent: Bool
     }
 
     private enum OperationKind {
@@ -444,7 +468,11 @@ package actor NativeBridgeHost {
     private let registry: VerifiedNativeAppRegistry
     private let generation: Int
     private let channel: any NativeBridgeChannel
+    private let turnGate: TurnGate?
+    private let expectedLauncher: String?
+    private let tileAppReader: (@Sendable () async -> TileAppRead)?
     private let now: @Sendable () -> ContinuousClock.Instant
+    private let schedule: TurnTimerScheduler
     /// Revoke this when Stop is accepted, before the child's own Stop reaches the bridge.
     package nonisolated let gate = NativeDispatchGate()
 
@@ -463,6 +491,11 @@ package actor NativeBridgeHost {
     private var lastSeq = 0
     private var baseline: Baseline?
     private var launchedAttempts: Set<String> = []
+    private var seenTileAttempts: Set<String> = []
+    private var inFlightTileHandle: TurnHandle?
+    private var tileTurn: TileTurn?
+    private var externalTimerToken: UInt64 = 0
+    private var externalTimer: (any TurnTimerHandle)?
     private var connection: UUID?
     private var active: ActiveOperation?
     private var readerTask: Task<Void, Never>?
@@ -476,14 +509,22 @@ package actor NativeBridgeHost {
         registry: VerifiedNativeAppRegistry,
         generation: Int = 1,
         channel: any NativeBridgeChannel,
-        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+        turnGate: TurnGate? = nil,
+        expectedLauncher: String? = nil,
+        tileAppReader: (@Sendable () async -> TileAppRead)? = nil,
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler
     ) {
         self.coordinator = coordinator
         self.target = target
         self.registry = registry
         self.generation = generation
         self.channel = channel
+        self.turnGate = turnGate
+        self.expectedLauncher = expectedLauncher
+        self.tileAppReader = tileAppReader
         self.now = now
+        self.schedule = schedule
     }
 
     package func start() async throws {
@@ -555,6 +596,10 @@ package actor NativeBridgeHost {
                 sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
                 return
             }
+            if let turnGate {
+                await dispatchGatedCurrent(seq: seq, attempt: attempt, ttlMs: ttlMs, turnGate: turnGate)
+                return
+            }
             baseline = nil
             readRequests += 1
             let startedAt = now()
@@ -573,6 +618,11 @@ package actor NativeBridgeHost {
             if active != nil {
                 refusals.append(.busy)
                 sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+                return
+            }
+            if let turnGate {
+                await dispatchGatedLaunch(seq: seq, attempt: attempt, app: app, ttlMs: ttlMs,
+                                          connection: connection, turnGate: turnGate)
                 return
             }
             guard let mapping = registry.mapping(for: app) else {
@@ -636,10 +686,18 @@ package actor NativeBridgeHost {
             guard let op = active, op.seq == targetSeq, !op.task.isCancelled else { return }
             if case .launch(let window) = op.kind, window.cancelBeforeSend() {
                 cancelledBeforeSend += 1
+                if let turnGate, let tile = tileTurn, tile.attempt == op.attempt {
+                    _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
+                    tileTurn = nil
+                }
                 sendControl(.launchResult(seq: targetSeq, generation: generation, status: .notSent, ended: false))
             }
-            if case .current = op.kind, baseline?.attempt == op.attempt {
-                baseline = nil
+            if case .current = op.kind {
+                if baseline?.attempt == op.attempt { baseline = nil }
+                if let turnGate, let handle = inFlightTileHandle {
+                    inFlightTileHandle = nil
+                    _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                }
             }
             // Keep the slot until the coordinator reports any terminal outcome.
             op.task.cancel()
@@ -719,9 +777,20 @@ package actor NativeBridgeHost {
     private func finishLaunch(
         seq: Int,
         deadline: ContinuousClock.Instant,
-        result: LauncherDispatch
+        result: LauncherDispatch,
+        gateHandle: TurnHandle? = nil,
+        window: LaunchWindow? = nil
     ) async {
         if result == .pairingRejected || result == .notSent(.forgetRequired) { noteRejection() }
+        if let turnGate, let gateHandle {
+            if window?.wasClaimed == true {
+                _ = await turnGate.tvAnswered(for: gateHandle)
+            } else {
+                let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
+                _ = await turnGate.refuse(for: gateHandle, reason: reason)
+                if tileTurn?.handle == gateHandle { tileTurn = nil }
+            }
+        }
         guard state == .running, active?.seq == seq else { return }
         let cancelled = active?.task.isCancelled == true
         active = nil
@@ -752,6 +821,381 @@ package actor NativeBridgeHost {
         if ended { await beginShutdown(reason: .sessionEnded) }
     }
 
+    // MARK: - Gated Tile Turns
+
+    /// Feeds a fresh panel observation from the daemon poll loop so an active Jellyfin or
+    /// native tile turn can confirm `opened` as soon as the TV reports its destination.
+    package func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
+        guard let turnGate, let tile = tileTurn,
+              observation.identity.isPresent,
+              observation.arrivedAt >= tile.readingArrivedAt,
+              case .smartCast(.app(let observed)) = observation.reading else { return }
+        if let launchedApp = tile.launchedApp {
+            guard let mapping = registry.mapping(for: launchedApp),
+                  mapping.readback.contains(observed) else { return }
+            _ = await turnGate.confirmOpened(for: tile.handle)
+            tileTurn = nil
+        } else {
+            guard registry.runtime.contains(where: { $0.slot == observed.slot }),
+                  observed.message == jellyfin else { return }
+            cancelExternalTileTimer()
+            if !tile.externalSent {
+                tileTurn?.externalSent = true
+                let remaining = max(.zero, now().duration(to: tile.requestArrivedAt + TurnLimits.externalTileHold))
+                _ = await turnGate.markExternalSend(for: tile.handle, confirmationWindow: remaining)
+            }
+            _ = await turnGate.confirmOpened(for: tile.handle)
+            tileTurn = nil
+        }
+    }
+
+    private func dispatchGatedCurrent(seq: Int, attempt: String, ttlMs: Int, turnGate: TurnGate) async {
+        // Post-launch readback polls for an already-launched attempt never take a new turn.
+        if launchedAttempts.contains(attempt) {
+            guard let tileAppReader else {
+                sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
+                return
+            }
+            readRequests += 1
+            let opDeadline = now() + .milliseconds(ttlMs)
+            let task = Task { [weak self] in
+                let read = await tileAppReader()
+                await self?.finishGatedReadback(seq: seq, attempt: attempt, deadline: opDeadline, read: read)
+            }
+            active = ActiveOperation(seq: seq, attempt: attempt, kind: .current, task: task)
+            return
+        }
+
+        // Only the first `current` for a new choice takes a turn. A repeated unlaunched `current`
+        // for the same attempt cannot refresh a stale baseline.
+        guard !seenTileAttempts.contains(attempt), let expectedLauncher, let tileAppReader else {
+            refusals.append(.busy)
+            sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
+            return
+        }
+        seenTileAttempts.insert(attempt)
+        baseline = nil
+        readRequests += 1
+        let requestArrivedAt = now()
+        let opDeadline = requestArrivedAt + .milliseconds(ttlMs)
+        let task = Task { [weak self] in
+            let takeResult = await turnGate.take(.tile)
+            guard case .taken(let handle) = takeResult else {
+                await self?.finishGatedFirstCurrent(
+                    seq: seq, attempt: attempt, deadline: opDeadline,
+                    requestArrivedAt: requestArrivedAt, expectedLauncher: expectedLauncher,
+                    handle: nil, read: nil
+                )
+                return
+            }
+            let attached = await self?.attachInFlightTileHandle(handle, seq: seq) ?? false
+            guard attached, !Task.isCancelled else {
+                _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                return
+            }
+            let beginResult = await turnGate.beginSending(for: handle)
+            guard beginResult == .ready else {
+                await self?.finishGatedFirstCurrent(
+                    seq: seq, attempt: attempt, deadline: opDeadline,
+                    requestArrivedAt: requestArrivedAt, expectedLauncher: expectedLauncher,
+                    handle: nil, read: nil
+                )
+                return
+            }
+            guard !Task.isCancelled else {
+                _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                return
+            }
+            let read = await tileAppReader()
+            await self?.finishGatedFirstCurrent(
+                seq: seq, attempt: attempt, deadline: opDeadline,
+                requestArrivedAt: requestArrivedAt, expectedLauncher: expectedLauncher,
+                handle: handle, read: read
+            )
+        }
+        active = ActiveOperation(seq: seq, attempt: attempt, kind: .current, task: task)
+    }
+
+    private func attachInFlightTileHandle(_ handle: TurnHandle, seq: Int) -> Bool {
+        guard state == .running, active?.seq == seq, active?.task.isCancelled == false else { return false }
+        inFlightTileHandle = handle
+        return true
+    }
+
+    private func finishGatedFirstCurrent(
+        seq: Int,
+        attempt: String,
+        deadline: ContinuousClock.Instant,
+        requestArrivedAt: ContinuousClock.Instant,
+        expectedLauncher: String,
+        handle: TurnHandle?,
+        read: TileAppRead?
+    ) async {
+        if let handle, inFlightTileHandle == handle { inFlightTileHandle = nil }
+        else if active?.seq == seq { inFlightTileHandle = nil }
+        if case .pairingRejected = read { noteRejection() }
+        if case .failed(.forgetRequired) = read { noteRejection() }
+
+        guard state == .running, active?.seq == seq else {
+            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled) }
+            return
+        }
+        let cancelled = active?.task.isCancelled == true
+        active = nil
+        if cancelled {
+            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled) }
+            if read?.endsSession == true { await beginShutdown(reason: .parentStop) }
+            return
+        }
+        guard let turnGate, let handle, let read else {
+            refusals.append(.busy)
+            sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
+            return
+        }
+
+        switch read {
+        case .observation(let obs):
+            let currentTime = now()
+            let notExpired = currentTime < deadline
+            let fresh = obs.arrivedAt <= currentTime && currentTime < obs.arrivedAt + TurnLimits.readingFreshness
+            let exactRuntime: VizioAppIdentifier?
+            if obs.identity.isPresent,
+               case .smartCast(.app(let observed)) = obs.reading,
+               observed.message == expectedLauncher,
+               let runtime = registry.runtime.first(where: { $0.slot == observed.slot }) {
+                exactRuntime = runtime
+            } else {
+                exactRuntime = nil
+            }
+            guard notExpired, fresh, let runtime = exactRuntime else {
+                let reason: TurnRefusalReason = (!notExpired || !fresh) ? .timedOut : .changed
+                _ = await turnGate.refuse(for: handle, reason: reason)
+                sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
+                return
+            }
+            let snap = await turnGate.snapshot()
+            let connected = await coordinator.isConnected
+            guard state == .running, connected,
+                  snap.activeTurn?.handle == handle,
+                  snap.activeTurn?.step == .sending(saved: true) else {
+                _ = await turnGate.refuse(for: handle, reason: .timedOut)
+                sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
+                return
+            }
+            baseline = Baseline(
+                attempt: attempt,
+                observed: runtime,
+                expiresAt: min(deadline, obs.arrivedAt + TurnLimits.readingFreshness)
+            )
+            tileTurn = TileTurn(
+                handle: handle,
+                attempt: attempt,
+                requestArrivedAt: requestArrivedAt,
+                readingArrivedAt: obs.arrivedAt,
+                launchedApp: nil,
+                externalSent: false
+            )
+            sendControl(.currentResult(seq: seq, generation: generation, status: .app(runtime), ended: false))
+            // If no `launch` arrives within the 1 s freshness window (or before pre-send expires),
+            // treat this as a possible Jellyfin move and hold for 13 s from the reading request.
+            let preSendGuard = requestArrivedAt + TurnLimits.preSendTimeout - .milliseconds(50)
+            let fallbackAt = min(obs.arrivedAt + TurnLimits.readingFreshness, preSendGuard)
+            let delay = max(.zero, now().duration(to: fallbackAt))
+            armExternalTileTimer(for: handle, delay: delay)
+
+        case .failed(let reason):
+            _ = await turnGate.refuse(for: handle, reason: .failed)
+            let ended = CurrentAppRead.failed(reason).endsSession
+            sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: ended))
+            if ended { await beginShutdown(reason: .sessionEnded) }
+
+        case .pairingRejected:
+            _ = await turnGate.refuse(for: handle, reason: .failed)
+            sendControl(.currentResult(seq: seq, generation: generation, status: .pairingRejected, ended: true))
+            await beginShutdown(reason: .sessionEnded)
+        }
+    }
+
+    private func finishGatedReadback(
+        seq: Int,
+        attempt: String,
+        deadline: ContinuousClock.Instant,
+        read: TileAppRead
+    ) async {
+        if case .pairingRejected = read { noteRejection() }
+        if case .failed(.forgetRequired) = read { noteRejection() }
+        guard state == .running, active?.seq == seq else { return }
+        let cancelled = active?.task.isCancelled == true
+        active = nil
+        if cancelled {
+            if read.endsSession { await beginShutdown(reason: .parentStop) }
+            return
+        }
+        let expired = now() >= deadline
+        let ended = read.endsSession
+        if expired {
+            let status: NativeBridgeCurrentStatus = (read.endsSession && rejected) ? .pairingRejected : .failed
+            sendControl(.currentResult(seq: seq, generation: generation, status: status, ended: ended))
+            if ended { await beginShutdown(reason: .sessionEnded) }
+            return
+        }
+        switch read {
+        case .observation(let obs):
+            if let turnGate, let tile = tileTurn, tile.attempt == attempt,
+               let launchedApp = tile.launchedApp,
+               obs.identity.isPresent,
+               case .smartCast(.app(let observed)) = obs.reading,
+               let mapping = registry.mapping(for: launchedApp),
+               mapping.readback.contains(observed) {
+                _ = await turnGate.confirmOpened(for: tile.handle)
+                tileTurn = nil
+            }
+            let canonical: CurrentAppReading
+            if case .smartCast(let raw) = obs.reading {
+                canonical = registry.canonical(raw)
+            } else {
+                canonical = .unknown
+            }
+            switch canonical {
+            case .app(let id):
+                sendControl(.currentResult(seq: seq, generation: generation, status: .app(id), ended: false))
+            case .none:
+                sendControl(.currentResult(seq: seq, generation: generation, status: .none, ended: false))
+            case .unknown:
+                sendControl(.currentResult(seq: seq, generation: generation, status: .unknown, ended: false))
+            }
+        case .failed:
+            sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: ended))
+            if ended { await beginShutdown(reason: .sessionEnded) }
+        case .pairingRejected:
+            sendControl(.currentResult(seq: seq, generation: generation, status: .pairingRejected, ended: true))
+            await beginShutdown(reason: .sessionEnded)
+        }
+    }
+
+    private func dispatchGatedLaunch(
+        seq: Int,
+        attempt: String,
+        app: NativeApp,
+        ttlMs: Int,
+        connection: UUID,
+        turnGate: TurnGate
+    ) async {
+        guard let mapping = registry.mapping(for: app) else {
+            if let tile = tileTurn, tile.attempt == attempt, !tile.externalSent {
+                cancelExternalTileTimer()
+                _ = await turnGate.refuse(for: tile.handle, reason: .refused)
+                tileTurn = nil
+            }
+            refusals.append(.unmappedApp)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        guard !launchedAttempts.contains(attempt) else {
+            refusals.append(.duplicateLaunch)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        guard launchedAttempts.count < NativeBridgeLimits.maxAttemptsPerSession else {
+            if let tile = tileTurn, tile.attempt == attempt, !tile.externalSent {
+                cancelExternalTileTimer()
+                _ = await turnGate.refuse(for: tile.handle, reason: .refused)
+                tileTurn = nil
+            }
+            refusals.append(.attemptLimit)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        guard let currentBaseline = baseline, currentBaseline.attempt == attempt,
+              let tile = tileTurn, tile.attempt == attempt, tile.launchedApp == nil else {
+            refusals.append(.missingBaseline)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        cancelExternalTileTimer()
+        guard !mapping.readback.contains(currentBaseline.observed) else {
+            baseline = nil
+            if !tile.externalSent {
+                _ = await turnGate.refuse(for: tile.handle, reason: .alreadyOpen)
+                tileTurn = nil
+            }
+            refusals.append(.alreadyOpen)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        let currentTime = now()
+        let remainingBaseline = currentTime.duration(to: currentBaseline.expiresAt)
+        guard !tile.externalSent, remainingBaseline > .zero else {
+            baseline = nil
+            if !tile.externalSent {
+                _ = await turnGate.refuse(for: tile.handle, reason: .timedOut)
+                tileTurn = nil
+            }
+            refusals.append(.staleBaseline)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        guard let window = await turnGate.issuePass(for: tile.handle, readingArrivedAt: tile.readingArrivedAt) else {
+            baseline = nil
+            _ = await turnGate.refuse(for: tile.handle, reason: .timedOut)
+            tileTurn = nil
+            refusals.append(.staleBaseline)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        guard state == .running else {
+            _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
+            return
+        }
+        baseline = nil
+        guard gate.admit(window) else {
+            _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
+            tileTurn = nil
+            refusals.append(.revoked)
+            sendControl(.launchResult(seq: seq, generation: generation, status: .notSent, ended: false))
+            return
+        }
+        tileTurn?.launchedApp = app
+        launchedAttempts.insert(attempt)
+        launchRequests += 1
+        let requested = Duration.milliseconds(ttlMs)
+        let opDeadline = currentTime + min(requested, TurnLimits.tvAnswerTimeout)
+        let coordinator = coordinator
+        let target = target
+        let firmware = registry.firmware
+        let handle = tile.handle
+        let task = Task { [weak self] in
+            let result = await coordinator.launchNativeApp(app, on: target, firmware: firmware, window: window, connection: connection)
+            await self?.finishLaunch(seq: seq, deadline: opDeadline, result: result, gateHandle: handle, window: window)
+        }
+        active = ActiveOperation(seq: seq, attempt: attempt, kind: .launch(window), task: task)
+    }
+
+    private func armExternalTileTimer(for handle: TurnHandle, delay: Duration) {
+        cancelExternalTileTimer()
+        externalTimerToken += 1
+        let token = externalTimerToken
+        externalTimer = schedule(delay) { [weak self] in
+            await self?.handleExternalTileTimer(token: token, handle: handle)
+        }
+    }
+
+    private func cancelExternalTileTimer() {
+        externalTimerToken += 1
+        externalTimer?.cancel()
+        externalTimer = nil
+    }
+
+    private func handleExternalTileTimer(token: UInt64, handle: TurnHandle) async {
+        guard token == externalTimerToken else { return }
+        externalTimer = nil
+        guard let turnGate, let tile = tileTurn, tile.handle == handle,
+              tile.launchedApp == nil, !tile.externalSent else { return }
+        tileTurn?.externalSent = true
+        let remaining = max(.zero, now().duration(to: tile.requestArrivedAt + TurnLimits.externalTileHold))
+        _ = await turnGate.markExternalSend(for: handle, confirmationWindow: remaining)
+    }
+
     private func sendControl(_ message: NativeBridgeMessage) {
         guard let line = try? message.encodedLine() else { return }
         _ = channel.send(line)
@@ -764,6 +1208,17 @@ package actor NativeBridgeHost {
         }
         state = .stopped
         baseline = nil
+        cancelExternalTileTimer()
+        if let turnGate, let handle = inFlightTileHandle {
+            inFlightTileHandle = nil
+            _ = await turnGate.refuse(for: handle, reason: .cancelled)
+        }
+        if let turnGate, let tile = tileTurn, tile.launchedApp == nil, !tile.externalSent {
+            // `currentResult(.app)` was already sent to the child, so it may have released Jellyfin.
+            tileTurn?.externalSent = true
+            let remaining = max(.zero, now().duration(to: tile.requestArrivedAt + TurnLimits.externalTileHold))
+            _ = await turnGate.markExternalSend(for: tile.handle, confirmationWindow: remaining)
+        }
         if case .violation(let v) = reason { violation = v }
         ending = switch reason {
         case _ where rejected: .pairingRejected
@@ -776,6 +1231,10 @@ package actor NativeBridgeHost {
         active = nil
         if case .launch(let window) = pending?.kind, pending?.task.isCancelled == false, window.cancelBeforeSend() {
             cancelledBeforeSend += 1
+            if let turnGate, let tile = tileTurn, tile.attempt == pending?.attempt {
+                _ = await turnGate.refuse(for: tile.handle, reason: .cancelled)
+                tileTurn = nil
+            }
             if let pending, case .parentStop = reason {
                 sentTerminalResult = true
                 // Return the exact revocation proof before closing the session.
