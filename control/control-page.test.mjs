@@ -374,10 +374,10 @@ test('a quick second tap in the same place never presses a different button', as
   assert.equal(tap(back), true)
   p.advance(250)
   assert.equal(tap(restore), false, 'another button appeared under the finger')
-  p.advance(600)
-  assert.equal(tap(restore, 120, 110), false, 'the taps are still coming')
-  p.advance(700)
-  assert.equal(tap(restore), true, 'a tap on its own works')
+  p.advance(400)
+  assert.equal(tap(restore, 120, 110), false, 'still inside 700 ms of the tap that counted')
+  p.advance(450)
+  assert.equal(tap(restore), true, 'ignored taps do not restart the 700 ms wait')
   p.advance(100)
   assert.equal(tap(restore), true, 'the same button may be pressed again')
   assert.equal(tap(hide, 100, 141), true, 'two photos can be tapped quickly')
@@ -5938,4 +5938,152 @@ test('final rework (#9): when a photo version changes under the same ID, picture
   const approveCall = f.screen.calls.find(c => c.path === '/api/review/' + p1.id + '/approve')
   assert.ok(approveCall)
   assert.equal(approveCall.data.version, 2)
+})
+
+test('guard addition (#1): taps are timed with event.timeStamp instead of handler runtime', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const btnA = { dataset: { control: 'skip:a' }, textContent: 'Skip' }
+  const btnB = { dataset: { control: 'skip:b' }, textContent: 'Skip' }
+  function tap(control, timeStamp) {
+    let stopped = false
+    const stop = () => { stopped = true }
+    p.event('pointerdown', { isPrimary: true, target: { closest: () => control }, clientX: 100, clientY: 100, timeStamp })
+    p.event('click', { target: { closest: () => control }, clientX: 100, clientY: 100, detail: 1, timeStamp,
+      preventDefault: stop, stopImmediatePropagation: stop })
+    return !stopped
+  }
+  p.advance(1000)
+  assert.equal(tap(btnA, 1000), true)
+  // Handler runs 720 ms later on performance.now(), but event.timeStamp is only 690 ms after tap 1!
+  p.advance(720)
+  assert.equal(tap(btnB, 1690), false, 'a 690 ms event.timeStamp gap must be ignored even if the handler ran past 700 ms')
+  // A fresh sequence with an event.timeStamp gap of exactly 700 ms counts.
+  assert.equal(tap(btnA, 3000), true)
+  assert.equal(tap(btnB, 3700), true)
+})
+
+test('guard addition (#2): ignored taps do not restart the 700 ms wait; 600 ms pacing gets through while 2/3/6 quick taps act once', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const btn = n => ({ dataset: { control: 'skip:' + n }, textContent: 'Skip' })
+  function tap(control, timeStamp) {
+    let stopped = false
+    const stop = () => { stopped = true }
+    p.event('pointerdown', { isPrimary: true, target: { closest: () => control }, clientX: 100, clientY: 100, timeStamp })
+    p.event('click', { target: { closest: () => control }, clientX: 100, clientY: 100, detail: 1, timeStamp,
+      preventDefault: stop, stopImmediatePropagation: stop })
+    return !stopped
+  }
+
+  // Deliberate 600 ms pacing across 5 taps on changing Skip buttons: taps 1, 3, and 5 must count (not just tap 1!).
+  let photo = 1
+  const actedAt = []
+  for (let i = 0; i < 5; i++) {
+    const t = 1000 + i * 600
+    if (tap(btn(photo), t)) {
+      actedAt.push(i + 1)
+      photo++
+    }
+  }
+  assert.deepEqual(actedAt, [1, 3, 5], '600 ms steady pacing must let deliberate taps through instead of starving after tap 1')
+
+  // Double, triple, and six quick taps (even 160 ms apart, spanning > 700 ms) must still act only once each!
+  for (const [base, count, step] of [[10_000, 2, 120], [20_000, 3, 120], [30_000, 6, 160]]) {
+    let acted = 0
+    for (let i = 0; i < count; i++) {
+      if (tap(btn('burst-' + base + '-' + acted), base + i * step)) acted++
+    }
+    assert.equal(acted, 1, `${count} quick taps (${step} ms apart) must act once`)
+  }
+})
+
+test('guard addition (#3): taps on a disabled button count as earlier taps so a late reply never lets a tap hit an unseen photo', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner : overview())
+  await setImmediate()
+  const skip1 = { dataset: { control: 'review:skip:p1' }, textContent: 'Skip', disabled: false }
+  const skip2 = { dataset: { control: 'review:skip:p2' }, textContent: 'Skip', disabled: false }
+  function tapAt(control, timeStamp) {
+    p.event('pointerdown', { isPrimary: true, target: { closest: () => control }, clientX: 100, clientY: 100, timeStamp })
+    p.event('pointerup', { isPrimary: true, target: { closest: () => control }, clientX: 100, clientY: 100, timeStamp: timeStamp + 10 })
+    if (control.disabled) return false // Real browsers never fire click on a disabled <button>.
+    let stopped = false
+    const stop = () => { stopped = true }
+    p.event('click', { target: { closest: () => control }, clientX: 100, clientY: 100, detail: 1, timeStamp: timeStamp + 10,
+      preventDefault: stop, stopImmediatePropagation: stop })
+    return !stopped
+  }
+
+  // t=1000: tap Skip on photo 1 -> acts; button becomes disabled while reply is 900 ms late.
+  assert.equal(tapAt(skip1, 1000), true)
+  skip1.disabled = true
+  // t=1300 and t=1600: user keeps tapping disabled Skip every 300 ms.
+  assert.equal(tapAt(skip1, 1300), false)
+  assert.equal(tapAt(skip1, 1600), false)
+  // t=1900: reply lands after 900 ms, photo 2 appears; next 300 ms tap MUST NOT skip unseen photo 2!
+  assert.equal(tapAt(skip2, 1900), false, 'tap 300 ms after disabled-button tap must not skip unseen photo 2')
+  // t=2200 (still < 700 ms after 1610): still blocked; after a deliberate pause (>= 400 ms after ignored tap and >= 700 ms after 1610): allowed.
+  assert.equal(tapAt(skip2, 2200), false)
+  assert.equal(tapAt(skip2, 2650), true)
+})
+
+test('guard addition (#4): double clicking Create invite link with Owner chosen creates only one owner invite', async () => {
+  const p = page('/devices', path => path === '/api/session' ? owner :
+    path === '/api/invites' ? { id: 'invite', secret } : overview())
+  await setImmediate()
+  const select = p.main.querySelector('select')
+  select.value = 'owner'
+  select.fire('change')
+  const createBtn = p.button('Create invite link')
+  const form = createBtn.parentElement
+
+  async function clickCreate(timeStamp, detail = 1) {
+    let stopped = false
+    const stop = () => { stopped = true }
+    p.event('pointerdown', { isPrimary: true, pointerType: 'mouse', button: 0, target: { closest: () => createBtn }, clientX: 120, clientY: 200, timeStamp })
+    p.event('click', { target: { closest: () => createBtn }, clientX: 120, clientY: 200, detail, timeStamp,
+      preventDefault: stop, stopImmediatePropagation: stop })
+    if (!stopped) form.fire('submit')
+    await setImmediate()
+    await setImmediate()
+  }
+
+  await clickCreate(1000, 1)
+  await clickCreate(1200, 2)
+  assert.deepEqual(
+    p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role),
+    ['owner'],
+    'double click on Create invite link must create only one invite'
+  )
+  // After 700 ms, a deliberate second click works and creates a member invite.
+  await clickCreate(1800, 1)
+  assert.deepEqual(
+    p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role),
+    ['owner', 'member']
+  )
+})
+
+test('guard addition (#5): double tapping Add photos opens the file picker only once', async () => {
+  const f = gallery([photo(1, 'shown')])
+  await setImmediate()
+  const addBtn = f.screen.button('Add photos')
+  const picker = f.screen.main.querySelector('input')
+  assert.equal(picker.type, 'file')
+
+  function tapAdd(timeStamp) {
+    let stopped = false
+    const stop = () => { stopped = true }
+    f.screen.event('pointerdown', { isPrimary: true, pointerType: 'touch', target: { closest: () => addBtn }, clientX: 250, clientY: 80, timeStamp })
+    f.screen.event('click', { target: { closest: () => addBtn }, clientX: 250, clientY: 80, detail: 1, timeStamp,
+      preventDefault: stop, stopImmediatePropagation: stop })
+    if (!stopped) addBtn.fire('click')
+  }
+
+  tapAdd(1000)
+  tapAdd(1200)
+  assert.equal(picker.clicks, 1, 'double tap on Add photos must open the file picker only once')
+
+  // After 700 ms, tapping Add photos again opens it normally.
+  tapAdd(1800)
+  assert.equal(picker.clicks, 2)
 })

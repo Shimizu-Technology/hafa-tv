@@ -75,6 +75,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   retryPicker.hidden = true
   let retryRow
   const add = button('Add photos', () => picker.click(), 'primary')
+  add.dataset.singleTap = ''
   const continueButton = button('Continue uploads', () => {
     paused = false
     void resume()
@@ -165,10 +166,11 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         item.append(bar)
       }
       rowViews.set(row.id, { item, line, bar, title })
-      function action(label, handle) {
+      function action(label, handle, { singleTap = false } = {}) {
         const control = button(label, event => handle(event.currentTarget))
         control.dataset.uploadRow = row.id + label
         control.dataset.control = 'upload:' + label + ':' + row.id
+        if (singleTap) control.dataset.singleTap = ''
         control.setAttribute('aria-label', label + ' · ' + title)
         item.append(control)
         if (control.dataset.uploadRow === active) queueMicrotask(() => control.focus({ preventScroll: true }))
@@ -180,9 +182,9 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
           action('Choose another photo', () => {
             retryRow = row
             retryPicker.click()
-          })
+          }, { singleTap: true })
         } else {
-          action('Choose file again', () => void chooseFileAgain(row))
+          action('Choose file again', () => void chooseFileAgain(row), { singleTap: true })
         }
       }
       if (role() === 'owner' && row.receipt?.photo && row.receipt.photo.state !== 'deleted') {

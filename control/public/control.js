@@ -121,6 +121,7 @@ async function run(control, errorLine, action) {
 function submit(form, text, errorLine, action) {
   const control = node('button', text, 'primary')
   control.type = 'submit'
+  control.dataset.singleTap = ''
   form.append(control, errorLine)
   form.addEventListener('submit', event => {
     event.preventDefault()
@@ -2150,8 +2151,13 @@ window.addEventListener('pageshow', event => {
   if (event.persisted) void load()
 })
 // The second tap of a double tap can land on a button that has just appeared there. Ignore it.
-let lastTap = { time: -Infinity }
+let lastTap = { time: -Infinity, recent: -Infinity }
 let pressed = null
+function eventTime(event) {
+  return typeof event?.timeStamp === 'number' && Number.isFinite(event.timeStamp)
+    ? event.timeStamp
+    : performance.now()
+}
 function controlSnapshot(control) {
   if (!control) return null
   return {
@@ -2165,11 +2171,40 @@ function sameControl(a, b) {
   if (a.control === b.control) return true
   return Boolean(a.key) && a.key === b.key && a.label === b.label
 }
+function isDisabledControl(control) {
+  return Boolean(control?.disabled || control?.getAttribute?.('aria-disabled') === 'true')
+}
+function findControlAt(event) {
+  const direct = event.target?.closest?.('button, a') ?? null
+  if (direct) return direct
+  if (typeof event.clientX === 'number' && typeof event.clientY === 'number' &&
+      typeof document.elementsFromPoint === 'function') {
+    for (const el of document.elementsFromPoint(event.clientX, event.clientY)) {
+      const btn = el?.closest?.('button, a')
+      if (btn) return btn
+    }
+  }
+  return null
+}
 document.addEventListener('pointerdown', event => {
   if (event.isPrimary === false) return
   if (event.pointerType === 'mouse' && event.button !== 0) return
-  const control = event.target?.closest?.('button, a') ?? null
+  const control = findControlAt(event)
   pressed = controlSnapshot(control) ?? { control: null, key: '', label: '' }
+  if (control && isDisabledControl(control)) {
+    const time = eventTime(event)
+    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...pressed }
+  }
+}, true)
+document.addEventListener('pointerup', event => {
+  if (event.isPrimary === false) return
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  const control = findControlAt(event)
+  if (control && isDisabledControl(control)) {
+    const time = eventTime(event)
+    const current = controlSnapshot(control)
+    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...current }
+  }
 }, true)
 document.addEventListener('pointercancel', event => {
   if (event.isPrimary === false) return
@@ -2182,20 +2217,25 @@ document.addEventListener('click', event => {
   pressed = null
   if (!control) return
   const current = controlSnapshot(control)
+  const time = eventTime(event)
+  if (isDisabledControl(control)) {
+    lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...current }
+    return
+  }
   if (down && !sameControl(down, current)) {
     event.preventDefault()
     event.stopImmediatePropagation()
     return
   }
-  const time = performance.now()
   const near = Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 40
-  if (time - lastTap.time < 700 && near && !sameControl(current, lastTap)) {
-    lastTap.time = time
+  const repeatBlocked = !sameControl(current, lastTap) || control.dataset?.singleTap !== undefined
+  if (near && repeatBlocked && (time - lastTap.time < 700 || time - lastTap.recent < 400)) {
+    lastTap.recent = time
     event.preventDefault()
     event.stopImmediatePropagation()
     return
   }
-  lastTap = { time, x: event.clientX, y: event.clientY, ...current }
+  lastTap = { time, recent: time, x: event.clientX, y: event.clientY, ...current }
 }, true)
 document.addEventListener('keydown', event => {
   if (event.repeat && (event.key === 'Enter' || event.key === ' ') && event.target?.closest?.('button')) {
