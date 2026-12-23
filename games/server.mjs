@@ -36,15 +36,11 @@ import {
 } from './party.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createRoom } from './room.mjs'
-import {
-  TV_SCREEN_DEFAULT_PORT,
-  createScreenServer,
-  loadTvScreenAssets,
-} from './screen.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
 export const GUEST_DEFAULT_PORT = 8756
+export const TV_SCREEN_DEFAULT_PORT = 8757
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 export const DEFAULT_PUBLIC_DIR = join(MODULE_DIR, 'public')
 export const DEFAULT_SCREEN_DIR = join(MODULE_DIR, 'screen')
@@ -153,13 +149,14 @@ export async function startGames(config, {
     report(`gamesRejectedPacks:${content.rejectedPacks.length}`)
   }
 
+  const tvScreenModule = isTv ? await import('./screen.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art }))
   const resolvedPartyAssets = !isTv
     ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art })))
     : null
   const resolvedTvAssets = isTv
-    ? (tvAssets ?? checkStartup('missing-tv-assets', () => loadTvScreenAssets({ screenDir, art: content.art })))
+    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art })))
     : null
 
   const guestSockets = new Set()
@@ -293,7 +290,7 @@ export async function startGames(config, {
         report,
       })
 
-      screenServer = createScreenServer({
+      screenServer = tvScreenModule.createScreenServer({
         tls,
         hub,
         getOrigin: () => screenOrigin,
