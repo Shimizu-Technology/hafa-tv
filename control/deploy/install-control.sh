@@ -152,6 +152,11 @@ root_tree() { # The same for everything inside a folder.
   [ -z "$bad" ] || die "Files in $1 have an access rule that allows access. Found: $bad"
 }
 
+root_file() { # Root-owned plain file, not a link or folder.
+  root_path "$1"
+  [ "$(stat -f '%HT' "$1")" = 'Regular File' ] || die "$1 must be a plain file."
+}
+
 folder() { # PATH OWNER GROUP MODE
   root_path "${1%/*}"
   [ ! -L "$1" ] || die "$1 is a link. It should be a folder."
@@ -624,6 +629,8 @@ save_staged() { # Uses PHOTOS
 step_stage() {
   ready
   ! archived || die "$ARCHIVE exists, so the photos were already handed over. See the runbook."
+  root_file "$EXPECTED"
+  if [ -e "$ACCEPTED" ] || [ -L "$ACCEPTED" ]; then root_file "$ACCEPTED"; fi
   grep -q '[^[:space:]]' "$EXPECTED" || die "$EXPECTED must list the photos that have to stay hidden, one name per line."
   photo_folders
   own_photo_folder
