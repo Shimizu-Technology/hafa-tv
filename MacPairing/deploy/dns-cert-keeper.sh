@@ -1,5 +1,5 @@
 #!/bin/bash
-# Keeps the Hafa TV launcher hostname (and optional control hostname) pointed at
+# Keeps the Hafa TV launcher hostname (and optional control and games hostnames) pointed at
 # this Mac's LAN address and their Let's Encrypt certificates current.
 # Runs as the service user from launchd.
 # Never prints the API token, hostnames, addresses or record ids.
@@ -43,6 +43,10 @@ HOST=$HAFA_TV_HOST
 CONTROL_HOST="${HAFA_CONTROL_HOST:-}"
 CONTROL_TLS_DIR="${HAFA_CONTROL_TLS_DIR:-/Library/Application Support/HafaTVShared/control-tls}"
 CONTROL_TLS_GROUP="${HAFA_CONTROL_TLS_GROUP:-_hafashare}"
+GAMES_HOST="${HAFA_GAMES_HOST:-}"
+GAMES_TLS_DIR="${HAFA_GAMES_TLS_DIR:-/Library/Application Support/HafaTVShared/games-tls}"
+GAMES_TLS_GROUP="${HAFA_GAMES_TLS_GROUP:-_hafagameshare}"
+# The optional hosts share one time limit.
 CONTROL_LEGO_TIMEOUT="${HAFA_CONTROL_LEGO_TIMEOUT:-300}"
 [[ "$CONTROL_LEGO_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || CONTROL_LEGO_TIMEOUT=300
 
@@ -50,7 +54,7 @@ valid_host() {
   [[ "$1" =~ ^[a-z][a-z0-9-]*\.shimizu-technology\.com$ ]]
 }
 
-if [[ -z "$CONTROL_HOST" ]]; then
+if [[ -z "$CONTROL_HOST$GAMES_HOST" ]]; then
   valid_host "$HOST" || { log "invalid launcher host"; exit 2; }
 fi
 
@@ -134,7 +138,7 @@ sync_cert() {
     args+=(--renew-force)
   fi
   if [[ -n ${HAFA_TV_NO_SLEEP:-} ]]; then args+=(--no-random-sleep); fi
-  if [[ "$role" == "control" ]]; then
+  if [[ "$role" != "launcher" ]]; then
     /usr/bin/perl -e '
       my $t = shift; my $pid = fork(); die $! unless defined $pid;
       if ($pid == 0) { exec @ARGV or exit 127; }
@@ -149,13 +153,13 @@ sync_cert() {
   return 0
 }
 
-install_control_pem() {
-  local target="$1" crt key status_msg
+install_pem() { # ROLE HOST FOLDER GROUP
+  local role="$1" target="$2" tls_dir="$3" tls_group="$4" crt key status_msg
   crt="$CERTS/certificates/$target.crt"
   key="$CERTS/certificates/$target.key"
-  pair_matches "$crt" "$key" || { log "control: certificate pair invalid before install"; return 1; }
+  pair_matches "$crt" "$key" || { log "$role: certificate pair invalid before install"; return 1; }
 
-  status_msg=$("$PYTHON3" - "$crt" "$key" "$CONTROL_TLS_DIR" "$CONTROL_TLS_GROUP" 2>/dev/null <<'PY'
+  status_msg=$("$PYTHON3" - "$crt" "$key" "$tls_dir" "$tls_group" 2>/dev/null <<'PY'
 import grp, os, secrets, stat, sys
 
 crt_path, key_path, tls_dir, tls_group = sys.argv[1:5]
@@ -309,17 +313,17 @@ finally:
         pass
 PY
   ) || {
-    log "control: combined certificate install failed"
+    log "$role: combined certificate install failed"
     return 1
   }
   if [[ "$status_msg" == "installed" ]]; then
-    log "control: installed combined certificate"
+    log "$role: installed combined certificate"
   fi
   return 0
 }
 
-manage_host() {
-  local role="$1" target="$2" comment="$3" install_pem="$4" status=0
+manage_host() { # ROLE HOST COMMENT [FOLDER GROUP]
+  local role="$1" target="$2" comment="$3" status=0
   if ! valid_host "$target"; then
     log "$role: invalid host"
     return 2
@@ -333,8 +337,8 @@ manage_host() {
     status=$?
     return "$status"
   fi
-  if [[ "$install_pem" == "yes" ]]; then
-    if ! install_control_pem "$target"; then
+  if [[ $# -gt 3 ]]; then
+    if ! install_pem "$role" "$target" "$4" "$5"; then
       return 1
     fi
   fi
@@ -343,7 +347,7 @@ manage_host() {
 
 overall_status=0
 
-if manage_host "launcher" "$HOST" "Hafa TV launcher (LAN only)" "no"; then
+if manage_host "launcher" "$HOST" "Hafa TV launcher (LAN only)"; then
   :
 else
   overall_status=$?
@@ -354,7 +358,7 @@ if [[ -n "$CONTROL_HOST" ]]; then
     log "control: control host must differ from launcher host"
     overall_status=2
   else
-    if manage_host "control" "$CONTROL_HOST" "Hafa TV control (LAN only)" "yes"; then
+    if manage_host "control" "$CONTROL_HOST" "Hafa TV control (LAN only)" "$CONTROL_TLS_DIR" "$CONTROL_TLS_GROUP"; then
       :
     else
       control_status=$?
@@ -363,6 +367,19 @@ if [[ -n "$CONTROL_HOST" ]]; then
       fi
     fi
   fi
+fi
+
+# Games go last, so whatever is wrong with them can't hold up the other two.
+if [[ -n "$GAMES_HOST" ]]; then
+  if [[ "$GAMES_HOST" == "$HOST" || "$GAMES_HOST" == "$CONTROL_HOST" ]]; then
+    log "games: games host must differ from the other hosts"
+    games_status=2
+  elif manage_host "games" "$GAMES_HOST" "Hafa TV games (LAN only)" "$GAMES_TLS_DIR" "$GAMES_TLS_GROUP"; then
+    games_status=0
+  else
+    games_status=$?
+  fi
+  [[ "$overall_status" -ne 0 ]] || overall_status=$games_status
 fi
 
 exit "$overall_status"
