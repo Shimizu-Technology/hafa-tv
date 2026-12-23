@@ -1,6 +1,7 @@
 const REVIEW_POLL_MS = 3000
-const REVIEW_TAP_GUARD_MS = 400
-const REVIEW_UNSOLICITED_GUARD_MS = 700
+const REVIEW_SKIP_DWELL_MS = 400
+const REVIEW_APPROVE_DWELL_MS = 700
+const REVIEW_PICTURE_LOAD_TIMEOUT_MS = 8000
 const REVIEW_PICTURE_RETRY_MS = 30_000
 const REVIEW_PRELOAD_COUNT = 3
 const REVIEW_RECENT_LIMIT = 10
@@ -121,23 +122,37 @@ export function reviewScreen({
     // Display queue for single-photo review.
     queue: [],
     currentId: null,
-    decidedElsewhereId: null,
+    currentNotice: null, // { id, text } when server reports current photo is no longer waiting
     tapOrder: 0,
     inFlight: new Map(), // id -> { action, item, order }
+    recoveringDecisions: new Set(), // ids with a lost-decision re-check in flight
     recoveringCount: 0,
     failedBatch: [], // [{ order, item, reason }]
     decidedVersions: new Map(), // id -> version
     decidedSinceSnapshot: new Set(),
     approvedSinceSnapshot: new Set(),
-    ownSubmittedActions: new Map(), // id -> { action, version }
     lostDecisions: new Map(), // id -> { action, item, order }
-    imagePool: new Map(), // id -> { id, img, status: 'loading' | 'loaded' | 'error', retriedAtFront }
+    imagePool: new Map(), // id -> { id, img, status: 'loading' | 'loaded' | 'error', retriedAtFront, loadTimer, disposed }
 
-    // Tap protection: bind photo ID at pointerdown/keydown, 400 ms double-tap guard, 700 ms post-load unsolicited guard.
-    armedButton: null, // { action, id }
-    tapGuard: false,
-    tapGuardTimer: null,
-    unsolicitedGuard: null, // { id, ready, timer }
+    // Single dwell & press gate for every photo that enters the stage, whoever caused it.
+    stageGate: {
+      id: null,
+      version: null,
+      shownAt: null,
+      loadedAt: null,
+      skipReady: false,
+      approveReady: false,
+      skipTimer: null,
+      approveTimer: null
+    },
+    stageInView: true,
+    stageObserver: null,
+    stageObservedRatio: null,
+    stageObservedTarget: null,
+    viewportBound: false,
+    lastApprovedAt: null,
+    armedButton: null, // { action, id, allowed, source, key }
+    keyHeld: false,
 
     // Inline banner above the stage (refusal, two-owner conflict, lost-reply).
     banner: null,
@@ -154,10 +169,13 @@ export function reviewScreen({
     skippedMoreLoading: false,
     skippedError: '',
     skippedNotice: '',
+    skippedFirstPage: [],
+    skippedLaterItems: [],
     skippedItems: [],
     skippedNext: null,
     skippedSeq: 0,
-    skippedTiles: new Map(), // id -> { tile, frame, thumbFailed, actionSlot, actionKey }
+    skippedTiles: new Map(), // id -> { tile, frame, thumbFailed, actionSlot, actionKey, errEl }
+    skippedErrors: new Map(), // id -> string
     busySkipped: new Set()
   }
 
@@ -210,22 +228,71 @@ export function reviewScreen({
     control.type = 'button'
     control.dataset.control = 'review-' + action
     control.setAttribute('aria-disabled', 'true')
-    control.addEventListener('pointerdown', () => {
-      view.armedButton = { action, id: view.currentId }
-    })
-    control.addEventListener('pointercancel', () => {
-      if (view.armedButton?.action === action) view.armedButton = null
-    })
-    control.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        view.armedButton = { action, id: view.currentId }
+    control.addEventListener('pointerdown', event => {
+      if (event?.isPrimary === false) return
+      if (event?.pointerType === 'mouse' && event.button !== 0) return
+      view.keyHeld = false
+      syncStageGate()
+      view.armedButton = {
+        action,
+        id: view.currentId,
+        allowed: canAct(action),
+        source: 'pointer'
       }
     })
-    control.addEventListener('click', () => {
-      if (view.armedButton) {
-        const armed = view.armedButton
+    control.addEventListener('pointercancel', () => {
+      if (view.armedButton?.action === action) {
+        view.armedButton = { action, id: null, allowed: false, source: 'cancel' }
+      }
+    })
+    control.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      if (event.repeat) {
+        event.preventDefault()
+        view.keyHeld = true
+        if (view.armedButton?.action === action && event.key === 'Enter') {
+          view.armedButton = { action, id: null, allowed: false, source: 'repeat' }
+        }
+        return
+      }
+      view.keyHeld = false
+      syncStageGate()
+      const allowed = canAct(action)
+      view.armedButton = {
+        action,
+        id: view.currentId,
+        allowed,
+        source: 'key',
+        key: event.key
+      }
+      if (!allowed) event.preventDefault()
+    })
+    control.addEventListener('keyup', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      view.keyHeld = false
+      if (event.key === 'Enter' && view.armedButton?.source === 'key' && view.armedButton?.key === 'Enter') {
         view.armedButton = null
-        if (armed.action !== action || armed.id !== view.currentId) return
+      } else if (event.key === ' ' && view.armedButton?.source === 'key' && view.armedButton?.key === ' ') {
+        const snapshot = view.armedButton
+        queueMicrotask(() => {
+          if (view.armedButton === snapshot) view.armedButton = null
+        })
+      }
+    })
+    control.addEventListener('blur', () => {
+      view.keyHeld = false
+      if (view.armedButton?.action === action) {
+        view.armedButton = { action, id: null, allowed: false, source: 'blur' }
+      }
+    })
+    control.addEventListener('click', event => {
+      syncStageGate()
+      const armed = view.armedButton
+      view.armedButton = null
+      if (armed) {
+        if (!armed.allowed || armed.action !== action || armed.id !== view.currentId) return
+      } else if (view.keyHeld || event?.detail > 0 || event?.pointerType) {
+        return
       }
       void decide(action)
     })
@@ -312,71 +379,321 @@ export function reviewScreen({
 
   // --- Guard and helper functions ---
 
-  function armTapGuard() {
-    clearTimeout(view.tapGuardTimer)
-    view.tapGuard = true
-    view.tapGuardTimer = setTimeout(() => {
-      view.tapGuardTimer = null
-      view.tapGuard = false
-      if (view.active && view.mode === 'immich') renderCardControls()
-    }, REVIEW_TAP_GUARD_MS)
+  function monotonicNow() {
+    return typeof performance?.now === 'function' ? performance.now() : now()
   }
 
-  function clearTapGuard() {
-    clearTimeout(view.tapGuardTimer)
-    view.tapGuardTimer = null
-    view.tapGuard = false
+  function pictureBox(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return null
+    const r = el.getBoundingClientRect()
+    if (!r || r.width <= 0 || r.height <= 0) return null
+    let box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
+    const nw = el.naturalWidth
+    const nh = el.naturalHeight
+    if (nw > 0 && nh > 0) {
+      const scale = Math.min(r.width / nw, r.height / nh)
+      const w = nw * scale
+      const h = nh * scale
+      const left = r.left + (r.width - w) / 2
+      const top = r.top + (r.height - h) / 2
+      box = { left, top, right: left + w, bottom: top + h, width: w, height: h }
+    }
+    if (el !== stage && typeof stage.getBoundingClientRect === 'function') {
+      const sr = stage.getBoundingClientRect()
+      if (sr && sr.width > 0 && sr.height > 0) {
+        const left = Math.max(box.left, sr.left)
+        const top = Math.max(box.top, sr.top)
+        const right = Math.min(box.right, sr.right)
+        const bottom = Math.min(box.bottom, sr.bottom)
+        if (right <= left || bottom <= top) return null
+        box = { left, top, right, bottom, width: right - left, height: bottom - top }
+      }
+    }
+    return box
   }
 
-  function clearUnsolicitedGuard() {
-    if (view.unsolicitedGuard?.timer) clearTimeout(view.unsolicitedGuard.timer)
-    view.unsolicitedGuard = null
+  function isStageInView() {
+    if (!view.active || view.mode !== 'immich' || !view.loaded || stage.hidden) return false
+    const head = view.queue[0]
+    const entry = head ? view.imagePool.get(head.id) : null
+    const targetEl = entry?.status === 'loaded' && entry.img?.isConnected ? entry.img : stage
+    const hasRect = typeof targetEl?.getBoundingClientRect === 'function'
+    const win = typeof window !== 'undefined' ? window : null
+    const doc = typeof document !== 'undefined' ? document : null
+    const vw = win?.visualViewport?.width ?? win?.innerWidth ?? doc?.documentElement?.clientWidth ?? 0
+    const vh = win?.visualViewport?.height ?? win?.innerHeight ?? doc?.documentElement?.clientHeight ?? 0
+
+    if (hasRect && vw > 0 && vh > 0) {
+      const pic = pictureBox(targetEl)
+      if (!pic) return false
+      let visLeft = 0
+      let visTop = 0
+      let visRight = vw
+      let visBottom = vh
+
+      const headerEl = document.querySelector?.('header')
+      if (headerEl && typeof headerEl.getBoundingClientRect === 'function') {
+        const hr = headerEl.getBoundingClientRect()
+        if (hr && hr.width > 0 && hr.height > 0 && hr.bottom > visTop && hr.top < visBottom &&
+            hr.top <= visTop + 4 && Math.min(pic.right, hr.right) > Math.max(pic.left, hr.left)) {
+          visTop = Math.max(visTop, hr.bottom)
+        }
+      }
+
+      if (!cardActions.hidden && typeof cardActions.getBoundingClientRect === 'function') {
+        const ar = cardActions.getBoundingClientRect()
+        if (ar && ar.width > 0 && ar.height > 0 && ar.top < visBottom && ar.bottom > visTop &&
+            Math.min(pic.right, ar.right) > Math.max(pic.left, ar.left)) {
+          visBottom = Math.min(visBottom, ar.top)
+        }
+      }
+
+      const availW = Math.max(0, visRight - visLeft)
+      const availH = Math.max(0, visBottom - visTop)
+      if (availW <= 0 || availH <= 0) return false
+
+      const ixW = Math.max(0, Math.min(pic.right, visRight) - Math.max(pic.left, visLeft))
+      const ixH = Math.max(0, Math.min(pic.bottom, visBottom) - Math.max(pic.top, visTop))
+      const visibleArea = ixW * ixH
+      const picArea = pic.width * pic.height
+      const maxFitArea = Math.min(pic.width, availW) * Math.min(pic.height, availH)
+      const requiredArea = Math.min(picArea * 0.5, maxFitArea * 0.9)
+      return visibleArea + 1e-3 >= requiredArea
+    }
+
+    if (view.stageObserver !== null && view.stageObservedRatio !== null) {
+      return view.stageObservedRatio >= 0.5
+    }
+    return true
   }
 
-  function startUnsolicitedCountdown(id) {
-    const guard = view.unsolicitedGuard
-    if (!guard || guard.id !== id || guard.ready || guard.timer) return
-    guard.timer = setTimeout(() => {
-      if (!view.unsolicitedGuard || view.unsolicitedGuard.id !== id) return
-      view.unsolicitedGuard.timer = null
-      view.unsolicitedGuard.ready = true
-      if (view.active && view.mode === 'immich') renderCardControls()
-    }, REVIEW_UNSOLICITED_GUARD_MS)
+  function onViewportChange() {
+    if (!view.active || view.mode !== 'immich') return
+    syncStageGate()
   }
 
-  function armUnsolicitedGuard(id) {
-    clearTapGuard()
-    clearUnsolicitedGuard()
-    if (!id) return
-    view.unsolicitedGuard = { id, ready: false, timer: null }
-    const entry = view.imagePool.get(id)
-    if (entry && (entry.status === 'loaded' || entry.status === 'error')) {
-      startUnsolicitedCountdown(id)
+  function bindViewportWatchers() {
+    if (view.viewportBound) return
+    view.viewportBound = true
+    const win = typeof window !== 'undefined' ? window : null
+    const doc = typeof document !== 'undefined' ? document : null
+    win?.addEventListener?.('scroll', onViewportChange, { passive: true })
+    win?.addEventListener?.('resize', onViewportChange, { passive: true })
+    doc?.addEventListener?.('scroll', onViewportChange, true)
+    win?.visualViewport?.addEventListener?.('resize', onViewportChange, { passive: true })
+    win?.visualViewport?.addEventListener?.('scroll', onViewportChange, { passive: true })
+  }
+
+  function unbindViewportWatchers() {
+    if (!view.viewportBound) return
+    view.viewportBound = false
+    const win = typeof window !== 'undefined' ? window : null
+    const doc = typeof document !== 'undefined' ? document : null
+    win?.removeEventListener?.('scroll', onViewportChange, { passive: true })
+    win?.removeEventListener?.('resize', onViewportChange, { passive: true })
+    doc?.removeEventListener?.('scroll', onViewportChange, true)
+    win?.visualViewport?.removeEventListener?.('resize', onViewportChange, { passive: true })
+    win?.visualViewport?.removeEventListener?.('scroll', onViewportChange, { passive: true })
+  }
+
+  function ensureStageObserver() {
+    bindViewportWatchers()
+    if (typeof IntersectionObserver !== 'function') return
+    if (!view.stageObserver) {
+      const thresholds = []
+      for (let i = 0; i <= 20; i++) thresholds.push(i / 20)
+      view.stageObserver = new IntersectionObserver(entries => {
+        if (!view.active || view.mode !== 'immich') return
+        const last = entries[entries.length - 1]
+        if (last) {
+          view.stageObservedRatio = last.isIntersecting ? last.intersectionRatio : 0
+        }
+        syncStageGate()
+      }, { threshold: thresholds })
+    }
+    if (view.stageObservedTarget !== stage) {
+      if (view.stageObservedTarget) view.stageObserver.unobserve(view.stageObservedTarget)
+      view.stageObserver.observe(stage)
+      view.stageObservedTarget = stage
     }
   }
 
-  function isUnsolicitedLocked(id) {
-    return Boolean(view.unsolicitedGuard && view.unsolicitedGuard.id === id && !view.unsolicitedGuard.ready)
+  function disconnectStageObserver() {
+    unbindViewportWatchers()
+    if (view.stageObserver) {
+      view.stageObserver.disconnect()
+      view.stageObserver = null
+    }
+    view.stageObservedTarget = null
+    view.stageObservedRatio = null
+  }
+
+  function clearStageGate() {
+    clearTimeout(view.stageGate.skipTimer)
+    clearTimeout(view.stageGate.approveTimer)
+    view.stageGate = {
+      id: null,
+      version: null,
+      shownAt: null,
+      loadedAt: null,
+      skipReady: false,
+      approveReady: false,
+      skipTimer: null,
+      approveTimer: null
+    }
+    if (view.armedButton) {
+      view.armedButton.allowed = false
+    }
+  }
+
+  function scheduleSkipGate(id, version) {
+    clearTimeout(view.stageGate.skipTimer)
+    view.stageGate.skipTimer = null
+    if (!view.active || view.stageGate.id !== id || view.stageGate.version !== version || view.stageGate.shownAt === null) return
+    const remaining = REVIEW_SKIP_DWELL_MS - (monotonicNow() - view.stageGate.shownAt)
+    if (remaining <= 0) {
+      view.stageGate.skipReady = true
+      return
+    }
+    view.stageGate.skipTimer = setTimeout(() => {
+      if (!view.active || view.stageGate.id !== id || view.stageGate.version !== version) return
+      view.stageGate.skipTimer = null
+      if (!isStageInView()) {
+        syncStageGate()
+        return
+      }
+      const left = REVIEW_SKIP_DWELL_MS - (monotonicNow() - view.stageGate.shownAt)
+      if (left > 0) {
+        scheduleSkipGate(id, version)
+        return
+      }
+      view.stageGate.skipReady = true
+    }, Math.ceil(remaining))
+  }
+
+  function scheduleApproveGate(id, version) {
+    clearTimeout(view.stageGate.approveTimer)
+    view.stageGate.approveTimer = null
+    if (!view.active || view.stageGate.id !== id || view.stageGate.version !== version || view.stageGate.loadedAt === null) return
+    const nowMs = monotonicNow()
+    const sinceLoad = REVIEW_APPROVE_DWELL_MS - (nowMs - view.stageGate.loadedAt)
+    const sincePrev = view.lastApprovedAt === null
+      ? 0
+      : REVIEW_APPROVE_DWELL_MS - (nowMs - view.lastApprovedAt)
+    const remaining = Math.max(sinceLoad, sincePrev)
+    if (remaining <= 0) {
+      view.stageGate.approveReady = true
+      return
+    }
+    view.stageGate.approveTimer = setTimeout(() => {
+      if (!view.active || view.stageGate.id !== id || view.stageGate.version !== version || view.stageGate.loadedAt === null) return
+      view.stageGate.approveTimer = null
+      if (!isStageInView()) {
+        syncStageGate()
+        return
+      }
+      const t = monotonicNow()
+      const left = Math.max(
+        REVIEW_APPROVE_DWELL_MS - (t - view.stageGate.loadedAt),
+        view.lastApprovedAt === null ? 0 : REVIEW_APPROVE_DWELL_MS - (t - view.lastApprovedAt)
+      )
+      if (left > 0) {
+        scheduleApproveGate(id, version)
+        return
+      }
+      view.stageGate.approveReady = true
+    }, Math.ceil(remaining))
+  }
+
+  function syncStageGate() {
+    const notSetUp = view.data?.immich === 'not-set-up'
+    const visible = view.active && view.mode === 'immich' && view.loaded && !notSetUp && document.visibilityState === 'visible'
+    const head = visible ? view.queue[0] : null
+    const blocked = Boolean(head && view.currentNotice?.id === head.id)
+    const activeId = head && !blocked ? head.id : null
+    const activeVersion = head && !blocked ? head.version : null
+    if (visible && head) ensureStageObserver()
+    const inView = activeId ? isStageInView() : false
+    const prevInView = view.stageInView
+    view.stageInView = inView
+
+    if (!activeId || !inView) {
+      if (view.stageGate.id !== null || view.stageGate.shownAt !== null || view.stageGate.loadedAt !== null) {
+        clearStageGate()
+      }
+      if (prevInView !== inView) renderCardControls()
+      return
+    }
+
+    if (view.stageGate.id !== activeId || view.stageGate.version !== activeVersion) {
+      clearTimeout(view.stageGate.skipTimer)
+      clearTimeout(view.stageGate.approveTimer)
+      if (view.armedButton) view.armedButton.allowed = false
+      const t = monotonicNow()
+      view.stageGate = {
+        id: activeId,
+        version: activeVersion,
+        shownAt: t,
+        loadedAt: null,
+        skipReady: false,
+        approveReady: false,
+        skipTimer: null,
+        approveTimer: null
+      }
+      scheduleSkipGate(activeId, activeVersion)
+    }
+
+    const entry = view.imagePool.get(activeId)
+    if (entry?.status === 'loaded' && entry.version === activeVersion) {
+      if (view.stageGate.loadedAt === null) {
+        view.stageGate.loadedAt = monotonicNow()
+        view.stageGate.approveReady = false
+        scheduleApproveGate(activeId, activeVersion)
+      }
+    } else if (view.stageGate.loadedAt !== null || view.stageGate.approveTimer !== null || view.stageGate.approveReady) {
+      clearTimeout(view.stageGate.approveTimer)
+      view.stageGate.approveTimer = null
+      view.stageGate.loadedAt = null
+      view.stageGate.approveReady = false
+      if (view.armedButton?.action === 'approve') view.armedButton.allowed = false
+    }
+    if (prevInView !== inView) renderCardControls()
   }
 
   function canSkipCurrent() {
     const item = view.queue[0]
-    if (!item || view.decidedElsewhereId === item.id) return false
-    return !view.tapGuard && !isUnsolicitedLocked(item.id)
+    if (!view.active || view.mode !== 'immich' || !view.loaded || view.data?.immich === 'not-set-up') return false
+    if (document.visibilityState !== 'visible') return false
+    if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
+    if (!isStageInView()) return false
+    if (view.stageGate.id !== item.id || view.stageGate.version !== item.version || view.stageGate.shownAt === null) return false
+    return monotonicNow() - view.stageGate.shownAt >= REVIEW_SKIP_DWELL_MS
   }
 
   function canApproveCurrent() {
     const item = view.queue[0]
-    if (!item || view.decidedElsewhereId === item.id) return false
+    if (!view.active || view.mode !== 'immich' || !view.loaded || view.data?.immich === 'not-set-up') return false
+    if (document.visibilityState !== 'visible') return false
+    if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
+    if (!isStageInView()) return false
     const entry = view.imagePool.get(item.id)
-    return entry?.status === 'loaded' && !view.tapGuard && !isUnsolicitedLocked(item.id)
+    if (entry?.status !== 'loaded' || entry.version !== item.version) return false
+    if (view.stageGate.id !== item.id || view.stageGate.version !== item.version || view.stageGate.loadedAt === null) return false
+    const nowMs = monotonicNow()
+    if (nowMs - view.stageGate.loadedAt < REVIEW_APPROVE_DWELL_MS) return false
+    if (view.lastApprovedAt !== null && nowMs - view.lastApprovedAt < REVIEW_APPROVE_DWELL_MS) return false
+    return true
+  }
+
+  function canAct(action) {
+    return action === 'approve' ? canApproveCurrent() : canSkipCurrent()
   }
 
   function effectiveWaiting() {
     if (!view.data) return 0
-    const delta = view.inFlight.size + view.decidedSinceSnapshot.size
-    const elsewhereExtra = view.decidedElsewhereId && view.queue[0]?.id === view.decidedElsewhereId ? 1 : 0
-    return Math.max(view.queue.length - elsewhereExtra, (view.data.waiting ?? 0) - delta)
+    const delta = view.inFlight.size + view.recoveringDecisions.size + view.decidedSinceSnapshot.size
+    const noticeExtra = view.currentNotice && view.queue[0]?.id === view.currentNotice.id ? 1 : 0
+    return Math.max(view.queue.length - noticeExtra, (view.data.waiting ?? 0) - delta)
   }
 
   // Only count approvals the server has confirmed, never unconfirmed taps in flight.
@@ -414,10 +731,19 @@ export function reviewScreen({
 
   // --- Preview image pool & retries ---
 
+  function detachImageSrc(img) {
+    if (!img) return
+    reviewDetach(img)
+    if (typeof img.removeAttribute === 'function') img.removeAttribute('src')
+    if (img.src && typeof img.getAttribute !== 'function') img.src = ''
+  }
+
   function clearImageEntry(entry) {
     if (!entry) return
-    reviewDetach(entry.img)
-    entry.img.src = ''
+    entry.disposed = true
+    clearTimeout(entry.loadTimer)
+    entry.loadTimer = null
+    detachImageSrc(entry.img)
   }
 
   function clearImagePool() {
@@ -432,11 +758,14 @@ export function reviewScreen({
   }
 
   function schedulePictureRetry() {
-    clearTimeout(view.retryTimer)
-    view.retryTimer = null
-    if (!view.active || view.mode !== 'immich' || document.visibilityState !== 'visible') return
-    const hasFailed = [...view.imagePool.values()].some(entry => entry.status === 'error')
-    if (!hasFailed) return
+    const canRetry = view.active && view.mode === 'immich' && document.visibilityState === 'visible'
+    const hasFailed = canRetry && [...view.imagePool.values()].some(entry => entry.status === 'error')
+    if (!hasFailed) {
+      clearTimeout(view.retryTimer)
+      view.retryTimer = null
+      return
+    }
+    if (view.retryTimer !== null) return
     view.retryTimer = setTimeout(() => {
       view.retryTimer = null
       if (!view.active || view.mode !== 'immich' || document.visibilityState !== 'visible') return
@@ -444,42 +773,62 @@ export function reviewScreen({
     }, REVIEW_PICTURE_RETRY_MS)
   }
 
-  function createImageEntry(id, { retriedAtFront = false } = {}) {
+  function markImageError(entry) {
+    clearTimeout(entry.loadTimer)
+    entry.loadTimer = null
+    if (entry.disposed || !view.active || view.imagePool.get(entry.id) !== entry || entry.status === 'error') return
+    entry.status = 'error'
+    detachImageSrc(entry.img)
+    syncStageGate()
+    if (view.mode === 'immich' && view.currentId === entry.id) {
+      renderCard()
+      void refresh('background')
+    }
+    schedulePictureRetry()
+  }
+
+  function createImageEntry(id, { version = null, retriedAtFront = false } = {}) {
     const img = node('img')
     img.alt = 'Photo from Immich'
     img.decoding = 'async'
-    const entry = { id, img, status: 'loading', retriedAtFront }
+    const entry = { id, version, img, status: 'loading', retriedAtFront, loadTimer: null, disposed: false }
     img.addEventListener('load', () => {
-      if (!view.active || view.imagePool.get(id) !== entry) return
+      clearTimeout(entry.loadTimer)
+      entry.loadTimer = null
+      if (entry.disposed || !view.active || view.imagePool.get(id) !== entry) return
       entry.status = 'loaded'
-      if (view.unsolicitedGuard?.id === id) startUnsolicitedCountdown(id)
       if (view.mode === 'immich' && view.currentId === id) {
         renderCard()
+      } else {
+        syncStageGate()
       }
-      schedulePictureRetry()
-    })
-    img.addEventListener('error', () => {
-      if (!view.active || view.imagePool.get(id) !== entry) return
-      entry.status = 'error'
-      if (view.unsolicitedGuard?.id === id) startUnsolicitedCountdown(id)
-      if (view.mode === 'immich' && view.currentId === id) {
-        renderCard()
+      if (view.data?.immich && view.data.immich !== 'ok') {
         void refresh('background')
       }
       schedulePictureRetry()
     })
+    img.addEventListener('error', () => {
+      markImageError(entry)
+    })
+    entry.loadTimer = setTimeout(() => {
+      entry.loadTimer = null
+      if (entry.status === 'loading') markImageError(entry)
+    }, REVIEW_PICTURE_LOAD_TIMEOUT_MS)
     img.src = '/api/review/' + id + '/preview'
     view.imagePool.set(id, entry)
     return entry
   }
 
-  function retryPictureById(id, { retriedAtFront = true } = {}) {
+  function retryPictureById(id, { version, retriedAtFront = true } = {}) {
     const existing = view.imagePool.get(id)
+    const nextVersion = version !== undefined
+      ? version
+      : (view.queue.find(item => item.id === id)?.version ?? existing?.version ?? null)
     if (existing) {
       clearImageEntry(existing)
       view.imagePool.delete(id)
     }
-    createImageEntry(id, { retriedAtFront })
+    createImageEntry(id, { version: nextVersion, retriedAtFront })
   }
 
   function retryFailedPictures({ frontOnly = false } = {}) {
@@ -555,10 +904,16 @@ export function reviewScreen({
     for (const item of targets) {
       const existing = view.imagePool.get(item.id)
       if (!existing) {
-        createImageEntry(item.id, { retriedAtFront: item.id === headId })
-      } else if (item.id === headId && existing.status === 'error' && !existing.retriedAtFront) {
-        // A preloaded picture that failed earlier gets retried once when it reaches the front.
-        retryPictureById(item.id, { retriedAtFront: true })
+        createImageEntry(item.id, { version: item.version, retriedAtFront: item.id === headId })
+      } else if (existing.version !== item.version) {
+        retryPictureById(item.id, { version: item.version, retriedAtFront: item.id === headId })
+      } else if (item.id === headId) {
+        if (existing.status === 'error' && !existing.retriedAtFront) {
+          // A preloaded picture that failed earlier gets retried once when it reaches the front.
+          retryPictureById(item.id, { version: item.version, retriedAtFront: true })
+        } else {
+          existing.retriedAtFront = true
+        }
       }
     }
 
@@ -598,31 +953,19 @@ export function reviewScreen({
     return recent.find(r => r.id === id && r.version > minVersion) ?? null
   }
 
-  function reviewSortCompare(a, b) {
-    const aFail = a?.reason ? 1 : 0
-    const bFail = b?.reason ? 1 : 0
-    if (aFail !== bFail) return aFail - bFail
-    const aAdded = typeof a?.added === 'number' ? a.added : 0
-    const bAdded = typeof b?.added === 'number' ? b.added : 0
-    if (aAdded !== bAdded) return bAdded - aAdded
-    const aId = a?.id ?? ''
-    const bId = b?.id ?? ''
-    return aId < bId ? 1 : aId > bId ? -1 : 0
-  }
-
-  function mergeServerQueue(data) {
+  function mergeServerQueue(data, requestedCurrentId = null) {
     const serverNext = Array.isArray(data.next) ? data.next : []
     const serverById = new Map(serverNext.map(item => [item.id, item]))
 
     // Prune decidedVersions for IDs the server no longer returns in next.
     for (const id of [...view.decidedVersions.keys()]) {
-      if (!serverById.has(id) && !view.inFlight.has(id)) {
+      if (!serverById.has(id) && !view.inFlight.has(id) && !view.recoveringDecisions.has(id)) {
         view.decidedVersions.delete(id)
       }
     }
 
     const eligible = serverNext.filter(item => {
-      if (view.inFlight.has(item.id)) return false
+      if (view.inFlight.has(item.id) || view.recoveringDecisions.has(item.id)) return false
       const decidedVer = view.decidedVersions.get(item.id)
       if (decidedVer !== undefined && item.version <= decidedVer) return false
       return true
@@ -632,36 +975,38 @@ export function reviewScreen({
     const pinnedId = view.currentId
     const nextQueue = []
 
-    if (pinnedId && !view.inFlight.has(pinnedId)) {
+    if (pinnedId && !view.inFlight.has(pinnedId) && !view.recoveringDecisions.has(pinnedId)) {
       const updatedPinned = eligible.find(item => item.id === pinnedId)
-      const decidedByUs = decidedByThisDevice(data, pinnedId, previousHead?.version ?? 0)
-      if (updatedPinned) {
+      const askedForPinned = requestedCurrentId === pinnedId && Object.hasOwn(data, 'current')
+      if (askedForPinned) {
+        const cur = data.current
+        if (cur && cur.id === pinnedId && cur.state === 'waiting' && cur.waiting !== false) {
+          nextQueue.push(updatedPinned ?? { ...previousHead, version: cur.version })
+          if (view.currentNotice?.id === pinnedId) {
+            view.currentNotice = null
+          }
+        } else if (previousHead && previousHead.id === pinnedId) {
+          let text = 'This photo isn’t waiting any more'
+          if (cur && (cur.state === 'approving' || cur.state === 'approved')) {
+            text = cur.mine ? 'You already approved this photo' : 'Someone else already chose this one'
+          } else if (cur && cur.state === 'skipped') {
+            text = cur.mine ? 'You already skipped this photo' : 'Someone else already chose this one'
+          }
+          nextQueue.push(previousHead)
+          view.currentNotice = { id: pinnedId, text }
+        }
+      } else if (updatedPinned) {
         nextQueue.push(updatedPinned)
-        if (view.decidedElsewhereId === pinnedId) {
-          view.decidedElsewhereId = null
-          armUnsolicitedGuard(pinnedId)
+        if (view.currentNotice?.id === pinnedId) {
+          view.currentNotice = null
         }
-      } else if (decidedByUs) {
-        // Our own delayed decision landed on the server; advance cleanly without claiming someone else did it.
-        view.decidedElsewhereId = null
       } else if (previousHead && previousHead.id === pinnedId) {
-        const tail = serverNext.at(-1)
-        const pushedPastWindow = Boolean(
-          tail &&
-          (data.waiting ?? 0) > serverNext.length &&
-          reviewSortCompare(previousHead, tail) > 0
-        )
-        if (pushedPastWindow) {
-          // Many newer photos pushed the pinned photo past the top-10 window: keep it active on screen.
-          nextQueue.push(previousHead)
-        } else {
-          // Someone else decided it (or it left Immich): NEVER swap out the photo the person is looking at!
-          nextQueue.push(previousHead)
-          view.decidedElsewhereId = pinnedId
-        }
+        // Snapshot did not ask about the currently pinned photo; keep it and ask on the next poll.
+        nextQueue.push(previousHead)
+        if (!view.currentNotice) view.needsRefresh = true
       }
     } else if (!pinnedId) {
-      view.decidedElsewhereId = null
+      view.currentNotice = null
     }
 
     const placed = new Set(nextQueue.map(item => item.id))
@@ -676,14 +1021,14 @@ export function reviewScreen({
     view.currentId = nextQueue[0]?.id ?? null
   }
 
-  function advanceFromElsewhere() {
-    if (!view.active || !view.decidedElsewhereId) return
-    const goneId = view.decidedElsewhereId
-    view.decidedElsewhereId = null
+  function advanceFromNotice() {
+    if (!view.active || !view.currentNotice) return
+    const goneId = view.currentNotice.id
+    view.currentNotice = null
     view.queue = view.queue.filter(item => item.id !== goneId)
     view.currentId = view.queue[0]?.id ?? null
-    armTapGuard()
     syncPreload()
+    syncStageGate()
     renderAll()
     onWaitingCount?.()
     if (view.queue.length > 0) reviewFocusElement(skipBtn)
@@ -715,7 +1060,10 @@ export function reviewScreen({
   }
 
   function removeSkippedItem(id) {
+    view.skippedFirstPage = view.skippedFirstPage.filter(item => item.id !== id)
+    view.skippedLaterItems = view.skippedLaterItems.filter(item => item.id !== id)
     view.skippedItems = view.skippedItems.filter(item => item.id !== id)
+    view.skippedErrors.delete(id)
     const tile = view.skippedTiles.get(id)
     if (tile) {
       reviewDetach(tile.tile)
@@ -742,11 +1090,10 @@ export function reviewScreen({
       view.decidedSinceSnapshot.delete(entry.item.id)
       view.approvedSinceSnapshot.delete(entry.item.id)
     }
-    view.decidedElsewhereId = null
+    view.currentNotice = null
     const restoredItems = batch.map(entry => entry.item)
     view.queue = [...restoredItems, ...view.queue.filter(item => !batchIds.has(item.id))]
     view.currentId = restoredItems[0].id
-    armUnsolicitedGuard(restoredItems[0].id)
 
     const text = batch.length === 1
       ? batch[0].reason
@@ -758,6 +1105,7 @@ export function reviewScreen({
       forNotSavedVersions: versionMap
     })
     syncPreload()
+    syncStageGate()
     renderAll()
     onWaitingCount?.()
   }
@@ -805,15 +1153,15 @@ export function reviewScreen({
     }
 
     // Clear "wasn't saved" banner once recent shows those photos actually landed.
+    // Never swap out the photo currently on screen here; mergeServerQueue handles it via data.current.
     if (b.forNotSavedVersions) {
       let remaining = 0
       for (const [id, ver] of [...b.forNotSavedVersions.entries()]) {
         if (decidedByThisDevice(data, id, ver)) {
           b.forNotSavedVersions.delete(id)
           view.failedBatch = view.failedBatch.filter(entry => entry.item.id !== id)
-          if (view.queue.some(q => q.id === id)) {
+          if (id !== view.currentId && view.queue.some(q => q.id === id)) {
             view.queue = view.queue.filter(q => q.id !== id)
-            view.currentId = view.queue[0]?.id ?? null
           }
         } else {
           remaining++
@@ -840,7 +1188,7 @@ export function reviewScreen({
     }
   }
 
-  function applyOverviewSnapshot(data) {
+  function applyOverviewSnapshot(data, requestedCurrentId = null) {
     const prevImmich = view.lastImmichStatus
     view.lastImmichStatus = data.immich
     view.loaded = true
@@ -861,7 +1209,7 @@ export function reviewScreen({
     }
     view.recent = nextRecent
 
-    mergeServerQueue(data)
+    mergeServerQueue(data, requestedCurrentId)
     reconcileBannerWithSnapshot(data)
     settleLostDecisions(data)
 
@@ -872,6 +1220,7 @@ export function reviewScreen({
 
     if (view.mode === 'immich') {
       syncPreload()
+      syncStageGate()
       renderAll()
     }
     onWaitingCount?.()
@@ -880,50 +1229,78 @@ export function reviewScreen({
   // --- Lost-reply recovery ---
 
   async function recoverLostDecision(item, action, order) {
-    const startEpoch = view.writeEpoch
     view.recoveringCount += 1
+    view.recoveringDecisions.add(item.id)
     try {
-      const fresh = await api('/api/review')
-      if (!view.active || viewer.role !== 'owner') return
-      // Drop stale re-check if a newer write or snapshot superseded it.
-      if (view.writeEpoch !== startEpoch) return
-      view.writeEpoch += 1
-      const savedByUs = decisionSavedInSnapshot(fresh, item, action)
-      const stillWaiting = Array.isArray(fresh.next) &&
-        fresh.next.some(n => n.id === item.id && n.version === item.version)
-      if (savedByUs) {
-        view.decidedVersions.set(item.id, item.version)
-        applyOverviewSnapshot(fresh)
-        return
-      }
-      applyOverviewSnapshot(fresh)
-      if (stillWaiting) {
-        view.recoveringCount -= 1
+      for (;;) {
+        const startEpoch = view.writeEpoch
+        let fresh
         try {
-          queueFailedRestore(order, item, 'Couldn’t reach Hafa TV, so that choice wasn’t saved. Try again.')
-        } finally {
-          view.recoveringCount += 1
+          fresh = await api('/api/review?current=' + item.id)
+        } catch (recheckError) {
+          if (!view.active) return
+          if (recheckError.message === 'access-denied') {
+            await onAccessLost()
+            return
+          }
+          if (view.writeEpoch !== startEpoch) continue
+          view.offline = true
+          view.lostDecisions.set(item.id, { action, item, order })
+          setBanner({
+            text: 'Couldn’t reach Hafa TV, so that choice may not have been saved. Checking again…',
+            tone: 'error',
+            forLostId: item.id
+          })
+          renderAll()
+          onWaitingCount?.()
+          return
         }
-      } else {
-        setBanner({ text: 'Couldn’t confirm that choice. The list is up to date.', tone: 'info' })
-      }
-    } catch (recheckError) {
-      if (!view.active) return
-      if (recheckError.message === 'access-denied') {
-        await onAccessLost()
+        if (!view.active || viewer.role !== 'owner') return
+        // If another write completed while this re-check was in flight, check again instead of dropping it.
+        if (view.writeEpoch !== startEpoch) continue
+        view.writeEpoch += 1
+        const cur = Object.hasOwn(fresh, 'current') ? fresh.current : undefined
+        const savedByUs = cur !== undefined
+          ? Boolean(
+              cur &&
+              cur.id === item.id &&
+              cur.mine === true &&
+              cur.version > item.version &&
+              (action === 'approve'
+                ? (cur.state === 'approving' || cur.state === 'approved')
+                : cur.state === 'skipped')
+            )
+          : decisionSavedInSnapshot(fresh, item, action)
+        const stillWaiting = cur !== undefined
+          ? Boolean(
+              cur &&
+              cur.id === item.id &&
+              cur.state === 'waiting' &&
+              cur.waiting !== false &&
+              cur.version === item.version
+            )
+          : Array.isArray(fresh.next) && fresh.next.some(n => n.id === item.id && n.version === item.version)
+        if (savedByUs) {
+          view.decidedVersions.set(item.id, item.version)
+          applyOverviewSnapshot(fresh, item.id)
+          return
+        }
+        applyOverviewSnapshot(fresh, item.id)
+        if (stillWaiting) {
+          view.recoveringDecisions.delete(item.id)
+          view.recoveringCount -= 1
+          try {
+            queueFailedRestore(order, item, 'Couldn’t reach Hafa TV, so that choice wasn’t saved. Try again.')
+          } finally {
+            view.recoveringCount += 1
+          }
+        } else {
+          setBanner({ text: 'Couldn’t confirm that choice. The list is up to date.', tone: 'info' })
+        }
         return
       }
-      if (view.writeEpoch !== startEpoch) return
-      view.offline = true
-      view.lostDecisions.set(item.id, { action, item, order })
-      setBanner({
-        text: 'Couldn’t reach Hafa TV, so that choice may not have been saved. Checking again…',
-        tone: 'error',
-        forLostId: item.id
-      })
-      renderAll()
-      onWaitingCount?.()
     } finally {
+      view.recoveringDecisions.delete(item.id)
       view.recoveringCount -= 1
       if (view.active) maybeFlushFailedBatch()
     }
@@ -944,21 +1321,50 @@ export function reviewScreen({
     return 'That photo changed before ' + verb + ' was saved.'
   }
 
-  async function recoverLostBack(item, source, expectedBanner) {
-    const startEpoch = view.writeEpoch
-    try {
-      const fresh = await api('/api/review')
-      if (!view.active || viewer.role !== 'owner') return
-      if (view.writeEpoch !== startEpoch) return
-      view.writeEpoch += 1
-      applyOverviewSnapshot(fresh)
+  function restoreLostFocus(source, wasFocused, removedIndex = 0) {
+    if (!wasFocused) return
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected) return
+    if (source === 'recent') {
+      focusAfterRecentRemoval(Math.max(0, removedIndex))
+    } else if (source === 'skipped') {
+      focusAfterSkippedRemoval(Math.max(0, removedIndex))
+    } else if (source === 'banner') {
+      reviewFocusElement(view.queue.length ? skipBtn : (!emptyCheckBtn.hidden && !stateActions.hidden ? emptyCheckBtn : stateText))
+    }
+  }
 
-      // Claim success ONLY when fresh.next literally contains the photo with a higher version.
-      const confirmedInNext = (Array.isArray(fresh.next) ? fresh.next : [])
-        .some(n => n.id === item.id && n.version > item.version)
-      if (confirmedInNext) {
+  async function recoverLostBack(item, source, expectedBanner, focusInfo = {}) {
+    const verb = source === 'skipped' ? 'Bring back' : 'Undo'
+    for (;;) {
+      const startEpoch = view.writeEpoch
+      let fresh
+      try {
+        fresh = await api('/api/review?current=' + item.id)
+      } catch (recheckError) {
+        if (!view.active) return
+        if (recheckError.message === 'access-denied') {
+          await onAccessLost()
+          return
+        }
+        if (view.writeEpoch !== startEpoch) continue
+        reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.', expectedBanner)
+        return
+      }
+      if (!view.active || viewer.role !== 'owner') return
+      if (view.writeEpoch !== startEpoch) continue
+      view.writeEpoch += 1
+
+      const focusedNow = source === 'recent'
+        ? (view.recentRows.get(item.id)?.li.contains(document.activeElement) ?? false)
+        : source === 'skipped'
+          ? (view.skippedTiles.get(item.id)?.tile.contains(document.activeElement) ?? false)
+          : bannerWrap.contains(document.activeElement)
+      const shouldRestoreFocus = Boolean(focusedNow || (focusInfo.wasFocused && document.activeElement === document.body))
+
+      applyOverviewSnapshot(fresh, item.id)
+
+      const finishConfirmedBack = (message = 'Moved back to From Immich.') => {
         view.decidedVersions.delete(item.id)
-        view.ownSubmittedActions.delete(item.id)
         if (source === 'skipped') {
           removeSkippedItem(item.id)
           view.skippedNotice = ''
@@ -969,26 +1375,103 @@ export function reviewScreen({
         } else if (!expectedBanner || view.banner === expectedBanner) {
           setBanner(null)
         }
-        notify('Moved back to From Immich.')
+        restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
+        notify(message)
+      }
+
+      const recentMatch = (Array.isArray(fresh.recent) ? fresh.recent : []).find(r => r.id === item.id) ?? null
+      const hasCurrent = Object.hasOwn(fresh, 'current')
+
+      if (hasCurrent) {
+        const cur = fresh.current
+        if (!cur) {
+          if (source === 'skipped') {
+            removeSkippedItem(item.id)
+            renderSkipped()
+            notify('This photo is no longer available.')
+          } else {
+            reportBackMessage(item.id, source, 'This photo is no longer available.', expectedBanner)
+          }
+          restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
+          return
+        }
+        if (cur.state === 'waiting') {
+          if (recentMatch && recentMatch.state === 'waiting' && recentMatch.reason) {
+            if (source === 'banner' && (!expectedBanner || view.banner === expectedBanner)) {
+              handleBannerBackConflict(recentMatch, verb)
+            } else {
+              reportBackMessage(item.id, source, backConflictMessage(recentMatch, verb), expectedBanner)
+            }
+            restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
+            return
+          }
+          const msg = cur.version > item.version
+            ? 'Moved back to From Immich.'
+            : 'Already moved back to From Immich.'
+          finishConfirmedBack(msg)
+          return
+        }
+        if (cur.state === item.state && cur.version === item.version) {
+          reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.', expectedBanner)
+          restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
+          return
+        }
+        let msg
+        if (recentMatch) {
+          msg = backConflictMessage(recentMatch, verb)
+        } else if (cur.state === 'approved') {
+          msg = source === 'skipped'
+            ? 'This photo is already in Hafa TV, so it can’t be brought back.'
+            : 'Already added to Hafa TV.'
+        } else if (cur.state === 'gone') {
+          msg = 'No longer in Immich, so it wasn’t added.'
+        } else if (cur.state === 'approving') {
+          msg = cur.mine ? 'Already getting ready for Hafa TV.' : 'Someone else already approved this photo.'
+        } else if (cur.state === 'skipped') {
+          msg = source === 'skipped'
+            ? 'That photo changed before Bring back was saved.'
+            : (cur.mine ? 'Already skipped.' : 'Someone else already skipped this photo.')
+        } else {
+          msg = 'That photo changed before ' + verb + ' was saved.'
+        }
+        if (source === 'banner' && (!expectedBanner || view.banner === expectedBanner)) {
+          if (recentMatch) handleBannerBackConflict(recentMatch, verb)
+          else setBanner({ text: msg, tone: 'info' })
+        } else if (source === 'skipped' && cur.state !== 'skipped') {
+          removeSkippedItem(item.id)
+          renderSkipped()
+          notify(msg)
+        } else {
+          reportBackMessage(item.id, source, msg, expectedBanner)
+        }
+        restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
         return
       }
 
-      const recentMatch = (Array.isArray(fresh.recent) ? fresh.recent : []).find(r => r.id === item.id)
+      // Fallback when server snapshot omits `current`.
+      const confirmedInNext = (Array.isArray(fresh.next) ? fresh.next : [])
+        .some(n => n.id === item.id && n.version > item.version)
+      if (confirmedInNext) {
+        finishConfirmedBack('Moved back to From Immich.')
+        return
+      }
+
       if (recentMatch && recentMatch.state === item.state && recentMatch.version === item.version) {
         const msg = 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.'
         reportBackMessage(item.id, source, msg, expectedBanner)
+        restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
         return
       }
       if (recentMatch && (recentMatch.state === 'approved' || recentMatch.state === 'gone' || recentMatch.state === 'waiting')) {
         if (source === 'banner' && (!expectedBanner || view.banner === expectedBanner)) {
-          handleBannerBackConflict(recentMatch, 'Undo')
+          handleBannerBackConflict(recentMatch, verb)
         } else {
-          reportBackMessage(item.id, source, backConflictMessage(recentMatch, 'Undo'), expectedBanner)
+          reportBackMessage(item.id, source, backConflictMessage(recentMatch, verb), expectedBanner)
         }
+        restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
         return
       }
 
-      // For Skipped, check page 1 before falling back to uncertain message, and NEVER drop the tile.
       if (source === 'skipped') {
         try {
           const skippedFresh = await api('/api/review/skipped')
@@ -1004,40 +1487,67 @@ export function reviewScreen({
         }
       }
 
-      // Cannot confirm undo (e.g. item beyond top 10 waiting, beyond first 60 skipped, or other owner's photo).
       reportBackMessage(item.id, source, 'Couldn’t confirm that. Check Skipped.', expectedBanner)
-    } catch (recheckError) {
-      if (!view.active) return
-      if (recheckError.message === 'access-denied') {
-        await onAccessLost()
-        return
-      }
-      if (view.writeEpoch !== startEpoch) return
-      reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.', expectedBanner)
+      restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
+      return
     }
   }
 
   function reportBackMessage(id, source, msg, expectedBanner) {
     if (source === 'skipped') {
-      view.skippedNotice = msg
-      renderSkipped()
+      if (view.skippedItems.some(s => s.id === id)) {
+        view.skippedErrors.set(id, msg)
+        renderSkipped()
+      } else {
+        notify(msg)
+      }
     } else if (source === 'recent') {
-      view.recentErrors.set(id, msg)
-      renderRecent()
+      if (view.recent.some(r => r.id === id)) {
+        view.recentErrors.set(id, msg)
+        renderRecent()
+      } else {
+        notify(msg)
+      }
     } else if (!expectedBanner || view.banner === expectedBanner) {
       setBanner({ text: msg, tone: 'error' })
+    } else {
+      notify(msg)
     }
   }
 
-  async function recoverLostPhotoMutation(item, action, source, expectedBanner) {
-    const startEpoch = view.writeEpoch
+  async function recoverLostPhotoMutation(item, action, source, expectedBanner, focusInfo = {}) {
     const photo = item.photo ?? item
     const expectedState = action === 'hide' ? 'hidden' : 'shown'
-    try {
-      const fresh = await api('/api/review')
+    for (;;) {
+      const startEpoch = view.writeEpoch
+      let fresh
+      try {
+        fresh = await api('/api/review')
+      } catch (recheckError) {
+        if (!view.active) return
+        if (recheckError.message === 'access-denied') {
+          await onAccessLost()
+          return
+        }
+        if (view.writeEpoch !== startEpoch) continue
+        const msg = 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.'
+        if (source === 'recent') {
+          view.recentErrors.set(item.id, msg)
+          renderRecent()
+        } else if (!expectedBanner || view.banner === expectedBanner) {
+          setBanner({ text: msg, tone: 'error' })
+        } else {
+          notify(msg)
+        }
+        return
+      }
       if (!view.active || viewer.role !== 'owner') return
-      if (view.writeEpoch !== startEpoch) return
+      if (view.writeEpoch !== startEpoch) continue
       view.writeEpoch += 1
+      const focusedNow = source === 'recent'
+        ? (view.recentRows.get(item.id)?.li.contains(document.activeElement) ?? false)
+        : bannerWrap.contains(document.activeElement)
+      const shouldRestoreFocus = Boolean(focusedNow || (focusInfo.wasFocused && document.activeElement === document.body))
       applyOverviewSnapshot(fresh)
       const match = (Array.isArray(fresh.recent) ? fresh.recent : []).find(r => r.photo?.id === photo.id)
       if (match?.photo?.state === expectedState && match.photo.version > photo.version) {
@@ -1047,6 +1557,7 @@ export function reviewScreen({
         } else if (!expectedBanner || view.banner === expectedBanner) {
           setBanner(null)
         }
+        restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
         notify(action === 'hide' ? 'Photo hidden.' : 'Photo restored.')
         onPhotoMutated?.()
       } else if (match?.photo?.state === photo.state && match.photo.version === photo.version) {
@@ -1056,6 +1567,8 @@ export function reviewScreen({
           renderRecent()
         } else if (!expectedBanner || view.banner === expectedBanner) {
           setBanner({ text: msg, tone: 'error' })
+        } else {
+          notify(msg)
         }
       } else {
         const msg = 'Couldn’t confirm that change. The list is up to date.'
@@ -1064,51 +1577,36 @@ export function reviewScreen({
           renderRecent()
         } else if (!expectedBanner || view.banner === expectedBanner) {
           setBanner({ text: msg, tone: 'info' })
+        } else {
+          notify(msg)
         }
+        restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
         onPhotoMutated?.()
       }
-    } catch (recheckError) {
-      if (!view.active) return
-      if (recheckError.message === 'access-denied') {
-        await onAccessLost()
-        return
-      }
-      if (view.writeEpoch !== startEpoch) return
-      const msg = 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.'
-      if (source === 'recent') {
-        view.recentErrors.set(item.id, msg)
-        renderRecent()
-      } else if (!expectedBanner || view.banner === expectedBanner) {
-        setBanner({ text: msg, tone: 'error' })
-      }
+      return
     }
   }
 
   // --- Actions ---
 
   async function decide(action) {
+    syncStageGate()
     const item = view.queue[0]
     if (!view.active || !item || view.inFlight.has(item.id)) return
     if (action === 'approve' ? !canApproveCurrent() : !canSkipCurrent()) return
 
+    if (action === 'approve') view.lastApprovedAt = monotonicNow()
     const order = ++view.tapOrder
     const wasFocusedInCard = stage.contains(document.activeElement) || cardActions.contains(document.activeElement)
 
-    // Optimistic advance: move on immediately and protect the next photo from a double tap.
-    clearUnsolicitedGuard()
-    view.decidedElsewhereId = null
+    // Optimistic advance: move on immediately; syncStageGate enforces dwell time for the next photo.
+    view.currentNotice = null
     view.queue = view.queue.slice(1)
     view.currentId = view.queue[0]?.id ?? null
     view.inFlight.set(item.id, { action, item, order })
-    let sentSet = view.ownSubmittedActions.get(item.id)
-    if (!sentSet) {
-      sentSet = new Set()
-      view.ownSubmittedActions.set(item.id, sentSet)
-    }
-    sentSet.add(action + ':' + item.version)
     view.banner = null
-    armTapGuard()
     syncPreload()
+    syncStageGate()
     renderAll()
     onWaitingCount?.()
 
@@ -1165,16 +1663,6 @@ export function reviewScreen({
     }
   }
 
-  function isOwnRecentChoice(item, current) {
-    const match = view.recent.find(r => r.id === item.id)
-    if (match && (match.state === current.state || match.version >= current.version)) return true
-    const sentSet = view.ownSubmittedActions.get(item.id)
-    if (!sentSet) return false
-    if (sentSet.has('approve:' + item.version) && (current.state === 'approving' || current.state === 'approved')) return true
-    if (sentSet.has('skip:' + item.version) && current.state === 'skipped') return true
-    return false
-  }
-
   function handleDecisionConflict(item, action, current) {
     if (!current) {
       setBanner({ text: 'That photo changed before your choice was saved.', tone: 'info' })
@@ -1203,7 +1691,7 @@ export function reviewScreen({
       return
     }
 
-    const actor = isOwnRecentChoice(item, current) ? 'You' : 'Someone'
+    const actor = current.mine === true ? 'You' : 'Someone'
     const bannerMeta = {
       forId: current.id,
       forState: current.state,
@@ -1316,7 +1804,6 @@ export function reviewScreen({
       if (!view.active) return
       view.writeEpoch += 1
       view.decidedVersions.delete(item.id)
-      view.ownSubmittedActions.delete(item.id)
       replaceRecentItem(updated)
       if (view.banner === activeBanner) setBanner(null)
       if (wasFocused) reviewFocusElement(view.queue.length ? skipBtn : emptyCheckBtn)
@@ -1329,21 +1816,24 @@ export function reviewScreen({
         return
       }
       if (error.status === undefined) {
-        await recoverLostBack(item, 'banner', activeBanner)
+        await recoverLostBack(item, 'banner', activeBanner, { wasFocused })
         return
       }
       if (error.status === 409) {
         view.writeEpoch += 1
         if (view.banner === activeBanner) handleBannerBackConflict(error.current, label)
-        else if (error.current) replaceRecentItem(error.current)
+        else {
+          if (error.current) replaceRecentItem(error.current)
+          notify(backConflictMessage(error.current, label))
+        }
         requestPostWriteRefresh()
         return
       }
+      const errText = reviewWriteErrorText(error, 'Couldn’t undo that choice. Try again.')
       if (view.banner === activeBanner) {
-        setBanner({
-          text: reviewWriteErrorText(error, 'Couldn’t undo that choice. Try again.'),
-          tone: 'error'
-        })
+        setBanner({ text: errText, tone: 'error' })
+      } else {
+        notify(errText)
       }
     }
   }
@@ -1370,25 +1860,25 @@ export function reviewScreen({
         return
       }
       if (error.status === undefined) {
-        await recoverLostPhotoMutation({ photo }, 'hide', 'banner', activeBanner)
+        await recoverLostPhotoMutation({ photo }, 'hide', 'banner', activeBanner, { wasFocused })
         return
       }
       if (error.status === 409) {
+        const msg = error.current?.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.'
         if (view.banner === activeBanner) {
-          setBanner({
-            text: error.current?.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.',
-            tone: 'info'
-          })
+          setBanner({ text: msg, tone: 'info' })
+        } else {
+          notify(msg)
         }
         onPhotoMutated?.()
         requestPostWriteRefresh()
         return
       }
+      const errText = reviewWriteErrorText(error, 'Couldn’t hide this photo. Try again.')
       if (view.banner === activeBanner) {
-        setBanner({
-          text: reviewWriteErrorText(error, 'Couldn’t hide this photo. Try again.'),
-          tone: 'error'
-        })
+        setBanner({ text: errText, tone: 'error' })
+      } else {
+        notify(errText)
       }
     }
   }
@@ -1417,7 +1907,6 @@ export function reviewScreen({
       if (!view.active) return
       view.writeEpoch += 1
       view.decidedVersions.delete(item.id)
-      view.ownSubmittedActions.delete(item.id)
       replaceRecentItem(updated)
       removeSkippedItem(item.id)
       notify('Moved back to From Immich.')
@@ -1431,7 +1920,7 @@ export function reviewScreen({
         return
       }
       if (error.status === undefined) {
-        await recoverLostBack(item, 'recent')
+        await recoverLostBack(item, 'recent', null, { wasFocused, removedIndex: Math.max(0, rowIndex) })
         return
       }
       if (error.status === 409) {
@@ -1439,6 +1928,7 @@ export function reviewScreen({
         if (error.current) replaceRecentItem(error.current)
         view.recentErrors.set(item.id, backConflictMessage(error.current, 'Undo'))
         renderAll()
+        restoreLostFocus('recent', wasFocused, Math.max(0, rowIndex))
         requestPostWriteRefresh()
         return
       }
@@ -1453,6 +1943,8 @@ export function reviewScreen({
   async function mutateRecentPhoto(item, action) {
     const photo = item.photo
     if (!view.active || !photo || view.busyRecent.has(item.id)) return
+    const rowIndex = view.recent.findIndex(r => r.id === item.id)
+    const wasFocused = view.recentRows.get(item.id)?.li.contains(document.activeElement) ?? false
     view.busyRecent.add(item.id)
     view.recentErrors.delete(item.id)
     renderRecent()
@@ -1472,7 +1964,7 @@ export function reviewScreen({
         return
       }
       if (error.status === undefined) {
-        await recoverLostPhotoMutation(item, action, 'recent')
+        await recoverLostPhotoMutation(item, action, 'recent', null, { wasFocused, removedIndex: Math.max(0, rowIndex) })
         return
       }
       if (error.status === 409 && error.current) {
@@ -1520,6 +2012,7 @@ export function reviewScreen({
     const tileIndex = view.skippedItems.findIndex(s => s.id === item.id)
     const wasFocused = view.skippedTiles.get(item.id)?.tile.contains(document.activeElement) ?? false
     view.busySkipped.add(item.id)
+    view.skippedErrors.delete(item.id)
     view.skippedNotice = ''
     renderSkipped()
     try {
@@ -1527,7 +2020,6 @@ export function reviewScreen({
       if (!view.active) return
       view.writeEpoch += 1
       view.decidedVersions.delete(item.id)
-      view.ownSubmittedActions.delete(item.id)
       removeSkippedItem(item.id)
       notify('Moved back to From Immich.')
       renderSkipped()
@@ -1541,21 +2033,23 @@ export function reviewScreen({
         return
       }
       if (error.status === undefined) {
-        await recoverLostBack(item, 'skipped')
+        await recoverLostBack(item, 'skipped', null, { wasFocused, removedIndex: Math.max(0, tileIndex) })
         return
       }
       if (error.status === 409) {
         view.writeEpoch += 1
+        let msg
         if (error.current?.state === 'waiting') {
           removeSkippedItem(item.id)
-          view.skippedNotice = 'Already moved back to From Immich.'
+          msg = 'Already moved back to From Immich.'
         } else if (error.current?.state === 'skipped') {
           removeSkippedItem(item.id)
-          view.skippedNotice = 'This photo is already in Hafa TV, so it can’t be brought back.'
+          msg = 'This photo is already in Hafa TV, so it can’t be brought back.'
         } else {
           removeSkippedItem(item.id)
-          view.skippedNotice = 'This photo already changed.'
+          msg = 'This photo already changed.'
         }
+        notify(msg)
         renderSkipped()
         if (wasFocused) focusAfterSkippedRemoval(Math.max(0, tileIndex))
         onWaitingCount?.()
@@ -1564,13 +2058,13 @@ export function reviewScreen({
       }
       if (error.message === 'not-found') {
         removeSkippedItem(item.id)
-        view.skippedNotice = 'This photo is no longer available.'
+        notify('This photo is no longer available.')
         renderSkipped()
         if (wasFocused) focusAfterSkippedRemoval(Math.max(0, tileIndex))
         onWaitingCount?.()
         return
       }
-      view.skippedNotice = reviewWriteErrorText(error, 'Couldn’t bring this photo back. Try again.')
+      view.skippedErrors.set(item.id, reviewWriteErrorText(error, 'Couldn’t bring this photo back. Try again.'))
       renderSkipped()
     } finally {
       view.busySkipped.delete(item.id)
@@ -1720,13 +2214,16 @@ export function reviewScreen({
 
   function renderCardControls() {
     const item = view.queue[0]
-    if (!item) {
+    const blocked = !item || view.currentNotice?.id === item.id || !view.stageInView
+    if (blocked) {
       reviewSetAriaDisabled(approveBtn, true)
       reviewSetAriaDisabled(skipBtn, true)
       return
     }
-    reviewSetAriaDisabled(approveBtn, !canApproveCurrent())
-    reviewSetAriaDisabled(skipBtn, !canSkipCurrent())
+    const entry = view.imagePool.get(item.id)
+    // Keep button look steady during the 400 ms / 700 ms dwell when in view; dim Approve while picture isn't loaded.
+    reviewSetAriaDisabled(skipBtn, false)
+    reviewSetAriaDisabled(approveBtn, entry?.status !== 'loaded' || entry.version !== item.version)
   }
 
   function renderCard() {
@@ -1737,25 +2234,27 @@ export function reviewScreen({
     captionLine.hidden = !hasCard
     cardActions.hidden = !hasCard
     if (!hasCard) {
+      syncStageGate()
       renderCardControls()
       return
     }
 
     const entry = view.imagePool.get(item.id)
     const status = entry?.status ?? 'loading'
-    const decidedElsewhere = view.decidedElsewhereId === item.id
+    const activeNotice = view.currentNotice?.id === item.id ? view.currentNotice : null
 
-    if (decidedElsewhere) {
+    if (activeNotice) {
       if (entry && entry.status !== 'error' && stageSlot.firstChild !== entry.img) {
         reviewDetach(entry.img)
         stageSlot.replaceChildren(entry.img)
       }
       stageOverlay.hidden = false
       stageOverlay.classList.toggle('review-stage-overlay-scrim', true)
-      if (stageOverlay.dataset.state !== 'elsewhere:' + item.id) {
-        stageOverlay.dataset.state = 'elsewhere:' + item.id
-        const msg = node('p', 'Someone else already chose this one')
-        const nextBtn = button('Next photo', () => advanceFromElsewhere(), 'primary')
+      const noticeSig = 'notice:' + item.id + ':' + activeNotice.text
+      if (stageOverlay.dataset.state !== noticeSig) {
+        stageOverlay.dataset.state = noticeSig
+        const msg = node('p', activeNotice.text)
+        const nextBtn = button('Next photo', () => advanceFromNotice(), 'primary')
         nextBtn.dataset.control = 'review-next-photo'
         stageOverlay.replaceChildren(msg, nextBtn)
       }
@@ -1793,7 +2292,7 @@ export function reviewScreen({
       delete stageOverlay.dataset.state
     }
 
-    if (item.reason && !decidedElsewhere) {
+    if (item.reason && !activeNotice) {
       stageReason.hidden = false
       stageReason.textContent = reviewFailureText(item.reason)
     } else {
@@ -1803,6 +2302,7 @@ export function reviewScreen({
 
     const nextCaption = reviewFormatCaption(item, now())
     if (captionLine.textContent !== nextCaption) captionLine.textContent = nextCaption
+    syncStageGate()
     renderCardControls()
   }
 
@@ -2037,7 +2537,10 @@ export function reviewScreen({
         img.loading = 'lazy'
         img.decoding = 'async'
         const actionSlot = node('div', '', 'actions photo-actions')
-        entry = { tile, frame, thumbFailed: false, actionSlot, actionKey: '' }
+        const errEl = node('p', '', 'inline-error review-skipped-error')
+        errEl.setAttribute('role', 'status')
+        errEl.hidden = true
+        entry = { tile, frame, thumbFailed: false, actionSlot, actionKey: '', errEl }
         img.addEventListener('error', () => {
           if (frame.firstChild === img) {
             entry.thumbFailed = true
@@ -2046,7 +2549,7 @@ export function reviewScreen({
         })
         img.src = '/api/review/' + item.id + '/thumb'
         frame.append(img)
-        tile.append(frame, actionSlot)
+        tile.append(frame, actionSlot, errEl)
         view.skippedTiles.set(item.id, entry)
       }
       const busy = view.busySkipped.has(item.id)
@@ -2067,6 +2570,9 @@ export function reviewScreen({
           control.setAttribute('aria-disabled', String(busy))
         }
       }
+      const tileError = view.skippedErrors.get(item.id) ?? ''
+      if (entry.errEl.textContent !== tileError) entry.errEl.textContent = tileError
+      entry.errEl.hidden = !tileError
       ordered.push(entry.tile)
     }
 
@@ -2120,14 +2626,16 @@ export function reviewScreen({
       renderAll()
     }
     try {
-      const data = await api('/api/review')
+      const requestedCurrentId = view.currentId
+      const path = requestedCurrentId ? '/api/review?current=' + requestedCurrentId : '/api/review'
+      const data = await api(path)
       if (!view.active || viewer.role !== 'owner') return
       if (startEpoch !== view.writeEpoch) {
         // A write completed while this read was in flight; discard stale snapshot and re-read once.
         view.needsRefresh = true
         return
       }
-      applyOverviewSnapshot(data)
+      applyOverviewSnapshot(data, requestedCurrentId)
     } catch (error) {
       if (!view.active || viewer.role !== 'owner') return
       if (error.message === 'access-denied') {
@@ -2180,21 +2688,52 @@ export function reviewScreen({
         const seen = new Set(view.skippedItems.map(item => item.id))
         for (const item of incoming) {
           if (!seen.has(item.id)) {
-            view.skippedItems.push(item)
+            view.skippedLaterItems.push(item)
             seen.add(item.id)
           }
         }
+        view.skippedItems = [...view.skippedFirstPage, ...view.skippedLaterItems]
         view.skippedNext = result.next ?? null
       } else if (mode === 'head' && view.skippedLoaded) {
-        // Keep all pages already opened with Show more, while prepending any newly skipped items.
-        const incomingById = new Map(incoming.map(item => [item.id, item]))
-        const existingIds = new Set(view.skippedItems.map(item => item.id))
-        const newlySkipped = incoming.filter(item => !existingIds.has(item.id))
-        const kept = view.skippedItems.map(item => incomingById.get(item.id) ?? item)
-        view.skippedItems = [...newlySkipped, ...kept]
+        // Drop first-page tiles the server no longer returns while preserving later pages and any items pushed off page 1.
+        const incomingIds = new Set(incoming.map(item => item.id))
+        const oldFirstIds = new Set(view.skippedFirstPage.map(item => item.id))
+        const laterIds = new Set(view.skippedLaterItems.map(item => item.id))
+        const newCount = incoming.filter(item => !oldFirstIds.has(item.id) && !laterIds.has(item.id)).length
+        let pushedOff = []
+        if (result.next && newCount > 0) {
+          let lastSurvivingIdx = -1
+          for (let i = view.skippedFirstPage.length - 1; i >= 0; i--) {
+            if (incomingIds.has(view.skippedFirstPage[i].id)) {
+              lastSurvivingIdx = i
+              break
+            }
+          }
+          const trailing = lastSurvivingIdx === -1
+            ? view.skippedFirstPage
+            : view.skippedFirstPage.slice(lastSurvivingIdx + 1)
+          pushedOff = trailing.slice(0, newCount)
+        }
+        view.skippedFirstPage = incoming
+        const nextLater = []
+        const seenLater = new Set(incomingIds)
+        for (const item of [...pushedOff, ...view.skippedLaterItems]) {
+          if (!seenLater.has(item.id)) {
+            nextLater.push(item)
+            seenLater.add(item.id)
+          }
+        }
+        view.skippedLaterItems = nextLater
+        view.skippedItems = [...view.skippedFirstPage, ...view.skippedLaterItems]
+        if (view.skippedLaterItems.length === 0) {
+          view.skippedNext = result.next ?? null
+        }
       } else {
+        view.skippedFirstPage = incoming
+        view.skippedLaterItems = []
         view.skippedItems = incoming
         view.skippedNext = result.next ?? null
+        view.skippedErrors.clear()
       }
       view.skippedLoaded = true
       view.skippedError = ''
@@ -2228,13 +2767,14 @@ export function reviewScreen({
     if (nextMode === 'immich') {
       skippedWrapper.hidden = true
       syncPreload()
+      syncStageGate()
       if (prev !== 'immich') retryFailedThumbs()
       renderAll()
       if (!view.loaded && !view.refreshing) void refresh('initial')
     } else if (nextMode === 'skipped') {
       clearImagePool()
-      clearTapGuard()
-      clearUnsolicitedGuard()
+      clearStageGate()
+      disconnectStageObserver()
       if (prev !== 'skipped') retryFailedThumbs()
       renderSkipped()
       if (prev !== 'skipped') {
@@ -2242,8 +2782,8 @@ export function reviewScreen({
       }
     } else {
       clearImagePool()
-      clearTapGuard()
-      clearUnsolicitedGuard()
+      clearStageGate()
+      disconnectStageObserver()
       skippedWrapper.hidden = true
     }
   }
@@ -2255,7 +2795,9 @@ export function reviewScreen({
       view.timer = null
       clearTimeout(view.retryTimer)
       view.retryTimer = null
+      clearStageGate()
     } else {
+      syncStageGate()
       void refresh('background')
       schedulePictureRetry()
     }
@@ -2276,8 +2818,8 @@ export function reviewScreen({
     view.timer = null
     clearTimeout(view.retryTimer)
     view.retryTimer = null
-    clearTapGuard()
-    clearUnsolicitedGuard()
+    clearStageGate()
+    disconnectStageObserver()
     clearImagePool()
     for (const row of view.recentRows.values()) reviewDetach(row.li)
     view.recentRows.clear()

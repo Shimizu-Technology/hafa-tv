@@ -4,6 +4,14 @@ import HafaTVOperator
 import HafaTVPairing
 import HafaTVOperatorPairing
 
+/// Decoded representation of `phoneActions` in settings so an invalid shape
+/// (anything other than an array of strings) never stops the service.
+enum PhoneActionsSetting: Equatable, Sendable, PrivateValue {
+    case absent
+    case list([String])
+    case invalid
+}
+
 struct Settings: Decodable, PrivateValue {
     let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir: String
 
@@ -14,6 +22,36 @@ struct Settings: Decodable, PrivateValue {
     let publishedOwner: String?
     let sharedGroup: String?
     let statusDir: String?
+    let phoneActions: PhoneActionsSetting
+
+    private enum CodingKeys: String, CodingKey {
+        case hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir
+        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostname = try c.decode(String.self, forKey: .hostname)
+        localAddress = try c.decode(String.self, forKey: .localAddress)
+        certificate = try c.decode(String.self, forKey: .certificate)
+        key = try c.decode(String.self, forKey: .key)
+        jellyfinServer = try c.decode(String.self, forKey: .jellyfinServer)
+        reviewFile = try c.decode(String.self, forKey: .reviewFile)
+        stateDir = try c.decode(String.self, forKey: .stateDir)
+        photosDir = try c.decodeIfPresent(String.self, forKey: .photosDir)
+        iconsDir = try c.decodeIfPresent(String.self, forKey: .iconsDir)
+        publishedDir = try c.decodeIfPresent(String.self, forKey: .publishedDir)
+        publishedOwner = try c.decodeIfPresent(String.self, forKey: .publishedOwner)
+        sharedGroup = try c.decodeIfPresent(String.self, forKey: .sharedGroup)
+        statusDir = try c.decodeIfPresent(String.self, forKey: .statusDir)
+        if !c.contains(.phoneActions) || (try? c.decodeNil(forKey: .phoneActions)) == true {
+            phoneActions = .absent
+        } else if let words = try? c.decode([String].self, forKey: .phoneActions) {
+            phoneActions = .list(words)
+        } else {
+            phoneActions = .invalid
+        }
+    }
 
     static func load(file: URL) throws -> Settings {
         let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
@@ -32,6 +70,8 @@ struct Configuration: Sendable, PrivateValue {
     let assets: URL
     let publishedUID: uid_t?
     let sharedGID: gid_t?
+    let phoneActions: [PhoneAction]
+    let phoneActionsIgnored: Bool
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -100,6 +140,32 @@ struct Configuration: Sendable, PrivateValue {
             publishedUID = nil
             sharedGID = nil
         }
+        switch values.phoneActions {
+        case .absent:
+            phoneActions = []
+            phoneActionsIgnored = false
+        case .invalid:
+            phoneActions = []
+            phoneActionsIgnored = true
+        case .list(let rawList):
+            var parsedActions: [PhoneAction] = []
+            var seenActions: Set<PhoneAction> = []
+            var invalidEntry = false
+            for raw in rawList {
+                guard let action = PhoneAction(rawValue: raw), seenActions.insert(action).inserted else {
+                    invalidEntry = true
+                    break
+                }
+                parsedActions.append(action)
+            }
+            if invalidEntry {
+                phoneActions = []
+                phoneActionsIgnored = true
+            } else {
+                phoneActions = parsedActions
+                phoneActionsIgnored = false
+            }
+        }
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
@@ -166,12 +232,50 @@ struct Configuration: Sendable, PrivateValue {
         _ = fsync(dfd)
     }
 
+    func makeTurnGate(
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        wallNow: @escaping @Sendable () -> Date = { Date() },
+        schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
+        save: TurnSaveFunction? = nil
+    ) -> TurnGate {
+        let directory = state
+        let persist: TurnSaveFunction = save ?? { request in
+            try directory.save(data: request.payload, to: "Turn.json", replaceUnsafe: true)
+        }
+        return TurnGate(
+            load: { try directory.data("Turn.json", limit: 65536) },
+            now: now,
+            wallNow: wallNow,
+            schedule: schedule,
+            save: persist
+        )
+    }
+
+    var controlSocketConfig: ControlSocketConfig? {
+        guard let statusDir = settings.statusDir, let allowedUID = publishedUID, let sharedGID else {
+            return nil
+        }
+        return ControlSocketConfig(statusDir: statusDir, allowedUID: allowedUID, sharedGID: sharedGID)
+    }
+
     func pause(_ minutes: Int) throws {
-        try state.save(Date().addingTimeInterval(Double(minutes) * 60), to: "Pause.json")
+        try setPause(Date().addingTimeInterval(Double(minutes) * 60))
+    }
+
+    func setPause(_ until: Date) throws {
+        try state.save(until, to: "Pause.json")
+    }
+
+    func clearPause() throws {
+        try state.remove("Pause.json")
+    }
+
+    func pauseUntil() throws -> Date? {
+        try state.load("Pause.json", as: Date.self)
     }
 
     func paused(at now: Date = Date()) throws -> Bool {
-        try (state.load("Pause.json", as: Date.self) ?? .distantPast) > now
+        try (pauseUntil() ?? .distantPast) > now
     }
 }
 
@@ -235,7 +339,7 @@ extension Configuration {
         log("Paired.")
     }
 
-    func connect(daemon: Bool) async throws -> Connection {
+    func connect(daemon: Bool, gate: TurnGate? = nil) async throws -> Connection {
         guard try store.paired else { throw PairingFailure.forgetRequired }
         let (location, candidate) = try await find()
         _ = try state.data("Apps.json")
@@ -249,15 +353,18 @@ extension Configuration {
         }
         let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: base.firmware,
             runtime: base.runtime, mappings: base.mappings, recordedHome: home)
-        let coordinator = store.coordinator(launcher: launcher, registry: registry)
+        let coordinator = store.coordinator(launcher: launcher, registry: registry, gate: gate)
         do {
             try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
+            let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
+            let phoneReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
-                              home: home, coordinator: coordinator, reader: reader)
+                              home: home, coordinator: coordinator, reader: reader,
+                              tileReader: tileReader, phoneReader: phoneReader)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -274,10 +381,32 @@ struct Connection: Sendable {
     let home: VizioAppIdentifier?
     let coordinator: PairingCoordinator
     let reader: PanelReader
+    let tileReader: PanelReader?
+    let phoneReader: PanelReader?
     var target: Target { context.registry.target }
+
+    init(
+        location: Location,
+        context: FavoriteAppsContext,
+        home: VizioAppIdentifier?,
+        coordinator: PairingCoordinator,
+        reader: PanelReader,
+        tileReader: PanelReader? = nil,
+        phoneReader: PanelReader? = nil
+    ) {
+        self.location = location
+        self.context = context
+        self.home = home
+        self.coordinator = coordinator
+        self.reader = reader
+        self.tileReader = tileReader
+        self.phoneReader = phoneReader
+    }
 
     func close() async {
         await reader.close()
+        if let tileReader { await tileReader.close() }
+        if let phoneReader { await phoneReader.close() }
         await coordinator.stop()
     }
 

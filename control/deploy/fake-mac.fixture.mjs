@@ -596,7 +596,7 @@ export class FakeMac {
     const dir = join(this.shared, 'published')
     if (!existsSync(join(dir, 'photos'))) mkdirSync(join(dir, 'photos'))
     chmodSync(join(dir, 'photos'), 0o750)
-    const shown = [...this.library].filter(([, state]) => state === 'shown').map(([hash]) => hash).slice(0, 150)
+    const shown = [...this.library].filter(([, state]) => state === 'shown').map(([hash]) => hash).slice(0, 5000)
     for (const hash of shown) {
       const file = join(dir, 'photos', hash.slice(0, 32) + '.jpg')
       if (!existsSync(file)) this.write(file, this.bytes.get(hash), 0o640)
