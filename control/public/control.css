@@ -97,7 +97,7 @@ main:has(.photo-message) { padding-bottom: calc(72px + env(safe-area-inset-botto
 }
 .photo-recovery { justify-items: start; }
 .photo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(10px, 2vw, 18px); }
-.photo-grid > .panel { grid-column: 1 / -1; justify-items: start; }
+.photo-grid > .panel { grid-column: 1 / -1; justify-items: start; margin-top: 14px; }
 .photo-tile { min-width: 0; }
 .photo-tile[aria-hidden="true"] { visibility: hidden; }
 .photo-tile[aria-hidden="true"]::before { content: ''; display: block; aspect-ratio: 1; }

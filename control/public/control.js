@@ -444,10 +444,9 @@ function describePhoto(photo, number) {
 function photoActions(view, photo, description, full) {
   const actions = node('div', '', 'actions photo-actions')
   if (viewer.role !== 'owner') return actions
-  const changed = view.changes.get(photo.id)
   const pending = view.pending.get(photo.id)
   const moved = photo.state !== view.filter
-  const undo = changed?.undo
+  const undo = view.changes.has(photo.id)
   const action = photo.state === 'hidden' ? 'restore' : 'hide'
   if (pending && pending !== 'delete') {
     const busy = rowButton('change:' + photo.id, pending === 'hide' ? 'Hiding…' : 'Restoring…',
@@ -507,15 +506,6 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
   }
   const epoch = view.epoch
   const selected = photoFragment()
-  if (undo) {
-    const change = view.changes.get(photo.id)
-    if (!change?.undo || performance.now() >= change.until) {
-      if (change) change.undo = false
-      renderPhotos(view)
-      photoMessage(view, 'Undo expired. You can still change this photo from its list.')
-      return
-    }
-  }
   view.pending.set(photo.id, action)
   if (confirm) {
     confirm.textContent = 'Deleting…'
@@ -533,15 +523,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     closeOrigin()
     updatePhoto(view, result)
     view.changes.delete(photo.id)
-    if (!undo && action !== 'delete' && view.epoch === epoch) {
-      const change = { version: result.version, undo: true, until: performance.now() + 10_000 }
-      view.changes.set(photo.id, change)
-      setTimeout(() => {
-        if (view !== photosView || view.changes.get(photo.id) !== change) return
-        change.undo = false
-        renderPhotos(view)
-      }, 10_000)
-    }
+    if (!undo && action !== 'delete' && view.epoch === epoch) view.changes.set(photo.id, result.version)
   } catch (error) {
     if (view !== photosView || viewer.role !== 'owner') return
     closeOrigin()
@@ -586,7 +568,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
 
 function renderPhotoActions(view, parent, photo, description, full) {
   const key = JSON.stringify([photo.id, photo.state, photo.fileMissing, viewer.role, view.pending.get(photo.id),
-    view.changes.get(photo.id)?.undo, view.filter, description])
+    view.changes.has(photo.id), view.filter, description])
   if (parent.dataset.actions === key) return
   parent.dataset.actions = key
   const active = parent.contains(document.activeElement) && document.activeElement.dataset.control
@@ -737,8 +719,8 @@ async function refreshPhotos(view, mode = 'background') {
       photoMessage(view, '')
     } else if (mode === 'manual') resetPhotoGrid(view)
     view.data = data
-    for (const [id, change] of view.changes) {
-      if (findPhoto(view, id)?.version !== change.version) view.changes.delete(id)
+    for (const [id, version] of view.changes) {
+      if (findPhoto(view, id)?.version !== version) view.changes.delete(id)
     }
     view.offline = false
     if (view.message?.checking) photoMessage(view, 'The change couldn’t be confirmed. The list is up to date.')
