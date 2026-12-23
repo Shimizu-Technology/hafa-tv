@@ -15,12 +15,17 @@ package struct PrivateDirectory: Sendable, PrivateValue {
         try withFolder { _ in }
     }
 
-    private func check(_ fd: Int32, folder: Bool) throws {
+    enum Handle { case folder, file, snapshot }
+
+    func check(_ fd: Int32, as handle: Handle) throws {
+        let folder = handle == .folder
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_uid == owner,
               (info.st_mode & S_IFMT) == (folder ? S_IFDIR : S_IFREG),
               (info.st_mode & 0o7777) == (folder ? 0o700 : 0o600),
-              folder || info.st_nlink == 1 else { throw failure }
+              // A concurrent rename or unlink can detach an open read-only
+              // snapshot. Locks, writes and mutation checks need a live name.
+              folder || info.st_nlink == 1 || (handle == .snapshot && info.st_nlink == 0) else { throw failure }
         guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
             if errno == ENOENT { return }
             throw failure
@@ -34,22 +39,22 @@ package struct PrivateDirectory: Sendable, PrivateValue {
         let fd = open(url.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw failure }
         defer { close(fd) }
-        try check(fd, folder: true)
+        try check(fd, as: .folder)
         return try operation(fd)
     }
 
-    private func existing(_ dir: Int32, _ name: String) throws -> Int32? {
+    private func existing(_ dir: Int32, _ name: String, as handle: Handle = .file) throws -> Int32? {
         guard !name.isEmpty, !name.contains("/"), !name.utf8.contains(0), name != ".", name != ".." else { throw failure }
         let fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 && errno == ENOENT { return nil }
         guard fd >= 0 else { throw failure }
-        do { try check(fd, folder: false) } catch { close(fd); throw error }
+        do { try check(fd, as: handle) } catch { close(fd); throw error }
         return fd
     }
 
     package func data(_ name: String, limit: Int = 16384) throws -> Data? {
         try withFolder { dir in
-            guard let fd = try existing(dir, name) else { return nil }
+            guard let fd = try existing(dir, name, as: .snapshot) else { return nil }
             defer { close(fd) }
             var bytes = Data()
             var buffer = [UInt8](repeating: 0, count: 4096)
@@ -74,9 +79,12 @@ package struct PrivateDirectory: Sendable, PrivateValue {
             let fd = openat(dir, tmp, O_EXCL | O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
             guard fd >= 0 else { throw failure }
             defer { close(fd); unlinkat(dir, tmp, 0) }
-            try check(fd, folder: false)
+            try check(fd, as: .file)
             try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: bytes)
-            guard fsync(fd) == 0, renameatx_np(dir, tmp, dir, name, insert ? UInt32(RENAME_EXCL) : 0) == 0 else {
+            // Flush the contents before publishing, then persist the name change.
+            guard fcntl(fd, F_FULLFSYNC) == 0,
+                  renameatx_np(dir, tmp, dir, name, insert ? UInt32(RENAME_EXCL) : 0) == 0,
+                  fsync(dir) == 0 else {
                 throw failure
             }
         }
@@ -86,7 +94,7 @@ package struct PrivateDirectory: Sendable, PrivateValue {
         try withFolder { dir in
             guard let fd = try existing(dir, name) else { return }
             close(fd)
-            guard unlinkat(dir, name, 0) == 0 else { throw failure }
+            guard unlinkat(dir, name, 0) == 0, fsync(dir) == 0 else { throw failure }
         }
     }
 
@@ -98,11 +106,11 @@ package struct PrivateDirectory: Sendable, PrivateValue {
             let logs = openat(parent, "logs", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard logs >= 0 else { throw failure }
             defer { close(logs) }
-            try check(logs, folder: true)
+            try check(logs, as: .folder)
             let fd = openat(logs, "service.log", O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw failure }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try check(fd, folder: false)
+            try check(fd, as: .file)
             return handle
         }
     }
@@ -113,7 +121,7 @@ package struct PrivateDirectory: Sendable, PrivateValue {
             let fd = openat(dir, "owner.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
             guard fd >= 0 else { throw failure }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try check(fd, folder: false)
+            try check(fd, as: .file)
             guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PairingFailure.busy }
             return handle
         }

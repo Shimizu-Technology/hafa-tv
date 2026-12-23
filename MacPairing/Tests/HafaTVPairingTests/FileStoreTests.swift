@@ -145,3 +145,29 @@ private let badStatus = #"{"STATUS":{"RESULT":"FAILED"}}"#
     await #expect(throws: PairingFailure.pairingRejected) { try await reader.poll() }
     #expect(denials.withLock { $0 } == 1)
 }
+
+@Test func pauseSnapshotSurvivesReplacementAndRemovalButStillRejectsHardLinks() throws {
+    let url = try scratch()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let dir = try PrivateDirectory(url.path)
+    let pause = url.appendingPathComponent("Pause.json")
+    try dir.save(1, to: "Pause.json")
+    for value in 1...2 {
+        // Force the exact gap between openat and fstat without a timing race.
+        let snapshot = try FileHandle(forReadingFrom: pause)
+        defer { try? snapshot.close() }
+        if value == 1 { try dir.save(2, to: "Pause.json") }
+        else { try dir.remove("Pause.json") }
+        let fd = snapshot.fileDescriptor
+        #expect(throws: PairingFailure.storageUnavailable) { try dir.check(fd, as: .file) }
+        try dir.check(fd, as: .snapshot)
+        #expect(try snapshot.readToEnd() == Data(String(value).utf8))
+        #expect(try dir.load("Pause.json", as: Int.self) == (value == 1 ? 2 : nil))
+    }
+
+    try dir.save(3, to: "Pause.json")
+    try FileManager.default.linkItem(at: pause, to: url.appendingPathComponent("alias"))
+    #expect(throws: PairingFailure.storageUnavailable) { try dir.data("Pause.json") }
+    #expect(throws: PairingFailure.storageUnavailable) { try dir.save(4, to: "Pause.json") }
+    #expect(throws: PairingFailure.storageUnavailable) { try dir.remove("Pause.json") }
+}

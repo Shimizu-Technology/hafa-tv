@@ -909,3 +909,71 @@ struct NativeAppCoordinatorTests {
         #expect(await !preCoord.isConnected)
     }
 }
+
+struct RecordedHomeTests {
+    private let home = try! VizioAppIdentifier(appID: "synthetic-home", namespace: 2,
+                                               message: "https://placeholder.shimizu-technology.com/home")
+
+    private func withHome(_ id: VizioAppIdentifier) throws -> VerifiedNativeAppRegistry {
+        try VerifiedNativeAppRegistry(target: alpha, firmware: firmware, runtime: registry.runtime,
+                                      mappings: registry.mappings, recordedHome: id)
+    }
+
+    @Test func homeCannotClaimReservedOrMappedSlotsEvenWithAnotherMessage() throws {
+        let launcher = try VizioAppIdentifier(appID: FixedLauncher.appID, namespace: FixedLauncher.namespace)
+        for occupied in [runtimeApp, launcher, .otherAddress, ytLaunch, ytReadback] {
+            let collision = try VizioAppIdentifier(appID: occupied.appID, namespace: occupied.namespace,
+                                                  message: home.message)
+            #expect(throws: PairingFailure.unavailable) { try withHome(collision) }
+        }
+    }
+
+    @Test func onlyConfiguredEndpointAcceptsTheExactRecordedBody() throws {
+        func endpoint(_ apps: VerifiedNativeAppRegistry) throws -> PairingEndpoint {
+            try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256, nativeApps: apps)
+        }
+        let configured = try endpoint(withHome(home))
+        let body = try NativeAppLaunch.body(for: home)
+        let request = VizioRequest(path: FixedLauncher.path, body: body, token: token)
+        #expect(try configured.build(request).httpBody == body)
+        let other = try VizioAppIdentifier(appID: home.appID, namespace: home.namespace)
+        for invalid in [try NativeAppLaunch.body(for: other), try NativeAppLaunch.body(for: startingApp),
+                        body + Data(" ".utf8)] {
+            #expect(throws: PairingFailure.unavailable) {
+                try configured.build(.init(path: FixedLauncher.path, body: invalid, token: token))
+            }
+        }
+        #expect(registry.homeBody == nil)
+        #expect(throws: PairingFailure.unavailable) { try endpoint(registry).build(request) }
+    }
+
+    @Test func authorizedHomeSendsOneAuthenticatedLaunch() async throws {
+        let (channel, pad) = try await authorizedNative(dispatch: [.reply(success)], nativeApps: withHome(home))
+        let window = LaunchWindow(deadline: .now + .seconds(10))
+        #expect(await channel.openRecordedHome(boundTo: alpha, window: window) == .acceptedByTV)
+        #expect(await channel.openRecordedHome(boundTo: alpha, window: window) == .notSent(.unavailable))
+        let sent = await pad.dispatched
+        try #require(sent.count == 1)
+        #expect(sent[0].path == FixedLauncher.path)
+        #expect(try sent[0].body == NativeAppLaunch.body(for: home))
+        #expect(sent[0].token?.bytes == token.bytes)
+    }
+
+    @Test func missingHomeOrDifferentFirmwareSendsNothing() async throws {
+        for (apps, info) in [(registry, deviceInfoWithFW), (try withHome(home), deviceInfoOtherFW)] {
+            let (channel, pad) = try await authorizedNative(exchange: [.reply(info), .reply(info)], nativeApps: apps)
+            let window = LaunchWindow(deadline: .now + .seconds(10))
+            #expect(await channel.openRecordedHome(boundTo: alpha, window: window) == .notSent(.unconfirmed))
+            #expect(await pad.dispatched.isEmpty)
+        }
+    }
+
+    @Test func deniedHomeSpendsTheSessionEvenWithAFreshWindow() async throws {
+        let (channel, pad) = try await authorizedNative(dispatch: [.reply(denied)], nativeApps: withHome(home))
+        #expect(await channel.openRecordedHome(boundTo: alpha,
+            window: LaunchWindow(deadline: .now + .seconds(10))) == .pairingRejected)
+        #expect(await channel.openRecordedHome(boundTo: alpha,
+            window: LaunchWindow(deadline: .now + .seconds(10))) == .notSent(.unconfirmed))
+        #expect(await pad.dispatched.count == 1)
+    }
+}

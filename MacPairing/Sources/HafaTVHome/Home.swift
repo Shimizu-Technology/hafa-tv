@@ -78,8 +78,7 @@ struct Home {
                     for source in sources { source.cancel() }
                 case .record, .recordHome:
                     let tv = try await config.connect(daemon: false)
-                    let app: NativeApp? = if case .record(let value) = command { value } else { nil }
-                    do { try await tv.record(app, config: config) }
+                    do { try await tv.record(command, state: config.state, apps: config.apps) }
                     catch { await tv.close(); throw error }
                     await tv.close()
                 default: throw HomeError.usage

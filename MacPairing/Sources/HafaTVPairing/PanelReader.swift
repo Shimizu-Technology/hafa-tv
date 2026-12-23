@@ -16,18 +16,22 @@ package actor PanelReader {
     private let token: PairingToken
 
     package init(candidate: PairingCandidate, registry: VerifiedNativeAppRegistry, store: FilePairingStore) throws {
-        guard registry.target == candidate.target, registry.firmware == candidate.firmware,
-              try store.matches(candidate.target),
-              case .credential(let record) = try store.read(candidate.target.account) else {
+        guard registry.target == candidate.target, registry.firmware == candidate.firmware else {
             throw PairingFailure.forgetRequired
         }
         let endpoint = try candidate.endpoint.withNativeApps(registry)
-        let target = candidate.target
+        try self.init(target: candidate.target, store: store) { PinnedTransport(endpoint, pollTimeout: 2) }
+    }
+
+    init(target: Target, store: FilePairingStore, connect: @escaping @Sendable () -> any VizioTransport) throws {
+        guard try store.matches(target), case .credential(let record) = try store.read(target.account) else {
+            throw PairingFailure.forgetRequired
+        }
         self.init(token: try PairingToken(bytes: record.token), onDenial: {
             // Persist before returning to the recorder or waiting for child
             // shutdown. A storage failure must still stop the live session.
             try? store.block(target)
-        }) { PinnedTransport(endpoint, pollTimeout: 2) }
+        }, connect: connect)
     }
 
     init(token: PairingToken, onDenial: @escaping @Sendable () -> Void = {},

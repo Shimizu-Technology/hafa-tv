@@ -178,21 +178,27 @@ struct Connection: Sendable {
         await coordinator.stop()
     }
 
-    func record(_ app: NativeApp?, config: Configuration) async throws {
+    func record(_ command: Command, state: PrivateDirectory, apps: FavoriteAppsSource) async throws {
+        let app: NativeApp?
+        switch command {
+        case .record(let selected): app = selected
+        case .recordHome: app = nil
+        default: throw HomeError.usage
+        }
         guard case .smartCast(.app(let observed)) = try await reader.read() else { throw HomeError.recordHome }
         let firmware = context.registry.firmware
         let read = await coordinator.recordCurrentApp(on: target, firmware: firmware)
         guard read == .reading(.app(observed)) else { throw HomeError.offline }
         if let app {
-            if let saved = try config.state.load("Home.json", as: RecordedHome.self),
+            if let saved = try state.load("Home.json", as: RecordedHome.self),
                let home = try? saved.validated(for: context.registry), home.slot == observed.slot {
                 throw HomeError.apps
             }
-            guard case .recorded = config.apps.record(read, as: app, target: target, firmware: firmware)
+            guard case .recorded = apps.record(read, as: app, target: target, firmware: firmware)
             else { throw HomeError.apps }
             log("Favorite recorded.")
         } else {
-            try config.state.save(RecordedHome(observed, registry: context.registry), to: "Home.json")
+            try state.save(RecordedHome(observed, registry: context.registry), to: "Home.json")
             log("Vizio Home recorded.")
         }
     }
