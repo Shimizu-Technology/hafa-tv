@@ -507,7 +507,8 @@ test('choose keeps ticks in mode all, rejects invalid inputs, stale versions, an
   assert.equal(h.resetChanged(), 1)
 
   // Staying in mode 'all' keeps ticks and does NOT call markChanged.
-  const c5 = tx(() => store.choose(4, 'all', [b]))
+  // A list sent with 'all' is ignored, even one naming an album that's gone.
+  const c5 = tx(() => store.choose(4, 'all', [b, 'f'.repeat(32)]))
   assert.equal(c5.choice.version, 5)
   assert.equal(c5.albums.find(x => x.id === a).onTv, true)
   assert.equal(c5.albums.find(x => x.id === b).onTv, false)

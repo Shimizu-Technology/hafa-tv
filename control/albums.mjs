@@ -277,7 +277,8 @@ export function albumStore(db, now, photos) {
     const choice = selectChoice.get()
     if (choice.version !== version) throw conflict('choice-changed')
     const existing = new Map(selectAllIds.all().map(row => [row.id, row.on_tv]))
-    const selected = new Set(albumIds ?? [])
+    // "All photos" keeps the ticks as they are, so a list sent with it is ignored.
+    const selected = new Set(mode === 'albums' ? albumIds : [])
     for (const albumId of selected) {
       if (!existing.has(albumId)) throw conflict('choice-changed')
     }
