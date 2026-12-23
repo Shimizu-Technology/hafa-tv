@@ -201,8 +201,8 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .tv-pause-status { color: var(--accent); font-weight: 600; min-height: 1.5em; }
 .tv-action-feedback { font-weight: 600; line-height: 1.4; min-height: 1.4em; }
 .tv-actions-wrap { gap: 12px; }
-.tv-app-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; }
-.tv-app-button { min-height: 48px; width: 100%; text-align: center; }
+.tv-app-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); gap: 8px; }
+.tv-app-button { min-height: 48px; min-width: 0; width: 100%; text-align: center; overflow-wrap: anywhere; }
 .tv-return-button { min-height: 48px; width: 100%; }
 .tv-app-button[aria-disabled="true"],
 .tv-return-button[aria-disabled="true"],
