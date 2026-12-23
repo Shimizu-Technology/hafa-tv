@@ -301,8 +301,13 @@ test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, b
   assert.equal(h.hub.getRoom(), null)
   assert.deepEqual(h.sentToDaemon.at(-1), { type: 'shown', attempt: ATTEMPT_1, at: h.now() })
 
-  // 7. Replayed focus packet gets 404; End game before active gets 404.
-  assert.equal((await h.call('/event', { method: 'POST', body: focusPkt })).status, 404)
+  // 7. Exact-byte repeat of newest focus returns cached reply with no new shown; altered bytes or End game before active get 404.
+  const shownBeforeRepeat = h.sentToDaemon.length
+  const focusRepeat = await h.call('/event', { method: 'POST', body: focusPkt })
+  assert.equal(focusRepeat.status, 200)
+  assert.deepEqual(focusRepeat.data, focusRes.data)
+  assert.equal(h.sentToDaemon.length, shownBeforeRepeat, 'cached repeat must not emit shown')
+  assert.equal((await h.call('/event', { method: 'POST', rawBody: `${JSON.stringify(focusPkt)} ` })).status, 404)
   const earlyEnd = signer.signPacket(begin1.data.id, focusRes.data.challenge, END_GAME_SIGNAL)
   assert.equal((await h.call('/event', { method: 'POST', body: earlyEnd })).status, 404)
 
@@ -316,8 +321,14 @@ test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, b
   const streamKey = activeRes.data.stream
   assert.match(streamKey, /^[0-9a-f]{32}$/)
 
-  // 9. Replayed pulse fails; `Vizio Home` is refused BEFORE choice.mjs so session stays alive!
-  assert.equal((await h.call('/event', { method: 'POST', body: pulse1 })).status, 404)
+  // 9. Older packet (focusPkt) is now a replay (404); exact-byte repeat of newest pulse1 returns cached reply with no shown;
+  //    `Vizio Home` is refused BEFORE choice.mjs so session stays alive!
+  assert.equal((await h.call('/event', { method: 'POST', body: focusPkt })).status, 404)
+  const shownBeforePulseRepeat = h.sentToDaemon.length
+  const pulseRepeat = await h.call('/event', { method: 'POST', body: pulse1 })
+  assert.equal(pulseRepeat.status, 200)
+  assert.deepEqual(pulseRepeat.data, activeRes.data)
+  assert.equal(h.sentToDaemon.length, shownBeforePulseRepeat)
   const vizioPkt = signer.signPacket(begin1.data.id, activeRes.data.challenge, 'Vizio Home')
   assert.equal((await h.call('/event', { method: 'POST', body: vizioPkt })).status, 404)
   // Session is STILL alive after refused Vizio Home!
@@ -326,6 +337,8 @@ test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, b
   assert.equal(moveRes.status, 200)
   assert.equal(moveRes.data.state, 'active')
   assert.equal(moveRes.data.stream, streamKey)
+  // Now pulse1 is older than movePkt, so repeating pulse1 is a replay (404)!
+  assert.equal((await h.call('/event', { method: 'POST', body: pulse1 })).status, 404)
 
   // 10. Valid stream key opens SSE stream; wrong key or another peer gets 404.
   assert.equal((await h.call('/stream/' + 'b'.repeat(32))).status, 404)
@@ -350,6 +363,61 @@ test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, b
   // `gone` for old attempt ATTEMPT_1 is ignored and leaves ATTEMPT_2 open.
   h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
   assert.equal(h.controller.getAttempt()?.id, ATTEMPT_2)
+})
+
+test('lost-answer retry cache: exact newest bytes return cached reply with no shown, no new challenge, no effect, and no silence refresh', async () => {
+  // A. Repeating newest `move` does not emit shown, does not issue a new challenge, and does not extend 9 s silence or 15-min idle.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const movePkt = sess.signer.signPacket(sess.id, sess.challenge, 'move')
+    const rawMove = JSON.stringify(movePkt)
+    const first = await h.call('/event', { method: 'POST', rawBody: rawMove })
+    assert.equal(first.status, 200)
+    const shownCountAfterFirst = h.sentToDaemon.filter(m => m.type === 'shown').length
+
+    // Repeat exact bytes 5 s later -> returns identical JSON, NO shown, NO silence refresh.
+    h.advance(5_000)
+    const repeat1 = await h.call('/event', { method: 'POST', rawBody: rawMove })
+    assert.equal(repeat1.status, 200)
+    assert.deepEqual(repeat1.data, first.data)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'shown').length, shownCountAfterFirst)
+
+    // Repeat with altered whitespace -> 404 (not exact same bytes).
+    assert.equal((await h.call('/event', { method: 'POST', rawBody: ` ${rawMove}` })).status, 404)
+
+    // 4 more seconds (total 9 s since first accepted move, only 4 s since cached repeat) -> session MUST expire!
+    h.advance(4_000)
+    assert.equal(h.controller.getAttempt(), null)
+    assert.equal((await h.call('/event', { method: 'POST', rawBody: rawMove })).status, 404)
+  }
+
+  // B. Repeating newest `End game` returns cached closing reply with no duplicate finish or shown.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    const endPkt = sess.signer.signPacket(sess.id, sess.challenge, END_GAME_SIGNAL)
+    const rawEnd = JSON.stringify(endPkt)
+    const r1 = await h.call('/event', { method: 'POST', rawBody: rawEnd })
+    assert.equal(r1.status, 200)
+    assert.equal(r1.data.closing, true)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+    const shownAfterEnd = h.sentToDaemon.filter(m => m.type === 'shown').length
+
+    h.advance(500)
+    const r2 = await h.call('/event', { method: 'POST', rawBody: rawEnd })
+    assert.equal(r2.status, 200)
+    assert.deepEqual(r2.data, r1.data)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'shown').length, shownAfterEnd)
+
+    // Advancing to a new pulse replaces the cache, so repeating rawEnd now returns 404!
+    const nextPulse = sess.signer.signPacket(sess.id, r1.data.challenge, 'pulse')
+    const r3 = await h.call('/event', { method: 'POST', body: nextPulse })
+    assert.equal(r3.status, 200)
+    assert.equal(r3.data.closing, true)
+    assert.equal((await h.call('/event', { method: 'POST', rawBody: rawEnd })).status, 404)
+  }
 })
 
 test('5.01 screen deadlines: 25 s match cap, 10 s sign-in cap, 15 s comparison cap, and shown at 8.9 s vs 9.1 s', async () => {
@@ -1097,6 +1165,7 @@ test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js dra
   assert.equal(Tv.COMPARE_BEAT_MS, 500)
   assert.equal(Tv.ACTIVE_BEAT_MS, 2000)
   assert.equal(Tv.CLOSING_BEAT_MS, 500)
+  assert.equal(Tv.RETRY_DELAY_MS, 500)
   assert.equal(Tv.SILENCE_TIMEOUT_MS, 9000)
   assert.equal(Tv.CLOSED_FALLBACK_MS, 10000)
   assert.equal(Tv.MODAL_AUTO_CLOSE_MS, 15000)
@@ -1311,14 +1380,14 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   await waitUntil(() => daemonMsgs.filter(m => m.type === 'shown').length >= shownAtFinish + 2, 2_500)
   assert.equal(daemonMsgs.filter(m => m.type === 'finish').length, 1)
 
-  // Daemon sends `gone` -> next 500 ms beat gets 404 -> page displays exact "Game over. Press Home on the remote."!
+  // Daemon sends `gone` -> 8757 drops TCP; page retries every 500 ms until its 9 s limit and displays exact "Game over. Press Home on the remote."!
   daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
-  const endedDeadline = Date.now() + 3_000
+  const endedDeadline = Date.now() + 12_000
   let finalText = ''
   while (Date.now() < endedDeadline) {
     finalText = await evalJs('document.getElementById("screen-root").textContent')
     if (finalText.includes('Game over. Press Home on the remote.')) break
-    await delay(50)
+    await delay(100)
   }
   assert.equal(finalText, 'Game over. Press Home on the remote.')
   assert.deepEqual(exceptions, [], `unexpected page exceptions: ${exceptions.join('; ')}`)

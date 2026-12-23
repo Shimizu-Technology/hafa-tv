@@ -188,6 +188,7 @@ export function createTvScreenController({
         streamKey: null,
         finishing: false,
         finishSent: false,
+        lastAccepted: null,
       }
       sendDaemon('armed', msg.attempt)
       report('tvAttemptArmed')
@@ -309,13 +310,17 @@ export function createTvScreenController({
     if (expect) res.writeContinue?.()
 
     let packet
+    let raw
     try {
-      packet = await readJsonBody(req, {
+      const parsed = await readJsonBody(req, {
         allowEmpty: false,
         allowAnyJson: true,
+        includeRaw: true,
         maxBytes: MAX_SCREEN_BODY_BYTES,
         timeoutMs: bodyTimeout,
       })
+      packet = parsed.value
+      raw = parsed.raw
     } catch {
       return deny(req, res)
     }
@@ -351,6 +356,23 @@ export function createTvScreenController({
     // `Vizio Home` is explicitly refused before `submit` because `choice.mjs` ends the session on it.
     if (packet[0] === 'Vizio Home') {
       return deny(req, res)
+    }
+    if (!attempt.trial.live()) {
+      sync()
+      schedule()
+      return deny(req, res)
+    }
+
+    // Exact-byte repeat of the newest accepted packet returns the cached answer
+    // with no `shown`, no new challenge, and no side effects.
+    if (
+      attempt.lastAccepted &&
+      raw.length === attempt.lastAccepted.raw.length &&
+      timingSafeEqual(raw, attempt.lastAccepted.raw)
+    ) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(attempt.lastAccepted.body)
+      return { isStream: false }
     }
 
     const reply = attempt.trial.submit(packet)
@@ -393,9 +415,12 @@ export function createTvScreenController({
       }
     }
 
+    const responseJson = JSON.stringify(responseBody)
+    attempt.lastAccepted = { raw, body: responseJson }
+
     schedule()
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify(responseBody))
+    res.end(responseJson)
     return { isStream: false }
   }
 

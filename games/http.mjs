@@ -159,6 +159,7 @@ function hasIncomingBody(req) {
 export async function readJsonBody(req, {
   allowEmpty = false,
   allowAnyJson = false,
+  includeRaw = false,
   maxBytes = MAX_BODY_BYTES,
   timeoutMs = BODY_TIMEOUT_MS,
 } = {}) {
@@ -168,7 +169,7 @@ export async function readJsonBody(req, {
   const hasBody = hasIncomingBody(req)
   const contentType = req.headers['content-type']
   if (allowEmpty && !hasBody && contentType === undefined) {
-    return {}
+    return includeRaw ? { value: {}, raw: Buffer.alloc(0) } : {}
   }
   if (!isJsonContentType(contentType)) {
     throw new HttpError(415, 'json-required')
@@ -227,10 +228,11 @@ export async function readJsonBody(req, {
       parts.push(chunk)
     }
 
-    if (allowEmpty && total === 0) return {}
+    const raw = Buffer.concat(parts)
+    if (allowEmpty && total === 0) return includeRaw ? { value: {}, raw } : {}
     let value
     try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
       value = JSON.parse(text)
     } catch {
       throw new HttpError(400, 'invalid-json')
@@ -238,7 +240,7 @@ export async function readJsonBody(req, {
     if (!allowAnyJson && (!value || typeof value !== 'object' || Array.isArray(value))) {
       throw new HttpError(400, 'invalid-json')
     }
-    return value
+    return includeRaw ? { value, raw } : value
   } finally {
     if (timer !== null) clearTimeout(timer)
     req.socket?.off?.('close', onClose)

@@ -10,6 +10,7 @@
   var COMPARE_BEAT_MS = 500
   var ACTIVE_BEAT_MS = 2000
   var CLOSING_BEAT_MS = 500
+  var RETRY_DELAY_MS = 500
   var SILENCE_TIMEOUT_MS = 9000
   var CLOSED_FALLBACK_MS = 10000
   var MODAL_AUTO_CLOSE_MS = 15000
@@ -52,6 +53,7 @@
     COMPARE_BEAT_MS: COMPARE_BEAT_MS,
     ACTIVE_BEAT_MS: ACTIVE_BEAT_MS,
     CLOSING_BEAT_MS: CLOSING_BEAT_MS,
+    RETRY_DELAY_MS: RETRY_DELAY_MS,
     SILENCE_TIMEOUT_MS: SILENCE_TIMEOUT_MS,
     CLOSED_FALLBACK_MS: CLOSED_FALLBACK_MS,
     MODAL_AUTO_CLOSE_MS: MODAL_AUTO_CLOSE_MS,
@@ -107,6 +109,7 @@
   var streamReconnectAttempt = 0
   var watchdogTimer = null
   var pulseTimer = null
+  var retryTimer = null
   var closedFallbackTimer = null
   var modalTimer = null
 
@@ -179,6 +182,10 @@
       clearTimeout(pulseTimer)
       pulseTimer = null
     }
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
     if (closedFallbackTimer) {
       clearTimeout(closedFallbackTimer)
       closedFallbackTimer = null
@@ -223,17 +230,35 @@
     return btoa(String.fromCharCode.apply(null, new Uint8Array(buffer)))
   }
 
-  function postJson(path, body) {
+  function makeFatalError() {
+    var err = new Error('fatal')
+    err.fatal = true
+    return err
+  }
+
+  function postRawJson(path, rawBody) {
     return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      body: rawBody,
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store'
     }).then(function (response) {
-      if (!response.ok || ended || document.hidden) throw Error()
-      return response.json()
+      if (ended || document.hidden || response.status === 404) {
+        throw makeFatalError()
+      }
+      if (!response.ok) {
+        throw new Error('http-' + response.status)
+      }
+      return response.text().then(function (text) {
+        if (ended || document.hidden) throw makeFatalError()
+        try {
+          return JSON.parse(text)
+        } catch (_) {
+          throw new Error('bad-json')
+        }
+      })
     })
   }
 
@@ -371,32 +396,56 @@
     sending = true
     var payload = bytes([origin, session.id, session.challenge, eventName])
     return api.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, payload).then(function (sig) {
-      if (ended || document.hidden) throw Error()
-      return postJson('/event', [eventName, publicKey || null, base64(sig)])
-    }).then(function (reply) {
-      if (ended || document.hidden) return
-      sending = false
-      if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
-          typeof reply.challenge !== 'string' || !reply.challenge ||
-          (reply.state !== 'active' && (active || reply.state !== 'comparing'))) {
-        throw Error()
-      }
-      session.challenge = reply.challenge
-      armWatchdog()
+      if (ended || document.hidden) throw makeFatalError()
+      var rawBody = JSON.stringify([eventName, publicKey || null, base64(sig)])
 
-      if (reply.state === 'active') {
-        active = true
-        if (reply.closing === true) {
-          enterClosing()
-        } else if (typeof reply.stream === 'string' && STREAM_KEY_RE.test(reply.stream)) {
-          if (streamKey !== reply.stream) {
-            streamKey = reply.stream
-            openStream(streamKey)
-          }
+      function deliver() {
+        if (ended || document.hidden) {
+          sending = false
+          return
         }
+        postRawJson('/event', rawBody).then(function (reply) {
+          if (ended || document.hidden) {
+            sending = false
+            return
+          }
+          if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
+              typeof reply.challenge !== 'string' || !reply.challenge ||
+              (reply.state !== 'active' && (active || reply.state !== 'comparing'))) {
+            throw makeFatalError()
+          }
+          sending = false
+          session.challenge = reply.challenge
+          armWatchdog()
+
+          if (reply.state === 'active') {
+            active = true
+            if (reply.closing === true) {
+              enterClosing()
+            } else if (typeof reply.stream === 'string' && STREAM_KEY_RE.test(reply.stream)) {
+              if (streamKey !== reply.stream) {
+                streamKey = reply.stream
+                openStream(streamKey)
+              }
+            }
+          }
+
+          scheduleNextBeat()
+        }).catch(function (err) {
+          if (ended || document.hidden || (err && err.fatal)) {
+            sending = false
+            enterEnded()
+            return
+          }
+          if (retryTimer) clearTimeout(retryTimer)
+          retryTimer = setTimeout(function () {
+            retryTimer = null
+            deliver()
+          }, RETRY_DELAY_MS)
+        })
       }
 
-      scheduleNextBeat()
+      deliver()
     }).catch(function () {
       sending = false
       enterEnded()
@@ -497,25 +546,39 @@
     }
     api = window.crypto.subtle
     encoder = new TextEncoder()
-    postJson('/begin', null).then(function (start) {
-      if (ended || !start || typeof start !== 'object' ||
-          typeof start.id !== 'string' || !start.id ||
-          typeof start.challenge !== 'string' || !start.challenge) {
-        throw Error()
-      }
-      session = start
-      armWatchdog()
-      return api.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
-    }).then(function (keys) {
-      if (ended || !keys || !keys.privateKey || keys.privateKey.extractable !== false) {
-        throw Error()
-      }
-      pair = keys
-      return api.exportKey('spki', pair.publicKey)
-    }).then(function (spki) {
-      if (ended || document.hidden) throw Error()
-      return sendSigned('focus', base64(spki))
-    }).catch(enterEnded)
+    var startSession = function () {
+      if (ended || document.hidden) return
+      postRawJson('/begin', 'null').then(function (start) {
+        if (ended || !start || typeof start !== 'object' ||
+            typeof start.id !== 'string' || !start.id ||
+            typeof start.challenge !== 'string' || !start.challenge) {
+          throw makeFatalError()
+        }
+        session = start
+        armWatchdog()
+        return api.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']).then(function (keys) {
+          if (ended || !keys || !keys.privateKey || keys.privateKey.extractable !== false) {
+            throw makeFatalError()
+          }
+          pair = keys
+          return api.exportKey('spki', pair.publicKey)
+        }).then(function (spki) {
+          if (ended || document.hidden) throw makeFatalError()
+          return sendSigned('focus', base64(spki))
+        })
+      }).catch(function (err) {
+        if (ended || document.hidden || (err && err.fatal) || session) {
+          enterEnded()
+          return
+        }
+        if (retryTimer) clearTimeout(retryTimer)
+        retryTimer = setTimeout(function () {
+          retryTimer = null
+          startSession()
+        }, RETRY_DELAY_MS)
+      })
+    }
+    startSession()
   } catch (_) {
     enterEnded()
   }
