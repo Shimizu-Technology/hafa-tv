@@ -24,7 +24,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -159,7 +159,11 @@ export const controlRoutes = new Map(Object.entries({
     body: choiceBody,
     photoState: true
   },
-  '/api/review': { ...read(owner, ({ identity, store }) => store.reviewOverview(identity.id)), photoState: true },
+  '/api/review': {
+    ...read(owner, ({ identity, store, query }) => store.reviewOverview(identity.id, query.current)),
+    query: { current: REVIEW_ID },
+    photoState: true
+  },
   '/api/review/skipped': { ...read(owner, ({ store }) => store.listReviewSkipped()), photoState: true },
   '/api/review/skipped/:id': {
     ...read(owner, ({ id, store }) => store.listReviewSkipped(id)),
@@ -222,6 +226,7 @@ function validateRoutes(routes) {
   const exact = new Map()
   const parameterized = []
   const segment = /^[-a-zA-Z0-9_~.]+$/
+  const queryKey = /^[a-zA-Z0-9_]+$/
   for (const [path, route] of routes) {
     if (typeof path !== 'string') throw Error('invalid-route')
     const segments = path.split('/').slice(1)
@@ -229,9 +234,19 @@ function validateRoutes(routes) {
     const takesId = idIndex !== -1
     const validPath = path.startsWith('/') && (path === '/' ||
       segments.every((part, index) => (index === idIndex || segment.test(part)) && part !== '.' && part !== '..'))
+    const validQuery = !('query' in route) || (
+      route.method === 'GET' &&
+      route.query !== null &&
+      typeof route.query === 'object' &&
+      !Array.isArray(route.query) &&
+      Object.keys(route.query).length > 0 &&
+      Object.entries(route.query).every(([key, pattern]) =>
+        queryKey.test(key) && pattern instanceof RegExp && ['', 'u'].includes(pattern.flags))
+    )
     if (!route || Object.keys(route).some(key => !routeKeys.has(key)) ||
         !validPath || !methods.has(route.method) ||
         (takesId ? !(route.param instanceof RegExp) || !['', 'u'].includes(route.param.flags) : 'param' in route) ||
+        !validQuery ||
         typeof route.handler !== 'function' ||
         !validRouteType(route.type) ||
         ('visible' in route && typeof route.visible !== 'function') ||
@@ -260,9 +275,32 @@ function validateRoutes(routes) {
     if (takesId) parameterized.push({ route, segments, idIndex })
     else exact.set(path, route)
   }
-  return path => {
+  function parseQuery(route, rawQuery) {
+    if (rawQuery === null) return {}
+    if (!route.query || !rawQuery) throw new ControlError(404, 'not-found')
+    const parsed = {}
+    for (const part of rawQuery.split('&')) {
+      const eq = part.indexOf('=')
+      if (eq <= 0) throw new ControlError(404, 'not-found')
+      const key = part.slice(0, eq)
+      const value = part.slice(eq + 1)
+      if (!Object.hasOwn(route.query, key) || Object.hasOwn(parsed, key)) {
+        throw new ControlError(404, 'not-found')
+      }
+      if (route.query[key].exec(value)?.[0] !== value) {
+        throw new ControlError(404, 'not-found')
+      }
+      parsed[key] = value
+    }
+    return parsed
+  }
+
+  return rawUrl => {
+    const qIndex = rawUrl.indexOf('?')
+    const path = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex)
+    const rawQuery = qIndex === -1 ? null : rawUrl.slice(qIndex + 1)
     const literal = exact.get(path)
-    if (literal) return { route: literal }
+    if (literal) return { route: literal, query: parseQuery(literal, rawQuery) }
     if (!path.startsWith('/')) throw new ControlError(404, 'not-found')
     const parts = path.split('/').slice(1)
     let match
@@ -273,7 +311,7 @@ function validateRoutes(routes) {
       if (match) throw new ControlError(404, 'not-found')
       match = { route, id }
     }
-    if (match) return match
+    if (match) return { ...match, query: parseQuery(match.route, rawQuery) }
     throw new ControlError(404, 'not-found')
   }
 }
@@ -491,7 +529,7 @@ export function controlHTTP({
     const origin = getOrigin()
     if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
-    const { route, id } = matchRoute(req.url)
+    const { route, id, query } = matchRoute(req.url)
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
     const session = sessionCookie(req)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
@@ -502,7 +540,7 @@ export function controlHTTP({
     }
     if (req.method !== 'GET' && req.headers.origin !== origin.origin) throw new ControlError(403, 'origin-denied')
     checkBody(req, route.body)
-    return { route, session, id, identity }
+    return { route, session, id, query, identity }
   }
 
   function checkVisibility(route, context) {
@@ -564,7 +602,7 @@ export function controlHTTP({
     }
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
-      const { route, session, id, identity: sender } = gate(req)
+      const { route, session, id, query, identity: sender } = gate(req)
       budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
@@ -622,7 +660,7 @@ export function controlHTTP({
       }
       if (photoRoute) photoReady()
       // Both reads and serialization are synchronous after this check.
-      const context = { identity, session, store, data, id, ...(route.prepare && { prepared }) }
+      const context = { identity, session, store, data, id, query, ...(route.prepare && { prepared }) }
       // Photo writes also check that the result still describes the photo at reply time.
       if (id !== undefined && (photoRoute || !result)) {
         checkVisibility(route, { ...context, payload: result?.result })

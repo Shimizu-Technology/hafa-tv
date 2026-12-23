@@ -5194,3 +5194,77 @@ test('stopping the server during a pass, a picture, and a download ends promptly
     })
   }
 })
+
+test('GET /api/review?current=<id> is owner-only, strict on query syntax, and 409 current reports mine', { timeout: 20_000 }, async t => {
+  const immich = await createFakeImmich({ now: REVIEW_BASE_TIME })
+  t.after(() => immich.close())
+  const p1 = immich.addPhoto({ createdAt: '2026-12-23T10:00:00.000Z' })
+  const p2 = immich.addPhoto({ createdAt: '2026-12-23T10:01:00.000Z' })
+
+  const config = photoConfiguration({ immichAddress: immich.address, immichFrom: REVIEW_START })
+  const owner1 = photoActor()
+  const member = photoActor()
+  await seedPhotos(config, { count: 0, owner: owner1, member })
+  writeFileSync(join(config.state, 'immich-key'), immich.defaultKey, { mode: 0o600 })
+
+  const control = await startControl(config, { now: () => REVIEW_BASE_TIME, convertPhoto: reviewConverter() })
+  t.after(() => control.close())
+  const f = client(control)
+
+  const inv = (await f.post('/api/invites', { role: 'owner' }, owner1.browser)).data
+  const ck2 = (await f.post('/api/join-cookie', {})).cookie
+  const join2 = await f.post('/api/join', { secret: inv.secret, name: 'Second owner' }, ck2)
+  const devList = (await f.http('/api/devices', { cookie: owner1.browser })).data
+  const w2 = devList.waiting.find(w => w.code === join2.data.code)
+  await f.post('/api/joins/confirm', { id: w2.id, code: w2.code, name: 'Second owner' }, owner1.browser)
+  const owner2 = { browser: ck2 }
+
+  await waitUntil(async () => (await f.http('/api/review', { cookie: owner1.browser })).data.waiting === 2)
+
+  // Valid current query returns current object for owner; nonexistent UUID returns current: null.
+  const waitingRes = await f.http(`/api/review?current=${p1.id}`, { cookie: owner1.browser })
+  assert.equal(waitingRes.status, 200)
+  assert.deepEqual(waitingRes.data.current, { id: p1.id, state: 'waiting', version: 1, mine: false, waiting: true })
+
+  const missingUuid = '00000000-0000-4000-8000-000000000099'
+  const missingRes = await f.http(`/api/review?current=${missingUuid}`, { cookie: owner1.browser })
+  assert.equal(missingRes.status, 200)
+  assert.equal(missingRes.data.current, null)
+
+  // Owners only: member and signed-out get 403.
+  assert.equal((await f.http(`/api/review?current=${p1.id}`, { cookie: member.browser })).status, 403)
+  assert.equal((await f.http(`/api/review?current=${p1.id}`)).status, 403)
+
+  // Strict query validation: reject empty, unknown keys, extra keys, duplicate keys, uppercase, percent-encoding, and queries on other routes.
+  for (const badPath of [
+    '/api/review?',
+    '/api/review?other=1',
+    '/api/review?current=',
+    '/api/review?current=not-a-uuid',
+    `/api/review?current=${p1.id.toUpperCase()}`,
+    `/api/review?current=${p1.id}&extra=1`,
+    `/api/review?current=${p1.id}&current=${p2.id}`,
+    `/api/review?current=%${p1.id.charCodeAt(0).toString(16)}${p1.id.slice(1)}`,
+    `/api/photos?current=${p1.id}`
+  ]) {
+    const res = await f.http(badPath, { cookie: owner1.browser })
+    assert.equal(res.status, 404, `expected 404 for ${badPath}, got ${res.status}`)
+  }
+
+  // Owner1 skips p1: current.mine is true for owner1, false for owner2; 409 current.mine matches each owner.
+  assert.equal((await f.post(`/api/review/${p1.id}/skip`, { version: 1 }, owner1.browser)).status, 200)
+  assert.deepEqual((await f.http(`/api/review?current=${p1.id}`, { cookie: owner1.browser })).data.current, {
+    id: p1.id, state: 'skipped', version: 2, mine: true, waiting: false
+  })
+  assert.deepEqual((await f.http(`/api/review?current=${p1.id}`, { cookie: owner2.browser })).data.current, {
+    id: p1.id, state: 'skipped', version: 2, mine: false, waiting: false
+  })
+
+  const ownConflict = await f.post(`/api/review/${p1.id}/approve`, { version: 1 }, owner1.browser)
+  assert.equal(ownConflict.status, 409)
+  assert.equal(ownConflict.data.current.mine, true)
+
+  const otherConflict = await f.post(`/api/review/${p1.id}/approve`, { version: 1 }, owner2.browser)
+  assert.equal(otherConflict.status, 409)
+  assert.equal(otherConflict.data.current.mine, false)
+})
