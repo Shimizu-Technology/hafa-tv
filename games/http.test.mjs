@@ -281,4 +281,20 @@ test('body limit (4 KiB), command allowlist, rate limits (5/s cmds, 10/min room 
   }
   // 100 total reached across peers -> fresh peer gets 429.
   assert.equal((await f.call('/api/room', { method: 'POST', peer: '192.0.2.99', cookie: hostSess.cookie, body: { code } })).status, 429)
+
+  // Join rate limit: 10/min per address (separate bucket from room checks), and lost join reply is idempotent.
+  const retryJoin = await f.call('/api/join', {
+    method: 'POST', peer: '192.0.2.60', cookie: hostSess.cookie, body: { code, avatar: 'avatar-01' },
+  })
+  assert.equal(retryJoin.status, 200)
+  assert.equal(retryJoin.data.rejoined, true)
+  assert.equal(retryJoin.data.connectionId, hostConn)
+  for (let i = 1; i < 10; i++) {
+    assert.equal((await f.call('/api/join', {
+      method: 'POST', peer: '192.0.2.60', cookie: hostSess.cookie, body: { code, avatar: 'avatar-01' },
+    })).status, 200)
+  }
+  assert.equal((await f.call('/api/join', {
+    method: 'POST', peer: '192.0.2.60', cookie: hostSess.cookie, body: { code, avatar: 'avatar-01' },
+  })).status, 429)
 })
