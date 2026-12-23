@@ -195,16 +195,34 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
   cursor: pointer; touch-action: manipulation;
 }
 .tv-save-unchanged:disabled { cursor: default; opacity: .45; }
-.tv-on-now { color: var(--ink); font-size: 1.1rem; font-weight: 650; line-height: 1.4; }
-.tv-pause-status { color: var(--accent); font-weight: 600; }
-.tv-action-feedback { font-weight: 600; line-height: 1.4; }
+.tv-on-now { color: var(--ink); font-size: 1.1rem; font-weight: 650; line-height: 1.4; min-height: 2.8em; }
+.tv-pause-status { color: var(--accent); font-weight: 600; min-height: 1.5em; }
+.tv-action-feedback { font-weight: 600; line-height: 1.4; min-height: 2.8em; }
 .tv-actions-wrap { gap: 12px; }
 .tv-app-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; }
 .tv-app-button { min-height: 48px; width: 100%; text-align: center; }
 .tv-return-button { min-height: 48px; width: 100%; }
+.tv-return-hint { min-height: 1.5em; }
 .tv-jellyfin-note { color: var(--muted); }
 .tv-pause-section { padding-top: 12px; border-top: 1px solid var(--line); gap: 10px; }
+.tv-resume-slot { min-height: 46px; }
+.tv-pause-error { min-height: 1.5em; }
 .tv-question-on-now { color: var(--ink); font-weight: 600; }
+.tv-question-expired { min-height: 1.5em; }
+@media (max-width: 520px) {
+  .tv-on-now { min-height: 4.2em; }
+  .tv-pause-status { min-height: 3em; }
+  .tv-action-feedback { min-height: 4.2em; }
+  .tv-return-hint { min-height: 3em; }
+  .tv-pause-error { min-height: 3em; }
+  .tv-question-expired { min-height: 3em; }
+}
+@media (max-width: 360px) {
+  .tv-on-now { min-height: 5.6em; }
+  .tv-pause-status { min-height: 4.5em; }
+  .tv-action-feedback { min-height: 5.6em; }
+  .tv-pause-error { min-height: 4.5em; }
+}
 
 .album-overview { margin-top: 20px; max-width: 780px; gap: 18px; }
 .album-recovery { margin-top: 16px; justify-items: start; }

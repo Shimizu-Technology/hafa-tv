@@ -9,6 +9,8 @@ const TV_STATE_MAX_AGE_MS = 5_000
 const TV_READING_MAX_AGE_MS = 5_000
 const TV_SWITCH_CUTOFF_MS = 2_000
 const TV_POLL_MS = 1_000
+const BUTTON_STILL_MS = 600
+const TV_MESSAGE_TTL_MS = 8_000
 
 const EXPIRY_OPTIONS = [
   ['1h', '1 hour'],
@@ -212,6 +214,319 @@ function tvPauseText(leftMs) {
     : "Hafa TV won't come back by itself for " + minutes + ' minutes.'
 }
 
+function tvRefusalClaim(why, what) {
+  if (why === 'busy') return { kind: 'busy' }
+  if (why === 'off' || why === 'otherInput' || why === 'unreachable' || why === 'needsPairing') {
+    return { kind: 'tv-on', on: why }
+  }
+  if (why === 'alreadyOpen') {
+    return what === 'return' ? { kind: 'hafa-live' } : { kind: 'app-open', app: what }
+  }
+  if (why === 'notListed') return { kind: 'not-listed', what }
+  return { kind: 'transient' }
+}
+
+function tvResultClaim(result) {
+  if (result.outcome === 'working') return { kind: 'progress' }
+  if (result.outcome === 'unconfirmed') return { kind: 'unconfirmed', resultId: result.id }
+  if (result.outcome === 'opened') {
+    return result.what === 'return' ? { kind: 'hafa-live' } : { kind: 'app-open', app: result.what }
+  }
+  if (result.outcome === 'alreadyLive') return { kind: 'hafa-live' }
+  if (result.outcome === 'throughHome') return { kind: 'through-home' }
+  if (result.outcome === 'busy') return { kind: 'busy' }
+  return { kind: 'transient' }
+}
+
+function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable }) {
+  if (!claim || claim.kind === 'progress' || claim.kind === 'transient') return false
+  if (claim.kind === 'server-down') return Boolean(serverReachable)
+  if (claim.kind === 'tv-unavailable') return Boolean(live)
+  if (claim.kind === 'unconfirmed') {
+    if (!live || !state) return false
+    const last = state.last
+    if (!last || last.id !== claim.resultId || last.outcome !== 'unconfirmed') return true
+    return last.age >= HOUR_MS
+  }
+  if (!live || !state) return true
+  const reading = state.reading
+  const readingFresh = readingAge !== null && readingAge <= TV_READING_MAX_AGE_MS
+  if (claim.kind === 'hafa-live') {
+    return readingFresh && (reading.on !== 'hafaTV' || !state.live)
+  }
+  if (claim.kind === 'app-open') {
+    return readingFresh && (reading.on !== 'app' || reading.app !== claim.app)
+  }
+  if (claim.kind === 'through-home') {
+    return readingFresh && !state.busy && reading.on !== 'vizioHome' && reading.on !== 'unknown' && reading.on !== 'web'
+  }
+  if (claim.kind === 'tv-on') {
+    if (claim.on === 'unreachable' || claim.on === 'needsPairing') return reading.on !== claim.on
+    return readingFresh && reading.on !== claim.on
+  }
+  if (claim.kind === 'busy') {
+    return !state.busy
+  }
+  if (claim.kind === 'not-listed') {
+    return state.actions.includes(claim.what)
+  }
+  return false
+}
+
+function createButtonGuard({ main, onObserve } = {}) {
+  const records = new Map()
+  let pressGen = 0
+  let activePress = null
+  let lastDownEvent = null
+  let allowedSubmit = null
+  let resizeObserver = null
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hidden) return false
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect()
+      if (rect && rect.width === 0 && rect.height === 0) return false
+    }
+    return true
+  }
+
+  function isEnabled(el) {
+    const ariaDisabled = typeof el.getAttribute === 'function'
+      ? el.getAttribute('aria-disabled')
+      : el.attributes?.get?.('aria-disabled')
+    return !el.disabled && ariaDisabled !== 'true'
+  }
+
+  function isInDialog(el) {
+    if (typeof el.closest === 'function') return Boolean(el.closest('dialog'))
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.tag === 'dialog' || cur.tagName === 'DIALOG') return true
+    }
+    return false
+  }
+
+  function readPos(el) {
+    if (typeof el.getBoundingClientRect !== 'function') return null
+    const rect = el.getBoundingClientRect()
+    if (!rect) return null
+    const inDialog = isInDialog(el)
+    const sx = inDialog ? 0 : (typeof window !== 'undefined' && typeof window.scrollX === 'number' ? window.scrollX : 0)
+    const sy = inDialog ? 0 : (typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0)
+    return { left: Math.round(rect.left + sx), top: Math.round(rect.top + sy) }
+  }
+
+  function posMoved(a, b) {
+    if (!a || !b) return false
+    return Math.abs(a.left - b.left) > 1 || Math.abs(a.top - b.top) > 1
+  }
+
+  function syncRecord(el, rec, now) {
+    const visible = isVisible(el)
+    const enabled = visible && isEnabled(el)
+    const meaning = rec.getMeaning()
+    const pos = visible ? readPos(el) : null
+    if (!visible || !enabled) {
+      rec.visible = visible
+      rec.enabled = enabled
+      rec.meaning = meaning
+      rec.pos = pos
+      rec.stableSince = now
+      return
+    }
+    if (!rec.visible || !rec.enabled || rec.meaning !== meaning || posMoved(rec.pos, pos)) {
+      rec.stableSince = now
+    }
+    rec.visible = visible
+    rec.enabled = enabled
+    rec.meaning = meaning
+    rec.pos = pos
+  }
+
+  function syncAll(now = performance.now()) {
+    for (const [el, rec] of records) {
+      syncRecord(el, rec, now)
+    }
+  }
+
+  function resetAll(now = performance.now()) {
+    pressGen += 1
+    activePress = null
+    allowedSubmit = null
+    for (const [el, rec] of records) {
+      syncRecord(el, rec, now)
+      rec.stableSince = now
+    }
+  }
+
+  function isReady(el, now) {
+    const rec = records.get(el)
+    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= BUTTON_STILL_MS)
+  }
+
+  function startPointerPress(el, event) {
+    if (event && event === lastDownEvent) return
+    lastDownEvent = event ?? null
+    const now = performance.now()
+    syncAll(now)
+    if (el && records.has(el)) {
+      const rec = records.get(el)
+      activePress = {
+        control: el,
+        allowed: isReady(el, now),
+        startedAt: now,
+        meaning: rec.meaning,
+        pos: rec.pos,
+        generation: pressGen
+      }
+    } else {
+      activePress = { control: null, allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
+    }
+  }
+
+  function cancelPress() {
+    activePress = { control: null, allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
+  }
+
+  function startKeyPress(el, event) {
+    if (!event || (event.key !== 'Enter' && event.key !== ' ')) return
+    if (event === lastDownEvent) return
+    lastDownEvent = event
+    const now = performance.now()
+    if (event.repeat) {
+      event.preventDefault?.()
+      activePress = { control: null, allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
+      return
+    }
+    syncAll(now)
+    if (el && records.has(el)) {
+      const rec = records.get(el)
+      const allowed = isReady(el, now)
+      if (!allowed) event.preventDefault?.()
+      activePress = {
+        control: el,
+        allowed,
+        startedAt: now,
+        meaning: rec.meaning,
+        pos: rec.pos,
+        generation: pressGen
+      }
+    }
+  }
+
+  const onBodyPointerDown = event => {
+    const targetBtn = event?.target?.closest?.('button') ?? null
+    startPointerPress(records.has(targetBtn) ? targetBtn : null, event)
+  }
+  const onBodyPointerCancel = () => cancelPress()
+  const onBodyKeyDown = event => {
+    const targetBtn = event?.target?.closest?.('button') ?? null
+    if (targetBtn && records.has(targetBtn)) {
+      startKeyPress(targetBtn, event)
+    } else if (event?.repeat && (event.key === 'Enter' || event.key === ' ')) {
+      activePress = { control: null, allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
+    }
+  }
+  const onResize = () => syncAll(performance.now())
+
+  document.body?.addEventListener?.('pointerdown', onBodyPointerDown, true)
+  document.body?.addEventListener?.('pointercancel', onBodyPointerCancel, true)
+  document.body?.addEventListener?.('keydown', onBodyKeyDown, true)
+  window?.addEventListener?.('resize', onResize)
+  if (typeof ResizeObserver === 'function' && main) {
+    resizeObserver = new ResizeObserver(() => {
+      syncAll(performance.now())
+      onObserve?.()
+    })
+    resizeObserver.observe(main)
+  }
+
+  return {
+    register(el, { key, getMeaning, onActivate }) {
+      const now = performance.now()
+      const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
+      const rec = {
+        key: key ?? '',
+        getMeaning: meaningFn,
+        visible: false,
+        enabled: false,
+        meaning: meaningFn(),
+        pos: null,
+        stableSince: now
+      }
+      records.set(el, rec)
+      syncRecord(el, rec, now)
+      rec.stableSince = now
+
+      el.addEventListener('pointerdown', event => startPointerPress(el, event))
+      el.addEventListener('pointercancel', () => cancelPress())
+      el.addEventListener('keydown', event => startKeyPress(el, event))
+      el.addEventListener('click', event => {
+        const clickNow = performance.now()
+        syncAll(clickNow)
+        const currentRec = records.get(el)
+        const press = activePress
+        activePress = null
+        let allowed = false
+        if (press) {
+          allowed = press.allowed &&
+            press.control === el &&
+            press.generation === pressGen &&
+            Boolean(currentRec && currentRec.visible && currentRec.enabled) &&
+            currentRec.meaning === press.meaning &&
+            !posMoved(currentRec.pos, press.pos) &&
+            currentRec.stableSince <= press.startedAt
+        } else {
+          allowed = isReady(el, clickNow)
+        }
+        if (!allowed) {
+          event?.preventDefault?.()
+          return
+        }
+        currentRec.stableSince = clickNow
+        if (el.type === 'submit') {
+          allowedSubmit = { control: el, at: clickNow }
+        }
+        onActivate?.(el, event)
+      })
+      return el
+    },
+    unregister(el) {
+      if (!el) return
+      records.delete(el)
+      if (activePress?.control === el) activePress = null
+      if (allowedSubmit?.control === el) allowedSubmit = null
+    },
+    allowSubmit(el) {
+      const now = performance.now()
+      if (allowedSubmit && allowedSubmit.control === el && now - allowedSubmit.at <= 50) {
+        allowedSubmit = null
+        return true
+      }
+      syncAll(now)
+      if (!isReady(el, now)) return false
+      const rec = records.get(el)
+      if (rec) rec.stableSince = now
+      return true
+    },
+    syncAll,
+    resetAll,
+    stop() {
+      resizeObserver?.disconnect()
+      resizeObserver = null
+      document.body?.removeEventListener?.('pointerdown', onBodyPointerDown, true)
+      document.body?.removeEventListener?.('pointercancel', onBodyPointerCancel, true)
+      document.body?.removeEventListener?.('keydown', onBodyKeyDown, true)
+      window?.removeEventListener?.('resize', onResize)
+      records.clear()
+      activePress = null
+      allowedSubmit = null
+    }
+  }
+}
+
 export function tvScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
   viewer, openModal, closeModal, onRoleChange, onAccessLost
@@ -269,15 +584,165 @@ export function tvScreen({
       question: null,
       questionTimer: null,
       tracked: null,
-      feedback: null,
-      pauseError: '',
-      armed: null,
+      message: null,
+      pauseMessage: null,
+      messageTimer: null,
+      lastSelfMessageAt: -Infinity,
+      supersededUnconfirmedId: null,
+      stateSentAt: -Infinity,
+      lastServerAnswerAt: -Infinity,
       actionsKey: null
     }
   }
 
+  const guard = createButtonGuard({ main })
+  let recoveryRetryBtn = null
+
+  function guardedButton(text, key, onActivate, className) {
+    const control = node('button', text, className)
+    control.type = 'button'
+    if (key) control.dataset.control = key
+    guard.register(control, { key, onActivate })
+    return control
+  }
+
+  function clearMessageTimer() {
+    clearTimeout(view.tv.messageTimer)
+    view.tv.messageTimer = null
+  }
+
+  function scheduleMessageTimer() {
+    clearMessageTimer()
+    if (!view.active) return
+    const now = performance.now()
+    let nextDelay = Infinity
+    for (const msg of [view.tv.message, view.tv.pauseMessage]) {
+      if (!msg || msg.inProgress) continue
+      if (msg.claim?.kind === 'unconfirmed') {
+        const left = HOUR_MS - (msg.originAgeMs + Math.max(0, now - msg.at))
+        nextDelay = Math.min(nextDelay, Math.max(0, left))
+      } else {
+        const left = TV_MESSAGE_TTL_MS - Math.max(0, now - msg.at)
+        nextDelay = Math.min(nextDelay, Math.max(0, left))
+      }
+    }
+    if (Number.isFinite(nextDelay)) {
+      view.tv.messageTimer = setTimeout(() => {
+        view.tv.messageTimer = null
+        if (!view.active) return
+        pruneTvMessages()
+        renderTvPanel()
+      }, Math.ceil(nextDelay))
+    }
+  }
+
+  function setSelfMessage({ text, tone = 'error', claim = { kind: 'transient' }, inProgress = false, resultId = null, originAgeMs = 0 }) {
+    const now = performance.now()
+    const currentLast = view.tv.state?.last
+    if (currentLast && currentLast.outcome === 'unconfirmed' && currentLast.id !== resultId) {
+      view.tv.supersededUnconfirmedId = currentLast.id
+    }
+    view.tv.lastSelfMessageAt = now
+    view.tv.message = { owner: 'self', at: now, text, tone, claim, inProgress, resultId, originAgeMs }
+    scheduleMessageTimer()
+  }
+
+  function clearTvMessage() {
+    view.tv.message = null
+    scheduleMessageTimer()
+  }
+
+  function setPauseMessage(text, claim = { kind: 'transient' }) {
+    if (!text) {
+      view.tv.pauseMessage = null
+    } else {
+      view.tv.pauseMessage = {
+        owner: 'self',
+        at: performance.now(),
+        text,
+        tone: 'error',
+        claim,
+        inProgress: false,
+        resultId: null,
+        originAgeMs: 0
+      }
+    }
+    scheduleMessageTimer()
+  }
+
+  function maybeAdoptOtherUnconfirmed(last, sentAt) {
+    if (!last || last.outcome !== 'unconfirmed') return
+    const now = performance.now()
+    const elapsed = Math.max(0, Math.round(now - sentAt))
+    const totalAge = last.age + elapsed
+    if (totalAge >= HOUR_MS) return
+    if (last.id === view.tv.supersededUnconfirmedId) return
+    const cur = view.tv.message
+    if (cur?.owner === 'self') {
+      if (cur.inProgress) return
+      if (cur.resultId === last.id) return
+      const lastOriginAt = now - totalAge
+      if (lastOriginAt < view.tv.lastSelfMessageAt) return
+    }
+    if (cur?.owner === 'other' && cur.resultId === last.id) {
+      cur.originAgeMs = totalAge
+      cur.at = now
+      scheduleMessageTimer()
+      return
+    }
+    view.tv.message = {
+      owner: 'other',
+      at: now,
+      text: tvResultText(last),
+      tone: 'error',
+      claim: { kind: 'unconfirmed', resultId: last.id },
+      inProgress: false,
+      resultId: last.id,
+      originAgeMs: totalAge
+    }
+    scheduleMessageTimer()
+  }
+
+  function shouldExpireMessage(msg, now, live) {
+    if (!msg || msg.inProgress) return false
+    if (msg.claim?.kind === 'unconfirmed') {
+      if (msg.originAgeMs + Math.max(0, now - msg.at) >= HOUR_MS) return true
+      if (live && view.tv.stateSentAt >= msg.at) {
+        return isTvClaimContradicted(msg.claim, {
+          live: Boolean(live),
+          state: live.state,
+          readingAge: live.readingAge,
+          serverReachable: view.tv.lastServerAnswerAt >= msg.at
+        })
+      }
+      return false
+    }
+    if (now - msg.at >= TV_MESSAGE_TTL_MS) return true
+    if (msg.claim?.kind === 'server-down' && view.tv.lastServerAnswerAt >= msg.at) return true
+    if (view.tv.stateSentAt >= msg.at) {
+      return isTvClaimContradicted(msg.claim, {
+        live: Boolean(live),
+        state: live?.state ?? null,
+        readingAge: live?.readingAge ?? null,
+        serverReachable: view.tv.lastServerAnswerAt >= msg.at
+      })
+    }
+    return false
+  }
+
+  function pruneTvMessages(now = performance.now()) {
+    const live = currentTvView()
+    if (shouldExpireMessage(view.tv.message, now, live)) {
+      view.tv.message = null
+    }
+    if (shouldExpireMessage(view.tv.pauseMessage, now, live)) {
+      view.tv.pauseMessage = null
+    }
+    scheduleMessageTimer()
+  }
+
   const heading = node('h1', 'TV')
-  const refreshButton = button('Refresh', () => {
+  const refreshButton = guardedButton('Refresh', 'tv-refresh', () => {
     void refresh('manual')
     void refreshTv('manual')
   })
@@ -303,12 +768,11 @@ export function tvScreen({
   const tvStatusCard = node('div', '', 'tv-current stack')
   const tvStatusText = node('p', 'Checking the TV…', 'tv-on-now')
   const tvPauseStatus = node('p', '', 'details tv-pause-status')
-  tvPauseStatus.hidden = true
+  tvPauseStatus.setAttribute('aria-hidden', 'true')
   tvStatusCard.append(tvStatusText, tvPauseStatus)
 
   const tvFeedback = node('p', '', 'tv-action-feedback')
   tvFeedback.role = 'status'
-  tvFeedback.hidden = true
 
   const tvEmptyActions = node('p', TV_NO_ACTIONS_TEXT, 'details')
   tvEmptyActions.hidden = true
@@ -319,45 +783,17 @@ export function tvScreen({
   tvAppButtonsGrid.setAttribute('role', 'group')
   tvAppButtonsGrid.setAttribute('aria-label', 'Open an app on the TV')
 
-  function bindGuardedTap(control, key, getTicketId, onActivate) {
-    control.addEventListener('pointerdown', () => {
-      view.tv.armed = { key, ticketId: getTicketId() }
-    })
-    control.addEventListener('pointercancel', () => {
-      if (view.tv.armed?.key === key) view.tv.armed = null
-    })
-    control.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        view.tv.armed = { key, ticketId: getTicketId() }
-      }
-    })
-    control.addEventListener('click', () => {
-      if (view.tv.armed) {
-        const armed = view.tv.armed
-        view.tv.armed = null
-        if (armed.key !== key || armed.ticketId !== getTicketId()) return
-      }
-      onActivate(control)
-    })
-  }
-
   const tvAppButtons = new Map()
   for (const app of TV_APPS) {
-    const control = node('button', app, 'tv-app-button')
-    control.type = 'button'
-    control.dataset.control = 'tv-app:' + app
-    bindGuardedTap(control, 'tv-app:' + app, () => null, opener => void startTvAction(app, opener))
+    const control = guardedButton(app, 'tv-app:' + app, opener => void startTvAction(app, opener), 'tv-app-button')
     tvAppButtons.set(app, control)
   }
 
-  const returnButton = node('button', 'Back to Hafa TV', 'primary tv-return-button')
-  returnButton.type = 'button'
-  returnButton.dataset.control = 'tv-return'
+  const returnButton = guardedButton('Back to Hafa TV', 'tv-return', opener => void startTvAction('return', opener), 'primary tv-return-button')
   returnButton.hidden = true
-  bindGuardedTap(returnButton, 'tv-return', () => null, opener => void startTvAction('return', opener))
 
-  const returnPauseHint = node('p', 'Ends the pause and brings Hafa TV back.', 'details')
-  returnPauseHint.hidden = true
+  const returnPauseHint = node('p', '', 'details tv-return-hint')
+  returnPauseHint.setAttribute('aria-hidden', 'true')
 
   const jellyfinNote = node('p', TV_JELLYFIN_TEXT, 'details tv-jellyfin-note')
   jellyfinNote.hidden = true
@@ -380,27 +816,19 @@ export function tvScreen({
     pauseRow.setAttribute('aria-label', 'Pause automatic return')
     pauseButtons = new Map()
     for (const [minutes, label] of PAUSE_OPTIONS) {
-      const control = node('button', label)
-      control.type = 'button'
-      control.dataset.control = 'tv-pause:' + minutes
+      const control = guardedButton(label, 'tv-pause:' + minutes, () => void requestPause(minutes))
       control.dataset.minutes = String(minutes)
-      bindGuardedTap(control, 'tv-pause:' + minutes, () => null, () => void requestPause(minutes))
       pauseButtons.set(minutes, control)
       pauseRow.append(control)
     }
-    resumeButton = node('button', 'Resume now', 'primary')
-    resumeButton.type = 'button'
-    resumeButton.dataset.control = 'tv-resume'
+    resumeButton = guardedButton('Resume now', 'tv-resume', () => void requestResume(), 'primary')
     resumeButton.hidden = true
-    bindGuardedTap(resumeButton, 'tv-resume', () => null, () => void requestResume())
 
-    resumeActions = node('div', '', 'actions')
-    resumeActions.hidden = true
+    resumeActions = node('div', '', 'actions tv-resume-slot')
     resumeActions.append(resumeButton)
 
-    pauseErrorLine = node('p', '', 'inline-error')
+    pauseErrorLine = node('p', '', 'inline-error tv-pause-error')
     pauseErrorLine.role = 'status'
-    pauseErrorLine.hidden = true
 
     pauseSection.append(pauseHeading, pauseRow, resumeActions, pauseErrorLine)
     tvControlPanel.append(pauseSection)
@@ -408,9 +836,11 @@ export function tvScreen({
 
   function unmountPauseSection() {
     if (!pauseSection) return
+    for (const control of pauseButtons.values()) guard.unregister(control)
+    guard.unregister(resumeButton)
     pauseSection.remove()
     pauseSection = pauseButtons = resumeButton = resumeActions = pauseErrorLine = null
-    view.tv.pauseError = ''
+    setPauseMessage('')
   }
 
   const tvControlPanel = panel(
@@ -426,8 +856,7 @@ export function tvScreen({
   const currentHeading = node('p', '', 'tv-current-label details')
   const currentText = node('p', '', 'tv-live-text')
   const currentUntil = node('p', '', 'details tv-live-until')
-  const clearButton = button('Clear', () => void clearMessage())
-  clearButton.dataset.control = 'tv-clear'
+  const clearButton = guardedButton('Clear', 'tv-clear', () => void clearMessage())
   const currentBar = node('div', '', 'row')
   const currentInfo = node('div', '', 'stack tv-current-info')
   currentInfo.append(currentHeading, currentText, currentUntil)
@@ -457,7 +886,7 @@ export function tvScreen({
   expiryGroup.setAttribute('aria-label', 'Message expiry')
   const expiryButtons = new Map()
   for (const [value, label] of EXPIRY_OPTIONS) {
-    const choice = button(label, () => {
+    const choice = guardedButton(label, 'tv-expiry:' + value, () => {
       view.expiry = value
       saveDraft(draftExpiryKey, value)
       renderExpiry()
@@ -479,12 +908,15 @@ export function tvScreen({
 
   const postButton = node('button', 'Post', 'primary')
   postButton.type = 'submit'
+  postButton.dataset.control = 'tv-post'
+  guard.register(postButton, { key: 'tv-post' })
   const formActions = node('div', '', 'actions')
   formActions.append(postButton)
 
   form.append(textLabel, metaRow, expiryWrap, formActions, messageError, messageStatus)
   form.addEventListener('submit', event => {
     event.preventDefault()
+    if (!guard.allowSubmit(postButton)) return
     void postMessage()
   })
 
@@ -530,14 +962,13 @@ export function tvScreen({
     presetGroup.setAttribute('aria-label', 'Quick speed choices')
     speedPresets = new Map()
     for (const preset of SPEED_PRESETS) {
-      const control = button(preset + 's', () => selectSpeed(preset))
+      const control = guardedButton(preset + 's', 'tv-speed:' + preset, () => selectSpeed(preset))
       control.dataset.seconds = String(preset)
       speedPresets.set(preset, control)
       presetGroup.append(control)
     }
 
-    speedSave = button('Save speed', () => void saveSpeed(), 'primary')
-    speedSave.dataset.control = 'tv-save-speed'
+    speedSave = guardedButton('Save speed', 'tv-save-speed', () => void saveSpeed(), 'primary')
     const speedActions = node('div', '', 'actions')
     speedActions.append(speedSave)
 
@@ -563,6 +994,8 @@ export function tvScreen({
 
   function unmountSpeedPanel() {
     if (!speedPanel) return
+    for (const control of speedPresets.values()) guard.unregister(control)
+    guard.unregister(speedSave)
     speedPanel.remove()
     speedPanel = speedReadout = speedNote = speedRange = speedSave = speedError = speedStatus = speedPresets = null
     view.speedDraft = null
@@ -642,8 +1075,8 @@ export function tvScreen({
       question.switchBtn.disabled = true
       question.switchBtn.hidden = true
       question.expiredNote.textContent = 'That question ran out. Nothing was sent.'
-      question.expiredNote.hidden = false
       clearQuestionTimer()
+      guard.syncAll()
     }
   }
 
@@ -652,9 +1085,12 @@ export function tvScreen({
     const question = view.tv.question
     if (!question) return
     view.tv.question = null
+    guard.unregister(question.switchBtn)
+    guard.unregister(question.cancelBtn)
     view.tv.epoch += 1
     clearConfirmHash()
     if (closeDialog && closeModal) closeModal(question.content)
+    guard.resetAll()
   }
 
   function openQuestion(ticket, opener, epoch) {
@@ -665,9 +1101,8 @@ export function tvScreen({
     const onNowStr = tvQuestionOnNow(ticket.on, ticket.app)
     const onNowLine = node('p', onNowStr, 'details tv-question-on-now')
     onNowLine.hidden = !onNowStr
-    const expiredNote = node('p', '', 'inline-error')
+    const expiredNote = node('p', '', 'inline-error tv-question-expired')
     expiredNote.role = 'status'
-    expiredNote.hidden = true
 
     const switchBtn = node('button', 'Switch', 'primary')
     switchBtn.type = 'button'
@@ -695,21 +1130,32 @@ export function tvScreen({
     }
     view.tv.question = questionState
 
-    bindGuardedTap(switchBtn, 'tv-confirm-switch', () => view.tv.question?.ticket.id ?? null, () => {
-      updateQuestionExpiry()
-      if (!view.active || view.tv.question !== questionState || questionState.timedOut) return
-      const chosenTicket = questionState.ticket
-      const chosenEpoch = questionState.epoch
-      clearQuestionTimer()
-      view.tv.question = null
-      clearConfirmHash()
-      closeModal?.(contentBox)
-      void sendGo(chosenTicket, chosenEpoch)
+    guard.register(switchBtn, {
+      key: 'tv-confirm-switch',
+      getMeaning: () => 'tv-confirm-switch:' + (view.tv.question?.ticket.id ?? ''),
+      onActivate: () => {
+        updateQuestionExpiry()
+        if (!view.active || view.tv.question !== questionState || questionState.timedOut) return
+        const chosenTicket = questionState.ticket
+        const chosenEpoch = questionState.epoch
+        clearQuestionTimer()
+        view.tv.question = null
+        guard.unregister(switchBtn)
+        guard.unregister(cancelBtn)
+        clearConfirmHash()
+        closeModal?.(contentBox)
+        guard.resetAll()
+        void sendGo(chosenTicket, chosenEpoch)
+      }
     })
 
-    bindGuardedTap(cancelBtn, 'tv-confirm-cancel', () => view.tv.question?.ticket.id ?? null, () => {
-      if (view.tv.question !== questionState) return
-      discardQuestion({ closeDialog: true })
+    guard.register(cancelBtn, {
+      key: 'tv-confirm-cancel',
+      getMeaning: () => 'tv-confirm-cancel:' + (view.tv.question?.ticket.id ?? ''),
+      onActivate: () => {
+        if (view.tv.question !== questionState) return
+        discardQuestion({ closeDialog: true })
+      }
     })
 
     const cutoffDelay = Math.max(0, ticket.left - TV_SWITCH_CUTOFF_MS)
@@ -734,11 +1180,13 @@ export function tvScreen({
         }
       }
     })
+    guard.resetAll()
   }
 
-  function applyActionResult(result) {
+  function applyActionResult(result, { render = true, resultAgeMs = result.age ?? 0 } = {}) {
     const text = tvResultText(result)
     const tone = tvResultTone(result.outcome)
+    const claim = tvResultClaim(result)
     if (result.outcome === 'working') {
       if (!view.tv.tracked || view.tv.tracked.id !== result.id) {
         view.tv.tracked = {
@@ -755,8 +1203,9 @@ export function tvScreen({
         view.tv.tracked.outcome = 'working'
         view.tv.tracked.settled = false
       }
-      view.tv.feedback = { text, tone, resultId: result.id, isUnconfirmed: false }
+      setSelfMessage({ text, tone, claim, inProgress: true, resultId: result.id })
     } else {
+      const wasWorking = Boolean(view.tv.tracked && !view.tv.tracked.settled)
       view.tv.tracked = {
         id: result.id,
         what: result.what,
@@ -765,17 +1214,19 @@ export function tvScreen({
         lostReply: false,
         checkedGoOnce: true,
         sawInState: Boolean(view.tv.tracked?.sawInState),
-        sawOpenedApp: Boolean(view.tv.tracked?.sawOpenedApp),
         prevLastId: view.tv.tracked?.prevLastId ?? (view.tv.state?.last?.id ?? null)
       }
-      view.tv.feedback = {
+      setSelfMessage({
         text,
         tone,
+        claim,
+        inProgress: false,
         resultId: result.id,
-        isUnconfirmed: result.outcome === 'unconfirmed'
-      }
+        originAgeMs: result.outcome === 'unconfirmed' ? resultAgeMs : 0
+      })
+      if (wasWorking) guard.resetAll()
     }
-    renderTvPanel()
+    if (render) renderTvPanel()
   }
 
   async function sendGo(ticket, epoch) {
@@ -792,12 +1243,19 @@ export function tvScreen({
       sawInState: false,
       prevLastId: view.tv.state?.last?.id ?? null
     }
-    view.tv.feedback = { text: tvWorkingText(ticket.what), tone: 'status', resultId: ticket.id, isUnconfirmed: false }
+    setSelfMessage({
+      text: tvWorkingText(ticket.what),
+      tone: 'status',
+      claim: { kind: 'progress' },
+      inProgress: true,
+      resultId: ticket.id
+    })
     renderTvPanel()
     try {
       const reply = await api('/api/tv/go', { ticket: ticket.id })
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.sending = false
+      view.tv.lastServerAnswerAt = performance.now()
       applyActionResult(reply.result)
       void refreshTv('background')
     } catch (error) {
@@ -808,14 +1266,18 @@ export function tvScreen({
         return
       }
       if (error.status === 404 && error.message === 'invalid-ticket') {
+        view.tv.lastServerAnswerAt = performance.now()
         view.tv.tracked = null
-        view.tv.feedback = { text: 'That question ran out. Nothing was sent.', tone: 'error' }
+        setSelfMessage({ text: 'That question ran out. Nothing was sent.', tone: 'error', claim: { kind: 'transient' } })
+        guard.resetAll()
         renderTvPanel()
         return
       }
       if (error.status === 429 && error.message === 'slow-down') {
+        view.tv.lastServerAnswerAt = performance.now()
         view.tv.tracked = null
-        view.tv.feedback = { text: 'Wait a minute and try again.', tone: 'error' }
+        setSelfMessage({ text: 'Wait a minute and try again.', tone: 'error', claim: { kind: 'transient' } })
+        guard.resetAll()
         renderTvPanel()
         return
       }
@@ -824,7 +1286,13 @@ export function tvScreen({
         view.tv.tracked.lostReply = true
       }
       view.tv.reconciling = true
-      view.tv.feedback = { text: 'Checking what happened…', tone: 'status', resultId: ticket.id, isUnconfirmed: false }
+      setSelfMessage({
+        text: 'Checking what happened…',
+        tone: 'status',
+        claim: { kind: 'progress' },
+        inProgress: true,
+        resultId: ticket.id
+      })
       renderTvPanel()
       void refreshTv('background')
     }
@@ -837,6 +1305,7 @@ export function tvScreen({
       const reply = await api('/api/tv/go', { ticket: tracked.id })
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.reconciling = false
+      view.tv.lastServerAnswerAt = performance.now()
       tracked.lostReply = false
       applyActionResult(reply.result)
       void refreshTv('background')
@@ -849,12 +1318,13 @@ export function tvScreen({
       view.tv.reconciling = false
       tracked.lostReply = false
       tracked.settled = true
-      view.tv.feedback = {
+      setSelfMessage({
         text: 'This may have been sent. Look at the TV before trying again.',
         tone: 'error',
-        resultId: tracked.id,
-        isUnconfirmed: true
-      }
+        claim: { kind: 'transient' },
+        resultId: tracked.id
+      })
+      guard.resetAll()
       renderTvPanel()
     }
   }
@@ -866,7 +1336,7 @@ export function tvScreen({
     const epoch = ++view.tv.epoch
     view.tv.asking = true
     view.tv.tracked = null
-    view.tv.feedback = { text: 'Checking the TV…', tone: 'status' }
+    setSelfMessage({ text: 'Checking the TV…', tone: 'status', claim: { kind: 'progress' }, inProgress: true })
     renderTvPanel()
     try {
       const reply = what === 'return'
@@ -874,15 +1344,21 @@ export function tvScreen({
         : await api('/api/tv/open', { app: what })
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.asking = false
+      view.tv.lastServerAnswerAt = performance.now()
       if ('refused' in reply) {
-        view.tv.feedback = { text: tvRefusalText(reply.refused, what, view.tv.state), tone: 'error' }
+        setSelfMessage({
+          text: tvRefusalText(reply.refused, what, view.tv.state),
+          tone: 'error',
+          claim: tvRefusalClaim(reply.refused, what)
+        })
+        guard.resetAll()
         renderTvPanel()
         void refreshTv('background')
         return
       }
       const ticket = reply.ticket
       if (ticket.question) {
-        view.tv.feedback = null
+        clearTvMessage()
         renderTvPanel()
         openQuestion(ticket, opener, epoch)
       } else {
@@ -895,6 +1371,7 @@ export function tvScreen({
         await onAccessLost()
         return
       }
+      if (error.status !== undefined) view.tv.lastServerAnswerAt = performance.now()
       const text = error.status === undefined
         ? "Couldn't reach Hafa TV. Nothing was sent."
         : error.message === 'slow-down'
@@ -902,7 +1379,13 @@ export function tvScreen({
           : error.message === 'tv-unavailable'
             ? TV_UNAVAILABLE_TEXT
             : "Couldn't send it. Nothing was sent."
-      view.tv.feedback = { text, tone: 'error' }
+      const claim = error.status === undefined
+        ? { kind: 'server-down' }
+        : error.message === 'tv-unavailable'
+          ? { kind: 'tv-unavailable' }
+          : { kind: 'transient' }
+      setSelfMessage({ text, tone: 'error', claim })
+      guard.resetAll()
       renderTvPanel()
     }
   }
@@ -910,13 +1393,14 @@ export function tvScreen({
   async function requestPause(minutes) {
     if (!view.active || view.tv.busyPause || viewer.role !== 'owner') return
     view.tv.busyPause = true
-    view.tv.pauseError = ''
+    setPauseMessage('')
     renderTvPanel()
     try {
       const reply = await api('/api/tv/pause', { minutes })
       if (!view.active) return
+      view.tv.lastServerAnswerAt = performance.now()
       if ('refused' in reply) {
-        view.tv.pauseError = "Couldn't update the pause. Try again."
+        setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
       } else if (view.tv.state) {
         view.tv.state = { ...view.tv.state, pause: reply.pause }
         view.tv.fetchedAt = performance.now()
@@ -929,29 +1413,40 @@ export function tvScreen({
         await onAccessLost()
         return
       }
-      view.tv.pauseError = error.status === undefined
+      if (error.status !== undefined) view.tv.lastServerAnswerAt = performance.now()
+      const text = error.status === undefined
         ? "Couldn't reach Hafa TV. Check the TV status, then try again."
         : error.message === 'slow-down'
           ? 'Wait a minute and try again.'
           : error.message === 'tv-unavailable'
             ? TV_UNAVAILABLE_TEXT
             : "Couldn't update the pause. Try again."
+      const claim = error.status === undefined
+        ? { kind: 'server-down' }
+        : error.message === 'tv-unavailable'
+          ? { kind: 'tv-unavailable' }
+          : { kind: 'transient' }
+      setPauseMessage(text, claim)
     } finally {
       view.tv.busyPause = false
-      if (view.active) renderTvPanel()
+      if (view.active) {
+        guard.resetAll()
+        renderTvPanel()
+      }
     }
   }
 
   async function requestResume() {
     if (!view.active || view.tv.busyPause || viewer.role !== 'owner') return
     view.tv.busyPause = true
-    view.tv.pauseError = ''
+    setPauseMessage('')
     renderTvPanel()
     try {
       const reply = await api('/api/tv/resume', {})
       if (!view.active) return
+      view.tv.lastServerAnswerAt = performance.now()
       if ('refused' in reply) {
-        view.tv.pauseError = "Couldn't update the pause. Try again."
+        setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
       } else if (view.tv.state) {
         view.tv.state = { ...view.tv.state, pause: null }
         view.tv.fetchedAt = performance.now()
@@ -964,24 +1459,36 @@ export function tvScreen({
         await onAccessLost()
         return
       }
-      view.tv.pauseError = error.status === undefined
+      if (error.status !== undefined) view.tv.lastServerAnswerAt = performance.now()
+      const text = error.status === undefined
         ? "Couldn't reach Hafa TV. Check the TV status, then try again."
         : error.message === 'slow-down'
           ? 'Wait a minute and try again.'
           : error.message === 'tv-unavailable'
             ? TV_UNAVAILABLE_TEXT
             : "Couldn't update the pause. Try again."
+      const claim = error.status === undefined
+        ? { kind: 'server-down' }
+        : error.message === 'tv-unavailable'
+          ? { kind: 'tv-unavailable' }
+          : { kind: 'transient' }
+      setPauseMessage(text, claim)
     } finally {
       view.tv.busyPause = false
-      if (view.active) renderTvPanel()
+      if (view.active) {
+        guard.resetAll()
+        renderTvPanel()
+      }
     }
   }
 
-  function reconcileTvState(data) {
+  function reconcileTvState(data, sentAt = performance.now()) {
     if (viewer.role === 'owner' && data.canPause === false) {
       onRoleChange('member')
     }
     view.tv.loaded = true
+    view.tv.lastServerAnswerAt = performance.now()
+    view.tv.stateSentAt = sentAt
     if (data.available && data.state) {
       view.tv.available = true
       view.tv.state = data.state
@@ -994,79 +1501,61 @@ export function tvScreen({
         view.tv.reconciling = false
         tracked.lostReply = false
         tracked.sawInState = true
-        applyActionResult(last)
-        const settledTracked = view.tv.tracked
-        if (settledTracked?.settled && !view.tv.feedback?.isUnconfirmed) {
-          if (settledTracked.outcome === 'opened' && settledTracked.what !== 'return' &&
-              data.state.reading.on === 'app' && data.state.reading.app === settledTracked.what) {
-            settledTracked.sawOpenedApp = true
-          } else if ((settledTracked.sawOpenedApp &&
-              (data.state.reading.on !== 'app' || data.state.reading.app !== settledTracked.what)) ||
-              data.state.reading.on === 'off') {
-            view.tv.feedback = null
-          }
+        if (!tracked.settled) {
+          applyActionResult(last, { render: false, resultAgeMs: last.age })
+        } else if (last.outcome === 'unconfirmed' && view.tv.message?.resultId === last.id) {
+          view.tv.message.originAgeMs = last.age
+          view.tv.message.at = performance.now()
         }
       } else if (tracked && tracked.lostReply && !data.state.busy) {
         void checkLostGoOnce(tracked, view.tv.epoch)
-      } else if (tracked && tracked.settled && !view.tv.feedback?.isUnconfirmed &&
+      } else if (tracked && tracked.settled &&
         ((tracked.sawInState && (!last || last.id !== tracked.id)) ||
-         (last && last.id !== tracked.id && last.id !== tracked.prevLastId) ||
-         data.state.reading.on === 'off')) {
+         (last && last.id !== tracked.id && last.id !== tracked.prevLastId))) {
         view.tv.tracked = null
-        view.tv.feedback = null
-        if (last && last.outcome === 'unconfirmed' && last.age < HOUR_MS) {
-          view.tv.feedback = { text: tvResultText(last), tone: 'error', resultId: last.id, isUnconfirmed: true }
+        if (view.tv.message?.resultId === tracked.id && view.tv.message.claim?.kind === 'unconfirmed') {
+          clearTvMessage()
         }
-      } else if (tracked && tracked.outcome === 'working' && !view.tv.sending && !data.state.busy &&
-        (tracked.sawInState || (last && last.id !== tracked.id && last.id !== tracked.prevLastId))) {
-        view.tv.tracked = null
-        if (last && last.outcome === 'unconfirmed' && last.age < HOUR_MS) {
-          view.tv.feedback = { text: tvResultText(last), tone: 'error', resultId: last.id, isUnconfirmed: true }
-        } else {
-          view.tv.feedback = null
-        }
+        maybeAdoptOtherUnconfirmed(last, sentAt)
       } else if (!tracked && !view.tv.asking && !view.tv.sending) {
-        if (last && last.outcome === 'working') {
-          applyActionResult(last)
-        } else if (last && last.outcome === 'unconfirmed' && last.age < HOUR_MS) {
-          view.tv.feedback = { text: tvResultText(last), tone: 'error', resultId: last.id, isUnconfirmed: true }
-        } else if (view.tv.feedback?.isUnconfirmed && (!last || last.outcome !== 'unconfirmed' || last.age >= HOUR_MS)) {
-          view.tv.feedback = null
-        }
+        maybeAdoptOtherUnconfirmed(last, sentAt)
       }
     } else {
       view.tv.available = false
       view.tv.state = null
       view.tv.stateAge = 0
       view.tv.fetchedAt = performance.now()
-      if (!view.tv.reconciling && !view.tv.feedback?.isUnconfirmed) {
-        view.tv.feedback = null
-      }
     }
+    pruneTvMessages()
     content.hidden = false
     renderTvPanel()
   }
 
   function renderTvPanel() {
     updateQuestionExpiry()
+    pruneTvMessages()
     const live = currentTvView()
     if (!view.tv.loaded) {
       tvStatusText.textContent = 'Checking the TV…'
-      tvPauseStatus.hidden = true
+      tvPauseStatus.textContent = ''
+      tvPauseStatus.setAttribute('aria-hidden', 'true')
       tvEmptyActions.hidden = true
       tvAppsWrap.hidden = true
       unmountPauseSection()
       renderTvFeedback()
+      guard.syncAll()
       return
     }
     if (!live) {
       tvStatusText.textContent = TV_UNAVAILABLE_TEXT
       tvStatusCard.classList.toggle('tv-empty', true)
-      tvPauseStatus.hidden = true
+      tvPauseStatus.textContent = ''
+      tvPauseStatus.setAttribute('aria-hidden', 'true')
       tvEmptyActions.hidden = true
       tvAppsWrap.hidden = true
       unmountPauseSection()
       renderTvFeedback()
+      guard.syncAll()
       return
     }
 
@@ -1075,10 +1564,10 @@ export function tvScreen({
     tvStatusText.textContent = tvOnNowText(state, readingAge)
     if (pauseLeft > 0) {
       tvPauseStatus.textContent = tvPauseText(pauseLeft)
-      tvPauseStatus.hidden = false
+      tvPauseStatus.removeAttribute('aria-hidden')
     } else {
       tvPauseStatus.textContent = ''
-      tvPauseStatus.hidden = true
+      tvPauseStatus.setAttribute('aria-hidden', 'true')
     }
 
     const actions = state.actions
@@ -1109,7 +1598,14 @@ export function tvScreen({
       }
       returnButton.hidden = !hasReturn
       returnButton.disabled = disableActions
-      returnPauseHint.hidden = !(hasReturn && pauseLeft > 0)
+      returnPauseHint.hidden = !hasReturn
+      if (hasReturn && pauseLeft > 0) {
+        returnPauseHint.textContent = 'Ends the pause and brings Hafa TV back.'
+        returnPauseHint.removeAttribute('aria-hidden')
+      } else {
+        returnPauseHint.textContent = ''
+        returnPauseHint.setAttribute('aria-hidden', 'true')
+      }
       jellyfinNote.hidden = false
     }
 
@@ -1118,25 +1614,26 @@ export function tvScreen({
       for (const control of pauseButtons.values()) {
         control.disabled = view.tv.busyPause
       }
-      resumeActions.hidden = !(pauseLeft > 0)
       resumeButton.hidden = !(pauseLeft > 0)
       resumeButton.disabled = view.tv.busyPause
-      setInline(pauseErrorLine, view.tv.pauseError)
+      const pauseErr = view.tv.pauseMessage?.text ?? ''
+      pauseErrorLine.textContent = pauseErr
     } else {
       unmountPauseSection()
     }
 
     renderTvFeedback()
+    guard.syncAll()
   }
 
   function renderTvFeedback() {
-    const fb = view.tv.feedback
+    const fb = view.tv.message
     if (!fb || !fb.text) {
-      tvFeedback.hidden = true
       tvFeedback.textContent = ''
+      tvFeedback.classList.toggle('inline-error', false)
+      tvFeedback.classList.toggle('tv-status', false)
       return
     }
-    tvFeedback.hidden = false
     tvFeedback.textContent = fb.text
     tvFeedback.classList.toggle('inline-error', fb.tone === 'error')
     tvFeedback.classList.toggle('tv-status', fb.tone !== 'error')
@@ -1234,11 +1731,13 @@ export function tvScreen({
       replaceHint.hidden = true
     }
     postButton.disabled = view.busyMessage
+    guard.syncAll()
   }
 
   function renderSpeed() {
     if (viewer.role !== 'owner' || typeof view.data?.seconds !== 'number') {
       unmountSpeedPanel()
+      guard.syncAll()
       return
     }
     mountSpeedPanel()
@@ -1251,6 +1750,7 @@ export function tvScreen({
     }
     speedSave.disabled = view.busySpeed || chosen === view.data.seconds
     speedSave.classList.toggle('tv-save-unchanged', !view.busySpeed && chosen === view.data.seconds)
+    guard.syncAll()
   }
 
   function renderNotices() {
@@ -1266,10 +1766,14 @@ export function tvScreen({
     renderTvPanel()
     renderCount()
     renderExpiry()
-    if (!view.data) return
+    if (!view.data) {
+      guard.syncAll()
+      return
+    }
     messagePanel.hidden = false
     renderCurrent()
     renderSpeed()
+    guard.syncAll()
   }
 
   // Lines about an earlier version would describe someone else's change.
@@ -1347,6 +1851,10 @@ export function tvScreen({
     content.hidden = false
     messagePanel.hidden = false
     loading.hidden = true
+    if (recoveryRetryBtn) {
+      guard.unregister(recoveryRetryBtn)
+      recoveryRetryBtn = null
+    }
     recovery.replaceChildren()
     render()
     schedulePoll()
@@ -1403,7 +1911,10 @@ export function tvScreen({
       }
     } finally {
       view.busyMessage = false
-      if (view.active) render()
+      if (view.active) {
+        guard.resetAll()
+        render()
+      }
     }
   }
 
@@ -1413,6 +1924,7 @@ export function tvScreen({
     setInline(messageStatus, '')
     view.busyMessage = true
     renderCurrent()
+    guard.syncAll()
     try {
       const result = await api('/api/settings/message/clear', {
         version: view.data.messageVersion
@@ -1436,7 +1948,10 @@ export function tvScreen({
       }
     } finally {
       view.busyMessage = false
-      if (view.active) render()
+      if (view.active) {
+        guard.resetAll()
+        render()
+      }
     }
   }
 
@@ -1448,6 +1963,7 @@ export function tvScreen({
     setInline(speedStatus, '')
     view.busySpeed = true
     renderSpeed()
+    guard.syncAll()
     try {
       const result = await api('/api/settings/speed', {
         seconds: chosen,
@@ -1475,7 +1991,10 @@ export function tvScreen({
       }
     } finally {
       view.busySpeed = false
-      if (view.active) render()
+      if (view.active) {
+        guard.resetAll()
+        render()
+      }
     }
   }
 
@@ -1499,7 +2018,10 @@ export function tvScreen({
         loading.hidden = true
         const line = node('p', 'Couldn’t load TV settings.', 'inline-error')
         line.role = 'status'
-        recovery.replaceChildren(line, button('Try again', () => void refresh('manual')))
+        if (recoveryRetryBtn) guard.unregister(recoveryRetryBtn)
+        recoveryRetryBtn = guardedButton('Try again', 'tv-retry', () => void refresh('manual'))
+        recovery.replaceChildren(line, recoveryRetryBtn)
+        guard.syncAll()
       }
     } finally {
       if (current()) view.refreshing = false
@@ -1546,7 +2068,9 @@ export function tvScreen({
       view.active = false
       clearTimeout(view.timer)
       clearTimeout(view.tv.timer)
+      clearMessageTimer()
       discardQuestion({ closeDialog: false })
+      guard.stop()
     }
   }
 }
