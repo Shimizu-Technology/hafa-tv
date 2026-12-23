@@ -363,7 +363,7 @@ test('greeting follows the Guam hour and the page accepts only a sane photo coun
     'Buenas noches', 'Buenas noches', 'Buenas noches', 'Buenas noches'
   ])
   const root = value => ({ getAttribute: () => value })
-  assert.deepEqual(['3', '150', '0', '151', '2.5', 'x', null].map(v => move.photoCount(root(v))), [3, 150, 0, 0, 0, 0, 0])
+  assert.deepEqual(['3', '5000', '0', '5001', '2.5', 'x', null].map(v => move.photoCount(root(v))), [3, 5000, 0, 0, 0, 0, 0])
   assert.equal(move.photoCount(null), 0)
 })
 
@@ -564,10 +564,27 @@ test('a failed or slow photo is skipped, with one load in flight and a 15 second
   assert.equal(p.shown(), p.images[2])
 })
 
+test('a large library plays every photo once before any repeats', () => {
+  const p = page(0, { key: null, random: Math.random })
+  p.window.hafaBackdrop.key(KEY, 1200)
+  const played = []
+  while (played.length < 2400) {
+    const image = p.images.at(-1)
+    played.push(image.src)
+    image.onload()
+    p.advance(8000)
+    assert.ok(p.shown())
+    assert.ok(p.layers.length <= 2)
+  }
+  const all = Array.from({ length: 1200 }, (_, i) => at(i)).sort()
+  assert.deepEqual(played.slice(0, 1200).sort(), all)
+  assert.deepEqual(played.slice(1200).sort(), all)
+})
+
 test('a late count requires the active key and renewing the same key never restarts the rotation', () => {
   const p = page(0, { key: null })
   p.window.hafaBackdrop.key(KEY, 0)
-  p.window.hafaBackdrop.key(KEY, MAX_PHOTOS + 1)
+  p.window.hafaBackdrop.key(KEY, move.MAX_PHOTOS + 1)
   p.window.hafaBackdrop.key('invalid', 3)
   assert.equal(p.images.length, 0)
   p.window.hafaBackdrop.key(KEY, 3)
