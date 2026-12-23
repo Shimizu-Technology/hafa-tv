@@ -13,6 +13,8 @@ import { launcherName } from './proof.mjs'
 const MAX_BODY = 4096
 const MAX_POINTS_PER_BATCH = 128
 const MAX_BATCHES_PER_MODE = 4000
+const MAX_FRAMES_PER_MODE = 20000
+const MAX_FRAME_SAMPLES_PER_MSG = 64
 const MAX_KEYS = 64
 
 function isPrivateIPv4(value) {
@@ -157,8 +159,12 @@ const TV_JS = `(function () {
   var lastPollSeq = 0
   var expectedSeq = { sse: 1, poll: 1 }
   var queue = []
-  var rafScheduled = false
-  var lastFrameTime = 0
+  var rafRunning = false
+  var rafId = null
+  var prevRafTime = 0
+  var drawingActiveUntil = 0
+  var pendingFrames = []
+  var activeFrameMode = 'sse'
   var lastPoint = null
   var drawnCount = 0
   var seenKeys = []
@@ -206,44 +212,87 @@ const TV_JS = `(function () {
     ctx.stroke()
   }
 
-  function flushQueue(now) {
-    rafScheduled = false
-    var frameMs = lastFrameTime > 0 ? (now - lastFrameTime) : 0
-    lastFrameTime = now
-    var items = queue.slice()
-    queue = []
-    for (var i = 0; i < items.length; i++) {
-      var b = items[i]
-      var bMode = b.mode === 'poll' ? 'poll' : 'sse'
-      var missing = 0
-      if (b.seq > expectedSeq[bMode]) missing = b.seq - expectedSeq[bMode]
-      if (b.seq >= expectedSeq[bMode]) expectedSeq[bMode] = b.seq + 1
-      drawBatch(b)
-      drawnCount++
-      post('/tv/ack', {
-        mode: bMode,
-        seq: b.seq,
-        frameMs: frameMs > 0 && frameMs < 10000 ? Math.round(frameMs * 100) / 100 : null,
-        missing: missing
-      })
+  function scheduleNextRaf() {
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(rafTick)
+    } else {
+      rafId = setTimeout(function () { rafTick(performance.now()) }, 16)
     }
-    statsEl.textContent = 'Mode: ' + mode.toUpperCase() + ' · Drawn batches: ' + drawnCount
-    if (queue.length > 0) scheduleDraw()
   }
 
-  function scheduleDraw() {
-    if (rafScheduled) return
-    rafScheduled = true
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(flushQueue)
-    } else {
-      setTimeout(function () { flushQueue(performance.now()) }, 16)
+  function stopRafLoop(flushMode) {
+    rafRunning = false
+    prevRafTime = 0
+    drawingActiveUntil = 0
+    if (rafId != null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      else clearTimeout(rafId)
+      rafId = null
     }
+    if (flushMode && pendingFrames.length > 0) {
+      post('/tv/report', { type: 'frames', mode: flushMode, samples: pendingFrames.splice(0, 64) })
+    } else {
+      pendingFrames = []
+    }
+  }
+
+  function rafTick(now) {
+    rafId = null
+    if (!rafRunning) return
+    if (prevRafTime > 0) {
+      var dt = now - prevRafTime
+      if (dt > 0 && dt < 10000) {
+        pendingFrames.push(Math.round(dt * 100) / 100)
+        if (pendingFrames.length >= 64) {
+          post('/tv/report', { type: 'frames', mode: activeFrameMode, samples: pendingFrames.splice(0, 64) })
+        }
+      }
+    }
+    prevRafTime = now
+
+    if (queue.length > 0) {
+      var items = queue.slice()
+      queue = []
+      for (var i = 0; i < items.length; i++) {
+        var b = items[i]
+        var bMode = b.mode === 'poll' ? 'poll' : 'sse'
+        activeFrameMode = bMode
+        var missing = 0
+        if (b.seq > expectedSeq[bMode]) missing = b.seq - expectedSeq[bMode]
+        if (b.seq >= expectedSeq[bMode]) expectedSeq[bMode] = b.seq + 1
+        drawBatch(b)
+        drawnCount++
+        var samples = i === items.length - 1 ? pendingFrames.splice(0, 64) : []
+        post('/tv/ack', {
+          mode: bMode,
+          seq: b.seq,
+          frameSamples: samples,
+          missing: missing
+        })
+      }
+      statsEl.textContent = 'Mode: ' + mode.toUpperCase() + ' · Drawn batches: ' + drawnCount
+    }
+
+    if (queue.length > 0 || now < drawingActiveUntil) {
+      scheduleNextRaf()
+    } else {
+      stopRafLoop(activeFrameMode)
+    }
+  }
+
+  function startRafLoop() {
+    if (rafRunning) return
+    rafRunning = true
+    prevRafTime = 0
+    scheduleNextRaf()
   }
 
   function enqueue(batch) {
     queue.push(batch)
-    scheduleDraw()
+    var nowTs = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
+    drawingActiveUntil = nowTs + 400
+    activeFrameMode = batch && batch.mode === 'poll' ? 'poll' : mode
+    startRafLoop()
   }
 
   function stopSSE() {
@@ -257,9 +306,9 @@ const TV_JS = `(function () {
   function startPoll() {
     stopSSE()
     stopPoll()
+    stopRafLoop(null)
     mode = 'poll'
     modeEl.textContent = 'Mode: 100 ms Fetch'
-    lastFrameTime = 0
     clearBoard()
     function tick() {
       if (mode !== 'poll') return
@@ -304,9 +353,9 @@ const TV_JS = `(function () {
   function startSSE() {
     stopPoll()
     stopSSE()
+    stopRafLoop(null)
     mode = 'sse'
     modeEl.textContent = 'Mode: SSE'
-    lastFrameTime = 0
     clearBoard()
     if (typeof EventSource !== 'function') {
       post('/tv/report', { type: 'sse', connected: false })
@@ -715,6 +764,19 @@ export function createProbeServer({
     return clean
   }
 
+  function recordFrameSamples(bucket, samples) {
+    if (!Array.isArray(samples)) return
+    const limit = Math.min(samples.length, MAX_FRAME_SAMPLES_PER_MSG)
+    for (let i = 0; i < limit; i++) {
+      if (bucket.frameTimesMs.length >= MAX_FRAMES_PER_MODE) break
+      const f = samples[i]
+      if (typeof f === 'number' && Number.isFinite(f) && f > 0 && f < 10000) {
+        bucket.frameTimesMs.push(f)
+        if (f > 34) bucket.slowFramesOver34ms++
+      }
+    }
+  }
+
   function allowedPhonePeer(remote) {
     if (loopback) return remote === '127.0.0.1'
     return isPrivateIPv4(remote)
@@ -858,6 +920,11 @@ export function createProbeServer({
               remoteKeys.push(clean)
             }
             if (clean) onEvent({ event: 'key', name: clean })
+          } else if (body?.type === 'frames') {
+            const fMode = body?.mode === 'poll' ? 'poll' : body?.mode === 'sse' ? 'sse' : null
+            if (fMode && Array.isArray(body.samples)) {
+              recordFrameSamples(modes[fMode], body.samples)
+            }
           }
           res.setHeader('Content-Type', 'application/json')
           return res.end(JSON.stringify({ ok: true }))
@@ -875,9 +942,10 @@ export function createProbeServer({
             const estDelay = Math.max(0, rawAck - halfRtt)
             bucket.rawAckMs.push(rawAck)
             bucket.delaysMs.push(estDelay)
-            if (typeof body.frameMs === 'number' && Number.isFinite(body.frameMs) && body.frameMs > 0 && body.frameMs < 10000) {
-              bucket.frameTimesMs.push(body.frameMs)
-              if (body.frameMs > 34) bucket.slowFramesOver34ms++
+            if (Array.isArray(body.frameSamples)) {
+              recordFrameSamples(bucket, body.frameSamples)
+            } else if (typeof body.frameMs === 'number' && Number.isFinite(body.frameMs) && body.frameMs > 0 && body.frameMs < 10000) {
+              recordFrameSamples(bucket, [body.frameMs])
             }
             if (Number.isInteger(body.missing) && body.missing > 0) {
               bucket.gapsReported += body.missing
