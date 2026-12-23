@@ -74,10 +74,46 @@ final class HostFeed {
     }
 }
 
+/// Best-effort background runner for status/now.json cleanup with at most one write
+/// in progress and one pending, so status I/O never holds up shutdown or reconnect.
+private final class NowStatusCleaner: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = false
+    private var pending = false
+
+    func trigger(_ work: @escaping @Sendable () -> Void) {
+        let shouldStart: Bool = lock.withLock {
+            if active {
+                pending = true
+                return false
+            }
+            active = true
+            return true
+        }
+        guard shouldStart else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            while true {
+                work()
+                guard let self else { return }
+                let again: Bool = self.lock.withLock {
+                    if self.pending {
+                        self.pending = false
+                        return true
+                    }
+                    self.active = false
+                    return false
+                }
+                if !again { return }
+            }
+        }
+    }
+}
+
 @MainActor
 final class Daemon {
     let config: Configuration
     var watcher = Watcher()
+    private let statusCleaner = NowStatusCleaner()
     private var report: Report?
     private var lastMessage = ""
 
@@ -157,6 +193,8 @@ final class Daemon {
         catch { result = .failure(error) }
         _ = child.send(OperatorAction.stop.line(revision: 0))
         await child.close()
+        let currentConfig = config
+        statusCleaner.trigger { currentConfig.clearNowStatus() }
         listener.cancel()
         await listener.value
         try result.get()

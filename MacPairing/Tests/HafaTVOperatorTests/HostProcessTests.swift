@@ -101,3 +101,49 @@ private final class BundleMarker {}
     #expect(!reader.consume(Data("\n".utf8)))
     #expect(await collect(stream) == [.line(Data("{\"a\":1}".utf8)), .overflow])
 }
+
+@Test func unattendedPublishedConfigurationIsValidated() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hafatv-unatt-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let script = folder.appendingPathComponent("favorites-operator.mjs")
+    try Data("export {}\n".utf8).write(to: script)
+    let review = #"{"launcherHost":"launcher.example.test","frontendAddress":"10.0.0.10","serverAddress":"10.0.0.30","operatorApproved":true,"trustedLan":true,"storageReviewed":true,"provenanceVerified":true,"licenseCompatible":true,"browserCompatible":true,"tvLayoutVerified":true,"approvedVersion":"10.11.6"}"#
+    var env = synthetic
+    env["LOCAL"] = "10.0.0.10"
+    env["TV"] = "10.0.0.20"
+    env["JELLYFIN"] = "10.0.0.30"
+    env["JELLYFIN_REVIEW"] = review
+    let base = try HostConfiguration(node: "/bin/sh", script: script.path, from: env, entry: .favorites)
+    let bound = try #require(base.bound(to: String(repeating: "a", count: 64)))
+
+    let legacy = try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons")
+    #expect(legacy.environment["PHOTOS"] == "/synthetic/photos")
+    #expect(legacy.environment["PUBLISHED_PHOTOS"] == nil)
+    #expect(legacy.environment["STATUS_DIR"] == nil)
+
+    let pub = try bound.unattended(photos: nil, icons: "/synthetic/icons",
+                                   published: "/synthetic/published", status: "/synthetic/status",
+                                   publishedUID: 505, sharedGID: 606)
+    #expect(pub.environment["PHOTOS"] == nil)
+    #expect(pub.environment["PUBLISHED_PHOTOS"] == "/synthetic/published")
+    #expect(pub.environment["PUBLISHED_UID"] == "505")
+    #expect(pub.environment["SHARED_GID"] == "606")
+    #expect(pub.environment["STATUS_DIR"] == "/synthetic/status")
+
+    #expect(throws: ConfigurationError.invalidPath) {
+        try bound.unattended(photos: nil, icons: "/synthetic/icons")
+    }
+    #expect(throws: ConfigurationError.invalidPath) {
+        try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons",
+                             published: "/synthetic/published", publishedUID: nil, sharedGID: 606)
+    }
+    #expect(throws: ConfigurationError.invalidPath) {
+        try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons",
+                             published: nil, status: "/synthetic/status")
+    }
+    #expect(throws: ConfigurationError.invalidPath) {
+        try bound.unattended(photos: "/synthetic/photos", icons: "/synthetic/icons",
+                             published: "/synthetic/published/", publishedUID: 505, sharedGID: 606)
+    }
+}

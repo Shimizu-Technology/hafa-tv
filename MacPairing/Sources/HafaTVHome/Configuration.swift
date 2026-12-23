@@ -1,13 +1,19 @@
+import Darwin
 import Foundation
 import HafaTVOperator
 import HafaTVPairing
 import HafaTVOperatorPairing
 
 struct Settings: Decodable, PrivateValue {
-    let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, photosDir, stateDir: String
+    let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, stateDir: String
 
+    let photosDir: String?
     let iconsDir: String?
     var iconFolder: String { iconsDir ?? stateDir + "/icons" }
+    let publishedDir: String?
+    let publishedOwner: String?
+    let sharedGroup: String?
+    let statusDir: String?
 
     static func load(file: URL) throws -> Settings {
         let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
@@ -24,9 +30,49 @@ struct Configuration: Sendable, PrivateValue {
     let apps: FavoriteAppsSource
     let environment: [String: String]
     let assets: URL
+    let publishedUID: uid_t?
+    let sharedGID: gid_t?
     let node = "/opt/homebrew/bin/node"
 
-    init(_ values: Settings, assets: URL) throws {
+    static func lookupUser(_ name: String) -> uid_t? {
+        var record = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        var buffer = [CChar](repeating: 0, count: 4096)
+        return buffer.withUnsafeMutableBufferPointer { bytes in
+            guard getpwnam_r(name, &record, bytes.baseAddress, bytes.count, &result) == 0,
+                  result != nil else { return nil }
+            return record.pw_uid
+        }
+    }
+
+    static func lookupGroup(_ name: String) -> gid_t? {
+        var record = group()
+        var result: UnsafeMutablePointer<group>?
+        var buffer = [CChar](repeating: 0, count: 4096)
+        return buffer.withUnsafeMutableBufferPointer { bytes in
+            guard getgrnam_r(name, &record, bytes.baseAddress, bytes.count, &result) == 0,
+                  result != nil else { return nil }
+            return record.gr_gid
+        }
+    }
+
+    private static func validSharedPath(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), !path.hasSuffix("/"), !path.utf8.contains(0),
+              path.utf8.count <= 4096, !path.contains("//") else { return false }
+        return !path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+    }
+
+    private static func validAccountName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 255, name != ".", name != ".." else { return false }
+        return name.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
+            byte == 45 || byte == 46 || byte == 95
+        }
+    }
+
+    init(_ values: Settings, assets: URL,
+         resolveUser: (String) -> uid_t? = Configuration.lookupUser,
+         resolveGroup: (String) -> gid_t? = Configuration.lookupGroup) throws {
         guard JellyfinSettings.privateIPv4(values.localAddress) else { throw HomeError.config }
         settings = values
         self.assets = assets
@@ -34,7 +80,26 @@ struct Configuration: Sendable, PrivateValue {
         store = FilePairingStore(state)
         launcher = try FixedLauncher(host: values.hostname)
         apps = FavoriteAppsSource(launcher: launcher, file: state.url.appendingPathComponent("Apps.json"))
-        _ = try PrivateDirectory(values.photosDir)
+        if let published = values.publishedDir {
+            guard Self.validSharedPath(published),
+                  let owner = values.publishedOwner, Self.validAccountName(owner),
+                  let group = values.sharedGroup, Self.validAccountName(group),
+                  let uid = resolveUser(owner),
+                  let gid = resolveGroup(group) else { throw HomeError.config }
+            if let status = values.statusDir {
+                guard Self.validSharedPath(status) else { throw HomeError.config }
+            }
+            publishedUID = uid
+            sharedGID = gid
+        } else {
+            guard values.statusDir == nil,
+                  values.publishedOwner == nil,
+                  values.sharedGroup == nil,
+                  let photosDir = values.photosDir else { throw HomeError.config }
+            _ = try PrivateDirectory(photosDir)
+            publishedUID = nil
+            sharedGID = nil
+        }
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
@@ -67,7 +132,38 @@ struct Configuration: Sendable, PrivateValue {
         let base = try HostConfiguration(node: node, script: assets.appendingPathComponent("favorites-operator.mjs").path,
                                          from: env, entry: .favorites)
         guard let bound = base.bound(to: target.recoveryBinding) else { throw HomeError.config }
-        return try bound.unattended(photos: settings.photosDir, icons: settings.iconFolder)
+        return try bound.unattended(photos: settings.publishedDir == nil ? settings.photosDir : nil,
+                                    icons: settings.iconFolder,
+                                    published: settings.publishedDir, status: settings.statusDir,
+                                    publishedUID: publishedUID, sharedGID: sharedGID)
+    }
+
+    /// Best-effort cleanup of status/now.json if the Node child exits without clearing it.
+    func clearNowStatus() {
+        guard let dir = settings.statusDir, let gid = sharedGID else { return }
+        let owner = geteuid()
+        guard let resolved = realpath(dir, nil) else { return }
+        defer { free(resolved) }
+        guard String(cString: resolved) == dir else { return }
+        let dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dfd >= 0 else { return }
+        defer { close(dfd) }
+        var dstat = stat()
+        guard fstat(dfd, &dstat) == 0,
+              (dstat.st_mode & S_IFMT) == S_IFDIR,
+              dstat.st_uid == owner,
+              dstat.st_gid == gid,
+              (dstat.st_mode & 0o7777) == 0o750 else { return }
+        let ffd = openat(dfd, "now.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard ffd >= 0 else { return }
+        var fstatInfo = stat()
+        let ok = fstat(ffd, &fstatInfo) == 0 &&
+            (fstatInfo.st_mode & S_IFMT) == S_IFREG &&
+            fstatInfo.st_uid == owner
+        close(ffd)
+        guard ok else { return }
+        _ = unlinkat(dfd, "now.json", 0)
+        _ = fsync(dfd)
     }
 
     func pause(_ minutes: Int) throws {

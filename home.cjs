@@ -40,6 +40,7 @@
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
+  var LEASE_CHECK = 250
   // Copy the center crop into a small canvas once. A portrait and its
   // soft background then share the same request, decode and fade.
   function layer(image) { return image.portrait || image }
@@ -60,13 +61,37 @@
     portrait.appendChild(image)
     image.portrait = portrait
   }
+  function monotonic() {
+    return typeof performance !== 'undefined' && performance && typeof performance.now === 'function'
+      ? performance.now() : Date.now()
+  }
+  function leaseValid(spec, nowMono, nowWall, prevMono, prevWall) {
+    if (!spec || typeof spec !== 'object') return false
+    if (typeof spec.monoFrom !== 'number' || typeof spec.monoUntil !== 'number' ||
+        typeof spec.wallFrom !== 'number' || typeof spec.wallUntil !== 'number') return false
+    if (!isFinite(spec.monoFrom) || !isFinite(spec.monoUntil) ||
+        !isFinite(spec.wallFrom) || !isFinite(spec.wallUntil)) return false
+    if (spec.monoUntil <= spec.monoFrom || spec.wallUntil <= spec.wallFrom) return false
+    if (!isFinite(nowMono) || !isFinite(nowWall)) return false
+    if (nowMono < spec.monoFrom || nowMono >= spec.monoUntil) return false
+    if (nowWall < spec.wallFrom || nowWall >= spec.wallUntil) return false
+    if (prevMono !== undefined && nowMono < prevMono) return false
+    if (prevWall !== undefined && nowWall < prevWall) return false
+    return true
+  }
   function backdrop() {
     var root = document.querySelector && document.querySelector('main')
     var host = document.getElementById('backdrop')
     if (!host || typeof Image === 'undefined') return
-    var count = photoCount(root), key = null, order, index = 0, stopped = false
+    var publishedMode = !!(root && root.getAttribute && root.getAttribute('data-published-photos') === 'true')
+    var rotate = PHOTO_TIMING.rotate
+    if (window.hafaPhotoTiming && typeof window.hafaPhotoTiming.rotate === 'number' &&
+        window.hafaPhotoTiming.rotate > 0 && isFinite(window.hafaPhotoTiming.rotate)) {
+      rotate = window.hafaPhotoTiming.rotate
+    }
+    var count = publishedMode ? 0 : photoCount(root), key = null, lease = null, lastMono = 0, lastWall = 0, order, index = 0, stopped = false
     var front = null, next = null, retiring = null, ready = false
-    var rotation = null, deadline, retry, cleanup
+    var rotation = null, deadline, retry, cleanup, leaseTimer = null
     function discard(image) {
       if (!image) return
       image.onload = image.onerror = null
@@ -80,19 +105,57 @@
       clearTimeout(deadline)
       clearTimeout(retry)
       clearTimeout(cleanup)
+      clearTimeout(leaseTimer)
       discard(front)
       discard(next)
       discard(retiring)
-      front = next = retiring = rotation = key = null
+      front = next = retiring = rotation = key = lease = leaseTimer = null
+      lastMono = lastWall = 0
       ready = false
     }
+    function clear() { reset() }
     function stop() { stopped = true; reset() }
-    function visible() {
-      if (/(^| )ended( |$)/.test(document.body && document.body.className || '')) stop()
-      return !stopped && key && !document.hidden
+    function checkLease() {
+      if (!lease) return true
+      var nowMono = monotonic(), nowWall = Date.now()
+      if (!leaseValid(lease, nowMono, nowWall, lastMono, lastWall)) {
+        clear()
+        return false
+      }
+      lastMono = nowMono
+      lastWall = nowWall
+      return true
     }
-    function show() {
+    function alive() {
+      if (/(^| )ended( |$)/.test(document.body && document.body.className || '')) {
+        stop()
+        return false
+      }
+      if (stopped) return false
+      if (key && !checkLease()) return false
+      return !!key && count > 0
+    }
+    function visible() {
+      return alive() && !document.hidden
+    }
+    function armLease() {
+      clearTimeout(leaseTimer)
+      leaseTimer = null
+      if (stopped || !key || !lease) return
+      if (!checkLease()) return
+      var remaining = Math.min(lease.monoUntil - lastMono, lease.wallUntil - lastWall)
+      if (remaining <= 0) { clear(); return }
+      leaseTimer = setTimeout(function () {
+        leaseTimer = null
+        if (key && checkLease()) armLease()
+        // Timers can pause with a sleeping TV while wall time moves on. A short
+        // timer notices an expired lease soon after waking, without any event.
+      }, Math.min(LEASE_CHECK, Math.max(1, remaining)))
+    }
+    function show(expectedKey) {
       if (!visible() || !ready || rotation !== null) return
+      if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
+      var shownKey = key
       var fade = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
         ? 0 : PHOTO_TIMING.fade
       retiring = front
@@ -102,19 +165,26 @@
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
       if (count === 1) return
-      rotation = setTimeout(function () { rotation = null; show() }, PHOTO_TIMING.rotate)
+      rotation = setTimeout(function () {
+        rotation = null
+        if (key !== shownKey || !alive()) return
+        show(shownKey)
+      }, rotate)
       if (!retiring) return preload()
       layer(retiring).style.transitionDuration = fade + 'ms'
       layer(retiring).className = retiring.portrait ? 'portrait' : ''
       cleanup = setTimeout(function () {
         discard(retiring)
         retiring = null
+        if (key !== shownKey || !alive()) return
         preload()
       }, fade)
     }
     function preload() {
       if (!visible() || next || retiring || !count || (front && count === 1)) return
+      var imageKey = key
       var image = next = new Image()
+      image._key = imageKey
       image.alt = ''
       image.decoding = 'async'
       function failed() {
@@ -122,42 +192,142 @@
         clearTimeout(deadline)
         next = null
         discard(image)
+        if (key !== imageKey || !alive()) return
         // Avoid a busy loop if every image fails.
-        retry = setTimeout(preload, 1000)
+        retry = setTimeout(function () {
+          if (key !== imageKey || !alive()) return
+          preload()
+        }, 1000)
       }
       function decoded() {
         if (next !== image) return
         clearTimeout(deadline)
         image.onload = image.onerror = null
+        if (key !== imageKey || !alive()) {
+          next = null
+          discard(image)
+          return
+        }
         try { frame(image, host) } catch (_) { return failed() }
+        if (key !== imageKey || !alive()) {
+          next = null
+          discard(image)
+          return
+        }
         ready = true
-        show()
+        show(imageKey)
       }
       image.onerror = failed
       image.onload = function () {
         if (next !== image) return
+        if (key !== imageKey || !alive()) {
+          clearTimeout(deadline)
+          next = null
+          discard(image)
+          return
+        }
         if (typeof image.decode !== 'function') return decoded()
         image.decode().then(decoded, failed)
       }
       deadline = setTimeout(failed, 15000)
-      image.src = '/photos/' + key + '/' + order[index]
+      image.src = '/photos/' + imageKey + '/' + order[index]
       index = (index + 1) % count
       host.appendChild(image)
     }
-    document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) { show(); preload() }
-    })
+    function onSuspend() {
+      if (publishedMode || lease) clear()
+    }
+    function onResume() {
+      if (document.hidden) {
+        onSuspend()
+        return
+      }
+      if (alive()) { show(); preload() }
+    }
+    if (document.addEventListener) {
+      document.addEventListener('visibilitychange', onResume)
+      document.addEventListener('freeze', onSuspend)
+      document.addEventListener('resume', onResume)
+    }
+    if (window.addEventListener) {
+      window.addEventListener('pagehide', onSuspend)
+      window.addEventListener('pageshow', onResume)
+      window.addEventListener('freeze', onSuspend)
+      window.addEventListener('resume', onResume)
+    }
     window.hafaBackdrop = {
-      key: function (value, available) {
-        if (stopped || !/^[0-9a-f]{32}$/.test(value)) return
-        // The first HTML response can precede the background folder scan.
-        if (!count && validCount(available)) count = available
-        if (!count || key === value) return
+      key: function (value, available, leaseSpec) {
+        if (stopped) return
+        var isPublished = publishedMode || leaseSpec !== undefined
+        if (!isPublished) {
+          if (!/^[0-9a-f]{32}$/.test(value)) return
+          // The first HTML response can precede the background folder scan.
+          if (!count && validCount(available)) count = available
+          if (!count || key === value) return
+          reset()
+          key = value
+          order = shuffled(count)
+          index = 0
+          preload()
+          return
+        }
+        var nowMono = monotonic(), nowWall = Date.now()
+        if (!leaseValid(leaseSpec, nowMono, nowWall)) {
+          if (key) checkLease()
+          return
+        }
+        if (!/^[0-9a-f]{32}$/.test(value)) {
+          clear()
+          return
+        }
+        var nextCount = count
+        if (available !== undefined) {
+          if (available === 0) {
+            count = 0
+            clear()
+            return
+          }
+          if (!validCount(available)) {
+            clear()
+            return
+          }
+          nextCount = available
+        }
+        if (!validCount(nextCount)) {
+          count = 0
+          clear()
+          return
+        }
+        if (document.hidden) {
+          clear()
+          return
+        }
+        if (key) checkLease()
+        if (key === value && count === nextCount) {
+          if (!lease || (leaseSpec.monoUntil >= lease.monoUntil && leaseSpec.wallUntil >= lease.wallUntil)) {
+            lease = leaseSpec
+            lastMono = nowMono
+            lastWall = nowWall
+          }
+          armLease()
+          if (!front && !next && !retiring) preload()
+          return
+        }
         reset()
+        count = nextCount
         key = value
+        lease = leaseSpec
+        lastMono = nowMono
+        lastWall = nowWall
         order = shuffled(count)
         index = 0
+        armLease()
         preload()
+      },
+      clear: function () {
+        if (stopped) return
+        count = 0
+        clear()
       },
       end: stop
     }

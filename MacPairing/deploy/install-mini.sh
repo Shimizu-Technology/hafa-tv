@@ -28,9 +28,10 @@ swift build --package-path MacPairing -c release --product hafa-tv-home
 install -m 700 MacPairing/.build/release/hafa-tv-home "$prefix/"
 for file in favorites-operator.mjs home-tls.mjs duplex-pipe.mjs jellyfin-operator.mjs \
     jellyfin-session.mjs jellyfin.mjs trial-ui.mjs journal.mjs native-bridge.mjs \
-    operator.mjs photos.mjs proof.mjs supervised-favorites.mjs native-trial.mjs \
-    integrated-trial.mjs integrated-host.mjs rehearsal.mjs supervisor.mjs recovery.mjs \
-    destination.mjs choice.mjs home.html home.cjs proof.cjs grid.cjs; do
+    operator.mjs photos.mjs published.mjs published-manifest.mjs proof.mjs \
+    supervised-favorites.mjs native-trial.mjs integrated-trial.mjs integrated-host.mjs \
+    rehearsal.mjs supervisor.mjs recovery.mjs destination.mjs choice.mjs home.html \
+    home.cjs proof.cjs grid.cjs; do
     install -m 600 "$file" "$prefix/assets/"
 done
 "$prefix/hafa-tv-home" validate

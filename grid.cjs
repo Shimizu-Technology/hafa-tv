@@ -7,6 +7,7 @@
   var focused = document.getElementById('focused')
   var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock']
   var requestedIcons = []
+  var iconFailures = []
   var check = document.getElementById('check')
   var origin = location.origin
   var session, pair, api, encoder, watchdog, pulse, photoKey = null
@@ -16,6 +17,7 @@
   var unattended = false
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
+  var PHOTO_LEASE = 8000
 
   var openingDeadline = started + 10000
 
@@ -84,11 +86,66 @@
       if (requestedIcons[index] || available.indexOf(name) < 0) return
       var icon = requestedIcons[index] = new Image()
       icon.alt = ''
+      function forget() {
+        requestedIcons[index] = null
+        icon.onload = icon.onerror = null
+        icon.removeAttribute('src')
+      }
       icon.onload = function () {
-        if (!ended && key === photoKey) buttons[index].querySelector('.art').appendChild(icon)
+        if (ended) return
+        if (key === photoKey) buttons[index].querySelector('.art').appendChild(icon)
+        // The key changed while this loaded. Ask again with the next key.
+        else forget()
+      }
+      icon.onerror = function () {
+        iconFailures[index] = (iconFailures[index] || 0) + 1
+        // A retired key fails the same way as a bad file, so retry a few times.
+        if (!ended && iconFailures[index] < 5) forget()
       }
       icon.src = '/icons/' + key + '/' + name + '.jpg'
     })
+  }
+  function clearPhotos() {
+    photoKey = null
+    if (backdrop && typeof backdrop.clear === 'function') backdrop.clear()
+  }
+  function applyPhotos(response, sentMono, sentWall) {
+    var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
+    if (!publishedPhotos) {
+      if (key && /^[0-9a-f]{32}$/.test(key)) {
+        photoKey = key
+        if (backdrop) backdrop.key(key, Number(response.headers.get('X-Hafa-Photo-Count')))
+        loadIcons(key, response.headers.get('X-Hafa-Icons'))
+      }
+      return
+    }
+    var nowMono = performance.now(), nowWall = Date.now()
+    var lease = {
+      monoFrom: sentMono, monoUntil: sentMono + PHOTO_LEASE,
+      wallFrom: sentWall, wallUntil: sentWall + PHOTO_LEASE
+    }
+    if (!isFinite(sentMono) || !isFinite(sentWall) || !isFinite(nowMono) || !isFinite(nowWall) ||
+        nowMono < lease.monoFrom || nowMono >= lease.monoUntil ||
+        nowWall < lease.wallFrom || nowWall >= lease.wallUntil) {
+      clearPhotos()
+      return
+    }
+    if (!key || !/^[0-9a-f]{32}$/.test(key)) {
+      clearPhotos()
+      return
+    }
+    photoKey = key
+    var rawCount = response.headers.get('X-Hafa-Photo-Count')
+    var count = rawCount === null || rawCount === undefined || rawCount === '' ? 0 : Number(rawCount)
+    if (count === 0 || count !== Math.floor(count) || count < 0 || count > 150) {
+      if (backdrop) {
+        if (typeof backdrop.clear === 'function') backdrop.clear()
+        else backdrop.key(key, 0, lease)
+      }
+    } else if (backdrop) {
+      backdrop.key(key, count, lease)
+    }
+    loadIcons(key, response.headers.get('X-Hafa-Icons'))
   }
   function request(path, body) {
     var options = {
@@ -97,15 +154,12 @@
     }
     if (photoKey) options.headers['X-Hafa-Photos'] = photoKey
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
+    var sentMono = performance.now(), sentWall = Date.now()
     return fetch(path, options).then(function (response) {
       if (!response.ok || !live()) throw Error()
-      var key = response.headers && response.headers.get && response.headers.get('X-Hafa-Photos')
-      if (key && /^[0-9a-f]{32}$/.test(key)) {
-        photoKey = key
-        if (backdrop) backdrop.key(key, Number(response.headers.get('X-Hafa-Photo-Count')))
-        loadIcons(key, response.headers.get('X-Hafa-Icons'))
-      }
-      return response.json()
+      return Promise.resolve(response.json()).then(function (data) {
+        return { data: data, response: response, sentMono: sentMono, sentWall: sentWall }
+      })
     })
   }
   function describe(index) {
@@ -126,8 +180,9 @@
     return api.sign({name: 'ECDSA', hash: 'SHA-256'}, pair.privateKey, data).then(function (signature) {
       if (!live()) return
       return request('/event', [event, publicKey || null, base64(signature)])
-    }).then(function (reply) {
+    }).then(function (result) {
       if (!live()) return
+      var reply = result.data
       sending = false
       if (event === selected) {
         if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return failed()
@@ -157,17 +212,20 @@
         if (reply.state !== 'simulated' || Object.keys(reply).length !== 1) return failed()
         return end(selected + ' choice verified. No app opened.')
       }
-      if (typeof reply.challenge !== 'string' || !reply.challenge ||
+      if (!reply || typeof reply !== 'object' || Array.isArray(reply) ||
+          typeof reply.challenge !== 'string' || !reply.challenge ||
           (reply.state !== 'active' && (active || reply.state !== 'comparing'))) throw Error()
       // The fixed host alone decides when both screens can compare. Allow
       // for focus before launch acceptance. Pulses never reset this ceiling.
       if (event === 'focus' && session.separateMatch === true && reply.state === 'comparing') {
         openingDeadline = started + 10000 + 30000
       }
+      if (!active && reply.state === 'active') {
+        if (document.activeElement !== buttons[0]) return failed()
+      }
       session.challenge = reply.challenge
       contact = performance.now()
       if (!active && reply.state === 'active') {
-        if (document.activeElement !== buttons[0]) return failed()
         active = true
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
@@ -179,6 +237,9 @@
         // Opt-in: answer this reply's challenge at once. The host reports
         // ready only after that pulse, so a choice always follows it.
         answering = session.activationPulse === true
+      }
+      if (reply.state === 'active' && (event === 'pulse' || event === 'move')) {
+        applyPhotos(result.response, result.sentMono, result.sentWall)
       }
       arm()
       if (selected) return send(selected)
@@ -239,6 +300,8 @@
   window.addEventListener('blur', function () { held = false })
   window.addEventListener('pagehide', failed)
   document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
+  document.addEventListener('freeze', function () { if (publishedPhotos) clearPhotos() })
+  window.addEventListener('freeze', function () { if (publishedPhotos) clearPhotos() })
   function bind(button, index) {
     button.onclick = function () {
       if (!live() || !active || selected || held) return
@@ -255,6 +318,8 @@
   var local = root && root.getAttribute && root.getAttribute('data-jellyfin-local')
   var combined = root && root.getAttribute && root.getAttribute('data-combined-trial')
   var nativeOnly = root && root.getAttribute && root.getAttribute('data-native-trial')
+  var publishedAttr = root && root.getAttribute && root.getAttribute('data-published-photos')
+  var publishedPhotos = publishedAttr === 'true'
   var mode = combined === 'true' ? 'combined' : nativeOnly === 'true' ? 'native' : local ? 'jellyfin' : 'simulation'
   var launcher = mode !== 'simulation'
   check.textContent = mode === 'combined' || mode === 'native' ? 'Favorites · Waiting for the Mac' :
@@ -265,10 +330,12 @@
         document.getElementById('jellyfin-trial') || buttons.length !== names.length ||
         (combined != null && (combined !== 'true' || !local)) ||
         (nativeOnly != null && (nativeOnly !== 'true' || local != null || combined != null)) ||
+        (publishedAttr != null && publishedAttr !== 'true') ||
         document.activeElement !== buttons[0] || (local != null && !ipv4(local)) || !live()) return failed()
     api = window.crypto.subtle
     encoder = new TextEncoder()
-    request('/begin', null).then(function (start) {
+    request('/begin', null).then(function (result) {
+      var start = result.data
       if (!live() || !start || typeof start !== 'object' || !start.id || !start.challenge ||
           !Array.isArray(start.tiles) || start.tiles.length !== names.length) throw Error()
       for (var i = 0; i < names.length; i++) {
