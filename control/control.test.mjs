@@ -162,9 +162,11 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
   const checks = {
     '/': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/albums': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/join': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/devices': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/control.css': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -182,6 +184,12 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/albums': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
+    '/api/albums/create': { method: 'POST', body: { name: 'Test album' }, status: [403, 403, 403, 403, 403, 200] },
+    '/api/albums/:id/rename': { method: 'POST', body: { version: 1, name: 'Test album' }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/albums/:id/remove': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/albums/:id/photos': { method: 'POST', body: { add: [], remove: [] }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/tv-choice': { method: 'POST', body: { version: 1, mode: 'all', albums: [] }, status: [403, 403, 403, 403, 403, 200] },
     '/api/settings': { method: 'GET', status: [403, 403, 403, 403, 200, 200] },
     '/api/settings/speed': { method: 'POST', body: { seconds: 8, version: 1 }, status: [403, 403, 403, 403, 403, 200] },
     '/api/settings/message': { method: 'POST', body: { text: 'Test', expiry: 'midnight', version: 1 }, status: [403, 403, 403, 403, 200, 409] },
@@ -2418,7 +2426,7 @@ test('failure at the post-rename folder sync reconciles before replying and neve
   assert.deepEqual([result.status, result.data], [503, { error: 'photo-checking' }])
   assert.deepEqual(published(config).photos, [photo.id])
   assert.deepEqual((await f.http('/api/photos', { cookie: owner.browser })).data.shown,
-    [{ ...photo, inRotation: true, onTV: false }])
+    [{ ...photo, inRotation: true, onTV: false, albums: [], plays: true }])
   assert.equal((await change(f, owner, photo, 'hide')).status, 200)
   assert.deepEqual(published(config).photos, [])
 })
@@ -3150,3 +3158,766 @@ test('failing to save after writing prepared copies deletes both prepared files'
   assert.deepEqual((await listPhotos(c, owner)).waiting, [])
   assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
 })
+
+test('photoState flag marks every photo, upload, album and choice route and route table validates it', () => {
+  const flagged = [...controlRoutes.entries()]
+    .filter(([, route]) => route.photoState === true)
+    .map(([path]) => path)
+    .sort()
+  assert.deepEqual(flagged, [
+    '/api/albums',
+    '/api/albums/:id/photos',
+    '/api/albums/:id/remove',
+    '/api/albums/:id/rename',
+    '/api/albums/create',
+    '/api/photos',
+    '/api/photos/:id/delete',
+    '/api/photos/:id/full',
+    '/api/photos/:id/hide',
+    '/api/photos/:id/reconsider',
+    '/api/photos/:id/restore',
+    '/api/photos/:id/show',
+    '/api/photos/:id/skip',
+    '/api/photos/:id/thumb',
+    '/api/photos/receipt/:id',
+    '/api/photos/upload/:id',
+    '/api/tv-choice'
+  ])
+  for (const [path, route] of controlRoutes) {
+    if (path.startsWith('/api/photos') || path.startsWith('/api/albums') || path === '/api/tv-choice') {
+      assert.equal(route.photoState, true, path)
+    }
+  }
+  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 8192)
+  assert.equal(controlRoutes.get('/api/tv-choice').body.size, 4096)
+  for (const overrides of [
+    { photoState: false },
+    { photoState: 1 },
+    { public: true, roles: undefined, method: 'GET', photoState: true }
+  ]) {
+    const routes = new Map([['/broken', syntheticRoute(overrides)]])
+    assert.throws(() => controlHTTP({ routes }), { message: 'invalid-route' })
+  }
+})
+
+test('photoStore creates album tables on both a fresh database and a pre-albums database holding photos', async t => {
+  const fresh = photoConfiguration()
+  const freshControl = await startControl(fresh)
+  t.after(() => freshControl.close())
+  const freshInvite = await adminCommand(freshControl.socket, ['first-owner'])
+  const freshClient = client(freshControl)
+  const freshCookie = (await freshClient.post('/api/join-cookie', {})).cookie
+  const freshJoin = await freshClient.post('/api/join', {
+    secret: new URL(freshInvite.data.link).hash.slice(1), name: 'Fresh owner'
+  }, freshCookie)
+  await adminCommand(freshControl.socket, ['confirm', freshJoin.data.code])
+  const freshAlbums = await freshClient.http('/api/albums', { cookie: freshCookie })
+  assert.equal(freshAlbums.status, 200)
+  assert.deepEqual(freshAlbums.data, { choice: { mode: 'all', version: 1 }, albums: [] })
+
+  // Existing database from main that already holds shown and hidden photos without album tables.
+  const legacy = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, hidden] = await seedPhotos(legacy, { count: 2, hidden: 1, owner })
+  const db = new DatabaseSync(join(legacy.state, 'control.sqlite'))
+  try {
+    db.exec('DROP VIEW IF EXISTS tv_photos; DROP TABLE IF EXISTS album_photos; DROP TABLE IF EXISTS albums; DROP TABLE IF EXISTS tv_choice;')
+  } finally { db.close() }
+
+  const upgraded = await startControl(legacy)
+  t.after(() => upgraded.close())
+  assert.deepEqual(published(legacy).photos, [p2.id, p1.id])
+  const f = client(upgraded)
+  const before = await f.http('/api/albums', { cookie: owner.browser })
+  assert.deepEqual(before.data, { choice: { mode: 'all', version: 1 }, albums: [] })
+
+  const created = await f.post('/api/albums/create', { name: 'Legacy Album' }, owner.browser)
+  assert.equal(created.status, 200)
+  const albumId = created.data.albums[0].id
+  const added = await f.post(`/api/albums/${albumId}/photos`, { add: [p1.id, hidden.id], remove: [] }, owner.browser)
+  assert.equal(added.status, 200)
+  assert.equal(added.data.ignored, 0)
+  const chosen = await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumId] }, owner.browser)
+  assert.equal(chosen.status, 200)
+  assert.deepEqual(published(legacy).photos, [p1.id])
+})
+
+test('album routes, owner GET /api/photos enrichment, member byte-for-byte isolation and no-published-folder 503', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [p1, p2, hidden, waiting, skipped] = await seedPhotos(config, {
+    count: 2, hidden: 1, waiting: 1, skipped: 1, owner, member
+  })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const secretName = 'PrivateAlbumSentinel'
+
+  // Create, rename, add photos, choose, verify replies and 409 current payloads.
+  const created = await f.post('/api/albums/create', { name: secretName }, owner.browser)
+  assert.equal(created.status, 200)
+  assert.equal(created.data.albums.length, 1)
+  const albumA = created.data.albums[0]
+  assert.equal(albumA.name, secretName)
+  assert.equal(albumA.version, 1)
+  assert.equal(albumA.onTv, false)
+  assert.equal(albumA.photos, 0)
+  assert.equal(albumA.leaves, 0)
+
+  const renamed = await f.post(`/api/albums/${albumA.id}/rename`, { version: 1, name: secretName + ' Two' }, owner.browser)
+  assert.equal(renamed.status, 200)
+  assert.equal(renamed.data.albums[0].version, 2)
+
+  // Stale rename and duplicate create return 409 with current list.
+  const staleRename = await f.post(`/api/albums/${albumA.id}/rename`, { version: 1, name: 'Other' }, owner.browser)
+  assert.equal(staleRename.status, 409)
+  assert.deepEqual(staleRename.data, { error: 'album-changed', current: renamed.data })
+  const dupCreate = await f.post('/api/albums/create', { name: '  ' + secretName.toLowerCase() + ' two  ' }, owner.browser)
+  assert.equal(dupCreate.status, 409)
+  assert.deepEqual(dupCreate.data, { error: 'album-name-taken', current: renamed.data })
+
+  // Add shown + hidden + waiting + skipped + unknown; waiting/skipped/unknown are ignored.
+  const assigned = await f.post(`/api/albums/${albumA.id}/photos`, {
+    add: [p1.id, hidden.id, waiting.id, skipped.id, syntheticPhotoId(999)], remove: []
+  }, owner.browser)
+  assert.equal(assigned.status, 200)
+  assert.equal(assigned.data.ignored, 3)
+  assert.equal(assigned.data.albums[0].photos, 2)
+
+  const chosen = await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  assert.equal(chosen.status, 200)
+  assert.deepEqual(chosen.data.choice, { mode: 'albums', version: 2 })
+  assert.equal(chosen.data.albums[0].onTv, true)
+  assert.equal(chosen.data.albums[0].leaves, 1)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // Stale choice returns 409 with current list.
+  const staleChoice = await f.post('/api/tv-choice', { version: 1, mode: 'all', albums: [] }, owner.browser)
+  assert.equal(staleChoice.status, 409)
+  assert.deepEqual(staleChoice.data, { error: 'choice-changed', current: chosen.data })
+
+  // Owner GET /api/photos carries choice, albums, and per-photo albums + plays on shown and hidden only.
+  const ownerPhotos = await f.http('/api/photos', { cookie: owner.browser })
+  assert.equal(ownerPhotos.status, 200)
+  assert.deepEqual(ownerPhotos.data.choice, chosen.data.choice)
+  assert.deepEqual(ownerPhotos.data.albums, chosen.data.albums)
+  const ownerP1 = ownerPhotos.data.shown.find(p => p.id === p1.id)
+  const ownerP2 = ownerPhotos.data.shown.find(p => p.id === p2.id)
+  const ownerHidden = ownerPhotos.data.hidden.find(p => p.id === hidden.id)
+  assert.deepEqual(ownerP1.albums, [albumA.id])
+  assert.equal(ownerP1.plays, true)
+  assert.equal(ownerP1.inRotation, true)
+  assert.deepEqual(ownerP2.albums, [])
+  assert.equal(ownerP2.plays, false)
+  assert.equal(ownerP2.inRotation, false)
+  assert.deepEqual(ownerHidden.albums, [albumA.id])
+  assert.equal(ownerHidden.plays, false)
+  assert.equal('albums' in ownerPhotos.data.waiting[0], false)
+  assert.equal('plays' in ownerPhotos.data.waiting[0], false)
+  assert.equal('albums' in ownerPhotos.data.skipped[0], false)
+  assert.equal('plays' in ownerPhotos.data.skipped[0], false)
+
+  // Member GET /api/photos is byte-for-byte what it was before albums, and leaks no album names anywhere.
+  const memberPhotos = await f.http('/api/photos', { cookie: member.browser })
+  assert.equal(memberPhotos.status, 200)
+  const expectedMember = {
+    shown: [
+      { id: p2.id, state: 'shown', version: 1, added: p2.added, inRotation: false, onTV: false },
+      { id: p1.id, state: 'shown', version: 1, added: p1.added, inRotation: true, onTV: false }
+    ]
+  }
+  assert.equal(memberPhotos.text, JSON.stringify(expectedMember))
+  assert.equal(memberPhotos.text.includes(secretName), false)
+  for (const path of ['/albums', '/albums.js', '/api/settings', '/api/session']) {
+    const res = await f.http(path, { cookie: member.browser })
+    assert.equal(res.status, 200, path)
+    assert.equal(res.text.includes(secretName), false, path)
+  }
+
+  // Member is refused with 403 on every album and choice route, with no album names in replies.
+  for (const [method, path, body] of [
+    ['GET', '/api/albums', undefined],
+    ['POST', '/api/albums/create', { name: 'Member album' }],
+    ['POST', `/api/albums/${albumA.id}/rename`, { version: 2, name: 'Hijack' }],
+    ['POST', `/api/albums/${albumA.id}/remove`, { version: 2 }],
+    ['POST', `/api/albums/${albumA.id}/photos`, { add: [p2.id], remove: [] }],
+    ['POST', '/api/tv-choice', { version: 2, mode: 'all', albums: [] }]
+  ]) {
+    const reply = await f.http(path, { method, cookie: member.browser, body })
+    assert.deepEqual([reply.status, reply.data], [403, { error: 'access-denied' }], `${method} ${path}`)
+    assert.equal(reply.text.includes(secretName), false)
+  }
+
+  // Cross-site writes and bad/missing Origin are refused on every album and choice write.
+  for (const [path, body] of [
+    ['/api/albums/create', { name: 'Cross site' }],
+    [`/api/albums/${albumA.id}/rename`, { version: 2, name: 'Cross site' }],
+    [`/api/albums/${albumA.id}/remove`, { version: 2 }],
+    [`/api/albums/${albumA.id}/photos`, { add: [p2.id], remove: [] }],
+    ['/api/tv-choice', { version: 2, mode: 'all', albums: [] }]
+  ]) {
+    assert.equal((await f.post(path, body, owner.browser, { Origin: 'https://evil.invalid' })).status, 403)
+    assert.equal((await f.post(path, body, owner.browser, { Origin: undefined })).status, 403)
+    assert.equal((await f.post(path, body, owner.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+  }
+
+  // Body size limits: 8 KB on /api/albums/:id/photos, 4 KB on /api/tv-choice.
+  const ids200 = Array.from({ length: 200 }, (_, i) => syntheticPhotoId(500 + i))
+  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, { add: ids200, remove: [] }, owner.browser)).status, 200)
+  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, 'x'.repeat(8193), owner.browser)).status, 413)
+  assert.equal((await f.post('/api/tv-choice', 'x'.repeat(4097), owner.browser)).status, 413)
+
+  // Removing an album never deletes its photos.
+  await f.post('/api/tv-choice', { version: 2, mode: 'all', albums: [] }, owner.browser)
+  const removed = await f.post(`/api/albums/${albumA.id}/remove`, { version: 2 }, owner.browser)
+  assert.equal(removed.status, 200)
+  assert.deepEqual(removed.data.albums, [])
+  assert.deepEqual(published(config).photos, [p2.id, p1.id])
+  const afterRemove = await f.http('/api/photos', { cookie: owner.browser })
+  assert.equal(afterRemove.data.shown.length, 2)
+  assert.equal(afterRemove.data.hidden.length, 1)
+
+  // Owner downgraded to member before reply sees no album data and is refused on /api/albums.
+  const downgradeConfig = photoConfiguration()
+  const [dp1] = await seedPhotos(downgradeConfig, { count: 1, owner })
+  const downControl = await startControl(downgradeConfig)
+  const df = client(downControl)
+  const da = (await df.post('/api/albums/create', { name: secretName }, owner.browser)).data.albums[0]
+  await df.post(`/api/albums/${da.id}/photos`, { add: [dp1.id], remove: [] }, owner.browser)
+  await downControl.close()
+  const downDb = new DatabaseSync(join(downgradeConfig.state, 'control.sqlite'))
+  t.after(() => downDb.close())
+  downDb.exec('PRAGMA foreign_keys = ON')
+  const downPhotos = photoStore(downDb, downgradeConfig, Date.now, () => {})
+  const { albumStore } = await import('./albums.mjs')
+  const downAlbums = albumStore(downDb, Date.now, downPhotos)
+  let role = 'owner'
+  const roleTest = await standalone(t, {
+    routes: controlRoutes,
+    store: {
+      identity: () => ({ id: owner.id, state: 'active', role, last_seen: Date.now() }),
+      listPhotos(identity) {
+        const result = downPhotos.listPhotos(identity)
+        if (identity.role !== 'owner') return result
+        const { choice, albums: albumList } = downAlbums.list()
+        const states = downAlbums.photoStates()
+        return {
+          ...result,
+          shown: result.shown.map(p => ({ ...p, ...states.get(p.id) })),
+          hidden: result.hidden.map(p => ({ ...p, ...states.get(p.id) })),
+          choice,
+          albums: albumList
+        }
+      },
+      listAlbums: () => downAlbums.list()
+    },
+    beforeReply() { role = 'member' }
+  })
+  role = 'owner'
+  const downgradedPhotos = await roleTest.http('/api/photos')
+  assert.equal(downgradedPhotos.status, 200)
+  assert.equal(downgradedPhotos.text.includes(secretName), false)
+  assert.deepEqual(downgradedPhotos.data, {
+    shown: [{ id: dp1.id, state: 'shown', version: 1, added: dp1.added, inRotation: true, onTV: false }]
+  })
+  role = 'owner'
+  const downgradedAlbums = await roleTest.http('/api/albums')
+  assert.deepEqual([downgradedAlbums.status, downgradedAlbums.data], [403, { error: 'access-denied' }])
+
+  // Without publishedDir, album reads and writes refuse with 503 photos-unavailable.
+  const noPub = await fixture(t)
+  const noPubOwner = await noPub.firstOwner()
+  for (const [method, path, body] of [
+    ['GET', '/api/albums', undefined],
+    ['POST', '/api/albums/create', { name: 'Unavailable' }],
+    ['POST', `/api/albums/${albumA.id}/rename`, { version: 1, name: 'Unavailable' }],
+    ['POST', `/api/albums/${albumA.id}/remove`, { version: 1 }],
+    ['POST', `/api/albums/${albumA.id}/photos`, { add: [], remove: [] }],
+    ['POST', '/api/tv-choice', { version: 1, mode: 'all', albums: [] }]
+  ]) {
+    const reply = await noPub.http(path, { method, cookie: noPubOwner.browser, body })
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'photos-unavailable' }], `${method} ${path}`)
+  }
+})
+
+test('nothing-to-show is refused then confirmed across choice, photos and remove, with choice changing in between', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, hidden] = await seedPhotos(config, { count: 1, hidden: 1, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const a1 = (await f.post('/api/albums/create', { name: 'Active' }, owner.browser)).data.albums[0]
+  const aEmpty = (await f.post('/api/albums/create', { name: 'Hidden Only' }, owner.browser)).data.albums.find(a => a.name === 'Hidden Only')
+  await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${aEmpty.id}/photos`, { add: [hidden.id], remove: [] }, owner.browser)
+
+  // 1. POST /api/tv-choice refused with nothing-to-show, choice changes in between, stale allowEmpty refused, fresh succeeds.
+  const refusedChoice = await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [aEmpty.id] }, owner.browser)
+  assert.equal(refusedChoice.status, 409)
+  assert.equal(refusedChoice.data.error, 'nothing-to-show')
+  assert.equal(refusedChoice.data.current.choice.version, 1)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // Choice changes in between (version 1 -> 2).
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  const staleConfirm = await f.post('/api/tv-choice', {
+    version: 1, mode: 'albums', albums: [aEmpty.id], allowEmpty: true
+  }, owner.browser)
+  assert.equal(staleConfirm.status, 409)
+  assert.equal(staleConfirm.data.error, 'choice-changed')
+  assert.equal(staleConfirm.data.current.choice.version, 2)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  const confirmedChoice = await f.post('/api/tv-choice', {
+    version: 2, mode: 'albums', albums: [aEmpty.id], allowEmpty: true
+  }, owner.browser)
+  assert.equal(confirmedChoice.status, 200)
+  assert.equal(confirmedChoice.data.choice.version, 3)
+  assert.deepEqual(published(config).photos, [])
+
+  // Restore playing photo in a1 (choice version -> 4).
+  assert.equal((await f.post('/api/tv-choice', { version: 3, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // 2. POST /api/albums/:id/photos removing last playing photo refused, choice changes, stale refused, fresh succeeds.
+  const refusedDrop = await f.post(`/api/albums/${a1.id}/photos`, { add: [], remove: [p1.id] }, owner.browser)
+  assert.equal(refusedDrop.status, 409)
+  assert.equal(refusedDrop.data.error, 'nothing-to-show')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  assert.equal((await f.post('/api/tv-choice', { version: 4, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  const staleDrop = await f.post(`/api/albums/${a1.id}/photos`, {
+    add: [], remove: [p1.id], allowEmpty: true, choiceVersion: 4
+  }, owner.browser)
+  assert.equal(staleDrop.status, 409)
+  assert.equal(staleDrop.data.error, 'choice-changed')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  const confirmedDrop = await f.post(`/api/albums/${a1.id}/photos`, {
+    add: [], remove: [p1.id], allowEmpty: true, choiceVersion: 5
+  }, owner.browser)
+  assert.equal(confirmedDrop.status, 200)
+  assert.deepEqual(published(config).photos, [])
+
+  // Re-add p1 to a1 so it plays again.
+  assert.equal((await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)).status, 200)
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  // 3. POST /api/albums/:id/remove refused, choice changes, stale refused, fresh succeeds without deleting photos.
+  const refusedRemove = await f.post(`/api/albums/${a1.id}/remove`, { version: 1 }, owner.browser)
+  assert.equal(refusedRemove.status, 409)
+  assert.equal(refusedRemove.data.error, 'nothing-to-show')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  assert.equal((await f.post('/api/tv-choice', { version: 5, mode: 'albums', albums: [a1.id] }, owner.browser)).status, 200)
+  const staleRemove = await f.post(`/api/albums/${a1.id}/remove`, {
+    version: 1, allowEmpty: true, choiceVersion: 5
+  }, owner.browser)
+  assert.equal(staleRemove.status, 409)
+  assert.equal(staleRemove.data.error, 'choice-changed')
+  assert.deepEqual(published(config).photos, [p1.id])
+
+  const confirmedRemove = await f.post(`/api/albums/${a1.id}/remove`, {
+    version: 1, allowEmpty: true, choiceVersion: 6
+  }, owner.browser)
+  assert.equal(confirmedRemove.status, 200)
+  assert.equal(confirmedRemove.data.choice.mode, 'albums')
+  assert.equal(confirmedRemove.data.choice.version, 7)
+  assert.deepEqual(published(config).photos, [])
+  assert.equal((await f.http('/api/photos', { cookie: owner.browser })).data.shown.length, 1)
+})
+
+test('151 photos in one chosen album applies the 150 cap, daily Guam rotation and photoStatus inside the album', async t => {
+  let time = Date.parse('2026-01-03T13:59:59Z')
+  const now = () => time
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const rows = await seedPhotos(config, { count: 155, hidden: 1, waiting: 1, skipped: 1, owner, now })
+  const shownRows = rows.slice(0, 155)
+  const inAlbum = shownRows.slice(0, 151)
+  const outside = shownRows.slice(151)
+  const [hidden, waiting, skipped] = rows.slice(155)
+
+  const control = await startControl(config, { now })
+  t.after(() => control.close())
+  const f = client(control)
+  const big = (await f.post('/api/albums/create', { name: 'Big Album' }, owner.browser)).data.albums[0]
+  assert.equal((await f.post(`/api/albums/${big.id}/photos`, { add: inAlbum.map(r => r.id), remove: [] }, owner.browser)).status, 200)
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [big.id] }, owner.browser)).status, 200)
+
+  const newestInAlbum = inAlbum.slice().reverse()
+  const expected = day => [
+    ...newestInAlbum.slice(0, 50).map(r => r.id),
+    ...newestInAlbum.slice(50).map(r => ({
+      id: r.id, hash: createHash('sha256').update(day + r.id).digest('hex')
+    })).sort((a, b) => a.hash.localeCompare(b.hash)).slice(0, 100).map(r => r.id)
+  ]
+  const day1 = published(config)
+  assert.deepEqual(day1.photos, expected('2026-01-03'))
+  assert.equal(day1.photos.length, 150)
+  for (const out of outside) assert.equal(day1.photos.includes(out.id), false)
+
+  const list = (await f.http('/api/photos', { cookie: owner.browser })).data
+  assert.equal(list.shown.filter(p => p.plays).length, 151)
+  assert.equal(list.shown.filter(p => p.inRotation).length, 150)
+  assert.equal(list.shown.filter(p => p.plays && !p.inRotation).length, 1)
+  for (const out of outside) {
+    const entry = list.shown.find(p => p.id === out.id)
+    assert.equal(entry.plays, false)
+    assert.equal(entry.inRotation, false)
+  }
+
+  // Guam midnight rollover rotates within the 151-photo album and never pulls outside photos in.
+  time += 1_000
+  for (let i = 0; i < 30 && published(config).setId === day1.setId; i++) await delay(50)
+  const day2 = published(config)
+  assert.deepEqual(day2.photos, expected('2026-01-04'))
+  for (const out of outside) assert.equal(day2.photos.includes(out.id), false)
+  await control.close()
+
+  // Direct check of photoStatus(id) and playable() against the committed database and manifest.
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try {
+    db.exec('PRAGMA foreign_keys = ON')
+    const store = photoStore(db, config, now, () => {})
+    const playableIds = store.playable()
+    assert.equal(playableIds.length, 151)
+    assert.equal(playableIds.includes(outside[0].id), false)
+
+    const inRotId = day2.photos[0]
+    const outOfRotId = inAlbum.find(r => !day2.photos.includes(r.id)).id
+    assert.deepEqual(store.photoStatus(inRotId), {
+      id: inRotId, state: 'shown', version: 1, plays: true, inRotation: true
+    })
+    assert.deepEqual(store.photoStatus(outOfRotId), {
+      id: outOfRotId, state: 'shown', version: 1, plays: true, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(outside[0].id), {
+      id: outside[0].id, state: 'shown', version: 1, plays: false, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(hidden.id), {
+      id: hidden.id, state: 'hidden', version: 1, plays: false, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(waiting.id), {
+      id: waiting.id, state: 'waiting', version: 1, plays: false, inRotation: false
+    })
+    assert.deepEqual(store.photoStatus(skipped.id), {
+      id: skipped.id, state: 'skipped', version: 1, plays: false, inRotation: false
+    })
+    assert.equal(store.photoStatus(syntheticPhotoId(0)), null)
+    assert.equal(store.photoStatus('not-a-photo-id'), null)
+
+    // Missing file makes playable() drop it and photoStatus report plays: false, inRotation: false.
+    rmSync(join(config.state, 'photos', inRotId + '.jpg'))
+    assert.equal(store.playable().includes(inRotId), false)
+    assert.deepEqual(store.photoStatus(inRotId), {
+      id: inRotId, state: 'shown', version: 1, plays: false, inRotation: false
+    })
+  } finally { db.close() }
+})
+
+test('restoring, uploading and approving stay off the TV when the photo is not in a chosen album', async t => {
+  const f = await uploadFixture(t)
+  // Upload initial playing photo, a photo to hide in an unchosen album, and a member upload waiting for approval.
+  const pChosen = (await send(f, f.owner, Buffer.of(1))).data.photo
+  const pToHide = (await send(f, f.owner, Buffer.of(2))).data.photo
+  assert.equal((await send(f, f.member, Buffer.of(3))).status, 200)
+  const pWaiting = (await listPhotos(f, f.owner)).waiting[0]
+
+  const chosenAlbum = (await f.post('/api/albums/create', { name: 'Shown Album' }, f.owner.browser)).data.albums[0]
+  const otherAlbum = (await f.post('/api/albums/create', { name: 'Other Album' }, f.owner.browser)).data.albums.find(a => a.name === 'Other Album')
+  assert.equal((await f.post(`/api/albums/${chosenAlbum.id}/photos`, { add: [pChosen.id], remove: [] }, f.owner.browser)).status, 200)
+  assert.equal((await f.post(`/api/albums/${otherAlbum.id}/photos`, { add: [pToHide.id], remove: [] }, f.owner.browser)).status, 200)
+  const hidden = (await change(f, f.owner, pToHide, 'hide')).data
+  assert.equal((await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [chosenAlbum.id] }, f.owner.browser)).status, 200)
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  // 1. Restoring a hidden photo that belongs only to an unchosen album stays off the TV.
+  const restored = await change(f, f.owner, hidden, 'restore')
+  assert.equal(restored.status, 200)
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  // 2. Owner upload becomes shown but stays off the TV until added to a chosen album.
+  const uploaded = await send(f, f.owner, Buffer.of(4))
+  assert.equal(uploaded.status, 200)
+  assert.equal(uploaded.data.photo.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  // 3. Approving a member's waiting photo (show) becomes shown but stays off the TV.
+  const approved = await change(f, f.owner, pWaiting, 'show')
+  assert.equal(approved.status, 200)
+  assert.equal(approved.data.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [pChosen.id])
+
+  const ownerList = await listPhotos(f, f.owner)
+  for (const id of [pToHide.id, uploaded.data.photo.id, pWaiting.id]) {
+    const entry = ownerList.shown.find(p => p.id === id)
+    assert.equal(entry.plays, false)
+    assert.equal(entry.inRotation, false)
+  }
+
+  // 4. Adding a photo via addPhoto as 'shown' (the Immich approval path) also stays off the TV.
+  await f.control.close()
+  const db = new DatabaseSync(join(f.configs.state, 'control.sqlite'))
+  let immichId
+  try {
+    db.exec('PRAGMA foreign_keys = ON')
+    const store = photoStore(db, f.configs, Date.now, () => {})
+    const photo = cleanJpeg(88)
+    const thumbnail = cleanJpeg(89)
+    db.exec('BEGIN IMMEDIATE')
+    store.begin()
+    const added = store.addPhoto({
+      state: 'shown', source: 'immich', actor: f.owner.id,
+      digests: [createHash('sha256').update(Buffer.from('immich-src')).digest('hex'),
+        createHash('sha256').update(photo).digest('hex')],
+      photo, thumbnail
+    })
+    immichId = added.id
+    store.beforeCommit()
+    db.exec('COMMIT')
+    store.committed()
+    assert.deepEqual(published(f.configs).photos, [pChosen.id])
+    assert.deepEqual(store.photoStatus(immichId), {
+      id: immichId, state: 'shown', version: 1, plays: false, inRotation: false
+    })
+  } finally { db.close() }
+
+  // 5. Adding those shown photos to the chosen album publishes them to the TV.
+  const restarted = await startControl(f.configs)
+  t.after(() => restarted.close())
+  const rf = client(restarted)
+  assert.equal((await rf.post(`/api/albums/${chosenAlbum.id}/photos`, {
+    add: [pToHide.id, uploaded.data.photo.id, pWaiting.id, immichId], remove: []
+  }, f.owner.browser)).status, 200)
+  assert.deepEqual(new Set(published(f.configs).photos), new Set([
+    pChosen.id, pToHide.id, uploaded.data.photo.id, pWaiting.id, immichId
+  ]))
+})
+
+test('choosing albums, restarting, and the same photos still playing', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3] = await seedPhotos(config, { count: 3, owner })
+  const first = await startControl(config)
+  const f1 = client(first)
+  const a1 = (await f1.post('/api/albums/create', { name: 'Keep On TV' }, owner.browser)).data.albums[0]
+  const a2 = (await f1.post('/api/albums/create', { name: 'Off TV' }, owner.browser)).data.albums.find(a => a.name === 'Off TV')
+  await f1.post(`/api/albums/${a1.id}/photos`, { add: [p1.id, p3.id], remove: [] }, owner.browser)
+  await f1.post(`/api/albums/${a2.id}/photos`, { add: [p2.id], remove: [] }, owner.browser)
+  await f1.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id] }, owner.browser)
+  const before = published(config)
+  assert.deepEqual(before.photos, [p3.id, p1.id])
+  await first.close()
+
+  const restarted = await startControl(config)
+  t.after(() => restarted.close())
+  const f2 = client(restarted)
+  assert.deepEqual(published(config).photos, [p3.id, p1.id])
+  assert.equal(published(config).setId, before.setId)
+  const albumsReply = await f2.http('/api/albums', { cookie: owner.browser })
+  assert.deepEqual(albumsReply.data.choice, { mode: 'albums', version: 2 })
+  assert.equal(albumsReply.data.albums.find(a => a.id === a1.id).onTv, true)
+  assert.equal(albumsReply.data.albums.find(a => a.id === a2.id).onTv, false)
+  const photosReply = await f2.http('/api/photos', { cookie: owner.browser })
+  assert.equal(photosReply.data.shown.find(p => p.id === p1.id).plays, true)
+  assert.equal(photosReply.data.shown.find(p => p.id === p2.id).plays, false)
+  assert.equal(photosReply.data.shown.find(p => p.id === p3.id).plays, true)
+})
+
+test('hide, album change and message in the same second preserve every change in the manifest', async t => {
+  const fixed = Date.parse('2026-12-23T04:00:00.000Z')
+  const now = () => fixed
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3, p4] = await seedPhotos(config, { count: 4, owner, now })
+  let step2Manifest = null
+  const control = await startControl(config, {
+    now,
+    photoCheckpoint(step) {
+      if (step === 2) step2Manifest = published(config)
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  assert.equal((await f.post('/api/settings/speed', { seconds: 15, version: 1 }, owner.browser)).status, 200)
+  assert.equal((await f.post('/api/settings/message', { text: 'Initial note', expiry: '4h', version: 1 }, owner.browser)).status, 200)
+  const a1 = (await f.post('/api/albums/create', { name: 'Album One' }, owner.browser)).data.albums[0]
+  const a2 = (await f.post('/api/albums/create', { name: 'Album Two' }, owner.browser)).data.albums.find(a => a.name === 'Album Two')
+  await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${a2.id}/photos`, { add: [p2.id, p3.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id, a2.id] }, owner.browser)
+
+  // Dropping a1 in the same millisecond preserves speed and message even at pre-commit step 2.
+  step2Manifest = null
+  const dropped = await f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [a2.id] }, owner.browser)
+  assert.equal(dropped.status, 200)
+  assert.ok(step2Manifest, 'dropping an album runs pre-commit removal publish')
+  assert.equal(step2Manifest.photos.includes(p1.id), false)
+  assert.equal(step2Manifest.seconds, 15)
+  assert.equal(step2Manifest.message?.text, 'Initial note')
+
+  const beforeConcurrent = published(config)
+  // Hide p2, add p4 to chosen album a2, and replace message concurrently in the exact same millisecond.
+  const [hideReply, albumReply, msgReply] = await Promise.all([
+    change(f, owner, p2, 'hide'),
+    f.post(`/api/albums/${a2.id}/photos`, { add: [p4.id], remove: [] }, owner.browser),
+    f.post('/api/settings/message', { text: 'Updated same second', expiry: '4h', version: 2 }, owner.browser)
+  ])
+  assert.equal(hideReply.status, 200)
+  assert.equal(albumReply.status, 200)
+  assert.equal(msgReply.status, 200)
+  const final = published(config)
+  assert.deepEqual(final.photos, [p4.id, p3.id])
+  assert.equal(final.seconds, 15)
+  assert.equal(final.message?.text, 'Updated same second')
+  assert.ok(final.revision > beforeConcurrent.revision)
+})
+
+test('album and choice routes refuse during reconcile, failed publish recovers cleanly, and hide still clears while stuck', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [p1, p2, p3] = await seedPhotos(config, { count: 3, owner })
+  let failStep
+  const control = await startControl(config, {
+    photoCheckpoint(step) {
+      if (step === failStep) {
+        failStep = undefined
+        throw Error('test pre-rename failure')
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  const a1 = (await f.post('/api/albums/create', { name: 'Alpha' }, owner.browser)).data.albums[0]
+  const a2 = (await f.post('/api/albums/create', { name: 'Beta' }, owner.browser)).data.albums.find(a => a.name === 'Beta')
+  await f.post(`/api/albums/${a1.id}/photos`, { add: [p1.id, p2.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${a2.id}/photos`, { add: [p3.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [a1.id] }, owner.browser)
+  assert.deepEqual(published(config).photos, [p2.id, p1.id])
+
+  // 1. Failure before rename rolls back cleanly; next good change succeeds.
+  failStep = 1
+  const rolledBack = await f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [a2.id] }, owner.browser)
+  assert.deepEqual([rolledBack.status, rolledBack.data], [503, { error: 'photo-change-failed' }])
+  assert.deepEqual(published(config).photos, [p2.id, p1.id])
+  assert.equal((await f.http('/api/albums', { cookie: owner.browser })).data.choice.version, 2)
+
+  // 2. Post-commit failure puts server into reconcile: all album/choice routes refuse, hide still leaves the TV immediately.
+  const stuck = Promise.withResolvers()
+  let failCleanup = true
+  overrideFileOperation(t, 'readdirSync', original => (path, ...rest) => {
+    if (failCleanup && path === config.publishedDir) {
+      stuck.resolve()
+      throw Object.assign(Error('test album publish failure'), { code: 'EIO' })
+    }
+    return original(path, ...rest)
+  })
+
+  const pendingAlbumChange = f.post(`/api/albums/${a1.id}/photos`, { add: [p3.id], remove: [] }, owner.browser)
+  await stuck.promise
+
+  // Every album and choice route refuses with 503 photo-checking while reconciling.
+  for (const [method, path, body] of [
+    ['GET', '/api/albums', undefined],
+    ['POST', '/api/albums/create', { name: 'Blocked' }],
+    ['POST', `/api/albums/${a1.id}/rename`, { version: 1, name: 'Blocked' }],
+    ['POST', `/api/albums/${a1.id}/remove`, { version: 1 }],
+    ['POST', `/api/albums/${a2.id}/photos`, { add: [p1.id], remove: [] }],
+    ['POST', '/api/tv-choice', { version: 2, mode: 'all', albums: [] }],
+    ['GET', '/api/photos', undefined]
+  ]) {
+    const reply = await f.http(path, { method, cookie: owner.browser, body })
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'photo-checking' }], `${method} ${path}`)
+  }
+
+  // A hide still removes the photo from the manifest right away while the update is stuck.
+  const hideWhileStuck = change(f, owner, p1, 'hide')
+  for (let i = 0; i < 40 && published(config).photos.includes(p1.id); i++) await delay(25)
+  assert.equal(published(config).photos.includes(p1.id), false)
+  assert.deepEqual(published(config).photos, [p3.id, p2.id])
+
+  // Recover publishing: pending album change and hide both finish, and a subsequent album change succeeds.
+  failCleanup = false
+  assert.equal((await pendingAlbumChange).status, 200)
+  assert.equal((await hideWhileStuck).status, 200)
+  assert.deepEqual(published(config).photos, [p3.id, p2.id])
+
+  const goodAfter = await f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [a2.id] }, owner.browser)
+  assert.equal(goodAfter.status, 200)
+  assert.deepEqual(published(config).photos, [p3.id])
+})
+
+test('SIGKILL at each publish step when a chosen album is dropped, removed or loses a photo never leaves outside photos after commit',
+  { timeout: 60_000 }, async t => {
+    const owner = photoActor()
+    for (const scenario of ['drop-album', 'remove-album', 'remove-photo']) {
+      const baseline = photoConfiguration()
+      const [pA, pB, pC] = await seedPhotos(baseline, { count: 3, owner })
+      const setup = await startControl(baseline)
+      const sf = client(setup)
+      const albumA = (await sf.post('/api/albums/create', { name: 'Album A' }, owner.browser)).data.albums[0]
+      const albumB = (await sf.post('/api/albums/create', { name: 'Album B' }, owner.browser)).data.albums.find(a => a.name === 'Album B')
+      if (scenario === 'remove-photo') {
+        await sf.post(`/api/albums/${albumA.id}/photos`, { add: [pA.id, pB.id], remove: [] }, owner.browser)
+        await sf.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+      } else {
+        await sf.post(`/api/albums/${albumA.id}/photos`, { add: [pA.id], remove: [] }, owner.browser)
+        await sf.post(`/api/albums/${albumB.id}/photos`, { add: [pB.id], remove: [] }, owner.browser)
+        await sf.post('/api/tv-choice', {
+          version: 1, mode: 'albums',
+          albums: scenario === 'drop-album' ? [albumA.id] : [albumA.id, albumB.id]
+        }, owner.browser)
+      }
+      await setup.close()
+
+      for (let step = 1; step <= 5; step++) {
+        await t.test(`${scenario} at step ${step}`, async t => {
+          const config = photoConfiguration()
+          cpSync(baseline.state, config.state, { recursive: true, preserveTimestamps: true })
+          cpSync(baseline.publishedDir, config.publishedDir, { recursive: true, preserveTimestamps: true })
+          chmodSync(config.state, 0o700)
+          chmodSync(join(config.state, 'photos'), 0o700)
+          chmodSync(join(config.state, 'work'), 0o700)
+          chmodSync(join(config.publishedDir, 'photos'), 0o750)
+          const f = await crashServer(t, config, step, 1)
+
+          const action = scenario === 'drop-album'
+            ? f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [albumB.id] }, owner.browser)
+            : scenario === 'remove-album'
+              ? f.post(`/api/albums/${albumA.id}/remove`, { version: 1 }, owner.browser)
+              : f.post(`/api/albums/${albumA.id}/photos`, { add: [pC.id], remove: [pA.id] }, owner.browser)
+
+          await assert.rejects(action)
+          assert.deepEqual(await f.exited, [null, 'SIGKILL'])
+
+          const committed = step >= 3
+          const disk = published(config)
+          // Removed photo leaves at step 2 (before commit), so after commit it is never in the manifest.
+          assert.equal(disk.photos.includes(pA.id), step < 2)
+          // Added photo enters only at step 4 (after commit), so before commit it is never in the manifest.
+          if (scenario === 'drop-album') assert.equal(disk.photos.includes(pB.id), step >= 4)
+          if (scenario === 'remove-photo') assert.equal(disk.photos.includes(pC.id), step >= 4)
+
+          const resumed = await startControl(config)
+          try {
+            const healed = published(config)
+            const expectedPhotos = scenario === 'drop-album'
+              ? (committed ? [pB.id] : [pA.id])
+              : scenario === 'remove-album'
+                ? (committed ? [pB.id] : [pB.id, pA.id])
+                : (committed ? [pC.id, pB.id] : [pB.id, pA.id])
+            assert.deepEqual(healed.photos, expectedPhotos)
+            assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(),
+              healed.photos.map(id => id + '.jpg').sort())
+          } finally { await resumed.close() }
+          assert.equal(readRows(config).length, 3, 'photos rows are never deleted by album operations')
+        })
+      }
+    }
+  })

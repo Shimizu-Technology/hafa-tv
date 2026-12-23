@@ -7,6 +7,7 @@ import { join, isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
+import { albumStore } from './albums.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
 import { controlHTTP } from './http.mjs'
 import { listenAdmin } from './socket.mjs'
@@ -242,10 +243,37 @@ export async function startControl(config, {
       markChanged: () => photos.markChanged(),
       isPublished: (active, time) => !reconciling && photos.isSettingsPublished(active, time)
     })
+    const albums = albumStore(db, now, photos)
+    const requirePublished = () => {
+      if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
+    }
+    function listPhotos(identity) {
+      const result = photos.listPhotos(identity)
+      if (identity.role !== 'owner') return result
+      const { choice, albums: albumList } = albums.list()
+      const states = albums.photoStates()
+      const withAlbums = items => items.map(photo => {
+        const state = states.get(photo.id)
+        return { ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false }
+      })
+      return {
+        ...result,
+        shown: withAlbums(result.shown),
+        hidden: withAlbums(result.hidden),
+        choice,
+        albums: albumList
+      }
+    }
     Object.assign(store, {
-      listPhotos: photos.listPhotos, visiblePhoto: photos.visiblePhoto,
+      listPhotos, visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
+      listAlbums: () => { requirePublished(); return albums.list() },
+      createAlbum: name => { requirePublished(); return albums.create(name) },
+      renameAlbum: (id, version, name) => { requirePublished(); return albums.rename(id, version, name) },
+      removeAlbum: (id, version, options) => { requirePublished(); return albums.remove(id, version, options) },
+      changeAlbumPhotos: (id, options) => { requirePublished(); return albums.changePhotos(id, options) },
+      chooseTv: (version, mode, ids, options) => { requirePublished(); return albums.choose(version, mode, ids, options) },
       readSettings: settings.readSettings, setSpeed: settings.setSpeed,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage
     })

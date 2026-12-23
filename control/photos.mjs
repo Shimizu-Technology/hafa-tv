@@ -5,6 +5,7 @@ import {
   DEFAULT_SECONDS, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
   PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from '../published-manifest.mjs'
+import { createAlbumTables } from './albums.mjs'
 import { ControlError } from './devices.mjs'
 import {
   atomicPhotoFile, directory, discardFile, preparedJpeg, readPhotoFile, syncDirectory
@@ -46,8 +47,11 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     CREATE INDEX IF NOT EXISTS digest_photo ON digests(photo);
     CREATE INDEX IF NOT EXISTS event_age ON events(created);
   `)
+  createAlbumTables(db)
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
   const shown = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
+  const tvPhotos = db.prepare('SELECT id, added FROM tv_photos ORDER BY added DESC, id DESC')
+  const inTv = db.prepare('SELECT 1 FROM tv_photos WHERE id = ?')
   const hidden = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'hidden' ORDER BY added DESC, id DESC")
   const review = db.prepare("SELECT id, state, version, added FROM photos WHERE state = ? ORDER BY added, id")
   const known = db.prepare('SELECT photo FROM digests WHERE hash = ?')
@@ -202,7 +206,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const time = now()
     const today = date.format(time)
     if (publishedDir) {
-      const all = shown.all()
+      const all = tvPhotos.all()
       const usable = all.filter(({ id }) => available(id))
       let selected
       for (;;) {
@@ -287,6 +291,22 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   return {
     begin() { renamed = changed = false; written.length = 0 },
     markChanged() { changed = true },
+    playable() {
+      return tvPhotos.all().map(({ id }) => id).filter(available)
+    },
+    photoStatus(id) {
+      if (!isPhotoId(id)) return null
+      const row = select.get(id)
+      if (!row) return null
+      const plays = Boolean(inTv.get(id)) && available(id)
+      return {
+        id: row.id,
+        state: row.state,
+        version: row.version,
+        plays,
+        inRotation: plays && Boolean(manifest?.photos.includes(id))
+      }
+    },
     get renamed() { return renamed },
     get changed() { return changed },
     isSettingsPublished,
@@ -296,7 +316,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (!changed) return
       checkpoint(1)
       if (manifest) {
-        const remaining = manifest.photos.filter(id => select.get(id)?.state === 'shown')
+        const remaining = manifest.photos.filter(id => Boolean(inTv.get(id)))
         if (remaining.length !== manifest.photos.length) publish(remaining, currentSettings(now()))
       }
       checkpoint(2)
