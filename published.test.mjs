@@ -921,6 +921,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
   }
   const recovered = await recovers(() => reader.readManifest())
   assert.equal(recovered.setId, fx.setId)
+  assert.equal(openManifestCalls, 2, 'recovery reads the file again, never the timed-out result')
 
   // Stalled photo read times out and does not pile up.
   const beforePhotoTimers = scheduled.length
@@ -933,6 +934,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
   assert.equal(openPhotoCalls, 1, 'stuck photo read did not pile up more reads')
   releaseStuckPhoto()
   assert.ok(Buffer.isBuffer(await recovers(() => reader.readPhoto(ID1))), 'photo reads resume once stuck read clears')
+  assert.equal(openPhotoCalls, 2, 'recovery reads the photo again')
 
   // 2. Host + page integration: stalled manifest times out at 2s, heartbeat returns valid active reply
   //    with count 0 and no key, no pileup on subsequent heartbeats, late result ignored, Enter dispatches a choice!
