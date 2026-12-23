@@ -578,6 +578,15 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     assert.ok(h.hub.getRoom() !== null, 'TV room stays open until 15-min idle even if players are away > 60 s')
     assert.equal(h.hub.getRoom().getState().players[0].away, true)
   }
+
+  // E. Direct non-finish room close while attempt is still live never sends `finish`.
+  {
+    const h = makeHarness()
+    await h.openAndActivate()
+    h.hub.closeRoom('unexpected-close')
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
+  }
 })
 
 test('two causes at once, late messages, and socket cut at every lifecycle step', async () => {
