@@ -597,7 +597,7 @@
     var count = players.length
     var max = view.seatsMax || 8
 
-    roster.appendChild(el('h1', 'lobby-heading', full ? partyInviteCopy(view) : 'Scan to join the next round'))
+    roster.appendChild(el('h1', 'lobby-heading', full ? partyInviteCopy(view) : "Who's playing"))
     var subText = full
       ? 'Crown player starts the game'
       : count === 0
