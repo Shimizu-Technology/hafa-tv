@@ -1,10 +1,10 @@
 name: Mac pairing
 on:
   pull_request:
-    paths: ['MacPairing/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', 'control/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
   push:
     branches: [main]
-    paths: ['MacPairing/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
+    paths: ['MacPairing/**', 'control/**', '*.mjs', '*.cjs', 'home.html', '.github/workflows/mac-pairing.yml']
 permissions:
   contents: read
 jobs:
@@ -21,6 +21,10 @@ jobs:
       - run: HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing
       - name: Exercise streaming trust delegates against loopback TLS
         run: node MacPairing/Tests/Fixtures/stream-tls.mjs
+      - name: Build photo converter and run Node converter checks end to end
+        run: |
+          swift build --package-path MacPairing -c release --product hafa-photo-convert
+          HAFATV_PHOTO_CONVERT="$(swift build --package-path MacPairing -c release --show-bin-path)/hafa-photo-convert" node --test control/convert.test.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
       - name: Compile the separate Jellyfin operator without signing or launching it
