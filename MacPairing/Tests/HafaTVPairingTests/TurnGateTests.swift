@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 import Testing
@@ -42,6 +43,7 @@ private final class ManualClock: @unchecked Sendable {
     private var wall: Date
     private var nextTimerID: UInt64 = 0
     private var entries: [Entry] = []
+    private var recordedActions: [UInt64: @Sendable () async -> Void] = [:]
 
     init(start: ContinuousClock.Instant = ContinuousClock.now, wallStart: Date = Date(timeIntervalSince1970: 1_700_000_000)) {
         self.current = start
@@ -50,6 +52,7 @@ private final class ManualClock: @unchecked Sendable {
 
     var now: ContinuousClock.Instant { lock.withLock { current } }
     var wallNow: Date { lock.withLock { wall } }
+    var lastScheduledTimerID: UInt64 { lock.withLock { nextTimerID } }
 
     func nowClosure() -> @Sendable () -> ContinuousClock.Instant {
         { [self] in self.now }
@@ -70,9 +73,25 @@ private final class ManualClock: @unchecked Sendable {
             nextTimerID += 1
             let id = nextTimerID
             entries.append(Entry(id: id, fireAt: current + delay, cancelled: false, action: action))
+            recordedActions[id] = action
             return id
         }
         return Handle(id: id, clock: self)
+    }
+
+    /// Invokes a previously scheduled timer callback even if it was already cancelled, simulating a late timer.
+    func fireRecordedTimer(id: UInt64) async {
+        let action = lock.withLock { recordedActions[id] }
+        await action?()
+    }
+
+    /// Advances the clock without running due timer callbacks (to test deadline checks before timers run).
+    func advanceWithoutFiringTimers(by duration: Duration) {
+        lock.withLock {
+            current = current + duration
+            let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+            wall = wall.addingTimeInterval(seconds)
+        }
     }
 
     private func cancel(id: UInt64) {
@@ -189,12 +208,12 @@ private func decodeLastSaved(from probe: SaveProbe) async throws -> TurnFile {
 }
 
 private func makeGate(
-    savedBytes: Data? = nil,
+    load: TurnLoadFunction = { nil },
     clock: ManualClock = ManualClock(),
     probe: SaveProbe = SaveProbe()
 ) -> (TurnGate, ManualClock, SaveProbe) {
     let gate = TurnGate(
-        savedBytes: savedBytes,
+        load: load,
         now: clock.nowClosure(),
         wallNow: clock.wallClosure(),
         nextID: makeIDs(),
@@ -202,6 +221,17 @@ private func makeGate(
         save: probe.function()
     )
     return (gate, clock, probe)
+}
+
+private func waitUntilSending(_ gate: TurnGate, for handle: TurnHandle) async {
+    while true {
+        if let active = await gate.snapshot().activeTurn,
+           active.handle == handle,
+           active.step == .sending(saved: false) {
+            return
+        }
+        await Task.yield()
+    }
 }
 
 private actor GatePeer: LauncherChannel, NativeAppChannel {
@@ -305,10 +335,11 @@ struct TurnGateLifecycleTests {
         #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
         #expect(await probe.requests.count == 1) // `sent` is memory only!
 
-        // TV answers -> confirmation phase, then proof arrives -> closed as `opened`, saved to disk.
+        // TV answers -> confirmation phase, then fresh proof arrives after claim -> closed as `opened`, saved to disk.
         #expect(await gate.tvAnswered(for: t1))
         #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
-        #expect(await gate.confirmOpened(for: t1))
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
         await gate.flushWrites()
 
         let afterOpen = await gate.snapshot()
@@ -359,10 +390,11 @@ struct TurnGateLifecycleTests {
         #expect(await gate.issuePass(for: t3, readingArrivedAt: clock.now) == nil)
         #expect(await !gate.refuse(for: t3, reason: .cancelled))
         #expect(await !gate.tvAnswered(for: t3))
-        #expect(await !gate.confirmOpened(for: t3))
+        #expect(await !gate.confirmOpened(for: t3, proofArrivedAt: clock.now))
         let p4 = try #require(await gate.issuePass(for: t4, readingArrivedAt: clock.now))
         #expect(p4.claim())
-        #expect(await gate.confirmOpened(for: t4))
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t4, proofArrivedAt: clock.now))
         await gate.flushWrites()
         #expect(await gate.snapshot().activeTurn == nil)
         #expect(await gate.snapshot().lastTurn?.outcome == .opened)
@@ -616,14 +648,22 @@ struct TurnGateWriterTests {
         await clock.advance(by: .milliseconds(7_999))
         #expect(await gate.snapshot().activeTurn?.step == .sending(saved: false))
 
-        // At 8.001 s the gate's own timer closes the turn as notSent without waiting on the hung writer.
+        // At 8.001 s the gate's own timer closes the turn as notSent AND sets storageBlocked (item 6).
         await clock.advance(by: .milliseconds(2))
         #expect(await beginTask.value == .refused(.timedOut))
         #expect(await gate.snapshot().activeTurn == nil)
         #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+        #expect(await gate.snapshot().storageBlocked == true)
+        #expect(await gate.take(.tile) == .refused(.storageUnavailable))
         #expect(await gate.issuePass(for: t1, readingArrivedAt: clock.now) == nil)
 
-        // Release the hung save late: writer must stay strictly serialized and immediately overwrite with closed.
+        // While the hung save has not returned, a 5 s retry tick keeps storageBlocked set.
+        await clock.advance(by: .milliseconds(5_001))
+        #expect(await gate.snapshot().storageBlocked == true)
+        #expect(await probe.requests.count == 1)
+
+        // Release the hung save late: writer must stay strictly serialized and immediately overwrite with closed,
+        // then clear storageBlocked once the closed write succeeds.
         await probe.releaseNextHeld(succeeding: true)
         await gate.flushWrites()
 
@@ -636,6 +676,34 @@ struct TurnGateWriterTests {
         #expect(finalFile.turn?.step == .closed)
         #expect(finalFile.turn?.outcome == .notSent)
         #expect(await gate.snapshot().activeTurn == nil)
+        #expect(await gate.snapshot().storageBlocked == false)
+        if case .taken = await gate.take(.tile) {} else { Issue.record("gate should reopen once closed save finishes") }
+        await gate.shutdown()
+    }
+
+    @Test func hungSaveTimingOutThenFailingLateRecoversOn5sRetry() async throws {
+        let (gate, clock, probe) = makeGate()
+        await probe.script([.hold, .succeed])
+
+        guard case .taken(let t1) = await gate.take(.tile, id: "hang-then-fail") else { Issue.record("expected t1"); return }
+        let b1 = Task { await gate.beginSending(for: t1) }
+        _ = await probe.waitForHeldSave()
+        await clock.advance(by: .milliseconds(8_001))
+        #expect(await b1.value == .refused(.timedOut))
+        #expect(await gate.snapshot().storageBlocked == true)
+        #expect(await gate.take(.tile) == .refused(.storageUnavailable))
+
+        // Late failure keeps storageBlocked true until the 5 s retry writes the closed state.
+        await probe.releaseNextHeld(succeeding: false)
+        await gate.flushWrites()
+        #expect(await gate.snapshot().storageBlocked == true)
+
+        await clock.advance(by: .milliseconds(5_001))
+        await gate.flushWrites()
+        #expect(await gate.snapshot().storageBlocked == false)
+        let saved = try await decodeLastSaved(from: probe)
+        #expect(saved.turn?.id == "hang-then-fail")
+        #expect(saved.turn?.outcome == .notSent)
         await gate.shutdown()
     }
 
@@ -650,7 +718,8 @@ struct TurnGateWriterTests {
         #expect(await gate.beginSending(for: t1) == .ready)
         let p1 = try #require(await gate.issuePass(for: t1, readingArrivedAt: clock.now))
         #expect(p1.claim())
-        #expect(await gate.confirmOpened(for: t1))
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
 
         // Wait until t1's closed save is in flight and held.
         let heldOld = await probe.waitForHeldSave()
@@ -662,8 +731,7 @@ struct TurnGateWriterTests {
             Issue.record("expected t2"); return
         }
         let t2Begin = Task { await gate.beginSending(for: t2) }
-        // Give t2Begin a turn to enqueue its save while old-turn's save is still held.
-        for _ in 0..<10 { await Task.yield() }
+        await waitUntilSending(gate, for: t2)
         #expect(await gate.snapshot().activeTurn?.step == .sending(saved: false))
         #expect(await gate.issuePass(for: t2, readingArrivedAt: clock.now) == nil)
 
@@ -692,7 +760,8 @@ struct TurnGateWriterTests {
         #expect(await gate.beginSending(for: turn) == .ready)
         let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
         #expect(pass.claim())
-        #expect(await gate.confirmOpened(for: turn))
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: turn, proofArrivedAt: clock.now))
         await gate.flushWrites()
 
         // Memory closed as opened, but failed close save shuts the gate.
@@ -709,21 +778,25 @@ struct TurnGateWriterTests {
         await gate.shutdown()
     }
 
-    @Test func lateFailureOfHungOlderSaveShutsGateAndPreventsNewerTurnFromSending() async throws {
+    @Test func lateFailureOfOlderCloseSaveShutsGateAndPreventsNewerTurnFromSending() async throws {
         let (gate, clock, probe) = makeGate()
-        await probe.script([.hold, .succeed])
+        // Save 1 (t1 sending) succeeds; Save 2 (t1 closed) holds; Save 3 (retry) succeeds.
+        await probe.script([.succeed, .hold, .succeed])
 
         guard case .taken(let t1) = await gate.take(.tile, id: "hung-1") else { Issue.record("expected t1"); return }
-        let b1 = Task { await gate.beginSending(for: t1) }
-        _ = await probe.waitForHeldSave()
-        await clock.advance(by: .milliseconds(8_001))
-        #expect(await b1.value == .refused(.timedOut))
+        #expect(await gate.beginSending(for: t1) == .ready)
+        let p1 = try #require(await gate.issuePass(for: t1, readingArrivedAt: clock.now))
+        #expect(p1.claim())
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+        let heldClose = await probe.waitForHeldSave()
+        #expect(heldClose.turnNumber == 1)
 
         guard case .taken(let t2) = await gate.take(.tile, id: "after-1") else { Issue.record("expected t2"); return }
         let b2 = Task { await gate.beginSending(for: t2) }
-        for _ in 0..<10 { await Task.yield() }
+        await waitUntilSending(gate, for: t2)
 
-        // Hung save from t1 fails late -> gate shuts and t2 must NOT send.
+        // Held close save from t1 fails late -> gate shuts and t2 must NOT send.
         await probe.releaseNextHeld(succeeding: false)
         #expect(await b2.value == .refused(.storageUnavailable))
         #expect(await gate.snapshot().storageBlocked == true)
@@ -743,16 +816,15 @@ struct TurnGateWriterTests {
 struct TurnGateRestartTests {
     @Test func missingFileStartsOpenWithCleanState() async {
         let clock = ManualClock()
-        let recovery = TurnGate.recover(from: nil, now: clock.now, wallNow: clock.wallNow)
+        let recovery = TurnGate.recover(from: { nil }, now: clock.now, wallNow: clock.wallNow)
         #expect(recovery.kind == .missing)
         #expect(recovery.restartHoldUntil == nil)
         #expect(recovery.lastTurn == nil)
         #expect(recovery.lastPhoneAction == nil)
         #expect(recovery.spentAutomaticTries == 0)
-        #expect(!recovery.needsSave)
+        #expect(recovery.powerOnReopenBlocked == false)
 
-        let (gate, _, probe) = makeGate(savedBytes: nil, clock: clock)
-        await gate.start()
+        let (gate, _, probe) = makeGate(load: { nil }, clock: clock)
         #expect(await probe.requests.isEmpty)
         #expect(await gate.snapshot().restartHoldActive == false)
         if case .taken = await gate.take(.tile) {} else { Issue.record("gate should be open on missing file") }
@@ -771,17 +843,21 @@ struct TurnGateRestartTests {
         )
         let bytes = try TurnFile(turn: turn, lastPhoneAction: phone).encoded()
 
-        let recovery = TurnGate.recover(from: bytes, now: clock.now, wallNow: clock.wallNow)
+        let recovery = TurnGate.recover(from: { bytes }, now: clock.now, wallNow: clock.wallNow)
         #expect(recovery.kind == .closed)
         #expect(recovery.restartHoldUntil == nil)
         #expect(recovery.lastPhoneAction == phone)
         #expect(recovery.spentAutomaticTries == 0)
-        #expect(!recovery.needsSave)
+        #expect(recovery.powerOnReopenBlocked == false)
 
-        let (gate, _, probe) = makeGate(savedBytes: bytes, clock: clock)
-        await gate.start()
+        let (gate, _, probe) = makeGate(load: { bytes }, clock: clock)
         #expect(await probe.requests.isEmpty)
         #expect(await gate.phoneAction(for: "ticket-closed") == phone)
+        // Last phone action's ID cannot be taken again (item 9).
+        #expect(await gate.take(.phone(action: "youtube"), id: "ticket-closed") == .refused(.duplicateID))
+        #expect(await gate.take(.tile, id: "ticket-closed") == .refused(.duplicateID))
+        #expect(await gate.snapshot().turnCount == 4)
+
         guard case .taken(let next) = await gate.take(.tile) else {
             Issue.record("gate should be open after closed turn"); return
         }
@@ -789,7 +865,7 @@ struct TurnGateRestartTests {
         await gate.shutdown()
     }
 
-    @Test func openPhoneTurnBecomesUnconfirmedAndHoldsGateFor10s() async throws {
+    @Test func openPhoneTurnStaysOpenUntilNextSendingSaveSoSecondRestartKeepsHold() async throws {
         let clock = ManualClock()
         let openTurn = TurnRecord(
             id: "ticket-open", turnNumber: 2, kind: .phone(action: "return"),
@@ -801,7 +877,7 @@ struct TurnGateRestartTests {
         )
         let bytes = try TurnFile(turn: openTurn, lastPhoneAction: openPhone).encoded()
 
-        let recovery = TurnGate.recover(from: bytes, now: clock.now, wallNow: clock.wallNow)
+        let recovery = TurnGate.recover(from: { bytes }, now: clock.now, wallNow: clock.wallNow)
         #expect(recovery.kind == .open(openTurn))
         #expect(recovery.restartHoldUntil == clock.now + .seconds(10))
         #expect(recovery.lastTurn?.step == .closed)
@@ -809,30 +885,46 @@ struct TurnGateRestartTests {
         #expect(recovery.lastPhoneAction?.id == "ticket-open")
         #expect(recovery.lastPhoneAction?.outcome == .unconfirmed)
         #expect(recovery.lastPhoneAction?.pauseEnded == true)
-        #expect(recovery.needsSave)
 
-        let (gate, _, probe) = makeGate(savedBytes: bytes, clock: clock)
-        await gate.start()
-        #expect(await probe.requests.count == 1)
+        let (gate1, _, probe1) = makeGate(load: { bytes }, clock: clock)
+        // Startup writes nothing: open file remains on disk until the next turn saves `sending`.
+        #expect(await probe1.requests.isEmpty)
 
         // Gate is shut just under 10 s, opens just over 10 s.
         await clock.advance(by: .milliseconds(9_999))
-        #expect(await gate.snapshot().restartHoldActive == true)
-        #expect(await gate.take(.tile) == .refused(.restartHold))
+        #expect(await gate1.snapshot().restartHoldActive == true)
+        #expect(await gate1.take(.tile) == .refused(.restartHold))
 
-        await clock.advance(by: .milliseconds(2))
-        #expect(await gate.snapshot().restartHoldActive == false)
-        guard case .taken(let afterHold) = await gate.take(.tile) else {
+        // A second restart before any new turn saves `sending` reads the same open file
+        // and enforces `unconfirmed` and the full 10 s hold again (item 3).
+        let clock2 = ManualClock()
+        let (gate2, _, probe2) = makeGate(load: { bytes }, clock: clock2)
+        #expect(await probe2.requests.isEmpty)
+        #expect(await gate2.snapshot().recoveryKind == .open(openTurn))
+        #expect(await gate2.snapshot().lastTurn?.outcome == .unconfirmed)
+        #expect(await gate2.phoneAction(for: "ticket-open")?.outcome == .unconfirmed)
+        #expect(await gate2.snapshot().restartHoldActive == true)
+        await clock2.advance(by: .milliseconds(9_999))
+        #expect(await gate2.take(.tile) == .refused(.restartHold))
+        await clock2.advance(by: .milliseconds(2))
+        #expect(await gate2.snapshot().restartHoldActive == false)
+        // Recovered phone action ID still cannot be taken again.
+        #expect(await gate2.take(.phone(action: "return"), id: "ticket-open") == .refused(.duplicateID))
+
+        // Only when the next turn saves `sending` does Turn.json get replaced on disk.
+        guard case .taken(let afterHold) = await gate2.take(.tile) else {
             Issue.record("gate should open after 10 s hold"); return
         }
         #expect(afterHold.turnNumber == 3)
+        #expect(await probe2.requests.isEmpty)
+        #expect(await gate2.beginSending(for: afterHold) == .ready)
+        #expect(await probe2.requests.count == 1)
+        let replaced = try await decodeLastSaved(from: probe2)
+        #expect(replaced.turn?.turnNumber == 3)
+        #expect(replaced.turn?.step == .sending)
 
-        // A second restart reading the persisted recovered file sees `.closed` (no second hold).
-        let persisted = try #require(await probe.lastSavedPayload)
-        let secondRecovery = TurnGate.recover(from: persisted, now: clock.now, wallNow: clock.wallNow)
-        #expect(secondRecovery.kind == .closed)
-        #expect(secondRecovery.lastPhoneAction?.outcome == .unconfirmed)
-        await gate.shutdown()
+        await gate1.shutdown()
+        await gate2.shutdown()
     }
 
     @Test func openAutomaticTurnSpendsItsTriesAcrossRepeatedRestarts() async throws {
@@ -847,18 +939,25 @@ struct TurnGateRestartTests {
         )
         let bytes = try TurnFile(turn: openAuto, lastPhoneAction: priorPhone).encoded()
 
-        let (gate, _, _) = makeGate(savedBytes: bytes, clock: clock)
-        await gate.start()
-        #expect(await gate.snapshot().spentAutomaticTries == 2)
-        #expect(await gate.phoneAction(for: "old-phone") == priorPhone)
+        let (gate1, _, probe1) = makeGate(load: { bytes }, clock: clock)
+        #expect(await probe1.requests.isEmpty)
+        #expect(await gate1.snapshot().spentAutomaticTries == 2)
+        #expect(await gate1.phoneAction(for: "old-phone") == priorPhone)
 
-        await clock.advance(by: .seconds(10))
+        // A second restart before a new sending save keeps the 2 spent tries AND the 10 s hold.
+        let clockSecond = ManualClock()
+        let (gateSecond, _, _) = makeGate(load: { bytes }, clock: clockSecond)
+        #expect(await gateSecond.snapshot().spentAutomaticTries == 2)
+        #expect(await gateSecond.snapshot().restartHoldActive == true)
+        #expect(await gateSecond.take(.automaticReturn) == .refused(.restartHold))
+
+        await clockSecond.advance(by: .seconds(10))
         // Only try #3 remains.
-        guard case .taken(let third) = await gate.take(.automaticReturn) else {
+        guard case .taken(let third) = await gateSecond.take(.automaticReturn) else {
             Issue.record("expected 3rd automatic attempt"); return
         }
         #expect(third.kind == .automaticReturn(attempt: 3))
-        #expect(await gate.beginSending(for: third) == .ready)
+        #expect(await gateSecond.beginSending(for: third) == .ready)
 
         // Crash on try #3 -> restart sees 3 spent tries and stops automatic returns until reset.
         let crashBytes = try TurnFile(
@@ -868,20 +967,91 @@ struct TurnGateRestartTests {
             ),
             lastPhoneAction: priorPhone
         ).encoded()
-        let (gateAfterThirdCrash, clock2, _) = makeGate(savedBytes: crashBytes, clock: ManualClock())
-        await clock2.advance(by: .seconds(10))
+        let (gateAfterThirdCrash, clock3, _) = makeGate(load: { crashBytes }, clock: ManualClock())
+        await clock3.advance(by: .seconds(10))
         #expect(await gateAfterThirdCrash.snapshot().spentAutomaticTries == 3)
         #expect(await gateAfterThirdCrash.take(.automaticReturn) == .refused(.automaticTriesExhausted))
-        await gate.shutdown()
+        await gate1.shutdown()
+        await gateSecond.shutdown()
         await gateAfterThirdCrash.shutdown()
     }
 
-    @Test func unreadableFileBecomesUnconfirmedAndHoldsGateFor10s() async throws {
+    @Test func openPowerOnReopenBlocksRepeatUntilResetWithoutSpendingAutomaticTries() async throws {
+        let clock = ManualClock()
+        let openReopen = TurnRecord(
+            id: "reopen-1", turnNumber: 5, kind: .powerOnReopen,
+            step: .sending, outcome: nil, reason: nil, pauseEnded: false, updatedAt: clock.wallNow
+        )
+        let bytes = try TurnFile(turn: openReopen, lastPhoneAction: nil).encoded()
+
+        let recovery = TurnGate.recover(from: { bytes }, now: clock.now, wallNow: clock.wallNow)
+        #expect(recovery.kind == .open(openReopen))
+        #expect(recovery.spentAutomaticTries == 0)
+        #expect(recovery.powerOnReopenBlocked == true)
+        #expect(recovery.restartHoldUntil == clock.now + .seconds(10))
+
+        // First restart and second restart both keep the 10 s hold, unconfirmed, blocked powerOnReopen, and 0 automatic tries.
+        let (gate1, _, probe1) = makeGate(load: { bytes }, clock: clock)
+        #expect(await probe1.requests.isEmpty)
+        let clock2 = ManualClock()
+        let (gate2, _, _) = makeGate(load: { bytes }, clock: clock2)
+        #expect(await gate2.snapshot().lastTurn?.outcome == .unconfirmed)
+        #expect(await gate2.snapshot().spentAutomaticTries == 0)
+        #expect(await gate2.snapshot().powerOnReopenBlocked == true)
+        #expect(await gate2.take(.powerOnReopen) == .refused(.restartHold))
+
+        await clock2.advance(by: .seconds(10))
+        // Still blocked until power or screen changes.
+        #expect(await gate2.take(.powerOnReopen) == .refused(.powerOnReopenBlocked))
+
+        // Must NOT use up any of the three automatic returns.
+        for expectedAttempt in 1...3 {
+            guard case .taken(let autoTurn) = await gate2.take(.automaticReturn) else {
+                Issue.record("expected automatic return attempt \(expectedAttempt)"); return
+            }
+            #expect(autoTurn.kind == .automaticReturn(attempt: expectedAttempt))
+            #expect(await gate2.beginSending(for: autoTurn) == .ready)
+            let pass = try #require(await gate2.issuePass(for: autoTurn, readingArrivedAt: clock2.now))
+            #expect(pass.claim())
+            await clock2.advance(by: .milliseconds(1))
+            #expect(await gate2.confirmOpened(for: autoTurn, proofArrivedAt: clock2.now))
+        }
+        #expect(await gate2.take(.automaticReturn) == .refused(.automaticTriesExhausted))
+        #expect(await gate2.take(.powerOnReopen) == .refused(.powerOnReopenBlocked))
+
+        // Power or screen change resets both automatic tries and the recovered power-on reopen hold.
+        await gate2.resetAutomaticTries()
+        #expect(await gate2.snapshot().powerOnReopenBlocked == false)
+        guard case .taken(let reopenAfterReset) = await gate2.take(.powerOnReopen) else {
+            Issue.record("expected powerOnReopen after reset"); return
+        }
+        #expect(reopenAfterReset.kind == .powerOnReopen)
+
+        await gate1.shutdown()
+        await gate2.shutdown()
+    }
+
+    @Test func unreadableFileAndUnincrementableTurnNumberHoldGateFor10s() async throws {
         let clock = ManualClock()
         let corruptPayloads: [Data] = [
             Data(),
             Data("not json".utf8),
             Data(#"{"version":99,"turn":null,"lastPhoneAction":null}"#.utf8),
+            // turnNumber == UInt64.max cannot be increased safely (item 10), closed or open.
+            try TurnFile(
+                turn: TurnRecord(
+                    id: "max-closed", turnNumber: UInt64.max, kind: .tile,
+                    step: .closed, outcome: .opened, reason: nil, pauseEnded: false, updatedAt: clock.wallNow
+                ),
+                lastPhoneAction: nil
+            ).encoded(),
+            try TurnFile(
+                turn: TurnRecord(
+                    id: "max-open", turnNumber: UInt64.max, kind: .tile,
+                    step: .sending, outcome: nil, reason: nil, pauseEnded: false, updatedAt: clock.wallNow
+                ),
+                lastPhoneAction: nil
+            ).encoded(),
             try TurnFile(
                 turn: TurnRecord(
                     id: "bad-1", turnNumber: 1, kind: .tile,
@@ -913,17 +1083,34 @@ struct TurnGateRestartTests {
         ]
 
         for payload in corruptPayloads {
-            let recovery = TurnGate.recover(from: payload, now: clock.now, wallNow: clock.wallNow)
+            let recovery = TurnGate.recover(from: { payload }, now: clock.now, wallNow: clock.wallNow)
             #expect(recovery.kind == .unreadable)
             #expect(recovery.restartHoldUntil == clock.now + .seconds(10))
             #expect(recovery.lastTurn == nil)
             #expect(recovery.lastPhoneAction == nil)
-            #expect(recovery.needsSave)
+            #expect(recovery.lastTurnNumber == 0)
         }
 
-        let (gate, _, probe) = makeGate(savedBytes: Data("{broken".utf8), clock: clock)
-        await gate.start()
-        #expect(await probe.requests.count == 1)
+        // UInt64.max - 1 CAN be increased safely once.
+        let maxMinusOne = try TurnFile(
+            turn: TurnRecord(
+                id: "ok-max-1", turnNumber: UInt64.max - 1, kind: .tile,
+                step: .closed, outcome: .opened, reason: nil, pauseEnded: false, updatedAt: clock.wallNow
+            ),
+            lastPhoneAction: nil
+        ).encoded()
+        let okRecovery = TurnGate.recover(from: { maxMinusOne }, now: clock.now, wallNow: clock.wallNow)
+        #expect(okRecovery.kind == .closed)
+        #expect(okRecovery.lastTurnNumber == UInt64.max - 1)
+
+        // Throwing loader is unreadable (10 s hold), never missing.
+        let thrownRecovery = TurnGate.recover(from: { throw TestSaveError.diskFull }, now: clock.now, wallNow: clock.wallNow)
+        #expect(thrownRecovery.kind == .unreadable)
+        #expect(thrownRecovery.restartHoldUntil == clock.now + .seconds(10))
+
+        // Unreadable file stays untouched until next sending save; a second restart gets 10 s hold too.
+        let (gate, _, probe) = makeGate(load: { Data("{broken".utf8) }, clock: clock)
+        #expect(await probe.requests.isEmpty)
         await clock.advance(by: .milliseconds(9_999))
         #expect(await gate.take(.tile) == .refused(.restartHold))
         await clock.advance(by: .milliseconds(2))
@@ -931,26 +1118,90 @@ struct TurnGateRestartTests {
         await gate.shutdown()
     }
 
-    @Test func failedRecoverySaveKeepsGateShutUntilRetrySucceeds() async throws {
-        let clock = ManualClock()
-        let (gate, _, probe) = makeGate(savedBytes: Data("{corrupt".utf8), clock: clock)
-        await probe.script([.fail, .fail, .succeed])
-        await gate.start()
-        #expect(await gate.snapshot().storageBlocked == true)
-        #expect(await gate.snapshot().restartHoldActive == true)
+    @Test func realPrivateDirectoryHugeFileLinksAndWrongModeAreUnreadableNotMissing() async throws {
+        let baseURL = FileManager.default.temporaryDirectory.appendingPathComponent("turn-gate-private-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: baseURL, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: baseURL) }
+        let dir = try PrivateDirectory(baseURL.path)
+        let turnPath = baseURL.appendingPathComponent("Turn.json").path
 
-        // At 5 s: retry 1 fails, still blocked.
-        await clock.advance(by: .milliseconds(5_001))
-        await gate.flushWrites()
-        #expect(await gate.snapshot().storageBlocked == true)
+        // 1. Missing file -> .missing, open immediately.
+        do {
+            let clock = ManualClock()
+            let (gate, _, _) = makeGate(load: { try dir.data("Turn.json") }, clock: clock)
+            #expect(await gate.snapshot().recoveryKind == .missing)
+            #expect(await gate.snapshot().restartHoldActive == false)
+            if case .taken = await gate.take(.tile) {} else { Issue.record("missing file should start open") }
+            await gate.shutdown()
+        }
 
-        // At 10.002 s: both 10 s restart hold elapsed AND retry 2 succeeds -> gate opens.
-        await clock.advance(by: .milliseconds(5_001))
-        await gate.flushWrites()
-        #expect(await gate.snapshot().storageBlocked == false)
-        #expect(await gate.snapshot().restartHoldActive == false)
-        if case .taken = await gate.take(.tile) {} else { Issue.record("gate should open once hold and save recovery complete") }
-        await gate.shutdown()
+        // 2. Huge file (> 16 KiB limit in PrivateDirectory.data) -> .unreadable with 10 s hold.
+        do {
+            let huge = Data(repeating: 0x20, count: 20_000)
+            try dir.save(data: huge, to: "Turn.json")
+            let clock = ManualClock()
+            let (gate, _, _) = makeGate(load: { try dir.data("Turn.json") }, clock: clock)
+            #expect(await gate.snapshot().recoveryKind == .unreadable)
+            #expect(await gate.snapshot().restartHoldActive == true)
+            await clock.advance(by: .milliseconds(9_999))
+            #expect(await gate.take(.tile) == .refused(.restartHold))
+            await clock.advance(by: .milliseconds(2))
+            if case .taken = await gate.take(.tile) {} else { Issue.record("should open after 10 s hold") }
+            await gate.shutdown()
+            try dir.remove("Turn.json")
+        }
+
+        // 3. Symlink -> .unreadable with 10 s hold.
+        do {
+            let valid = try TurnFile(turn: nil, lastPhoneAction: nil).encoded()
+            try dir.save(data: valid, to: "RealTurn.json")
+            let targetPath = baseURL.appendingPathComponent("RealTurn.json").path
+            try FileManager.default.createSymbolicLink(atPath: turnPath, withDestinationPath: targetPath)
+            let clock = ManualClock()
+            let (gate, _, _) = makeGate(load: { try dir.data("Turn.json") }, clock: clock)
+            #expect(await gate.snapshot().recoveryKind == .unreadable)
+            #expect(await gate.snapshot().restartHoldActive == true)
+            #expect(await gate.take(.tile) == .refused(.restartHold))
+            await clock.advance(by: .seconds(10))
+            if case .taken = await gate.take(.tile) {} else { Issue.record("should open after 10 s hold") }
+            await gate.shutdown()
+            try FileManager.default.removeItem(atPath: turnPath)
+            try dir.remove("RealTurn.json")
+        }
+
+        // 4. Hard link -> .unreadable with 10 s hold.
+        do {
+            let valid = try TurnFile(turn: nil, lastPhoneAction: nil).encoded()
+            try dir.save(data: valid, to: "Turn.json")
+            let aliasPath = baseURL.appendingPathComponent("TurnAlias.json").path
+            try FileManager.default.linkItem(atPath: turnPath, toPath: aliasPath)
+            let clock = ManualClock()
+            let (gate, _, _) = makeGate(load: { try dir.data("Turn.json") }, clock: clock)
+            #expect(await gate.snapshot().recoveryKind == .unreadable)
+            #expect(await gate.snapshot().restartHoldActive == true)
+            #expect(await gate.take(.tile) == .refused(.restartHold))
+            await gate.shutdown()
+            try FileManager.default.removeItem(atPath: aliasPath)
+            try dir.remove("Turn.json")
+        }
+
+        // 5. Wrong file mode (0644 instead of 0600) -> .unreadable with 10 s hold.
+        do {
+            let valid = try TurnFile(turn: nil, lastPhoneAction: nil).encoded()
+            try dir.save(data: valid, to: "Turn.json")
+            #expect(chmod(turnPath, 0o644) == 0)
+            let clock = ManualClock()
+            let (gate, _, _) = makeGate(load: { try dir.data("Turn.json") }, clock: clock)
+            #expect(await gate.snapshot().recoveryKind == .unreadable)
+            #expect(await gate.snapshot().restartHoldActive == true)
+            await clock.advance(by: .milliseconds(9_999))
+            #expect(await gate.take(.tile) == .refused(.restartHold))
+            await clock.advance(by: .milliseconds(2))
+            if case .taken = await gate.take(.tile) {} else { Issue.record("should open after 10 s hold") }
+            await gate.shutdown()
+            #expect(chmod(turnPath, 0o600) == 0)
+            try dir.remove("Turn.json")
+        }
     }
 }
 
@@ -1016,7 +1267,8 @@ struct TurnPassAndCoordinatorTests {
                 // Gate must treat the turn as sent and refuse cannot downgrade it to notSent.
                 #expect(await !gate.refuse(for: turn, reason: .cancelled))
                 #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
-                #expect(await gate.confirmOpened(for: turn))
+                await clock.advance(by: .milliseconds(1))
+                #expect(await gate.confirmOpened(for: turn, proofArrivedAt: clock.now))
             } else {
                 cancelWins += 1
                 #expect(await gate.refuse(for: turn, reason: .cancelled))
@@ -1060,7 +1312,8 @@ struct TurnPassAndCoordinatorTests {
         #expect(await peer.fixedLaunches == 1)
         #expect(await coordinator.openLauncher(on: gateTarget, window: pass1) == .notSent(.unavailable))
         #expect(await peer.fixedLaunches == 1)
-        #expect(await gate.confirmOpened(for: turn1))
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: turn1, proofArrivedAt: clock.now))
 
         // 4. Pass from an earlier turn (turn 1) refused even while turn 2 is open and saved.
         guard case .taken(let turn2) = await gate.take(.tile) else { Issue.record("expected turn 2"); return }
@@ -1248,5 +1501,746 @@ struct PanelReaderIdentityTests {
         #expect(inputObs.identity != inputObs.identity)
         #expect(inputObs.arrivedAt == start + .milliseconds(800))
         await reader.close()
+    }
+}
+
+// MARK: - Rework Protection & Edge-Case Tests (Items 1, 2, 5, 7, 8, 9, 12)
+
+private actor BlockingReadPeer: LauncherChannel, NativeAppChannel {
+    var verifiedFirmware: String? { gateFirmware }
+    nonisolated let nativeApps: VerifiedNativeAppRegistry? = gateRegistry
+    private(set) var fixedLaunches = 0
+    private var readStarted = false
+    private var readStartWaiters: [CheckedContinuation<Void, Never>] = []
+    private var readReleaseWaiter: CheckedContinuation<Void, Never>?
+
+    func identity() -> Target { gateTarget }
+    func requestPIN(clientID: UUID, name: String, boundTo: Target) {}
+    func pair(pin: PIN, boundTo: Target) -> PairingToken { gateToken }
+    func validate(token: PairingToken, boundTo: Target) -> Validation { .accepted }
+    func close() {}
+
+    func openLauncher(_ launcher: FixedLauncher, boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        guard window.claim() else { return .notSent(.unavailable) }
+        fixedLaunches += 1
+        return .acceptedByTV
+    }
+
+    func readCurrentApp(boundTo target: Target, firmware: String) async -> CurrentAppRead {
+        readStarted = true
+        let waiters = readStartWaiters
+        readStartWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+        await withCheckedContinuation { readReleaseWaiter = $0 }
+        return .reading(.app(gateHome))
+    }
+
+    func waitUntilReadStarted() async {
+        if readStarted { return }
+        await withCheckedContinuation { readStartWaiters.append($0) }
+    }
+
+    func releaseRead() {
+        readReleaseWaiter?.resume()
+        readReleaseWaiter = nil
+    }
+
+    func launchNativeApp(_ app: NativeApp, boundTo target: Target, firmware: String, window: LaunchWindow) async -> LauncherDispatch {
+        .notSent(.unavailable)
+    }
+}
+
+private final class AcceptsPauseHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+    private var hasEntered = false
+    private var enteredWaiter: CheckedContinuation<Void, Never>?
+    private let releaseGate = DispatchSemaphore(value: 0)
+    private let baseNow: @Sendable () -> ContinuousClock.Instant
+
+    init(baseNow: @escaping @Sendable () -> ContinuousClock.Instant) {
+        self.baseNow = baseNow
+    }
+
+    func armOnce() {
+        lock.withLock {
+            armed = true
+            hasEntered = false
+            enteredWaiter = nil
+        }
+    }
+
+    func now() -> ContinuousClock.Instant {
+        let (shouldPause, waiter): (Bool, CheckedContinuation<Void, Never>?) = lock.withLock {
+            guard armed else { return (false, nil) }
+            armed = false
+            hasEntered = true
+            let w = enteredWaiter
+            enteredWaiter = nil
+            return (true, w)
+        }
+        waiter?.resume()
+        if shouldPause {
+            _ = releaseGate.wait(timeout: .now() + .seconds(5))
+        }
+        return baseNow()
+    }
+
+    func waitUntilEntered() async {
+        await withCheckedContinuation { continuation in
+            let resumeNow: Bool = lock.withLock {
+                if hasEntered { return true }
+                enteredWaiter = continuation
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
+
+    func release() {
+        releaseGate.signal()
+    }
+}
+
+struct TurnGateProtectionTests {
+    @Test func externalNotReleasedClosesOnlyExternalSendImmediatelyWhileRefuseStaysFalse() async throws {
+        let (gate, clock, probe) = makeGate()
+
+        // No active turn -> false.
+        let bogus = TurnHandle(id: "missing", turnNumber: 99, kind: .tile)
+        #expect(await !gate.externalNotReleased(for: bogus))
+
+        // Taken and sending (not yet externally sent) -> false.
+        guard case .taken(let extTurn) = await gate.take(.tile, id: "tile-ext") else { Issue.record("expected turn"); return }
+        #expect(await !gate.externalNotReleased(for: extTurn))
+        #expect(await gate.beginSending(for: extTurn) == .ready)
+        #expect(await !gate.externalNotReleased(for: extTurn))
+
+        // Mark external send -> refuse MUST stay false, externalNotReleased closes immediately as notSent.
+        #expect(await gate.markExternalSend(for: extTurn))
+        #expect(await !gate.refuse(for: extTurn, reason: .cancelled))
+        #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
+        #expect(await !gate.externalNotReleased(for: bogus))
+
+        #expect(await gate.externalNotReleased(for: extTurn, reason: .changed))
+        await gate.flushWrites()
+        #expect(await gate.snapshot().activeTurn == nil)
+        #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+        #expect(await gate.snapshot().lastTurn?.reason == .changed)
+        let saved = try await decodeLastSaved(from: probe)
+        #expect(saved.turn?.id == "tile-ext")
+        #expect(saved.turn?.outcome == .notSent)
+
+        // Advancing past the 13 s external hold does not disturb anything; gate is immediately usable.
+        await clock.advance(by: .seconds(15))
+        #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+
+        // A normal pass-claimed send CANNOT be closed by externalNotReleased or refuse.
+        guard case .taken(let passTurn) = await gate.take(.phone(action: "youtube"), id: "phone-pass") else {
+            Issue.record("expected pass turn"); return
+        }
+        #expect(await gate.beginSending(for: passTurn) == .ready)
+        let pass = try #require(await gate.issuePass(for: passTurn, readingArrivedAt: clock.now))
+        #expect(await !gate.externalNotReleased(for: passTurn))
+        #expect(pass.claim())
+        #expect(await !gate.externalNotReleased(for: passTurn))
+        #expect(await !gate.refuse(for: passTurn, reason: .cancelled))
+        #expect(await gate.tvAnswered(for: passTurn))
+        #expect(await !gate.externalNotReleased(for: passTurn))
+        #expect(await !gate.refuse(for: passTurn, reason: .cancelled))
+        #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
+
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: passTurn, proofArrivedAt: clock.now))
+        await gate.shutdown()
+    }
+
+    @Test func readingOlderThanSendingSavedCannotIssuePass() async throws {
+        let (gate, clock, probe) = makeGate()
+        await probe.script([.hold])
+
+        let beforeTake = clock.now
+        await clock.advance(by: .milliseconds(100))
+
+        guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+        let duringTaken = clock.now
+        await clock.advance(by: .milliseconds(100))
+
+        let beginTask = Task { await gate.beginSending(for: turn) }
+        _ = await probe.waitForHeldSave()
+        await clock.advance(by: .milliseconds(100))
+        let duringSave = clock.now
+        await clock.advance(by: .milliseconds(50))
+
+        // Release save now; sendingSavedAt is recorded on the gate's clock at this instant.
+        let savedMoment = clock.now
+        await probe.releaseNextHeld(succeeding: true)
+        #expect(await beginTask.value == .ready)
+
+        await clock.advance(by: .milliseconds(200))
+        let afterSave = clock.now
+
+        // Readings before sending was saved MUST be rejected even though they are within 1 s of now.
+        #expect(await gate.issuePass(for: turn, readingArrivedAt: beforeTake) == nil)
+        #expect(await gate.issuePass(for: turn, readingArrivedAt: duringTaken) == nil)
+        #expect(await gate.issuePass(for: turn, readingArrivedAt: duringSave) == nil)
+        #expect(await gate.issuePass(for: turn, readingArrivedAt: savedMoment - .milliseconds(1)) == nil)
+        // Future reading rejected.
+        #expect(await gate.issuePass(for: turn, readingArrivedAt: clock.now + .milliseconds(1)) == nil)
+
+        // Reading strictly after sendingSavedAt succeeds.
+        let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: afterSave))
+        #expect(pass.claim())
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: turn, proofArrivedAt: clock.now))
+
+        // Reading at the exact instant sendingSavedAt (==) also succeeds.
+        guard case .taken(let turn2) = await gate.take(.tile) else { Issue.record("expected turn 2"); return }
+        #expect(await gate.beginSending(for: turn2) == .ready)
+        let exactSavedAt = clock.now
+        let pass2 = try #require(await gate.issuePass(for: turn2, readingArrivedAt: exactSavedAt))
+        #expect(pass2.claim())
+        await gate.shutdown()
+    }
+
+    @Test func resettingAutomaticTriesDuringSaveOrSendLeavesOnlyThatOneCounted() async throws {
+        // Case 1: Reset while try #3 is being saved (held in beginSending) -> claiming leaves 1 counted, not 3.
+        do {
+            let (gate, clock, probe) = makeGate()
+            for expected in 1...2 {
+                guard case .taken(let t) = await gate.take(.automaticReturn) else { Issue.record("expected \(expected)"); return }
+                #expect(await gate.beginSending(for: t) == .ready)
+                let p = try #require(await gate.issuePass(for: t, readingArrivedAt: clock.now))
+                #expect(p.claim())
+                await clock.advance(by: .milliseconds(1))
+                #expect(await gate.confirmOpened(for: t, proofArrivedAt: clock.now))
+            }
+            #expect(await gate.snapshot().spentAutomaticTries == 2)
+
+            await probe.script([.hold, .succeed])
+            guard case .taken(let t3) = await gate.take(.automaticReturn) else { Issue.record("expected 3rd"); return }
+            #expect(t3.kind == .automaticReturn(attempt: 3))
+            let b3 = Task { await gate.beginSending(for: t3) }
+            _ = await probe.waitForHeldSave()
+
+            // Reset while saving try #3.
+            await gate.resetAutomaticTries()
+            #expect(await gate.snapshot().spentAutomaticTries == 0)
+
+            await probe.releaseNextHeld(succeeding: true)
+            #expect(await b3.value == .ready)
+            let p3 = try #require(await gate.issuePass(for: t3, readingArrivedAt: clock.now))
+            #expect(p3.claim())
+            // Only that one try is counted (`+= 1` -> 1), never all 3!
+            #expect(await gate.snapshot().spentAutomaticTries == 1)
+
+            await clock.advance(by: .milliseconds(1))
+            #expect(await gate.confirmOpened(for: t3, proofArrivedAt: clock.now))
+            guard case .taken(let next) = await gate.take(.automaticReturn) else { Issue.record("expected next"); return }
+            #expect(next.kind == .automaticReturn(attempt: 2))
+            await gate.shutdown()
+        }
+
+        // Case 2: Reset while try #3 is already sent (both immediately after claim before reconcile, and after tvAnswered).
+        do {
+            let (gate, clock, _) = makeGate()
+            for _ in 1...2 {
+                guard case .taken(let t) = await gate.take(.automaticReturn) else { Issue.record("expected auto"); return }
+                #expect(await gate.beginSending(for: t) == .ready)
+                let p = try #require(await gate.issuePass(for: t, readingArrivedAt: clock.now))
+                #expect(p.claim())
+                await clock.advance(by: .milliseconds(1))
+                #expect(await gate.confirmOpened(for: t, proofArrivedAt: clock.now))
+            }
+            guard case .taken(let t3) = await gate.take(.automaticReturn) else { Issue.record("expected 3rd"); return }
+            #expect(await gate.beginSending(for: t3) == .ready)
+            let p3 = try #require(await gate.issuePass(for: t3, readingArrivedAt: clock.now))
+            #expect(p3.claim())
+
+            // Reset immediately after pass.claim() (before reconcile): leaves 1 counted, not 0 and not 3.
+            await gate.resetAutomaticTries()
+            #expect(await gate.snapshot().spentAutomaticTries == 1)
+
+            // Reset again while still in .sent(answered: true): still leaves 1 counted.
+            #expect(await gate.tvAnswered(for: t3))
+            await gate.resetAutomaticTries()
+            #expect(await gate.snapshot().spentAutomaticTries == 1)
+
+            // Closing and then resetting clears to 0.
+            await clock.advance(by: .milliseconds(1))
+            #expect(await gate.confirmOpened(for: t3, proofArrivedAt: clock.now))
+            await gate.resetAutomaticTries()
+            #expect(await gate.snapshot().spentAutomaticTries == 0)
+            await gate.shutdown()
+        }
+    }
+
+    @Test func shutdownCancelsPassClosesPreSendTurnAndIgnoresLateSaves() async throws {
+        // 1. Idle shutdown does nothing harmful and starts no writes.
+        do {
+            let (gate, _, probe) = makeGate()
+            await gate.shutdown()
+            #expect(await probe.requests.isEmpty)
+            #expect(await gate.take(.tile) == .refused(.busy))
+        }
+
+        // 2. Unclaimed pass is cancelled and active turn closes as notSent (.cancelled) without writing.
+        do {
+            let (gate, clock, probe) = makeGate()
+            guard case .taken(let turn) = await gate.take(.phone(action: "youtube"), id: "sd-pass") else {
+                Issue.record("expected turn"); return
+            }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+            let writesBefore = await probe.requests.count
+            await gate.shutdown()
+            #expect(!pass.claim())
+            #expect(await gate.snapshot().activeTurn == nil)
+            #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+            #expect(await gate.snapshot().lastTurn?.reason == .cancelled)
+            #expect(await gate.phoneAction(for: "sd-pass")?.outcome == .notSent)
+            #expect(await probe.requests.count == writesBefore)
+        }
+
+        // 3. Held save during beginSending: shutdown unblocks waiter, closes turn, and late save completion is ignored.
+        do {
+            let (gate, clock, probe) = makeGate()
+            await probe.script([.hold, .succeed])
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            let beginTask = Task { await gate.beginSending(for: turn) }
+            _ = await probe.waitForHeldSave()
+
+            await gate.shutdown()
+            #expect(await beginTask.value == .refused(.cancelled))
+            #expect(await gate.snapshot().activeTurn == nil)
+            #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+            #expect(await gate.snapshot().lastTurn?.reason == .cancelled)
+
+            // Late failure of the cancelled save must NOT set storageBlocked or arm a retry timer.
+            await probe.releaseNextHeld(succeeding: false)
+            await clock.advance(by: .seconds(10))
+            #expect(await gate.snapshot().storageBlocked == false)
+            #expect(await probe.requests.count == 1)
+        }
+
+        // 4. Already-claimed pass (even before reconcile): shutdown cannot close it as notSent.
+        do {
+            let (gate, clock, probe) = makeGate()
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+            #expect(pass.claim())
+            await gate.shutdown()
+            #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
+            #expect(await gate.snapshot().lastTurn == nil)
+            #expect(await probe.requests.count == 1)
+        }
+    }
+
+    @Test func confirmOpenedRequiresSentAndProofStrictlyAfterSend() async throws {
+        // 1. Pre-send states all reject confirmOpened without closing the turn (item 12).
+        let (gate, clock, probe) = makeGate()
+        let fake = TurnHandle(id: "none", turnNumber: 1, kind: .tile)
+        #expect(await !gate.confirmOpened(for: fake, proofArrivedAt: clock.now))
+
+        await probe.script([.hold, .succeed])
+        guard case .taken(let t1) = await gate.take(.tile) else { Issue.record("expected t1"); return }
+        await clock.advance(by: .milliseconds(10))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+        #expect(await gate.snapshot().activeTurn?.step == .taken)
+
+        let b1 = Task { await gate.beginSending(for: t1) }
+        _ = await probe.waitForHeldSave()
+        await clock.advance(by: .milliseconds(10))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+        #expect(await gate.snapshot().activeTurn?.step == .sending(saved: false))
+
+        await probe.releaseNextHeld(succeeding: true)
+        #expect(await b1.value == .ready)
+        await clock.advance(by: .milliseconds(10))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+
+        let pass = try #require(await gate.issuePass(for: t1, readingArrivedAt: clock.now))
+        await clock.advance(by: .milliseconds(10))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+        #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
+
+        // 2. Claimed pass: proof <= claimedAt or > now rejected; proof > claimedAt accepted (item 8).
+        let beforeClaim = clock.now
+        await clock.advance(by: .milliseconds(5))
+        let claimedAt = clock.now
+        #expect(pass.claim())
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: beforeClaim))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: claimedAt))
+        await clock.advance(by: .milliseconds(10))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: claimedAt))
+        #expect(await !gate.confirmOpened(for: t1, proofArrivedAt: clock.now + .milliseconds(1)))
+        #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
+        #expect(await gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+        #expect(await gate.snapshot().activeTurn == nil)
+        #expect(await gate.snapshot().lastTurn?.outcome == .opened)
+
+        // 3. External send: proof <= markExternalSend time or > now rejected; proof > markExternalSend accepted (item 8).
+        guard case .taken(let t2) = await gate.take(.tile) else { Issue.record("expected t2"); return }
+        #expect(await gate.beginSending(for: t2) == .ready)
+        let beforeMark = clock.now
+        await clock.advance(by: .milliseconds(5))
+        let markTime = clock.now
+        #expect(await gate.markExternalSend(for: t2))
+        #expect(await !gate.confirmOpened(for: t2, proofArrivedAt: beforeMark))
+        #expect(await !gate.confirmOpened(for: t2, proofArrivedAt: markTime))
+        await clock.advance(by: .milliseconds(10))
+        #expect(await !gate.confirmOpened(for: t2, proofArrivedAt: markTime))
+        #expect(await !gate.confirmOpened(for: t2, proofArrivedAt: clock.now + .milliseconds(1)))
+        #expect(await gate.confirmOpened(for: t2, proofArrivedAt: clock.now))
+        #expect(await gate.snapshot().lastTurn?.outcome == .opened)
+        await gate.shutdown()
+    }
+
+    @Test func lastPhoneActionIDCannotBeTakenAgainAcrossOutcomes() async throws {
+        let (gate, clock, _) = makeGate()
+
+        // Outcome: notSent
+        guard case .taken(let p1) = await gate.take(.phone(action: "youtube"), id: "phone-1") else {
+            Issue.record("expected p1"); return
+        }
+        #expect(await gate.refuse(for: p1, reason: .cancelled))
+        #expect(await gate.take(.phone(action: "youtube"), id: "phone-1") == .refused(.duplicateID))
+        #expect(await gate.take(.tile, id: "phone-1") == .refused(.duplicateID))
+        #expect(await gate.snapshot().turnCount == 1)
+
+        // Outcome: opened
+        guard case .taken(let p2) = await gate.take(.phone(action: "netflix"), id: "phone-2") else {
+            Issue.record("expected p2"); return
+        }
+        #expect(await gate.beginSending(for: p2) == .ready)
+        let pass2 = try #require(await gate.issuePass(for: p2, readingArrivedAt: clock.now))
+        #expect(pass2.claim())
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: p2, proofArrivedAt: clock.now))
+        #expect(await gate.take(.phone(action: "netflix"), id: "phone-2") == .refused(.duplicateID))
+        #expect(await gate.take(.tile, id: "phone-2") == .refused(.duplicateID))
+
+        // A non-phone turn does not clear lastPhoneAction, so phone-2 stays protected.
+        guard case .taken(let tile) = await gate.take(.tile, id: "tile-1") else { Issue.record("expected tile"); return }
+        #expect(await gate.refuse(for: tile, reason: .cancelled))
+        #expect(await gate.take(.phone(action: "hulu"), id: "phone-2") == .refused(.duplicateID))
+        await gate.shutdown()
+    }
+
+    @Test func everyConditionOfMarkExternalSendIsEnforced() async throws {
+        let (gate, clock, probe) = makeGate()
+        let stale = TurnHandle(id: "stale", turnNumber: 99, kind: .tile)
+
+        // 1. No active turn.
+        #expect(await !gate.markExternalSend(for: stale))
+
+        // 2. Step is .taken (not saved yet).
+        guard case .taken(let t1) = await gate.take(.tile) else { Issue.record("expected t1"); return }
+        #expect(await !gate.markExternalSend(for: t1))
+
+        // 3. Step is .sending(saved: false) (save held).
+        await probe.script([.hold, .succeed])
+        let b1 = Task { await gate.beginSending(for: t1) }
+        _ = await probe.waitForHeldSave()
+        #expect(await !gate.markExternalSend(for: t1))
+        await probe.releaseNextHeld(succeeding: true)
+        #expect(await b1.value == .ready)
+
+        // 4. Wrong handle while t1 is saved.
+        #expect(await !gate.markExternalSend(for: stale))
+
+        // 5. Non-positive confirmationWindow.
+        #expect(await !gate.markExternalSend(for: t1, confirmationWindow: .zero))
+        #expect(await !gate.markExternalSend(for: t1, confirmationWindow: .seconds(-1)))
+
+        // 6. Pass already issued (even unclaimed) -> markExternalSend refused.
+        let p1 = try #require(await gate.issuePass(for: t1, readingArrivedAt: clock.now))
+        #expect(await !gate.markExternalSend(for: t1))
+        // Claim pass -> step is .sent -> still refused.
+        #expect(p1.claim())
+        #expect(await !gate.markExternalSend(for: t1))
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+
+        // 7. Past 8 s pre-send deadline (before timer callback fires) -> refused.
+        guard case .taken(let t2) = await gate.take(.tile) else { Issue.record("expected t2"); return }
+        #expect(await gate.beginSending(for: t2) == .ready)
+        clock.advanceWithoutFiringTimers(by: .seconds(8))
+        #expect(await !gate.markExternalSend(for: t2))
+        #expect(await gate.refuse(for: t2, reason: .timedOut))
+
+        // 8. Already marked external -> second call refused.
+        guard case .taken(let t3) = await gate.take(.tile) else { Issue.record("expected t3"); return }
+        #expect(await gate.beginSending(for: t3) == .ready)
+        #expect(await gate.markExternalSend(for: t3))
+        #expect(await !gate.markExternalSend(for: t3))
+        #expect(await gate.externalNotReleased(for: t3))
+
+        // 9. Storage blocked -> refused.
+        await probe.script([.fail])
+        guard case .taken(let t4) = await gate.take(.tile) else { Issue.record("expected t4"); return }
+        #expect(await gate.beginSending(for: t4) == .refused(.storageUnavailable))
+        #expect(await gate.snapshot().storageBlocked == true)
+        #expect(await !gate.markExternalSend(for: t4))
+
+        await gate.shutdown()
+    }
+
+    @Test func lateTimersFromEarlierTurnCannotAffectNextTurn() async throws {
+        let (gate, clock, probe) = makeGate()
+
+        // Turn 1: capture its pre-send, TV-answer, and confirmation timer IDs.
+        guard case .taken(let t1) = await gate.take(.tile) else { Issue.record("expected t1"); return }
+        let t1PreSendTimer = clock.lastScheduledTimerID
+        #expect(await gate.beginSending(for: t1) == .ready)
+        let p1 = try #require(await gate.issuePass(for: t1, readingArrivedAt: clock.now))
+        #expect(p1.claim())
+        _ = await gate.snapshot() // reconciles claim and arms TV-answer timer
+        let t1AnswerTimer = clock.lastScheduledTimerID
+        #expect(await gate.tvAnswered(for: t1))
+        let t1ConfirmTimer = clock.lastScheduledTimerID
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t1, proofArrivedAt: clock.now))
+
+        // Turn 2: fire all three stale timers from Turn 1 at each corresponding step of Turn 2.
+        guard case .taken(let t2) = await gate.take(.tile) else { Issue.record("expected t2"); return }
+        await clock.fireRecordedTimer(id: t1PreSendTimer)
+        #expect(await gate.snapshot().activeTurn?.handle == t2)
+        #expect(await gate.snapshot().activeTurn?.step == .taken)
+
+        #expect(await gate.beginSending(for: t2) == .ready)
+        let p2 = try #require(await gate.issuePass(for: t2, readingArrivedAt: clock.now))
+        await clock.fireRecordedTimer(id: t1PreSendTimer)
+        #expect(await gate.snapshot().activeTurn?.step == .sending(saved: true))
+        #expect(p2.claim())
+
+        _ = await gate.snapshot()
+        await clock.fireRecordedTimer(id: t1AnswerTimer)
+        #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
+
+        #expect(await gate.tvAnswered(for: t2))
+        await clock.fireRecordedTimer(id: t1ConfirmTimer)
+        #expect(await gate.snapshot().activeTurn?.handle == t2)
+        #expect(await gate.snapshot().activeTurn?.step == .sent(answered: true))
+
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: t2, proofArrivedAt: clock.now))
+
+        // Also check a stale save-retry timer after storage recovered.
+        await probe.script([.fail, .succeed])
+        guard case .taken(let t3) = await gate.take(.tile) else { Issue.record("expected t3"); return }
+        #expect(await gate.beginSending(for: t3) == .refused(.storageUnavailable))
+        let staleRetryTimer = clock.lastScheduledTimerID
+        await clock.advance(by: .milliseconds(5_001))
+        await gate.flushWrites()
+        #expect(await gate.snapshot().storageBlocked == false)
+        let countAfterRecover = await probe.requests.count
+        await clock.fireRecordedTimer(id: staleRetryTimer)
+        await gate.flushWrites()
+        #expect(await probe.requests.count == countAfterRecover)
+
+        await gate.shutdown()
+    }
+
+    @Test func claimRacingRefuseAndPreSendTimeoutAlwaysAgreesOnOutcome() async throws {
+        // 1. Claim immediately before refuse (without intermediate reconcile) -> refuse returns false, turn is sent.
+        do {
+            let (gate, clock, _) = makeGate()
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+            #expect(pass.claim())
+            #expect(await !gate.refuse(for: turn, reason: .cancelled))
+            #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
+            #expect(await gate.snapshot().lastTurn == nil)
+            await gate.shutdown()
+        }
+
+        // 2. Concurrent race between pass.claim() and gate.refuse(...) directly.
+        do {
+            let (gate, clock, _) = makeGate()
+            for _ in 1...100 {
+                guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+                #expect(await gate.beginSending(for: turn) == .ready)
+                let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+                async let claimed: Bool = Task.detached { pass.claim() }.value
+                async let refused: Bool = gate.refuse(for: turn, reason: .cancelled)
+                let (didClaim, didRefuse) = await (claimed, refused)
+                #expect(didClaim != didRefuse)
+                if didClaim {
+                    #expect(await gate.snapshot().activeTurn?.step == .sent(answered: false))
+                    await clock.advance(by: .milliseconds(1))
+                    #expect(await gate.confirmOpened(for: turn, proofArrivedAt: clock.now))
+                } else {
+                    #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+                }
+                await gate.flushWrites()
+            }
+            await gate.shutdown()
+        }
+
+        // 3. Concurrent race between pass.claim() and the 8 s pre-send timeout firing.
+        do {
+            let (gate, clock, _) = makeGate()
+            for _ in 1...50 {
+                guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+                #expect(await gate.beginSending(for: turn) == .ready)
+                await clock.advance(by: .milliseconds(7_500))
+                let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+                await clock.advance(by: .milliseconds(499)) // 7.999 s
+                async let claimed: Bool = Task.detached { pass.claim() }.value
+                async let timeoutAdvance: Void = clock.advance(by: .milliseconds(2))
+                let (didClaim, _) = await (claimed, timeoutAdvance)
+                if didClaim {
+                    #expect(await gate.snapshot().activeTurn != nil)
+                    if case .sent = await gate.snapshot().activeTurn?.step {} else {
+                        Issue.record("claimed pass during 8 s timeout must stay in sent")
+                    }
+                    await clock.advance(by: .milliseconds(1))
+                    #expect(await gate.confirmOpened(for: turn, proofArrivedAt: clock.now))
+                } else {
+                    #expect(await gate.snapshot().activeTurn == nil)
+                    #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+                    #expect(await gate.snapshot().lastTurn?.reason == .timedOut)
+                }
+                await gate.flushWrites()
+            }
+            await gate.shutdown()
+        }
+    }
+
+    @Test func dispatchRechecksBusyConnectedAndCancelledAfterAskingGate() async throws {
+        // 1. Busy after await gate.accepts(window) -> .notSent(.busy), pass never claimed.
+        do {
+            let clock = ManualClock()
+            let hook = AcceptsPauseHook(baseNow: clock.nowClosure())
+            let probe = SaveProbe()
+            let gate = TurnGate(
+                load: { nil }, now: { hook.now() }, wallNow: clock.wallClosure(),
+                nextID: makeIDs(), schedule: clock.scheduler(), save: probe.function()
+            )
+            let store = Memory()
+            let peer = BlockingReadPeer()
+            let coordinator = PairingCoordinator(store: store, launcher: gateLauncher, nativeApps: gateRegistry, gate: gate)
+            try await coordinator.pair(selected: gateTarget, confirmed: true, peer: peer) { try PIN("0000") }
+
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+
+            hook.armOnce()
+            let launchTask = Task { await coordinator.openLauncher(on: gateTarget, window: pass) }
+            await hook.waitUntilEntered()
+
+            // While dispatch is suspended in gate.accepts(window), another operation marks coordinator working.
+            let readTask = Task { await coordinator.readCurrentApp(on: gateTarget, firmware: gateFirmware) }
+            await peer.waitUntilReadStarted()
+
+            hook.release()
+            #expect(await launchTask.value == .notSent(.busy))
+            #expect(!pass.wasClaimed)
+            #expect(await peer.fixedLaunches == 0)
+
+            await peer.releaseRead()
+            _ = await readTask.value
+            await coordinator.stop()
+            await gate.shutdown()
+        }
+
+        // 2. Disconnected after await gate.accepts(window) -> .notSent(.unconfirmed), pass never claimed.
+        do {
+            let clock = ManualClock()
+            let hook = AcceptsPauseHook(baseNow: clock.nowClosure())
+            let probe = SaveProbe()
+            let gate = TurnGate(
+                load: { nil }, now: { hook.now() }, wallNow: clock.wallClosure(),
+                nextID: makeIDs(), schedule: clock.scheduler(), save: probe.function()
+            )
+            let store = Memory()
+            let peer = GatePeer()
+            let coordinator = PairingCoordinator(store: store, launcher: gateLauncher, nativeApps: gateRegistry, gate: gate)
+            try await coordinator.pair(selected: gateTarget, confirmed: true, peer: peer) { try PIN("0000") }
+
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+
+            hook.armOnce()
+            let launchTask = Task { await coordinator.openLauncher(on: gateTarget, window: pass) }
+            await hook.waitUntilEntered()
+
+            await coordinator.stop()
+            hook.release()
+            #expect(await launchTask.value == .notSent(.unconfirmed))
+            #expect(!pass.wasClaimed)
+            #expect(await peer.fixedLaunches == 0)
+            await gate.shutdown()
+        }
+
+        // 3. Reconnected to a different peer while dispatch awaited gate.accepts -> .notSent(.unconfirmed).
+        do {
+            let clock = ManualClock()
+            let hook = AcceptsPauseHook(baseNow: clock.nowClosure())
+            let probe = SaveProbe()
+            let gate = TurnGate(
+                load: { nil }, now: { hook.now() }, wallNow: clock.wallClosure(),
+                nextID: makeIDs(), schedule: clock.scheduler(), save: probe.function()
+            )
+            let store = Memory()
+            let peer1 = GatePeer()
+            let peer2 = GatePeer()
+            let coordinator = PairingCoordinator(store: store, launcher: gateLauncher, nativeApps: gateRegistry, gate: gate)
+            try await coordinator.pair(selected: gateTarget, confirmed: true, peer: peer1) { try PIN("0000") }
+
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+
+            hook.armOnce()
+            let launchTask = Task { await coordinator.openLauncher(on: gateTarget, window: pass) }
+            await hook.waitUntilEntered()
+
+            await coordinator.stop()
+            try await coordinator.resume(selected: gateTarget, peer: peer2)
+            hook.release()
+            #expect(await launchTask.value == .notSent(.unconfirmed))
+            #expect(!pass.wasClaimed)
+            #expect(await peer1.fixedLaunches == 0)
+            #expect(await peer2.fixedLaunches == 0)
+            await coordinator.stop()
+            await gate.shutdown()
+        }
+
+        // 4. Cancelled after await gate.accepts(window) -> .notSent(.cancelled), pass never claimed.
+        do {
+            let clock = ManualClock()
+            let hook = AcceptsPauseHook(baseNow: clock.nowClosure())
+            let probe = SaveProbe()
+            let gate = TurnGate(
+                load: { nil }, now: { hook.now() }, wallNow: clock.wallClosure(),
+                nextID: makeIDs(), schedule: clock.scheduler(), save: probe.function()
+            )
+            let store = Memory()
+            let peer = GatePeer()
+            let coordinator = PairingCoordinator(store: store, launcher: gateLauncher, nativeApps: gateRegistry, gate: gate)
+            try await coordinator.pair(selected: gateTarget, confirmed: true, peer: peer) { try PIN("0000") }
+
+            guard case .taken(let turn) = await gate.take(.tile) else { Issue.record("expected turn"); return }
+            #expect(await gate.beginSending(for: turn) == .ready)
+            let pass = try #require(await gate.issuePass(for: turn, readingArrivedAt: clock.now))
+
+            hook.armOnce()
+            let launchTask = Task { await coordinator.openLauncher(on: gateTarget, window: pass) }
+            await hook.waitUntilEntered()
+
+            launchTask.cancel()
+            hook.release()
+            #expect(await launchTask.value == .notSent(.cancelled))
+            #expect(!pass.wasClaimed)
+            #expect(await peer.fixedLaunches == 0)
+            await coordinator.stop()
+            await gate.shutdown()
+        }
     }
 }

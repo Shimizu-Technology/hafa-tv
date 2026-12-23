@@ -32,58 +32,37 @@ package struct TurnSaveRequest: Equatable, Sendable {
 /// Persists one `Turn.json` snapshot. Invoked by `TurnGate`'s single writer, in order.
 package typealias TurnSaveFunction = @Sendable (TurnSaveRequest) async throws -> Void
 
+/// Loads saved `Turn.json` bytes at startup. Returning `nil` means missing; throwing means unreadable.
+package typealias TurnLoadFunction = @Sendable () throws -> Data?
+
 /// Caller-supplied intent when taking a turn. Automatic try counts are assigned by the gate.
 package enum TurnRequest: Equatable, Sendable {
-    case automaticReturn
-    case powerOnReopen
-    case tile
-    case phone(action: String)
-    case gameStart
-    case gameEnd
+    case automaticReturn, powerOnReopen, tile, phone(action: String), gameStart, gameEnd
 }
 
 /// Persisted sender kind of a turn.
 package enum TurnKind: Codable, Equatable, Sendable {
-    case automaticReturn(attempt: Int)
-    case powerOnReopen
-    case tile
-    case phone(action: String)
-    case gameStart
-    case gameEnd
+    case automaticReturn(attempt: Int), powerOnReopen, tile, phone(action: String), gameStart, gameEnd
 }
 
 /// In-memory step of an active turn.
 package enum TurnStep: Equatable, Sendable {
-    case taken
-    case sending(saved: Bool)
-    case sent(answered: Bool)
+    case taken, sending(saved: Bool), sent(answered: Bool)
 }
 
 /// Closed outcome recorded on disk for a completed turn.
 package enum TurnOutcome: String, Codable, Equatable, Sendable {
-    case opened
-    case unconfirmed
-    case notSent
+    case opened, unconfirmed, notSent
 }
 
 /// Why a turn closed without sending or failed to enter `sending`.
 package enum TurnRefusalReason: String, Error, Codable, Equatable, Sendable {
-    case refused
-    case changed
-    case alreadyOpen
-    case timedOut
-    case cancelled
-    case storageUnavailable
-    case failed
+    case refused, changed, alreadyOpen, timedOut, cancelled, storageUnavailable, failed
 }
 
 /// Why `TurnGate.take` declined to open a new turn.
 package enum TurnGateRefusal: Equatable, Sendable {
-    case busy
-    case storageUnavailable
-    case restartHold
-    case automaticCooldown
-    case automaticTriesExhausted
+    case busy, storageUnavailable, restartHold, automaticCooldown, automaticTriesExhausted, powerOnReopenBlocked, duplicateID
 }
 
 /// Identifies one granted turn.
@@ -95,20 +74,17 @@ package struct TurnHandle: Equatable, Sendable {
 
 /// Result of attempting to save `sending` before the last look.
 package enum TurnBeginResult: Equatable, Sendable {
-    case ready
-    case refused(TurnRefusalReason)
+    case ready, refused(TurnRefusalReason)
 }
 
 /// Result of attempting to take a turn.
 package enum TurnTakeResult: Equatable, Sendable {
-    case taken(TurnHandle)
-    case refused(TurnGateRefusal)
+    case taken(TurnHandle), refused(TurnGateRefusal)
 }
 
 /// Persisted step of a turn in `Turn.json`. `sent` is memory-only.
 package enum PersistedTurnStep: String, Codable, Equatable, Sendable {
-    case sending
-    case closed
+    case sending, closed
 }
 
 /// On-disk record of the current or last turn.
@@ -156,7 +132,7 @@ package struct TurnFile: Codable, Equatable, Sendable {
         guard let file = try? JSONDecoder().decode(TurnFile.self, from: bytes),
               file.version == currentVersion else { return nil }
         if let turn = file.turn {
-            guard !turn.id.isEmpty, turn.turnNumber > 0 else { return nil }
+            guard !turn.id.isEmpty, turn.turnNumber > 0, turn.turnNumber < UInt64.max else { return nil }
             switch turn.kind {
             case .automaticReturn(let attempt):
                 guard attempt >= 1 else { return nil }
@@ -198,14 +174,8 @@ package struct TurnRecovery: Equatable, Sendable {
     package let lastTurn: TurnRecord?
     package let lastPhoneAction: PhoneActionRecord?
     package let spentAutomaticTries: Int
+    package let powerOnReopenBlocked: Bool
     package let lastTurnNumber: UInt64
-
-    package var needsSave: Bool {
-        switch kind {
-        case .open, .unreadable: true
-        case .missing, .closed: false
-        }
-    }
 }
 
 /// Read-only view of an active turn.
@@ -224,6 +194,7 @@ package struct TurnGateSnapshot: Equatable, Sendable {
     package let storageBlocked: Bool
     package let restartHoldActive: Bool
     package let spentAutomaticTries: Int
+    package let powerOnReopenBlocked: Bool
     package let recoveryKind: TurnRecovery.Kind
 }
 
@@ -244,13 +215,13 @@ private final class TaskTimerHandle: TurnTimerHandle, @unchecked Sendable {
 /// Coordinates at most one TV send turn at a time above any TV connection.
 /// Nothing queues; only the gate issues passes and closes turns on its own timers.
 package actor TurnGate {
-    package nonisolated let gateID = UUID()
-
     private struct ActiveTurn {
         let handle: TurnHandle
-        let takenAt: ContinuousClock.Instant
         let preSendDeadline: ContinuousClock.Instant
         var step: TurnStep
+        var sendingSavedAt: ContinuousClock.Instant?
+        var sentAt: ContinuousClock.Instant?
+        var isExternalSend: Bool
         var pauseEnded: Bool
         var pass: LaunchWindow?
     }
@@ -272,10 +243,11 @@ package actor TurnGate {
     private var lastTurn: TurnRecord?
     private var lastPhoneAction: PhoneActionRecord?
     private var spentAutomaticTries: Int
+    private var powerOnReopenBlocked: Bool
     private var automaticRefusalCooldownUntil: ContinuousClock.Instant?
     private var restartHoldUntil: ContinuousClock.Instant?
     private let recoveryKind: TurnRecovery.Kind
-    private var pendingRecoverySave: Bool
+    private var shutDown = false
 
     private var storageBlocked = false
     private var nextSaveSequence: UInt64 = 0
@@ -294,92 +266,70 @@ package actor TurnGate {
         TaskTimerHandle(delay: delay, action: action)
     }
 
-    /// Pure startup recovery from the saved `Turn.json` bytes.
-    /// Missing, open, closed and unreadable are distinct cases. Nothing is ever sent because of the file.
+    private static func unreadableRecovery(now: ContinuousClock.Instant) -> TurnRecovery {
+        TurnRecovery(
+            kind: .unreadable, restartHoldUntil: now + TurnLimits.restartHold,
+            lastTurn: nil, lastPhoneAction: nil,
+            spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0
+        )
+    }
+
+    /// Pure startup recovery from a throwing `Turn.json` loader.
+    /// `nil` means missing; throwing or invalid content means unreadable (10 s hold).
+    /// Nothing is ever sent because of the file, and an open file stays untouched until the next turn saves `sending`.
     package static func recover(
-        from bytes: Data?,
+        from load: () throws -> Data?,
         now: ContinuousClock.Instant,
         wallNow: Date = Date()
     ) -> TurnRecovery {
+        let bytes: Data?
+        do { bytes = try load() } catch { return unreadableRecovery(now: now) }
         guard let bytes else {
             return TurnRecovery(
-                kind: .missing,
-                restartHoldUntil: nil,
-                lastTurn: nil,
-                lastPhoneAction: nil,
-                spentAutomaticTries: 0,
-                lastTurnNumber: 0
+                kind: .missing, restartHoldUntil: nil, lastTurn: nil, lastPhoneAction: nil,
+                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0
             )
         }
-        guard let file = TurnFile.decoded(from: bytes) else {
-            return TurnRecovery(
-                kind: .unreadable,
-                restartHoldUntil: now + TurnLimits.restartHold,
-                lastTurn: nil,
-                lastPhoneAction: nil,
-                spentAutomaticTries: 0,
-                lastTurnNumber: 0
-            )
-        }
+        guard let file = TurnFile.decoded(from: bytes) else { return unreadableRecovery(now: now) }
         guard let turn = file.turn, turn.step == .sending else {
             return TurnRecovery(
-                kind: .closed,
-                restartHoldUntil: nil,
-                lastTurn: file.turn,
-                lastPhoneAction: file.lastPhoneAction,
-                spentAutomaticTries: 0,
-                lastTurnNumber: file.turn?.turnNumber ?? 0
+                kind: .closed, restartHoldUntil: nil, lastTurn: file.turn, lastPhoneAction: file.lastPhoneAction,
+                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: file.turn?.turnNumber ?? 0
             )
         }
 
         let closedTurn = TurnRecord(
-            id: turn.id,
-            turnNumber: turn.turnNumber,
-            kind: turn.kind,
-            step: .closed,
-            outcome: .unconfirmed,
-            reason: nil,
-            pauseEnded: turn.pauseEnded,
-            updatedAt: wallNow
+            id: turn.id, turnNumber: turn.turnNumber, kind: turn.kind, step: .closed,
+            outcome: .unconfirmed, reason: nil, pauseEnded: turn.pauseEnded, updatedAt: wallNow
         )
         let recoveredPhone: PhoneActionRecord?
         if case .phone(let action) = turn.kind {
             recoveredPhone = PhoneActionRecord(
-                id: turn.id,
-                action: action,
-                outcome: .unconfirmed,
-                reason: nil,
-                pauseEnded: turn.pauseEnded,
-                updatedAt: wallNow
+                id: turn.id, action: action, outcome: .unconfirmed,
+                reason: nil, pauseEnded: turn.pauseEnded, updatedAt: wallNow
             )
         } else {
             recoveredPhone = file.lastPhoneAction
         }
         let spentTries: Int
-        if case .automaticReturn(let attempt) = turn.kind {
-            spentTries = attempt
-        } else {
-            spentTries = 0
-        }
+        if case .automaticReturn(let attempt) = turn.kind { spentTries = attempt } else { spentTries = 0 }
         return TurnRecovery(
-            kind: .open(turn),
-            restartHoldUntil: now + TurnLimits.restartHold,
-            lastTurn: closedTurn,
-            lastPhoneAction: recoveredPhone,
-            spentAutomaticTries: spentTries,
+            kind: .open(turn), restartHoldUntil: now + TurnLimits.restartHold,
+            lastTurn: closedTurn, lastPhoneAction: recoveredPhone,
+            spentAutomaticTries: spentTries, powerOnReopenBlocked: turn.kind == .powerOnReopen,
             lastTurnNumber: turn.turnNumber
         )
     }
 
     package init(
-        savedBytes: Data? = nil,
+        load: TurnLoadFunction = { nil },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         wallNow: @escaping @Sendable () -> Date = { Date() },
         nextID: @escaping @Sendable () -> String = { UUID().uuidString.lowercased() },
         schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
         save: @escaping TurnSaveFunction
     ) {
-        let recovery = Self.recover(from: savedBytes, now: now(), wallNow: wallNow())
+        let recovery = Self.recover(from: load, now: now(), wallNow: wallNow())
         self.now = now
         self.wallNow = wallNow
         self.nextID = nextID
@@ -390,27 +340,21 @@ package actor TurnGate {
         self.lastTurn = recovery.lastTurn
         self.lastPhoneAction = recovery.lastPhoneAction
         self.spentAutomaticTries = recovery.spentAutomaticTries
+        self.powerOnReopenBlocked = recovery.powerOnReopenBlocked
         self.turnNumber = recovery.lastTurnNumber
-        self.pendingRecoverySave = recovery.needsSave
-    }
-
-    /// Persists recovered `unconfirmed` state when startup found an open or unreadable file.
-    package func start() async {
-        guard pendingRecoverySave else { return }
-        pendingRecoverySave = false
-        _ = enqueueCurrentFile(turnNumber: lastTurn?.turnNumber ?? 0, turnID: lastTurn?.id)
-        await flushWrites()
     }
 
     /// Attempts to take the single open turn. Refuses immediately without queueing.
     package func take(_ request: TurnRequest, id: String? = nil) -> TurnTakeResult {
         reconcileClaimIfNeeded()
+        if shutDown { return .refused(.busy) }
         if storageBlocked { return .refused(.storageUnavailable) }
         let current = now()
         if let holdUntil = restartHoldUntil, current < holdUntil {
             return .refused(.restartHold)
         }
         if active != nil { return .refused(.busy) }
+        guard turnNumber < UInt64.max else { return .refused(.storageUnavailable) }
 
         let kind: TurnKind
         switch request {
@@ -423,6 +367,9 @@ package actor TurnGate {
             }
             kind = .automaticReturn(attempt: spentAutomaticTries + 1)
         case .powerOnReopen:
+            if powerOnReopenBlocked {
+                return .refused(.powerOnReopenBlocked)
+            }
             kind = .powerOnReopen
         case .tile:
             kind = .tile
@@ -437,14 +384,19 @@ package actor TurnGate {
 
         let turnID = id ?? nextID()
         guard !turnID.isEmpty else { return .refused(.busy) }
+        if let lastPhoneID = lastPhoneAction?.id, turnID == lastPhoneID {
+            return .refused(.duplicateID)
+        }
         turnNumber += 1
         let handle = TurnHandle(id: turnID, turnNumber: turnNumber, kind: kind)
         let deadline = current + TurnLimits.preSendTimeout
         active = ActiveTurn(
             handle: handle,
-            takenAt: current,
             preSendDeadline: deadline,
             step: .taken,
+            sendingSavedAt: nil,
+            sentAt: nil,
+            isExternalSend: false,
             pauseEnded: false,
             pass: nil
         )
@@ -496,10 +448,6 @@ package actor TurnGate {
         guard var current = active, current.handle == handle, current.step == .taken else {
             return .refused(.refused)
         }
-        if storageBlocked {
-            closeActive(outcome: .notSent, reason: .storageUnavailable, persist: false)
-            return .refused(.storageUnavailable)
-        }
         if now() >= current.preSendDeadline {
             closeActive(outcome: .notSent, reason: .timedOut)
             return .refused(.timedOut)
@@ -521,45 +469,41 @@ package actor TurnGate {
             guard var updated = active, updated.handle == handle, updated.step == .sending(saved: false) else {
                 return .refused(.timedOut)
             }
-            if storageBlocked {
-                closeActive(outcome: .notSent, reason: .storageUnavailable, persist: false)
-                return .refused(.storageUnavailable)
-            }
-            if now() >= updated.preSendDeadline {
+            let currentTime = now()
+            if currentTime >= updated.preSendDeadline {
                 closeActive(outcome: .notSent, reason: .timedOut)
                 return .refused(.timedOut)
             }
             updated.step = .sending(saved: true)
+            updated.sendingSavedAt = currentTime
             active = updated
             return .ready
         }
     }
 
     /// Issues the single one-use `LaunchWindow` after `sending` is saved and the last look completed.
+    /// Requires the reading to have arrived at or after `sending` was saved, and not in the future.
     /// Not claimable later than 1 s after `readingArrivedAt`, nor past the turn's 8 s pre-send limit.
     package func issuePass(for handle: TurnHandle, readingArrivedAt: ContinuousClock.Instant) -> LaunchWindow? {
         reconcileClaimIfNeeded()
         guard var current = active, current.handle == handle,
               current.step == .sending(saved: true),
+              let savedAt = current.sendingSavedAt,
               current.pass == nil,
               !storageBlocked else {
             return nil
         }
         let currentTime = now()
-        guard readingArrivedAt <= currentTime else { return nil }
+        guard readingArrivedAt >= savedAt, readingArrivedAt <= currentTime else { return nil }
         let readingDeadline = readingArrivedAt + TurnLimits.readingFreshness
         let effectiveDeadline = min(readingDeadline, current.preSendDeadline)
         guard currentTime < effectiveDeadline else { return nil }
 
-        let binding = TurnPassBinding(gateID: gateID, turnNumber: handle.turnNumber, turnID: handle.id)
         let pass = LaunchWindow(
-            binding: binding,
             readingArrivedAt: readingArrivedAt,
             turnDeadline: current.preSendDeadline,
             now: now
-        ) { [weak self] claimedAt in
-            Task { await self?.notePassClaimed(turnNumber: handle.turnNumber, claimedAt: claimedAt) }
-        }
+        )
         current.pass = pass
         active = current
         return pass
@@ -573,19 +517,37 @@ package actor TurnGate {
         confirmationWindow: Duration = TurnLimits.externalTileHold
     ) -> Bool {
         reconcileClaimIfNeeded()
-        guard var current = active, current.handle == handle,
+        let currentTime = now()
+        guard confirmationWindow > .zero,
+              var current = active, current.handle == handle,
               current.step == .sending(saved: true),
               current.pass == nil,
               !storageBlocked,
-              now() < current.preSendDeadline else {
+              currentTime < current.preSendDeadline else {
             return false
         }
         countAutomaticTryIfNeeded(current.handle.kind)
         current.step = .sent(answered: true)
+        current.sentAt = currentTime
+        current.isExternalSend = true
         active = current
         armTurnTimer(delay: confirmationWindow) { [weak self] token in
             await self?.handleConfirmationTimeout(token: token)
         }
+        return true
+    }
+
+    /// Closes an external send turn as `notSent` immediately when the page move never happened.
+    /// Returns `false` for any non-external or non-`sent` turn.
+    @discardableResult
+    package func externalNotReleased(for handle: TurnHandle, reason: TurnRefusalReason = .refused) -> Bool {
+        reconcileClaimIfNeeded()
+        guard let current = active, current.handle == handle,
+              case .sent = current.step,
+              current.isExternalSend else {
+            return false
+        }
+        closeActive(outcome: .notSent, reason: reason)
         return true
     }
 
@@ -610,11 +572,15 @@ package actor TurnGate {
         }
     }
 
-    /// Closes a `sent` turn as `opened` once fresh proof appears.
+    /// Closes a `sent` turn as `opened` once fresh proof arrives strictly after the send.
     @discardableResult
-    package func confirmOpened(for handle: TurnHandle) -> Bool {
+    package func confirmOpened(for handle: TurnHandle, proofArrivedAt: ContinuousClock.Instant) -> Bool {
         reconcileClaimIfNeeded()
-        guard let current = active, current.handle == handle, case .sent = current.step else {
+        guard let current = active, current.handle == handle,
+              case .sent = current.step,
+              let sentAt = current.sentAt,
+              proofArrivedAt > sentAt,
+              proofArrivedAt <= now() else {
             return false
         }
         closeActive(outcome: .opened, reason: nil)
@@ -642,10 +608,17 @@ package actor TurnGate {
         }
     }
 
-    /// Restores the automatic return's three-try budget (when screen/power changes or a person asks).
+    /// Restores the automatic return's three-try budget and clears any recovered power-on reopen hold
+    /// (when screen/power changes or a person asks). An already-sent automatic try stays counted (`1`).
     package func resetAutomaticTries() {
-        spentAutomaticTries = 0
+        reconcileClaimIfNeeded()
+        if let current = active, case .automaticReturn = current.handle.kind, case .sent = current.step {
+            spentAutomaticTries = 1
+        } else {
+            spentAutomaticTries = 0
+        }
         automaticRefusalCooldownUntil = nil
+        powerOnReopenBlocked = false
     }
 
     /// Returns the recorded current or last phone action if its ID matches.
@@ -669,6 +642,7 @@ package actor TurnGate {
             storageBlocked: storageBlocked,
             restartHoldActive: holdActive,
             spentAutomaticTries: spentAutomaticTries,
+            powerOnReopenBlocked: powerOnReopenBlocked,
             recoveryKind: recoveryKind
         )
     }
@@ -676,13 +650,9 @@ package actor TurnGate {
     /// Validates that a `LaunchWindow` was issued by this gate for its active saved `sending` turn.
     func accepts(_ window: LaunchWindow) -> Bool {
         reconcileClaimIfNeeded()
-        guard let binding = window.binding, binding.gateID == gateID else { return false }
         guard let current = active,
-              current.handle.turnNumber == binding.turnNumber,
-              current.handle.id == binding.turnID,
               current.step == .sending(saved: true),
               current.pass === window,
-              window.isUsableForBinding,
               !storageBlocked,
               now() < current.preSendDeadline else {
             return false
@@ -696,12 +666,33 @@ package actor TurnGate {
         await withCheckedContinuation { flushWaiters.append($0) }
     }
 
-    /// Cancels active timers and unblocks any pending `beginSending` waiter.
+    /// Cancels active timers, revokes any unclaimed pass, closes a pre-send turn in memory,
+    /// and unblocks any pending waiters without starting new writes or downgrading a `sent` turn.
     package func shutdown() {
+        shutDown = true
         cancelTurnTimer()
         cancelSaveRetryTimer()
         saveTask?.cancel()
         saveTask = nil
+        activeSave = nil
+        pendingSave = nil
+
+        if var current = active {
+            switch current.step {
+            case .sent:
+                break
+            case .taken, .sending:
+                if let pass = current.pass, !pass.cancelBeforeSend() {
+                    countAutomaticTryIfNeeded(current.handle.kind)
+                    current.sentAt = pass.claimTimestamp ?? now()
+                    current.step = .sent(answered: false)
+                    active = current
+                } else {
+                    closeActive(outcome: .notSent, reason: .cancelled, persist: false)
+                }
+            }
+        }
+
         if let waiter = sendingWaiter {
             sendingWaiter = nil
             waiter.continuation.resume(returning: .refused(.cancelled))
@@ -710,12 +701,6 @@ package actor TurnGate {
     }
 
     // MARK: - Claim & Timer Transitions
-
-    private func notePassClaimed(turnNumber number: UInt64, claimedAt: ContinuousClock.Instant) {
-        guard let current = active, current.handle.turnNumber == number else { return }
-        guard case .sending = current.step else { return }
-        transitionToSent(claimedAt: claimedAt)
-    }
 
     private func reconcileClaimIfNeeded() {
         guard let current = active, case .sending = current.step,
@@ -726,6 +711,7 @@ package actor TurnGate {
     private func transitionToSent(claimedAt: ContinuousClock.Instant) {
         guard var current = active, case .sending = current.step else { return }
         countAutomaticTryIfNeeded(current.handle.kind)
+        current.sentAt = claimedAt
         let answerDeadline = claimedAt + TurnLimits.tvAnswerTimeout
         let currentTime = now()
         if currentTime >= answerDeadline {
@@ -751,29 +737,37 @@ package actor TurnGate {
     }
 
     private func countAutomaticTryIfNeeded(_ kind: TurnKind) {
-        if case .automaticReturn(let attempt) = kind {
-            spentAutomaticTries = max(spentAutomaticTries, attempt)
+        if case .automaticReturn = kind {
+            spentAutomaticTries += 1
         }
     }
 
     private func handlePreSendTimeout(token: UInt64) {
-        guard token == timerToken else { return }
+        guard !shutDown, token == timerToken else { return }
         reconcileClaimIfNeeded()
         guard let current = active else { return }
         switch current.step {
         case .sent:
             return
-        case .taken, .sending:
+        case .taken:
+            closeActive(outcome: .notSent, reason: .timedOut)
+        case .sending(let saved):
             if let pass = current.pass, !pass.cancelBeforeSend() {
                 transitionToSent(claimedAt: pass.claimTimestamp ?? now())
                 return
             }
-            closeActive(outcome: .notSent, reason: .timedOut)
+            if !saved {
+                storageBlocked = true
+                closeActive(outcome: .notSent, reason: .timedOut)
+                armSaveRetryTimer()
+            } else {
+                closeActive(outcome: .notSent, reason: .timedOut)
+            }
         }
     }
 
     private func handleTVAnswerTimeout(token: UInt64) {
-        guard token == timerToken else { return }
+        guard !shutDown, token == timerToken else { return }
         guard var current = active, current.step == .sent(answered: false) else { return }
         current.step = .sent(answered: true)
         active = current
@@ -783,7 +777,7 @@ package actor TurnGate {
     }
 
     private func handleConfirmationTimeout(token: UInt64) {
-        guard token == timerToken else { return }
+        guard !shutDown, token == timerToken else { return }
         guard let current = active, case .sent = current.step else { return }
         closeActive(outcome: .unconfirmed, reason: nil)
     }
@@ -863,7 +857,7 @@ package actor TurnGate {
     }
 
     private func handleSaveRetry(token: UInt64) {
-        guard token == saveRetryToken else { return }
+        guard !shutDown, token == saveRetryToken else { return }
         saveRetryTimer = nil
         guard storageBlocked else { return }
         if activeSave != nil {
@@ -936,7 +930,7 @@ package actor TurnGate {
     }
 
     private func finishSave(_ request: TurnSaveRequest, outcome: Result<Void, Error>) {
-        guard activeSave?.sequence == request.sequence else { return }
+        guard !shutDown, activeSave?.sequence == request.sequence else { return }
         activeSave = nil
         saveTask = nil
 
