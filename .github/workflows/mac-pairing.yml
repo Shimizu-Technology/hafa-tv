@@ -10,7 +10,7 @@ permissions:
 jobs:
   pairing:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +34,9 @@ jobs:
           test -x "$BIN_PATH"
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test control/convert.test.mjs
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter accepts prepared photo uploads" control/control.test.mjs
+      - name: Run the certificate keeper and control installer tests
+        if: ${{ !cancelled() }}
+        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
       - name: Compile the separate Jellyfin operator without signing or launching it
