@@ -72,7 +72,10 @@ package struct PrivateDirectory: Sendable, PrivateValue {
     }
 
     package func save<T: Encodable>(_ value: T, to name: String, insert: Bool = false) throws {
-        let bytes = try JSONEncoder().encode(value)
+        try save(data: try JSONEncoder().encode(value), to: name, insert: insert)
+    }
+
+    package func save(data bytes: Data, to name: String, insert: Bool = false) throws {
         try withFolder { dir in
             if let old = try existing(dir, name) { close(old); if insert { throw failure } }
             let tmp = "." + UUID().uuidString
@@ -167,8 +170,12 @@ package struct FilePairingStore: PairingStore {
         }
     }
 
-    package func coordinator(launcher: FixedLauncher? = nil, registry: VerifiedNativeAppRegistry? = nil) -> PairingCoordinator {
-        PairingCoordinator(store: self, launcher: launcher, nativeApps: registry)
+    package func coordinator(
+        launcher: FixedLauncher? = nil,
+        registry: VerifiedNativeAppRegistry? = nil,
+        gate: TurnGate? = nil
+    ) -> PairingCoordinator {
+        PairingCoordinator(store: self, launcher: launcher, nativeApps: registry, gate: gate)
     }
 
     func read(_ account: String) throws -> Entry? {
