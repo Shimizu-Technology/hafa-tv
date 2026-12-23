@@ -26,6 +26,8 @@ export const SET_ID = /^[0-9a-f]{64}$/
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 // Refuse C0 controls other than CR/LF, DEL/C1 controls, and Unicode text-direction overrides/marks.
 const FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+// Something people can see, not only spaces, joiners or combining marks.
+const VISIBLE_CHAR = /[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{M}]/u
 
 export function isPhotoId(value) {
   return typeof value === 'string' && PHOTO_ID.test(value)
@@ -40,7 +42,8 @@ export function isValidSeconds(value) {
 }
 
 // Trim, collapse line breaks and runs of spaces to one space, normalize to NFC,
-// refuse other control characters and text-direction overrides, and require 1..120 code points.
+// refuse other control characters and text-direction overrides, and require 1..120 code points
+// with at least one that shows.
 export function normalizeMessageText(raw) {
   if (typeof raw !== 'string') return null
   if (FORBIDDEN_MESSAGE_CHARS.test(raw)) return null
@@ -50,8 +53,7 @@ export function normalizeMessageText(raw) {
     .trim()
     .normalize('NFC')
   if (FORBIDDEN_MESSAGE_CHARS.test(normalized)) return null
-  const count = [...normalized].length
-  if (count < 1 || count > MAX_MESSAGE_LENGTH) return null
+  if (!VISIBLE_CHAR.test(normalized) || [...normalized].length > MAX_MESSAGE_LENGTH) return null
   return normalized
 }
 

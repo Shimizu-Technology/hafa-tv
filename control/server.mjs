@@ -11,7 +11,7 @@ import { ControlError, deviceStore } from './devices.mjs'
 import { controlHTTP } from './http.mjs'
 import { listenAdmin } from './socket.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
-
+import { settingsStore } from './settings.mjs'
 import { photoUploads } from './uploads.mjs'
 
 const mode = stat => stat.mode & 0o7777
@@ -163,7 +163,7 @@ export async function startControl(config, {
     if (reconciling) throw new ControlError(503, 'photo-checking')
   }
 
-  function transaction(job, { waitForPublish = true } = {}) {
+  function transaction(job, { waitForPublish = true, onPublishError } = {}) {
     db.exec('BEGIN IMMEDIATE')
     photos.begin()
     let result
@@ -195,6 +195,7 @@ export async function startControl(config, {
       return result
     } catch {
       const recovery = reconcile()
+      if (onPublishError) return onPublishError(result)
       if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
       return recovery.then(() => result)
     }
@@ -233,11 +234,20 @@ export async function startControl(config, {
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
     db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
     store = deviceStore(db, now)
-    photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint))
+    let settings
+    photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
+      readSettings: time => settings.forManifest(time)
+    }))
+    settings = settingsStore(db, config, now, {
+      markChanged: () => photos.markChanged(),
+      isPublished: (active, time) => !reconciling && photos.isSettingsPublished(active, time)
+    })
     Object.assign(store, {
       listPhotos: photos.listPhotos, visiblePhoto: photos.visiblePhoto,
       photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
-      uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt
+      uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
+      readSettings: settings.readSettings, setSpeed: settings.setSpeed,
+      setMessage: settings.setMessage, clearMessage: settings.clearMessage
     })
     uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
       convertPhoto, availableBytes, checkpoint: uploadCheckpoint
