@@ -175,16 +175,9 @@ async function openGrid(f, { action = 'start', transform, cancellation } = {}) {
 }
 
 function navigateTo(screen, index) {
-  let presses = 0
-  if (index >= 4) {
-    screen.press('ArrowDown')
-    presses++
-  }
-  for (let col = 0; col < index % 4; col++) {
-    screen.press('ArrowRight')
-    presses++
-  }
-  assert(presses <= 4, 'expected at most 4 directional presses')
+  const presses = Math.min(index, ORDER.length - index)
+  for (let i = 0; i < presses; i++) screen.press(index <= 3 ? 'ArrowRight' : 'ArrowLeft')
+  assert(presses <= 3)
   assert.equal(screen.focused, ORDER[index])
 }
 

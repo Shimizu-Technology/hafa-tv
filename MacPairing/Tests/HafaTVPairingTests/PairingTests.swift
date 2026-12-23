@@ -274,3 +274,55 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(await peer.events == ["identity", "request", "close"])
     #expect(try store.read(first.account) == nil)
 }
+
+@Test func fileReservationSurvivesInterruptionButAnExplicitDenialPersists() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let dir = try PrivateDirectory(url.path)
+    let store = FilePairingStore(dir)
+    let coordinator = store.coordinator()
+    try await coordinator.pair(selected: first, confirmed: true, peer: Peer()) { syntheticPIN }
+    await coordinator.stop()
+    let gate = Gate()
+    let resume = Task { try await coordinator.resume(selected: first, peer: Peer(gate: gate)) }
+    try await gate.started()
+    // Observe the exact bytes that would survive a power loss during validation.
+    let reopened = FilePairingStore(dir)
+    #expect(try reopened.matches(first))
+    await gate.release()
+    try await resume.value
+    await coordinator.stop()
+    await #expect(throws: PairingFailure.forgetRequired) {
+        try await coordinator.resume(selected: first, peer: Peer(result: .explicitlyRejected))
+    }
+    #expect(try !FilePairingStore(dir).paired)
+    let retry = Peer()
+    await #expect(throws: PairingFailure.forgetRequired) {
+        try await reopened.coordinator().resume(selected: first, peer: retry)
+    }
+    #expect(await retry.events == ["identity", "close"])
+}
+
+@Test func validationDenialWinsWhenTheFileStoreCannotSaveItsMarker() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = FilePairingStore(try PrivateDirectory(url.path))
+    let coordinator = store.coordinator()
+    try await coordinator.pair(selected: first, confirmed: true, peer: Peer()) { syntheticPIN }
+    await coordinator.stop()
+    let gate = Gate()
+    let peer = Peer(result: .explicitlyRejected, gate: gate)
+    let resume = Task { try await coordinator.resume(selected: first, peer: peer) }
+    try await gate.started()
+    // Simulate storage disappearing after reservation but before the TV responds.
+    try FileManager.default.removeItem(at: url.appendingPathComponent("Pairing.json"))
+    await gate.release()
+    await #expect(throws: PairingFailure.forgetRequired) { try await resume.value }
+    #expect(await coordinator.rejectionMarkerWriteFailed)
+    #expect(await !coordinator.isConnected)
+    #expect(await peer.events == ["identity", "validate", "close"])
+}

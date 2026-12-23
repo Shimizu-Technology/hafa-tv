@@ -16,7 +16,7 @@ import { trial as staticFrontend } from './jellyfin.mjs'
 import { supervisedJournal } from './journal.mjs'
 import { createNativeBridge } from './native-bridge.mjs'
 import { channel, trackConnections } from './operator.mjs'
-import { photoSource } from './photos.mjs'
+import { photoSource, loadPhotos, loadIcons } from './photos.mjs'
 import { gridHandler } from './proof.mjs'
 import { supervisedFavoritesTrial } from './supervised-favorites.mjs'
 
@@ -41,8 +41,8 @@ const unavailable = clean => Object.freeze({
 
 // The full Stage B review is required. The signed-out compatibility check stays in the
 // separate Jellyfin operator, because this host can open other apps.
-export function favoritesSettings(env) {
-  const config = jellyfinSettings(env)
+export function favoritesSettings(env, validatedTLS) {
+  const config = jellyfinSettings(env, validatedTLS)
   if (config.review.signedOutCheck !== undefined) throw Error()
   return config
 }
@@ -51,10 +51,11 @@ export function favoritesSettings(env) {
 // the native bridge, every listener and the journal closed cleanly. The Mac writes the
 // native ready line first. Any operator input before the operator channel exists ends
 // startup, and only a complete Stop line ends it cleanly.
-export function favoritesOperator({ env, input, output, openJournal = binding => supervisedJournal(undefined, binding),
+export function favoritesOperator({ env, input, output, unattended = false,
+  openJournal = binding => supervisedJournal(unattended ? env.HOME : undefined, binding),
   fetchVersion = publicVersion, quickConnectEnabled = enabledFlag, createFrontend = staticFrontend,
   createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600,
-  handshakeTimeoutMs = 5000 }) {
+  handshakeTimeoutMs = 5000, readTLS }) {
   const startup = new AbortController()
   const duplex = createDuplexPipe({ input, output })
   const operatorIn = duplex.operator.input, operatorOut = duplex.operator.output
@@ -126,8 +127,13 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
   const close = trial => trial.close().then(() => true, () => false)
 
   async function begin() {
-    let config
-    try { config = favoritesSettings(env) } catch { return failed() }
+    let config, renewal
+    try {
+      // Only the daemon ships the renewal module. The signed GUI still
+      // gets its original fixed TLS settings and resource list.
+      if (unattended) renewal = await import('./home-tls.mjs')
+      config = favoritesSettings(env, unattended ? (readTLS ?? renewal.homeTLS)(env) : undefined)
+    } catch { return failed() }
     const { local, tv, host, origin, tls, jellyfin, review, binding } = config
 
     // The Mac's ready line names the verified TV. It must be the same TV as the journal binding.
@@ -153,8 +159,17 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
     }
     let trial, server, shutdown
     try {
-      trial = await supervisedFavoritesTrial({ origin, store, now, mac: bridge.mac, frontend: {
-        local, tv, jellyfin, review: { ...review, observedVersion }, createFrontend,
+      const frontend = options => {
+        const server = createFrontend(options)
+        if (unattended) server.on('request', (req, res) => {
+          if (req.method === 'GET' && req.socket.remoteAddress === tv && req.url === '/web/index.html') {
+            trial?.observeIndex(res)
+          }
+        })
+        return server
+      }
+      trial = await supervisedFavoritesTrial({ origin, store, now, unattended, mac: bridge.mac, frontend: {
+        local, tv, jellyfin, review: { ...review, observedVersion }, createFrontend: frontend,
         quickConnectEnabled: ({ jellyfin, signal }) =>
           bounded(quickConnectEnabled, jellyfin, AbortSignal.any([signal, startup.signal]), limit) } })
     } catch {
@@ -164,9 +179,24 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
     if (startup.signal.aborted || trial.snapshot().state === 'failed') return failed(await close(trial))
 
     try {
-      server = createLauncher(tls, gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, photos: photoSource(env.HOME) }))
-      shutdown = trackConnections(server)
+      const photos = photoSource(env.HOME, unattended ? () => loadPhotos(env.PHOTOS) : undefined)
+      const icons = new Map()
+      if (unattended) loadIcons(env.ICONS).then(loaded => {
+        for (const [name, data] of loaded) icons.set(name, data)
+      }).catch(quiet)
+      const serve = gridHandler(host, tv, trial.page, quiet,
+        { jellyfinLocal: local, combinedTrial: true, photos, icons })
+      server = createLauncher(tls, unattended ? async (req, res) => {
+        await serve(req, res)
+        // Publish signed focus and activation without waiting for the
+        // operator's 200 ms deadline timer. The journal still gates grants.
+        if (req.method === 'POST' && req.url === '/event' && res.statusCode === 200) session?.tick()
+      } : serve)
+      const closeServer = trackConnections(server)
+      const timer = unattended && setInterval(renewal.reloadTLS(server, env, tls, notice => {
+        if (operatorOut.writable) operatorOut.write(JSON.stringify({ notice }) + '\n')
+      }), 30000)
+      shutdown = () => { clearInterval(timer); closeServer() }
       await new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(8754, local, () => {
@@ -196,7 +226,7 @@ export function favoritesOperator({ env, input, output, openJournal = binding =>
 async function main() {
   // Pipes only. The signed Mac operator is the intended parent.
   if (process.stdin.isTTY || process.stdout.isTTY) throw Error()
-  const operator = favoritesOperator({ env: process.env, input: process.stdin, output: process.stdout })
+  const operator = favoritesOperator({ env: process.env, unattended: process.env.HAFA_HOME === '1', input: process.stdin, output: process.stdout })
   process.once('SIGINT', operator.stop)
   process.once('SIGTERM', operator.stop)
   process.exitCode = await operator.done

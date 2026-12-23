@@ -3,6 +3,7 @@
 // frontend fixture may opt into combined mode with Jellyfin handoff; there is
 // no default frontend and no Node entry supplies native IDs. The signed Hafa TV app's
 // Swift parent keeps them and sends readback IDs only.
+import { currentKey } from './destination.mjs'
 import { simulation } from './supervisor.mjs'
 import { BINDING } from './recovery.mjs'
 import { jellyfinSession } from './jellyfin-session.mjs'
@@ -13,7 +14,7 @@ export async function nativeTrial({
   mac,
   now = () => performance.now(),
   frontend,
-  supervisedLaunch = false,
+  supervisedLaunch = false, unattended = false,
   onOutcome = null
 }) {
   if (typeof supervisedLaunch !== 'boolean') throw Error('Boolean supervisedLaunch required')
@@ -69,7 +70,7 @@ export async function nativeTrial({
   let op, page
   try {
     ({ operator: op, page } = await simulation({
-      origin, store, now, mappings, observedFirmware: firmware, supervisedLaunch
+      origin, store, now, mappings, observedFirmware: firmware, supervisedLaunch, unattended
     }))
   } catch (error) {
     await Promise.allSettled([jelly?.stop(), Promise.resolve().then(() => mac.stop())])
@@ -238,6 +239,10 @@ export async function nativeTrial({
       if (!readyToOpen()) {
         await stop()
         return null
+      }
+      // An old signed page must not switch away from another foreground app.
+      if (unattended && !mappings.runtime.some(id => currentKey(baseline) === id.namespace + ':' + id.appId)) {
+        baseline = null
       }
       const grant = op.simulate(task.id, baseline)
       if (!grant) {

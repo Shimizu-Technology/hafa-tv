@@ -554,3 +554,20 @@ struct LauncherCoordinatorTests {
         #expect(await !coordinator.isConnected)
     }
 }
+
+@Test func fileReservationDoesNotEraseCredentialsDuringLaunch() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: url) }
+    let dir = try PrivateDirectory(url.path)
+    let coordinator = FilePairingStore(dir).coordinator(launcher: fixed)
+    let peer = LaunchPeer([.pairingRejected], hold: true)
+    try await coordinator.pair(selected: alpha, confirmed: true, peer: peer) { try PIN("0000") }
+    let task = Task { await coordinator.openLauncher(on: alpha, window: LaunchWindow(deadline: .now + .seconds(15))) }
+    try await eventually { await peer.holding }
+    #expect(try FilePairingStore(dir).matches(alpha))
+    await peer.release()
+    #expect(await task.value == .pairingRejected)
+    #expect(try !FilePairingStore(dir).paired)
+}

@@ -19,7 +19,7 @@ export const warningState = w => w.set ? { state: 'warning', set: w.set } : { st
 // A supervised journal names the selected TV's binding. Its records then carry
 // that digest, and only a host bound to the same TV can clear one. A record for
 // another TV, or one whose TV is unknown, keeps blocking every opening here.
-export function recovery({ store, now, tiles, newId = randomUUID }) {
+export function recovery({ store, now, tiles, newId = randomUUID, unattended = false }) {
   const binding = store.binding
   if (binding !== undefined && !BINDING.test(binding)) throw new Error('Invalid TV binding')
   const config = new Map()
@@ -67,7 +67,7 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
   // Deadlines are checked lazily on every call. The host also calls tick() from its own timer.
   function tick() {
     const t = now()
-    if (session && (t >= session.absolute || t - session.input >= IDLE)) session = null
+    if (!unattended && session && (t >= session.absolute || t - session.input >= IDLE)) session = null
     if (attempt && t >= attempt.deadline) {
       if (attempt.sent) finish('unconfirmed', 'deadline')
       else finish('not-sent', 'deadline')
@@ -195,7 +195,7 @@ export function recovery({ store, now, tiles, newId = randomUUID }) {
       const a = current(id, 'launcher')
       if (!a) return null
       const result = finish('verified')
-      session = { id: a.id, absolute: a.opened + ABSOLUTE, input: now() }
+      session = { id: a.id, absolute: unattended ? Infinity : a.opened + ABSOLUTE, input: now() }
       return result
     },
 

@@ -18,6 +18,7 @@ public actor PairingCoordinator {
     private var working = false
     private var validatingAccount: String?
     public var isConnected: Bool { connected }
+    package private(set) var rejectionMarkerWriteFailed = false
     /// No operation, close or native drain is still running, so nothing can write back.
     package var isSettled: Bool { !closing && !drainingNativeOperation && !working }
 
@@ -63,8 +64,9 @@ public actor PairingCoordinator {
         catch { throw PairingFailure.storageUnavailable }
     }
 
-    private func replace(_ target: Target, with entry: Entry) throws {
-        do { try store.replace(target.account, with: entry) }
+    private func settle(_ target: Target, saved: Entry, denied: Bool) throws {
+        guard validatingAccount == target.account else { return } // Forget won.
+        do { try store.settle(target.account, saved: saved, denied: denied) }
         catch { throw PairingFailure.storageUnavailable }
     }
 
@@ -73,6 +75,7 @@ public actor PairingCoordinator {
                          body: () async throws -> Void) async throws {
         guard deleting == 0, !closing, !working, channel == nil else { throw PairingFailure.busy }
         working = true
+        rejectionMarkerWriteFailed = false
         channel = peer
         defer { working = false }
         do {
@@ -126,20 +129,24 @@ public actor PairingCoordinator {
             guard let token = try? PairingToken(bytes: record.token) else {
                 throw PairingFailure.forgetRequired
             }
-            // Fail closed across an interrupted validation. Restore on definite transport
-            // failure or acceptance. Forget during validation must never resurrect a key.
             try check()
-            try replace(selected, with: .blocked)
+            do { try store.reserve(selected.account) }
+            catch { throw PairingFailure.storageUnavailable }
             validatingAccount = selected.account
             defer { validatingAccount = nil }
             let result: Validation
             do { result = try await peer.validate(token: token, boundTo: selected) }
             catch {
-                if validatingAccount == selected.account { try replace(selected, with: saved) }
+                try settle(selected, saved: saved, denied: false)
                 throw error
             }
+            do { try settle(selected, saved: saved, denied: result == .explicitlyRejected) }
+            catch where result == .explicitlyRejected {
+                // A storage outage cannot turn a refusal into a retryable failure.
+                rejectionMarkerWriteFailed = true
+                throw PairingFailure.forgetRequired
+            }
             guard result == .accepted else { throw PairingFailure.forgetRequired }
-            if validatingAccount == selected.account { try replace(selected, with: saved) }
             try check()
         }
     }
@@ -153,8 +160,7 @@ public actor PairingCoordinator {
         return await dispatch(on: selected, window: window, destination: .launcher(launcher))
     }
 
-    // Both reads and launches can return a pairing denial. Reserve before
-    // either operation so a crash cannot leave a rejected key reusable.
+    // Validation, reads and launches use the same store-specific reservation.
     private func reserveCredential(_ bound: Target) -> Result<Entry, PairingFailure> {
         do {
             guard let entry = try stored(bound), case .credential(let record) = entry,
@@ -162,14 +168,19 @@ public actor PairingCoordinator {
                   record.leafSHA256 == bound.leafSHA256 else {
                 return .failure(.forgetRequired)
             }
-            try replace(bound, with: .blocked)
+            try store.reserve(bound.account)
             return .success(entry)
         } catch {
             return .failure(.storageUnavailable)
         }
     }
 
+    package func openRecordedHome(on target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        await dispatch(on: target, window: window, destination: .home)
+    }
+
     private enum Destination {
+        case home
         case launcher(FixedLauncher)
         case native(NativeApp, VerifiedNativeAppRegistry)
     }
@@ -181,6 +192,11 @@ public actor PairingCoordinator {
         guard !Task.isCancelled else { return .notSent(.cancelled) }
         let send: () async -> LauncherDispatch
         switch destination {
+        case .home:
+            guard let channel = peer as? VizioChannel, let nativeApps, channel.nativeApps == nativeApps else {
+                return .notSent(.unavailable)
+            }
+            send = { await channel.openRecordedHome(boundTo: bound, window: window) }
         case .launcher(let launcher):
             guard let launch = peer as? any LauncherChannel else { return .notSent(.unavailable) }
             send = { await launch.openLauncher(launcher, boundTo: bound, window: window) }
@@ -207,12 +223,11 @@ public actor PairingCoordinator {
         // An explicit refusal still blocks reuse even when Stop won the race.
         let interrupted = channel !== peer || Task.isCancelled
         let result: LauncherDispatch = interrupted ? reply.interruptedResult : reply
-        if result != .pairingRejected, validatingAccount == bound.account {
-            do { try replace(bound, with: saved) }
-            catch {
-                await closePeer()
-                return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
-            }
+        do { try settle(bound, saved: saved, denied: result == .pairingRejected) }
+        catch {
+            await closePeer()
+            if result == .pairingRejected { return .pairingRejected }
+            return result.mayHaveReachedTV ? .uncertain : .notSent(.storageUnavailable)
         }
         if result.endsSession, channel === peer { await closePeer() }
         return result
@@ -260,12 +275,11 @@ public actor PairingCoordinator {
         let interrupted = channel !== peer || Task.isCancelled
         // A cancellation cannot revive a spent channel or hide a changed pin.
         let result: CurrentAppRead = interrupted && !reply.endsSession ? .failed(.cancelled) : reply
-        if result != .pairingRejected, validatingAccount == bound.account {
-            do { try replace(bound, with: saved) }
-            catch {
-                await closePeer()
-                return .failed(.storageUnavailable)
-            }
+        do { try settle(bound, saved: saved, denied: result == .pairingRejected) }
+        catch {
+            await closePeer()
+            if result == .pairingRejected { return .pairingRejected }
+            return .failed(.storageUnavailable)
         }
         if result.endsSession, channel === peer { await closePeer() }
         return result

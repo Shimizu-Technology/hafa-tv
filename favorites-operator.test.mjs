@@ -57,7 +57,7 @@ function listener(calls, name) {
 }
 
 // The Mac side of the shared pipe: N frames for the paired driver, O frames for the operator.
-async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
+async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
   launch = () => 'accepted', afterLaunch = null } = {}) {
   const dir = await scratch(t)
   const calls = [], lines = [], native = []
@@ -98,7 +98,7 @@ async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = servi
       runtime, services: readyServices }) + '\n')
   }
   const operator = favoritesOperator({
-    env: environment(dir, env), input, output, now: () => time, handshakeTimeoutMs: 1000,
+    env: environment(dir, env), input, output, unattended, readTLS: () => ({}), now: () => time, handshakeTimeoutMs: 1000,
     schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
     openJournal: binding => { calls.push('journal'); return store = supervisedJournal(dir, binding) },
     fetchVersion: () => { calls.push('version'); return APPROVED_VERSION },
@@ -109,18 +109,19 @@ async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = servi
   operator.done.then(code => { exit = code })
   t.after(() => { if (exit === null) input.end() })
 
-  async function http(path, { method = 'POST', body = null, signal } = {}) {
+  async function http(path, { method = 'POST', body = null, signal, photoKey } = {}) {
     const res = new EventEmitter()
     let code = 200, data
     const headers = {}
     res.setHeader = (key, value) => { headers[key.toLowerCase()] = value }
-    res.writeHead = value => { code = value }
+    res.statusCode = 200
+    res.writeHead = value => { code = res.statusCode = value }
     res.end = value => { data = value }
     const close = () => res.emit('close')
     signal?.addEventListener('abort', close, { once: true })
     try {
       await handler({ method, url: path, socket: { remoteAddress: TV, encrypted: true },
-        headers: { host, origin, 'content-type': 'application/json' },
+        headers: { host, origin, 'content-type': 'application/json', 'x-hafa-photos': photoKey },
         async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)) } }, res)
     } finally {
       signal?.removeEventListener('abort', close)
@@ -129,7 +130,7 @@ async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = servi
   }
   const last = () => lines.at(-1)
   return {
-    calls, lines, native, input, http, origin,
+    calls, lines, native, input, http, origin, frontend, unattended,
     get exit() { return exit },
     get store() { return store },
     now: () => time,
@@ -149,14 +150,15 @@ async function activate(f) {
   assert.equal((await f.send('start')).state, 'launchPending')
   assert.equal((await f.send('launchAccepted')).state, 'waiting')
   const page = await vmGrid(f)
-  await until(() => page.comparing && /^Match on Mac: /.test(page.status))
-  f.advance(0)
+  await until(() => page.comparing && (f.unattended || /^Match on Mac: /.test(page.status)))
+  // The unattended child publishes signed focus without a timer tick.
+  if (!f.unattended) f.advance(0)
   assert.equal(f.last().state, 'comparing')
   assert.equal((await f.send('match')).state, 'matchSaved')
   const count = page.replies.length
-  page.advance(500)
+  page.advance(f.unattended ? 100 : 500)
   await until(() => page.replies.length >= count + 2)
-  f.advance(0)
+  if (!f.unattended) f.advance(0)
   assert.equal(f.last().state, 'active')
   return page
 }
@@ -244,6 +246,111 @@ test('a favorite with no recorded mapping stays unavailable and sends nothing', 
   for (let i = 0; i < 5; i++) { f.advance(300); await settle() }
   assert(!f.native.some(message => message.op === 'launch'))
   assert.match(page.status, /not set up|unavailable/i)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('unattended Jellyfin needs a fresh TV index response and private runtime verification', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const page = await activate(f)
+  const index = (remoteAddress, statusCode = 200) => {
+    const res = Object.assign(new EventEmitter(), { statusCode })
+    f.frontend.emit('request', { method: 'GET', url: '/web/index.html', socket: { remoteAddress } }, res)
+    return res
+  }
+  const stale = index(TV)
+  page.press()
+  await until(() => page.navigation.length === 1)
+  assert.equal(page.navigation[0], 'http://' + LOCAL + ':8753/web/index.html')
+  stale.emit('finish')
+  index(LOCAL).emit('finish')
+  index(TV, 502).emit('finish')
+  f.advance(100)
+  assert.equal(f.last().state, 'active')
+  assert.equal((await f.send('confirmJellyfin')).state, 'active')
+  index(TV).emit('finish')
+  f.advance(100)
+  assert.equal(f.last().state, 'confirmingJellyfin')
+  assert.equal((await f.send('confirmJellyfin')).state, 'confirmedJellyfin')
+  assert(!f.native.some(m => m.op === 'launch'))
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('Back stays on the unattended launcher and sends nothing', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const page = await activate(f)
+  assert.equal(page.footer, 'Shared TV · Sign out after watching')
+  assert.equal(page.label, 'Jellyfin')
+  assert.equal(page.status, 'OK to open')
+  page.press('ArrowLeft')
+  assert.equal(page.label, 'Peacock')
+  assert.match(page.status, /Unavailable/)
+  page.press('ArrowRight')
+  assert.equal(page.label, 'Jellyfin')
+  const before = page.packets.length
+  const state = f.last().state
+  for (const key of ['Backspace', 'Escape', 'GoBack', 'BrowserBack', 'Back', 461, 10009, 4, 8, 27]) {
+    assert.equal(page.press(key), true, String(key) + ' must cancel browser navigation')
+  }
+  assert.equal(page.press('Home'), false)
+  f.advance(0)
+  page.advance(0)
+  assert(!page.packets.slice(before).some(packet => packet[0] === 'Vizio Home'))
+  assert.equal(f.last().state, state)
+  assert.notEqual(page.status, 'Opening Vizio Home…')
+  assert(!f.native.some(m => m.op === 'launch'))
+  assert.equal((await f.http('/event', { body: ['Vizio Home', null, 'unsigned'] })).code, 404)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('unattended launcher stays usable past the supervised deadline only with fresh signed pulses', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const page = await activate(f)
+  for (let i = 0; i < 130; i++) {
+    const count = page.replies.length
+    page.advance(7000)
+    await until(() => page.replies.length > count)
+    await settle()
+    f.advance(0)
+    assert.equal(f.last().state, 'active')
+  }
+  f.advance(9000)
+  assert.equal(f.last().state, 'pageEnded')
+  assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('private icons enhance the unattended row only after a grant and successful image load', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const http = f.http
+  let key
+  f.http = async (path, options) => {
+    const reply = await http(path, options)
+    key = reply.headers['x-hafa-photos']
+    // Simulate a partially populated icon folder, including a forged extra name.
+    reply.headers['x-hafa-icons'] = 'youtube,spotify,../other'
+    return reply
+  }
+  const page = await activate(f)
+  assert.equal(page.images.length, 2)
+  assert.ok(page.images[0].src === '/icons/' + key + '/youtube.jpg')
+  assert.ok(page.images[1].src === '/icons/' + key + '/spotify.jpg')
+  assert.equal(page.icon(0), undefined, 'missing JPEG leaves the built-in glyph')
+  assert.equal(page.icon(1), undefined, 'no blank square while loading')
+  page.images[0].onload()
+  assert.equal(page.icon(1), page.images[0])
+  page.images[1].onerror?.()
+  assert.equal(page.icon(5), undefined, 'a failed JPEG keeps its vector')
+  assert.equal(page.focused, 'Jellyfin')
+  page.hide()
+  assert(page.images.every(i => !i.src))
   await f.send('stop')
   await until(() => f.exit !== null)
 })

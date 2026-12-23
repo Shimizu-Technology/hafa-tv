@@ -5,12 +5,12 @@ import { favorites, recoveryTiles, currentKey, baselineKey } from './destination
 import { recovery } from './recovery.mjs'
 
 export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
-  supervisedLaunch = false, onSimulatedSelection = null }) {
+  supervisedLaunch = false, unattended = false, onSimulatedSelection = null }) {
   const registry = favorites(mappings, observedFirmware)
   const tiles = Object.freeze(registry.tiles.map(({ name, enabled, reason }) =>
     Object.freeze({ name, enabled, reason })))
   const enabled = tiles.filter(t => t.enabled).map(t => t.name)
-  const state = recovery({ store, now, tiles: recoveryTiles(registry) })
+  const state = recovery({ store, now, unattended, tiles: recoveryTiles(registry) })
   await state.load()
   let current = null
   let pendingLaunch = null
@@ -42,7 +42,7 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   }
 
   function dispatchOpening(id) {
-    const proof = choiceTrial(origin, now, enabled)
+    const proof = choiceTrial(origin, now, enabled, unattended)
     if (!state.dispatch(id)) return false
     current = { id, proof }
     return true
@@ -75,6 +75,11 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
       if (reply.state !== 'simulated') return reply
       // Retire before yielding. Duplicate OK and stale pages can never enqueue another choice.
       current = null
+      if (unattended && event === 'Vizio Home') {
+        if (state.status().session !== source.id) return null
+        state.pageLost(source.id)
+        return { state: 'vizioHome' }
+      }
       // The fixed rehearsal has no tile transport. Never journal a mock
       // choice as a possibly dispatched command, even across a crash.
       if (onSimulatedSelection) {

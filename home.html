@@ -6,72 +6,81 @@
 <title>Hafa TV</title>
 <style>
 *{box-sizing:border-box}
-html,body{height:100%}
-body{margin:0;overflow:hidden;background:#08131c radial-gradient(120% 90% at 85% -10%,#173a52 0,#0b1d2a 45%,#070f16 100%);
-color:#f4f8fb;font:1.6vw "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
-/* Household photos sit behind everything. Only opacity changes, so the TV composites without repainting. */
-#backdrop,#backdrop i{position:fixed;top:0;right:0;bottom:0;left:0}
-#backdrop i{background:center/cover no-repeat;opacity:0;transition:opacity 1.6s ease}
-#backdrop i.on{opacity:1}
+html,body,main{height:100%}
+body{margin:0;overflow:hidden;background:#08131c radial-gradient(120% 90% at 85% -10%,#173a52,#0b1d2a 45%,#070f16);
+color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+#backdrop,#backdrop img,#backdrop .portrait,#backdrop canvas{position:absolute;top:0;left:0;width:100%;height:100%}
+#backdrop{overflow:hidden}
+#backdrop>img,#backdrop>.portrait{opacity:0;transition:opacity 0s ease}
+#backdrop>.on{opacity:1}
+#backdrop img{object-fit:cover}
+#backdrop .portrait{background:#000}
+#backdrop .portrait img{object-fit:contain}
+#backdrop canvas{opacity:.6;transform:scale(1.14);filter:blur(2.5vw)}
 .ended #backdrop{display:none}
-#backdrop:after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;
-background:linear-gradient(180deg,rgba(5,12,18,.55) 0,rgba(5,12,18,.2) 30%,rgba(5,12,18,.78) 62%,rgba(5,12,18,.94) 100%)}
-main{position:relative;display:flex;flex-direction:column;height:100%;padding:5vh 5.5vw 4vh}
-header{display:flex;align-items:flex-start;justify-content:space-between}
-.brand{display:flex;align-items:center;font-weight:bold;font-size:1.5vw;letter-spacing:.02em;color:#9ff3dc}
-.brand svg{width:2.6vw;margin-right:.7vw}
-.when{text-align:right}
-time{display:block;font-size:3.1vw;font-weight:300;letter-spacing:-.04em;line-height:1}
-#date{display:block;margin-top:.6vh;font-size:1.25vw;color:#c3d3dc}
-.hero{margin-top:auto}
-#greeting{margin:0 0 .6vh;font-size:1.35vw;font-weight:bold;letter-spacing:.14em;text-transform:uppercase;color:#9ff3dc}
-h1{margin:0 0 4.2vh;font-size:4.2vw;font-weight:bold;letter-spacing:-.05em;line-height:1.05;text-shadow:0 .2vw 1.2vw rgba(0,0,0,.35)}
-nav{display:flex;flex-wrap:wrap;margin:-.75vw}
-button{position:relative;width:calc(25% - 1.5vw);margin:.75vw;height:15.5vh;min-height:54px;padding:0 1.6vw;
-border:0;border-radius:1vw;color:#fff;text-align:left;font:bold 2.3vw "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-.03em;
-background:#1b2b38;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);transition:transform .12s ease-out}
-button:focus{outline:.3vw solid #fff;outline-offset:.35vw;transform:scale(1.05);z-index:1;box-shadow:0 .8vw 1.6vw rgba(0,0,0,.45)}
-button[aria-disabled="true"]{color:rgba(255,255,255,.82)}
-.jellyfin{background:linear-gradient(135deg,#7b3fb0,#1489c9)}
-.youtube{background:linear-gradient(135deg,#e5122b,#9e0b1f)}
-.disney{background:linear-gradient(135deg,#102a6b,#1f5fb5)}
-.netflix{background:#141414;color:#ff2b36}
-.hulu{background:linear-gradient(135deg,#0f2b20,#0c1814);color:#3ef09b}
-.spotify{background:linear-gradient(135deg,#13361f,#0b120e);color:#4be17f}
-.peacock{background:#0c0c0e}
-.peacock:before{content:"";position:absolute;left:1.6vw;bottom:1.6vw;width:5vw;height:.4vw;border-radius:1vw;
-background:linear-gradient(90deg,#f6c242 0 16%,#ef8a33 0 33%,#df3a46 0 50%,#6c4cc2 0 66%,#1f8fe0 0 83%,#2fbf71 0)}
-.netflix:focus,.peacock:focus{color:#fff}
-#status{min-height:2.6em;margin:3.8vh 0 0;font-size:1.55vw;line-height:1.3;color:#e8f1f5}
-footer{display:flex;justify-content:space-between;margin-top:1.8vh;padding-top:1.6vh;border-top:1px solid rgba(255,255,255,.14);font-size:1.1vw;color:#a9bdc8}
-@media(prefers-reduced-motion:reduce){button,#backdrop i{transition:none}button:focus{transform:none}}
-@media(max-aspect-ratio:1/1){
-body{font-size:16px;overflow-y:auto}main{height:auto;min-height:100%;padding:4vh 5vw}.brand{font-size:18px}.brand svg{width:28px}time{font-size:34px}#date{font-size:15px}
-#greeting{font-size:14px}h1{font-size:34px}button{width:calc(50% - 16px);margin:8px;height:11vh;font-size:21px;border-radius:12px}
-button:focus{outline-width:3px}#status{font-size:17px}footer{font-size:14px;display:block}footer span{display:block;margin:6px 0}
+main{position:relative}
+main:before{content:"";position:absolute;left:0;right:0;bottom:0;height:40.74vh;background:linear-gradient(180deg,rgba(4,9,13,0),rgba(4,9,13,.72))}
+header{position:absolute;top:5.18vh;right:5vw;text-align:right;text-shadow:0 .1vw .6vw rgba(0,0,0,.65)}
+.brand{display:flex;justify-content:flex-end;align-items:center;font-size:1.146vw;font-weight:bold;letter-spacing:.02em;color:#9ff3dc;opacity:.85}
+.brand svg{width:2.083vw;margin-right:.625vw}
+#check{display:block;margin-top:.4vh;font-size:.99vw;color:rgba(255,255,255,.85)}
+.clock{position:absolute;left:5vw;bottom:25.56vh;text-shadow:0 .1vw .625vw rgba(0,0,0,.5)}
+time{display:block;font-size:6.667vw;font-weight:200;letter-spacing:-.05em;line-height:.9;text-shadow:0 .2vw 1.56vw rgba(0,0,0,.35)}
+.date{margin-top:1.3vh;font-size:1.354vw;color:#e3eaef}
+nav{position:absolute;left:5vw;bottom:8.15vh;display:flex}
+button{display:block;position:relative;padding:0;border:0;outline:0;width:6.667vw;height:6.667vw;border-radius:1.458vw;
+font-size:0;background:transparent;color:#fff;transition:transform .12s ease-out}
+button+button{margin-left:1.25vw}
+.art{display:flex;align-items:center;justify-content:center;position:absolute;top:0;left:0;width:100%;height:100%;
+overflow:hidden;border-radius:inherit;background:#111;box-shadow:0 .52vw 1.35vw rgba(0,0,0,.4),inset 0 0 0 .078vw rgba(255,255,255,.12);
+font:800 3.125vw/1 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-.02em}
+.art svg{width:50%}
+.art img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+button:focus{transform:scale(1.16);z-index:1;box-shadow:0 0 0 .26vw #fff,0 1.04vw 2.29vw rgba(0,0,0,.55)}
+button:focus .art{box-shadow:none}
+button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
+.jellyfin .art{background:linear-gradient(135deg,#7b3fb0,#1489c9)}
+.youtube .art{background:white}
+.youtube svg{width:59.375%}
+.disney .art{background:linear-gradient(160deg,#0a2a5c,#0d5fa0)}
+.disney .art:before{content:"D+";font-size:2.188vw}
+.netflix .art{background:#0d0d0d}
+.netflix .art:before{content:"N";font-size:3.333vw;color:#e50914}
+.hulu .art{background:#0b1f17}
+.hulu .art:before{content:"hulu";font-size:2.083vw;color:#1ce783}
+.spotify .art{background:#1db954}
+.peacock .art{background:#0c0c0e}
+.peacock .art:before{content:"P"}
+.caption{position:absolute;z-index:2;left:5vw;right:5vw;top:93.33vh;height:6.67vh;line-height:1.35;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
+#focused:not(:empty){margin-right:.73vw}
+#status{display:inline;margin:0;color:#d3dde3}
+@media(prefers-reduced-motion:reduce){button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}}
+@media(max-aspect-ratio:4/3){
+  .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
+  time{font-size:13vw}.date{font-size:3.2vw}.clock{bottom:calc(13vh + 12vw)}
+  nav{bottom:10vh}button{width:11.4vw;height:11.4vw;border-radius:2.5vw}button+button{margin-left:1.7vw}
+  button:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
+  .art{font-size:5.5vw}.disney .art:before,.hulu .art:before{font-size:3.7vw}.netflix .art:before{font-size:5.7vw}
+  .caption{top:92vh;font-size:3vw;height:8vh}#focused:not(:empty){margin-right:2vw}
 }
 </style>
 </head>
 <body>
 <div id="backdrop" aria-hidden="true"></div>
 <main>
-<header><span class="brand"><svg viewBox="0 0 48 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><span class="when"><time id="clock"></time><span id="date"></span></span></header>
-<section class="hero">
-<p id="greeting">Håfa adai</p>
-<h1>What are we watching?</h1>
+<header><span class="brand"><svg viewBox="0 0 48 40" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><span id="check">Checking browser support…</span></header>
+<div class="clock"><time id="clock"></time><div class="date"><span id="date"></span> · <span id="greeting">Håfa adai</span></div></div>
 <nav aria-label="Favorites">
-<button class="jellyfin">Jellyfin</button>
-<button class="youtube">YouTube</button>
-<button class="disney">Disney+</button>
-<button class="netflix">Netflix</button>
-<button class="hulu">Hulu</button>
-<button class="spotify">Spotify</button>
-<button class="peacock">Peacock</button>
+<button class="jellyfin">Jellyfin<span class="art" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 19h18z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 10 8.5 16.5h7z" fill="#fff"/></svg></span></button>
+<button class="youtube">YouTube<span class="art" aria-hidden="true"><svg viewBox="0 0 28 20"><rect width="28" height="20" rx="5" fill="#e5122b"/><path d="M11 5.5v9l7.5-4.5z" fill="#fff"/></svg></span></button>
+<button class="disney">Disney+<span class="art" aria-hidden="true"></span></button>
+<button class="netflix">Netflix<span class="art" aria-hidden="true"></span></button>
+<button class="hulu">Hulu<span class="art" aria-hidden="true"></span></button>
+<button class="spotify">Spotify<span class="art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#0b1d14" stroke-width="2.2" stroke-linecap="round"><path d="M5 9c4.5-1.6 9.5-1.2 14 1M6 12.6c3.8-1.2 8-.9 11.6.9M7 16c3-.9 6.2-.6 9 .7"/></svg></span></button>
+<button class="peacock">Peacock<span class="art" aria-hidden="true"></span></button>
 </nav>
-<p id="status" role="status">Navigation test only. Use the arrows to move and OK to check a tile.</p>
-</section>
-<footer><span>Home returns to Vizio</span><span id="check">Checking browser support…</span></footer>
+<div class="caption"><strong id="focused"></strong><p id="status" role="status">Navigation test only. Use the arrows to move and OK to check a tile.</p></div>
 </main>
-<script src="home.cjs"></script>
+<script src="home.cjs" defer></script>
 </body>
 </html>

@@ -51,7 +51,7 @@ public struct PairingCandidate: PrivateValue, Sendable {
     public let target: Target
     /// The firmware the TV reported with its identity. Pairing must observe the same value again.
     package let firmware: String?
-    private let endpoint: PairingEndpoint
+    let endpoint: PairingEndpoint
 
     private init(target: Target, firmware: String?, endpoint: PairingEndpoint) {
         self.target = target

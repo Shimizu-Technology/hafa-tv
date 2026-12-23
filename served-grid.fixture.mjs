@@ -21,12 +21,12 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     'served grid requires visible, focusable controls')
   const nav = content.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)
   assert(nav, 'served grid needs navigation')
-  const labels = [...nav[1].matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(match => match[1])
+  const labels = [...nav[1].matchAll(/<button\b[^>]*>([^<]*)<span class="art"[^>]*>.*?<\/span><\/button>/g)].map(match => match[1])
   assert.deepEqual(labels, ORDER, 'served grid must contain the ordered favorites')
   assert.equal((content.match(/<button\b/g) ?? []).length, labels.length, 'served grid has unexpected buttons')
   const elements = { 'proof-trial': { getAttribute: name =>
     attributes.match(new RegExp('(?:^|\\s)' + name + '="([^"]*)"'))?.[1] ?? null } }
-  for (const [tag, id] of [['p', 'status'], ['span', 'check'], ['time', 'clock']]) {
+  for (const [tag, id] of [['p', 'status'], ['span', 'check'], ['time', 'clock'], ['strong', 'focused']]) {
     const matches = [...content.matchAll(new RegExp(`<${tag} id="${id}"[^>]*>([^<]*)</${tag}>`, 'g'))]
     assert.equal(matches.length, 1, 'served grid needs one ' + id)
     elements[id] = { textContent: matches[0][1] }
@@ -45,7 +45,12 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
   }
   const document = { hidden: false, addEventListener: listen, getElementById: name => elements[name],
     querySelectorAll: selector => selector === 'nav button' ? buttons : [] }
-  const buttons = labels.map((textContent, i) => ({ textContent, offsetTop: i < 4 ? 0 : 1,
+  const images = []
+  const buttons = labels.map(textContent => ({ textContent,
+    querySelector(selector) {
+      assert.equal(selector, '.art')
+      return { appendChild: image => { this.icon = image } }
+    },
     setAttribute(name) {
       assert(!['disabled', 'hidden', 'inert'].includes(name.toLowerCase()), 'served grid lost a focusable button')
     },
@@ -58,13 +63,19 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     } }))
   function emit(name, data = {}) {
     let stopped = false
-    const event = { ...data, preventDefault() {}, stopImmediatePropagation() { stopped = true } }
+    const event = { ...data, defaultPrevented: false, preventDefault() { this.defaultPrevented = true },
+      stopImmediatePropagation() { stopped = true } }
     for (const fn of handlers[name] ?? []) {
       fn(event)
       if (stopped) break
     }
+    return event.defaultPrevented
   }
   const context = {
+    Image: class {
+      constructor() { images.push(this) }
+      removeAttribute(name) { delete this[name] }
+    },
     document, window: { isSecureContext: true, crypto: webcrypto, addEventListener: listen },
     location: { origin: f.origin, replace: url => navigation.push(url) },
     AbortController: cancellation, URL, btoa, TextEncoder, performance: { now: f.now },
@@ -77,15 +88,16 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
       assert(['/begin', '/event'].includes(path))
       const body = JSON.parse(options.body)
       if (body) packets.push(body)
-      const reply = await f.http(path, { method: options.method, body, signal: options.signal })
+      const reply = await f.http(path, { method: options.method, body, signal: options.signal, photoKey: options.headers['X-Hafa-Photos'] })
       replies.push(reply)
       const kind = body?.[0] ?? 'begin'
       events.emit('received', kind)
       if (options.signal?.aborted) throw Error('Synthetic page close')
-      return { ok: reply.code === 200, json: () => transform(kind, JSON.parse(reply.data)) }
+      return { ok: reply.code === 200, headers: { get: name => reply.headers[name.toLowerCase()] },
+        json: () => transform(kind, JSON.parse(reply.data)) }
     }
   }
-  const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1])
+  const scripts = [...html.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map(m => m[1])
   assert.deepEqual(scripts, ['home.cjs', 'proof.cjs'])
   // Load the real assets as served. The proof URL must resolve to grid.cjs.
   for (const script of scripts) {
@@ -94,13 +106,20 @@ export async function vmGrid(f, transform = (_, reply) => reply, cancellation = 
     runInNewContext(asset.data, context)
   }
   return {
-    navigation, packets, replies,
+    navigation, packets, replies, images,
+    icon: i => buttons[i].icon,
     get focused() { return document.activeElement?.textContent },
     choices: () => packets.filter(packet => packet[0] === 'Jellyfin'),
     get footer() { return elements.check.textContent },
+    get label() { return elements.focused.textContent },
     get status() { return elements.status.textContent },
-    get comparing() { return [...timers.values()].some(timer => timer.at === f.now() + 500) },
-    press(key = 'Enter') { emit('keydown', { key }); emit('keyup', { key }) },
+    get comparing() { return [...timers.values()].some(timer => timer.at === f.now() + (f.unattended ? 100 : 500)) },
+    press(key = 'Enter') {
+      const data = typeof key === 'number' ? { keyCode: key } : { key }
+      const prevented = emit('keydown', data)
+      emit('keyup', data)
+      return prevented
+    },
     hide() { emit('pagehide') },
     advance(ms) {
       f.elapse(ms)

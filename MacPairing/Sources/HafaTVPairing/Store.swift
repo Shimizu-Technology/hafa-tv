@@ -20,6 +20,17 @@ protocol PairingStore: Sendable {
     func insert(_ record: Record) throws
     func replace(_ account: String, with entry: Entry) throws
     func delete(_ account: String) throws
+    func reserve(_ account: String) throws
+    func settle(_ account: String, saved: Entry, denied: Bool) throws
+}
+
+// The GUI fails closed across a crash. Its Keychain rejection marker
+// remains in place until a definite non-denial restores the saved item.
+extension PairingStore {
+    func reserve(_ account: String) throws { try replace(account, with: .blocked) }
+    func settle(_ account: String, saved: Entry, denied: Bool) throws {
+        if !denied { try replace(account, with: saved) }
+    }
 }
 
 struct MacKeychain: PairingStore {

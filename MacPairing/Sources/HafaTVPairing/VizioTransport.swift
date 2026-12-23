@@ -67,7 +67,7 @@ struct PairingEndpoint: Sendable, PrivateValue {
         switch input.path {
         case "/state/device/deviceinfo":
             guard input.body == nil else { throw PairingFailure.unavailable }
-        case NativeAppLaunch.currentAppPath:
+        case NativeAppLaunch.currentAppPath, PanelReader.powerPath, PanelReader.inputPath:
             guard nativeApps != nil, input.body == nil, input.token != nil else {
                 throw PairingFailure.unavailable
             }
@@ -151,11 +151,16 @@ actor PinnedTransport: LaunchTransport {
     private var closed = false
     private var busy = false
 
-    init(_ endpoint: PairingEndpoint) {
+    init(_ endpoint: PairingEndpoint, pollTimeout: TimeInterval? = nil) {
         nativeApps = endpoint.nativeApps
         leafSHA256 = endpoint.pin
         peer = PinnedPeer(endpoint)
-        session = URLSession(configuration: Self.configuration(), delegate: peer, delegateQueue: nil)
+        let config = Self.configuration()
+        if let pollTimeout {
+            config.timeoutIntervalForRequest = pollTimeout
+            config.timeoutIntervalForResource = pollTimeout
+        }
+        session = URLSession(configuration: config, delegate: peer, delegateQueue: nil)
     }
 
     deinit { session.invalidateAndCancel() }
