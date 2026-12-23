@@ -23,8 +23,10 @@ import {
   MAX_SCREEN_BODY_BYTES,
   SIGN_IN_WINDOW_MS,
   SILENCE_LIMIT_MS,
+  createScreenServer,
   createTvScreenController,
 } from './screen.mjs'
+import { validateTLS } from '../lan-tls.mjs'
 import { DEFAULT_PUBLIC_DIR, DEFAULT_SCREEN_DIR, startGames } from './server.mjs'
 import { createRoomHub } from './stream.mjs'
 import { mulberry32 } from './test-helpers.mjs'
@@ -834,11 +836,11 @@ test('startGames in tv mode wires real HTTPS 8757 + guest 8756 + private Unix so
 
   await waitUntil(() => daemonSocket !== null)
 
-  // Before `open`: guest session sees `{ open: false }`, TV screen port returns 404.
+  // Before `open`: guest session sees `{ open: false }`, TV screen port refuses TCP before TLS.
   const preGuest = await sendHttps(games.guestPort, games.origin, '/api/session', { method: 'POST' })
   assert.equal(preGuest.status, 200)
   assert.deepEqual(preGuest.data, { open: false })
-  assert.equal((await sendHttps(games.screenPort, games.screenOrigin, '/')).status, 404)
+  await assert.rejects(sendHttps(games.screenPort, games.screenOrigin, '/'))
 
   // Daemon sends `open` -> game server replies `armed`, TV page can load and sign in.
   daemonSocket.write(`${JSON.stringify({ type: 'open', attempt: ATTEMPT_1, tv: '127.0.0.1' })}\n`)
@@ -887,10 +889,110 @@ test('startGames in tv mode wires real HTTPS 8757 + guest 8756 + private Unix so
   await waitUntil(() => daemonMsgs.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
   assert.equal(games.hub.getRoom(), null)
 
-  // Daemon sends `gone` -> 8757 returns 404 again.
+  // Daemon sends `gone` -> 8757 refuses TCP before TLS again.
   daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
   await waitUntil(() => games.screenController.getAttempt() === null)
-  assert.equal((await sendHttps(games.screenPort, games.screenOrigin, '/')).status, 404)
+  await assert.rejects(sendHttps(games.screenPort, games.screenOrigin, '/'))
+})
+
+test('8757 refuses no-attempt and non-TV peers before TLS/slots and drops stale sockets from earlier attempts', async t => {
+  const pem = readFileSync(join(tlsDir, 'identity.pem'))
+  const tls = validateTLS(pem, 'games.example.test')
+  const sockets = new Set()
+  let secureConnections = 0
+  let boundPort = 0
+  const server = createScreenServer({
+    tls,
+    sockets,
+    hub: createRoomHub({ autoTimer: false, allAwayCloseMs: null }),
+    getOrigin: () => new URL(`https://games.example.test:${boundPort}`),
+    allowedPeer: () => true,
+    assets: makeAssets(),
+    createRoomForAttempt: () => {
+      const room = createRoom({ now: performance.now(), random: mulberry32(7), packs: content.packs, avatars: content.avatars })
+      const code = room.getState().code
+      return { room, meta: { address: 'https://games.example.test:8756/', code, qr: encodeQR(`https://games.example.test:8756/#${code}`) } }
+    },
+    autoTimer: false,
+  })
+  server.on('secureConnection', () => { secureConnections += 1 })
+  server.listen({ host: '127.0.0.1', port: 0 })
+  await once(server, 'listening')
+  boundPort = server.address().port
+  t.after(async () => {
+    server.controller.destroy()
+    for (const s of sockets) s.destroy()
+    await new Promise(resolve => server.close(resolve))
+  })
+
+  // 1. With no attempt open: 20 connections from subnet peer are destroyed immediately before TLS and take 0 slots.
+  const noAttemptClose = []
+  for (let i = 0; i < 20; i++) {
+    const s = createConnection({ host: '127.0.0.1', port: boundPort })
+    t.after(() => s.destroy())
+    noAttemptClose.push(Promise.race([
+      once(s, 'close'),
+      delay(1_000).then(() => { throw new Error('expected no-attempt peer rejected before TLS') }),
+    ]))
+  }
+  await Promise.all(noAttemptClose)
+  assert.equal(sockets.size, 0)
+  assert.equal(secureConnections, 0)
+
+  // 2. With attempt open for a different TV IP: 20 connections from another LAN device are destroyed before TLS and take 0 slots.
+  server.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: '192.0.2.99' })
+  const wrongPeerClose = []
+  for (let i = 0; i < 20; i++) {
+    const s = createConnection({ host: '127.0.0.1', port: boundPort })
+    t.after(() => s.destroy())
+    wrongPeerClose.push(Promise.race([
+      once(s, 'close'),
+      delay(1_000).then(() => { throw new Error('expected non-TV peer rejected before TLS') }),
+    ]))
+  }
+  await Promise.all(wrongPeerClose)
+  assert.equal(sockets.size, 0)
+  assert.equal(secureConnections, 0)
+  await assert.rejects(sendHttps(boundPort, `https://games.example.test:${boundPort}`, '/'))
+  assert.equal(secureConnections, 0)
+
+  // 3. Open attempt for 127.0.0.1 -> TV connects cleanly, then fills all 16 slots.
+  server.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_2, tv: '127.0.0.1' })
+  const okPage = await sendHttps(boundPort, `https://games.example.test:${boundPort}`, '/')
+  assert.equal(okPage.status, 200)
+  assert.ok(secureConnections >= 1)
+
+  const held = []
+  for (let i = 0; i < 16; i++) {
+    const s = createConnection({ host: '127.0.0.1', port: boundPort })
+    t.after(() => s.destroy())
+    await once(s, 'connect')
+    held.push(s)
+  }
+  await waitUntil(() => sockets.size === 16)
+
+  // 4. New attempt opens for another TV address -> all 16 stale sockets from earlier attempt's address are dropped immediately!
+  const closedPromises = held.map(s => Promise.race([
+    once(s, 'close'),
+    delay(1_000).then(() => { throw new Error('expected stale socket from earlier attempt closed') }),
+  ]))
+  server.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: '192.0.2.99' })
+  assert.equal(sockets.size, 0, 'all slots freed synchronously when attempt changes')
+  await Promise.all(closedPromises)
+
+  // 5. Reopen for 127.0.0.1 -> all 16 slots are free again, and `gone` drops any open socket immediately.
+  server.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_2, tv: '127.0.0.1' })
+  const sOpen = createConnection({ host: '127.0.0.1', port: boundPort })
+  t.after(() => sOpen.destroy())
+  await once(sOpen, 'connect')
+  await waitUntil(() => sockets.size === 1)
+  const sOpenClosed = Promise.race([
+    once(sOpen, 'close'),
+    delay(1_000).then(() => { throw new Error('expected socket dropped on gone') }),
+  ])
+  server.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_2 })
+  assert.equal(sockets.size, 0)
+  await sOpenClosed
 })
 
 test('default startGames tv mode peer guard refuses own IP on both guest and screen ports', async t => {

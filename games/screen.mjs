@@ -79,6 +79,7 @@ export function createTvScreenController({
   nextStreamKey = defaultStreamKey,
   bodyTimeout = BODY_TIMEOUT_MS,
   autoTimer = true,
+  onDropSockets = () => {},
   report = () => {},
 } = {}) {
   let attempt = null
@@ -139,6 +140,7 @@ export function createTvScreenController({
     } else {
       hub?.closeScreenStream?.()
     }
+    onDropSockets(() => true)
   }
 
   function sync() {
@@ -170,6 +172,8 @@ export function createTvScreenController({
     if (msg.type === 'open') {
       if (attempt) {
         teardownAttempt('replaced-attempt')
+      } else {
+        onDropSockets(() => true)
       }
       attempt = {
         id: msg.attempt,
@@ -395,6 +399,12 @@ export function createTvScreenController({
     return { isStream: false }
   }
 
+  function isPeerAllowed(peer) {
+    if (destroyed) return false
+    sync()
+    return Boolean(attempt && peer === attempt.tv)
+  }
+
   function destroy() {
     if (destroyed) return
     destroyed = true
@@ -403,12 +413,14 @@ export function createTvScreenController({
       attempt.trial?.stop()
       attempt = null
     }
+    onDropSockets(() => true)
   }
 
   return Object.assign(handle, {
     handleDaemonMessage,
     handleDaemonDisconnect,
     handleRoomClosed,
+    isPeerAllowed,
     tick,
     destroy,
     getAttempt: () => (attempt ? {
@@ -429,7 +441,13 @@ export function createScreenServer({
   socketIdle = HEADER_TIMEOUT_MS,
   ...options
 }) {
-  const controller = createTvScreenController(options)
+  const baseAllowedPeer = options.allowedPeer ?? (() => true)
+  let guards = null
+  const controller = createTvScreenController({
+    ...options,
+    allowedPeer: baseAllowedPeer,
+    onDropSockets: predicate => guards?.dropSockets(predicate),
+  })
   const pending = new WeakMap()
   const streamSockets = new WeakSet()
 
@@ -457,8 +475,8 @@ export function createScreenServer({
   }, (req, res) => void onRequest(req, res, false))
 
   server.on('checkContinue', (req, res) => void onRequest(req, res, true))
-  attachServerGuards(server, {
-    allowedPeer: options.allowedPeer ?? (() => true),
+  guards = attachServerGuards(server, {
+    allowedPeer: peer => baseAllowedPeer(peer) && controller.isPeerAllowed(peer),
     sockets,
     socketLimit: 16,
     peerLimit: 16,

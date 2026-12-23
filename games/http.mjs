@@ -504,6 +504,23 @@ export function attachServerGuards(server, {
   pending,
 }) {
   const peers = new Map()
+  const socketPeers = new Map()
+  function releaseSocket(socket) {
+    if (!socketPeers.has(socket)) return
+    const peer = socketPeers.get(socket)
+    socketPeers.delete(socket)
+    sockets.delete(socket)
+    const remaining = (peers.get(peer) ?? 1) - 1
+    if (remaining > 0) peers.set(peer, remaining)
+    else peers.delete(peer)
+  }
+  function dropSockets(predicate = () => true) {
+    for (const [socket, peer] of [...socketPeers.entries()]) {
+      if (!predicate(socket, peer)) continue
+      releaseSocket(socket)
+      socket.destroy()
+    }
+  }
   server.prependListener('connection', socket => {
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
@@ -512,12 +529,10 @@ export function attachServerGuards(server, {
       return
     }
     sockets.add(socket)
+    socketPeers.set(socket, peer)
     peers.set(peer, count + 1)
     socket.once('close', () => {
-      sockets.delete(socket)
-      const remaining = (peers.get(peer) ?? 1) - 1
-      if (remaining > 0) peers.set(peer, remaining)
-      else peers.delete(peer)
+      releaseSocket(socket)
     })
   })
   server.setTimeout(socketIdle, socket => {
@@ -539,6 +554,7 @@ export function attachServerGuards(server, {
     }
     socket.end(`HTTP/1.1 ${status}\r\n${fields}Connection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy())
   })
+  return { dropSockets }
 }
 
 export function createGuestServer({
