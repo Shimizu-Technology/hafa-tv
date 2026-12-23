@@ -45,11 +45,11 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     CREATE INDEX IF NOT EXISTS event_age ON events(created);
   `)
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
-  const shown = db.prepare("SELECT id, state, version FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
-  const hidden = db.prepare("SELECT id, state, version FROM photos WHERE state = 'hidden' ORDER BY added DESC, id DESC")
+  const shown = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'shown' ORDER BY added DESC, id DESC")
+  const hidden = db.prepare("SELECT id, state, version, added FROM photos WHERE state = 'hidden' ORDER BY added DESC, id DESC")
   const known = db.prepare('SELECT hash, photo FROM digests WHERE hash IN (?, ?)')
   const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, NULL, ?)')
-  const remember = db.prepare('INSERT INTO digests(hash, photo) VALUES (?, ?)')
+  const remember = db.prepare('INSERT INTO digests(hash, photo, deleted) VALUES (?, ?, ?)')
   const update = db.prepare('UPDATE photos SET state = ?, version = version + 1, changed_by = ?, changed_at = ? WHERE id = ?')
   const tombstone = db.prepare('UPDATE digests SET deleted = 1, photo = NULL WHERE photo = ?')
   const remove = db.prepare('DELETE FROM photos WHERE id = ?')
@@ -67,6 +67,24 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     directory(publishedDir, SHARED_DIR_MODE, uid, sharedGid)
     directory(output, SHARED_DIR_MODE, uid, sharedGid, true)
   } else if (statusDir || sharedGid !== undefined) throw Error('invalid-published-directory')
+
+  const checkedAssets = new Map()
+  function validAsset(name) {
+    const path = join(assets, name)
+    try {
+      const { dev, ino, size, ctimeMs, mtimeMs, uid, mode, nlink } = lstatSync(path)
+      const signature = [dev, ino, size, ctimeMs, mtimeMs, uid, mode, nlink].join(':')
+      const previous = checkedAssets.get(name)
+      if (previous?.signature === signature) return previous.valid
+      const valid = preparedJpeg(readPhotoFile(path, privateFile))
+      checkedAssets.set(name, { signature, valid })
+      return valid
+    } catch {
+      checkedAssets.delete(name)
+      return false
+    }
+  }
+  const available = id => validAsset(fullName(id)) && validAsset(thumbName(id))
 
   function readManifest() {
     const bytes = readPhotoFile(join(publishedDir, MANIFEST_FILENAME), { ...shared, limit: MAX_MANIFEST_BYTES })
@@ -103,24 +121,33 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const time = now()
     const today = date.format(time)
     if (publishedDir) {
-      const selected = tvSet(shown.all(), today)
-      for (const id of selected) {
-        const name = fullName(id)
-        const target = join(output, name)
-        if (starting || recovering) {
-          if (preparedJpeg(readPhotoFile(target, shared))) continue
-        } else {
-          try {
-            const stat = lstatSync(target)
-            if (stat.isFile() && stat.nlink === 1 && stat.uid === uid && stat.gid === sharedGid &&
-                (stat.mode & 0o7777) === SHARED_FILE_MODE && stat.size > 0 && stat.size <= MAX_PHOTO_BYTES) continue
-          } catch (error) {
-            if (error.code !== 'ENOENT') throw error
+      const usable = shown.all().filter(({ id }) => available(id))
+      let selected
+      for (;;) {
+        selected = tvSet(usable, today)
+        const unavailable = new Set()
+        for (const id of selected) {
+          const name = fullName(id)
+          const target = join(output, name)
+          if (starting || recovering) {
+            if (preparedJpeg(readPhotoFile(target, shared))) continue
+          } else {
+            try {
+              const stat = lstatSync(target)
+              if (stat.isFile() && stat.nlink === 1 && stat.uid === uid && stat.gid === sharedGid &&
+                  (stat.mode & 0o7777) === SHARED_FILE_MODE && stat.size > 0 && stat.size <= MAX_PHOTO_BYTES) continue
+            } catch (error) {
+              if (error.code !== 'ENOENT') throw error
+            }
           }
+          const bytes = readPhotoFile(join(assets, name), privateFile)
+          if (preparedJpeg(bytes)) atomicPhotoFile(output, name, bytes, shared)
+          else unavailable.add(id)
         }
-        const bytes = readPhotoFile(join(assets, name), privateFile)
-        if (!preparedJpeg(bytes)) throw Error('missing-prepared-photo')
-        atomicPhotoFile(output, name, bytes, shared)
+        if (!unavailable.size) break
+        for (let i = usable.length - 1; i >= 0; i--) {
+          if (unavailable.has(usable[i].id)) usable.splice(i, 1)
+        }
       }
       // A previous attempt may have renamed a JPEG or manifest before its directory sync failed.
       if (recovering || starting) syncDirectory(output)
@@ -155,11 +182,18 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
             status.photos.every(id => inRotation.has(id))) onTV = status.photos
       } catch { /* The status is advisory. */ }
     }
+    const owner = canSee(identity, 'hidden')
+    const visible = photos => photos.flatMap(photo => {
+      if (available(photo.id)) return [photo]
+      return owner ? [{ ...photo, fileMissing: true }] : []
+    })
     return {
-      shown: shown.all().map(photo => ({
-        ...photo, inRotation: inRotation.has(photo.id), onTV: onTV.includes(photo.id)
+      shown: visible(shown.all()).map(photo => ({
+        ...photo,
+        inRotation: !photo.fileMissing && inRotation.has(photo.id),
+        onTV: !photo.fileMissing && onTV.includes(photo.id)
       })),
-      ...(canSee(identity, 'hidden') && { hidden: hidden.all() })
+      ...(owner && { hidden: visible(hidden.all()) })
     }
   }
 
@@ -167,7 +201,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     begin() { renamed = changed = false },
     get renamed() { return renamed },
     get changed() { return changed },
-    hasDateChanged: () => publishedDate !== date.format(now()),
+    needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)),
     beforeCommit() {
       if (!changed) return
       checkpoint(1)
@@ -187,7 +221,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)
-      return !!photo && canSee(identity, photo.state)
+      return !!photo && canSee(identity, photo.state) && (identity.role === 'owner' || available(id))
     },
     confirmPhotoResult(result) {
       const current = select.get(result.id)
@@ -211,6 +245,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
       const time = now()
       if (action === 'delete') {
+        checkedAssets.delete(fullName(id))
+        checkedAssets.delete(thumbName(id))
         tombstone.run(id)
         remove.run(id)
       } else update.run(state, actor, time, id)
@@ -222,14 +258,19 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const preparedHash = digest(jpeg)
       const existing = known.all(sourceHash, preparedHash)
       if (existing.length) {
-        return { duplicate: true, hidden: existing.some(row => row.photo && select.get(row.photo)?.state === 'hidden') }
+        const match = existing.find(row => row.hash === sourceHash) ?? existing[0]
+        for (const hash of new Set([sourceHash, preparedHash])) {
+          if (!existing.some(row => row.hash === hash)) remember.run(hash, match.photo, Number(match.photo === null))
+        }
+        const states = existing.map(row => row.photo && select.get(row.photo)?.state)
+        return { duplicate: true, hidden: states.includes('hidden'), shown: states.includes('shown') }
       }
       const id = randomBytes(16).toString('hex')
       const time = now()
       atomicPhotoFile(assets, fullName(id), jpeg, privateFile)
       atomicPhotoFile(assets, thumbName(id), thumb, privateFile)
       add.run(id, state, 'import', sourceHash, time, time)
-      for (const hash of new Set([sourceHash, preparedHash])) remember.run(hash, id)
+      for (const hash of new Set([sourceHash, preparedHash])) remember.run(hash, id, 0)
       event.run(null, 'import', id, time)
       changed = true
       return { duplicate: false }
@@ -241,11 +282,11 @@ function importPaths(args) {
   const paths = new Map()
   for (let i = 0; i < args.length; i += 2) {
     const [flag, path] = args.slice(i, i + 2)
-    if (!['--shown', '--hidden', '--expect-hidden'].includes(flag) || paths.has(flag) ||
+    if (!['--shown', '--hidden', '--expect-hidden', '--accept-missing-hidden'].includes(flag) || paths.has(flag) ||
         typeof path !== 'string' || !isAbsolute(path)) throw new ControlError(400, 'invalid-import-arguments')
     paths.set(flag, path)
   }
-  if (paths.size !== 3) throw new ControlError(400, 'invalid-import-arguments')
+  if (!['--shown', '--hidden', '--expect-hidden'].every(flag => paths.has(flag))) throw new ControlError(400, 'invalid-import-arguments')
   return paths
 }
 
@@ -254,58 +295,116 @@ function sourceDigest(path) {
   try {
     const limit = 40 * 1024 * 1024
     const info = fstatSync(fd)
-    if (!info.isFile() || info.size > limit) throw Error('invalid-source-photo')
+    if (!info.isFile()) throw Error('not-a-regular-file')
+    if (info.size > limit) throw Error('source-too-large')
     const hash = createHash('sha256')
     const chunk = Buffer.alloc(64 * 1024)
     let total = 0
     for (let count; (count = readSync(fd, chunk, 0, chunk.length, null));) {
       total += count
-      if (total > limit) throw Error('invalid-source-photo')
+      if (total > limit) throw Error('source-too-large')
       hash.update(chunk.subarray(0, count))
     }
-    if (total !== info.size) throw Error('invalid-source-photo')
+    if (total !== info.size) throw Error('source-changed')
     return hash.digest('hex')
   } finally { closeSync(fd) }
 }
 
-export async function importPhotos(args, convert, insert) {
-  const paths = importPaths(args)
-  let expected
+function readNames(path, errorCode) {
   try {
-    expected = readFileSync(paths.get('--expect-hidden'), 'utf8').split(/\r?\n/).filter(Boolean)
-    if (expected.some(name => basename(name) !== name || name === '.' || name === '..' || name.includes('\0'))) {
+    const names = readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean)
+    if (names.some(name => basename(name) !== name || name.startsWith('.') || name.includes('\0'))) {
       throw Error('invalid-list')
     }
-  } catch { throw new ControlError(400, 'invalid-hidden-list') }
-  const result = { hidden: { added: 0, duplicate: 0, failed: [] }, shown: { added: 0, duplicate: 0, failed: [] },
-    missingHidden: [], keptHidden: [] }
-  for (const state of ['hidden', 'shown']) {
-    const summary = result[state]
+    return new Set(names)
+  } catch { throw new ControlError(400, errorCode) }
+}
+
+export async function importPhotos(args, convert, insert) {
+  const paths = importPaths(args)
+  const expected = readNames(paths.get('--expect-hidden'), 'invalid-hidden-list')
+  const accepted = paths.has('--accept-missing-hidden')
+    ? readNames(paths.get('--accept-missing-hidden'), 'invalid-accepted-missing-list') : new Set()
+  if ([...accepted].some(name => !expected.has(name))) throw new ControlError(400, 'invalid-accepted-missing-list')
+  const summary = () => ({ added: 0, duplicate: 0, skipped: 0, failed: [] })
+  const result = { hidden: summary(), shown: summary(), missingHidden: [], acceptedMissingHidden: [], keptHidden: [] }
+
+  async function importSide(state) {
     const folder = paths.get('--' + state)
+    const { failed } = result[state]
     let entries
-    try { entries = readdirSync(folder).sort() } catch {
-      summary.failed.push({ reason: 'folder-unavailable' })
-      entries = []
+    try { entries = readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1) }
+    catch (error) {
+      failed.push({ reason: 'folder-unavailable', code: error.code })
+      return
     }
-    if (state === 'hidden') result.missingHidden = [...new Set(expected)].filter(name => !entries.includes(name))
-    for (const name of entries) {
+    if (state === 'hidden') {
+      const present = new Set(entries.map(entry => entry.name))
+      for (const name of expected) {
+        if (!present.has(name)) (accepted.has(name) ? result.acceptedMissingHidden : result.missingHidden).push(name)
+      }
+    }
+    for (const entry of entries) {
+      const { name } = entry
+      if (name.startsWith('.')) {
+        result[state].skipped++
+        continue
+      }
+      if (state === 'shown' && accepted.has(name)) {
+        failed.push({ name, reason: 'accepted-missing-hidden-name' })
+        continue
+      }
+      if (!entry.isFile()) {
+        failed.push({ name, reason: entry.isDirectory() ? 'subfolder' : entry.isSymbolicLink() ? 'symlink' : 'not-a-regular-file' })
+        continue
+      }
       const source = join(folder, name)
+      let sourceHash
+      try { sourceHash = sourceDigest(source) } catch (error) {
+        failed.push({ name, reason: error.code ?? error.message })
+        continue
+      }
+      if (!convert) {
+        failed.push({ name, reason: 'converter-unavailable' })
+        continue
+      }
+      let converted
+      try { converted = await convert(source) } catch {
+        failed.push({ name, reason: 'converter-failed' })
+        continue
+      }
+      if (converted?.ok !== true) {
+        failed.push({ name, reason: converted?.reason ?? 'converter-failed' })
+        continue
+      }
+      const { photo, thumbnail } = converted
+      const invalid = !preparedJpeg(photo) ? 'invalid-prepared-photo' :
+        !preparedJpeg(thumbnail) ? 'invalid-thumbnail' : null
+      if (invalid) {
+        failed.push({ name, reason: invalid })
+        continue
+      }
       try {
-        const sourceHash = sourceDigest(source)
-        if (!convert) throw Error('converter-unavailable')
-        const { jpeg, thumbnail } = await convert(source)
-        if (!preparedJpeg(jpeg) || !preparedJpeg(thumbnail) || sourceDigest(source) !== sourceHash) {
-          throw Error('invalid-prepared-photo')
-        }
-        const receipt = await insert(sourceHash, jpeg, thumbnail, state)
+        if (sourceDigest(source) !== sourceHash) throw Error('source-changed')
+      } catch (error) {
+        failed.push({ name, reason: 'source-changed', code: error.code })
+        continue
+      }
+      try {
+        const receipt = await insert(sourceHash, photo, thumbnail, state)
         if (receipt.duplicate) {
-          summary.duplicate++
+          result[state].duplicate++
+          if (state === 'hidden' && receipt.shown) failed.push({ name, reason: 'already-shown' })
           if (state === 'shown' && receipt.hidden) result.keptHidden.push(name)
-        } else summary.added++
-      } catch {
-        summary.failed.push({ name, reason: convert ? 'photo-refused' : 'converter-unavailable' })
+        } else result[state].added++
+      } catch (error) {
+        failed.push({ name, reason: error instanceof ControlError ? error.message : error.code ?? 'could-not-store-photo' })
       }
     }
   }
+
+  await importSide('hidden')
+  result.shownBlocked = !!(result.hidden.failed.length || result.missingHidden.length)
+  if (!result.shownBlocked) await importSide('shown')
   return result
 }

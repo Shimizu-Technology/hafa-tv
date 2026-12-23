@@ -46,15 +46,19 @@ subdirectory, writes shared files with mode `0640`, and reconciles the library
 before opening its listeners. Set `HAFA_CONTROL_STATUS` and
 `HAFA_CONTROL_STATUS_UID` to enable the TV's current-photo indicator.
 
-The local import command takes three absolute paths. The expected-hidden file
+The local import command takes absolute paths. The expected-hidden file
 contains one basename per line.
 
 ```sh
 node control/cli.mjs import --shown "$shown" --hidden "$hidden" --expect-hidden "$list"
 ```
 
-The running server needs a converter passed to `startControl` as
-`convertPhoto(sourcePath)`. It returns `{ jpeg, thumbnail }` as Buffers, or a
-promise for those Buffers. The converter is supplied by the separate conversion
-integration. Each rendition is checked before import. The command prints a
-receipt and exits with status 1 if any shown input failed.
+If an expected file is known to be gone, pass `--accept-missing-hidden LIST`
+with those basenames. The command refuses shown files with those names.
+It skips dot files and lists the names and reasons for refused entries. Any
+hidden-side failure or unaccepted missing file blocks the entire shown side.
+Any failure exits with status 1.
+
+Pass a converter to `startControl` as `convertPhoto(sourcePath)`. Its
+result is `{ ok: true, photo, thumbnail }` with Buffers, or
+`{ ok: false, reason }`. The import checks both renditions before storage.

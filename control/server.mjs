@@ -160,7 +160,7 @@ export async function startControl(config, {
     if (reconciling) throw new ControlError(503, 'photo-checking')
   }
 
-  function transaction(job) {
+  function transaction(job, { waitForPublish = true } = {}) {
     db.exec('BEGIN IMMEDIATE')
     photos.begin()
     let result
@@ -177,7 +177,9 @@ export async function startControl(config, {
         }
       }
       if (photos.renamed) {
-        return reconcile().then(() => { throw new ControlError(503, 'photo-checking') })
+        const recovery = reconcile()
+        if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
+        return recovery.then(() => { throw new ControlError(503, 'photo-checking') })
       }
       if (photos.changed && !(error instanceof ControlError)) {
         throw new ControlError(503, 'photo-change-failed')
@@ -188,7 +190,9 @@ export async function startControl(config, {
       photos.committed()
       return result
     } catch {
-      return reconcile().then(() => result)
+      const recovery = reconcile()
+      if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
+      return recovery.then(() => result)
     }
   }
 
@@ -199,10 +203,11 @@ export async function startControl(config, {
     if (command === 'import') {
       if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (importing) throw new ControlError(409, 'import-in-progress')
-      importing = importPhotos(input.slice(1), convertPhoto, async (...prepared) => {
-        if (reconciling) await reconciling
+      importing = importPhotos(input.slice(1), convertPhoto, (...prepared) => {
+        if (reconciling) throw new ControlError(503, 'photo-checking')
         if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
-        return transaction(() => photos.importPhoto(...prepared))
+        // Report the failed publish to the operator while the server reconciles.
+        return transaction(() => photos.importPhoto(...prepared), { waitForPublish: false })
       }).finally(() => { importing = null })
       return importing
     }
@@ -237,7 +242,7 @@ export async function startControl(config, {
       await reconcile()
     }
     photoTimer = setInterval(() => {
-      if (reconciling || !photos.hasDateChanged()) return
+      if (reconciling || !photos.needsMaintenance()) return
       photos.begin()
       try { photos.finish() } catch { void reconcile() }
     }, 1_000)

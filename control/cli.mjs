@@ -34,10 +34,10 @@ try {
       process.exitCode = 1
     } else {
       process.stdout.write(JSON.stringify(response.data, null, 2) + '\n')
-      if (command === 'import' && response.data.shown.failed.length) process.exitCode = 1
+      if (command === 'import' && (response.data.shownBlocked || response.data.shown.failed.length)) process.exitCode = 1
     }
   } else {
-    console.error('Usage: node control/cli.mjs serve [--private] | first-owner | replace-owner DEVICE | confirm CODE | devices | import --shown DIR --hidden DIR --expect-hidden LIST')
+    console.error('Usage: node control/cli.mjs serve [--private] | first-owner | replace-owner DEVICE | confirm CODE | devices | import --shown DIR --hidden DIR --expect-hidden LIST [--accept-missing-hidden LIST]')
     process.exitCode = 1
   }
 } catch (error) {

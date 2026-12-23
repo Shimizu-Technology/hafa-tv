@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
+import { syncBuiltinESMExports } from 'node:module'
 import { createConnection } from 'node:net'
 import { connect as connectTLS } from 'node:tls'
 import { DatabaseSync } from 'node:sqlite'
@@ -20,7 +21,7 @@ import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { syntheticJpeg, syntheticPhotoId } from '../published.fixture.mjs'
 import { photoStore } from './photos.mjs'
 import { isJpeg } from '../photos.mjs'
-import { preparedJpeg } from './photo-files.mjs'
+import { atomicPhotoFile, preparedJpeg } from './photo-files.mjs'
 
 const day = 86_400_000
 const idMissing = '00000000-0000-0000-0000-000000000000'
@@ -1546,7 +1547,7 @@ async function seedPhotos(config, { count, hidden = 0, waiting = 0, skipped = 0,
       add.run(id, state, 'fixture', hash(id), index, index)
       const bytes = cleanJpeg(index)
       for (const suffix of ['.jpg', '.thumb.jpg']) writeFileSync(join(directory, id + suffix), bytes, { mode: 0o600 })
-      return { id, state, version: 1 }
+      return { id, state, version: 1, added: index }
     })
     for (const [fixture, role] of [[owner, 'owner'], [member, 'member']]) {
       if (!fixture) continue
@@ -1690,6 +1691,43 @@ test('in-flight list and image requests recheck photo state, role, and device ac
   assert.deepEqual((await roleTest.http('/api/photos')).data, { shown: [] })
 })
 
+test('hidden import failures block the shown side and exit non-zero', async t => {
+  const config = photoConfiguration({ private: true })
+  const staging = mkdtempSync(join(root, 'staging-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const expected = join(staging, 'expected.txt')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(expected, 'removed.jpg\n')
+  writeFileSync(join(shown, 'removed.jpg'), cleanJpeg())
+  const converted = []
+  const control = await startControl(config, {
+    convertPhoto(path) {
+      converted.push(path)
+      return { ok: true, photo: cleanJpeg(), thumbnail: cleanJpeg() }
+    }
+  })
+  t.after(() => control.close())
+  const args = ['import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected]
+  const response = await cliRequest({ ...process.env, HAFA_CONTROL_STATE: config.state }, ...args)
+  assert.equal(response.code, 1)
+  assert.deepEqual(converted, [])
+  assert.deepEqual(published(config).photos, [])
+  assert.deepEqual(JSON.parse(response.stdout).missingHidden, ['removed.jpg'])
+
+  const accepted = join(staging, 'accepted.txt')
+  writeFileSync(accepted, 'removed.jpg\n')
+  writeFileSync(join(shown, 'safe.jpg'), cleanJpeg(1))
+  const acceptedReply = await cliRequest(cliEnv(config), ...args, '--accept-missing-hidden', accepted)
+  assert.equal(acceptedReply.code, 1)
+  const result = JSON.parse(acceptedReply.stdout)
+  assert.deepEqual(result.acceptedMissingHidden, ['removed.jpg'])
+  assert.deepEqual(result.shown.failed, [{ name: 'removed.jpg', reason: 'accepted-missing-hidden-name' }])
+  assert.deepEqual(converted, [join(shown, 'safe.jpg')])
+  assert.equal(published(config).photos.length, 1)
+})
+
 test('private import converts every input, deduplicates both ways, remembers deletes and refuses metadata', async t => {
   const config = photoConfiguration({ private: true })
   const owner = photoActor()
@@ -1700,7 +1738,7 @@ test('private import converts every input, deduplicates both ways, remembers del
   const expected = join(staging, 'expected.txt')
   mkdirSync(shown)
   mkdirSync(hidden)
-  writeFileSync(expected, 'a.jpg\nmissing.jpg\n')
+  writeFileSync(expected, 'a.jpg\n')
   function file(dir, name, bytes = syntheticJpeg(name)) { writeFileSync(join(dir, name), bytes) }
   file(hidden, 'a.jpg')
   file(shown, 'a.jpg')
@@ -1708,6 +1746,10 @@ test('private import converts every input, deduplicates both ways, remembers del
   file(shown, 'b.jpg', cleanJpeg(82))
   file(shown, 'gps.jpg')
   file(shown, 'comment.jpg')
+  file(shown, '.DS_Store')
+  file(hidden, '.ignored')
+  mkdirSync(join(shown, 'folder'))
+  symlinkSync(join(shown, 'b.jpg'), join(shown, 'link.jpg'))
   const requested = []
   const settings = {
     async convertPhoto(path) {
@@ -1725,7 +1767,7 @@ test('private import converts every input, deduplicates both ways, remembers del
         thumbnail = Buffer.concat([thumbnail.subarray(0, 2), Buffer.from('fffe00036d', 'hex'), thumbnail.subarray(2)])
       }
       assert.ok(isJpeg(jpeg) && isJpeg(thumbnail))
-      return { jpeg, thumbnail }
+      return { ok: true, photo: jpeg, thumbnail }
     }
   }
   const args = ['import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected]
@@ -1735,8 +1777,13 @@ test('private import converts every input, deduplicates both ways, remembers del
   const imported = (await adminCommand(privateControl.socket, args)).data
   assert.equal(imported.hidden.added, 1)
   assert.equal(imported.shown.added, 1)
-  assert.deepEqual(imported.shown.failed.map(row => row.name), ['comment.jpg', 'gps.jpg'])
-  assert.deepEqual(imported.missingHidden, ['missing.jpg'])
+  assert.deepEqual(imported.shown.failed, [
+    { name: 'comment.jpg', reason: 'invalid-thumbnail' }, { name: 'folder', reason: 'subfolder' },
+    { name: 'gps.jpg', reason: 'invalid-prepared-photo' }, { name: 'link.jpg', reason: 'symlink' }
+  ])
+  assert.equal(imported.shown.skipped, 1)
+  assert.equal(imported.hidden.skipped, 1)
+  assert.deepEqual(imported.missingHidden, [])
   assert.deepEqual(imported.keptHidden, ['a.jpg', 'same-prepared.jpg'])
   assert.deepEqual(requested, ['a.jpg', 'a.jpg', 'b.jpg', 'comment.jpg', 'gps.jpg', 'same-prepared.jpg'])
   const rerun = (await adminCommand(privateControl.socket, args)).data
@@ -1749,7 +1796,7 @@ test('private import converts every input, deduplicates both ways, remembers del
       })
   })
   assert.equal(exitCode, 1)
-  assert.equal(result.shown.failed.length, 2)
+  assert.equal(result.shown.failed.length, 4)
   await privateControl.close()
 
   const rows = readRows(config)
@@ -1761,16 +1808,176 @@ test('private import converts every input, deduplicates both ways, remembers del
   assert.equal(restored.status, 200)
   const after = (await adminCommand(web.socket, args)).data
   assert.equal(after.hidden.added + after.shown.added, 0)
-  assert.equal(after.shown.duplicate, 3)
-  assert.deepEqual(after.shown.failed.map(row => row.name), ['comment.jpg', 'gps.jpg'])
+  assert.equal(after.shown.duplicate, 0)
+  assert.equal(after.shownBlocked, true)
+  assert.deepEqual(after.hidden.failed, [{ name: 'a.jpg', reason: 'already-shown' }])
   assert.deepEqual(published(config).photos, [restored.data.id])
   await web.close()
 
   const missingConverter = await startControl(config)
   t.after(() => missingConverter.close())
   const refused = (await adminCommand(missingConverter.socket, args)).data
-  assert.equal(refused.shown.failed.length, 5)
-  assert.ok(refused.shown.failed.every(photo => photo.reason === 'converter-unavailable'))
+  assert.equal(refused.shownBlocked, true)
+  assert.deepEqual(refused.hidden.failed, [{ name: 'a.jpg', reason: 'converter-unavailable' }])
+})
+
+test('unreadable hidden directories, conversion failures and sources changed during conversion block publication', async t => {
+  const config = photoConfiguration({ private: true })
+  const staging = mkdtempSync(join(root, 'staging-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const expected = join(staging, 'expected.txt')
+  mkdirSync(shown)
+  writeFileSync(expected, '')
+  writeFileSync(join(shown, 'good.jpg'), cleanJpeg())
+  const converted = []
+  const control = await startControl(config, {
+    convertPhoto(path) {
+      converted.push(path)
+      if (path.endsWith('bad.jpg')) return { ok: false, reason: 'unsupported_format' }
+      writeFileSync(path, cleanJpeg(11))
+      return { ok: true, photo: cleanJpeg(12), thumbnail: cleanJpeg() }
+    }
+  })
+  t.after(() => control.close())
+  const run = async () => {
+    const response = await cliRequest(cliEnv(config), 'import',
+      '--shown', shown, '--hidden', hidden, '--expect-hidden', expected)
+    assert.equal(response.code, 1)
+    assert.deepEqual(published(config).photos, [])
+    return JSON.parse(response.stdout).hidden.failed
+  }
+  assert.deepEqual(await run(), [{ reason: 'folder-unavailable', code: 'ENOENT' }])
+  assert.deepEqual(converted, [])
+  mkdirSync(hidden)
+  for (const name of ['bad.jpg', 'changed.jpg']) writeFileSync(join(hidden, name), cleanJpeg())
+  assert.deepEqual(await run(), [
+    { name: 'bad.jpg', reason: 'unsupported_format' }, { name: 'changed.jpg', reason: 'source-changed' }
+  ])
+  assert.deepEqual(converted, [join(hidden, 'bad.jpg'), join(hidden, 'changed.jpg')])
+})
+
+test('a published-copy failure exits the import non-zero while reconciliation retries', async t => {
+  const config = photoConfiguration({ private: true })
+  const staging = mkdtempSync(join(root, 'staging-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const expected = join(staging, 'expected.txt')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(expected, '')
+  for (const name of ['a.jpg', 'b.jpg']) writeFileSync(join(shown, name), cleanJpeg())
+  const control = await startControl(config, {
+    convertPhoto: () => ({ ok: true, photo: cleanJpeg(), thumbnail: cleanJpeg() })
+  })
+  t.after(() => control.close())
+  let failCopy = true
+  overrideFileOperation(t, 'renameSync', original => (from, to) => {
+    if (failCopy && to.startsWith(join(config.publishedDir, 'photos') + '/')) {
+      throw Object.assign(Error('test published copy failure'), { code: 'EIO' })
+    }
+    return original(from, to)
+  })
+  const args = ['import', '--shown', shown, '--hidden', hidden, '--expect-hidden', expected]
+  const response = await cliRequest(cliEnv(config), ...args)
+  assert.equal(response.code, 1)
+  assert.deepEqual(JSON.parse(response.stdout).shown.failed, [
+    { name: 'a.jpg', reason: 'photo-publish-failed' },
+    { name: 'b.jpg', reason: 'photo-checking' }
+  ])
+  assert.deepEqual(published(config).photos, [])
+  failCopy = false
+  for (let i = 0; i < 40 && !published(config).photos.length; i++) await delay(25)
+  assert.equal(published(config).photos.length, 1)
+  const rerun = await cliRequest(cliEnv(config), ...args)
+  assert.equal(rerun.code, 0)
+  assert.equal(JSON.parse(rerun.stdout).shown.duplicate, 2)
+})
+
+test('import retains new source and rendition aliases for shown, hidden and deleted matches', async t => {
+  for (const state of ['shown', 'hidden', 'deleted']) {
+    await t.test(state, async t => {
+      const config = photoConfiguration()
+      const owner = photoActor()
+      await seedPhotos(config, { count: 0, owner })
+      const staging = mkdtempSync(join(root, 'staging-'))
+      const shown = join(staging, 'shown')
+      const hidden = join(staging, 'hidden')
+      const expected = join(staging, 'expected.txt')
+      mkdirSync(shown)
+      mkdirSync(hidden)
+      writeFileSync(expected, '')
+      const original = join(state === 'hidden' ? hidden : shown, 'original.jpg')
+      const newSource = join(shown, 'different-source.jpg')
+      const newRendition = join(shown, 'different-rendition.jpg')
+      writeFileSync(original, cleanJpeg(1))
+      let rendition = 100
+      const control = await startControl(config, {
+        convertPhoto: () => ({ ok: true, photo: cleanJpeg(rendition), thumbnail: cleanJpeg() })
+      })
+      t.after(() => control.close())
+      const f = client(control)
+      const run = async () => {
+        const response = await adminCommand(control.socket, ['import',
+          '--shown', shown, '--hidden', hidden, '--expect-hidden', expected])
+        assert.equal(response.error, undefined)
+        assert.deepEqual(response.data.hidden.failed, [])
+        assert.deepEqual(response.data.shown.failed, [])
+        return response.data
+      }
+      await run()
+      const list = () => f.http('/api/photos', { cookie: owner.browser }).then(reply => reply.data)
+      const photo = (await list())[state === 'hidden' ? 'hidden' : 'shown'][0]
+      if (state === 'deleted') assert.equal((await change(f, owner, photo, 'delete')).status, 200)
+      rmSync(original)
+      writeFileSync(newSource, cleanJpeg(2))
+      assert.equal((await run()).shown.duplicate, 1)
+      rendition++
+      assert.equal((await run()).shown.duplicate, 1)
+      rmSync(newSource)
+      writeFileSync(newRendition, cleanJpeg(3))
+      assert.equal((await run()).shown.duplicate, 1)
+      rendition++
+      assert.equal((await run()).shown.duplicate, 1)
+      assert.deepEqual(published(config).photos, state === 'shown' ? [photo.id] : [])
+      const after = await list()
+      assert.equal(after.shown.length + after.hidden.length, state === 'deleted' ? 0 : 1)
+    })
+  }
+})
+
+test('missing or damaged private renditions stay out of the rotation after restart and remain deletable', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const member = photoActor()
+  const [missing, kept, damaged, hidden] = await seedPhotos(config, { count: 3, hidden: 1, owner, member })
+  const initial = await startControl(config)
+  await initial.close()
+  const assets = join(config.state, 'photos')
+  // Cover a valid published copy, no published copy, and a bad thumbnail.
+  rmSync(join(assets, missing.id + '.jpg'))
+  rmSync(join(config.publishedDir, 'photos', damaged.id + '.jpg'))
+  writeFileSync(join(assets, damaged.id + '.jpg'), Buffer.from('damaged'))
+  rmSync(join(assets, hidden.id + '.thumb.jpg'))
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const list = actor => f.http('/api/photos', { cookie: actor.browser }).then(reply => reply.data)
+  assert.deepEqual(published(config).photos, [kept.id])
+  assert.deepEqual((await list(member)).shown.map(photo => photo.id), [kept.id])
+  for (const bad of [damaged, missing, hidden]) {
+    for (const kind of ['thumb', 'full']) {
+      assert.equal((await f.http(photoURL(bad.id, kind), { cookie: member.browser })).status, 404)
+    }
+    const current = (await list(owner))[bad.state].find(photo => photo.id === bad.id)
+    assert.equal(current.fileMissing, true)
+    assert.equal((await change(f, owner, current, 'delete')).status, 200)
+  }
+  assert.deepEqual((await list(owner)).shown.map(photo => photo.id), [kept.id])
+  assert.equal((await change(f, owner, kept, 'hide')).status, 200)
+  assert.deepEqual(published(config).photos, [])
+  await control.close()
+  assert.deepEqual(readRows(config).map(photo => photo.id), [kept.id])
 })
 
 test('metadata checks reject valid JPEGs with EXIF, XMP, IPTC or a comment in either rendition', () => {
@@ -1939,20 +2146,154 @@ test('the manifest revision advances after restart with the wall clock held back
   assert.notEqual(published(config).setId, initial.setId)
 })
 
+function overrideFileOperation(t, name, wrap) {
+  const mock = t.mock.method(fs, name, wrap(fs[name]))
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+}
+
+test('shared files explicitly set the group and sync the file before rename and the directory after', t => {
+  const folder = mkdtempSync(join(root, 'photo-sync-'))
+  const name = 'test.jpg'
+  const target = join(folder, name)
+  const group = process.getegid()
+  const steps = []
+  overrideFileOperation(t, 'fchownSync', original => (fd, uid, gid) => {
+    steps.push(['group', gid])
+    return original(fd, uid, gid)
+  })
+  overrideFileOperation(t, 'fsyncSync', original => fd => {
+    const stat = fs.fstatSync(fd)
+    steps.push([stat.isDirectory() ? 'folder sync' : 'file sync', existsSync(target)])
+    return original(fd)
+  })
+  atomicPhotoFile(folder, name, cleanJpeg(), { uid: process.geteuid(), gid: group, permissions: 0o640 })
+  assert.deepEqual(steps, [['group', group], ['file sync', false], ['folder sync', true]])
+  assert.equal(statSync(target).gid, group)
+  assert.equal(statSync(target).mode & 0o7777, 0o640)
+})
+
+test('published folder must have its configured ownership and mode', async t => {
+  const config = photoConfiguration({ private: true })
+  const startup = () => startControl(config).then(control => control.close())
+  chmodSync(config.publishedDir, 0o700)
+  await assert.rejects(startup, { message: 'invalid-photo-storage' })
+  chmodSync(config.publishedDir, 0o750)
+  overrideFileOperation(t, 'lstatSync', original => (path, ...args) => {
+    const stat = original(path, ...args)
+    if (path === config.publishedDir) stat.uid++
+    return stat
+  })
+  await assert.rejects(startup, { message: 'invalid-photo-storage' })
+})
+
+test('valid private JPEGs behind symlinks are never published or returned', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner })
+  const dir = join(realpathSync(config.state), 'photos')
+  const path = join(dir, photo.id + '.jpg')
+  const target = join(dir, 'synthetic.jpg')
+  renameSync(path, target)
+  symlinkSync(target, path)
+  const opened = []
+  overrideFileOperation(t, 'openSync', original => (file, flags, ...args) => {
+    if (file === path) opened.push(flags)
+    return original(file, flags, ...args)
+  })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  assert.deepEqual(published(config).photos, [])
+  assert.equal((await f.http(photoURL(photo.id, 'full'), { cookie: owner.browser })).status, 404)
+  assert.equal((await f.http('/api/photos', { cookie: owner.browser })).data.shown[0].fileMissing, true)
+  assert.ok(opened.length && opened.every(flags => flags & constants.O_NOFOLLOW))
+})
+
+test('photo events record import, hide, restore and delete and prune at 90 days', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const day = 86_400_000
+  let time = Date.UTC(2026, 0, 1)
+  const now = () => time
+  await seedPhotos(config, { count: 0, owner, now })
+  const staging = mkdtempSync(join(root, 'event-import-'))
+  const shown = join(staging, 'shown')
+  const hidden = join(staging, 'hidden')
+  const expected = join(staging, 'expected.txt')
+  mkdirSync(shown)
+  mkdirSync(hidden)
+  writeFileSync(expected, '')
+  writeFileSync(join(shown, 'synthetic.jpg'), cleanJpeg())
+  const control = await startControl(config, {
+    now, convertPhoto: () => ({ ok: true, photo: cleanJpeg(), thumbnail: cleanJpeg() })
+  })
+  t.after(() => control.close())
+  const result = await adminCommand(control.socket, ['import',
+    '--shown', shown, '--hidden', hidden, '--expect-hidden', expected])
+  assert.equal(result.data.shown.added, 1)
+  const f = client(control)
+  const { data: { shown: [photo] } } = await f.http('/api/photos', { cookie: owner.browser })
+  time += day
+  const concealed = await change(f, owner, photo, 'hide')
+  time += day
+  const restored = await change(f, owner, concealed.data, 'restore')
+  time += day
+  assert.equal((await change(f, owner, restored.data, 'delete')).status, 200)
+  await control.close()
+
+  function events() {
+    const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+    try {
+      return db.prepare('SELECT actor, action, photo, created FROM events ORDER BY id').all()
+        .map(row => [row.actor, row.action, row.photo, row.created])
+    } finally { db.close() }
+  }
+  const expectedEvents = [[null, 'import'], [owner.id, 'hide'], [owner.id, 'restore'], [owner.id, 'delete']]
+    .map(([actor, action], index) => [actor, action, photo.id, time - (3 - index) * day])
+  assert.deepEqual(events(), expectedEvents)
+  time += 88 * day
+  const restarted = await startControl(config, { now })
+  await restarted.close()
+  assert.deepEqual(events(), expectedEvents.slice(2))
+})
+
+test('deleting a photo erases freed SQLite row bytes', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [photo] = await seedPhotos(config, { count: 1, owner })
+  const path = join(config.state, 'control.sqlite')
+  const sentinel = 'synthetic old photo row ' + randomUUID()
+  const db = new DatabaseSync(path)
+  try { db.prepare('UPDATE photos SET source = ? WHERE id = ?').run(sentinel, photo.id) }
+  finally { db.close() }
+  assert.ok(readFileSync(path).includes(sentinel))
+  const control = await startControl(config)
+  t.after(() => control.close())
+  assert.equal((await change(client(control), owner, photo, 'delete')).status, 200)
+  await control.close()
+  assert.equal(readFileSync(path).includes(sentinel), false)
+})
+
 test('failure at the post-rename folder sync reconciles before replying and never commits that hide', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
   const [photo] = await seedPhotos(config, { count: 1, owner })
   const failed = Promise.withResolvers()
   let inject = false
-  const control = await startControl(config, {
-    photoCheckpoint(step) {
-      if (inject && step === 'manifest-renamed') {
-        inject = false
-        failed.resolve()
-        throw Error('test directory sync failure')
-      }
+  const inode = statSync(config.publishedDir).ino
+  const control = await startControl(config)
+  overrideFileOperation(t, 'fsyncSync', original => fd => {
+    const stat = fs.fstatSync(fd)
+    if (inject && stat.isDirectory() && stat.ino === inode && published(config).photos.length === 0) {
+      inject = false
+      failed.resolve()
+      throw Object.assign(Error('test directory sync failure'), { code: 'EIO' })
     }
+    return original(fd)
   })
   t.after(() => control.close())
   const f = client(control)
@@ -1992,8 +2333,22 @@ test('a failure before the rename rolls back, and an addition failure retries fr
   assert.deepEqual(published(config).photos, [photo.id])
   const hidden = await change(f, owner, photo, 'hide')
   assert.equal(hidden.status, 200)
-  failAt = 'manifest-renamed'
-  const restored = await change(f, owner, hidden.data, 'restore')
+  const failedCopy = Promise.withResolvers()
+  let refuseCopy = true
+  overrideFileOperation(t, 'renameSync', original => (from, to) => {
+    if (refuseCopy && to === join(config.publishedDir, 'photos', photo.id + '.jpg')) {
+      failedCopy.resolve()
+      throw Object.assign(Error('test published copy failure'), { code: 'EIO' })
+    }
+    return original(from, to)
+  })
+  const pending = change(f, owner, hidden.data, 'restore')
+  await failedCopy.promise
+  try {
+    assert.deepEqual(published(config).photos, [])
+    assert.equal((await f.http('/api/photos', { cookie: owner.browser })).data.error, 'photo-checking')
+  } finally { refuseCopy = false }
+  const restored = await pending
   assert.equal(restored.status, 200)
   assert.equal(restored.data.version, 3)
   assert.deepEqual(published(config).photos, [photo.id])
