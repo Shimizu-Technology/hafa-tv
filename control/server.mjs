@@ -5,10 +5,12 @@ import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join, isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
 import { ControlError, deviceStore } from './devices.mjs'
 import { controlHTTP } from './http.mjs'
 import { listenAdmin } from './socket.mjs'
+import { importPhotos, photoStore } from './photos.mjs'
 
 const mode = stat => stat.mode & 0o7777
 const uid = () => process.geteuid()
@@ -111,7 +113,8 @@ function closeServer(server, sockets) {
 }
 
 export async function startControl(config, {
-  now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes
+  now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
+  convertPhoto, photoCheckpoint = () => {}
 } = {}) {
   const path = socketPath(config.state)
   const initial = config.private ? null : address(config.interface)
@@ -120,34 +123,94 @@ export async function startControl(config, {
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, store, closing
+  let db, server, admin, timer, photoTimer, store, photos, closing, reconciling, importing
+  const stopped = new AbortController()
 
   async function close() {
     if (closing) return closing
     closing = (async () => {
+      stopped.abort()
       clearInterval(timer)
+      clearInterval(photoTimer)
       await Promise.all([closeServer(server, sockets), admin?.close()])
       db?.close()
     })()
     return closing
   }
 
-  function transaction(job) {
+  function reconcile() {
+    if (reconciling) return reconciling
+    report('controlPhotosReconciling')
+    reconciling = (async () => {
+      for (let interval = 100; !stopped.signal.aborted; interval = Math.min(interval * 2, 5_000)) {
+        try { await delay(interval, undefined, { signal: stopped.signal }) } catch { break }
+        try {
+          photos.finish({ recovering: true })
+          return
+        } catch { /* Retry from committed rows. */ }
+      }
+      throw new ControlError(503, 'photo-checking')
+    })().finally(() => { reconciling = null })
+    // A refresh or a disconnected writer may leave no caller waiting on this.
+    void reconciling.catch(() => {})
+    return reconciling
+  }
+
+  function photoReady() {
+    if (reconciling) throw new ControlError(503, 'photo-checking')
+  }
+
+  function transaction(job, { waitForPublish = true } = {}) {
     db.exec('BEGIN IMMEDIATE')
+    photos.begin()
+    let result
     try {
-      const result = job()
+      result = job()
+      photos.beforeCommit()
       db.exec('COMMIT')
-      return result
     } catch (error) {
-      db.exec('ROLLBACK')
+      try { db.exec('ROLLBACK') } catch (rollback) {
+        if (!/no transaction is active/.test(rollback.message)) {
+          report('controlRollbackFailed')
+          void close().then(onAddressChange)
+          throw new ControlError(503, 'photo-checking')
+        }
+      }
+      if (photos.renamed) {
+        const recovery = reconcile()
+        if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
+        return recovery.then(() => { throw new ControlError(503, 'photo-checking') })
+      }
+      if (photos.changed && !(error instanceof ControlError)) {
+        throw new ControlError(503, 'photo-change-failed')
+      }
       throw error
+    }
+    try {
+      photos.committed()
+      return result
+    } catch {
+      const recovery = reconcile()
+      if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
+      return recovery.then(() => result)
     }
   }
 
   function command(input) {
-    if (!store) throw new ControlError(503, 'try-again')
+    if (!store || stopped.signal.aborted) throw new ControlError(503, 'try-again')
     const [command, argument] = Array.isArray(input) ? input : []
     if (command === 'devices' && input.length === 1) return store.devices()
+    if (command === 'import') {
+      if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
+      if (importing) throw new ControlError(409, 'import-in-progress')
+      importing = importPhotos(input.slice(1), convertPhoto, (...prepared) => {
+        if (reconciling) throw new ControlError(503, 'photo-checking')
+        if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
+        // Report the failed publish to the operator while the server reconciles.
+        return transaction(() => photos.importPhoto(...prepared), { waitForPublish: false })
+      }).finally(() => { importing = null })
+      return importing
+    }
     return transaction(() => {
       if (command === 'confirm' && input.length === 2 && typeof argument === 'string' && /^\d{4}$/.test(argument)) {
         return store.hostConfirm(argument)
@@ -164,9 +227,25 @@ export async function startControl(config, {
   try {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
     store = deviceStore(db, now)
+    photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint))
+    Object.assign(store, {
+      listPhotos: photos.listPhotos, visiblePhoto: photos.visiblePhoto,
+      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult
+    })
     db.exec('COMMIT')
+    try {
+      photos.finish({ starting: true })
+    } catch (error) {
+      if (!photos.renamed) throw new StartupError('photo-publish-failed')
+      await reconcile()
+    }
+    photoTimer = setInterval(() => {
+      if (reconciling || !photos.needsMaintenance()) return
+      photos.begin()
+      try { photos.finish() } catch { void reconcile() }
+    }, 1_000)
     // The exclusive database lock outlives the socket. A leftover socket can
     // only belong to a stopped instance once this process holds the lock.
     try {
@@ -181,7 +260,7 @@ export async function startControl(config, {
       let pem = readTLS(config)
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets, routes
+        store, transaction, now, report, beforeReply, sockets, routes, photoReady
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')

@@ -36,3 +36,29 @@ chmod 0640 "${HAFA_CONTROL_TLS}/identity.pem"
 ```
 
 If startup fails a file check, the CLI prints which check failed, such as `invalid-state-directory`, `invalid-state-file`, `invalid-tls-directory`, `invalid-tls-file`, or `invalid-tls-pair`. A successful `confirm CODE` prints the approved device’s ID, name, and invite purpose.
+
+## Photo library
+
+Set `HAFA_CONTROL_PUBLISHED` to the absolute path of the published directory and
+`HAFA_CONTROL_SHARED_GID` to its numeric group ID. The directory must belong to
+the control service account and use mode `0750`. The server creates its photo
+subdirectory, writes shared files with mode `0640`, and reconciles the library
+before opening its listeners. Set `HAFA_CONTROL_STATUS` and
+`HAFA_CONTROL_STATUS_UID` to enable the TV's current-photo indicator.
+
+The local import command takes absolute paths. The expected-hidden file
+contains one basename per line.
+
+```sh
+node control/cli.mjs import --shown "$shown" --hidden "$hidden" --expect-hidden "$list"
+```
+
+If an expected file is known to be gone, pass `--accept-missing-hidden LIST`
+with those basenames. The command refuses shown files with those names.
+It skips dot files and lists the names and reasons for refused entries. Any
+hidden-side failure or unaccepted missing file blocks the entire shown side.
+Any failure exits with status 1.
+
+Pass a converter to `startControl` as `convertPhoto(sourcePath)`. Its
+result is `{ ok: true, photo, thumbnail }` with Buffers, or
+`{ ok: false, reason }`. The import checks both renditions before storage.
