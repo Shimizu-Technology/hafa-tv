@@ -1657,3 +1657,205 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   assert.equal(finalText, 'Game over. Press Home on the remote.')
   assert.deepEqual(exceptions, [], `unexpected page exceptions: ${exceptions.join('; ')}`)
 })
+
+test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 px text and inside 5% safe zone', { timeout: 30_000 }, async t => {
+  const chrome = findHeadlessChrome()
+  if (!chrome) {
+    t.skip('Headless Chrome not available in this environment')
+    return
+  }
+
+  const { createServer: createHttpServer } = await import('node:http')
+  const tvHtml = readFileSync(join(DEFAULT_SCREEN_DIR, 'tv.html'), 'utf8')
+    .replace('<script src="/screen/tv.js" defer></script>', '')
+  const screenJs = readFileSync(join(DEFAULT_SCREEN_DIR, 'screen.js'), 'utf8')
+  const screenCss = readFileSync(join(DEFAULT_SCREEN_DIR, 'screen.css'), 'utf8')
+  const assetServer = createHttpServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(tvHtml)
+      return
+    }
+    if (req.url === '/screen/screen.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+      res.end(screenJs)
+      return
+    }
+    if (req.url === '/screen/screen.css') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
+      res.end(screenCss)
+      return
+    }
+    const m = /^\/art\/([a-z0-9-]+)\.svg$/.exec(req.url)
+    if (m && content.art.has(m[1])) {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' })
+      res.end(content.art.get(m[1]))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  assetServer.listen(0, '127.0.0.1')
+  await once(assetServer, 'listening')
+  const port = assetServer.address().port
+  t.after(() => new Promise(resolve => assetServer.close(resolve)))
+
+  const profileDir = join(tmpRoot, 'tv-layout-audit-profile')
+  mkdirSync(profileDir, { recursive: true })
+  const browser = spawn(chrome, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--window-size=1920,1080',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profileDir}`,
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const browserExited = once(browser, 'exit')
+  t.after(async () => {
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGTERM')
+    await Promise.race([browserExited, delay(1500)])
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
+  })
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let stderr = ''
+    const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 10_000)
+    browser.stderr.on('data', chunk => {
+      stderr += chunk.toString('utf8')
+      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
+      if (m) {
+        clearTimeout(timer)
+        resolve(m[1])
+      }
+    })
+    browser.once('exit', code => {
+      clearTimeout(timer)
+      reject(new Error(`Chrome exited early (${code}): ${stderr}`))
+    })
+  })
+  const debugPort = new URL(wsUrl).port
+  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
+  const pageTarget = targets.find(entry => entry.type === 'page')
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+  await once(ws, 'open')
+  t.after(() => ws.close())
+
+  let msgId = 0
+  const pending = new Map()
+  ws.addEventListener('message', ev => {
+    const msg = JSON.parse(String(ev.data))
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    }
+  })
+  const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++msgId
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  const evalJs = async expr => {
+    const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text)
+    return r.result.value
+  }
+
+  await cdp('Page.enable')
+  await cdp('Runtime.enable')
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+  await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/` })
+  await delay(300)
+
+  await evalJs(`(() => {
+    window.__r = window.HafaGameScreen.createScreenRenderer({
+      stageEl: document.getElementById('stage'),
+      screenRoot: document.getElementById('screen-root'),
+      headerContext: document.getElementById('header-context'),
+      roundPill: document.getElementById('round-pill'),
+      cornerQrEl: document.getElementById('corner-qr'),
+      cornerQrCanvas: document.getElementById('corner-qr-canvas'),
+      cornerQrCode: document.getElementById('corner-qr-code'),
+    }, { connectingTitle: 'Starting…', connectingSub: '', closedTitle: 'Game over', closedSub: 'Returning to Hafa TV…' });
+    window.__r.render();
+  })()`)
+
+  const longNames = [
+    'WWWWWWWWWWWW', 'Maximilian W', 'ChristopherM', 'BartholomewJ',
+    'Guadalupe-12', 'Kamehameha-9', 'Constantine8', 'Alexandria-7',
+  ]
+  const mkPlayers = (n, awayIdx) => Array.from({ length: n }, (_, i) => ({
+    id: `p${i + 1}`,
+    avatar: `avatar-${String(i + 1).padStart(2, '0')}`,
+    name: longNames[i],
+    score: (n - i) * 350,
+    isHost: i === 0,
+    away: i === awayIdx,
+  }))
+  const p6 = mkPlayers(6, 5)
+  const p7 = mkPlayers(7, 6)
+  const p8 = mkPlayers(8, 7)
+  const p7Newcomer = [...p6, { id: 'p7', avatar: 'avatar-07', name: longNames[6], score: 0, isHost: false, away: false }]
+  const roomInfo = { address: 'https://games.example.test:8756/', code: 'BCDF', qr: encodeQR('https://games.example.test:8756/#BCDF') }
+  const prog = list => list.map((p, i) => ({ playerId: p.id, done: i % 2 === 0 }))
+  const pts = list => list.map((p, i) => ({ playerId: p.id, points: i < 4 ? 1000 - i * 150 : 0 }))
+
+  const cases = [
+    ['starting', `window.__r.setView(null)`],
+    ['lobby-empty', `window.__r.setRoomInfo(${JSON.stringify(roomInfo)}); window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: [] })})`],
+    ['lobby-7', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p7 })})`],
+    ['lobby-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'lobby', code: 'BCDF', seatsMax: 8, players: p8 })})`],
+    ['match-countdown-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'get-ready', code: 'BCDF', seatsMax: 8, questionNumber: 1, totalQuestions: 8, timeLeftMs: 2600, durationMs: 3000, players: p8 })})`],
+    ['match-question-7', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'question', code: 'BCDF', seatsMax: 8, questionNumber: 3, totalQuestions: 8, promptKey: 'turtle', timeLeftMs: 18000, durationMs: 30000, players: p7, playerProgress: prog(p7) })})`],
+    ['match-question-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'question', code: 'BCDF', seatsMax: 8, questionNumber: 4, totalQuestions: 8, promptKey: 'rainbow', timeLeftMs: 14000, durationMs: 30000, players: p8, playerProgress: prog(p8) })})`],
+    ['match-reveal-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'reveal', code: 'BCDF', seatsMax: 8, questionNumber: 4, totalQuestions: 8, promptKey: 'rainbow', timeLeftMs: 3200, durationMs: 4000, players: p8, playerProgress: prog(p8), roundPoints: pts(p8) })})`],
+    ['match-reveal-word-7', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'reveal', code: 'BCDF', seatsMax: 8, questionNumber: 5, totalQuestions: 8, promptKey: 'coconut', word: 'Niyok (Coconut)', timeLeftMs: 3200, durationMs: 4000, players: p7, playerProgress: prog(p7), roundPoints: pts(p7) })})`],
+    ['draw-ready-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'draw', stage: 'ready', code: 'BCDF', seatsMax: 8, turnNumber: 1, totalTurns: 8, drawerId: 'p1', timeLeftMs: 4200, durationMs: 5000, players: p8 })})`],
+    ['draw-watch-7', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'draw', stage: 'draw-watch', code: 'BCDF', seatsMax: 8, turnNumber: 2, totalTurns: 7, drawerId: 'p1', drawTimeLeftMs: 56000, drawDurationMs: 60000, players: p7, playerProgress: [] })})`],
+    ['draw-guess-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'draw', stage: 'draw-guess', code: 'BCDF', seatsMax: 8, turnNumber: 3, totalTurns: 8, drawerId: 'p1', drawTimeLeftMs: 36000, drawDurationMs: 60000, players: p8, playerProgress: prog(p8) })})`],
+    ['draw-reveal-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'draw', stage: 'reveal', code: 'BCDF', seatsMax: 8, turnNumber: 3, totalTurns: 8, drawerId: 'p1', promptKey: 'house', word: 'House', timeLeftMs: 5000, durationMs: 6000, players: p8, playerProgress: prog(p8), roundPoints: pts(p8) })})`],
+    ['draw-reveal-skipped-8', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'draw', stage: 'reveal', code: 'BCDF', seatsMax: 8, turnNumber: 4, totalTurns: 8, drawerId: 'p2', promptKey: 'butterfly', word: 'Butterfly', skipped: true, message: 'Skipped', timeLeftMs: 5000, durationMs: 6000, players: p8, playerProgress: [], roundPoints: [] })})`],
+    ['results-newcomers-qr', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'results', game: 'match', code: 'BCDF', seatsMax: 8, players: p7Newcomer, standings: p6.map((p, i) => ({ ...p, place: i + 1 })) })})`],
+    ['results-8-full', `window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'results', game: 'draw', code: 'BCDF', seatsMax: 8, endMessage: 'Great drawings everyone!', players: p8, standings: p8.map((p, i) => ({ ...p, place: i + 1 })) })})`],
+    ['end-modal', `document.getElementById('end-modal').hidden = false; document.getElementById('modal-keep-btn').focus()`],
+    ['reconnecting-banner', `document.getElementById('end-modal').hidden = true; document.getElementById('reconnect-banner').hidden = false; window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'playing', game: 'match', stage: 'question', code: 'BCDF', seatsMax: 8, questionNumber: 4, totalQuestions: 8, promptKey: 'dog', timeLeftMs: 15000, durationMs: 30000, players: p8, playerProgress: prog(p8) })})`],
+    ['closed', `document.getElementById('reconnect-banner').hidden = true; window.__r.setView(${JSON.stringify({ viewer: 'tv', status: 'closed' })})`],
+    ['ended-home', `window.__r.setTerminalMessage('Game over. Press Home on the remote.', '')`],
+  ]
+
+  for (const [name, script] of cases) {
+    await evalJs(script)
+    await delay(40)
+    const audit = await evalJs(`(() => {
+      const smallFonts = [];
+      const outOfBounds = [];
+      for (const el of document.querySelectorAll('#stage *')) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[hidden]')) continue;
+        if (el.classList.contains('modal-backdrop')) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        let hasText = false;
+        for (const n of el.childNodes) {
+          if (n.nodeType === 3 && n.textContent.trim().length > 0) { hasText = true; break; }
+        }
+        if (hasText && parseFloat(cs.fontSize) < 24) {
+          smallFonts.push({ cls: el.className, fontSize: parseFloat(cs.fontSize) });
+        }
+        if (el.tagName !== 'svg' && el.tagName !== 'path' && el.tagName !== 'SVG' && el.tagName !== 'PATH') {
+          if (rect.left < 95.5 || rect.right > 1824.5 || rect.top < 53.5 || rect.bottom > 1026.5) {
+            outOfBounds.push({ cls: el.className, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+          }
+        }
+      }
+      const root = document.getElementById('screen-root');
+      const overflow = root.scrollWidth > root.clientWidth + 1 || root.scrollHeight > root.clientHeight + 1;
+      return { smallFonts, outOfBounds, overflow };
+    })()`)
+    assert.deepEqual(audit.smallFonts, [], `${name}: text below 24 px: ${JSON.stringify(audit.smallFonts)}`)
+    assert.deepEqual(audit.outOfBounds, [], `${name}: outside 5% safe zone: ${JSON.stringify(audit.outOfBounds)}`)
+    assert.equal(audit.overflow, false, `${name}: screen-root overflow`)
+  }
+})
