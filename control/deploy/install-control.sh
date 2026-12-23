@@ -1,0 +1,826 @@
+#!/bin/bash
+# Installs the Hafa TV control service on one Mac and moves the TV service onto
+# its published photos. README.md beside this file is the runbook.
+#
+# How it stays safe:
+# - Root only works in folders that root alone can change. Anything inside the
+#   TV service's or the control service's own folders is done as that account.
+# - A new version is built beside the old one as FOLDER.new and swapped in by
+#   rename. The version to go back to waits as FOLDER.previous.
+# - The old photo folder is renamed away before a new version starts, so nothing
+#   hidden later can come back from it.
+# - "unfinished" marks a step that began replacing versions and hasn't ended.
+#   The next run then keeps the FOLDER.previous that's already saved.
+set -euo pipefail
+shopt -s nullglob
+umask 077
+warn() { printf '%s\n' "$*" >&2; }
+die() { warn "Stopped: $*"; EXPLAINED=1; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: sudo install-control.sh STEP [--dry-run]
+
+  account    create the control account and the shared group
+  folders    create the service's folders
+  code       install the control server from this release
+  private    start the control server with no network listener
+  verify     check accounts, folders and who can read what
+  stage      import the TV's photos into the control server
+  switch     move the TV service onto the published photos
+  network    open the control page on the home network
+  update     install this release over both services
+  rollback   go back to the versions before the last switch or update
+
+--dry-run prints every command that would change something and runs none.
+EOF
+}
+
+# --- Fixed places -----------------------------------------------------------
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ROOT=${HAFA_TEST_ROOT:-}
+if [ "$(id -u)" = 0 ]; then
+  [ -z "$ROOT" ] || die "HAFA_TEST_ROOT is for tests. A real run can't use it."
+else
+  [ -n "$ROOT" ] || die "Run this with sudo."
+  ROOT=$(cd "$ROOT" && pwd -P)
+  [ -x "$ROOT/fakes/launchctl" ] || die "HAFA_TEST_ROOT has no fake commands."
+  PATH=$ROOT/fakes:$PATH
+fi
+export PATH
+
+RELEASE=$(cd "$(dirname "$0")/../.." && pwd -P)
+cd / # The service accounts can't read the folder this was started from.
+
+TV_USER=agent
+CONTROL_USER=_hafacontrol
+GROUP=_hafashare
+
+INSTALL=$ROOT/private/var/db/hafa-control-install
+CONFIG=$INSTALL/config
+EXPECTED=$INSTALL/expected-hidden          # one file name per line, required
+ACCEPTED=$INSTALL/accepted-missing-hidden  # the same, optional
+STAGED=$INSTALL/staged                     # what 'stage' imported
+UNFINISHED=$INSTALL/unfinished
+
+CODE=$ROOT/usr/local/lib/hafa-control
+STATE="$ROOT/Library/Application Support/HafaControl"
+STAGING="$ROOT/Library/Application Support/HafaControl-staging"
+SHARED="$ROOT/Library/Application Support/HafaTVShared"
+PUBLISHED=$SHARED/published
+LOG=$ROOT/private/var/log/hafa-control.log
+NODE=$ROOT/opt/homebrew/bin/node
+CONTROL_JOB=com.shimizu.hafa-control
+CONTROL_PLIST=$ROOT/Library/LaunchDaemons/$CONTROL_JOB.plist
+
+TV_LIB=$ROOT/Users/agent/.local/lib/hafa-tv-home
+TV_STATE=$ROOT/Users/agent/.local/share/hafa-tv-home
+TV_JOB=com.shimizu.hafa-tv-home
+TV_PLIST=$ROOT/Library/LaunchDaemons/$TV_JOB.plist
+
+# --- Running things ---------------------------------------------------------
+
+DRY= DOING= EXPLAINED=
+run() {
+  if [ -n "$DRY" ]; then printf '+'; printf ' %q' "$@"; printf '\n'; return; fi
+  DOING=$*
+  "$@"
+}
+as() { # ACCOUNT COMMAND...
+  local account=$1; shift
+  if [ "$account" = root ]; then "$@"; else sudo -n -H -u "$account" -- "$@"; fi
+}
+tv() { as "$TV_USER" "$@"; }
+control() { as "$CONTROL_USER" "$@"; }
+
+wait_for() { # SECONDS PROBLEM COMMAND...
+  local left=$1 problem=$2; shift 2
+  if [ -n "$DRY" ]; then echo "+ wait up to $left s for: $*"; return; fi
+  until "$@"; do
+    [ "$left" -gt 0 ] || die "$problem"
+    left=$((left - 1))
+    sleep 1
+  done
+}
+
+TV_STOPPED=
+finish() {
+  local code=$?
+  trap - EXIT INT TERM HUP
+  set +e
+  [ "$code" = 0 ] || [ -n "$EXPLAINED" ] || warn "Stopped: '$STEP' failed (code $code). Last change it tried: ${DOING:-none}"
+  if [ "$code" != 0 ] && [ -n "$TV_STOPPED" ]; then
+    # Whatever was half done, the start command needs a version and a photo folder.
+    mend "$TV_USER" "$TV_LIB"
+    tv test -d "$SHOWN" || tv mkdir -m 700 "$SHOWN"
+    warn "THE TV SERVICE IS NOT RUNNING NORMALLY. Run 'rollback', or start it again:"
+    warn "  sudo $0 rollback"
+    if loaded "$TV_JOB"; then
+      warn "  sudo launchctl kickstart -k system/$TV_JOB"
+    else
+      warn "  sudo launchctl bootstrap system $TV_PLIST"
+    fi
+  fi
+  exit "$code"
+}
+
+# --- Who can change a path --------------------------------------------------
+
+# Reads "owner mode path" lines. Prints the links, and what anyone but root owns or can write to.
+not_roots() { awk '$1 != 0 || $2 ~ /^l/ || substr($2, 6, 1) == "w" || substr($2, 9, 1) == "w"'; }
+allow_acl() { awk '/^ [0-9]+: / { if ($0 ~ / allow /) print path $0; next } { path = $0 "\n" }'; }
+
+root_path() { # Root alone controls this path and every folder above it.
+  local path=$1 paths=() bad
+  while [ -n "$path" ] && [ "$path" != "$ROOT" ]; do
+    if [ -e "$path" ] || [ -L "$path" ]; then paths+=("$path"); else [ -n "$DRY" ] || die "$path is missing."; fi
+    path=${path%/*}
+  done
+  bad=$(stat -f '%u %Sp %N' "${paths[@]}" | not_roots)
+  [ -z "$bad" ] || die "Only root may own or change $1. Found: $bad"
+  bad=$(ls -lde "${paths[@]}" | allow_acl)
+  [ -z "$bad" ] || die "$1 has an access rule that allows access. Found: $bad"
+}
+
+root_tree() { # The same for everything inside a folder.
+  local bad
+  root_path "$1"
+  bad=$(find "$1" -exec stat -f '%u %Sp %N' {} + | not_roots)
+  [ -z "$bad" ] || die "Only root may own or change the files in $1. Found: $bad"
+  bad=$(find "$1" -exec ls -lde {} + | allow_acl)
+  [ -z "$bad" ] || die "Files in $1 have an access rule that allows access. Found: $bad"
+}
+
+root_file() { # Root-owned plain file, not a link or folder.
+  root_path "$1"
+  [ "$(stat -f '%HT' "$1")" = 'Regular File' ] || die "$1 must be a plain file."
+}
+
+folder() { # PATH OWNER GROUP MODE
+  root_path "${1%/*}"
+  [ ! -L "$1" ] || die "$1 is a link. It should be a folder."
+  [ -d "$1" ] || run mkdir "$1"
+  run chmod -N "$1" # Drops access rules inherited from the parent folder.
+  run chown "$2:$3" "$1"
+  run chmod "$4" "$1"
+}
+
+expect_folder() { # PATH OWNER GROUP MODE
+  local now
+  root_path "${1%/*}"
+  now=$(stat -f '%u %g %Lp %HT' "$1") || die "$1 is missing. Run 'folders'."
+  [ "$now" = "$2 $3 $4 Directory" ] || die "$1 is '$now'. It should be '$2 $3 $4 Directory'."
+}
+
+each_folder() { # Runs one of the two functions above for each folder. The server makes the rest itself.
+  "$1" "$STATE" "$CONTROL_UID" "$SHARED_GID" 700
+  "$1" "$SHARED" 0 0 755
+  "$1" "$PUBLISHED" "$CONTROL_UID" "$SHARED_GID" 750
+  "$1" "$SHARED/status" "$TV_UID" "$SHARED_GID" 750
+  "$1" "$SHARED/control-tls" "$TV_UID" "$SHARED_GID" 750
+}
+
+can() { as "$1" test "$2" "$3" || die "$1 should have access to $3 (test $2)."; }
+cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test $2)."; }
+
+# --- Settings ---------------------------------------------------------------
+
+CONTROL_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
+HAFA_CONTROL_IMMICH= HAFA_CONTROL_IMMICH_FROM=
+
+setting() { # NAME PATTERN
+  [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
+}
+
+load_config() {
+  local key value folder='/[A-Za-z0-9 ._-]+(/[A-Za-z0-9 ._-]+)*'
+  root_path "$CONFIG"
+  [ "$(stat -f '%Lp %HT' "$CONFIG")" = '600 Regular File' ] || die "$CONFIG must be a file with mode 0600."
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    case "$key" in
+      ''|'#'*) ;;
+      CONTROL_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
+      HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM) printf -v "$key" '%s' "$value" ;;
+      *) die "$CONFIG has an unknown setting: $key" ;;
+    esac
+  done < "$CONFIG"
+  setting CONTROL_HOST '[a-z][a-z0-9-]*(\.[a-z0-9-]+)+'
+  setting CONTROL_INTERFACE '[a-z]+[0-9]+'
+  setting CONTROL_UID '[2-4][0-9][0-9]'
+  setting SHARED_GID '[2-4][0-9][0-9]'
+  setting SHOWN_DIR "$folder"
+  setting HIDDEN_DIR "$folder"
+  [[ $SHOWN_DIR/$HIDDEN_DIR/ != */../* ]] || die "Photo folders can't contain '..'."
+  [ "$SHOWN_DIR" != "$HIDDEN_DIR" ] || die "SHOWN_DIR and HIDDEN_DIR are the same folder."
+  if [ -n "$HAFA_CONTROL_IMMICH$HAFA_CONTROL_IMMICH_FROM" ]; then
+    setting HAFA_CONTROL_IMMICH 'http://127\.0\.0\.1:[0-9]+'
+    setting HAFA_CONTROL_IMMICH_FROM '[0-9]{4}-[0-9]{2}-[0-9]{2}'
+  fi
+  SHOWN=$ROOT$SHOWN_DIR
+  HIDDEN=$ROOT$HIDDEN_DIR
+  ARCHIVE=$SHOWN-archive # Once this exists, the photos have been handed over for good.
+  TV_UID=$(attribute "/Users/$TV_USER" UniqueID)
+  [ -n "$TV_UID" ] || die "This Mac has no $TV_USER account."
+}
+
+# --- Account and group ------------------------------------------------------
+
+# One value from a directory record. dscl may put a dsAttrType prefix before the
+# name, and puts a value with spaces on the next line.
+attribute() { # RECORD NAME
+  { dscl . -read "$1" "$2" 2>/dev/null || true; } | awk -v name="$2:" '
+    { sub(/^dsAttrType[A-Za-z]*:/, "") }
+    /^ / { if (found) value = value $0; next }
+    { found = index($0, name) == 1 }
+    found { value = substr($0, length(name) + 1) }
+    END { sub(/^ +/, "", value); print value }'
+}
+
+record() { # could|make|has RECORD NAME VALUE...
+  local how=$1 path=$2 now; shift 2
+  while [ $# -gt 0 ]; do
+    now=$(attribute "$path" "$1")
+    if [ "$now" != "$2" ]; then
+      [ -z "$now" ] || die "$path already has $1 '$now', not '$2'. Sort that out by hand first."
+      [ "$how" != has ] || die "$path has no $1. Run 'account'."
+      [ "$how" != make ] || run dscl . -create "$path" "$1" "$2"
+    fi
+    shift 2
+  done
+}
+
+records() { # could: nothing is in the way. make: fill in what's unset. has: all of it is there.
+  record "$1" "/Groups/$GROUP" PrimaryGroupID "$SHARED_GID" Password '*' RealName 'Hafa TV shared files'
+  record "$1" "/Users/$CONTROL_USER" UniqueID "$CONTROL_UID" PrimaryGroupID "$SHARED_GID" Password '*' \
+    UserShell /usr/bin/false NFSHomeDirectory /var/empty IsHidden 1 RealName 'Hafa TV control'
+}
+
+members() {
+  local now
+  now=$(attribute "/Groups/$GROUP" GroupMembership | tr ' ' '\n' | sort | tr '\n' ' ')
+  [ "$now" = "$CONTROL_USER $TV_USER " ] || die "$GROUP should hold exactly $CONTROL_USER and $TV_USER. It holds: $now"
+}
+
+id_free() { # Users|Groups ATTRIBUTE ID OUR-NAME
+  local other
+  other=$(dscl . -list "/$1" "$2" | awk -v id="$3" -v ours="$4" '$NF == id && $1 != ours { print $1 }')
+  [ -z "$other" ] || die "$2 $3 already belongs to $other. Choose a free one."
+}
+
+step_account() {
+  local path
+  id_free Users UniqueID "$CONTROL_UID" "$CONTROL_USER"
+  id_free Groups PrimaryGroupID "$SHARED_GID" "$GROUP"
+  records could
+  for path in "/Groups/$GROUP" "/Users/$CONTROL_USER"; do
+    dscl . -read "$path" >/dev/null 2>&1 || run dscl . -create "$path"
+  done
+  records make
+  # Always add both. A membership check says yes through the primary group alone.
+  run dseditgroup -o edit -a "$TV_USER" -t user "$GROUP"
+  run dseditgroup -o edit -a "$CONTROL_USER" -t user "$GROUP"
+  run records has
+  run members
+}
+
+# --- Folders and access -----------------------------------------------------
+
+step_folders() {
+  records has
+  [ -d "${CODE%/*}" ] || folder "${CODE%/*}" 0 0 755
+  each_folder folder
+  root_path "${LOG%/*}"
+  [ ! -L "$LOG" ] || die "$LOG is a link."
+  [ -f "$LOG" ] || run touch "$LOG"
+  run chown "$CONTROL_UID:0" "$LOG"
+  run chmod 600 "$LOG"
+}
+
+ready() { # Everything 'account', 'folders' and 'code' set up is still as it should be.
+  local path
+  records has
+  members
+  each_folder expect_folder
+  root_tree "$CODE"
+  root_path "$TV_PLIST"
+  [ "$(stat -f '%u %Lp %HT' "$LOG")" = "$CONTROL_UID 600 Regular File" ] || die "$LOG is wrong. Run 'folders'."
+  can "$TV_USER" -r "$PUBLISHED"
+  can "$CONTROL_USER" -w "$PUBLISHED"
+  cannot "$TV_USER" -w "$PUBLISHED"
+  for path in "$SHARED/status" "$SHARED/control-tls"; do
+    can "$TV_USER" -w "$path"
+    can "$CONTROL_USER" -r "$path"
+    cannot "$CONTROL_USER" -w "$path"
+  done
+  for path in "$TV_LIB" "$TV_STATE" "$TV_STATE/Pairing.json"; do
+    cannot "$CONTROL_USER" -r "$path"
+    cannot "$CONTROL_USER" -x "$path"
+  done
+  for path in "$STATE" "$STATE/control.sqlite" "$LOG"; do
+    cannot "$TV_USER" -r "$path"
+    cannot "$TV_USER" -x "$path"
+  done
+}
+
+# --- Versions ---------------------------------------------------------------
+
+CODE_SAVED= TV_SAVED=
+begin() { # From here until the step ends, FOLDER.previous is the version running now.
+  if [ -e "$UNFINISHED" ]; then
+    [ ! -d "$CODE.previous" ] || CODE_SAVED=1
+    ! tv test -d "$TV_LIB.previous" || TV_SAVED=1
+    return
+  fi
+  drop root "$CODE.previous"
+  drop "$TV_USER" "$TV_LIB.previous"
+  run touch "$UNFINISHED"
+}
+
+drop() { # ACCOUNT FOLDER. Renamed first, so a half-deleted version never keeps its name.
+  run as "$1" rm -rf "$2.trash"
+  if as "$1" test -e "$2"; then
+    run as "$1" mv "$2" "$2.trash"
+    run as "$1" rm -rf "$2.trash"
+  fi
+}
+
+mend() { # ACCOUNT FOLDER. Undoes a swap that stopped between its two renames.
+  if as "$1" test -e "$2" || ! as "$1" test -d "$2.previous"; then return; fi
+  [ -z "$DRY" ] || die "$2 is half replaced. A real run repairs that first, so a dry run can't show the rest."
+  as "$1" mv "$2.previous" "$2"
+}
+
+swap_in() { # ACCOUNT FOLDER SAVED. Puts FOLDER.new in place.
+  if as "$1" test -e "$2"; then
+    if [ -n "$3" ]; then drop "$1" "$2"; else run as "$1" mv "$2" "$2.previous"; fi
+  fi
+  run as "$1" mv "$2.new" "$2"
+}
+
+copy_modules() { # ACCOUNT FROM TO. Every module a service could load, without tests and their fixtures.
+  local file files=()
+  for file in "$2"/*.mjs "$2"/*.cjs "$2"/*.html; do
+    case "$file" in
+      *.test.mjs|*.fixture.mjs) ;;
+      *) files+=("$file") ;;
+    esac
+  done
+  [ ${#files[@]} -gt 0 ] || die "$2 has no modules."
+  run as "$1" cp "${files[@]}" "$3/"
+}
+
+check_release() { # Root installs only from a folder that root alone can change.
+  local file
+  root_tree "$RELEASE"
+  for file in bin/hafa-tv-home bin/hafa-photo-convert control/cli.mjs control/public home.cjs; do
+    [ -e "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
+  done
+}
+
+build_code() {
+  run rm -rf "$CODE.new"
+  run mkdir "$CODE.new" "$CODE.new/control"
+  copy_modules root "$RELEASE" "$CODE.new"
+  copy_modules root "$RELEASE/control" "$CODE.new/control"
+  run cp -R "$RELEASE/control/public" "$CODE.new/control/"
+  run cp "$RELEASE/bin/hafa-photo-convert" "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE.new/"
+  run chown -R 0:0 "$CODE.new"
+  run chmod -R u=rwX,go=rX "$CODE.new"
+  run control "$NODE" --no-warnings -e "require('node:sqlite'); import(process.argv[1])" "$CODE.new/control/server.mjs"
+}
+
+step_code() {
+  records has
+  root_path "${CODE%/*}"
+  check_release
+  ! switched || die "Both services are in use. 'update' replaces them in the right order."
+  build_code
+  swap_in root "$CODE" replace
+}
+
+build_tv() { # The version in place, with this release's program and pages and the published photos.
+  local new=$TV_LIB.new
+  run tv rm -rf "$new"
+  run tv cp -Rp "$TV_LIB" "$new"
+  run tv rm -rf "$new/assets" "$new/hafa-tv-home"
+  run tv mkdir "$new/assets"
+  copy_modules "$TV_USER" "$RELEASE" "$new/assets"
+  run tv cp "$RELEASE/bin/hafa-tv-home" "$new/"
+  run tv "$NODE" -e "$PUBLISH_SETTINGS" "$new/config.json" "$PUBLISHED" "$CONTROL_USER" "$GROUP" "$SHARED/status"
+  run tv chmod -R go= "$new"
+  run tv "$new/hafa-tv-home" validate
+}
+# shellcheck disable=SC2016
+PUBLISH_SETTINGS='
+  const [file, publishedDir, publishedOwner, sharedGroup, statusDir] = process.argv.slice(1)
+  const settings = JSON.parse(fs.readFileSync(file, "utf8"))
+  Object.assign(settings, { publishedDir, publishedOwner, sharedGroup, statusDir })
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2) + "\n")'
+
+tv_setting() { # NAME [FOLDER]
+  # shellcheck disable=SC2016
+  tv "$NODE" -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[process.argv[2]] ?? ""' "${2:-$TV_LIB}/config.json" "$1"
+}
+
+switched() { [ -n "$(tv_setting publishedDir)" ]; }
+
+# --- Stopping and starting --------------------------------------------------
+
+loaded() { launchctl print "system/$1" >/dev/null 2>&1; }
+
+stopped() { # LABEL PROCESS LSOF-PORT...
+  local label=$1 found=0; shift
+  ! loaded "$label" || return 1
+  pgrep -f "$1" >/dev/null || found=$?
+  [ "$found" = 1 ] || return 1 # 1 means none. Anything else is a match or an error.
+  shift
+  [ -z "$(lsof -nP -t -sTCP:LISTEN "$@")" ]
+}
+
+stop_job() { # LABEL PROCESS LSOF-PORT...
+  # bootout can report an error while the job is still shutting down. Only the wait decides.
+  ! loaded "$1" || run launchctl bootout "system/$1" || true
+  wait_for 45 "$1 is still running after 45 seconds." stopped "$@"
+}
+
+stop_tv() {
+  local lib=${TV_LIB//./\\.}
+  if [ -z "$DRY" ]; then
+    warn "Stopping the TV service. Way back if it stops halfway:"
+    warn "  sudo $0 $STEP"
+    warn "  sudo $0 rollback"
+    warn "  sudo launchctl bootstrap system $TV_PLIST"
+    TV_STOPPED=1
+  fi
+  stop_job "$TV_JOB" "^$lib/hafa-tv-home run\$|$lib/assets/favorites-operator\\.mjs" -iTCP:8753 -iTCP:8754
+}
+
+tv_status() { tv "$TV_LIB/hafa-tv-home" status 2>/dev/null || true; }
+
+tv_listening() { [[ " $(tv_status) " == *' host=listening '* ]]; }
+
+start_tv() {
+  # A service that was killed can leave a status behind that still says it's listening.
+  run tv rm -f "$TV_STATE/Status.json"
+  run launchctl bootstrap system "$TV_PLIST"
+  wait_for 90 "The TV service started but hasn't said it's listening after 90 seconds. Check that the TV has power and network." \
+    tv_listening
+  TV_STOPPED=
+}
+
+tv_free() { # surely|probably. Only 'surely' refuses when the service can't tell.
+  local status app
+  loaded "$TV_JOB" || return 0
+  status=$(tv_status)
+  app=$(sed -n 's/.*app=\([A-Za-z]*\).*/\1/p' <<< "$status")
+  case "$app" in
+    off|launcher) return ;;
+    native|jellyfin|web|otherInput)
+      die "Someone may be watching (app=$app). Turn the TV off or go to Hafa TV, then run this again." ;;
+  esac
+  [ "$1" = probably ] || die "The TV service can't say whether the TV is free (app=${app:-none}). Nothing was changed."
+}
+
+stop_control() { stop_job "$CONTROL_JOB" "${CODE//./\\.}/control/cli\\.mjs serve" -iTCP:8755; }
+
+control_mode() { root_path "$CONTROL_PLIST"; if grep -q -- --private "$CONTROL_PLIST"; then echo private; else echo network; fi; }
+
+control_answers() { # private|network
+  local address
+  control env "HAFA_CONTROL_STATE=$STATE" "$NODE" "$CODE/control/cli.mjs" devices >/dev/null 2>&1 || return 1
+  [ "$1" = network ] || return 0
+  address=$(ipconfig getifaddr "$CONTROL_INTERFACE") || return 1
+  curl -fsS -o /dev/null --max-time 5 --resolve "$CONTROL_HOST:8755:$address" "https://$CONTROL_HOST:8755/" 2>/dev/null
+}
+
+write_plist() { # private|network
+  local new=$CONTROL_PLIST.new leave_out=()
+  [ "$1" = private ] || leave_out+=(-e '/--private/d')
+  [ -n "$HAFA_CONTROL_IMMICH" ] || leave_out+=(-e '/HAFA_CONTROL_IMMICH/d')
+  sed ${leave_out[@]+"${leave_out[@]}"} -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@STATE@|$STATE|" \
+    -e "s|@SHARED@|$SHARED|" -e "s|@NAME@|$CONTROL_HOST|" -e "s|@INTERFACE@|$CONTROL_INTERFACE|" \
+    -e "s|@TV_UID@|$TV_UID|" -e "s|@SHARED_GID@|$SHARED_GID|" -e "s|@LOG@|$LOG|" \
+    -e "s|@IMMICH@|$HAFA_CONTROL_IMMICH|" -e "s|@IMMICH_FROM@|$HAFA_CONTROL_IMMICH_FROM|" \
+    "$CODE/$CONTROL_JOB.plist.tmpl" > "$new"
+  ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
+  plutil -lint "$new" >/dev/null || die "The launchd file is not valid."
+  chown 0:0 "$new"
+  chmod 644 "$new"
+  mv "$new" "$CONTROL_PLIST"
+}
+
+start_control() { # private|network
+  root_path "${CONTROL_PLIST%/*}"
+  run control "$NODE" --no-warnings -e "require('node:sqlite'); import(process.argv[1])" "$CODE/control/server.mjs"
+  run write_plist "$1"
+  run launchctl bootstrap system "$CONTROL_PLIST"
+  wait_for 30 "The control server doesn't answer. See why: sudo tail -20 $LOG" control_answers "$1"
+}
+
+step_private() {
+  ready
+  stop_control
+  start_control private
+}
+
+step_network() {
+  ready
+  switched || die "The TV service still shows its old photo folder. Run 'switch' first."
+  control test -r "$SHARED/control-tls/identity.pem" || die "There's no control certificate yet. See the runbook."
+  stop_control
+  start_control network
+}
+
+# --- Photos -----------------------------------------------------------------
+
+photo_folders() {
+  local path
+  for path in "${1:-$SHOWN}" "$HIDDEN"; do
+    if ! tv test -d "$path" || tv test -L "$path"; then die "$path should be a folder."; fi
+  done
+}
+
+own_photo_folder() { # [FOLDER] The photo folder we empty has to be the one this version reads.
+  [ "$(tv_setting photosDir "${1:-}")" = "$SHOWN" ] || die "SHOWN_DIR isn't the photosDir in the TV service's config.json."
+}
+
+archived() { tv test -e "$ARCHIVE"; }
+shown_folder() { if archived; then echo "$ARCHIVE"; else echo "$SHOWN"; fi; }
+
+listing() { # ACCOUNT SHOWN HIDDEN. Prints side, SHA-256 and name for each photo.
+  # shellcheck disable=SC2016
+  as "$1" /bin/bash -c '
+    set -euo pipefail
+    for side in shown hidden; do
+      cd "$1"; shift
+      find . -type f ! -name ".*" -exec shasum -a 256 {} + | sed "s/^/$side /"
+    done' listing "$2" "$3" | LC_ALL=C sort
+}
+
+photos_unchanged() { [ -f "$STAGED" ] && listing "$TV_USER" "${1:-$SHOWN}" "$HIDDEN" | cmp -s - "$STAGED"; }
+
+copy_folder() { # FROM TO. The TV's account reads and the control account writes.
+  tv env COPYFILE_DISABLE=1 tar -C "$1" -cf - . | control tar -C "$2" -xf -
+}
+
+copy_list() { control tee "$2" < "$1" >/dev/null; } # FROM TO
+
+empty_staging() {
+  folder "$STAGING" "$CONTROL_UID" "$SHARED_GID" 700
+  run control find "$STAGING" -mindepth 1 -delete
+}
+
+clean_staging() {
+  [ -e "$STAGING" ] || return 0
+  empty_staging
+  run rmdir "$STAGING"
+}
+
+import_photos() { # Uses PHOTOS
+  local report args=(--shown "$STAGING/shown" --hidden "$STAGING/hidden" --expect-hidden "$STAGING/expected")
+  [ "$(listing "$CONTROL_USER" "$STAGING/shown" "$STAGING/hidden")" = "$PHOTOS" ] ||
+    die "The photos changed while they were being copied. Run 'stage' again."
+  [ ! -e "$ACCEPTED" ] || args+=(--accept-missing-hidden "$STAGING/accepted")
+  report=$(control env "HAFA_CONTROL_STATE=$STATE" "$NODE" --no-warnings "$CODE/control/cli.mjs" import "${args[@]}") ||
+    warn "The import reported a problem."
+  control "$NODE" -e "$CHECK_REPORT" "$(count shown)" "$(count hidden)" "$report" ||
+    die "The import isn't complete. Nothing changed on the TV."
+}
+count() { grep -c "^$1 " <<< "$PHOTOS" || true; }
+# shellcheck disable=SC2016
+CHECK_REPORT='
+  const [shown, hidden, text] = process.argv.slice(1)
+  if (!text) { console.error("The import gave no report."); process.exit(1) }
+  const report = JSON.parse(text)
+  let ok = report.shownBlocked === false
+  for (const name of report.missingHidden) console.error("Missing from the hidden folder: " + name)
+  for (const [side, files] of [["hidden", hidden], ["shown", shown]]) {
+    const { added, duplicate, failed } = report[side]
+    for (const { name, reason } of failed) console.error(`Failed, ${side}: ${name ?? ""} ${reason}`)
+    console.log(`${side}: ${files} in the folder, ${added} added, ${duplicate} already known`)
+    if (failed.length || added + duplicate !== Number(files)) ok = false
+  }
+  if (report.keptHidden.length) console.log(`${report.keptHidden.length} of the shown photos stay hidden`)
+  if (!ok) process.exit(1)'
+
+check_published() { # Uses PHOTOS
+  local bad want have
+  bad=$(control find "$PUBLISHED" -exec stat -f '%u %g %Lp %HT %N' {} + |
+    awk -v owner="$CONTROL_UID $SHARED_GID" '
+      index($0, owner " 750 Directory ") != 1 && index($0, owner " 640 Regular File ") != 1')
+  [ -z "$bad" ] || die "The published set has a wrong owner or mode: $bad"
+  want=$(awk '$1 == "hidden" { hidden[$2] } $1 == "shown" { shown[$2] }
+    END { for (photo in shown) if (!(photo in hidden)) n++; print (n > 150 ? 150 : n + 0) }' <<< "$PHOTOS")
+  # shellcheck disable=SC2016
+  have=$(control "$NODE" -p '
+    const [folder] = process.argv.slice(1)
+    const { photos } = JSON.parse(fs.readFileSync(folder + "/manifest.json", "utf8"))
+    photos.filter(id => fs.existsSync(`${folder}/photos/${id}.jpg`)).length === photos.length ? photos.length : "incomplete"
+  ' "$PUBLISHED")
+  [ "$have" = "$want" ] || die "The published set has $have photos. It should have $want. See 'The library no longer matches' in the runbook."
+  echo "Published photos: $have"
+}
+
+save_staged() { # Uses PHOTOS
+  printf '%s\n' "$PHOTOS" > "$STAGED.new"
+  mv "$STAGED.new" "$STAGED"
+}
+
+step_stage() {
+  local source=$SHOWN
+  ready
+  ! switched || die "The TV service already uses the published photos."
+  [ ! -e "$UNFINISHED" ] || die "Run 'rollback' before staging again."
+  if archived; then
+    tv test -d "$SHOWN" && ! tv test -L "$SHOWN" && [ -z "$(tv ls -A "$SHOWN")" ] || die "$ARCHIVE exists and $SHOWN isn't empty."
+    source=$ARCHIVE
+  fi
+  root_file "$EXPECTED"
+  if [ -e "$ACCEPTED" ] || [ -L "$ACCEPTED" ]; then root_file "$ACCEPTED"; fi
+  grep -q '[^[:space:]]' "$EXPECTED" || die "$EXPECTED must list the photos that have to stay hidden, one name per line."
+  photo_folders "$source"
+  own_photo_folder
+  control_answers private || die "The control server doesn't answer. Run 'private' first."
+  PHOTOS=$(listing "$TV_USER" "$source" "$HIDDEN")
+  empty_staging
+  run control mkdir "$STAGING/shown" "$STAGING/hidden"
+  run copy_folder "$source" "$STAGING/shown"
+  run copy_folder "$HIDDEN" "$STAGING/hidden"
+  run copy_list "$EXPECTED" "$STAGING/expected"
+  [ ! -e "$ACCEPTED" ] || run copy_list "$ACCEPTED" "$STAGING/accepted"
+  run import_photos
+  run check_published
+  run save_staged
+  clean_staging
+}
+
+empty_photos() { # Leaves an empty photo folder, with whatever it held set aside.
+  local aside=$ARCHIVE
+  if tv test -d "$SHOWN" && ! tv test -L "$SHOWN" && [ -z "$(tv ls -A "$SHOWN")" ]; then return; fi
+  if tv test -e "$SHOWN" || tv test -L "$SHOWN"; then
+    ! archived || aside=$ARCHIVE-$(date +%Y%m%d-%H%M%S)
+    run tv mv "$SHOWN" "$aside"
+  fi
+  run tv mkdir -m 700 "$SHOWN"
+}
+
+# --- Replacing versions -----------------------------------------------------
+
+step_switch() {
+  local mode
+  root_path "${CODE%/*}"
+  mend root "$CODE"
+  mend "$TV_USER" "$TV_LIB"
+  ready
+  check_release
+  mode=$(control_mode)
+  if switched && [ ! -e "$UNFINISHED" ]; then
+    loaded "$TV_JOB" && tv_listening || die "The TV service was already switched but isn't listening. Run 'rollback'."
+    echo "The TV service was already switched. Use 'update' for a new release."
+    return
+  fi
+  [ -f "$STAGED" ] || die "Run 'stage' first. If $ARCHIVE exists, see 'Photos changed after stage' in the runbook."
+  own_photo_folder
+  photo_folders "$(shown_folder)"
+  if archived; then
+    photos_unchanged "$ARCHIVE" || die "The archived photos don't match 'stage'. Run 'rollback', then see 'Photos changed after stage' in the runbook."
+  else
+    photos_unchanged || die "The photos changed since 'stage'. Run 'stage' again."
+  fi
+  control_answers "$mode" || die "The control server doesn't answer. Run 'private' first."
+  tv_free "$(certainty)"
+  clean_staging
+  build_tv
+  begin
+  stop_tv
+  archived || photos_unchanged || die "The photos changed while the TV service was stopping. Run 'rollback', then see 'Photos changed after stage' in the runbook."
+  empty_photos
+  [ -n "$DRY" ] || photos_unchanged "$(shown_folder)" || die "The archived photos don't match 'stage'. Run 'rollback', then see 'Photos changed after stage' in the runbook."
+  swap_in "$TV_USER" "$TV_LIB" "$TV_SAVED"
+  start_tv
+  run rm "$UNFINISHED"
+  check_tv
+}
+
+certainty() { if [ -e "$UNFINISHED" ]; then echo probably; else echo surely; fi; }
+check_tv() {
+  [ -z "$DRY" ] || return 0
+  if switched; then echo "At the TV, press Home on the remote and check that Hafa TV opens with photos."
+  else echo "At the TV, press Home on the remote and check that Hafa TV opens with no photos."; fi
+}
+
+sig() { # ACCOUNT DIR FIND-ARGS...
+  # shellcheck disable=SC2016
+  as "$1" /bin/bash -c 'set -euo pipefail; cd "$1"; shift; find . ${1+"$@"} -type f -exec shasum -a 256 {} + | LC_ALL=C sort' sig "${@:2}"
+}
+
+same_release() { # Each listing is its own assignment, so one that fails counts as different.
+  local m=(-maxdepth 1 \( -name '*.mjs' -o -name '*.cjs' -o -name '*.html' \) ! -name '.*' ! -name '*.test.mjs' ! -name '*.fixture.mjs')
+  local want have
+  tv cmp -s "$RELEASE/bin/hafa-tv-home" "$TV_LIB/hafa-tv-home" && tv test -x "$TV_LIB/hafa-tv-home" &&
+    cmp -s "$RELEASE/bin/hafa-photo-convert" "$CODE/hafa-photo-convert" && control test -x "$CODE/hafa-photo-convert" &&
+    cmp -s "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE/$CONTROL_JOB.plist.tmpl" &&
+    want=$(sig root "$RELEASE" "${m[@]}") &&
+    have=$(sig "$TV_USER" "$TV_LIB/assets") && [ "$have" = "$want" ] &&
+    have=$(sig root "$CODE" -maxdepth 1 ! -name hafa-photo-convert ! -name "$CONTROL_JOB.plist.tmpl") && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE/control" "${m[@]}") &&
+    have=$(sig root "$CODE/control" -maxdepth 1) && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE/control/public") &&
+    have=$(sig root "$CODE/control/public") && [ "$have" = "$want" ]
+}
+
+step_update() {
+  local mode
+  root_path "${CODE%/*}"
+  mend root "$CODE"
+  mend "$TV_USER" "$TV_LIB"
+  ready
+  check_release
+  mode=$(control_mode)
+  switched || die "Run 'switch' before the first update."
+  own_photo_folder
+  if [ ! -e "$UNFINISHED" ] && same_release; then
+    loaded "$TV_JOB" && tv_listening && control_answers "$mode" || die "Both services already have this release, but one isn't answering. Run 'rollback'."
+    echo "Both services already run this release. Nothing changed."
+    return
+  fi
+  tv_free "$(certainty)"
+  build_tv
+  build_code
+  begin
+  # The TV service goes first. An older one blinks when the server publishes something new to it.
+  stop_tv
+  empty_photos
+  swap_in "$TV_USER" "$TV_LIB" "$TV_SAVED"
+  start_tv
+  stop_control
+  swap_in root "$CODE" "$CODE_SAVED"
+  start_control "$mode"
+  run rm "$UNFINISHED"
+  check_tv
+}
+
+step_rollback() {
+  local restore_tv= restore_code= interrupted= mode
+  root_path "$TV_PLIST"
+  root_path "${CODE%/*}"
+  mend root "$CODE"
+  mend "$TV_USER" "$TV_LIB"
+  ! tv test -d "$TV_LIB.previous" || restore_tv=1
+  [ ! -d "$CODE.previous" ] || restore_code=1
+  [ ! -e "$UNFINISHED" ] || interrupted=1
+  if [ -z "$restore_tv$interrupted" ]; then
+    echo "No version has been replaced, so there's nothing to go back to."
+    return
+  fi
+  own_photo_folder "$TV_LIB${restore_tv:+.previous}"
+  tv_free probably
+  run touch "$UNFINISHED"
+  if [ -n "$restore_tv" ]; then
+    run tv rm -rf "$TV_LIB.new"
+    run tv cp -Rp "$TV_LIB.previous" "$TV_LIB.new"
+  fi
+  # The TV comes back first. Its home screen matters more than a moment of blinking photos.
+  stop_tv
+  # If these photos aren't the ones 'stage' imported, 'switch' has to ask for a new 'stage'.
+  photos_unchanged "$(shown_folder)" || run rm -f "$STAGED"
+  empty_photos
+  [ -z "$restore_tv" ] || swap_in "$TV_USER" "$TV_LIB" saved
+  start_tv
+  if [ -n "$restore_code$interrupted" ]; then
+    mode=$(control_mode)
+    if [ -n "$restore_code" ]; then
+      run rm -rf "$CODE.new"
+      run cp -Rp "$CODE.previous" "$CODE.new"
+    fi
+    stop_control
+    [ -z "$restore_code" ] || swap_in root "$CODE" saved
+    start_control "$mode"
+  fi
+  run rm "$UNFINISHED"
+  check_tv
+}
+
+# --- Command line -----------------------------------------------------------
+
+STEP=${1:-}
+case "$STEP" in
+  account|folders|code|private|verify|stage|switch|network|update|rollback) ;;
+  *) usage; exit 2 ;;
+esac
+case "${2:-}" in
+  '') ;;
+  --dry-run) DRY=1 ;;
+  *) usage; exit 2 ;;
+esac
+[ $# -le 2 ] || { usage; exit 2; }
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+for tool in awk cmp curl dscl dseditgroup find ipconfig launchctl lsof pgrep plutil shasum stat sudo tar; do
+  command -v "$tool" >/dev/null || die "$tool isn't on this Mac."
+done
+load_config
+if [ "$STEP" = verify ]; then ready; else "step_$STEP"; fi
+if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi
