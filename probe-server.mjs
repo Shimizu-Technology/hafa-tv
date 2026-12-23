@@ -127,7 +127,7 @@ h1{margin:0 0 1.2vh 0;font-size:2.4vw;color:#9ff3dc}
       </div>
       <div>
         <div id="caps">Checking browser features…</div>
-        <div id="keys">Keys received: (press Left, Right, Up, Down, OK, Back)</div>
+        <div id="keys">Keys received: (press Left, Right, Up, Down, OK — save Back for last)</div>
         <div id="stats">Waiting for strokes…</div>
       </div>
     </div>
@@ -621,7 +621,10 @@ export function createProbeServer({
   if (mode !== 'handoff' && mode !== 'launch') throw Error('Invalid probe mode')
 
   const tls = (readTLS ?? homeTLS)(env)
-  const phoneToken = mode === 'handoff' ? randomBytes(16).toString('hex') : null
+  const suppliedToken = env?.PROBE_PHONE_TOKEN
+  const validSuppliedToken = typeof suppliedToken === 'string' && /^[0-9a-f]{32}$/.test(suppliedToken)
+    ? suppliedToken : null
+  const phoneToken = mode === 'handoff' ? (validSuppliedToken ?? randomBytes(16).toString('hex')) : null
   const phoneSession = mode === 'handoff' ? randomBytes(16).toString('hex') : null
   let boundPhonePeer = null
   let transportMode = 'sse'
@@ -977,6 +980,7 @@ async function main() {
   }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
+  process.once('SIGHUP', shutdown)
   process.stdin.once('end', shutdown)
   process.stdin.once('close', shutdown)
 

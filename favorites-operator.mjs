@@ -64,10 +64,10 @@ export function favoritesOperator({ env, input, output, unattended = false,
   createLauncher = (tls, handler) => createServer(tls, handler), now, schedule, cancel, limit = 1600,
   handshakeTimeoutMs = 5000, readTLS }) {
   const startup = new AbortController()
-  const duplex = createDuplexPipe({ input, output })
+  const hasProbeUrl = unattended && typeof env.PROBE_URL === 'string' && env.PROBE_URL.length > 0
+  const duplex = createDuplexPipe({ input, output, allowProbeHandoff: hasProbeUrl })
   const rawOperatorIn = duplex.operator.input, operatorOut = duplex.operator.output
   let armProbeHandoff = null
-  const hasProbeUrl = unattended && typeof env.PROBE_URL === 'string' && env.PROBE_URL.length > 0
   let operatorIn = rawOperatorIn
   if (hasProbeUrl) {
     operatorIn = new PassThrough()
