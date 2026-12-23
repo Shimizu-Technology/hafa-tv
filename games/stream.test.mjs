@@ -425,3 +425,36 @@ test('room closes after every player has been away for 60 s using the injected c
   assert.deepEqual(f.closedReasons, ['all-away'])
   assert.equal(screen.res.events().filter(e => e.event === 'state').at(-1).data.status, 'closed')
 })
+
+test('phone stream cut off for backpressure counts as disconnected and becomes away; unused exports removed', () => {
+  const f = makeFixture()
+  assert.equal(f.hub.getRoomMeta, undefined)
+  assert.equal(f.hub.playerStreamCount, undefined)
+  assert.equal(f.hub.nextTimerAt, undefined)
+
+  const code = f.room.getState().code
+  const tokA = hashToken('player-a')
+  const tokB = hashToken('player-b')
+  f.hub.join(tokA, code, 'avatar-01')
+  f.hub.join(tokB, code, 'avatar-02')
+
+  const sA = makeMockStream()
+  const sB = makeMockStream()
+  const openA = f.hub.openPlayerStream(tokA, sA.req, sA.res)
+  const openB = f.hub.openPlayerStream(tokB, sB.req, sB.res)
+
+  // Simulate player B falling > 256 KiB behind on its SSE socket when the game starts
+  sB.res.socket.writableLength = STREAM_HIGH_WATER_BYTES + 1
+  f.hub.playerCommand(tokA, openA.connectionId, {
+    type: 'start-game', game: 'match', packId: 'kids', stage: f.room.getState().stageNumber,
+  })
+
+  assert.equal(sB.res.destroyed, true, 'lagging phone stream destroyed')
+  assert.equal(f.room.getState().players[1].connected, false, 'cut-off phone immediately counts as disconnected')
+
+  // 10 s later, player B is marked away (while player A stays active via here)
+  f.advance(5_000)
+  f.hub.here(tokA, openA.connectionId)
+  f.advance(5_000)
+  assert.equal(f.room.getState().players[1].away, true, 'cut-off phone becomes away after 10 s')
+})

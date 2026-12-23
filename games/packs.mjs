@@ -32,6 +32,7 @@ const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`)
 const ALLOWED_NAME_RE = /^[\p{L}\p{M}\p{Nd} '\-.]+$/u
 const HAS_LETTER_OR_DIGIT_RE = /[\p{L}\p{Nd}]/u
 const STARTS_WITH_MARK_RE = /^\p{M}/u
+const TOO_MANY_MARKS_RE = /\p{M}{3,}/u
 const FORBIDDEN_NAME_RE = /[\p{C}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u
 
 export function randomIndex(max, random) {
@@ -83,6 +84,9 @@ export function validateName(value) {
   if (trimmed.length === 0) return { ok: false, code: 'invalid-name' }
   if ([...trimmed].length > MAX_NAME_LENGTH) return { ok: false, code: 'invalid-name' }
   if (STARTS_WITH_MARK_RE.test(trimmed)) return { ok: false, code: 'invalid-name' }
+  if (TOO_MANY_MARKS_RE.test(trimmed) || TOO_MANY_MARKS_RE.test(trimmed.normalize('NFD'))) {
+    return { ok: false, code: 'invalid-name' }
+  }
   if (!ALLOWED_NAME_RE.test(trimmed) || !HAS_LETTER_OR_DIGIT_RE.test(trimmed)) {
     return { ok: false, code: 'invalid-name' }
   }

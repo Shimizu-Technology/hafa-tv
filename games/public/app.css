@@ -151,7 +151,11 @@ input {
   width: 100%;
   display: flex;
   flex-direction: column;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
+}
+
+.name-editor-slot {
+  margin-top: 10px;
 }
 
 body.playing-locked .phone-root {
@@ -443,8 +447,8 @@ body.playing-locked .phone-root {
 /* Kids' path big button (Lobby & Results) */
 .kids-hero-btn {
   width: 100%;
-  min-height: 112px;
-  padding: 16px 22px;
+  min-height: 104px;
+  padding: 14px 18px;
   border-radius: 26px;
   background: linear-gradient(160deg, #b8fae7 0%, #7eecc9 100%);
   color: var(--ink-dark);
@@ -453,8 +457,23 @@ body.playing-locked .phone-root {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 20px;
+  gap: 14px;
   transition: transform 0.12s ease;
+}
+
+.kids-hero-label {
+  font-size: 21px;
+  font-weight: 900;
+  line-height: 1.15;
+  color: var(--ink-dark);
+  text-align: left;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kids-hero-btn-replay .kids-hero-label {
+  flex: 0 0 auto;
+  font-size: 23px;
 }
 
 .kids-hero-btn:active:not(:disabled) {
@@ -462,10 +481,10 @@ body.playing-locked .phone-root {
 }
 
 .kids-hero-art {
-  width: 82px;
-  height: 82px;
-  padding: 8px;
-  border-radius: 20px;
+  width: 74px;
+  height: 74px;
+  padding: 7px;
+  border-radius: 18px;
   background: var(--card);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
   display: flex;
@@ -482,8 +501,8 @@ body.playing-locked .phone-root {
 }
 
 .kids-hero-play {
-  width: 66px;
-  height: 66px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   background: var(--ink-dark);
   color: var(--accent);
@@ -494,8 +513,8 @@ body.playing-locked .phone-root {
 }
 
 .kids-hero-play svg {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   display: block;
 }
 

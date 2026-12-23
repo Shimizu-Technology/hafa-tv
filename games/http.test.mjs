@@ -299,3 +299,36 @@ test('body limit (4 KiB), command allowlist, rate limits (5/s cmds, 10/min room 
     method: 'POST', peer: '192.0.2.60', cookie: hostSess.cookie, body: { code, avatar: 'avatar-01' },
   })).status, 429)
 })
+
+test('reconnecting joined phone renews its cookie on /api/stream and /api/session, never on refused stream', async () => {
+  const f = makeFixture()
+  const code = f.room.getState().code
+
+  const sess = await f.call('/api/session', { method: 'POST' })
+  assert.equal(sess.status, 200)
+  assert.ok(sess.cookie)
+
+  // Unjoined phone refused on /api/stream must NOT receive Set-Cookie
+  const refusedStream = await f.call('/api/stream', { cookie: sess.cookie })
+  assert.equal(refusedStream.status, 409)
+  assert.equal(refusedStream.headers['set-cookie'], undefined)
+
+  // Join and open stream -> cookie life is renewed via Set-Cookie with same token and fresh Max-Age
+  assert.equal((await f.call('/api/join', { method: 'POST', cookie: sess.cookie, body: { code, avatar: 'avatar-01' } })).status, 200)
+  const s1 = await f.call('/api/stream', { cookie: sess.cookie })
+  assert.equal(s1.status, 200)
+  assert.ok(String(s1.headers['set-cookie'] || '').startsWith(`${sess.cookie};`))
+  assert.match(String(s1.headers['set-cookie'] || ''), /Max-Age=14400/)
+
+  // Reconnect stream -> renews cookie again
+  const s2 = await f.call('/api/stream', { cookie: sess.cookie })
+  assert.equal(s2.status, 200)
+  assert.ok(String(s2.headers['set-cookie'] || '').startsWith(`${sess.cookie};`))
+  assert.match(String(s2.headers['set-cookie'] || ''), /Max-Age=14400/)
+
+  // Session probe for joined phone also renews cookie
+  const sess2 = await f.call('/api/session', { method: 'POST', cookie: sess.cookie })
+  assert.equal(sess2.status, 200)
+  assert.ok(String(sess2.headers['set-cookie'] || '').startsWith(`${sess.cookie};`))
+  assert.match(String(sess2.headers['set-cookie'] || ''), /Max-Age=14400/)
+})

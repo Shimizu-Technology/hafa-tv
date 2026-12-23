@@ -62,6 +62,8 @@ test('name validation enforces NFC 12-char limit, Chamorro chars, and rejects at
     '...',                       // punctuation only
     '---',                       // punctuation only
     '\u0301abc',                 // leading combining mark
+    'a\u0301\u0302\u0303',       // 3 combining marks in a row (zalgo)
+    'e\u0300\u0301\u0302',       // 3 stacked marks after base letter
     'Line1\nLine2',              // newline control char
     'Tab\tName',                 // tab
     'NBSP\u00A0Name',            // non-breaking space
@@ -73,6 +75,10 @@ test('name validation enforces NFC 12-char limit, Chamorro chars, and rejects at
     assert.equal(res.ok, false, `Expected invalid name to fail: ${JSON.stringify(bad).slice(0, 40)}`)
     assert.equal(res.code, 'invalid-name')
   }
+
+  // Up to 2 combining marks in a row remain allowed (for example accented letters)
+  assert.equal(validateName('a\u0301\u0302').ok, true)
+  assert.equal(validateName('ệ').ok, true)
 })
 
 test('pack validation checks minimum entries, unique keys, words, symmetric avoid, and >=3 wrong choices', () => {

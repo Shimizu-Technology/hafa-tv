@@ -376,7 +376,9 @@ export function createGuestHandler({
       if (path === '/api/stream') {
         checkNoBody(req)
         if (!cookie.hash) throw new HttpError(401, 'cookie-required')
-        const opened = hub.openPlayerStream(cookie.hash, req, res)
+        const opened = hub.openPlayerStream(cookie.hash, req, res, {
+          onOpen: () => setGameCookie(res, cookie.token, { cookieName, secure: cookieSecure }),
+        })
         if (!opened.ok) {
           sendRoomResult(res, opened)
           return { isStream: false }
@@ -396,12 +398,25 @@ export function createGuestHandler({
       if (path === '/api/session') {
         assertOnlyKeys(data, EMPTY_KEYS)
         let tokenHash = cookie.hash
-        if (!tokenHash) {
+        const isNewCookie = !tokenHash
+        if (isNewCookie) {
           const raw = nextToken()
           setGameCookie(res, raw, { cookieName, secure: cookieSecure })
           tokenHash = hashToken(raw)
         }
-        writeJson(res, 200, hub.sessionView(tokenHash))
+        const view = hub.sessionView(tokenHash)
+        if (
+          !isNewCookie &&
+          cookie.token &&
+          view &&
+          view.open !== false &&
+          view.status !== 'unjoined' &&
+          view.status !== 'closed' &&
+          view.status !== 'removed'
+        ) {
+          setGameCookie(res, cookie.token, { cookieName, secure: cookieSecure })
+        }
+        writeJson(res, 200, view)
         return { isStream: false }
       }
 

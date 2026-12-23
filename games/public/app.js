@@ -23,6 +23,7 @@
     full: 'This game is full. 8 can play.',
     wrongCode: "That code isn't right. Check the TV.",
     avatarTaken: 'Someone just took that one. Pick another.',
+    rateLimited: 'Wait a moment, then try again.',
     pageFull: 'The page is full. Clear it to keep drawing.',
     removed: "You're out of this game.",
     closed: 'Game over. Scan the TV to play again.',
@@ -87,14 +88,10 @@
     if (!trimmed) return null
     try {
       const parsed = JSON.parse(trimmed)
-      if (typeof parsed === 'string' && parsed.trim()) return parsed.trim()
-      if (parsed && typeof parsed === 'object') {
-        const candidate = parsed.connection || parsed.connectionId || parsed.id
-        if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+      if (parsed && typeof parsed === 'object' && typeof parsed.connection === 'string' && parsed.connection.trim()) {
+        return parsed.connection.trim()
       }
-    } catch {
-      return trimmed
-    }
+    } catch {}
     return null
   }
 
@@ -1183,6 +1180,11 @@
       enterTerminal('closed')
       return
     }
+    if (res.status === 429 || err === 'slow-down') {
+      state.banner = { text: MESSAGES.rateLimited, isError: true }
+      render()
+      return
+    }
     if (res.status === 404 || err === 'wrong-code') {
       state.roomInfo = null
       state.banner = { text: MESSAGES.wrongCode, isError: true }
@@ -1208,6 +1210,11 @@
       return
     }
     const err = errorCode(res)
+    if (res.status === 429 || err === 'slow-down') {
+      state.banner = { text: MESSAGES.rateLimited, isError: true }
+      render()
+      return
+    }
     if (res.status === 409 && err === 'avatar-taken') {
       state.banner = { text: MESSAGES.avatarTaken, isError: false }
       if (state.roomInfo && res.data && Array.isArray(res.data.takenAvatars)) {
@@ -1382,6 +1389,9 @@
       if (res && res.ok) {
         state.nameOpen = false
         state.nameDraft = null
+        syncNameEditor(state.view)
+      } else if (res && (res.status === 429 || errorCode(res) === 'slow-down')) {
+        state.nameError = MESSAGES.rateLimited
         syncNameEditor(state.view)
       } else if (res && res.status === 400) {
         state.nameError = 'Use up to 12 letters or numbers.'
@@ -1608,6 +1618,8 @@
       const artWrap = el('span', 'kids-hero-art')
       artWrap.appendChild(makeArtImg('dog', ''))
       heroBtn.appendChild(artWrap)
+
+      heroBtn.appendChild(el('span', 'kids-hero-label', 'Play Picture Match-Up'))
 
       const playIcon = el('span', 'kids-hero-play')
       playIcon.appendChild(makePlayTriangleSvg())
@@ -2035,13 +2047,14 @@
         replayPackId = kidsPack && kidsPack.id
       }
 
-      const replayBtn = el('button', 'kids-hero-btn')
+      const replayBtn = el('button', 'kids-hero-btn kids-hero-btn-replay')
       replayBtn.type = 'button'
       replayBtn.disabled = !view.canStartMatch || !replayPackId
       replayBtn.setAttribute('aria-label', 'Play again')
       const iconWrap = el('span', 'kids-hero-play')
       iconWrap.appendChild(makeReplayArrowSvg())
       replayBtn.appendChild(iconWrap)
+      replayBtn.appendChild(el('span', 'kids-hero-label', 'Play again'))
       replayBtn.addEventListener('click', () => {
         if (!replayPackId) return
         const stage = state.view ? state.view.stageNumber : view.stageNumber

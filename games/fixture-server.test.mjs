@@ -322,12 +322,20 @@ test('reconnect timing, not-connected vs replaced classification, hashchange rul
   assert.equal(App.shouldRestartOnHashChange({ terminal: null, view: { status: 'playing' } }, 'BCDF'), false)
   assert.equal(App.shouldRestartOnHashChange({ terminal: 'closed', view: null }, 'AB'), false)
 
-  // Item 6: party feel copy and results newcomers on big screen
-  assert.equal(Screen.partyInviteCopy({ seatsMax: 8, players: [{ id: 'p1' }, { id: 'p2' }] }), 'Scan to join the next round')
+  // Item 6 & 13: party feel copy ("Scan to play" on lobby, "Scan to join the next round" after) and results newcomers
+  assert.equal(Screen.partyInviteCopy({ status: 'lobby', seatsMax: 8, players: [{ id: 'p1' }] }), 'Scan to play')
+  assert.equal(Screen.partyInviteCopy({ status: 'results', seatsMax: 8, players: [{ id: 'p1' }, { id: 'p2' }] }), 'Scan to join the next round')
   assert.equal(
-    Screen.partyInviteCopy({ seatsMax: 8, players: Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}` })) }),
+    Screen.partyInviteCopy({ status: 'lobby', seatsMax: 8, players: Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}` })) }),
     '8 of 8 playing. Take turns!',
   )
+
+  // Item 10 & 11: rate limit copy and strict parseConnectionEvent format
+  assert.equal(App.MESSAGES.rateLimited, 'Wait a moment, then try again.')
+  assert.equal(App.parseConnectionEvent('{"connection":"c123"}'), 'c123')
+  assert.equal(App.parseConnectionEvent('c123'), null)
+  assert.equal(App.parseConnectionEvent('{"connectionId":"c123"}'), null)
+  assert.equal(App.parseConnectionEvent('{"id":"c123"}'), null)
   assert.deepEqual(
     JSON.parse(JSON.stringify(Screen.resultsNewcomers({
       standings: [{ id: 'p1', avatar: 'avatar-01', score: 10 }],
@@ -854,12 +862,24 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await tv.goto(`${games.partyOrigin}/`)
   await tv.waitScreen('lobby')
   const code1 = games.hub.getRoom().getState().code
-  assert.match(await tv.evalJs(`document.body.textContent`), /Scan to join the next round/)
+  // Item 13: TV lobby says "Scan to play" once (not in both places, not "Scan to join the next round")
+  const lobbyText = await tv.evalJs(`document.getElementById('screen-root').textContent`)
+  assert.equal((lobbyText.match(/Scan to play/g) || []).length, 1, 'Scan to play appears exactly once on TV lobby')
+  assert.doesNotMatch(lobbyText, /Scan to join the next round/)
 
   await p1.goto(`${games.origin}/#${code1}`)
   await p1.waitScreen('avatar-pick')
   await p1.evalJs(`document.querySelector('.avatar-tile').click()`)
   await p1.waitScreen('lobby')
+
+  // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under "More games"
+  assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play Picture Match-Up/)
+  const lobbyButtonGap = await p1.evalJs(`(() => {
+    const more = document.querySelector('.screen-dynamic .secondary-stack').getBoundingClientRect()
+    const name = document.querySelector('.name-editor-slot').getBoundingClientRect()
+    return name.top - more.bottom
+  })()`)
+  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected "Add a name" right under "More games", got gap ${lobbyButtonGap}px`)
 
   // Item 4a: Phone 1 opens Name input, focuses, types, puts caret at index 2 while Phone 2 joins!
   await p1.evalJs(`(() => {
@@ -979,6 +999,9 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.waitScreen('results', 5000)
   assert.equal(games.hub.getRoom().getState().players[1].score, p2ScoreBeforeLock, 'Phone 2 kept its score')
 
+  // Item 12: Results replay button says "Play again"
+  assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play again/)
+
   // Item 3 + Item 6: a guest whose first /api/session failed still gets a cookie on code submit,
   // and joining during results lists them under standings as "Joined for the next round".
   const p3 = await openPage({ width: 390, height: 844, mobile: true })
@@ -1023,6 +1046,19 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   fastForwardAlive(5050) // ready -> draw-watch
   await tv.waitScreen('draw-watch')
   await p1.waitScreen('draw-drawer-canvas')
+
+  // Item 10: corner QR (including caption) must never overlap any player row on Draw screen at 1280x720
+  const drawQrOverlap = await tv.evalJs(`(() => {
+    const qr = document.getElementById('corner-qr').getBoundingClientRect()
+    const rows = Array.from(document.querySelectorAll('.draw-players-grid, .draw-player-row, .draw-sidebar-top'))
+    for (const el of rows) {
+      const r = el.getBoundingClientRect()
+      const hit = !(r.right <= qr.left || r.left >= qr.right || r.bottom <= qr.top || r.top >= qr.bottom)
+      if (hit) return { hit: true, qr, r, text: el.textContent }
+    }
+    return { hit: false }
+  })()`)
+  assert.equal(drawQrOverlap.hit, false, `Corner QR overlapped draw sidebar: ${JSON.stringify(drawQrOverlap)}`)
 
   // Phone 1 draws a stroke on canvas -> arrives on TV!
   await p1.evalJs(`(async () => {
@@ -1133,6 +1169,23 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.waitScreen('closed')
   await p2.evalJs(`document.querySelector('.btn-primary').click()`)
   await p2.waitScreen('code-entry')
+
+  // Item 10: hitting rate limit (10/min on /api/room) shows "Wait a moment, then try again."
+  for (let i = 0; i < 11; i++) {
+    await p2.evalJs(`(() => {
+      const input = document.querySelector('.code-input')
+      if (!input) return
+      input.value = 'ZZZZ'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.form.requestSubmit()
+    })()`)
+    await delay(50)
+  }
+  await waitFor(
+    async () => /Wait a moment, then try again\./.test(await p2.evalJs(`document.body.textContent`)),
+    'rate limit shows Wait a moment, then try again.',
+    5000,
+  )
 
   assert.deepEqual(pageExceptions, [], `Unexpected page exceptions: ${pageExceptions.join('; ')}`)
 })

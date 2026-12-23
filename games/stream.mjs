@@ -155,7 +155,18 @@ export function createRoomHub({
   function writePlayerEvent(tokenHash, stream, event, data) {
     const chunk = formatSSE(event, data)
     return writeToStream(stream, chunk, () => {
+      const wasActive = playerStreams.get(tokenHash) === stream
       detachPlayerStream(tokenHash, stream)
+      if (wasActive && room && room.getState().status !== 'closed') {
+        const dropTime = Math.max(room.getState().lastNow, now())
+        const disc = room.dispatch(
+          { type: 'disconnect', tokenHash, connectionId: stream.connectionId },
+          dropTime,
+          random,
+        )
+        publish(disc, dropTime)
+        schedule()
+      }
     })
   }
 
@@ -228,6 +239,7 @@ export function createRoomHub({
 
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
       if (tokenHash === skipPlayerTokenHash) continue
+      if (stream.closed || playerStreams.get(tokenHash) !== stream) continue
       const playerView = room
         ? room.view({ role: 'player', tokenHash }, time)
         : { viewer: 'player', status: 'closed', reason: state.closeReason }
@@ -496,7 +508,7 @@ export function createRoomHub({
     return result
   }
 
-  function openPlayerStream(tokenHash, req, res) {
+  function openPlayerStream(tokenHash, req, res, { onOpen = null } = {}) {
     const time = now()
     processOverdue(time)
     if (!room || room.getState().status === 'closed') {
@@ -525,6 +537,7 @@ export function createRoomHub({
       endStreamSafely(previous, false)
     }
 
+    onOpen?.()
     prepareSSEResponse(req, res)
     const stream = {
       res,
@@ -715,7 +728,6 @@ export function createRoomHub({
 
   return {
     getRoom: () => room,
-    getRoomMeta: () => roomMeta,
     setRoom,
     sessionView,
     dispatch,
@@ -726,9 +738,7 @@ export function createRoomHub({
     playerCommand,
     closeRoom,
     tick,
-    nextTimerAt,
     destroy,
-    playerStreamCount: () => playerStreams.size,
     hasScreenStream: () => screenStream !== null,
   }
 }

@@ -100,6 +100,9 @@
       var max = (view && typeof view.seatsMax === 'number') ? view.seatsMax : 8
       return max + ' of ' + max + ' playing. Take turns!'
     }
+    if (view && view.status === 'lobby') {
+      return 'Scan to play'
+    }
     return 'Scan to join the next round'
   }
 
@@ -615,7 +618,7 @@
     var layout = el('div', full ? 'lobby-layout is-full' : 'lobby-layout')
 
     if (!full) {
-      layout.appendChild(buildQrPanel('Scan to join the next round'))
+      layout.appendChild(buildQrPanel('Scan to play'))
     }
 
     var roster = el('section', 'lobby-roster')
