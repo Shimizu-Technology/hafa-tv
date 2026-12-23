@@ -105,6 +105,7 @@
   var immediatePulse = false
   var streamKey = null
   var stream = null
+  var streamSilenceTimer = null
   var streamReconnectTimer = null
   var streamReconnectAttempt = 0
   var watchdogTimer = null
@@ -154,6 +155,10 @@
   })
 
   function closeStream() {
+    if (streamSilenceTimer) {
+      clearTimeout(streamSilenceTimer)
+      streamSilenceTimer = null
+    }
     if (streamReconnectTimer) {
       clearTimeout(streamReconnectTimer)
       streamReconnectTimer = null
@@ -162,7 +167,18 @@
       try { stream.close() } catch (_) {}
       stream = null
     }
-    setReconnecting(false)
+  }
+
+  function resetStreamSilenceWatchdog() {
+    if (streamSilenceTimer) {
+      clearTimeout(streamSilenceTimer)
+      streamSilenceTimer = null
+    }
+    if (ended || closing || !active || !streamKey) return
+    streamSilenceTimer = setTimeout(function () {
+      streamSilenceTimer = null
+      handleStreamDrop()
+    }, SILENCE_TIMEOUT_MS)
   }
 
   function enterEnded() {
@@ -192,6 +208,7 @@
     }
     closeEndModal()
     closeStream()
+    setReconnecting(false)
     renderer.setTerminalMessage(GAME_OVER_HOME_TEXT, '')
   }
 
@@ -201,6 +218,7 @@
     streamKey = null
     closeEndModal()
     closeStream()
+    setReconnecting(false)
     var current = renderer.getView()
     if (!current || current.status !== 'closed') {
       renderer.setView({ viewer: 'tv', status: 'closed' })
@@ -280,9 +298,17 @@
     }, wait)
   }
 
+  function handleStreamDrop() {
+    if (ended || closing || !active || !streamKey) return
+    closeStream()
+    setReconnecting(true)
+    scheduleStreamReconnect()
+  }
+
   function openStream(key) {
     if (ended || closing || !key || typeof EventSource === 'undefined') return
     closeStream()
+    resetStreamSilenceWatchdog()
     var es = new EventSource('/stream/' + key)
     stream = es
 
@@ -290,6 +316,7 @@
       if (stream !== es) return
       streamReconnectAttempt = 0
       setReconnecting(false)
+      resetStreamSilenceWatchdog()
     }
 
     es.addEventListener('room', function (ev) {
@@ -339,8 +366,7 @@
 
     es.onerror = function () {
       if (stream !== es || ended || closing) return
-      closeStream()
-      scheduleStreamReconnect()
+      handleStreamDrop()
     }
   }
 

@@ -1180,6 +1180,229 @@ test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js dra
   assert.equal(Tv.beatIntervalMs(true, true), 500)
 })
 
+test('tv.js retries failed signed requests with exact same bytes after 500 ms, ends immediately on 404, and reopens silent stream after 9 s', async () => {
+  const tvJs = readFileSync(join(MODULE_DIR, 'screen/tv.js'), 'utf8')
+
+  function bootTvDom({ fetchImpl }) {
+    let clock = 0
+    let timerId = 0
+    const timers = new Map()
+    const eventSources = []
+    let terminal = null
+    let lastView = null
+
+    const els = new Map([
+      ['stage', { getAttribute: k => (k === 'data-mode' ? 'tv' : null) }],
+      ['screen-root', {}],
+      ['header-context', {}],
+      ['round-pill', { hidden: true }],
+      ['reconnect-banner', { hidden: true }],
+      ['corner-qr', { hidden: true }],
+      ['corner-qr-canvas', {}],
+      ['corner-qr-code', {}],
+      ['end-modal', { hidden: true }],
+      ['modal-keep-btn', { addEventListener() {}, focus() {} }],
+      ['modal-end-btn', { addEventListener() {}, focus() {} }],
+    ])
+
+    class FakeEventSource {
+      constructor(url) {
+        this.url = url
+        this.closed = false
+        this.listeners = new Map()
+        this.onerror = null
+        eventSources.push(this)
+      }
+      addEventListener(type, fn) {
+        const list = this.listeners.get(type) ?? []
+        list.push(fn)
+        this.listeners.set(type, list)
+      }
+      emit(type, data) {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn({ data: typeof data === 'string' ? data : JSON.stringify(data) })
+        }
+      }
+      close() {
+        this.closed = true
+      }
+    }
+
+    const ctx = {
+      console, Date, Math, Number, Array, Object, JSON, RegExp, Error, Uint8Array, TextEncoder,
+      btoa: s => Buffer.from(s, 'latin1').toString('base64'),
+      location: { origin: 'https://games.example.test:8757' },
+      isSecureContext: true,
+      crypto: {
+        subtle: {
+          generateKey: async () => ({
+            privateKey: { extractable: false },
+            publicKey: {},
+          }),
+          exportKey: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+          sign: async (_alg, _key, data) => new Uint8Array([data.length & 255, 7, 8, 9]).buffer,
+        },
+      },
+      fetch: fetchImpl,
+      EventSource: FakeEventSource,
+      document: {
+        hidden: false,
+        getElementById: id => els.get(id) ?? null,
+        addEventListener() {},
+      },
+      addEventListener() {},
+      setTimeout: (fn, ms) => {
+        const id = ++timerId
+        timers.set(id, { at: clock + Math.max(0, ms || 0), fn })
+        return id
+      },
+      clearTimeout: id => {
+        timers.delete(id)
+      },
+      HafaGameScreen: {
+        reconnectDelay: n => [1000, 2000, 4000][Math.min(n, 2)],
+        createScreenRenderer: () => ({
+          render() {},
+          setRoomInfo() {},
+          setView(v) { lastView = v },
+          getView() { return lastView },
+          setTerminalMessage(title, sub) { terminal = { title, sub } },
+          applyDrawingSnapshot() {},
+          applyDrawingBatch() {},
+          applyDrawingClear() {},
+        }),
+      },
+    }
+    ctx.window = ctx
+    vm.runInNewContext(tvJs, ctx)
+
+    async function flushMicrotasks() {
+      for (let i = 0; i < 40; i++) await Promise.resolve()
+    }
+
+    async function advance(ms) {
+      const target = clock + ms
+      while (true) {
+        let nextId = null
+        let nextAt = Infinity
+        for (const [id, entry] of timers) {
+          if (entry.at <= target && entry.at < nextAt) {
+            nextAt = entry.at
+            nextId = id
+          }
+        }
+        if (nextId === null) break
+        const entry = timers.get(nextId)
+        timers.delete(nextId)
+        clock = entry.at
+        entry.fn()
+        await flushMicrotasks()
+      }
+      clock = target
+      await flushMicrotasks()
+    }
+
+    return {
+      els,
+      eventSources,
+      advance,
+      flushMicrotasks,
+      getTerminal: () => terminal,
+    }
+  }
+
+  // A. Network failures retry exact same signed bytes every 500 ms and recover; silent SSE stream closes at 9 s, shows Reconnecting..., and reopens!
+  {
+    const streamKey = '0123456789abcdef0123456789abcdef'
+    const requests = []
+    let failNextEventCount = 0
+    let challengeSeq = 0
+    const env = bootTvDom({
+      fetchImpl: async (path, init) => {
+        requests.push({ path, body: init.body })
+        if (path === '/begin') {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ id: 's1', challenge: 'c0' }) }
+        }
+        if (failNextEventCount > 0) {
+          failNextEventCount -= 1
+          throw new Error('ECONNRESET')
+        }
+        challengeSeq += 1
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            state: 'active',
+            challenge: `c${challengeSeq}`,
+            stream: streamKey,
+          }),
+        }
+      },
+    })
+    await env.flushMicrotasks()
+    assert.equal(env.eventSources.length, 1)
+    assert.equal(env.eventSources[0].url, `/stream/${streamKey}`)
+
+    // Make the next 2 /event attempts fail with network errors -> retries exact same raw body after 500 ms and recovers!
+    failNextEventCount = 2
+    const countBefore = requests.length
+    await env.advance(2_000) // triggers pulse -> fails #1
+    assert.equal(requests.length, countBefore + 1)
+    const failedBody = requests.at(-1).body
+    assert.equal(env.getTerminal(), null, 'single network failure must not end game')
+
+    await env.advance(500) // retry #1 -> fails #2 with EXACT same bytes
+    assert.equal(requests.length, countBefore + 2)
+    assert.equal(requests.at(-1).body, failedBody)
+    assert.equal(env.getTerminal(), null)
+
+    await env.advance(500) // retry #2 -> succeeds with EXACT same bytes!
+    assert.equal(requests.length, countBefore + 3)
+    assert.equal(requests.at(-1).body, failedBody)
+    assert.equal(env.getTerminal(), null)
+
+    // Meanwhile, keep the SSE stream completely silent while /event beats succeed.
+    // At 9 s from opening the stream, stream #0 must be closed, Reconnecting... shown, and stream #1 opened 1 s later!
+    env.eventSources[0].emit('beat', {})
+    assert.equal(env.els.get('reconnect-banner').hidden, true)
+    await env.advance(8_900)
+    assert.equal(env.eventSources[0].closed, false)
+    assert.equal(env.els.get('reconnect-banner').hidden, true)
+
+    await env.advance(100) // 9.0 s silent on stream -> closed + Reconnecting... visible!
+    assert.equal(env.eventSources[0].closed, true)
+    assert.equal(env.els.get('reconnect-banner').hidden, false)
+    assert.equal(env.eventSources.length, 1)
+
+    await env.advance(1_000) // 1 s backoff -> reopens stream #1!
+    assert.equal(env.eventSources.length, 2)
+    assert.equal(env.eventSources[1].url, `/stream/${streamKey}`)
+    // Receiving state on reopened stream hides Reconnecting...
+    env.eventSources[1].emit('state', { viewer: 'tv', status: 'lobby', code: 'BCDF', players: [] })
+    assert.equal(env.els.get('reconnect-banner').hidden, true)
+    assert.equal(env.getTerminal(), null)
+  }
+
+  // B. HTTP 404 on /event ends the game immediately (does not retry for 9 s).
+  {
+    let eventCalls = 0
+    const env = bootTvDom({
+      fetchImpl: async path => {
+        if (path === '/begin') {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ id: 's2', challenge: 'c0' }) }
+        }
+        eventCalls += 1
+        return { ok: false, status: 404, text: async () => '' }
+      },
+    })
+    await env.flushMicrotasks()
+    assert.equal(eventCalls, 1)
+    assert.equal(env.getTerminal()?.title, 'Game over. Press Home on the remote.')
+    await env.advance(2_000)
+    assert.equal(eventCalls, 1, '404 must stop immediately without retrying')
+  }
+})
+
 test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then lobby, handles Back -> End game -> 500 ms beats -> gone -> Game over', { timeout: 30_000 }, async t => {
   const chrome = findHeadlessChrome()
   if (!chrome) {
