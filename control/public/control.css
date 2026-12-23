@@ -257,6 +257,7 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
   border-radius: 2px; background: var(--line);
 }
 .album-detail, .album-picker { margin-top: 20px; gap: 14px; }
+body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 .album-detail-bar, .album-picker-bar { align-items: center; }
 .album-detail-title { overflow-wrap: anywhere; }
 .album-thumb-frame { position: relative; border-radius: 12px; overflow: hidden; background: var(--wash); }
@@ -266,7 +267,7 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
   color: var(--muted); font-size: .85rem; padding: 8px; text-align: center;
 }
 .album-pick-summary { min-height: 1.5em; }
-.album-pick-tile { border: 2px solid transparent; overflow: hidden; }
+.album-pick-tile { border: 2px solid transparent; overflow: hidden; scroll-margin-bottom: 120px; }
 .album-pick-tile[aria-pressed="true"] { border-color: var(--accent); }
 .album-pick-check {
   position: absolute; top: 8px; right: 8px; width: 26px; height: 26px; border-radius: 999px;
@@ -278,6 +279,29 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .album-pick-tile[aria-pressed="true"] .album-pick-check::after {
   content: ''; position: absolute; left: 7px; top: 3px; width: 6px; height: 12px;
   border: solid var(--on-accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
+}
+.album-picker-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 12px clamp(16px, 4vw, 44px) calc(12px + env(safe-area-inset-bottom, 0px));
+  margin-inline: calc(-1 * clamp(16px, 4vw, 44px));
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -4px 16px #10201818;
+}
+.album-picker-footer .album-pick-summary {
+  color: var(--ink);
+  font-weight: 600;
+  min-height: 0;
+}
+.album-picker-footer .actions {
+  margin-left: auto;
 }
 .photo-full-albums { margin-top: 12px; max-width: 680px; }
 

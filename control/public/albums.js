@@ -5,7 +5,7 @@ const ALBUM_PAGE_SIZE = 60
 const ALBUM_ID_RE = /^[0-9a-f]{32}$/
 const ALBUM_VISIBLE_NAME = /[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u
 const ALBUM_FORBIDDEN_NAME = /[\p{Cc}\p{Bidi_Control}]/u
-const ALBUM_UNCONFIRMED = 'Couldn’t reach Hafa TV, so this may not have been saved. Check what’s shown here, then try again.'
+const ALBUM_UNCONFIRMED = 'Couldn’t confirm whether this was saved. Check what’s shown here, then try again.'
 
 function albumValidName(raw) {
   const name = typeof raw === 'string' ? raw.trim() : ''
@@ -38,14 +38,6 @@ function albumErrorText(error, fallback) {
 function albumCountText(count) {
   if (count === 0) return 'No photos'
   return count === 1 ? '1 photo' : count + ' photos'
-}
-
-function albumFormatNames(names) {
-  if (!names.length) return ''
-  if (names.length === 1) return names[0]
-  if (names.length === 2) return names[0] + ' and ' + names[1]
-  if (names.length === 3) return names[0] + ', ' + names[1] + ' and ' + names[2]
-  return names[0] + ', ' + names[1] + ' and ' + (names.length - 2) + ' more albums'
 }
 
 function albumSetsEqual(a, b) {
@@ -84,11 +76,13 @@ function albumBuildBatches(toAdd, toRemove) {
 
 export function albumsScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, onRoleChange, onAccessLost, openModal, closeModal
+  viewer, onRoleChange, onAccessLost, openModal, closeModal, setDialogBusy,
+  formatAlbumNames, confirmEmptyTv
 }) {
   const draftPrefix = 'owner:' + viewer.id + ':albums:'
   const choiceDraftKey = draftPrefix + 'choice'
   const createDraftKey = draftPrefix + 'create'
+  const scrollDraftKey = draftPrefix + 'scroll'
   const renameDraftKey = id => draftPrefix + 'rename:' + id
   const pickDraftKey = id => draftPrefix + 'pick:' + id
 
@@ -98,7 +92,8 @@ export function albumsScreen({
       if (!parsed || (parsed.mode !== 'all' && parsed.mode !== 'albums') || !Array.isArray(parsed.albums)) return null
       return {
         mode: parsed.mode,
-        albums: [...new Set(parsed.albums.filter(id => typeof id === 'string' && ALBUM_ID_RE.test(id)))]
+        albums: [...new Set(parsed.albums.filter(id => typeof id === 'string' && ALBUM_ID_RE.test(id)))],
+        baseVersion: Number.isInteger(parsed.baseVersion) ? parsed.baseVersion : null
       }
     } catch { return null }
   }
@@ -127,6 +122,20 @@ export function albumsScreen({
     }
   }
 
+  function getPickDraft(albumId) {
+    if (!albumId) return { add: new Set(), remove: new Set() }
+    if (!view.pickDrafts.has(albumId)) {
+      view.pickDrafts.set(albumId, loadPickDraft(albumId))
+    }
+    return view.pickDrafts.get(albumId)
+  }
+
+  function clearPickDraft(albumId) {
+    if (!albumId) return
+    view.pickDrafts.delete(albumId)
+    saveDraft(pickDraftKey(albumId), null)
+  }
+
   const initialRoute = albumParseHash()
   const view = {
     active: true,
@@ -140,26 +149,35 @@ export function albumsScreen({
     offline: false,
     timer: null,
     choiceDraft: loadChoiceDraft(),
+    lostChoice: null,
     busyChoice: false,
     choiceError: '',
-    choiceStatus: '',
+    choiceJustSaved: false,
     listError: '',
+    overviewScroll: Number(readDraft(scrollDraftKey)) || 0,
+    restoreOverviewScroll: false,
+    lastOpenedAlbumId: null,
+    removedNeighborId: null,
     // Active subview driven by hash.
     albumId: initialRoute.albumId,
     picking: initialRoute.picking,
     detailLimit: ALBUM_PAGE_SIZE,
-    detailError: '',
+    detailErrors: new Map(),
     busyDetailPhoto: new Set(),
-    // Picker state.
+    // Per-album picker state.
     pickFilter: 'all',
     pickLimit: ALBUM_PAGE_SIZE,
-    pickDraft: initialRoute.albumId && initialRoute.picking ? loadPickDraft(initialRoute.albumId) : null,
-    busyPick: false,
-    pickError: ''
+    pickDrafts: new Map(),
+    pickBusy: new Set(),
+    pickErrors: new Map()
+  }
+  if (initialRoute.albumId && initialRoute.picking) {
+    getPickDraft(initialRoute.albumId)
   }
 
   const heading = node('h1', 'Albums')
   const refreshButton = button('Refresh', () => void refresh('manual'))
+  refreshButton.dataset.control = 'albums-refresh'
   const header = node('div', '', 'heading')
   header.append(heading, refreshButton)
 
@@ -187,16 +205,25 @@ export function albumsScreen({
 
   const applyChoiceBtn = button('Apply', () => void applyChoice(applyChoiceBtn), 'primary')
   applyChoiceBtn.dataset.control = 'choice-apply'
+  const keepDraftBtn = button('Keep my draft', () => {
+    if (!view.choiceDraft || !view.choice) return
+    persistChoiceDraft({ ...view.choiceDraft, baseVersion: view.choice.version })
+    view.choiceError = ''
+    renderChoice()
+  })
+  keepDraftBtn.dataset.control = 'choice-keep-draft'
+  keepDraftBtn.hidden = true
   const resetChoiceBtn = button('Reset', () => {
     persistChoiceDraft(null)
+    view.lostChoice = null
     view.choiceError = ''
-    view.choiceStatus = ''
+    view.choiceJustSaved = false
     renderChoice()
   })
   resetChoiceBtn.dataset.control = 'choice-reset'
   resetChoiceBtn.hidden = true
   const choiceActions = node('div', '', 'actions album-choice-actions')
-  choiceActions.append(applyChoiceBtn, resetChoiceBtn)
+  choiceActions.append(applyChoiceBtn, keepDraftBtn, resetChoiceBtn)
 
   const choiceFeedback = node('p', '', 'album-choice-feedback details')
   choiceFeedback.setAttribute('role', 'status')
@@ -205,6 +232,9 @@ export function albumsScreen({
   choiceTickWrap.setAttribute('role', 'group')
   choiceTickWrap.setAttribute('aria-label', 'Albums to show on the TV')
   choiceTickWrap.hidden = true
+  const choiceTickList = node('div', '', 'album-tick-list')
+  const choiceTickRows = new Map()
+  const choiceTickEmpty = node('p', 'Create an album below to choose what plays on the TV.', 'details')
 
   const choicePanel = panel(
     node('h2', 'What the TV shows'),
@@ -234,12 +264,67 @@ export function albumsScreen({
   const detailWrap = node('section', '', 'stack album-detail')
   detailWrap.hidden = true
 
-  // --- Photo picker container ---
+  // --- Photo picker container (persistent shell + sticky bottom bar) ---
   const pickerWrap = node('section', '', 'stack album-picker')
   pickerWrap.hidden = true
+  const pickerTitle = node('h2', '', 'album-detail-title')
+  const pickerTopBar = node('div', '', 'heading album-picker-bar')
+  pickerTopBar.append(pickerTitle)
+  const pickerErr = node('p', '', 'inline-error')
+  pickerErr.role = 'status'
+  pickerErr.hidden = true
+  const pickerFilters = node('div', '', 'actions photo-tabs album-pick-filters')
+  pickerFilters.setAttribute('role', 'group')
+  pickerFilters.setAttribute('aria-label', 'Filter library photos')
+  const pickerFilterButtons = new Map()
+  for (const [key, label] of [['all', 'All'], ['shown', 'Shown'], ['hidden', 'Hidden'], ['selected', 'Selected']]) {
+    const tab = button(label, () => {
+      if (view.pickFilter === key) return
+      view.pickFilter = key
+      view.pickLimit = ALBUM_PAGE_SIZE
+      renderPicker()
+    })
+    tab.dataset.control = 'pick-filter:' + key
+    pickerFilterButtons.set(key, tab)
+    pickerFilters.append(tab)
+  }
+  const pickerBody = node('div', '', 'stack album-pick-body')
+  const pickerTileMap = new Map()
+  const pickerSummary = node('p', '', 'details album-pick-summary')
+  pickerSummary.setAttribute('role', 'status')
+  const pickerCancelBtn = button('Cancel', () => closePicker({ discard: true }))
+  pickerCancelBtn.dataset.control = 'pick-cancel'
+  const pickerSaveBtn = button('Save changes', () => void savePickerChanges(pickerSaveBtn), 'primary')
+  pickerSaveBtn.dataset.control = 'pick-save'
+  const pickerFooterActions = node('div', '', 'actions')
+  pickerFooterActions.append(pickerCancelBtn, pickerSaveBtn)
+  const pickerFooter = node('div', '', 'album-picker-footer')
+  pickerFooter.append(pickerSummary, pickerFooterActions)
+  pickerWrap.append(pickerTopBar, pickerErr, pickerFilters, pickerBody, pickerFooter)
+
+  function isElementVisible(element) {
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (cur.hidden) return false
+    }
+    return true
+  }
+
+  function findControlIn(root, key) {
+    if (!root || !key) return null
+    return Array.from(root.querySelectorAll('[data-control]'))
+      .find(el => el.dataset.control === key && isElementVisible(el)) ?? null
+  }
 
   function allLibraryPhotos() {
     return [...view.shown, ...view.hidden]
+  }
+
+  function playingPhotos() {
+    return view.shown.filter(photo => photo.plays === true)
+  }
+
+  function albumHasPlayingPhoto(albumId) {
+    return view.shown.some(photo => photo.plays === true && Array.isArray(photo.albums) && photo.albums.includes(albumId))
   }
 
   function albumPhotosFor(albumId) {
@@ -254,6 +339,33 @@ export function albumsScreen({
     return view.albums.filter(album => album.onTv).map(album => album.id)
   }
 
+  function serverChoiceSummary() {
+    if (!view.choice) return ''
+    if (view.choice.mode === 'all') return 'All photos'
+    const names = view.albums.filter(a => a.onTv).map(a => a.name)
+    return names.length ? formatAlbumNames(names) : 'no albums'
+  }
+
+  function liveChoiceText({ justSaved = false } = {}) {
+    if (!view.choice) return ''
+    const playing = playingPhotos().length
+    if (view.choice.mode === 'all') {
+      if (playing > 0) return justSaved ? 'Now showing all photos.' : 'Showing all shown photos.'
+      return 'No photos are playing. The TV is showing the plain background.'
+    }
+    const chosenNames = view.albums.filter(a => a.onTv).map(a => a.name)
+    if (playing > 0 && chosenNames.length) {
+      return (justSaved ? 'Now showing ' : 'Showing ') + formatAlbumNames(chosenNames) + '.'
+    }
+    return 'No photos are playing. The TV is showing the plain background.'
+  }
+
+  function serverMatchesChoice(mode, albums) {
+    if (!view.choice || view.choice.mode !== mode) return false
+    if (mode === 'all') return true
+    return albumSetsEqual(albums, serverSelectedIds())
+  }
+
   function effectiveChoice() {
     if (view.choiceDraft) return view.choiceDraft
     return { mode: view.choice?.mode ?? 'all', albums: serverSelectedIds() }
@@ -266,12 +378,22 @@ export function albumsScreen({
     return albumSetsEqual(draft.albums, serverSelectedIds())
   }
 
+  function isChoiceDraftStale() {
+    return Boolean(
+      view.choiceDraft &&
+      view.choice &&
+      !draftMatchesServer(view.choiceDraft) &&
+      view.choiceDraft.baseVersion !== view.choice.version
+    )
+  }
+
   function selectMode(mode) {
     if (!view.choice) return
     view.choiceError = ''
-    view.choiceStatus = ''
+    view.choiceJustSaved = false
+    view.lostChoice = null
     const baseAlbums = view.choiceDraft ? view.choiceDraft.albums : serverSelectedIds()
-    const next = { mode, albums: [...baseAlbums] }
+    const next = { mode, albums: [...baseAlbums], baseVersion: view.choice.version }
     if (!view.busyChoice && draftMatchesServer(next)) persistChoiceDraft(null)
     else persistChoiceDraft(next)
     renderChoice()
@@ -280,18 +402,42 @@ export function albumsScreen({
   function toggleChoiceAlbum(albumId) {
     if (!view.choice) return
     view.choiceError = ''
-    view.choiceStatus = ''
+    view.choiceJustSaved = false
+    view.lostChoice = null
     const current = effectiveChoice()
     const set = new Set(current.albums)
     if (set.has(albumId)) set.delete(albumId)
     else set.add(albumId)
-    const next = { mode: 'albums', albums: [...set] }
+    const next = { mode: 'albums', albums: [...set], baseVersion: view.choice.version }
     if (!view.busyChoice && draftMatchesServer(next)) persistChoiceDraft(null)
     else persistChoiceDraft(next)
     renderChoice()
   }
 
-  function applyServerAlbums(data, { fromSave = false } = {}) {
+  function prunePickDraft(albumId) {
+    const draft = view.pickDrafts.get(albumId)
+    if (!draft) return false
+    const byId = new Map(allLibraryPhotos().map(p => [p.id, p]))
+    let changed = false
+    for (const id of [...draft.add]) {
+      const photo = byId.get(id)
+      if (!photo || (Array.isArray(photo.albums) && photo.albums.includes(albumId))) {
+        draft.add.delete(id)
+        changed = true
+      }
+    }
+    for (const id of [...draft.remove]) {
+      const photo = byId.get(id)
+      if (!photo || !(Array.isArray(photo.albums) && photo.albums.includes(albumId))) {
+        draft.remove.delete(id)
+        changed = true
+      }
+    }
+    if (changed) persistPickDraft(albumId, draft)
+    return changed
+  }
+
+  function applyServerAlbums(data, { fromSave = false, acceptDraftVersion = false } = {}) {
     if (fromSave) {
       view.sequence += 1
       view.refreshing = false
@@ -301,18 +447,30 @@ export function albumsScreen({
     view.choice = data.choice
     view.albums = data.albums
     if (previousVersion !== undefined && previousVersion !== data.choice.version && !fromSave) {
-      view.choiceStatus = ''
+      view.choiceJustSaved = false
+    }
+    if (view.lostChoice && serverMatchesChoice(view.lostChoice.mode, view.lostChoice.albums)) {
+      const lost = view.lostChoice
+      view.lostChoice = null
+      view.choiceError = ''
+      if (view.choiceDraft && draftMatchesServer(view.choiceDraft)) persistChoiceDraft(null)
+      if (lost) view.choiceJustSaved = true
     }
     if (view.choiceDraft) {
       const validIds = new Set(view.albums.map(album => album.id))
       const pruned = view.choiceDraft.albums.filter(id => validIds.has(id))
-      const nextDraft = { mode: view.choiceDraft.mode, albums: pruned }
-      if (!view.busyChoice && draftMatchesServer(nextDraft)) persistChoiceDraft(null)
-      else persistChoiceDraft(nextDraft)
+      const nextBase = acceptDraftVersion ? data.choice.version : view.choiceDraft.baseVersion
+      const nextDraft = { mode: view.choiceDraft.mode, albums: pruned, baseVersion: nextBase }
+      if (!view.busyChoice && draftMatchesServer(nextDraft)) {
+        persistChoiceDraft(null)
+        view.choiceError = ''
+      } else {
+        persistChoiceDraft(nextDraft)
+      }
     }
   }
 
-  function applyLibraryData(data) {
+  function applyLibraryData(data, { fromSave = false } = {}) {
     if (!data.hidden || !data.choice || !Array.isArray(data.albums)) {
       onRoleChange('member')
       return false
@@ -320,65 +478,62 @@ export function albumsScreen({
     view.loaded = true
     view.shown = data.shown ?? []
     view.hidden = data.hidden ?? []
-    applyServerAlbums({ choice: data.choice, albums: data.albums })
+    const hadLostChoice = Boolean(view.lostChoice)
+    applyServerAlbums({ choice: data.choice, albums: data.albums }, { fromSave })
+    if (hadLostChoice && !view.lostChoice && view.choiceJustSaved) {
+      notify(liveChoiceText({ justSaved: true }), true)
+    }
+    const validIds = new Set(view.albums.map(a => a.id))
+    for (const id of [...view.pickDrafts.keys()]) {
+      if (!validIds.has(id)) {
+        clearPickDraft(id)
+        view.pickErrors.delete(id)
+      } else {
+        prunePickDraft(id)
+        const draft = view.pickDrafts.get(id)
+        if (draft && !draft.add.size && !draft.remove.size && !view.pickBusy.has(id) && view.pickErrors.has(id)) {
+          view.pickErrors.delete(id)
+        }
+      }
+    }
     if (view.albumId && !findAlbum(view.albumId)) {
+      clearPickDraft(view.albumId)
+      view.pickErrors.delete(view.albumId)
+      view.detailErrors.delete(view.albumId)
       view.albumId = null
       view.picking = false
-      view.pickDraft = null
       history.replaceState(null, '', '/albums')
       notify('That album is no longer there.')
     }
     return true
   }
 
-  function openEmptyConfirm(opener, { stale = false, onConfirm, onCancel }) {
-    const title = node('h2', 'Show plain background?')
-    title.id = 'dialog-title'
-    const text = stale
-      ? 'Someone else changed what the TV shows. No photos would play. The TV will show the plain background. Do it anyway?'
-      : 'No photos would play. The TV will show the plain background. Do it anyway?'
-    const body = node('p', text)
-    const err = node('p', '', 'inline-error')
-    err.role = 'status'
-    err.hidden = true
-    const actions = node('div', '', 'actions')
-    const content = box(title, body, err, actions)
-    const cancel = button('Cancel', () => {
-      closeModal(content)
-      onCancel?.()
+  function saveOverviewScroll() {
+    if (!view.albumId) {
+      view.overviewScroll = Math.max(0, Math.round(window.scrollY || 0))
+      saveDraft(scrollDraftKey, String(view.overviewScroll))
+    }
+  }
+
+  function askEmptyConfirm(opener, options) {
+    confirmEmptyTv(opener, {
+      ...options,
+      formatError: error => albumErrorText(error, 'Couldn’t save this change. Try again.'),
+      onAccessLost
     })
-    const proceed = button('Do it anyway', async () => {
-      if (proceed.disabled) return
-      proceed.disabled = true
-      err.hidden = true
-      try {
-        await onConfirm(content)
-      } catch (error) {
-        if (!view.active) return
-        if (error.message === 'access-denied') {
-          closeModal(content)
-          await onAccessLost()
-          return
-        }
-        err.textContent = albumErrorText(error, 'Couldn’t save this change. Try again.')
-        err.hidden = false
-      } finally {
-        proceed.disabled = false
-      }
-    }, 'danger')
-    actions.append(cancel, proceed)
-    openModal(opener, content, { focus: () => cancel.focus(), discard: () => onCancel?.() })
   }
 
   async function applyChoice(opener) {
-    if (view.busyChoice || !view.choice) return
+    if (view.busyChoice || !view.choice || isChoiceDraftStale()) return
     const draft = effectiveChoice()
     if (draftMatchesServer(draft)) return
     const sentMode = draft.mode
     const sentAlbums = sentMode === 'albums' ? [...draft.albums] : []
+    const sentVersion = view.choiceDraft?.baseVersion ?? view.choice.version
     view.busyChoice = true
     view.choiceError = ''
-    view.choiceStatus = ''
+    view.choiceJustSaved = false
+    view.lostChoice = null
     renderChoice()
 
     const matchesSent = () => {
@@ -388,6 +543,24 @@ export function albumsScreen({
       return albumSetsEqual(view.choiceDraft.albums, sentAlbums)
     }
 
+    async function refreshPlaysAfterChoice() {
+      const seq = ++view.sequence
+      try {
+        const fresh = await api('/api/photos')
+        if (!view.active || view.sequence !== seq) return false
+        if (!applyLibraryData(fresh, { fromSave: true })) return false
+        return true
+      } catch (error) {
+        if (!view.active) return false
+        if (error.message === 'access-denied') {
+          await onAccessLost()
+          return false
+        }
+        view.offline = true
+        return false
+      }
+    }
+
     async function sendChoice(version, allowEmpty = false) {
       const payload = { version, mode: sentMode, albums: sentAlbums }
       if (allowEmpty) payload.allowEmpty = true
@@ -395,20 +568,43 @@ export function albumsScreen({
       if (!view.active) return true
       if (matchesSent()) persistChoiceDraft(null)
       applyServerAlbums(result, { fromSave: true })
-      const names = result.albums.filter(a => a.onTv).map(a => a.name)
-      view.choiceStatus = result.choice.mode === 'all'
-        ? 'Now showing all photos.'
-        : names.length
-          ? 'Now showing ' + albumFormatNames(names) + '.'
-          : 'Now showing no albums.'
-      notify(view.choiceStatus, true)
+      const refreshed = await refreshPlaysAfterChoice()
+      if (!view.active) return true
+      if (refreshed) {
+        view.choiceJustSaved = true
+        notify(liveChoiceText({ justSaved: true }), true)
+      }
       render()
-      void refresh('background')
       return true
     }
 
+    async function reconcileLostChoice() {
+      const refreshed = await refreshPlaysAfterChoice()
+      if (!view.active) return true
+      if (refreshed) {
+        if (serverMatchesChoice(sentMode, sentAlbums)) {
+          if (matchesSent()) persistChoiceDraft(null)
+          view.lostChoice = null
+          view.choiceError = ''
+          view.choiceJustSaved = true
+          notify(liveChoiceText({ justSaved: true }), true)
+          render()
+          return true
+        }
+        if (view.choice && view.choice.version === sentVersion) {
+          view.choiceError = 'Couldn’t confirm whether this was saved. Tap Apply to try again.'
+        }
+        render()
+        return true
+      }
+      view.lostChoice = { mode: sentMode, albums: sentAlbums, baseVersion: sentVersion }
+      view.choiceError = 'Couldn’t confirm whether this was saved. Check what’s shown and try again.'
+      render()
+      return false
+    }
+
     function askEmpty(current, stale = false) {
-      openEmptyConfirm(opener, {
+      askEmptyConfirm(opener, {
         stale,
         async onConfirm(content) {
           try {
@@ -416,10 +612,33 @@ export function albumsScreen({
             closeModal(content)
           } catch (error) {
             if (!view.active) return
+            if (error.status === undefined) {
+              const checked = await reconcileLostChoice()
+              if (checked && !view.choiceError && !isChoiceDraftStale()) {
+                closeModal(content)
+                return
+              }
+            }
             if (error.status === 409 && error.current) {
-              applyServerAlbums(error.current, { fromSave: true })
+              applyServerAlbums(error.current, { fromSave: true, acceptDraftVersion: true })
               render()
-              if (error.message === 'choice-changed' || error.message === 'nothing-to-show') {
+              if (error.message === 'choice-changed') {
+                try {
+                  await sendChoice(error.current.choice.version, false)
+                  closeModal(content)
+                  return
+                } catch (retryError) {
+                  if (!view.active) return
+                  if (retryError.status === 409 && retryError.current && retryError.message === 'nothing-to-show') {
+                    applyServerAlbums(retryError.current, { fromSave: true, acceptDraftVersion: true })
+                    render()
+                    askEmpty(retryError.current, true)
+                    return
+                  }
+                  throw retryError
+                }
+              }
+              if (error.message === 'nothing-to-show') {
                 askEmpty(error.current, true)
                 return
               }
@@ -434,27 +653,43 @@ export function albumsScreen({
     }
 
     try {
-      await sendChoice(view.choice.version, false)
+      await sendChoice(sentVersion, false)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') {
         await onAccessLost()
         return
       }
+      if (error.status === undefined) {
+        await reconcileLostChoice()
+        return
+      }
       if (error.status === 409 && error.current) {
         const hadIds = new Set(sentAlbums)
-        applyServerAlbums(error.current, { fromSave: true })
+        applyServerAlbums(error.current, { fromSave: true, acceptDraftVersion: true })
         if (error.message === 'nothing-to-show') {
           view.busyChoice = false
           render()
           askEmpty(error.current, false)
           return
         }
+        if (serverMatchesChoice(sentMode, sentAlbums)) {
+          if (matchesSent()) persistChoiceDraft(null)
+          view.lostChoice = null
+          view.choiceError = ''
+          const refreshed = await refreshPlaysAfterChoice()
+          if (view.active && refreshed) {
+            view.choiceJustSaved = true
+            notify(liveChoiceText({ justSaved: true }), true)
+          }
+          return
+        }
         const surviving = new Set(error.current.albums.map(a => a.id))
         const dropped = [...hadIds].some(id => !surviving.has(id))
+        const nowShowing = serverChoiceSummary()
         view.choiceError = dropped
-          ? 'Someone else changed or removed an album. Check the selection, then tap Apply again.'
-          : 'Someone else changed what the TV shows. Check the selection, then tap Apply again.'
+          ? 'Someone else changed or removed an album. The TV is showing ' + nowShowing + '. Check the selection, then tap Apply again.'
+          : 'Someone else changed what the TV shows to ' + nowShowing + '. Check the selection, then tap Apply again.'
       } else {
         view.choiceError = albumErrorText(error, 'Couldn’t update what the TV shows. Try again.')
       }
@@ -489,6 +724,7 @@ export function albumsScreen({
     const submitBtn = node('button', 'Create album', 'primary')
     submitBtn.type = 'submit'
     const cancelBtn = button('Cancel', () => {
+      if (cancelBtn.disabled) return
       saveDraft(createDraftKey, null)
       closeModal(form)
     })
@@ -504,13 +740,18 @@ export function albumsScreen({
         input.focus()
         return
       }
+      const hadNameBefore = view.albums.some(a => a.name.toLowerCase() === check.name.toLowerCase())
+      setDialogBusy(true, form)
+      cancelBtn.disabled = true
       submitBtn.disabled = true
+      submitBtn.textContent = 'Creating…'
       err.hidden = true
       try {
         const result = await api('/api/albums/create', { name: check.name })
         if (!view.active) return
         saveDraft(createDraftKey, null)
         applyServerAlbums(result, { fromSave: true })
+        setDialogBusy(false, form)
         closeModal(form)
         notify('Album created.')
         render()
@@ -518,8 +759,30 @@ export function albumsScreen({
       } catch (error) {
         if (!view.active) return
         if (error.message === 'access-denied') {
+          setDialogBusy(false, form)
           closeModal(form)
           await onAccessLost()
+          return
+        }
+        if (error.status === undefined) {
+          try {
+            const latest = await api('/api/albums')
+            if (!view.active) return
+            applyServerAlbums(latest, { fromSave: true })
+            render()
+            if (!hadNameBefore && latest.albums.some(a => a.name.toLowerCase() === check.name.toLowerCase())) {
+              saveDraft(createDraftKey, null)
+              setDialogBusy(false, form)
+              closeModal(form)
+              notify('Album created.')
+              void refresh('background')
+              return
+            }
+          } catch {
+            // Still offline; fall through to unconfirmed message.
+          }
+          err.textContent = 'Couldn’t confirm whether this album was created. Check the list and try again.'
+          err.hidden = false
           return
         }
         if (error.status === 409 && error.current) {
@@ -529,7 +792,10 @@ export function albumsScreen({
         err.textContent = albumErrorText(error, 'Couldn’t create this album. Try again.')
         err.hidden = false
       } finally {
+        setDialogBusy(false, form)
+        cancelBtn.disabled = false
         submitBtn.disabled = false
+        submitBtn.textContent = 'Create album'
       }
     })
     openModal(opener, form, {
@@ -558,6 +824,7 @@ export function albumsScreen({
     const submitBtn = node('button', 'Save name', 'primary')
     submitBtn.type = 'submit'
     const cancelBtn = button('Cancel', () => {
+      if (cancelBtn.disabled) return
       saveDraft(draftKey, null)
       closeModal(form)
     })
@@ -574,13 +841,17 @@ export function albumsScreen({
         input.focus()
         return
       }
+      setDialogBusy(true, form)
+      cancelBtn.disabled = true
       submitBtn.disabled = true
+      submitBtn.textContent = 'Saving…'
       err.hidden = true
       try {
         const result = await api('/api/albums/' + album.id + '/rename', { version, name: check.name })
         if (!view.active) return
         saveDraft(draftKey, null)
         applyServerAlbums(result, { fromSave: true })
+        setDialogBusy(false, form)
         closeModal(form)
         notify('Album renamed.')
         render()
@@ -588,8 +859,39 @@ export function albumsScreen({
       } catch (error) {
         if (!view.active) return
         if (error.message === 'access-denied') {
+          setDialogBusy(false, form)
           closeModal(form)
           await onAccessLost()
+          return
+        }
+        if (error.status === undefined) {
+          try {
+            const latest = await api('/api/albums')
+            if (!view.active) return
+            applyServerAlbums(latest, { fromSave: true })
+            render()
+            const updated = latest.albums.find(a => a.id === album.id)
+            if (!updated) {
+              saveDraft(draftKey, null)
+              setDialogBusy(false, form)
+              closeModal(form)
+              notify('That album was already removed.')
+              return
+            }
+            version = updated.version
+            if (updated.name === check.name) {
+              saveDraft(draftKey, null)
+              setDialogBusy(false, form)
+              closeModal(form)
+              notify('Album renamed.')
+              void refresh('background')
+              return
+            }
+          } catch {
+            // Still offline; fall through to unconfirmed message.
+          }
+          err.textContent = 'Couldn’t confirm whether this rename was saved. Check the name and try again.'
+          err.hidden = false
           return
         }
         if (error.status === 409 && error.current) {
@@ -598,12 +900,21 @@ export function albumsScreen({
           const updated = error.current.albums.find(a => a.id === album.id)
           if (!updated) {
             saveDraft(draftKey, null)
+            setDialogBusy(false, form)
             closeModal(form)
             notify('That album was already removed.')
             return
           }
           version = updated.version
           if (error.message === 'album-changed') {
+            if (updated.name === check.name) {
+              saveDraft(draftKey, null)
+              setDialogBusy(false, form)
+              closeModal(form)
+              notify('Album renamed.')
+              void refresh('background')
+              return
+            }
             err.textContent = 'Someone else renamed this album to “' + updated.name + '”. Tap Save name again to use your name.'
             err.hidden = false
             return
@@ -612,7 +923,10 @@ export function albumsScreen({
         err.textContent = albumErrorText(error, 'Couldn’t rename this album. Try again.')
         err.hidden = false
       } finally {
+        setDialogBusy(false, form)
+        cancelBtn.disabled = false
         submitBtn.disabled = false
+        submitBtn.textContent = 'Save name'
       }
     })
     openModal(opener, form, {
@@ -642,6 +956,27 @@ export function albumsScreen({
     const content = box(title, description, err, actions)
     let version = album.version
 
+    function finishLocalRemoval(result) {
+      const idx = view.albums.findIndex(a => a.id === album.id)
+      const neighbor = idx >= 0 ? (view.albums[idx + 1] ?? view.albums[idx - 1] ?? null) : null
+      view.removedNeighborId = neighbor?.id ?? null
+      applyServerAlbums(result, { fromSave: true })
+      for (const photo of allLibraryPhotos()) {
+        if (Array.isArray(photo.albums)) photo.albums = photo.albums.filter(id => id !== album.id)
+      }
+      clearPickDraft(album.id)
+      view.pickErrors.delete(album.id)
+      view.detailErrors.delete(album.id)
+      if (view.albumId === album.id) {
+        view.albumId = null
+        view.picking = false
+        history.replaceState(null, '', '/albums')
+      }
+      notify('Album removed.')
+      render()
+      void refresh('background')
+    }
+
     async function performRemove(allowEmpty = false, choiceVersion) {
       const payload = { version }
       if (allowEmpty) {
@@ -650,21 +985,26 @@ export function albumsScreen({
       }
       const result = await api('/api/albums/' + album.id + '/remove', payload)
       if (!view.active) return true
-      applyServerAlbums(result, { fromSave: true })
-      for (const photo of allLibraryPhotos()) {
-        if (Array.isArray(photo.albums)) photo.albums = photo.albums.filter(id => id !== album.id)
-      }
-      saveDraft(pickDraftKey(album.id), null)
-      if (view.albumId === album.id) {
-        view.albumId = null
-        view.picking = false
-        view.pickDraft = null
-        history.replaceState(null, '', '/albums')
-      }
-      notify('Album removed.')
-      render()
-      void refresh('background')
+      finishLocalRemoval(result)
       return true
+    }
+
+    async function reconcileLostRemove() {
+      try {
+        const latest = await api('/api/albums')
+        if (!view.active) return true
+        const stillThere = latest.albums.find(a => a.id === album.id)
+        if (!stillThere) {
+          finishLocalRemoval(latest)
+          return true
+        }
+        applyServerAlbums(latest, { fromSave: true })
+        version = stillThere.version
+        render()
+      } catch {
+        // Still offline.
+      }
+      return false
     }
 
     function askEmptyRemove(current, stale = false) {
@@ -675,25 +1015,52 @@ export function albumsScreen({
         return
       }
       version = latest.version
-      openEmptyConfirm(opener, {
+      askEmptyConfirm(opener, {
         stale,
+        workingLabel: 'Removing…',
         async onConfirm(confirmContent) {
           try {
             await performRemove(true, current.choice.version)
+            setDialogBusy(false, confirmContent)
             closeModal(confirmContent)
           } catch (error) {
             if (!view.active) return
+            if (error.status === undefined) {
+              if (await reconcileLostRemove()) {
+                setDialogBusy(false, confirmContent)
+                closeModal(confirmContent)
+                return
+              }
+            }
             if (error.status === 409 && error.current) {
               applyServerAlbums(error.current, { fromSave: true })
               render()
               const refreshed = error.current.albums.find(a => a.id === album.id)
               if (!refreshed) {
+                setDialogBusy(false, confirmContent)
                 closeModal(confirmContent)
                 notify('That album was already removed.')
                 return
               }
               version = refreshed.version
-              if (error.message === 'choice-changed' || error.message === 'nothing-to-show' || error.message === 'album-changed') {
+              if (error.message === 'choice-changed' || error.message === 'album-changed') {
+                try {
+                  await performRemove(false)
+                  setDialogBusy(false, confirmContent)
+                  closeModal(confirmContent)
+                  return
+                } catch (retryError) {
+                  if (!view.active) return
+                  if (retryError.status === 409 && retryError.current && retryError.message === 'nothing-to-show') {
+                    applyServerAlbums(retryError.current, { fromSave: true })
+                    render()
+                    askEmptyRemove(retryError.current, true)
+                    return
+                  }
+                  throw retryError
+                }
+              }
+              if (error.message === 'nothing-to-show') {
                 askEmptyRemove(error.current, true)
                 return
               }
@@ -707,31 +1074,51 @@ export function albumsScreen({
       })
     }
 
-    const cancelBtn = button('Cancel', () => closeModal(content))
+    const cancelBtn = button('Cancel', () => {
+      if (cancelBtn.disabled) return
+      closeModal(content)
+    })
     const confirmBtn = button('Remove album', async () => {
       if (confirmBtn.disabled) return
+      setDialogBusy(true, content)
+      cancelBtn.disabled = true
       confirmBtn.disabled = true
+      confirmBtn.textContent = 'Removing…'
       err.hidden = true
       try {
         await performRemove(false)
+        setDialogBusy(false, content)
         closeModal(content)
       } catch (error) {
         if (!view.active) return
         if (error.message === 'access-denied') {
+          setDialogBusy(false, content)
           closeModal(content)
           await onAccessLost()
+          return
+        }
+        if (error.status === undefined) {
+          if (await reconcileLostRemove()) {
+            setDialogBusy(false, content)
+            closeModal(content)
+            return
+          }
+          err.textContent = 'Couldn’t confirm whether this album was removed. Check the list and try again.'
+          err.hidden = false
           return
         }
         if (error.status === 409 && error.current) {
           applyServerAlbums(error.current, { fromSave: true })
           render()
           if (error.message === 'nothing-to-show') {
+            setDialogBusy(false, content)
             closeModal(content)
             askEmptyRemove(error.current, false)
             return
           }
           const updated = error.current.albums.find(a => a.id === album.id)
           if (!updated) {
+            setDialogBusy(false, content)
             closeModal(content)
             notify('That album was already removed.')
             return
@@ -744,6 +1131,7 @@ export function albumsScreen({
           return
         }
         if (error.message === 'not-found') {
+          setDialogBusy(false, content)
           closeModal(content)
           notify('That album was already removed.')
           void refresh('background')
@@ -752,7 +1140,10 @@ export function albumsScreen({
         err.textContent = albumErrorText(error, 'Couldn’t remove this album. Try again.')
         err.hidden = false
       } finally {
+        setDialogBusy(false, content)
+        cancelBtn.disabled = false
         confirmBtn.disabled = false
+        confirmBtn.textContent = 'Remove album'
       }
     }, 'danger')
     actions.append(cancelBtn, confirmBtn)
@@ -760,25 +1151,26 @@ export function albumsScreen({
   }
 
   function openAlbum(albumId) {
+    saveOverviewScroll()
+    view.lastOpenedAlbumId = albumId
     view.albumId = albumId
     view.picking = false
-    view.pickDraft = null
     view.detailLimit = ALBUM_PAGE_SIZE
-    view.detailError = ''
+    view.detailErrors.delete(albumId)
     history.pushState({ album: albumId }, '', '/albums#album=' + albumId)
     render(true)
   }
 
   function backToOverview() {
     if (!view.albumId) return
+    view.lastOpenedAlbumId = view.albumId
+    view.restoreOverviewScroll = true
     if (history.state?.album === view.albumId && !view.picking) {
       history.back()
       return
     }
     view.albumId = null
     view.picking = false
-    view.pickDraft = null
-    view.detailError = ''
     history.replaceState(null, '', '/albums')
     render(true)
   }
@@ -788,19 +1180,18 @@ export function albumsScreen({
     view.picking = true
     view.pickFilter = 'all'
     view.pickLimit = ALBUM_PAGE_SIZE
-    view.pickError = ''
-    view.pickDraft = loadPickDraft(albumId)
+    getPickDraft(albumId)
     history.pushState({ album: albumId, pick: true }, '', '/albums#album=' + albumId + '&pick=1')
     render(true)
   }
 
-  function closePicker({ discard = false } = {}) {
-    if (discard && view.albumId) {
-      saveDraft(pickDraftKey(view.albumId), null)
+  function closePicker({ discard = false, forAlbumId = view.albumId } = {}) {
+    if (discard && forAlbumId) {
+      clearPickDraft(forAlbumId)
+      view.pickErrors.delete(forAlbumId)
     }
+    if (!view.picking || view.albumId !== forAlbumId) return
     view.picking = false
-    view.pickDraft = null
-    view.pickError = ''
     if (history.state?.pick) {
       history.back()
       return
@@ -812,43 +1203,45 @@ export function albumsScreen({
 
   function isPicked(albumId, photo) {
     const inServer = Array.isArray(photo.albums) && photo.albums.includes(albumId)
-    if (!view.pickDraft) return inServer
-    if (view.pickDraft.add.has(photo.id)) return true
-    if (view.pickDraft.remove.has(photo.id)) return false
+    const draft = view.pickDrafts.get(albumId)
+    if (!draft) return inServer
+    if (draft.add.has(photo.id)) return true
+    if (draft.remove.has(photo.id)) return false
     return inServer
   }
 
   function togglePickPhoto(albumId, photo) {
-    if (view.busyPick) return
-    if (!view.pickDraft) view.pickDraft = { add: new Set(), remove: new Set() }
+    if (view.pickBusy.has(albumId)) return
+    const draft = getPickDraft(albumId)
     const inServer = Array.isArray(photo.albums) && photo.albums.includes(albumId)
     const currentlyPicked = isPicked(albumId, photo)
     const nextPicked = !currentlyPicked
     if (nextPicked === inServer) {
-      view.pickDraft.add.delete(photo.id)
-      view.pickDraft.remove.delete(photo.id)
+      draft.add.delete(photo.id)
+      draft.remove.delete(photo.id)
     } else if (nextPicked) {
-      view.pickDraft.remove.delete(photo.id)
-      view.pickDraft.add.add(photo.id)
+      draft.remove.delete(photo.id)
+      draft.add.add(photo.id)
     } else {
-      view.pickDraft.add.delete(photo.id)
-      view.pickDraft.remove.add(photo.id)
+      draft.add.delete(photo.id)
+      draft.remove.add(photo.id)
     }
-    view.pickError = ''
-    persistPickDraft(albumId, view.pickDraft)
+    view.pickErrors.delete(albumId)
+    persistPickDraft(albumId, draft)
     renderPicker()
   }
 
   function pendingPickChanges(albumId) {
-    if (!view.pickDraft) return { toAdd: [], toRemove: [] }
+    const draft = view.pickDrafts.get(albumId)
+    if (!draft) return { toAdd: [], toRemove: [] }
     const byId = new Map(allLibraryPhotos().map(p => [p.id, p]))
     const toAdd = []
-    for (const id of view.pickDraft.add) {
+    for (const id of draft.add) {
       const photo = byId.get(id)
       if (photo && !(Array.isArray(photo.albums) && photo.albums.includes(albumId))) toAdd.push(id)
     }
     const toRemove = []
-    for (const id of view.pickDraft.remove) {
+    for (const id of draft.remove) {
       const photo = byId.get(id)
       if (photo && Array.isArray(photo.albums) && photo.albums.includes(albumId)) toRemove.push(id)
     }
@@ -867,7 +1260,9 @@ export function albumsScreen({
 
   async function savePickerChanges(opener) {
     const albumId = view.albumId
-    if (!albumId || view.busyPick) return
+    if (!albumId || view.pickBusy.has(albumId)) return
+    const albumName = findAlbum(albumId)?.name ?? 'album'
+    const draft = getPickDraft(albumId)
     const { toAdd, toRemove } = pendingPickChanges(albumId)
     const totalChanges = toAdd.length + toRemove.length
     if (!totalChanges) return
@@ -875,9 +1270,23 @@ export function albumsScreen({
     const batches = albumBuildBatches(toAdd, toRemove)
     let savedChanges = 0
     let totalIgnored = 0
-    view.busyPick = true
-    view.pickError = ''
+    view.pickBusy.add(albumId)
+    view.pickErrors.delete(albumId)
     renderPicker()
+
+    const isSamePickerOpen = () => view.albumId === albumId && view.picking
+    const currentAlbumName = () => findAlbum(albumId)?.name ?? albumName
+
+    function reportPickFailure(message) {
+      view.pickErrors.set(albumId, message)
+      view.pickBusy.delete(albumId)
+      if (isSamePickerOpen()) {
+        renderPicker()
+      } else {
+        notify(currentAlbumName() + ': ' + message)
+        render()
+      }
+    }
 
     async function sendBatch(batch, allowEmpty = false, choiceVersion) {
       const payload = { add: batch.add, remove: batch.remove }
@@ -889,11 +1298,9 @@ export function albumsScreen({
       if (!view.active) return false
       applyServerAlbums(result, { fromSave: true })
       applyLocalMembership(albumId, batch.add, batch.remove)
-      if (view.pickDraft) {
-        for (const id of batch.add) view.pickDraft.add.delete(id)
-        for (const id of batch.remove) view.pickDraft.remove.delete(id)
-        persistPickDraft(albumId, view.pickDraft)
-      }
+      for (const id of batch.add) draft.add.delete(id)
+      for (const id of batch.remove) draft.remove.delete(id)
+      persistPickDraft(albumId, draft)
       savedChanges += batch.add.length + batch.remove.length
       totalIgnored += result.ignored ?? 0
       return true
@@ -901,14 +1308,48 @@ export function albumsScreen({
 
     function finishPickerSave() {
       if (!view.active) return
-      view.busyPick = false
-      persistPickDraft(albumId, null)
-      const note = totalIgnored > 0
-        ? 'Album updated. ' + totalIgnored + (totalIgnored === 1 ? ' photo was skipped.' : ' photos were skipped.')
-        : 'Album updated.'
-      notify(note)
-      closePicker({ discard: true })
+      view.pickBusy.delete(albumId)
+      clearPickDraft(albumId)
+      view.pickErrors.delete(albumId)
+      const name = currentAlbumName()
+      if (isSamePickerOpen()) {
+        const note = totalIgnored > 0
+          ? 'Album updated. ' + totalIgnored + (totalIgnored === 1 ? ' photo was skipped.' : ' photos were skipped.')
+          : 'Album updated.'
+        notify(note)
+        closePicker({ discard: true, forAlbumId: albumId })
+      } else {
+        const note = totalIgnored > 0
+          ? 'Updated ' + name + '. ' + totalIgnored + (totalIgnored === 1 ? ' photo was skipped.' : ' photos were skipped.')
+          : 'Updated ' + name + '.'
+        notify(note)
+        render()
+      }
       void refresh('background')
+    }
+
+    async function reconcileLostBatch(batch) {
+      try {
+        const fresh = await api('/api/photos')
+        if (!view.active) return 'stopped'
+        if (!applyLibraryData(fresh, { fromSave: true })) return 'stopped'
+        const byId = new Map(allLibraryPhotos().map(p => [p.id, p]))
+        const addsDone = batch.add.every(id => {
+          const p = byId.get(id)
+          return !p || (Array.isArray(p.albums) && p.albums.includes(albumId))
+        })
+        const removesDone = batch.remove.every(id => {
+          const p = byId.get(id)
+          return !p || !(Array.isArray(p.albums) && p.albums.includes(albumId))
+        })
+        if (addsDone && removesDone) {
+          savedChanges += batch.add.length + batch.remove.length
+          return 'saved'
+        }
+        return 'unconfirmed'
+      } catch {
+        return 'offline'
+      }
     }
 
     async function runFrom(index) {
@@ -920,25 +1361,43 @@ export function albumsScreen({
         } catch (error) {
           if (!view.active) return
           if (error.message === 'access-denied') {
+            view.pickBusy.delete(albumId)
             await onAccessLost()
+            return
+          }
+          if (error.status === undefined) {
+            const outcome = await reconcileLostBatch(batch)
+            if (outcome === 'stopped') return
+            if (outcome === 'saved') continue
+            const pending = pendingPickChanges(albumId)
+            const left = pending.toAdd.length + pending.toRemove.length
+            if (left === 0) {
+              finishPickerSave()
+              return
+            }
+            reportPickFailure(savedChanges > 0
+              ? 'Saved ' + savedChanges + ' of ' + totalChanges + ' changes. Couldn’t confirm the rest — tap Save changes to try again.'
+              : 'Couldn’t confirm whether these changes were saved. Check the album and tap Save changes to try again.')
             return
           }
           if (error.status === 409 && error.current) {
             applyServerAlbums(error.current, { fromSave: true })
             if (error.message === 'nothing-to-show') {
-              view.busyPick = false
-              renderPicker()
-              askEmptyBatch(i, error.current, false)
+              view.pickBusy.delete(albumId)
+              if (isSamePickerOpen()) {
+                renderPicker()
+                askEmptyBatch(i, error.current, false)
+              } else {
+                reportPickFailure('No photos would play on the TV. Open this album to confirm.')
+              }
               return
             }
           }
           const base = albumErrorText(error, 'Couldn’t save all changes. Try again.')
           const remaining = totalChanges - savedChanges
-          view.pickError = savedChanges > 0
+          reportPickFailure(savedChanges > 0
             ? 'Saved ' + savedChanges + ' of ' + totalChanges + ' changes. ' + remaining + ' not saved: ' + base
-            : base
-          view.busyPick = false
-          renderPicker()
+            : base)
           return
         }
       }
@@ -947,22 +1406,55 @@ export function albumsScreen({
 
     function askEmptyBatch(batchIndex, current, stale = false) {
       const batch = batches[batchIndex]
-      openEmptyConfirm(opener, {
+      askEmptyConfirm(opener, {
         stale,
         async onConfirm(content) {
           try {
             const ok = await sendBatch(batch, true, current.choice.version)
+            setDialogBusy(false, content)
             closeModal(content)
             if (!ok) return
-            view.busyPick = true
-            renderPicker()
+            view.pickBusy.add(albumId)
+            if (isSamePickerOpen()) renderPicker()
             await runFrom(batchIndex + 1)
           } catch (error) {
             if (!view.active) return
+            if (error.status === undefined) {
+              const outcome = await reconcileLostBatch(batch)
+              if (outcome === 'saved') {
+                setDialogBusy(false, content)
+                closeModal(content)
+                view.pickBusy.add(albumId)
+                if (isSamePickerOpen()) renderPicker()
+                await runFrom(batchIndex + 1)
+                return
+              }
+            }
             if (error.status === 409 && error.current) {
               applyServerAlbums(error.current, { fromSave: true })
-              renderPicker()
-              if (error.message === 'choice-changed' || error.message === 'nothing-to-show') {
+              if (isSamePickerOpen()) renderPicker()
+              if (error.message === 'choice-changed') {
+                try {
+                  const ok = await sendBatch(batch, false)
+                  setDialogBusy(false, content)
+                  closeModal(content)
+                  if (!ok) return
+                  view.pickBusy.add(albumId)
+                  if (isSamePickerOpen()) renderPicker()
+                  await runFrom(batchIndex + 1)
+                  return
+                } catch (retryError) {
+                  if (!view.active) return
+                  if (retryError.status === 409 && retryError.current && retryError.message === 'nothing-to-show') {
+                    applyServerAlbums(retryError.current, { fromSave: true })
+                    if (isSamePickerOpen()) renderPicker()
+                    askEmptyBatch(batchIndex, retryError.current, true)
+                    return
+                  }
+                  throw retryError
+                }
+              }
+              if (error.message === 'nothing-to-show') {
                 askEmptyBatch(batchIndex, error.current, true)
                 return
               }
@@ -974,9 +1466,10 @@ export function albumsScreen({
           if (!view.active) return
           if (savedChanges > 0) {
             const remaining = totalChanges - savedChanges
-            view.pickError = 'Saved ' + savedChanges + ' of ' + totalChanges + ' changes. ' + remaining + ' not saved because no photos would play.'
+            view.pickErrors.set(albumId, 'Saved ' + savedChanges + ' of ' + totalChanges + ' changes. ' + remaining + ' not saved because no photos would play.')
           }
-          renderPicker()
+          if (isSamePickerOpen()) renderPicker()
+          else render()
         }
       })
     }
@@ -985,10 +1478,15 @@ export function albumsScreen({
   }
 
   async function removeSinglePhoto(opener, albumId, photo) {
-    if (view.busyDetailPhoto.has(photo.id)) return
-    view.busyDetailPhoto.add(photo.id)
-    view.detailError = ''
+    const busyKey = albumId + ':' + photo.id
+    if (view.busyDetailPhoto.has(busyKey)) return
+    const albumName = findAlbum(albumId)?.name ?? 'album'
+    view.busyDetailPhoto.add(busyKey)
+    view.detailErrors.delete(albumId)
     renderDetail()
+
+    const isSameDetailOpen = () => view.albumId === albumId && !view.picking
+    const currentAlbumName = () => findAlbum(albumId)?.name ?? albumName
 
     async function sendRemove(allowEmpty = false, choiceVersion) {
       const payload = { add: [], remove: [photo.id] }
@@ -1000,25 +1498,68 @@ export function albumsScreen({
       if (!view.active) return true
       applyServerAlbums(result, { fromSave: true })
       applyLocalMembership(albumId, [], [photo.id])
-      notify('Removed from album.')
+      notify(isSameDetailOpen() ? 'Removed from album.' : 'Removed photo from ' + currentAlbumName() + '.')
       render()
       void refresh('background')
       return true
     }
 
+    async function reconcileLostSingle() {
+      try {
+        const fresh = await api('/api/photos')
+        if (!view.active) return true
+        if (!applyLibraryData(fresh, { fromSave: true })) return true
+        const latest = allLibraryPhotos().find(p => p.id === photo.id)
+        if (!latest || !(Array.isArray(latest.albums) && latest.albums.includes(albumId))) {
+          notify(isSameDetailOpen() ? 'Removed from album.' : 'Removed photo from ' + currentAlbumName() + '.')
+          render()
+          return true
+        }
+      } catch {
+        // Still offline.
+      }
+      return false
+    }
+
     function askEmptySingle(current, stale = false) {
-      openEmptyConfirm(opener, {
+      askEmptyConfirm(opener, {
         stale,
+        workingLabel: 'Removing…',
         async onConfirm(content) {
           try {
             await sendRemove(true, current.choice.version)
+            setDialogBusy(false, content)
             closeModal(content)
           } catch (error) {
             if (!view.active) return
+            if (error.status === undefined) {
+              if (await reconcileLostSingle()) {
+                setDialogBusy(false, content)
+                closeModal(content)
+                return
+              }
+            }
             if (error.status === 409 && error.current) {
               applyServerAlbums(error.current, { fromSave: true })
               render()
-              if (error.message === 'choice-changed' || error.message === 'nothing-to-show') {
+              if (error.message === 'choice-changed') {
+                try {
+                  await sendRemove(false)
+                  setDialogBusy(false, content)
+                  closeModal(content)
+                  return
+                } catch (retryError) {
+                  if (!view.active) return
+                  if (retryError.status === 409 && retryError.current && retryError.message === 'nothing-to-show') {
+                    applyServerAlbums(retryError.current, { fromSave: true })
+                    render()
+                    askEmptySingle(retryError.current, true)
+                    return
+                  }
+                  throw retryError
+                }
+              }
+              if (error.message === 'nothing-to-show') {
                 askEmptySingle(error.current, true)
                 return
               }
@@ -1040,18 +1581,28 @@ export function albumsScreen({
         await onAccessLost()
         return
       }
+      if (error.status === undefined) {
+        if (await reconcileLostSingle()) return
+        const msg = 'Couldn’t confirm whether that photo was removed. Check the album and try again.'
+        view.detailErrors.set(albumId, msg)
+        if (!isSameDetailOpen()) notify(currentAlbumName() + ': ' + msg)
+        return
+      }
       if (error.status === 409 && error.current) {
         applyServerAlbums(error.current, { fromSave: true })
         if (error.message === 'nothing-to-show') {
-          view.busyDetailPhoto.delete(photo.id)
+          view.busyDetailPhoto.delete(busyKey)
           render()
-          askEmptySingle(error.current, false)
+          if (isSameDetailOpen()) askEmptySingle(error.current, false)
+          else notify(currentAlbumName() + ': No photos would play on the TV.')
           return
         }
       }
-      view.detailError = albumErrorText(error, 'Couldn’t remove that photo from the album. Try again.')
+      const msg = albumErrorText(error, 'Couldn’t remove that photo from the album. Try again.')
+      view.detailErrors.set(albumId, msg)
+      if (!isSameDetailOpen()) notify(currentAlbumName() + ': ' + msg)
     } finally {
-      view.busyDetailPhoto.delete(photo.id)
+      view.busyDetailPhoto.delete(busyKey)
       if (view.active) render()
     }
   }
@@ -1060,62 +1611,76 @@ export function albumsScreen({
     if (!view.choice) return
     const current = effectiveChoice()
     const hasDraft = view.choiceDraft !== null && !draftMatchesServer(view.choiceDraft)
+    const staleDraft = isChoiceDraftStale()
     allModeBtn.setAttribute('aria-pressed', String(current.mode === 'all'))
     albumsModeBtn.setAttribute('aria-pressed', String(current.mode === 'albums'))
     allModeBtn.disabled = view.busyChoice
     albumsModeBtn.disabled = view.busyChoice
 
-    applyChoiceBtn.disabled = view.busyChoice || !hasDraft
-    applyChoiceBtn.classList.toggle('tv-save-unchanged', !view.busyChoice && !hasDraft)
+    applyChoiceBtn.disabled = view.busyChoice || !hasDraft || staleDraft
+    applyChoiceBtn.classList.toggle('tv-save-unchanged', !view.busyChoice && (!hasDraft || staleDraft))
     applyChoiceBtn.textContent = view.busyChoice ? 'Applying…' : 'Apply'
+    keepDraftBtn.hidden = !staleDraft || view.busyChoice
     resetChoiceBtn.hidden = !hasDraft || view.busyChoice
 
-    choiceFeedback.classList.toggle('inline-error', Boolean(view.choiceError))
-    choiceFeedback.classList.toggle('album-draft-note', !view.choiceError && hasDraft)
-    choiceFeedback.classList.toggle('tv-status', !view.choiceError && !hasDraft && Boolean(view.choiceStatus))
-    if (view.choiceError) {
+    const hasError = Boolean(view.choiceError) || staleDraft
+    choiceFeedback.classList.toggle('inline-error', hasError)
+    choiceFeedback.classList.toggle('album-draft-note', !hasError && hasDraft)
+    choiceFeedback.classList.toggle('tv-status', !hasError && !hasDraft && view.choiceJustSaved && playingPhotos().length > 0)
+    if (staleDraft) {
+      choiceFeedback.textContent = 'Someone else changed what the TV shows to ' + serverChoiceSummary() + '. Review your selection, then tap Keep my draft or Reset.'
+    } else if (view.choiceError) {
       choiceFeedback.textContent = view.choiceError
     } else if (hasDraft) {
       choiceFeedback.textContent = 'Not on the TV yet — tap Apply to update the TV.'
-    } else if (view.choiceStatus) {
-      choiceFeedback.textContent = view.choiceStatus
-    } else if (view.choice.mode === 'all') {
-      const playingCount = view.shown.filter(p => p.plays !== false && !p.fileMissing).length
-      choiceFeedback.textContent = playingCount > 0
-        ? 'Showing all shown photos.'
-        : 'All photos is selected, but no photos are playing right now.'
     } else {
-      const chosenNames = view.albums.filter(a => a.onTv).map(a => a.name)
-      const playingCount = view.shown.filter(p => p.plays).length
-      choiceFeedback.textContent = playingCount > 0 && chosenNames.length
-        ? 'Showing ' + albumFormatNames(chosenNames) + '.'
-        : 'No photos are playing. The TV is showing the plain background.'
+      choiceFeedback.textContent = liveChoiceText({ justSaved: view.choiceJustSaved })
     }
 
     choiceTickWrap.hidden = current.mode !== 'albums'
     if (current.mode === 'albums') {
-      const activeControl = choiceTickWrap.contains(document.activeElement) ? document.activeElement.dataset.control : null
       if (!view.albums.length) {
-        choiceTickWrap.replaceChildren(node('p', 'Create an album below to choose what plays on the TV.', 'details'))
+        choiceTickRows.clear()
+        choiceTickList.replaceChildren()
+        if (choiceTickWrap.firstChild !== choiceTickEmpty) choiceTickWrap.replaceChildren(choiceTickEmpty)
       } else {
+        if (choiceTickWrap.firstChild !== choiceTickList) choiceTickWrap.replaceChildren(choiceTickList)
         const selected = new Set(current.albums)
-        const list = node('div', '', 'album-tick-list')
-        for (const album of view.albums) {
-          const on = selected.has(album.id)
-          const item = button('', () => toggleChoiceAlbum(album.id), 'album-tick')
-          item.dataset.control = 'tick:' + album.id
-          item.disabled = view.busyChoice
-          item.setAttribute('aria-pressed', String(on))
-          item.setAttribute('aria-label', album.name + ', ' + albumCountText(album.photos) + (on ? ', selected' : ''))
-          const label = node('span', album.name, 'album-tick-name')
-          const meta = node('span', albumCountText(album.photos), 'details album-tick-meta')
-          item.append(albumCheckBadge(node), label, meta)
-          list.append(item)
+        const albumIds = new Set(view.albums.map(a => a.id))
+        for (const [id, entry] of choiceTickRows) {
+          if (!albumIds.has(id)) {
+            entry.item.remove()
+            choiceTickRows.delete(id)
+          }
         }
-        choiceTickWrap.replaceChildren(list)
-        if (activeControl) {
-          const target = Array.from(choiceTickWrap.querySelectorAll('[data-control]')).find(el => el.dataset.control === activeControl)
-          target?.focus({ preventScroll: true })
+        for (const album of view.albums) {
+          let entry = choiceTickRows.get(album.id)
+          if (!entry) {
+            const id = album.id
+            const item = button('', () => toggleChoiceAlbum(id), 'album-tick')
+            item.dataset.control = 'tick:' + id
+            const label = node('span', album.name, 'album-tick-name')
+            const meta = node('span', albumCountText(album.photos), 'details album-tick-meta')
+            item.append(albumCheckBadge(node), label, meta)
+            entry = { item, label, meta }
+            choiceTickRows.set(id, entry)
+          }
+          const on = selected.has(album.id)
+          const countText = albumCountText(album.photos)
+          entry.item.disabled = view.busyChoice
+          entry.item.setAttribute('aria-pressed', String(on))
+          entry.item.setAttribute('aria-label', album.name + ', ' + countText + (on ? ', selected' : ''))
+          if (entry.label.textContent !== album.name) entry.label.textContent = album.name
+          if (entry.meta.textContent !== countText) entry.meta.textContent = countText
+        }
+        const inOrder = choiceTickList.children.length === view.albums.length &&
+          view.albums.every((album, index) => choiceTickList.children[index] === choiceTickRows.get(album.id).item)
+        if (!inOrder) {
+          const activeControl = choiceTickList.contains(document.activeElement) ? document.activeElement.dataset.control : null
+          const savedScroll = choiceTickList.scrollTop ?? 0
+          choiceTickList.replaceChildren(...view.albums.map(album => choiceTickRows.get(album.id).item))
+          if ('scrollTop' in choiceTickList) choiceTickList.scrollTop = savedScroll
+          if (activeControl) findControlIn(choiceTickList, activeControl)?.focus({ preventScroll: true })
         }
       }
     }
@@ -1152,10 +1717,26 @@ export function albumsScreen({
     listErrorLine.hidden = !view.listError
     listErrorLine.textContent = view.listError
 
+    const signature = JSON.stringify([
+      view.choice?.mode ?? null,
+      view.albums.map(album => [
+        album.id,
+        album.name,
+        album.version,
+        album.photos,
+        view.choice?.mode === 'albums' && album.onTv && albumHasPlayingPhoto(album.id),
+        albumPhotosFor(album.id).filter(p => !p.fileMissing).slice(0, 4).map(p => p.id)
+      ])
+    ])
+    if (albumListEl.dataset.signature === signature) return
+    albumListEl.dataset.signature = signature
+
+    const activeControl = albumListEl.contains(document.activeElement) ? document.activeElement.dataset.control : null
     if (!view.albums.length) {
       const emptyBox = node('div', '', 'stack album-empty')
       emptyBox.append(node('p', 'No albums yet. Create one to group photos and choose what plays on the TV.'))
       albumListEl.replaceChildren(emptyBox)
+      if (activeControl) createBtn.focus({ preventScroll: true })
       return
     }
     const list = node('ul', '', 'album-list')
@@ -1164,7 +1745,7 @@ export function albumsScreen({
       const body = node('div', '', 'album-card-main')
       const info = node('div', '', 'album-card-info')
       const title = node('strong', album.name, 'album-card-name')
-      const onTv = view.choice?.mode === 'albums' && album.onTv
+      const onTv = view.choice?.mode === 'albums' && album.onTv && albumHasPlayingPhoto(album.id)
       const meta = node('p', albumCountText(album.photos) + (onTv ? ' · On TV' : ''), 'details')
       info.append(title, meta)
       body.append(previewThumbs(album.id), info)
@@ -1185,11 +1766,30 @@ export function albumsScreen({
       list.append(li)
     }
     albumListEl.replaceChildren(list)
+    if (activeControl) {
+      const restored = findControlIn(albumListEl, activeControl) ??
+        findControlIn(albumListEl, 'open:' + view.albums[0].id) ??
+        createBtn
+      restored?.focus({ preventScroll: true })
+    }
   }
 
   function renderDetail(focusTop = false) {
     const album = findAlbum(view.albumId)
     if (!album) return
+    const photos = albumPhotosFor(album.id)
+    const visible = photos.slice(0, view.detailLimit)
+    const playingOnTv = view.choice?.mode === 'albums' && album.onTv && albumHasPlayingPhoto(album.id)
+    const detailError = view.detailErrors.get(album.id) ?? ''
+    const signature = JSON.stringify([
+      album.id, album.name, album.version, album.photos, playingOnTv, detailError,
+      view.detailLimit, photos.length,
+      visible.map(p => [p.id, p.state, Boolean(p.fileMissing), view.busyDetailPhoto.has(album.id + ':' + p.id)])
+    ])
+    if (!focusTop && detailWrap.dataset.signature === signature) return
+    detailWrap.dataset.signature = signature
+
+    const activeControl = !focusTop && detailWrap.contains(document.activeElement) ? document.activeElement.dataset.control : null
     const backBtn = button('Back to albums', () => backToOverview())
     backBtn.dataset.control = 'album-back'
     const addBtn = button('Add photos', () => openPicker(album.id), 'primary')
@@ -1205,21 +1805,19 @@ export function albumsScreen({
     topBar.append(backBtn, topActions)
 
     const title = node('h2', album.name, 'album-detail-title')
-    const onTv = view.choice?.mode === 'albums' && album.onTv
-    const subtitle = node('p', albumCountText(album.photos) + (onTv ? ' · Playing on the TV' : ''), 'details')
+    const subtitle = node('p', albumCountText(album.photos) + (playingOnTv ? ' · Playing on the TV' : ''), 'details')
 
-    const err = node('p', view.detailError, 'inline-error')
+    const err = node('p', detailError, 'inline-error')
     err.role = 'status'
-    err.hidden = !view.detailError
+    err.hidden = !detailError
 
-    const photos = albumPhotosFor(album.id)
     let body
     if (!photos.length) {
       const emptyBtn = button('Add photos', () => openPicker(album.id), 'primary')
+      emptyBtn.dataset.control = 'album-empty-add'
       body = panel(node('p', 'No photos in this album yet.'), emptyBtn)
     } else {
       const grid = node('div', '', 'photo-grid album-photo-grid')
-      const visible = photos.slice(0, view.detailLimit)
       for (const [index, photo] of visible.entries()) {
         const tile = node('article', '', 'photo-tile album-photo-tile')
         const frame = node('div', '', 'photo-frame album-thumb-frame')
@@ -1236,7 +1834,7 @@ export function albumsScreen({
         }
         if (photo.state === 'hidden') frame.append(node('span', 'Hidden', 'photo-out'))
         const actions = node('div', '', 'actions photo-actions')
-        const busy = view.busyDetailPhoto.has(photo.id)
+        const busy = view.busyDetailPhoto.has(album.id + ':' + photo.id)
         const dropBtn = button(busy ? 'Removing…' : 'Remove', () => void removeSinglePhoto(dropBtn, album.id, photo))
         dropBtn.dataset.control = 'album-remove-photo:' + photo.id
         dropBtn.disabled = busy
@@ -1261,53 +1859,37 @@ export function albumsScreen({
     if (focusTop) {
       window.scrollTo(0, 0)
       backBtn.focus()
+    } else if (activeControl) {
+      const restored = findControlIn(detailWrap, activeControl) ??
+        Array.from(detailWrap.querySelectorAll('[data-control]')).find(el => el.dataset.control.startsWith('album-remove-photo:')) ??
+        backBtn
+      restored?.focus({ preventScroll: true })
     }
   }
 
   function renderPicker(focusTop = false) {
     const album = findAlbum(view.albumId)
     if (!album) return
-    const activeControl = pickerWrap.contains(document.activeElement) ? document.activeElement.dataset.control : null
+    const busy = view.pickBusy.has(album.id)
+    const pickError = view.pickErrors.get(album.id) ?? ''
     const { toAdd, toRemove } = pendingPickChanges(album.id)
     const totalChanges = toAdd.length + toRemove.length
 
-    const cancelBtn = button('Cancel', () => closePicker({ discard: true }))
-    cancelBtn.dataset.control = 'pick-cancel'
-    cancelBtn.disabled = view.busyPick
+    pickerTitle.textContent = 'Choose photos for ' + album.name
+    pickerErr.textContent = pickError
+    pickerErr.hidden = !pickError
 
-    const saveBtn = button(view.busyPick ? 'Saving…' : 'Save changes', () => void savePickerChanges(saveBtn), 'primary')
-    saveBtn.dataset.control = 'pick-save'
-    saveBtn.disabled = view.busyPick || !totalChanges
-
-    const topBar = node('div', '', 'heading album-picker-bar')
-    const topActions = node('div', '', 'actions')
-    topActions.append(cancelBtn, saveBtn)
-    topBar.append(node('h2', 'Choose photos for ' + album.name, 'album-detail-title'), topActions)
+    for (const [key, tab] of pickerFilterButtons) {
+      tab.setAttribute('aria-pressed', String(view.pickFilter === key))
+    }
 
     const summaryParts = []
     if (toAdd.length) summaryParts.push(toAdd.length + ' to add')
     if (toRemove.length) summaryParts.push(toRemove.length + ' to remove')
-    const summary = node('p', summaryParts.length ? summaryParts.join(', ') : 'Tap photos to include in this album.', 'details album-pick-summary')
-    summary.setAttribute('role', 'status')
-
-    const err = node('p', view.pickError, 'inline-error')
-    err.role = 'status'
-    err.hidden = !view.pickError
-
-    const filters = node('div', '', 'actions photo-tabs album-pick-filters')
-    filters.setAttribute('role', 'group')
-    filters.setAttribute('aria-label', 'Filter library photos')
-    for (const [key, label] of [['all', 'All'], ['shown', 'Shown'], ['hidden', 'Hidden'], ['selected', 'Selected']]) {
-      const tab = button(label, () => {
-        if (view.pickFilter === key) return
-        view.pickFilter = key
-        view.pickLimit = ALBUM_PAGE_SIZE
-        renderPicker()
-      })
-      tab.dataset.control = 'pick-filter:' + key
-      tab.setAttribute('aria-pressed', String(view.pickFilter === key))
-      filters.append(tab)
-    }
+    pickerSummary.textContent = summaryParts.length ? summaryParts.join(', ') : 'Tap photos to include in this album.'
+    pickerCancelBtn.disabled = busy
+    pickerSaveBtn.disabled = busy || !totalChanges
+    pickerSaveBtn.textContent = busy ? 'Saving…' : 'Save changes'
 
     const library = allLibraryPhotos()
     const filtered = library.filter(photo => {
@@ -1316,58 +1898,84 @@ export function albumsScreen({
       if (view.pickFilter === 'selected') return isPicked(album.id, photo)
       return true
     })
+    const visible = filtered.slice(0, view.pickLimit)
+    const gridSignature = JSON.stringify([
+      album.id,
+      view.pickFilter,
+      view.pickLimit,
+      filtered.length,
+      visible.map(p => [p.id, p.state, Boolean(p.fileMissing)])
+    ])
 
-    let body
-    if (!filtered.length) {
-      const emptyMsg = view.pickFilter === 'selected'
-        ? 'No photos selected yet.'
-        : view.pickFilter === 'hidden'
-          ? 'No hidden photos.'
-          : 'No photos in your library yet.'
-      body = panel(node('p', emptyMsg))
-    } else {
-      const grid = node('div', '', 'photo-grid album-pick-grid')
-      const visible = filtered.slice(0, view.pickLimit)
-      for (const [index, photo] of visible.entries()) {
-        const picked = isPicked(album.id, photo)
-        const card = button('', () => togglePickPhoto(album.id, photo), 'photo-open album-pick-tile')
-        card.dataset.control = 'pick:' + photo.id
-        card.disabled = view.busyPick
-        card.setAttribute('aria-pressed', String(picked))
-        card.setAttribute('aria-label', 'Photo ' + (index + 1) + (photo.state === 'hidden' ? ', hidden' : '') + (picked ? ', selected' : ''))
-        if (photo.fileMissing) {
-          card.append(node('span', 'File missing', 'album-thumb-missing'))
-        } else {
-          const img = node('img')
-          img.alt = ''
-          img.loading = 'lazy'
-          img.decoding = 'async'
-          img.src = '/api/photos/' + photo.id + '/thumb'
-          card.append(img)
+    if (pickerBody.dataset.gridSignature !== gridSignature) {
+      const activeControl = !focusTop && pickerBody.contains(document.activeElement) ? document.activeElement.dataset.control : null
+      pickerBody.dataset.gridSignature = gridSignature
+      pickerTileMap.clear()
+      if (!filtered.length) {
+        const emptyMsg = view.pickFilter === 'selected'
+          ? 'No photos selected yet.'
+          : view.pickFilter === 'hidden'
+            ? 'No hidden photos.'
+            : 'No photos in your library yet.'
+        pickerBody.replaceChildren(panel(node('p', emptyMsg)))
+      } else {
+        const grid = node('div', '', 'photo-grid album-pick-grid')
+        const currentAlbumId = album.id
+        for (const [index, photo] of visible.entries()) {
+          const photoId = photo.id
+          const card = button('', () => {
+            const latest = allLibraryPhotos().find(p => p.id === photoId)
+            if (latest) togglePickPhoto(currentAlbumId, latest)
+          }, 'photo-open album-pick-tile')
+          card.dataset.control = 'pick:' + photoId
+          if (photo.fileMissing) {
+            card.append(node('span', 'File missing', 'album-thumb-missing'))
+          } else {
+            const img = node('img')
+            img.alt = ''
+            img.loading = 'lazy'
+            img.decoding = 'async'
+            img.src = '/api/photos/' + photoId + '/thumb'
+            card.append(img)
+          }
+          card.append(albumCheckBadge(node, 'album-pick-check'))
+          if (photo.state === 'hidden') card.append(node('span', 'Hidden', 'photo-out'))
+          pickerTileMap.set(photoId, { card, index })
+          grid.append(card)
         }
-        card.append(albumCheckBadge(node, 'album-pick-check'))
-        if (photo.state === 'hidden') card.append(node('span', 'Hidden', 'photo-out'))
-        grid.append(card)
+        const children = [grid]
+        if (filtered.length > view.pickLimit) {
+          const remaining = filtered.length - view.pickLimit
+          const more = button('Show more (' + remaining + ' remaining)', () => {
+            view.pickLimit += ALBUM_PAGE_SIZE
+            renderPicker()
+          })
+          more.dataset.control = 'pick-show-more'
+          children.push(more)
+        }
+        pickerBody.replaceChildren(...children)
       }
-      body = box(grid)
-      if (filtered.length > view.pickLimit) {
-        const remaining = filtered.length - view.pickLimit
-        const more = button('Show more (' + remaining + ' remaining)', () => {
-          view.pickLimit += ALBUM_PAGE_SIZE
-          renderPicker()
-        })
-        more.dataset.control = 'pick-show-more'
-        body.append(more)
+      if (activeControl) {
+        const restored = findControlIn(pickerBody, activeControl) ??
+          Array.from(pickerBody.querySelectorAll('[data-control]')).find(el => el.dataset.control.startsWith('pick:') && isElementVisible(el)) ??
+          pickerFilterButtons.get(view.pickFilter)
+        restored?.focus({ preventScroll: true })
       }
     }
 
-    pickerWrap.replaceChildren(topBar, summary, err, filters, body)
+    for (const photo of visible) {
+      const entry = pickerTileMap.get(photo.id)
+      if (!entry) continue
+      const picked = isPicked(album.id, photo)
+      entry.card.disabled = busy
+      entry.card.setAttribute('aria-pressed', String(picked))
+      entry.card.setAttribute('aria-label', 'Photo ' + (entry.index + 1) + (photo.state === 'hidden' ? ', hidden' : '') + (picked ? ', selected' : ''))
+    }
+
     if (focusTop) {
       window.scrollTo(0, 0)
-      cancelBtn.focus()
-    } else if (activeControl) {
-      const target = Array.from(pickerWrap.querySelectorAll('[data-control]')).find(el => el.dataset.control === activeControl)
-      target?.focus({ preventScroll: true })
+      pickerTitle.tabIndex = -1
+      pickerTitle.focus({ preventScroll: true })
     }
   }
 
@@ -1382,7 +1990,16 @@ export function albumsScreen({
     if (!inDetail) {
       renderChoice()
       renderAlbumsList()
-      if (navigate) heading.focus({ preventScroll: true })
+      if (navigate) {
+        if (view.restoreOverviewScroll) {
+          view.restoreOverviewScroll = false
+          window.scrollTo(0, view.overviewScroll)
+          const opener = view.lastOpenedAlbumId ? findControlIn(albumListEl, 'open:' + view.lastOpenedAlbumId) : null
+          ;(opener ?? heading).focus({ preventScroll: true })
+        } else {
+          heading.focus({ preventScroll: true })
+        }
+      }
     } else if (view.picking) {
       renderPicker(navigate)
     } else {
@@ -1434,19 +2051,40 @@ export function albumsScreen({
   }
 
   function onHashChange() {
+    const wasInDetail = Boolean(view.albumId)
+    const prevAlbumId = view.albumId
     const parsed = albumParseHash()
+    if (!wasInDetail && parsed.albumId) saveOverviewScroll()
+    if (wasInDetail && !parsed.albumId) {
+      view.lastOpenedAlbumId = prevAlbumId
+      view.restoreOverviewScroll = true
+    }
     view.albumId = parsed.albumId
     view.picking = parsed.picking
-    view.detailError = ''
-    view.pickError = ''
     if (view.albumId && view.picking) {
-      view.pickDraft = loadPickDraft(view.albumId)
+      getPickDraft(view.albumId)
       view.pickFilter = 'all'
       view.pickLimit = ALBUM_PAGE_SIZE
-    } else {
-      view.pickDraft = null
     }
     render(true)
+  }
+
+  function fallbackFocus(key) {
+    if (!view.albumId) {
+      if (view.removedNeighborId) {
+        const neighborControl = findControlIn(albumListEl, 'open:' + view.removedNeighborId)
+        view.removedNeighborId = null
+        if (neighborControl) return neighborControl
+      }
+      if (view.albums.length) {
+        const firstOpen = findControlIn(albumListEl, 'open:' + view.albums[0].id)
+        if (firstOpen) return firstOpen
+      }
+      if (!createBtn.disabled) return createBtn
+      return refreshButton
+    }
+    if (view.picking) return pickerCancelBtn
+    return findControlIn(detailWrap, 'album-back') ?? refreshButton
   }
 
   main.replaceChildren(header, loading, recovery, offlineNotice, overviewWrap, detailWrap, pickerWrap)
@@ -1457,7 +2095,9 @@ export function albumsScreen({
   return {
     refresh: () => refresh('background'),
     onHashChange,
+    fallbackFocus,
     stop() {
+      saveOverviewScroll()
       view.active = false
       clearTimeout(view.timer)
     }
