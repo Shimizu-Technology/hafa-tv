@@ -3177,7 +3177,7 @@ test('failing to save after writing prepared copies deletes both prepared files'
   assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
 })
 
-test('photoState flag marks every photo, upload, album and choice route and route table validates it', () => {
+test('photoState flag marks every photo, upload, album, choice and review route and route table validates it', () => {
   const flagged = [...controlRoutes.entries()]
     .filter(([, route]) => route.photoState === true)
     .map(([path]) => path)
@@ -3199,10 +3199,19 @@ test('photoState flag marks every photo, upload, album and choice route and rout
     '/api/photos/:id/thumb',
     '/api/photos/receipt/:id',
     '/api/photos/upload/:id',
+    '/api/review',
+    '/api/review/:id/approve',
+    '/api/review/:id/back',
+    '/api/review/:id/preview',
+    '/api/review/:id/skip',
+    '/api/review/:id/thumb',
+    '/api/review/check',
+    '/api/review/skipped',
+    '/api/review/skipped/:id',
     '/api/tv-choice'
   ])
   for (const [path, route] of controlRoutes) {
-    if (path.startsWith('/api/photos') || path.startsWith('/api/albums') || path === '/api/tv-choice') {
+    if (path.startsWith('/api/photos') || path.startsWith('/api/albums') || path === '/api/tv-choice' || path.startsWith('/api/review')) {
       assert.equal(route.photoState, true, path)
     }
   }
