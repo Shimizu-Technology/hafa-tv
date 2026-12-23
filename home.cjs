@@ -41,6 +41,19 @@
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
   var LEASE_CHECK = 250
+  var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+  function codePointLength(text) {
+    var count = 0
+    for (var i = 0; i < text.length; i++) {
+      var code = text.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        var low = text.charCodeAt(i + 1)
+        if (low >= 0xdc00 && low <= 0xdfff) i++
+      }
+      count++
+    }
+    return count
+  }
   // Copy the center crop into a small canvas once. A portrait and its
   // soft background then share the same request, decode and fade.
   function layer(image) { return image.portrait || image }
@@ -83,6 +96,7 @@
     var root = document.querySelector && document.querySelector('main')
     var host = document.getElementById('backdrop')
     if (!host || typeof Image === 'undefined') return
+    var messageEl = document.getElementById('message')
     var publishedMode = !!(root && root.getAttribute && root.getAttribute('data-published-photos') === 'true')
     var rotate = PHOTO_TIMING.rotate
     if (window.hafaPhotoTiming && typeof window.hafaPhotoTiming.rotate === 'number' &&
@@ -90,8 +104,12 @@
       rotate = window.hafaPhotoTiming.rotate
     }
     var count = publishedMode ? 0 : photoCount(root), key = null, lease = null, lastMono = 0, lastWall = 0, order, index = 0, stopped = false
-    var front = null, next = null, retiring = null, ready = false
+    var front = null, next = null, retiring = null, ready = false, shownAt = null
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
+    var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
+    function endedBody() {
+      return /(^| )ended( |$)/.test(document.body && document.body.className || '')
+    }
     function discard(image) {
       if (!image) return
       image.onload = image.onerror = null
@@ -109,12 +127,19 @@
       discard(front)
       discard(next)
       discard(retiring)
-      front = next = retiring = rotation = key = lease = leaseTimer = null
+      front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = false
     }
+    function clearMessage() {
+      clearTimeout(msgTimer)
+      msgTimer = null
+      msgLease = null
+      msgLastMono = msgLastWall = 0
+      if (messageEl) messageEl.textContent = ''
+    }
     function clear() { reset() }
-    function stop() { stopped = true; reset() }
+    function stop() { stopped = true; reset(); clearMessage() }
     function checkLease() {
       if (!lease) return true
       var nowMono = monotonic(), nowWall = Date.now()
@@ -126,8 +151,27 @@
       lastWall = nowWall
       return true
     }
+    function checkMessageLease() {
+      if (!msgLease) return true
+      if (endedBody()) {
+        stop()
+        return false
+      }
+      if (stopped || document.hidden) {
+        clearMessage()
+        return false
+      }
+      var nowMono = monotonic(), nowWall = Date.now()
+      if (!leaseValid(msgLease, nowMono, nowWall, msgLastMono, msgLastWall)) {
+        clearMessage()
+        return false
+      }
+      msgLastMono = nowMono
+      msgLastWall = nowWall
+      return true
+    }
     function alive() {
-      if (/(^| )ended( |$)/.test(document.body && document.body.className || '')) {
+      if (endedBody()) {
         stop()
         return false
       }
@@ -152,6 +196,29 @@
         // timer notices an expired lease soon after waking, without any event.
       }, Math.min(LEASE_CHECK, Math.max(1, remaining)))
     }
+    function armMessageLease() {
+      clearTimeout(msgTimer)
+      msgTimer = null
+      if (stopped || !msgLease) return
+      if (!checkMessageLease()) return
+      var remaining = Math.min(msgLease.monoUntil - msgLastMono, msgLease.wallUntil - msgLastWall)
+      if (remaining <= 0) { clearMessage(); return }
+      msgTimer = setTimeout(function () {
+        msgTimer = null
+        if (msgLease && checkMessageLease()) armMessageLease()
+      }, Math.min(LEASE_CHECK, Math.max(1, remaining)))
+    }
+    function scheduleRotation(expectedKey) {
+      clearTimeout(rotation)
+      rotation = null
+      if (!front || count <= 1 || shownAt === null) return
+      var delay = Math.max(0, shownAt + rotate - monotonic())
+      rotation = setTimeout(function () {
+        rotation = null
+        if (key !== expectedKey || !alive()) return
+        show(expectedKey)
+      }, delay)
+    }
     function show(expectedKey) {
       if (!visible() || !ready || rotation !== null) return
       if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
@@ -162,14 +229,11 @@
       front = next
       next = null
       ready = false
+      shownAt = monotonic()
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
       if (count === 1) return
-      rotation = setTimeout(function () {
-        rotation = null
-        if (key !== shownKey || !alive()) return
-        show(shownKey)
-      }, rotate)
+      scheduleRotation(shownKey)
       if (!retiring) return preload()
       layer(retiring).style.transitionDuration = fade + 'ms'
       layer(retiring).className = retiring.portrait ? 'portrait' : ''
@@ -236,12 +300,14 @@
     }
     function onSuspend() {
       if (publishedMode || lease) clear()
+      if (publishedMode || msgLease) clearMessage()
     }
     function onResume() {
       if (document.hidden) {
         onSuspend()
         return
       }
+      checkMessageLease()
       if (alive()) { show(); preload() }
     }
     if (document.addEventListener) {
@@ -328,6 +394,37 @@
         if (stopped) return
         count = 0
         clear()
+      },
+      speed: function (seconds) {
+        if (stopped || endedBody()) return
+        if (typeof seconds !== 'number' || !isFinite(seconds) || seconds < 5 || seconds > 60 || seconds % 1 !== 0) return
+        var nextRotate = seconds * 1000
+        if (nextRotate === rotate) return
+        rotate = nextRotate
+        if (front && count > 1 && rotation !== null && shownAt !== null && alive()) {
+          scheduleRotation(key)
+        }
+      },
+      message: function (text, leaseSpec) {
+        if (stopped || endedBody()) { stop(); return }
+        if (typeof text !== 'string' || !text.length || FORBIDDEN_MESSAGE_CHARS.test(text) || codePointLength(text) > 120) {
+          clearMessage()
+          return
+        }
+        var nowMono = monotonic(), nowWall = Date.now()
+        if (document.hidden || !leaseValid(leaseSpec, nowMono, nowWall)) {
+          clearMessage()
+          return
+        }
+        msgLease = leaseSpec
+        msgLastMono = nowMono
+        msgLastWall = nowWall
+        if (messageEl) messageEl.textContent = text
+        armMessageLease()
+      },
+      clearMessage: function () {
+        if (stopped) return
+        clearMessage()
       },
       end: stop
     }

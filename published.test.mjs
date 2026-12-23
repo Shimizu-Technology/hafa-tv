@@ -10,8 +10,10 @@ import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import {
-  MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_PHOTO_BYTES, MAX_PHOTOS,
-  NOW_FILENAME, manifestSetId, parseManifest, parseNowStatus,
+  DEFAULT_SECONDS, isValidSeconds, MANIFEST_FILENAME, MAX_MANIFEST_BYTES,
+  MAX_MESSAGE_AHEAD_MS, MAX_MESSAGE_LENGTH, MAX_PHOTO_BYTES, MAX_PHOTOS,
+  MAX_SECONDS, MIN_SECONDS, NOW_FILENAME, manifestPhotosId, manifestSetId,
+  normalizeMessageText, parseManifest, parseNowStatus,
   serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from './published-manifest.mjs'
 import { createNowStatusWriter, createPublishedReader } from './published.mjs'
@@ -42,18 +44,25 @@ function tempDir(t) {
 test('manifest serialization and parsing validate schema, ignore unknown fields, and key setId by SHA-256', () => {
   const empty = serializeManifest({ revision: 0, photos: [] })
   const parsedEmpty = parseManifest(empty)
-  assert.deepEqual(parsedEmpty, { v: 1, revision: 0, photos: [], setId: manifestSetId(empty) })
+  assert.deepEqual(parsedEmpty, {
+    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null,
+    setId: manifestSetId(empty), photosId: manifestPhotosId([])
+  })
 
   const bytes1 = serializeManifest({ revision: 42, photos: [ID1, ID2] })
   const bytes2 = serializeManifest({ revision: 42, photos: [ID2, ID1] })
   assert.notEqual(manifestSetId(bytes1), manifestSetId(bytes2), 'same revision with different photos has a different setId')
+  assert.notEqual(parseManifest(bytes1).photosId, parseManifest(bytes2).photosId, 'reordered photos have a different photosId')
 
-  // Unknown top-level fields are ignored by readers.
+  // Unknown top-level fields are ignored by readers; invalid message does not cost photos.
   const future = Buffer.from(JSON.stringify({ v: 1, revision: 42, photos: [ID1], speed: 12, message: { text: 'Hi' } }))
   const parsedFuture = parseManifest(future)
   assert.equal(parsedFuture.revision, 42)
   assert.deepEqual(parsedFuture.photos, [ID1])
+  assert.equal(parsedFuture.seconds, DEFAULT_SECONDS)
+  assert.equal(parsedFuture.message, null)
   assert.equal(parsedFuture.setId, manifestSetId(future))
+  assert.equal(parsedFuture.photosId, manifestPhotosId([ID1]))
 
   // Max photos (150) succeeds; 151 fails.
   const maxIds = Array.from({ length: MAX_PHOTOS }, (_, i) => syntheticPhotoId(i + 1))
@@ -80,6 +89,107 @@ test('manifest serialization and parsing validate schema, ignore unknown fields,
     Buffer.concat([Buffer.from(JSON.stringify({ v: 1, revision: 1, photos: [] })), Buffer.alloc(MAX_MANIFEST_BYTES, 0x20)])
   ]
   for (const bad of badInputs) assert.equal(parseManifest(bad), null)
+})
+
+test('manifest seconds and message enforce limits, normalize text, keep photosId stable, and honor size ceiling', async t => {
+  const until = 1766480400000
+  const baseBytes = serializeManifest({ revision: 1, photos: [ID1, ID2] })
+  const withSettings = serializeManifest({
+    revision: 2, photos: [ID1, ID2], seconds: 12,
+    message: { text: '  Dinner\r\n  at   6  ', until }
+  })
+  const parsed = parseManifest(withSettings)
+  assert.equal(parsed.seconds, 12)
+  assert.deepEqual(parsed.message, { text: 'Dinner at 6', until })
+  assert.equal(parsed.photosId, parseManifest(baseBytes).photosId, 'same photos keep the same photosId')
+  assert.notEqual(parsed.setId, parseManifest(baseBytes).setId, 'settings change produces a new setId')
+
+  // Boundary speeds 5 and 60 succeed; 4, 61, 5.5, "12" are rejected by serialize and fall back to 8 on parse.
+  for (const ok of [MIN_SECONDS, DEFAULT_SECONDS, MAX_SECONDS]) {
+    assert.equal(isValidSeconds(ok), true)
+    assert.equal(parseManifest(serializeManifest({ revision: 1, photos: [ID1], seconds: ok })).seconds, ok)
+  }
+  for (const badSpeed of [4, 61, 5.5, '12', 0, -5, null, true, {}, NaN, Infinity]) {
+    assert.equal(isValidSeconds(badSpeed), false)
+    assert.throws(() => serializeManifest({ revision: 1, photos: [ID1], seconds: badSpeed }))
+    const raw = Buffer.from(JSON.stringify({
+      v: 1, revision: 3, photos: [ID1, ID2], seconds: badSpeed, message: { text: 'Still here', until }
+    }))
+    const p = parseManifest(raw)
+    assert.ok(p, `bad speed ${String(badSpeed)} never costs the photos`)
+    assert.deepEqual(p.photos, [ID1, ID2])
+    assert.equal(p.seconds, DEFAULT_SECONDS)
+    assert.deepEqual(p.message, { text: 'Still here', until }, 'bad speed does not drop a valid message')
+  }
+
+  // Message normalization: 120 emoji (code points, not UTF-16 units), NFC normalization, markup as plain text.
+  const emoji120 = '😀'.repeat(MAX_MESSAGE_LENGTH)
+  assert.equal(emoji120.length, 240)
+  assert.equal(normalizeMessageText(emoji120), emoji120)
+  const nfd120 = 'a\u030a'.repeat(MAX_MESSAGE_LENGTH)
+  const nfc120 = 'å'.repeat(MAX_MESSAGE_LENGTH)
+  assert.equal(normalizeMessageText(nfd120), nfc120, 'NFD normalizes to NFC before counting code points')
+  const markup = '<b>Dinner</b><script>alert(1)</script>'
+  assert.equal(parseManifest(serializeManifest({
+    revision: 4, photos: [ID1], seconds: 15, message: { text: markup, until }
+  })).message.text, markup)
+
+  // Invalid messages never cost the photos or a valid speed.
+  const badMessages = [
+    'not-an-object',
+    [],
+    null,
+    { text: '', until },
+    { text: '   \r\n   ', until },
+    { text: 'W'.repeat(MAX_MESSAGE_LENGTH + 1), until },
+    { text: '😀'.repeat(MAX_MESSAGE_LENGTH + 1), until },
+    { text: 'hi\u0000there', until },
+    { text: 'hi\tthere', until },
+    { text: 'hi\u001b[31m', until },
+    { text: 'hi\u007fthere', until },
+    { text: 'hi\u0085there', until },
+    { text: '\u202eReversed', until },
+    { text: 'bi\u2066di\u2069', until },
+    { text: 'mark\u200fhere', until },
+    { text: 'alm\u061chere', until },
+    { text: 'valid text' },
+    { text: 'valid text', until: -1 },
+    { text: 'valid text', until: 1.5 },
+    { text: 'valid text', until: String(until) }
+  ]
+  for (const badMsg of badMessages) {
+    if (badMsg !== null) {
+      assert.throws(() => serializeManifest({ revision: 1, photos: [ID1], message: badMsg }))
+    }
+    const raw = Buffer.from(JSON.stringify({ v: 1, revision: 5, photos: [ID1, ID2], seconds: 20, message: badMsg }))
+    const p = parseManifest(raw)
+    assert.ok(p, 'bad message never costs the photos')
+    assert.deepEqual(p.photos, [ID1, ID2])
+    assert.equal(p.seconds, 20, 'bad message does not drop a valid speed')
+    assert.equal(p.message, null)
+  }
+
+  // Manifest at its exact 64 KiB size limit parses and reads cleanly; 64 KiB + 1 is rejected.
+  const fx = createPublishedFixture({ photos: [ID1, ID2] })
+  t.after(() => fx.cleanup())
+  const reader = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
+  const baseObj = { v: 1, revision: 9, photos: [ID1, ID2], seconds: 15, message: { text: emoji120, until } }
+  const core = Buffer.from(JSON.stringify(baseObj), 'utf8')
+  const exact = Buffer.concat([core, Buffer.alloc(MAX_MANIFEST_BYTES - core.byteLength, 0x20)])
+  assert.equal(exact.byteLength, MAX_MANIFEST_BYTES)
+  writeFileSync(fx.manifestPath, exact)
+  chmodSync(fx.manifestPath, SHARED_FILE_MODE)
+  const parsedExact = await reader.readManifest()
+  assert.ok(parsedExact, 'manifest at exact MAX_MANIFEST_BYTES is accepted')
+  assert.equal(parsedExact.seconds, 15)
+  assert.equal(parsedExact.message.text, emoji120)
+  assert.deepEqual(parsedExact.photos, [ID1, ID2])
+
+  const over = Buffer.concat([exact, Buffer.from(' ')])
+  assert.equal(over.byteLength, MAX_MANIFEST_BYTES + 1)
+  writeFileSync(fx.manifestPath, over)
+  chmodSync(fx.manifestPath, SHARED_FILE_MODE)
+  assert.equal(await reader.readManifest(), null, 'manifest 1 byte over MAX_MANIFEST_BYTES is rejected')
 })
 
 test('status now.json format accepts 1 or 2 photos with setId and updatedAt and rejects extra fields', () => {
@@ -1083,7 +1193,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
   }
   const rootAttrs = published ? { 'data-published-photos': 'true' } : {}
   const elements = {
-    clock: {}, status: {}, check: {}, focused: {},
+    clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
     backdrop: backdropHost
   }
@@ -1147,7 +1257,10 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
             : n === 'X-Hafa-Photo-Count' ? (plan.count === undefined ? null : String(plan.count))
             : null
         },
-        json: async () => ({ state: 'active', challenge })
+        json: async () => ({
+          state: 'active', challenge,
+          ...(plan.home !== undefined ? { home: plan.home } : {})
+        })
       }
     } catch (e) { errors.push(e); throw e }
   }
@@ -1407,9 +1520,10 @@ test('paused performance.now(), backwards clocks, hidden/suspended/resume events
   }
   const on = (name, fn) => { (handlers[name] ||= []).push(fn) }
   const emit = name => { for (const fn of handlers[name] || []) fn({}) }
+  const msgEl = { textContent: '' }
   const doc = {
     hidden: false, body: { className: '' }, addEventListener: on,
-    getElementById: id => id === 'backdrop' ? host : { textContent: '' },
+    getElementById: id => id === 'backdrop' ? host : id === 'message' ? msgEl : { textContent: '' },
     querySelector: () => ({ getAttribute: n => n === 'data-published-photos' ? 'true' : null }),
     querySelectorAll: () => Array.from({ length: 7 }, () => ({ setAttribute() {}, focus() {} })),
     createElement: () => ({ style: {}, appendChild() {}, getContext: () => ({ drawImage() {} }) })
@@ -1427,33 +1541,44 @@ test('paused performance.now(), backwards clocks, hidden/suspended/resume events
 
   const shownCount = () => layers.filter(n => n.className === 'on').length
   win.hafaBackdrop.key(K1, 2, grantLease())
+  win.hafaBackdrop.message('Standalone note', grantLease())
   images.at(-1).onload()
   assert.equal(shownCount(), 1)
-  // Hidden clears right away.
+  assert.equal(msgEl.textContent, 'Standalone note')
+  // Hidden clears photos and message right away.
   doc.hidden = true
   emit('visibilitychange')
   assert.equal(layers.length, 0, 'visibilitychange hidden clears photos immediately in published mode')
-  // Visible + next valid heartbeat restores photos.
+  assert.equal(msgEl.textContent, '', 'visibilitychange hidden clears message immediately in published mode')
+  // Visible + next valid heartbeat restores photos and message.
   doc.hidden = false
   emit('visibilitychange')
   win.hafaBackdrop.key(K1, 2, grantLease())
+  win.hafaBackdrop.message('Standalone note', grantLease())
   images.at(-1).onload()
   assert.equal(shownCount(), 1, 'next valid heartbeat restores photos after visibilitychange')
-  // pagehide clears right away.
+  assert.equal(msgEl.textContent, 'Standalone note')
+  // pagehide clears photos and message right away.
   emit('pagehide')
   assert.equal(layers.length, 0, 'pagehide clears photos immediately in published mode')
-  // Next valid heartbeat restores photos.
+  assert.equal(msgEl.textContent, '', 'pagehide clears message immediately in published mode')
+  // Next valid heartbeat restores photos and message.
   win.hafaBackdrop.key(K2, 2, grantLease())
+  win.hafaBackdrop.message('Before sleep', grantLease())
   images.at(-1).onload()
   assert.equal(shownCount(), 1)
-  // Resume with expired lease (clock jumped past 8s without timer firing) clears right away!
+  assert.equal(msgEl.textContent, 'Before sleep')
+  // Resume with expired lease (clock jumped past 8s without timer firing) clears photos and message right away!
   wall += 9000
   emit('resume')
   assert.equal(layers.length, 0, 'resume with expired lease clears photos immediately')
-  // Next valid heartbeat brings photos back!
+  assert.equal(msgEl.textContent, '', 'resume with expired lease clears message immediately')
+  // Next valid heartbeat brings photos and message back!
   win.hafaBackdrop.key(K2, 2, grantLease())
+  win.hafaBackdrop.message('After wake', grantLease())
   images.at(-1).onload()
   assert.equal(shownCount(), 1, 'next valid heartbeat restores photos after expired resume')
+  assert.equal(msgEl.textContent, 'After wake')
 })
 
 test('without publishedDir legacy timing is unchanged: 5-second heartbeat delay keeps photos past 8s from send time', async t => {
@@ -1807,4 +1932,510 @@ test('unattended favorites-operator with publishedDir ignores legacy photosDir, 
   assert.equal(exit, 0)
   await until(() => !existsSync(nowPath))
   assert.ok(tick === null || typeof tick === 'function')
+})
+
+// --- 7. Speed and message (p4.08 part 1) host, page, clock-jump and mixed-version tests ---
+
+test('host sends home only on active signed heartbeats, ties photo key to photosId, keeps full setId in now.json, and enforces 8-day and expiry limits', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2] })
+  const t0 = h.wall
+
+  // Non-heartbeat and non-active replies NEVER carry home.
+  const beginRes = await h.post('/begin', null)
+  assert.equal(beginRes.status, 200)
+  assert.equal('home' in JSON.parse(beginRes.body), false, '/begin never carries home')
+
+  h.replies.focus = { state: 'comparing', challenge: 'c1' }
+  const focusRes = await h.event('focus')
+  assert.equal('home' in JSON.parse(focusRes.body), false, 'focus/comparing never carries home')
+
+  h.replies.pulse = { state: 'comparing', challenge: 'c2' }
+  const comparingPulse = await h.event('pulse')
+  assert.equal('home' in JSON.parse(comparingPulse.body), false, 'comparing pulse never carries home')
+  delete h.replies.pulse
+
+  // Older manifest without seconds/message gives today's defaults (8s, null message).
+  const r0 = await h.event('pulse')
+  assert.deepEqual(JSON.parse(r0.body).home, { seconds: 8, message: null })
+  assert.equal((await h.photo(r0.key, 0)).status, 200)
+  const initialSetId = h.fx.setId
+  assert.equal((await h.readNow()).setId, initialSetId)
+
+  // Posting a message and changing speed keeps the SAME photo key (photosId unchanged) and updates now.json setId!
+  h.now += 2000
+  h.wall += 2000
+  const until = h.wall + 60_000
+  h.fx.publish([ID1, ID2], { seconds: 15, message: { text: 'Dinner at 6', until } })
+  assert.notEqual(h.fx.setId, initialSetId)
+  // Photo request before next heartbeat still succeeds with the SAME key and updates now.json to new setId!
+  assert.equal((await h.photo(r0.key, 1)).status, 200, 'same photosId keeps photo key valid across message/speed change')
+  assert.equal((await h.readNow()).setId, h.fx.setId, 'now.json records the new full setId')
+
+  const r1 = await h.event('pulse', r0.key)
+  assert.equal(r1.key, r0.key, 'heartbeat keeps the same photo key when only settings change')
+  assert.deepEqual(JSON.parse(r1.body).home, { seconds: 15, message: { text: 'Dinner at 6', left: 60_000 } })
+  assert.equal((await h.readNow()).setId, h.fx.setId)
+
+  // Move heartbeat also carries home.
+  h.now += 2000
+  h.wall += 2000
+  const rMove = await h.event('move', r1.key)
+  assert.equal(rMove.key, r1.key)
+  assert.deepEqual(JSON.parse(rMove.body).home, { seconds: 15, message: { text: 'Dinner at 6', left: 58_000 } })
+
+  // Choice reply NEVER carries home and retires the photo grant.
+  h.replies.YouTube = { state: 'simulated' }
+  const choiceRes = await h.event('YouTube', r1.key)
+  assert.equal('home' in JSON.parse(choiceRes.body), false, 'choice reply never carries home')
+  delete h.replies.YouTube
+
+  // Control server killed before expiry (no republish): host stops sending message once wall >= until.
+  h.now += 58_000
+  h.wall += 58_000
+  const atExpiry = await h.event('pulse')
+  assert.deepEqual(JSON.parse(atExpiry.body).home, { seconds: 15, message: null }, 'expired message is not sent even without republish')
+
+  // Host ignores message with until > 8 days ahead, keeping photos and speed intact; exact 8 days is allowed.
+  h.now += 2000
+  h.wall += 2000
+  h.fx.publish([ID1, ID2], { seconds: 20, message: { text: 'Too far', until: h.wall + MAX_MESSAGE_AHEAD_MS + 1 } })
+  const tooFar = await h.event('pulse', atExpiry.key)
+  assert.equal(tooFar.key, atExpiry.key)
+  assert.deepEqual(JSON.parse(tooFar.body).home, { seconds: 20, message: null }, 'until > 8 days ahead is ignored')
+
+  h.fx.publish([ID1, ID2], { seconds: 20, message: { text: 'Exactly 8 days', until: h.wall + MAX_MESSAGE_AHEAD_MS } })
+  const exact8 = await h.event('pulse', tooFar.key)
+  assert.deepEqual(JSON.parse(exact8.body).home, {
+    seconds: 20, message: { text: 'Exactly 8 days', left: MAX_MESSAGE_AHEAD_MS }
+  })
+
+  // Unreadable/missing manifest omits home completely and clears photos.
+  rmSync(h.fx.manifestPath)
+  h.now += 2000
+  h.wall += 2000
+  const missing = await h.event('pulse', exact8.key)
+  assert.equal(missing.key, undefined)
+  assert.equal(missing.count, '0')
+  assert.equal('home' in JSON.parse(missing.body), false, 'unreadable manifest omits home')
+
+  // Zero photos + message still sends home with the message.
+  h.fx.publish([], { seconds: 12, message: { text: 'No photos today', until: h.wall + 30_000 } })
+  const emptyPhotos = await h.event('pulse')
+  assert.equal(emptyPhotos.count, '0')
+  assert.deepEqual(JSON.parse(emptyPhotos.body).home, {
+    seconds: 12, message: { text: 'No photos today', left: 30_000 }
+  })
+
+  // Older publisher dropping seconds and message clears the message and returns to 8s without blinking photos!
+  h.fx.publish([ID1, ID2], { seconds: 25, message: { text: 'Active msg', until: h.wall + 30_000 } })
+  const beforeDrop = await h.event('pulse')
+  assert.equal(JSON.parse(beforeDrop.body).home.seconds, 25)
+  assert.equal(JSON.parse(beforeDrop.body).home.message.text, 'Active msg')
+  h.fx.publish([ID1, ID2]) // no seconds, no message
+  h.now += 2000
+  h.wall += 2000
+  const afterDrop = await h.event('pulse', beforeDrop.key)
+  assert.equal(afterDrop.key, beforeDrop.key, 'dropping settings keeps same photo key when photos unchanged')
+  assert.deepEqual(JSON.parse(afterDrop.body).home, { seconds: 8, message: null })
+
+  // Unsigned / wrong-host / wrong-TV request gets 404 with no body/home.
+  let badStatus = 0, badBody = ''
+  await h.serve(
+    { url: '/event', method: 'POST', headers: { host: 'other.test:8754' }, socket: { encrypted: true, remoteAddress: '192.0.2.10' } },
+    { setHeader() {}, writeHead(c) { badStatus = c }, end(b) { badBody = b ?? '' } }
+  )
+  assert.equal(badStatus, 404)
+  assert.equal(badBody, '')
+
+  // Non-published (legacy) host never sends home.
+  const legacyServe = gridHandler('tv.example.test:8754', '192.0.2.10', {
+    live: () => 's1', begin: () => ({ id: 'syn', challenge: 'c' }), submit: async () => ({ state: 'active', challenge: 'n' }),
+    comparison: () => 'abcdabcdabcd'
+  }, () => {}, { photos: { assets: new Map([['/photos/0', ['image/jpeg', syntheticJpeg('legacy')]]]) } })
+  let legacyBody = ''
+  await legacyServe({
+    url: '/event', method: 'POST', socket: { encrypted: true, remoteAddress: '192.0.2.10' },
+    headers: { host: 'tv.example.test:8754', origin: 'https://tv.example.test:8754', 'content-type': 'application/json' },
+    async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(['pulse', null, 'sig'])) }
+  }, { setHeader() {}, writeHead() {}, end(d) { legacyBody = d }, writable: true, socket: { writable: true } })
+  assert.equal('home' in JSON.parse(legacyBody), false, 'legacy mode never sends home')
+  assert.ok(t0 > 0)
+})
+
+test('host rejects hidden photo on both pre-read and post-read checks even when a message changes in the same second, and late stale-session heartbeat never sends home', async t => {
+  let pausePhoto = null
+  let readPhotoCalls = 0
+  const manifestGates = []
+  let pausedManifests = 0
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    wrapReader: base => ({
+      async readManifest() {
+        const m = await base.readManifest()
+        if (manifestGates.length) {
+          pausedManifests++
+          await manifestGates.shift()
+        }
+        return m
+      },
+      async readPhoto(id) {
+        readPhotoCalls++
+        const bytes = await base.readPhoto(id)
+        if (pausePhoto) await new Promise(resolve => { pausePhoto = resolve })
+        return bytes
+      }
+    })
+  })
+  const wait = async pred => {
+    const end = Date.now() + 2000
+    while (!pred()) { assert(Date.now() < end, 'wait timed out'); await new Promise(r => setImmediate(r)) }
+  }
+
+  // Establish grant on [ID1, ID2] with a message.
+  const r1 = await h.event('pulse')
+  assert.equal((await h.photo(r1.key, 0)).status, 200)
+
+  // Hide ID1 AND post a message in the same second -> pre-read check rejects old key BEFORE touching photo bytes on disk!
+  const callsBeforeHide = readPhotoCalls
+  h.fx.publish([ID2], { message: { text: 'Dinner at 6', until: h.wall + 60_000 }, prune: true })
+  assert.equal((await h.photo(r1.key, 0)).status, 404, 'pre-read check refuses hidden photo even alongside message')
+  assert.equal(readPhotoCalls, callsBeforeHide, 'pre-read photosId check stops request before readPhoto')
+  assert.equal(await h.readNow(), null)
+
+  // New heartbeat gets new key AND the message.
+  h.now += 2000
+  h.wall += 2000
+  const r2 = await h.event('pulse', r1.key)
+  assert.notEqual(r2.key, r1.key)
+  assert.equal(r2.count, '1')
+  assert.equal(JSON.parse(r2.body).home.message.text, 'Dinner at 6')
+
+  // Hide ID2 mid-read (after readPhoto, before post-read check) while updating message -> post-read check rejects!
+  pausePhoto = true
+  const inFlight = h.photo(r2.key, 0)
+  await wait(() => typeof pausePhoto === 'function')
+  h.fx.publish([ID3], { message: { text: 'Updated note', until: h.wall + 60_000 }, prune: true })
+  pausePhoto()
+  pausePhoto = null
+  const midRes = await inFlight
+  assert.equal(midRes.status, 404, 'post-read check refuses hidden photo even alongside message update')
+  assert.equal(midRes.body, undefined)
+
+  // Late heartbeat from retired session whose manifest read finishes after session changed NEVER carries home!
+  let releaseLate
+  manifestGates.push(new Promise(resolve => { releaseLate = resolve }))
+  const latePulse = h.event('pulse', r2.key)
+  await wait(() => pausedManifests === 1)
+  h.session = 'sess-2'
+  const successor = await h.event('pulse')
+  assert.equal(JSON.parse(successor.body).home.message.text, 'Updated note')
+  releaseLate()
+  const lateRes = await latePulse
+  assert.equal(lateRes.key, undefined)
+  assert.equal('home' in JSON.parse(lateRes.body), false, 'late retired-session heartbeat never carries home')
+})
+
+test('host backward clock jump compared with monotonic clock treats earlier messages as expired until a new manifest arrives', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2] })
+  const until1 = h.wall + 60_000
+  h.fx.publish([ID1, ID2], { seconds: 12, message: { text: 'Earlier message', until: until1 } })
+
+  // 1. Message is live initially, then expires naturally at +62s.
+  const r1 = await h.event('pulse')
+  assert.deepEqual(JSON.parse(r1.body).home, { seconds: 12, message: { text: 'Earlier message', left: 60_000 } })
+  h.now += 62_000
+  h.wall += 62_000
+  const r2 = await h.event('pulse', r1.key)
+  assert.deepEqual(JSON.parse(r2.body).home, { seconds: 12, message: null })
+
+  // 2. Mac's wall clock jumps backward 30 seconds (back before until1!) -> earlier message MUST NOT come back!
+  h.now += 2000
+  h.wall -= 30_000
+  const rJump1 = await h.event('pulse', r2.key)
+  assert.deepEqual(JSON.parse(rJump1.body).home, { seconds: 12, message: null }, 'backward wall jump must not resurrect expired message')
+
+  // Subsequent heartbeats with the same manifest STILL treat it as expired!
+  h.now += 2000
+  h.wall += 2000
+  const rJump2 = await h.event('pulse', rJump1.key)
+  assert.deepEqual(JSON.parse(rJump2.body).home, { seconds: 12, message: null }, 'stays expired on later heartbeats until new manifest')
+
+  // 3. A NEW manifest arrives after the jump -> new message is shown!
+  const until2 = h.wall + 60_000
+  h.fx.publish([ID1, ID2], { seconds: 12, message: { text: 'Fresh message', until: until2 } })
+  h.now += 2000
+  h.wall += 2000
+  const rFresh = await h.event('pulse', rJump2.key)
+  assert.deepEqual(JSON.parse(rFresh.body).home, { seconds: 12, message: { text: 'Fresh message', left: 58_000 } })
+
+  // 4. Backward clock jump during a gap where wall > lastWall, but wall fell behind monotonic time by 10s!
+  //    mono advances +30s, wall advances only +20s (net -10s backward jump relative to monotonic clock).
+  h.now += 30_000
+  h.wall += 20_000
+  const rDrift = await h.event('pulse', rFresh.key)
+  assert.deepEqual(JSON.parse(rDrift.body).home, { seconds: 12, message: null }, 'monotonic comparison catches backward jump across a gap')
+
+  // Still expired on next normal heartbeat until another new manifest arrives.
+  h.now += 2000
+  h.wall += 2000
+  const rDrift2 = await h.event('pulse', rDrift.key)
+  assert.deepEqual(JSON.parse(rDrift2.body).home, { seconds: 12, message: null })
+
+  const until3 = h.wall + 60_000
+  h.fx.publish([ID1, ID2], { seconds: 10, message: { text: 'Third message', until: until3 } })
+  h.now += 2000
+  h.wall += 2000
+  const rThird = await h.event('pulse', rDrift2.key)
+  assert.deepEqual(JSON.parse(rThird.body).home, { seconds: 10, message: { text: 'Third message', left: 58_000 } })
+})
+
+test('page applies speed to current photo (60s to 5s halfway and 5s to 60s) without reset, reshuffle or reload', async () => {
+  const K1 = '1'.repeat(32)
+  let home = { seconds: 60, message: null }
+  const b = browserHarness({ onEvent: async () => ({ key: K1, count: 3, home }) })
+
+  await b.activate() // t=500, preload image 0
+  assert.equal(b.images.length, 1)
+  b.images[0].onload() // shownAt = 500, schedules rotation at 60500, preloads image 1
+  assert.equal(b.shown().length, 1)
+  assert.equal(b.shown()[0], b.images[0])
+  assert.equal(b.images.length, 2)
+  b.images[1].onload() // image 1 is ready
+
+  // Advance 30s (halfway through the 60s photo) via normal heartbeats -> still showing image 0!
+  for (let i = 0; i < 15; i++) await b.heartbeat(2000)
+  assert.equal(b.time, 30500)
+  assert.equal(b.shown()[0], b.images[0], 'still showing image 0 at 30s of 60s')
+  assert.equal(b.images.length, 2, 'no extra image loads during 60s wait')
+
+  // Change speed from 60s to 5s at t=32500 (past 500 + 5000 = 5500 -> delay = 0)!
+  home = { seconds: 5, message: null }
+  await b.heartbeat(2000) // t=32500, reschedules rotation to max(0, 500 + 5000 - 32500) = 0
+  b.advance(0)
+  assert.equal(b.shown()[0], b.images[1], 'switched immediately to preloaded next photo when 60s dropped to 5s')
+  assert.equal(b.images.length, 2, 'no reset, reshuffle or reload')
+
+  // Finish fade cleanup (1200ms) -> preloads image 2.
+  b.advance(1200)
+  assert.equal(b.images.length, 3)
+  b.images[2].onload()
+
+  // Now change speed from 5s to 60s halfway through image 1 (shownAt=32500; heartbeat at t=34500 -> delay=58000 -> fires at 92500)!
+  home = { seconds: 60, message: null }
+  b.advance(800) // t=34500 -> triggers heartbeat
+  await b.until(() => b.hasTimerAt(36500))
+  // At t=37500 (5s after image 1 appeared), it MUST NOT switch because speed is now 60s!
+  await b.heartbeat(2000) // t=36500
+  await b.heartbeat(2000) // t=38500
+  assert.equal(b.shown()[0], b.images[1], 'did not switch at old 5s deadline after extending to 60s')
+  // Advance to 92500 (60s after shownAt=32500) -> switches to image 2!
+  for (let i = 0; i < 27; i++) await b.heartbeat(2000) // t=92500
+  assert.equal(b.shown()[0], b.images[2], 'switched at rescheduled 60s deadline')
+})
+
+test('page message lifecycle: expiry, host down, late reply, fade continuity, hide+message, suspend/wake, markup, and mixed versions', async () => {
+  const K1 = '1'.repeat(32)
+  const K2 = '2'.repeat(32)
+
+  // 1. Message posted during a fade does NOT change photo key or interrupt the fade;
+  //    markup is assigned strictly via textContent; expiry (left < 8s) and host hang (8s lease) both clear it!
+  let plan = { key: K1, count: 3, home: { seconds: 5, message: null } }
+  let hang = false
+  const b1 = browserHarness({
+    onEvent: async () => hang ? new Promise(() => {}) : plan
+  })
+  await b1.activate() // t=500
+  b1.images[0].onload()
+  b1.images[1].onload()
+  await b1.heartbeat(2000) // t=2500
+  await b1.heartbeat(2000) // t=4500
+  b1.advance(1000) // t=5500 -> fade in progress (5500..6700)
+  assert.equal(b1.layers.length, 2, 'fade in progress')
+  assert.equal(b1.shown()[0], b1.images[1])
+
+  // Post a message with HTML markup RIGHT IN THE MIDDLE OF THE FADE (same key K1)!
+  plan = { key: K1, count: 3, home: { seconds: 5, message: { text: '<b>Dinner</b> at 6', left: 3500 } } }
+  await b1.heartbeat(1000) // t=6500 -> sent at 6500, expires at 6500 + 3500 = 10000
+  assert.equal(b1.layers.length, 2, 'fade was NOT interrupted by posting a message')
+  assert.equal(b1.shown()[0], b1.images[1], 'photo did NOT blink when message posted during fade')
+  assert.equal(b1.elements.message.textContent, '<b>Dinner</b> at 6')
+  assert.equal(b1.elements.message.innerHTML, undefined, 'markup never uses innerHTML')
+
+  // Control server / host stops renewing: page deadline ends message right at sendTime + left (t=10000),
+  // even while photos remain alive until 8s lease (t=14500)!
+  hang = true
+  b1.advance(3499) // t=9999
+  assert.equal(b1.elements.message.textContent, '<b>Dinner</b> at 6', 'message visible 1ms before left deadline')
+  b1.advance(1) // t=10000
+  assert.equal(b1.elements.message.textContent, '', 'message cleared right at sendTime + left')
+  assert.equal(b1.shown().length, 1, 'photos still alive until their own 8s lease')
+
+  // 2. Host killed / heartbeat hanging with long left (60s) -> 8s lease ends message AND photos, tiles stay usable!
+  let hang2 = false
+  const b2 = browserHarness({
+    onEvent: async () => hang2
+      ? new Promise(() => {})
+      : { key: K1, count: 2, home: { seconds: 8, message: { text: 'Host will die', left: 60_000 } } }
+  })
+  await b2.activate() // t=500 -> lease ends at t=8500
+  b2.images[0].onload()
+  assert.equal(b2.elements.message.textContent, 'Host will die')
+  hang2 = true
+  b2.advance(7999) // t=8499
+  assert.equal(b2.elements.message.textContent, 'Host will die')
+  b2.advance(1) // t=8500
+  assert.equal(b2.elements.message.textContent, '', 'message cleared at 8s lease when host hangs')
+  assert.equal(b2.layers.length, 0, 'photos cleared at 8s lease too')
+
+  // 3. Late reply arriving after message's `left` expired (still within 8s photo lease) refuses message
+  //    in grid.cjs BEFORE it ever reaches backdrop.message!
+  let releaseLate = null
+  let step3 = 0
+  const b3 = browserHarness({
+    onEvent: async () => {
+      step3++
+      if (step3 === 1) {
+        await new Promise(resolve => { releaseLate = resolve })
+        return { key: K1, count: 2, home: { seconds: 8, message: { text: 'Already expired', left: 2000 } } }
+      }
+      return { key: K1, count: 2, home: { seconds: 8, message: null } }
+    }
+  })
+  let backdropMsgCalls = 0
+  const origMsg = b3.window.hafaBackdrop.message
+  b3.window.hafaBackdrop.message = (...args) => { backdropMsgCalls++; return origMsg(...args) }
+  await b3.until(() => b3.events.includes('focus') && b3.hasTimerAt(500))
+  b3.advance(500) // sends pulse at t=500 -> message deadline is 2500
+  await b3.until(() => releaseLate !== null)
+  b3.advance(2500) // t=3000 (> 2500 message deadline, < 8500 photo lease)
+  releaseLate()
+  releaseLate = null
+  await b3.until(() => b3.images.length === 1)
+  assert.equal(backdropMsgCalls, 0, 'grid.cjs refuses late message reply before calling backdrop.message')
+  assert.equal(b3.elements.message.textContent, '', 'late reply after message expiry never displays message')
+
+  // 4. Hide and message in the same second: hidden photo leaves immediately, new key loads, message shows,
+  //    and subsequent message-only update does NOT blink the photos!
+  let plan4 = { key: K1, count: 2, home: { seconds: 8, message: null } }
+  const b4 = browserHarness({ onEvent: async () => plan4 })
+  await b4.activate()
+  b4.images[0].onload()
+  b4.images[1].onload()
+  assert.equal(b4.shown().length, 1)
+  // Hide photo (K1 -> K2, count 2 -> 1) AND post message in the same second!
+  plan4 = { key: K2, count: 1, home: { seconds: 8, message: { text: 'Photo hidden + note', left: 30_000 } } }
+  await b4.heartbeat(2000)
+  await b4.until(() => b4.images.some(img => img.src && img.src.startsWith('/photos/' + K2 + '/')))
+  assert.equal(b4.images[0].src, undefined, 'hidden photo set cleared immediately')
+  assert.equal(b4.elements.message.textContent, 'Photo hidden + note')
+  const imgK2 = b4.images.at(-1)
+  imgK2.onload()
+  assert.equal(b4.shown()[0], imgK2)
+  // Now update ONLY the message (same key K2) -> photo does NOT blink!
+  const countBeforeEdit = b4.images.length
+  plan4 = { key: K2, count: 1, home: { seconds: 8, message: { text: 'Second note', left: 30_000 } } }
+  await b4.heartbeat(2000)
+  assert.equal(b4.shown()[0], imgK2, 'message update does not blink photo')
+  assert.equal(b4.images.length, countBeforeEdit)
+  assert.equal(b4.elements.message.textContent, 'Second note')
+  // Clearing message (message: null) hides it at once without blinking photo!
+  plan4 = { key: K2, count: 1, home: { seconds: 8, message: null } }
+  await b4.heartbeat(2000)
+  assert.equal(b4.elements.message.textContent, '')
+  assert.equal(b4.shown()[0], imgK2)
+
+  // 5. Suspend and wake past expiry: freeze, hidden, pagehide, silent sleep + 250ms wake, backward clocks, and page end!
+  let hang5 = false
+  let plan5 = { key: K1, count: 2, home: { seconds: 8, message: { text: 'Suspend test', left: 60_000 } } }
+  const b5 = browserHarness({ onEvent: async () => hang5 ? new Promise(() => {}) : plan5 })
+  await b5.activate()
+  b5.images[0].onload()
+  assert.equal(b5.elements.message.textContent, 'Suspend test')
+  // Freeze clears message and photos immediately; resume + next heartbeat brings both back.
+  b5.emit('freeze')
+  assert.equal(b5.elements.message.textContent, '', 'freeze clears message immediately')
+  assert.equal(b5.layers.length, 0)
+  b5.emit('resume')
+  await b5.heartbeat(2000)
+  assert.equal(b5.elements.message.textContent, 'Suspend test')
+  // Silent sleep past expiry (no hidden/freeze/resume event, wall jumps 60s, mono frozen) -> cleared within 250ms!
+  hang5 = true
+  b5.sleep(60_000)
+  b5.advance(250)
+  assert.equal(b5.elements.message.textContent, '', 'silent sleep past expiry clears message within 250ms')
+  assert.equal(b5.layers.length, 0)
+
+  // Backward wall clock clears message; hidden and pagehide clear message; resume past expiry clears message!
+  for (const trigger of ['wall-back', 'mono-back', 'hidden', 'pagehide', 'resume-expired', 'end']) {
+    let p = { key: K1, count: 2, home: { seconds: 8, message: { text: 'Case ' + trigger, left: 60_000 } } }
+    const bt = browserHarness({ onEvent: async () => p })
+    await bt.activate()
+    assert.equal(bt.elements.message.textContent, 'Case ' + trigger)
+    if (trigger === 'wall-back') { bt.advance(1000); bt.stepWall(-600); bt.advance(250) }
+    else if (trigger === 'mono-back') { bt.advance(1000); bt.stepMono(-600); bt.advance(250) }
+    else if (trigger === 'hidden') { bt.document.hidden = true; bt.emit('visibilitychange') }
+    else if (trigger === 'pagehide') { bt.emit('pagehide') }
+    else if (trigger === 'resume-expired') { bt.sleep(60_000); bt.emit('resume') }
+    else if (trigger === 'end') { bt.window.hafaBackdrop.end() }
+    assert.equal(bt.elements.message.textContent, '', `${trigger} clears message`)
+  }
+
+  // 6. Mixed version: older host omitting `home` works cleanly with new page (photos show at default 8s, no message).
+  const bOldHost = browserHarness({ onEvent: async () => ({ key: K1, count: 2 }) })
+  await bOldHost.activate()
+  bOldHost.images[0].onload()
+  assert.equal(bOldHost.shown().length, 1)
+  assert.equal(bOldHost.elements.message.textContent, '')
+
+  // 7. Mixed version: page loaded before the update (no applyHome) ignores `reply.home` cleanly and dispatches choices!
+  //    Simulate the pre-update grid.cjs by stripping the new applyHome hook from gridJs.
+  const preUpdateGridJs = gridJs.replace('if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)', '')
+  const handlers = {}, timers = new Map(), events = []
+  let mono = 0, wall = 1700000000000, seq = 0, challenge = 'c0'
+  const els = {
+    clock: {}, status: {}, check: {}, focused: {},
+    'proof-trial': { getAttribute: n => n === 'data-published-photos' ? 'true' : null }
+  }
+  const on = (n, fn, cap) => { const l = handlers[n] ||= []; cap ? l.unshift(fn) : l.push(fn) }
+  const btns = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock'].map(name => ({
+    textContent: name, setAttribute() {}, addEventListener() {},
+    focus() { doc.activeElement = this; this.onfocus?.() }
+  }))
+  const doc = { hidden: false, body: { className: '' }, addEventListener: on, getElementById: n => els[n], querySelectorAll: () => btns }
+  btns[0].focus()
+  const keyCalls = []
+  runInNewContext(preUpdateGridJs, {
+    window: { isSecureContext: true, crypto: webcrypto, addEventListener: on, hafaBackdrop: { key: (k, c) => keyCalls.push([k, c]), clear() {}, end() {} } },
+    document: doc, location: { origin: 'https://tv.example.test:8754' }, btoa, TextEncoder,
+    performance: { now: () => mono }, Date: class extends Date { static now() { return wall } },
+    setTimeout(fn, ms) { timers.set(++seq, { fn, at: mono + ms }); return seq },
+    clearTimeout(id) { timers.delete(id) }, setInterval() {},
+    async fetch(path, opts) {
+      const body = JSON.parse(opts.body)
+      if (path === '/begin') {
+        return {
+          ok: true, headers: { get: () => null },
+          json: async () => ({ id: 'syn', challenge, tiles: btns.map(b => ({ name: b.textContent, enabled: true, reason: '' })) })
+        }
+      }
+      events.push(body[0])
+      challenge = 'c' + events.length
+      if (body[0] === 'focus') return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'comparing', challenge }) }
+      if (body[0] === 'YouTube') return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'simulated' }) }
+      return {
+        ok: true,
+        headers: { get: n => n === 'X-Hafa-Photos' ? K1 : n === 'X-Hafa-Photo-Count' ? '2' : null },
+        json: async () => ({ state: 'active', challenge, home: { seconds: 20, message: { text: 'Ignored by old page', left: 30_000 } } })
+      }
+    }
+  })
+  const waitOld = async pred => {
+    const end = Date.now() + 2000
+    while (!pred()) { assert(Date.now() < end, 'old page timed out'); await new Promise(r => setImmediate(r)) }
+  }
+  await waitOld(() => events.includes('focus') && [...timers.values()].some(t => t.at === 500))
+  mono = 500; wall += 500
+  for (const [id, tm] of [...timers]) if (tm.at <= mono && timers.delete(id)) tm.fn()
+  await waitOld(() => keyCalls.length === 1)
+  assert.deepEqual(keyCalls[0], [K1, 2], 'pre-update page accepts active reply with home field and keeps showing photos')
 })

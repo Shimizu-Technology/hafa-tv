@@ -67,10 +67,25 @@ export const PHOTO_GRACE = 10000
 export const MANIFEST_READ_TIMEOUT = 2000
 export const PHOTO_READ_TIMEOUT = 5000
 const MAX_INFLIGHT_READS = 2
+const DEFAULT_SECONDS = 8
+const MIN_SECONDS = 5
+const MAX_SECONDS = 60
+const MAX_MESSAGE_LENGTH = 120
+const MAX_MESSAGE_AHEAD_MS = 8 * 24 * 60 * 60 * 1000
+const CLOCK_DRIFT_TOLERANCE_MS = 1000
+const FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 // Photo URLs carry a key that only the page holding the live, matched session receives.
 const PHOTO = /^\/photos\/([0-9a-f]{32})\/(0|[1-9]\d{0,2})$/
 
 const ICON = /^\/icons\/([0-9a-f]{32})\/([a-z]+)\.jpg$/
+
+function hostMessageText(raw) {
+  if (typeof raw !== 'string' || FORBIDDEN_MESSAGE_CHARS.test(raw)) return null
+  const text = raw.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/ +/g, ' ').trim().normalize('NFC')
+  if (FORBIDDEN_MESSAGE_CHARS.test(text)) return null
+  const count = [...text].length
+  return count >= 1 && count <= MAX_MESSAGE_LENGTH ? text : null
+}
 
 function createReadLimiter(limitMs, schedule, cancel) {
   let inFlight = 0
@@ -132,9 +147,55 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // matched session answers with active issues a random key in a response header, readable only
   // by that page. Each photo URL must carry the current key, from the same session, within
   // PHOTO_GRACE of its last heartbeat. Unsigned enrollment never grants photos.
-  // With a published set, each key is also bound to the manifest set ID (SHA-256 of manifest bytes).
+  // With a published set, each key is bound to photosId (SHA-256 of the ordered photo list)
+  // so speed or message changes do not blink photos, while the grant still records the full
+  // manifest setId for now.json.
   let grant = null, photoEpoch = 0, grantSeq = 0
+  let lastWall = null, maxWallOffset = null, messageBlockedSetId = null
   const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
+  // Compare wall and monotonic clocks on every published heartbeat. If the Mac's wall clock
+  // jumps backward, treat messages as expired until a new manifest (setId) arrives.
+  function checkClockJump(nowMono, nowWall, currentSetId) {
+    if (!Number.isFinite(nowMono) || !Number.isFinite(nowWall)) {
+      messageBlockedSetId = currentSetId ?? '__pending__'
+      return true
+    }
+    const offset = nowWall - nowMono
+    const jumped = lastWall !== null &&
+      (nowWall < lastWall || offset < maxWallOffset - CLOCK_DRIFT_TOLERANCE_MS)
+    if (jumped) {
+      messageBlockedSetId = currentSetId ?? '__pending__'
+      lastWall = nowWall
+      maxWallOffset = offset
+      return true
+    }
+    lastWall = nowWall
+    if (maxWallOffset === null || offset > maxWallOffset) maxWallOffset = offset
+    if (messageBlockedSetId === '__pending__' && currentSetId) {
+      messageBlockedSetId = currentSetId
+    } else if (messageBlockedSetId !== null && currentSetId && currentSetId !== messageBlockedSetId) {
+      messageBlockedSetId = null
+    }
+    return false
+  }
+  function buildHomeSettings(manifest, nowWall) {
+    const seconds = typeof manifest.seconds === 'number' && Number.isInteger(manifest.seconds) &&
+      manifest.seconds >= MIN_SECONDS && manifest.seconds <= MAX_SECONDS
+      ? manifest.seconds : DEFAULT_SECONDS
+    let message = null
+    if (manifest.message && typeof manifest.message === 'object' && !Array.isArray(manifest.message) &&
+        messageBlockedSetId !== manifest.setId && Number.isFinite(nowWall)) {
+      const text = hostMessageText(manifest.message.text)
+      const until = manifest.message.until
+      if (text !== null && typeof until === 'number' && Number.isSafeInteger(until) && until >= 0) {
+        const left = until - nowWall
+        if (left > 0 && left <= MAX_MESSAGE_AHEAD_MS) {
+          message = { text, left }
+        }
+      }
+    }
+    return { seconds, message }
+  }
   // Diagnostic milestones only. Never infer readiness from an asset request.
   const seen = new Set()
   function milestone(label) {
@@ -219,7 +280,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         }
         const manifest = await readManifest()
         if (grant !== activeGrant || clock() >= activeGrant.until || holder() !== activeGrant.session ||
-            !manifest || manifest.setId !== activeGrant.setId) {
+            !manifest || typeof manifest.photosId !== 'string' || manifest.photosId !== activeGrant.photosId) {
           retireGrant(activeGrant, true)
           if (writable()) deny()
           return
@@ -234,10 +295,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
           if (writable()) deny()
           return
         }
-        // Recheck manifest, session, set ID and expiry together right after reading bytes and before sending.
+        // Recheck manifest, session, photosId and expiry together right after reading bytes and before sending.
         const confirmed = await readManifest()
         if (grant !== activeGrant || clock() >= activeGrant.until || holder() !== activeGrant.session ||
-            !confirmed || confirmed.setId !== activeGrant.setId) {
+            !confirmed || typeof confirmed.photosId !== 'string' || confirmed.photosId !== activeGrant.photosId) {
           retireGrant(activeGrant, true)
           if (writable()) deny()
           return
@@ -245,6 +306,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         if (!writable()) return
         // If a newer manifest replaces the file just after this check, the page's
         // 8-second lease (from heartbeat send time, before the switch) still covers it.
+        activeGrant.setId = confirmed.setId
         const recent = activeGrant.recent.filter(id => id !== photoId)
         recent.push(photoId)
         if (recent.length > 2) recent.shift()
@@ -300,6 +362,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       const liveNow = holder()
       const session = heartbeat && epoch === photoEpoch && result?.state === 'active' &&
         liveNow !== null && (beforeSession === null || liveNow === beforeSession) ? liveNow : null
+      let responseBody = result
       if (session !== null && published) {
         const grantBefore = grant
         const epochBefore = photoEpoch
@@ -309,7 +372,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         // After the manifest read, recheck that this heartbeat's session is still the live one
         // and the grant hasn't moved on, so a late heartbeat never disturbs its successor.
         if (holder() === session && photoEpoch === epochBefore && grantSeq === seqBefore && grant === grantBefore) {
-          if (!manifest) {
+          const nowMono = clock()
+          const nowWall = wallClock()
+          checkClockJump(nowMono, nowWall, manifest?.setId ?? null)
+          if (!manifest || typeof manifest.photosId !== 'string') {
             if (grantBefore) retireGrant(grantBefore, true)
             else {
               grantSeq++
@@ -318,10 +384,11 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             res.setHeader('X-Hafa-Photo-Count', '0')
           } else {
             const count = manifest.photos.length
-            const sameSet = ownedGrant !== null && grant === ownedGrant &&
-              ownedGrant.session === session && ownedGrant.setId === manifest.setId && clock() < ownedGrant.until
-            if (sameSet) {
-              ownedGrant.until = clock() + PHOTO_GRACE
+            const samePhotos = ownedGrant !== null && grant === ownedGrant &&
+              ownedGrant.session === session && ownedGrant.photosId === manifest.photosId && nowMono < ownedGrant.until
+            if (samePhotos) {
+              ownedGrant.until = nowMono + PHOTO_GRACE
+              ownedGrant.setId = manifest.setId
               grantSeq++
               if (count > 0 && ownedGrant.recent.length > 0) {
                 updateNowStatus(ownedGrant.setId, ownedGrant.recent)
@@ -330,14 +397,16 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
               }
             } else {
               if (grantBefore) retireGrant(grantBefore, false)
-              grant = { token: randomBytes(16).toString('hex'), session, setId: manifest.setId,
-                until: clock() + PHOTO_GRACE, recent: [] }
+              grant = { token: randomBytes(16).toString('hex'), session,
+                photosId: manifest.photosId, setId: manifest.setId,
+                until: nowMono + PHOTO_GRACE, recent: [] }
               grantSeq++
               clearNowStatus()
             }
             res.setHeader('X-Hafa-Photos', grant.token)
             res.setHeader('X-Hafa-Photo-Count', String(count))
             if (icons?.size) res.setHeader('X-Hafa-Icons', ICON_NAMES.filter(name => icons.has(name)).join(','))
+            responseBody = { ...result, home: buildHomeSettings(manifest, nowWall) }
           }
         } else if (grantBefore && grantBefore.session === session && holder() !== session) {
           retireGrant(grantBefore, true)
@@ -361,7 +430,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
-      res.end(JSON.stringify(result))
+      res.end(JSON.stringify(responseBody))
     } catch {
       retireGrant(ownedGrant, true)
       if (writable()) deny()
