@@ -1,3 +1,4 @@
+import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
 
 const main = document.querySelector('main')
@@ -14,6 +15,7 @@ let screenGeneration = 0
 let refreshSequence = 0
 let devicesView
 let photosView
+let tvView
 let discardDialogDraft
 let dialogOpener
 
@@ -274,8 +276,9 @@ function waiting(session, generation) {
 
 function renderNav() {
   const owner = viewer.role === 'owner'
-  nav.hidden = !owner
+  nav.hidden = false
   for (const anchor of nav.querySelectorAll('a')) {
+    anchor.hidden = anchor.pathname === '/devices' && !owner
     if (anchor.pathname === location.pathname) anchor.setAttribute('aria-current', 'page')
     else anchor.removeAttribute('aria-current')
   }
@@ -1192,7 +1195,8 @@ async function load(message) {
   clearTimeout(poll)
   clearReviewReady(photosView)
   photosView?.uploads.stop()
-  devicesView = photosView = null
+  tvView?.stop()
+  devicesView = photosView = tvView = null
   nav.hidden = true
   if (dialog.open) dialog.close()
   main.setAttribute('aria-busy', 'true')
@@ -1213,6 +1217,17 @@ async function load(message) {
         poll = setInterval(() => {
           if (document.visibilityState === 'visible') void refresh({ automatic: true })
         }, 3000)
+      } else if (location.pathname === '/tv') {
+        tvView = tvScreen({
+          main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
+          viewer,
+          onRoleChange(role) {
+            viewer.role = role
+            renderNav()
+            clearOwnerDrafts(role === 'owner' ? viewer.id : null)
+          },
+          onAccessLost: () => load()
+        })
       } else photos()
       if (message) notify(message)
       return
@@ -1246,9 +1261,13 @@ window.addEventListener('visibilitychange', () => {
     void refreshPhotos(photosView)
     void photosView.uploads.resume()
   }
+  if (tvView && document.visibilityState === 'visible') {
+    void tvView.refresh()
+  }
 })
 window.addEventListener('online', () => {
   if (photosView) void photosView.uploads.resume()
+  if (tvView) void tvView.refresh()
 })
 window.addEventListener('pagehide', () => {
   if (photosView) {
@@ -1257,9 +1276,13 @@ window.addEventListener('pagehide', () => {
     photosView.uploads.stop()
     main.replaceChildren()
   }
+  if (tvView) {
+    tvView.stop()
+    main.replaceChildren()
+  }
   ++screenGeneration
   clearTimeout(poll)
-  devicesView = photosView = null
+  devicesView = photosView = tvView = null
   main.hidden = true
   nav.hidden = true
   if (dialog.open) dialog.close()

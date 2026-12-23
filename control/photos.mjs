@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { constants, closeSync, fstatSync, lstatSync, readFileSync, readSync, openSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import {
-  isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
+  DEFAULT_SECONDS, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
   PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from '../published-manifest.mjs'
 import { ControlError } from './devices.mjs'
@@ -30,7 +30,7 @@ export function tvSet(shown, guamDate) {
   return [...newest, ...daily.slice(0, MAX_PHOTOS - newest.length).map(([, id]) => id)]
 }
 
-export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint) {
+export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, { readSettings } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS photos (
       id TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('shown', 'hidden', 'waiting', 'skipped')),
@@ -162,12 +162,28 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let renamed = false
   let changed = false
   const written = []
-  const sameSet = photos => manifest?.photos.length === photos.length &&
-    photos.every((id, index) => manifest.photos[index] === id)
+  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null }
+  const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
+  const sameSet = (photos, settings) => !!manifest &&
+    manifest.photos.length === photos.length &&
+    photos.every((id, index) => manifest.photos[index] === id) &&
+    manifest.seconds === settings.seconds &&
+    sameMessage(manifest.message, settings.message)
 
-  function publish(photos) {
+  function isSettingsPublished(settings, time = now()) {
+    if (!publishedDir || !manifest) return false
+    const live = manifest.message && manifest.message.until > time ? manifest.message : null
+    return manifest.seconds === settings.seconds && sameMessage(live, settings.message)
+  }
+
+  function publish(photos, settings = currentSettings()) {
     revision = Math.max(revision + 1, now())
-    const bytes = serializeManifest({ revision, photos })
+    const bytes = serializeManifest({
+      revision,
+      photos,
+      seconds: settings.seconds,
+      ...(settings.message ? { message: settings.message } : {})
+    })
     atomicPhotoFile(publishedDir, MANIFEST_FILENAME, bytes, shared, () => {
       renamed = true
       manifest = parseManifest(bytes)
@@ -216,9 +232,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         }
       }
       leftOut = all.filter(photo => !usable.includes(photo)).map(({ id }) => id)
+      const settings = currentSettings(time)
       // A previous attempt may have renamed a JPEG or manifest before its directory sync failed.
       if (recovering || starting) syncDirectory(output)
-      if (!sameSet(selected)) publish(selected)
+      if (!sameSet(selected, settings)) publish(selected, settings)
       else if (recovering || starting) syncDirectory(publishedDir)
       if (mutation) checkpoint(4)
       const names = new Set(selected.map(fullName))
@@ -269,8 +286,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 
   return {
     begin() { renamed = changed = false; written.length = 0 },
+    markChanged() { changed = true },
     get renamed() { return renamed },
     get changed() { return changed },
+    isSettingsPublished,
     needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(id => !available(id)) ||
       leftOut.some(available),
     beforeCommit() {
@@ -278,7 +297,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       checkpoint(1)
       if (manifest) {
         const remaining = manifest.photos.filter(id => select.get(id)?.state === 'shown')
-        if (remaining.length !== manifest.photos.length) publish(remaining)
+        if (remaining.length !== manifest.photos.length) publish(remaining, currentSettings(now()))
       }
       checkpoint(2)
     },

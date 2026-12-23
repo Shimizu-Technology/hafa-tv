@@ -19,7 +19,7 @@ const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'param'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'param'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -63,9 +63,11 @@ const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
 const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
+  '/tv': shell,
   '/join': shell,
   '/devices': shell,
   '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
+  '/tv-page.js': readAsset('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
   '/api/session': read(sessionRoles, ({ identity }) => {
@@ -95,9 +97,22 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/show': photoChange('show'),
   '/api/photos/:id/skip': photoChange('skip'),
   '/api/photos/:id/reconsider': photoChange('reconsider'),
-  '/api/photos/:id/hide': photoChange('hide'),
+  '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
-  '/api/photos/:id/delete': photoChange('delete'),
+  '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/settings': read(photoReaders, ({ identity, store }) => store.readSettings(identity)),
+  '/api/settings/speed': {
+    ...write(owner, ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
+    allowPendingPublish: true
+  },
+  '/api/settings/message': {
+    ...write(photoReaders, ({ data, identity, store }) => store.setMessage(data.text, data.expiry, data.version, identity)),
+    allowPendingPublish: true
+  },
+  '/api/settings/message/clear': {
+    ...write(photoReaders, ({ data, identity, store }) => store.clearMessage(data.version, identity)),
+    allowPendingPublish: true
+  },
   '/api/devices': read(owner, ({ store }) => store.overview()),
   '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id)),
   '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
@@ -128,7 +143,9 @@ function validateRoutes(routes) {
         typeof route.type !== 'string' || !mediaType.test(route.type.split(';')[0]) || /[^ -~]/.test(route.type) ||
         ('visible' in route && typeof route.visible !== 'function') ||
         (route.public !== true && route.type !== json && !route.visible) ||
-        ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET'))) {
+        ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
+        ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
+        ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET'))) {
       throw Error('invalid-route')
     }
     if ('public' in route
@@ -398,6 +415,9 @@ export function controlHTTP({
   }
 
   function mutate(req, route, session, data, id, uploadSender) {
+    const options = route.allowPendingPublish
+      ? { onPublishError: value => ({ ...value, result: { ...value.result, published: false } }) }
+      : undefined
     return transaction(() => {
       const identity = store.identity(session.hash)
       authorize(route, identity)
@@ -431,7 +451,7 @@ export function controlHTTP({
       const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
       return { result, selfRemoval: route.allowSelfRemoval && identity.id === data?.id }
-    })
+    }, options)
   }
 
   async function handle(req, response, expect = false) {
@@ -457,14 +477,16 @@ export function controlHTTP({
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       const photoRoute = req.url === '/api/photos' || req.url.startsWith('/api/photos/')
+      const settingsWrite = req.method !== 'GET' && req.url.startsWith('/api/settings/')
       const uploadSender = route.body.read === readPhotoUpload ? sender : null
       // Give member commits a common reply window after preparation, including repeats.
       if (uploadSender?.role === 'member') replyAt = performance.now() + 350
       let result
       if (req.method !== 'GET') {
-        if (photoRoute) {
+        if (photoRoute || settingsWrite) {
           if (!response.socket) await once(response, 'socket', { signal: budget.signal })
-          photoReady()
+          // Taking a photo off the TV never waits for an earlier change to get there.
+          if (!route.allowWhileUpdating) photoReady()
         }
         const mutation = mutate(req, route, session, data, id, uploadSender)
         result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
