@@ -8,13 +8,22 @@ enum HomeError: Error {
 
 enum Command: Equatable {
     case pair(String?), record(NativeApp), recordHome, run, status, pause(Int), resume, validate
-    case probe(outDir: String?, rehearse: Bool)
+    case probe(outDir: String?, rehearse: Bool, resumeFile: String? = nil, fromStep: String? = nil)
+
+    static let validProbeStepCodes: [String] = ["1", "2", "3", "4", "5", "6", "G1", "G2", "8", "8b", "9", "7"]
+
+    static func normalizeProbeStepCode(_ raw: String) -> String? {
+        let lower = raw.lowercased()
+        return validProbeStepCodes.first { $0.lowercased() == lower }
+    }
 
     init(_ args: [String]) throws {
         if args.first == "probe" {
             var rest = Array(args.dropFirst())
             var outDir: String?
             var rehearse = false
+            var resumeFile: String?
+            var fromStep: String?
             while !rest.isEmpty {
                 let flag = rest.removeFirst()
                 switch flag {
@@ -26,12 +35,23 @@ enum Command: Equatable {
                     let value = rest.removeFirst()
                     guard value.hasPrefix("/"), !value.utf8.contains(0) else { throw HomeError.usage }
                     outDir = value
+                case "--resume":
+                    guard resumeFile == nil, !rest.isEmpty else { throw HomeError.usage }
+                    let value = rest.removeFirst()
+                    guard value.hasPrefix("/"), !value.hasSuffix("/"), !value.utf8.contains(0) else { throw HomeError.usage }
+                    resumeFile = value
+                case "--from":
+                    guard fromStep == nil, !rest.isEmpty else { throw HomeError.usage }
+                    let value = rest.removeFirst()
+                    guard let normalized = Self.normalizeProbeStepCode(value) else { throw HomeError.usage }
+                    fromStep = normalized
                 default:
                     throw HomeError.usage
                 }
             }
-            guard rehearse || outDir != nil else { throw HomeError.usage }
-            self = .probe(outDir: outDir, rehearse: rehearse)
+            guard !(outDir != nil && resumeFile != nil) else { throw HomeError.usage }
+            guard rehearse || outDir != nil || resumeFile != nil else { throw HomeError.usage }
+            self = .probe(outDir: outDir, rehearse: rehearse, resumeFile: resumeFile, fromStep: fromStep)
             return
         }
         switch args {

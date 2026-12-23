@@ -15,7 +15,7 @@ private func redirectLog(_ state: String) throws {
 func diagnostic(_ error: Error) -> String {
     switch error {
     case HomeError.usage:
-        "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate | probe [--rehearse] [--out /path]"
+        "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate | probe [--rehearse] [--out /path | --resume /path/file.json] [--from <step>]"
     case HomeError.apps: "Check Apps.json, TV binding and firmware."
     case HomeError.recordHome: "Need a distinct recorded Vizio Home app on SmartCast."
     case HomeError.journalBlocked: "Journal belongs to another TV or is unreadable. Stop the daemon and review the private recovery journal."
@@ -45,11 +45,12 @@ struct Home {
                 args.removeFirst(2)
             }
             let command = try Command(args)
-            if case .probe(let outDir, true) = command {
+            if case .probe(let outDir, true, let resumeFile, let fromStep) = command {
                 let task = Task {
-                    try await ProbeCLI.runRehearsal(outDir: outDir, executableDir: root)
+                    try await ProbeCLI.runRehearsal(outDir: outDir, resumeFile: resumeFile,
+                                                    fromStep: fromStep, executableDir: root)
                 }
-                let sources = [SIGTERM, SIGINT].map { number in
+                let sources = [SIGTERM, SIGINT, SIGHUP].map { number in
                     signal(number, SIG_IGN)
                     let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
                     source.setEventHandler { task.cancel() }
@@ -99,12 +100,13 @@ struct Home {
                     do { try await tv.record(command, state: config.state, apps: config.apps) }
                     catch { await tv.close(); throw error }
                     await tv.close()
-                case .probe(let outDir, false):
-                    guard let outDir else { throw HomeError.usage }
+                case .probe(let outDir, false, let resumeFile, let fromStep):
+                    guard outDir != nil || resumeFile != nil else { throw HomeError.usage }
                     let task = Task {
-                        try await ProbeCLI.runLive(config: config, outDir: outDir)
+                        try await ProbeCLI.runLive(config: config, outDir: outDir,
+                                                   resumeFile: resumeFile, fromStep: fromStep)
                     }
-                    let sources = [SIGTERM, SIGINT].map { number in
+                    let sources = [SIGTERM, SIGINT, SIGHUP].map { number in
                         signal(number, SIG_IGN)
                         let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
                         source.setEventHandler { task.cancel() }

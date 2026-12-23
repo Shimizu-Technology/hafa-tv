@@ -111,7 +111,7 @@ struct DispatchUncertain: Error {}
 
 /// A transport that can send the single fixed launch on a fresh pinned connection.
 /// Throw a PairingFailure only when nothing can have been written. Never retry.
-protocol LaunchTransport: VizioTransport {
+package protocol LaunchTransport: VizioTransport {
     func dispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data
 }
 

@@ -4,13 +4,19 @@ import Foundation
 import Network
 import Security
 
-struct VizioRequest: Sendable, PrivateValue {
-    let path: String
-    let body: Data?
-    let token: PairingToken?
+package struct VizioRequest: Sendable, PrivateValue {
+    package let path: String
+    package let body: Data?
+    package let token: PairingToken?
+
+    package init(path: String, body: Data?, token: PairingToken?) {
+        self.path = path
+        self.body = body
+        self.token = token
+    }
 }
 
-protocol VizioTransport: Sendable {
+package protocol VizioTransport: Sendable {
     var leafSHA256: Data { get }
     func exchange(_ request: VizioRequest) async throws -> Data
     func close() async

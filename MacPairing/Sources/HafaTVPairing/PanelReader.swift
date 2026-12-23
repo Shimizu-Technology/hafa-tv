@@ -90,8 +90,8 @@ package actor PanelReader {
         }, connect: connect)
     }
 
-    init(token: PairingToken, onDenial: @escaping @Sendable () -> Void = {},
-         connect: @escaping @Sendable () -> any VizioTransport) {
+    package init(token: PairingToken, onDenial: @escaping @Sendable () -> Void = {},
+                 connect: @escaping @Sendable () -> any VizioTransport) {
         self.onDenial = onDenial
         transport = connect()
         reconnect = connect
@@ -101,8 +101,14 @@ package actor PanelReader {
     /// Recording still requires two definite readings. Only the watcher
     /// tolerates transport failures, and it never retries a command.
     package func poll() async throws -> PanelReading {
+        try await pollDetailed().panel
+    }
+
+    /// Same three-strike rule and reconnect as `poll()`, preserving detailed
+    /// fields and fingerprints for the probe tool.
+    package func pollDetailed() async throws -> DetailedPanelReading {
         do {
-            let reading = try await read()
+            let reading = try await readDetailed()
             failures = 0
             return reading
         } catch PairingFailure.unavailable {
@@ -113,7 +119,10 @@ package actor PanelReader {
                 await transport.close()
                 transport = reconnect() // same endpoint, registry and TLS pin
             }
-            return .unknown
+            let fp = DetailedPanelReading.fingerprintHash(power: "unknown", inputName: nil, value: nil, includeMessage: true)
+            return DetailedPanelReading(panel: .unknown, power: "unknown", inputName: nil,
+                                        appID: nil, namespace: nil, rawMessage: nil,
+                                        fingerprint: fp, slotFingerprint: fp)
         }
     }
 

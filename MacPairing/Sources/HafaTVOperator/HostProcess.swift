@@ -104,7 +104,7 @@ public struct HostConfiguration: Equatable, Sendable {
         return HostConfiguration(node: node, script: script, environment: env)
     }
 
-    init(node: URL, script: URL, environment: [String: String]) {
+    package init(node: URL, script: URL, environment: [String: String]) {
         self.node = node
         self.script = script
         self.environment = environment

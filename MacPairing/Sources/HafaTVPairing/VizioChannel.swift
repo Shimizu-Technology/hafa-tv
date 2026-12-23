@@ -4,7 +4,7 @@ import Foundation
 /// After acceptance, only the fixed launcher (and, when explicitly configured with
 /// a verified registry, current-app GET and verified native app PUT), one request at a time.
 /// The transport must pin the leaf before each write and interrupt I/O on close.
-actor VizioChannel: LauncherChannel, NativeAppChannel {
+package actor VizioChannel: LauncherChannel, NativeAppChannel {
     private enum State {
         case fresh
         case identified(Target, firmware: String?)
@@ -37,7 +37,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
     private var exchanging = false
     private static let info = "/state/device/deviceinfo"
 
-    init(transport: any VizioTransport, nativeApps: VerifiedNativeAppRegistry? = nil) {
+    package init(transport: any VizioTransport, nativeApps: VerifiedNativeAppRegistry? = nil) {
         self.transport = transport
         if let pinned = transport as? PinnedTransport, pinned.nativeApps != nativeApps {
             self.nativeApps = nil
@@ -71,7 +71,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         }
     }
 
-    func identity() async throws -> Target {
+    package func identity() async throws -> Target {
         try check()
         guard case .fresh = state else { throw PairingFailure.busy }
         let data = try await send(Self.info)
@@ -82,7 +82,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         return observed.target
     }
 
-    func requestPIN(clientID: UUID, name: String, boundTo target: Target) async throws {
+    package func requestPIN(clientID: UUID, name: String, boundTo target: Target) async throws {
         try check()
         guard case .identified(let observed, let firmware) = state else { throw PairingFailure.unconfirmed }
         try check(observed, target)
@@ -101,7 +101,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         state = .waiting(target, id, challenge, firmware: firmware)
     }
 
-    func pair(pin: PIN, boundTo target: Target) async throws -> PairingToken {
+    package func pair(pin: PIN, boundTo target: Target) async throws -> PairingToken {
         try check()
         guard case .waiting(let observed, let id, let challenge, let firmware) = state else {
             throw PairingFailure.unconfirmed
@@ -121,7 +121,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
 
     /// Success confirms the same identity and no explicit denial. Public device
     /// info alone cannot establish entitlement to control the TV.
-    func validate(token: PairingToken, boundTo target: Target) async throws -> Validation {
+    package func validate(token: PairingToken, boundTo target: Target) async throws -> Validation {
         try check()
         let priorFirmware: String?
         switch state {
@@ -315,7 +315,7 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         }
     }
 
-    func close() async {
+    package func close() async {
         if case .closed = state { return }
         state = .closed
         let body = pendingCancel
