@@ -181,7 +181,7 @@ export function tvScreen({
   metaRow.append(countLine, replaceHint)
 
   const expiryWrap = node('div', '', 'stack tv-expiry')
-  const expiryHeading = node('p', 'Stays on the TV until', 'tv-field-label')
+  const expiryHeading = node('p', 'How long it stays up', 'tv-field-label')
   const expiryGroup = node('div', '', 'actions tv-choices')
   expiryGroup.setAttribute('role', 'group')
   expiryGroup.setAttribute('aria-label', 'Message expiry')
