@@ -995,6 +995,9 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
     : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(current)
   const screen = page('/tv', (path, data) => {
     if (path === '/api/session') return role
+    if (path === '/api/tv') {
+      return { available: false, state: null, canPause: role.role === 'owner' }
+    }
     if (path === '/api/settings') {
       if (getError) return getError
       if (heldRead) {
@@ -1042,7 +1045,7 @@ test('TV screen shows message first and speed under it for owners, and hides spe
   assert.deepEqual(ownerNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/albums', '/tv', '/devices'])
   assert.equal(ownerNav.find(a => a.pathname === '/tv').attributes.get('aria-current'), 'page')
   const headings = ownerView.screen.main.querySelectorAll('h2').map(h => h.textContent)
-  assert.deepEqual(headings, ['Home screen message', 'Slideshow speed'])
+  assert.deepEqual(headings, ['On the TV', 'Home screen message', 'Slideshow speed'])
   assert.match(ownerView.screen.main.textContent, /8 seconds per photo/)
   assert.match(ownerView.screen.main.textContent, /default pace/)
   assert.match(ownerView.screen.main.textContent, /Leaves at 12:00 AM/)
@@ -1052,7 +1055,7 @@ test('TV screen shows message first and speed under it for owners, and hides spe
   const memberNav = memberView.screen.nav.querySelectorAll('a')
   assert.equal(memberView.screen.nav.hidden, false)
   assert.deepEqual(memberNav.filter(a => !a.hidden).map(a => a.pathname), ['/', '/tv'])
-  assert.deepEqual(memberView.screen.main.querySelectorAll('h2').map(h => h.textContent), ['Home screen message'])
+  assert.deepEqual(memberView.screen.main.querySelectorAll('h2').map(h => h.textContent), ['On the TV', 'Home screen message'])
   assert.equal(memberView.screen.main.querySelector('input'), undefined)
   assert.doesNotMatch(memberView.screen.main.textContent, /seconds per photo/)
 })
@@ -4539,4 +4542,496 @@ test('review rework 1 (#10): leaving Skipped preserves pages opened with Show mo
   assert.equal(skippedSec.querySelectorAll('article').length, 66)
   assert.ok(f.screen.buttonByKey('skipped-back:' + newlySkipped.id))
   assert.ok(f.screen.buttonByKey('skipped-back:' + page2[4].id))
+})
+
+function tvActionsPage({
+  role = owner,
+  tvAvailable = true,
+  tvState = {},
+  stateAge = 0,
+  canPause = role.role === 'owner',
+  storage,
+  onTvRequest
+} = {}) {
+  let settings = {
+    seconds: 8,
+    secondsVersion: 1,
+    message: null,
+    messageVersion: 1,
+    published: true,
+    serverTime: Date.parse('2026-12-23T04:00:00Z')
+  }
+  let available = tvAvailable
+  let age = stateAge
+  let pauseCapable = canPause
+  let state = {
+    reading: { on: 'hafaTV', app: null, age: 100 },
+    live: true,
+    busy: false,
+    actions: ['return', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock'],
+    pause: null,
+    last: null,
+    ...tvState
+  }
+  let ticketCounter = 0
+  const nextId = () => (++ticketCounter).toString(16).padStart(32, '0')
+  const screen = page('/tv', (path, data) => {
+    if (path === '/api/session') return role
+    if (path === '/api/settings') {
+      return role.role === 'owner'
+        ? structuredClone(settings)
+        : (({ seconds: _s, secondsVersion: _sv, ...rest }) => structuredClone(rest))(settings)
+    }
+    if (path === '/api/settings/message') {
+      settings = { ...settings, message: { text: data.text.trim(), until: settings.serverTime + 3_600_000 }, messageVersion: settings.messageVersion + 1 }
+      return structuredClone(settings)
+    }
+    if (path === '/api/settings/speed') {
+      settings = { ...settings, seconds: data.seconds, secondsVersion: settings.secondsVersion + 1 }
+      return structuredClone(settings)
+    }
+    if (onTvRequest) {
+      const override = onTvRequest(path, data, { state, available, age, nextId })
+      if (override !== undefined) return override
+    }
+    if (path === '/api/tv') {
+      return available
+        ? { available: true, stateAge: age, canPause: pauseCapable, state: structuredClone(state) }
+        : { available: false, state: null, canPause: pauseCapable }
+    }
+    if (path === '/api/tv/open' || path === '/api/tv/return') {
+      const what = path === '/api/tv/return' ? 'return' : data.app
+      const id = nextId()
+      const question = !(state.reading.on === 'hafaTV' && state.live)
+      return { ticket: { id, what, question, on: state.reading.on, app: state.reading.app, left: 15_000 } }
+    }
+    if (path === '/api/tv/go') {
+      const result = { id: data.ticket, what: 'YouTube', outcome: 'working', pauseEnded: false, age: 0 }
+      state.last = result
+      state.busy = true
+      return { result }
+    }
+    if (path === '/api/tv/pause') {
+      state.pause = { left: data.minutes * 60_000 }
+      return { pause: structuredClone(state.pause) }
+    }
+    if (path === '/api/tv/resume') {
+      state.pause = null
+      return { pause: null }
+    }
+    assert.fail('unexpected request: ' + path)
+  }, storage)
+  return {
+    screen,
+    getState: () => state,
+    setTv(patch) { state = { ...state, ...patch } },
+    setAvailable(flag) { available = flag },
+    setAge(ms) { age = ms },
+    setCanPause(flag) { pauseCapable = flag }
+  }
+}
+
+test('TV page shows every section 7 on-now, can’t-act, empty, stale and unavailable text while speed and message keep working', async () => {
+  const cases = [
+    [{ reading: { on: 'hafaTV', app: null, age: 100 }, live: true, busy: false }, 'Hafa TV is on.'],
+    [{ reading: { on: 'app', app: 'Netflix', age: 100 }, live: false, busy: false }, 'Netflix is on.'],
+    [{ reading: { on: 'web', app: null, age: 100 }, live: false, busy: false }, "Hafa TV or Jellyfin is on. The TV can't say which."],
+    [{ reading: { on: 'vizioHome', app: null, age: 100 }, live: false, busy: false }, 'The TV is on its own home screen.'],
+    [{ reading: { on: 'unknown', app: null, age: 100 }, live: false, busy: false }, "The TV is on. We can't tell what's showing."],
+    [{ reading: { on: 'off', app: null, age: 100 }, live: false, busy: false }, 'The TV is off. Turn it on with the TV remote.'],
+    [{ reading: { on: 'otherInput', app: null, age: 100 }, live: false, busy: false }, 'The TV is on another input. Switch it back with the TV remote.'],
+    [{ reading: { on: 'unreachable', app: null, age: null }, live: false, busy: false }, "Can't reach the TV. Trying again."],
+    [{ reading: { on: 'needsPairing', app: null, age: null }, live: false, busy: false }, "The TV needs pairing again. That's done on the Mac mini."],
+    [{ reading: { on: 'hafaTV', app: null, age: 100 }, live: true, busy: true }, 'The TV is busy. Try again in a few seconds.'],
+    [{ reading: { on: 'hafaTV', app: null, age: 5_001 }, live: true, busy: false }, "Can't tell what's on right now."]
+  ]
+  const f = tvActionsPage()
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Open Jellyfin with the TV remote\./)
+  assert.ok(f.screen.buttonByKey('tv-return'))
+  assert.equal(f.screen.buttonByKey('tv-return').textContent, 'Back to Hafa TV')
+
+  for (const [patch, expected] of cases) {
+    f.setTv(patch)
+    f.screen.tick(1000)
+    await setImmediate()
+    const onNow = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-on-now')
+    assert.equal(onNow.textContent, expected)
+  }
+
+  // Empty actions shows the exact section 11 / brief message.
+  f.setTv({ reading: { on: 'hafaTV', app: null, age: 100 }, live: true, busy: false, actions: [] })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /No TV actions are ready yet\. Use the TV remote\./)
+
+  // Old state (> 5 s old) or unavailable TV service shows exact notice while speed and message still work!
+  f.setTv({ actions: ['return', 'YouTube'] })
+  f.setAge(0)
+  f.screen.tick(1000)
+  await setImmediate()
+  f.screen.advance(5_001)
+  f.setAvailable(false)
+  f.screen.tick(1000)
+  await setImmediate()
+  const onNow = f.screen.main.querySelectorAll('p').find(p => p.className === 'tv-on-now')
+  assert.equal(onNow.textContent, "The TV service isn't answering. Photos and messages still work.")
+
+  const textarea = f.screen.main.querySelector('textarea')
+  textarea.value = 'Dinner at 6'
+  textarea.fire('input')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Dinner at 6/)
+  f.screen.button('30s').fire('click')
+  f.screen.button('Save speed').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /30 seconds per photo/)
+})
+
+test('TV page renders every refusal word and every outcome word including pauseEnded suffix', async () => {
+  const refusals = [
+    ['busy', 'The TV is busy. Try again in a few seconds.'],
+    ['off', 'The TV is off. Turn it on with the TV remote.'],
+    ['otherInput', 'The TV is on another input. Switch it back with the TV remote.'],
+    ['unreachable', "Can't reach the TV. Trying again."],
+    ['needsPairing', "The TV needs pairing again. That's done on the Mac mini."],
+    ['alreadyOpen', 'Already open.'],
+    ['notListed', "That action isn't ready yet. Use the TV remote."],
+    ['tooSoon', 'Wait a moment and try again.'],
+    ['failed', "Couldn't send it. Nothing was sent."]
+  ]
+  let mode = null
+  const f = tvActionsPage({
+    onTvRequest(path, data, { nextId }) {
+      if (path === '/api/tv/open' && mode?.kind === 'refuse') return { refused: mode.why }
+      if (path === '/api/tv/open' && mode?.kind === 'outcome') {
+        return { ticket: { id: mode.id, what: mode.what, question: false, on: 'hafaTV', app: null, left: 15_000 } }
+      }
+      if (path === '/api/tv/return' && mode?.kind === 'outcome') {
+        return { ticket: { id: mode.id, what: 'return', question: false, on: 'hafaTV', app: null, left: 15_000 } }
+      }
+      if (path === '/api/tv/go' && mode?.kind === 'outcome') {
+        return {
+          result: {
+            id: data.ticket,
+            what: mode.outcome === 'mayHaveSent' ? null : mode.what,
+            outcome: mode.outcome,
+            pauseEnded: mode.pauseEnded,
+            age: 10
+          }
+        }
+      }
+    }
+  })
+  await setImmediate()
+  const feedbackEl = () => f.screen.main.querySelectorAll('p').find(p => p.className?.includes('tv-action-feedback'))
+
+  for (const [why, expected] of refusals) {
+    mode = { kind: 'refuse', why }
+    f.screen.buttonByKey('tv-app:YouTube').fire('click')
+    await setImmediate()
+    assert.equal(feedbackEl().textContent, expected, why)
+  }
+
+  const outcomes = [
+    ['YouTube', 'opened', false, 'YouTube is open.'],
+    ['return', 'alreadyLive', false, 'Hafa TV is on.'],
+    ['return', 'throughHome', false, 'Going through Vizio Home. Hafa TV opens next.'],
+    ['YouTube', 'unconfirmed', false, 'Sent to the TV, not confirmed. Look at the TV before trying again.'],
+    ['YouTube', 'changed', false, 'The TV changed first. Nothing was sent.'],
+    ['YouTube', 'expired', false, 'That question ran out. Nothing was sent.'],
+    ['YouTube', 'notSent', false, "Couldn't send it. Nothing was sent."],
+    ['YouTube', 'busy', false, 'The TV is busy. Try again in a few seconds.'],
+    ['YouTube', 'mayHaveSent', false, 'This may have been sent. Look at the TV before trying again.'],
+    ['return', 'changed', true, 'The TV changed first. Nothing was sent. The pause is over.'],
+    ['return', 'notSent', true, "Couldn't send it. Nothing was sent. The pause is over."]
+  ]
+  for (let i = 0; i < outcomes.length; i++) {
+    const [what, outcome, pauseEnded, expected] = outcomes[i]
+    mode = { kind: 'outcome', id: (i + 100).toString(16).padStart(32, '0'), what, outcome, pauseEnded }
+    const btn = what === 'return' ? f.screen.buttonByKey('tv-return') : f.screen.buttonByKey('tv-app:' + what)
+    btn.fire('click')
+    await setImmediate()
+    assert.equal(feedbackEl().textContent, expected, `${what}:${outcome}:${pauseEnded}`)
+  }
+})
+
+test('TV question disables Switch 2 s early; Cancel, Back, Escape, reload and pagehide throw ticket away; no Cancel after go', async () => {
+  const f = tvActionsPage({
+    tvState: { reading: { on: 'app', app: 'Netflix', age: 100 }, live: false }
+  })
+  await setImmediate()
+
+  // 1. Tap YouTube -> question opens with exact wording, Switch goes off at 13,000 ms (2 s before 15 s).
+  f.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  assert.match(f.screen.dialog.textContent, /Someone may be watching\. Switch the TV to YouTube, whatever is on now\?/)
+  assert.match(f.screen.dialog.textContent, /On now: Netflix/)
+  const switchBtn = f.screen.button('Switch', f.screen.dialog)
+  assert.equal(switchBtn.disabled, false)
+  assert.equal(switchBtn.hidden, false)
+
+  f.screen.advance(13_000)
+  f.screen.tick(13_000)
+  assert.equal(switchBtn.disabled, true)
+  assert.equal(switchBtn.hidden, true)
+  assert.match(f.screen.dialog.textContent, /That question ran out\. Nothing was sent\./)
+  switchBtn.fire('click')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+  f.screen.button('Cancel', f.screen.dialog).fire('click')
+  assert.equal(f.screen.dialog.open, false)
+  f.screen.tick(1000)
+  await setImmediate()
+
+  // 2. Back discards the ticket.
+  f.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  assert.equal(f.screen.location.hash, '#confirm')
+  f.screen.history.back()
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+
+  // 3. Escape (dialog cancel) discards the ticket.
+  f.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  f.screen.dialog.fire('cancel')
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+
+  // 4. Reload / pagehide discards the ticket (not saved to sessionStorage).
+  f.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.dialog.open, true)
+  f.screen.event('pagehide')
+  assert.equal(f.screen.dialog.open, false)
+  const reloaded = tvActionsPage({
+    tvState: { reading: { on: 'app', app: 'Netflix', age: 100 }, live: false },
+    storage: f.screen.storage
+  })
+  await setImmediate()
+  assert.equal(Boolean(reloaded.screen.dialog.open), false)
+  assert.equal(reloaded.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+
+  // 5. Tapping Switch closes the dialog (no Cancel after go) and waits for daemon confirmation before saying opened.
+  reloaded.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  reloaded.screen.button('Switch', reloaded.screen.dialog).fire('click')
+  assert.equal(Boolean(reloaded.screen.dialog.open), false)
+  assert.equal(reloaded.screen.main.querySelectorAll('button').some(b => b.textContent === 'Cancel'), false)
+  await setImmediate()
+  assert.match(reloaded.screen.main.textContent, /Opening YouTube…/)
+  assert.doesNotMatch(reloaded.screen.main.textContent, /YouTube is open\./)
+
+  reloaded.setTv({
+    busy: false,
+    reading: { on: 'app', app: 'YouTube', age: 10 },
+    last: { ...reloaded.getState().last, outcome: 'opened', age: 10 }
+  })
+  reloaded.screen.tick(1000)
+  await setImmediate()
+  assert.match(reloaded.screen.main.textContent, /YouTube is open\./)
+})
+
+test('TV lost replies cut after and before send never send twice and never blame someone else', async () => {
+  // Case A: reply cut AFTER go reached the daemon -> reads result by ID from state with 0 retries of go!
+  let goCallsA = 0
+  let savedIdA = null
+  const a = tvActionsPage({
+    onTvRequest(path, data, { state }) {
+      if (path === '/api/tv/go') {
+        goCallsA += 1
+        savedIdA = data.ticket
+        state.last = { id: data.ticket, what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 10 }
+        state.busy = false
+        throw new TypeError('Load failed')
+      }
+    }
+  })
+  await setImmediate()
+  a.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(goCallsA, 1)
+  assert.ok(savedIdA)
+  assert.match(a.screen.main.textContent, /YouTube is open\./)
+  assert.doesNotMatch(a.screen.main.textContent, /someone else/i)
+  assert.equal(a.screen.calls.filter(c => c.path === '/api/tv/open').length, 1)
+  assert.equal(a.screen.calls.filter(c => c.path === '/api/tv/go').length, 1)
+
+  // Case B: reply cut BEFORE go reached the daemon -> checks state, then checks once with same ticket ID (at most 1 send).
+  let goCallsB = 0
+  let sendsB = 0
+  const b = tvActionsPage({
+    onTvRequest(path, data, { state }) {
+      if (path === '/api/tv/go') {
+        goCallsB += 1
+        if (goCallsB === 1) throw new TypeError('Load failed') // cut before reaching server
+        sendsB += 1
+        const result = { id: data.ticket, what: 'YouTube', outcome: 'opened', pauseEnded: false, age: 0 }
+        state.last = result
+        return { result }
+      }
+    }
+  })
+  await setImmediate()
+  b.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.equal(sendsB, 1)
+  assert.equal(b.screen.calls.filter(c => c.path === '/api/tv/open').length, 1)
+  assert.equal(b.screen.calls.filter(c => c.path === '/api/tv/go').length, 2)
+  assert.match(b.screen.main.textContent, /YouTube is open\./)
+  assert.doesNotMatch(b.screen.main.textContent, /someone else/i)
+
+  // Case C: reply cut during ask -> nothing was sent, never calls go.
+  const c = tvActionsPage({
+    onTvRequest(path) {
+      if (path === '/api/tv/open') throw new TypeError('Load failed')
+    }
+  })
+  await setImmediate()
+  c.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.match(c.screen.main.textContent, /Couldn't reach Hafa TV\. Nothing was sent\./)
+  assert.equal(c.screen.calls.filter(call => call.path === '/api/tv/go').length, 0)
+})
+
+test('TV page avoids the four mistakes and long-press races, and handles reload at working and unconfirmed', async () => {
+  // 1. Acting after an await: if page stops while ask (question: false) is in flight, NEVER call go!
+  const askDeferred = Promise.withResolvers()
+  const f1 = tvActionsPage({
+    onTvRequest(path) {
+      if (path === '/api/tv/open') return askDeferred.promise
+    }
+  })
+  await setImmediate()
+  f1.screen.buttonByKey('tv-app:YouTube').fire('click')
+  f1.screen.event('pagehide')
+  askDeferred.resolve({ ticket: { id: 'a'.repeat(32), what: 'YouTube', question: false, on: 'hafaTV', app: null, left: 15_000 } })
+  await setImmediate()
+  assert.equal(f1.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+
+  // 2. 1-second polling preserves DOM buttons, focus, and scroll without rebuilding.
+  const f2 = tvActionsPage()
+  await setImmediate()
+  const ytBtn = f2.screen.buttonByKey('tv-app:YouTube')
+  const nfBtn = f2.screen.buttonByKey('tv-app:Netflix')
+  ytBtn.focus()
+  f2.screen.scroll(420)
+  for (let i = 0; i < 3; i++) {
+    f2.screen.tick(1000)
+    await setImmediate()
+  }
+  assert.equal(f2.screen.buttonByKey('tv-app:YouTube'), ytBtn)
+  assert.equal(f2.screen.document.activeElement, ytBtn)
+  assert.equal(f2.screen.scrollY, 420)
+
+  // 3. Long press: pointerdown on YouTube, click lands on Netflix -> ignored (0 open calls)!
+  ytBtn.fire('pointerdown')
+  nfBtn.fire('click')
+  await setImmediate()
+  assert.equal(f2.screen.calls.filter(c => c.path === '/api/tv/open').length, 0)
+
+  // 4. Reload during working adopts state.last and settles to opened; reload during unconfirmed shows unconfirmed.
+  const workId = 'b'.repeat(32)
+  const f3 = tvActionsPage({
+    tvState: {
+      busy: true,
+      last: { id: workId, what: 'Disney+', outcome: 'working', pauseEnded: false, age: 500 }
+    }
+  })
+  await setImmediate()
+  assert.match(f3.screen.main.textContent, /Opening Disney\+…/)
+  f3.setTv({
+    busy: false,
+    reading: { on: 'app', app: 'Disney+', age: 10 },
+    last: { id: workId, what: 'Disney+', outcome: 'opened', pauseEnded: false, age: 1500 }
+  })
+  f3.screen.tick(1000)
+  await setImmediate()
+  assert.match(f3.screen.main.textContent, /Disney\+ is open\./)
+
+  const unconfId = 'c'.repeat(32)
+  const f4 = tvActionsPage({
+    tvState: {
+      last: { id: unconfId, what: 'Hulu', outcome: 'unconfirmed', pauseEnded: false, age: 120_000 }
+    }
+  })
+  await setImmediate()
+  assert.match(f4.screen.main.textContent, /Sent to the TV, not confirmed\. Look at the TV before trying again\./)
+
+  // 5. A stale pre-go cached state right after go returns working does NOT wipe working,
+  //    and once opened settles, turning the TV off clears the stale "opened" line.
+  let stalePolls = 1
+  const f5 = tvActionsPage({
+    onTvRequest(path, data, { state }) {
+      if (path === '/api/tv' && stalePolls > 0 && state.last) {
+        stalePolls -= 1
+        return {
+          available: true, stateAge: 200, canPause: true,
+          state: { ...structuredClone(state), busy: false, last: null }
+        }
+      }
+    }
+  })
+  await setImmediate()
+  f5.screen.buttonByKey('tv-app:YouTube').fire('click')
+  await setImmediate()
+  assert.match(f5.screen.main.textContent, /Opening YouTube…/)
+  f5.setTv({
+    busy: false,
+    reading: { on: 'app', app: 'YouTube', age: 20 },
+    last: { ...f5.getState().last, outcome: 'opened', age: 20 }
+  })
+  f5.screen.tick(1000)
+  await setImmediate()
+  assert.match(f5.screen.main.textContent, /YouTube is open\./)
+  f5.setTv({ reading: { on: 'off', app: null, age: 20 } })
+  f5.screen.tick(1000)
+  await setImmediate()
+  assert.doesNotMatch(f5.screen.main.textContent, /YouTube is open\./)
+})
+
+test('TV pause controls are owner-only, show 42 minutes wording, resume cleanly, and hide on downgrade to member', async () => {
+  const ownerPage = tvActionsPage({
+    tvState: { pause: { left: 42 * 60_000 } }
+  })
+  await setImmediate()
+  assert.match(ownerPage.screen.main.textContent, /Hafa TV won't come back by itself for 42 minutes\./)
+  assert.ok(ownerPage.screen.buttonByKey('tv-pause:15'))
+  assert.ok(ownerPage.screen.buttonByKey('tv-pause:240'))
+  assert.equal(ownerPage.screen.buttonByKey('tv-resume').hidden, false)
+
+  // Resume clears pause after server confirms.
+  ownerPage.screen.buttonByKey('tv-resume').fire('click')
+  await setImmediate()
+  assert.equal(ownerPage.screen.calls.filter(c => c.path === '/api/tv/resume').length, 1)
+  assert.equal(ownerPage.screen.buttonByKey('tv-resume').hidden, true)
+  assert.doesNotMatch(ownerPage.screen.main.textContent, /won't come back/)
+
+  // Pause for 15 min sets pause after server confirms.
+  ownerPage.screen.buttonByKey('tv-pause:15').fire('click')
+  await setImmediate()
+  assert.deepEqual(ownerPage.screen.calls.findLast(c => c.path === '/api/tv/pause').data, { minutes: 15 })
+  assert.match(ownerPage.screen.main.textContent, /Hafa TV won't come back by itself for 15 minutes\./)
+
+  // Downgrade owner to member via /api/tv -> pause controls disappear immediately.
+  ownerPage.setCanPause(false)
+  ownerPage.screen.tick(1000)
+  await setImmediate()
+  assert.equal(ownerPage.screen.buttonByKey('tv-pause:15'), undefined)
+  assert.equal(ownerPage.screen.buttonByKey('tv-resume'), undefined)
+
+  // Member sees pause status when paused, but never sees pause or resume buttons.
+  const memberPage = tvActionsPage({
+    role: { ...tablet, state: 'active' },
+    tvState: { pause: { left: 42 * 60_000 } }
+  })
+  await setImmediate()
+  assert.match(memberPage.screen.main.textContent, /Hafa TV won't come back by itself for 42 minutes\./)
+  assert.equal(memberPage.screen.buttonByKey('tv-pause:15'), undefined)
+  assert.equal(memberPage.screen.buttonByKey('tv-resume'), undefined)
 })
