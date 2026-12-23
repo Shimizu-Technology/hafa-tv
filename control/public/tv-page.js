@@ -592,8 +592,9 @@ export function tvScreen({
       messageTimer: null,
       lastSelfMessageAt: -Infinity,
       supersededUnconfirmedId: null,
-      stateSentAt: -Infinity,
-      lastServerAnswerAt: -Infinity,
+      eventSeq: 0,
+      stateSeq: 0,
+      serverAnswerSeq: 0,
       actionsKey: null
     }
   }
@@ -639,7 +640,7 @@ export function tvScreen({
     }
   }
 
-  function setSelfMessage({ text, tone = 'error', claim = { kind: 'transient' }, inProgress = false, resultId = null, originAgeMs = 0, stateAt }) {
+  function setSelfMessage({ text, tone = 'error', claim = { kind: 'transient' }, inProgress = false, resultId = null, originAgeMs = 0, stateSeq }) {
     const now = performance.now()
     const currentLast = view.tv.state?.last
     if (currentLast && currentLast.outcome === 'unconfirmed' && currentLast.id !== resultId) {
@@ -649,7 +650,7 @@ export function tvScreen({
     view.tv.message = {
       owner: 'self',
       at: now,
-      stateAt: stateAt ?? now,
+      seq: stateSeq ?? ++view.tv.eventSeq,
       text,
       tone,
       claim,
@@ -673,7 +674,7 @@ export function tvScreen({
       view.tv.pauseMessage = {
         owner: 'self',
         at: now,
-        stateAt: now,
+        seq: ++view.tv.eventSeq,
         text,
         tone: 'error',
         claim,
@@ -685,7 +686,7 @@ export function tvScreen({
     scheduleMessageTimer()
   }
 
-  function maybeAdoptOtherUnconfirmed(last, sentAt) {
+  function maybeAdoptOtherUnconfirmed(last, sentAt, pollSeq) {
     if (!last || last.outcome !== 'unconfirmed') return
     const now = performance.now()
     const elapsed = Math.max(0, Math.round(now - sentAt))
@@ -702,13 +703,14 @@ export function tvScreen({
     if (cur?.owner === 'other' && cur.resultId === last.id) {
       cur.originAgeMs = totalAge
       cur.at = now
+      cur.seq = pollSeq
       scheduleMessageTimer()
       return
     }
     view.tv.message = {
       owner: 'other',
       at: now,
-      stateAt: sentAt,
+      seq: pollSeq,
       text: tvResultText(last),
       tone: 'error',
       claim: { kind: 'unconfirmed', resultId: last.id },
@@ -721,27 +723,27 @@ export function tvScreen({
 
   function shouldExpireMessage(msg, now, live) {
     if (!msg || msg.inProgress) return false
-    const msgStateAt = msg.stateAt ?? msg.at
+    const msgSeq = msg.seq ?? 0
     if (msg.claim?.kind === 'unconfirmed') {
       if (msg.originAgeMs + Math.max(0, now - msg.at) >= HOUR_MS) return true
-      if (live && view.tv.stateSentAt >= msgStateAt) {
+      if (live && view.tv.stateSeq >= msgSeq) {
         return isTvClaimContradicted(msg.claim, {
           live: Boolean(live),
           state: live.state,
           readingAge: live.readingAge,
-          serverReachable: view.tv.lastServerAnswerAt >= msgStateAt
+          serverReachable: view.tv.serverAnswerSeq >= msgSeq
         })
       }
       return false
     }
     if (now - msg.at >= TV_MESSAGE_TTL_MS) return true
-    if (msg.claim?.kind === 'server-down' && view.tv.lastServerAnswerAt >= msgStateAt) return true
-    if (view.tv.stateSentAt >= msgStateAt) {
+    if (msg.claim?.kind === 'server-down' && view.tv.serverAnswerSeq >= msgSeq) return true
+    if (view.tv.stateSeq >= msgSeq) {
       return isTvClaimContradicted(msg.claim, {
         live: Boolean(live),
         state: live?.state ?? null,
         readingAge: live?.readingAge ?? null,
-        serverReachable: view.tv.lastServerAnswerAt >= msgStateAt
+        serverReachable: view.tv.serverAnswerSeq >= msgSeq
       })
     }
     return false
@@ -1232,7 +1234,7 @@ export function tvScreen({
     guard.resetAll()
   }
 
-  function applyActionResult(result, { render = true, resultAgeMs = result.age ?? 0, stateAt } = {}) {
+  function applyActionResult(result, { render = true, resultAgeMs = result.age ?? 0, stateSeq } = {}) {
     const text = tvResultText(result)
     const tone = tvResultTone(result.outcome)
     const claim = tvResultClaim(result)
@@ -1254,7 +1256,7 @@ export function tvScreen({
         view.tv.tracked.outcome = 'working'
         view.tv.tracked.settled = false
       }
-      setSelfMessage({ text, tone, claim, inProgress: true, resultId: result.id, stateAt })
+      setSelfMessage({ text, tone, claim, inProgress: true, resultId: result.id, stateSeq })
     } else {
       const wasWorking = Boolean(view.tv.tracked && !view.tv.tracked.settled)
       view.tv.tracked = {
@@ -1276,7 +1278,7 @@ export function tvScreen({
         inProgress: false,
         resultId: result.id,
         originAgeMs: result.outcome === 'unconfirmed' ? resultAgeMs : 0,
-        stateAt
+        stateSeq
       })
       if (wasWorking) guard.resetAll()
     }
@@ -1314,7 +1316,7 @@ export function tvScreen({
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.sending = false
       view.tv.serverDown = false
-      view.tv.lastServerAnswerAt = performance.now()
+      view.tv.serverAnswerSeq = ++view.tv.eventSeq
       invalidateTvPolls()
       applyActionResult(reply.result)
       void refreshTv('background')
@@ -1327,7 +1329,7 @@ export function tvScreen({
       }
       if (error.status === 404 && error.message === 'invalid-ticket') {
         view.tv.serverDown = false
-        view.tv.lastServerAnswerAt = performance.now()
+        view.tv.serverAnswerSeq = ++view.tv.eventSeq
         view.tv.tracked = null
         setSelfMessage({ text: 'That question ran out. Nothing was sent.', tone: 'error', claim: { kind: 'transient' } })
         guard.resetAll()
@@ -1336,7 +1338,7 @@ export function tvScreen({
       }
       if (error.status === 429 && error.message === 'slow-down') {
         view.tv.serverDown = false
-        view.tv.lastServerAnswerAt = performance.now()
+        view.tv.serverAnswerSeq = ++view.tv.eventSeq
         view.tv.tracked = null
         setSelfMessage({ text: 'Wait a minute and try again.', tone: 'error', claim: { kind: 'transient' } })
         guard.resetAll()
@@ -1370,7 +1372,7 @@ export function tvScreen({
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.reconciling = false
       view.tv.serverDown = false
-      view.tv.lastServerAnswerAt = performance.now()
+      view.tv.serverAnswerSeq = ++view.tv.eventSeq
       tracked.lostReply = false
       invalidateTvPolls()
       applyActionResult(reply.result)
@@ -1413,7 +1415,7 @@ export function tvScreen({
       if (!view.active || view.tv.epoch !== epoch) return
       view.tv.asking = false
       view.tv.serverDown = false
-      view.tv.lastServerAnswerAt = performance.now()
+      view.tv.serverAnswerSeq = ++view.tv.eventSeq
       if ('refused' in reply) {
         setSelfMessage({
           text: tvRefusalText(reply.refused, what, view.tv.state),
@@ -1443,7 +1445,7 @@ export function tvScreen({
       }
       if (error.status !== undefined) {
         view.tv.serverDown = false
-        view.tv.lastServerAnswerAt = performance.now()
+        view.tv.serverAnswerSeq = ++view.tv.eventSeq
       } else {
         view.tv.serverDown = true
       }
@@ -1478,7 +1480,7 @@ export function tvScreen({
       const reply = await api('/api/tv/pause', { minutes })
       if (!view.active) return
       view.tv.serverDown = false
-      view.tv.lastServerAnswerAt = performance.now()
+      view.tv.serverAnswerSeq = ++view.tv.eventSeq
       invalidateTvPolls()
       if ('refused' in reply) {
         setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
@@ -1500,7 +1502,7 @@ export function tvScreen({
       }
       if (error.status !== undefined) {
         view.tv.serverDown = false
-        view.tv.lastServerAnswerAt = performance.now()
+        view.tv.serverAnswerSeq = ++view.tv.eventSeq
       } else {
         view.tv.serverDown = true
       }
@@ -1536,7 +1538,7 @@ export function tvScreen({
       const reply = await api('/api/tv/resume', {})
       if (!view.active) return
       view.tv.serverDown = false
-      view.tv.lastServerAnswerAt = performance.now()
+      view.tv.serverAnswerSeq = ++view.tv.eventSeq
       invalidateTvPolls()
       if ('refused' in reply) {
         setPauseMessage("Couldn't update the pause. Try again.", { kind: 'transient' })
@@ -1552,7 +1554,7 @@ export function tvScreen({
       }
       if (error.status !== undefined) {
         view.tv.serverDown = false
-        view.tv.lastServerAnswerAt = performance.now()
+        view.tv.serverAnswerSeq = ++view.tv.eventSeq
       } else {
         view.tv.serverDown = true
       }
@@ -1578,14 +1580,14 @@ export function tvScreen({
     }
   }
 
-  function reconcileTvState(data, sentAt = performance.now()) {
+  function reconcileTvState(data, sentAt = performance.now(), pollSeq = ++view.tv.eventSeq) {
     if (viewer.role === 'owner' && data.canPause === false) {
       onRoleChange('member')
     }
     view.tv.loaded = true
     view.tv.serverDown = false
-    view.tv.lastServerAnswerAt = performance.now()
-    view.tv.stateSentAt = sentAt
+    view.tv.serverAnswerSeq = pollSeq
+    view.tv.stateSeq = pollSeq
     if (data.available && data.state) {
       view.tv.available = true
       view.tv.state = data.state
@@ -1602,11 +1604,11 @@ export function tvScreen({
         tracked.lostReply = false
         tracked.sawInState = true
         if (!tracked.settled) {
-          applyActionResult(last, { render: false, resultAgeMs: last.age + elapsed, stateAt: sentAt })
+          applyActionResult(last, { render: false, resultAgeMs: last.age + elapsed, stateSeq: pollSeq })
         } else if (last.outcome === 'unconfirmed' && view.tv.message?.resultId === last.id) {
           view.tv.message.originAgeMs = last.age + elapsed
           view.tv.message.at = performance.now()
-          view.tv.message.stateAt = sentAt
+          view.tv.message.seq = pollSeq
         }
       } else if (tracked && tracked.lostReply && !data.state.busy) {
         void checkLostGoOnce(tracked, view.tv.epoch)
@@ -1629,9 +1631,9 @@ export function tvScreen({
         if (view.tv.message?.resultId === tracked.id && view.tv.message.claim?.kind === 'unconfirmed') {
           clearTvMessage()
         }
-        maybeAdoptOtherUnconfirmed(last, sentAt)
+        maybeAdoptOtherUnconfirmed(last, sentAt, pollSeq)
       } else if (!tracked && !view.tv.asking && !view.tv.sending) {
-        maybeAdoptOtherUnconfirmed(last, sentAt)
+        maybeAdoptOtherUnconfirmed(last, sentAt, pollSeq)
       }
     } else {
       view.tv.available = false
@@ -1786,13 +1788,14 @@ export function tvScreen({
   async function refreshTv(mode = 'background') {
     if (!view.active || (mode === 'background' && view.tv.refreshing)) return
     const sequence = ++view.tv.sequence
+    const pollSeq = ++view.tv.eventSeq
     const sentAt = performance.now()
     const current = () => view.active && view.tv.sequence === sequence
     view.tv.refreshing = true
     try {
       const data = await api('/api/tv')
       if (!current()) return
-      reconcileTvState(data, sentAt)
+      reconcileTvState(data, sentAt, pollSeq)
     } catch (error) {
       if (!current()) return
       if (error.message === 'access-denied') {
