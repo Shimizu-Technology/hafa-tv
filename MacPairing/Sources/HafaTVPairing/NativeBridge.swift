@@ -438,6 +438,7 @@ package actor NativeBridgeHost {
         let attempt: String
         let requestArrivedAt: ContinuousClock.Instant
         let readingArrivedAt: ContinuousClock.Instant
+        let proofAfter: ContinuousClock.Instant
         var launchedApp: NativeApp?
         var externalSent: Bool
     }
@@ -828,7 +829,7 @@ package actor NativeBridgeHost {
     package func observeTileProof(_ observation: PanelObservation, jellyfin: String) async {
         guard let turnGate, let tile = tileTurn,
               observation.identity.isPresent,
-              observation.arrivedAt >= tile.readingArrivedAt,
+              observation.arrivedAt >= tile.proofAfter,
               case .smartCast(.app(let observed)) = observation.reading else { return }
         if let launchedApp = tile.launchedApp {
             guard let mapping = registry.mapping(for: launchedApp),
@@ -878,12 +879,14 @@ package actor NativeBridgeHost {
         readRequests += 1
         let requestArrivedAt = now()
         let opDeadline = requestArrivedAt + .milliseconds(ttlMs)
+        let nowClock = now
         let task = Task { [weak self] in
             let takeResult = await turnGate.take(.tile)
             guard case .taken(let handle) = takeResult else {
                 await self?.finishGatedFirstCurrent(
                     seq: seq, attempt: attempt, deadline: opDeadline,
-                    requestArrivedAt: requestArrivedAt, expectedLauncher: expectedLauncher,
+                    requestArrivedAt: requestArrivedAt, readStartedAt: requestArrivedAt,
+                    expectedLauncher: expectedLauncher,
                     handle: nil, read: nil
                 )
                 return
@@ -897,7 +900,8 @@ package actor NativeBridgeHost {
             guard beginResult == .ready else {
                 await self?.finishGatedFirstCurrent(
                     seq: seq, attempt: attempt, deadline: opDeadline,
-                    requestArrivedAt: requestArrivedAt, expectedLauncher: expectedLauncher,
+                    requestArrivedAt: requestArrivedAt, readStartedAt: requestArrivedAt,
+                    expectedLauncher: expectedLauncher,
                     handle: nil, read: nil
                 )
                 return
@@ -906,10 +910,13 @@ package actor NativeBridgeHost {
                 _ = await turnGate.refuse(for: handle, reason: .cancelled)
                 return
             }
+            // Stamp the reading's arrival time just before the read starts, not after it.
+            let readStartedAt = nowClock()
             let read = await tileAppReader()
             await self?.finishGatedFirstCurrent(
                 seq: seq, attempt: attempt, deadline: opDeadline,
-                requestArrivedAt: requestArrivedAt, expectedLauncher: expectedLauncher,
+                requestArrivedAt: requestArrivedAt, readStartedAt: readStartedAt,
+                expectedLauncher: expectedLauncher,
                 handle: handle, read: read
             )
         }
@@ -927,6 +934,7 @@ package actor NativeBridgeHost {
         attempt: String,
         deadline: ContinuousClock.Instant,
         requestArrivedAt: ContinuousClock.Instant,
+        readStartedAt: ContinuousClock.Instant,
         expectedLauncher: String,
         handle: TurnHandle?,
         read: TileAppRead?
@@ -957,7 +965,7 @@ package actor NativeBridgeHost {
         case .observation(let obs):
             let currentTime = now()
             let notExpired = currentTime < deadline
-            let fresh = obs.arrivedAt <= currentTime && currentTime < obs.arrivedAt + TurnLimits.readingFreshness
+            let fresh = readStartedAt <= currentTime && currentTime < readStartedAt + TurnLimits.readingFreshness
             let exactRuntime: VizioAppIdentifier?
             if obs.identity.isPresent,
                case .smartCast(.app(let observed)) = obs.reading,
@@ -985,21 +993,22 @@ package actor NativeBridgeHost {
             baseline = Baseline(
                 attempt: attempt,
                 observed: runtime,
-                expiresAt: min(deadline, obs.arrivedAt + TurnLimits.readingFreshness)
+                expiresAt: min(deadline, readStartedAt + TurnLimits.readingFreshness)
             )
             tileTurn = TileTurn(
                 handle: handle,
                 attempt: attempt,
                 requestArrivedAt: requestArrivedAt,
-                readingArrivedAt: obs.arrivedAt,
+                readingArrivedAt: readStartedAt,
+                proofAfter: obs.arrivedAt,
                 launchedApp: nil,
                 externalSent: false
             )
             sendControl(.currentResult(seq: seq, generation: generation, status: .app(runtime), ended: false))
-            // If no `launch` arrives within the 1 s freshness window (or before pre-send expires),
-            // treat this as a possible Jellyfin move and hold for 13 s from the reading request.
+            // Call markExternalSend only once the 1 s freshness window has passed with no
+            // send request, with what is left of the 13 s from the reading request.
             let preSendGuard = requestArrivedAt + TurnLimits.preSendTimeout - .milliseconds(50)
-            let fallbackAt = min(obs.arrivedAt + TurnLimits.readingFreshness, preSendGuard)
+            let fallbackAt = min(readStartedAt + TurnLimits.readingFreshness, preSendGuard)
             let delay = max(.zero, now().duration(to: fallbackAt))
             armExternalTileTimer(for: handle, delay: delay)
 

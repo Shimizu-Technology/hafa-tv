@@ -281,11 +281,12 @@ extension Configuration {
         do {
             try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
+            let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
-                              home: home, coordinator: coordinator, reader: reader)
+                              home: home, coordinator: coordinator, reader: reader, tileReader: tileReader)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -302,10 +303,28 @@ struct Connection: Sendable {
     let home: VizioAppIdentifier?
     let coordinator: PairingCoordinator
     let reader: PanelReader
+    let tileReader: PanelReader?
     var target: Target { context.registry.target }
+
+    init(
+        location: Location,
+        context: FavoriteAppsContext,
+        home: VizioAppIdentifier?,
+        coordinator: PairingCoordinator,
+        reader: PanelReader,
+        tileReader: PanelReader? = nil
+    ) {
+        self.location = location
+        self.context = context
+        self.home = home
+        self.coordinator = coordinator
+        self.reader = reader
+        self.tileReader = tileReader
+    }
 
     func close() async {
         await reader.close()
+        if let tileReader { await tileReader.close() }
         await coordinator.stop()
     }
 
