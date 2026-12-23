@@ -19,6 +19,7 @@ const PAUSE_RETRY_MS = 30_000
 const BUSY_RETRY_MS = 1_000
 const DAY_MS = 86_400_000
 const RETRY_DELAYS_MS = Object.freeze([60_000, 120_000, 240_000, 480_000])
+const MAX_RETRY_DELAY_MS = RETRY_DELAYS_MS.at(-1)
 const SKIPPED_PAGE_SIZE = 60
 const NEXT_LIMIT = 10
 const RECENT_LIMIT = 10
@@ -192,6 +193,7 @@ export function createReviewTables(db) {
  *            | result_too_big                    |                               |
  * 4          | edited-changed                    | approving (keep)              | later (edit-not-ready)
  * 5          | photo-checking                    | approving (keep)              | retry-step-4
+ * 5          | deleted                           | approved, no photo            | next
  * 5          | added (alreadyKnown: false)       | approved, new photo           | next
  * 5          | already-known (alreadyKnown: true)| approved, existing, already-had| next
  * 5          | publish-failed (committed)        | approved (already committed)  | next (after reconcile)
@@ -291,6 +293,9 @@ export function decideWorkerOutcome(step, outcome) {
     if (outcome === 'photo-checking') {
       return { row: 'keep', worker: 'retry-step-4' }
     }
+    if (outcome === 'deleted') {
+      return { row: 'approved', reason: null, worker: 'next' }
+    }
     if (outcome === 'added') {
       return { row: 'approved', reason: null, worker: 'next' }
     }
@@ -343,17 +348,10 @@ export function reviewStore(db, {
 
   const clk = normalizeClock(clock)
   const checkFreeSpace = hasFreeSpace ?? (() => defaultFreeSpace(workDir))
-  const runTransaction = transaction ?? (job => {
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      const value = job()
-      db.exec('COMMIT')
-      return value
-    } catch (err) {
-      try { db.exec('ROLLBACK') } catch { /* ignore */ }
-      throw err
-    }
-  })
+  if (typeof transaction !== 'function') {
+    throw new TypeError('transaction is required')
+  }
+  const runTransaction = transaction
 
   if (workDir) {
     mkdirSync(workDir, { recursive: true, mode: 0o700 })
@@ -395,7 +393,7 @@ export function reviewStore(db, {
     "UPDATE review_items SET state = ?, version = version + 1, reason = ? WHERE id = ? AND state = 'approving' AND version = ?"
   )
   const workerApprove = db.prepare(
-    "UPDATE review_items SET state = 'approved', version = version + 1, reason = ?, photo = ? WHERE id = ? AND state = 'approving' AND version = ?"
+    "UPDATE review_items SET state = ?, version = version + 1, reason = ?, photo = ? WHERE id = ? AND state = 'approving' AND version = ?"
   )
   const insertDecided = db.prepare(
     'INSERT INTO review_items (id, sha1, added, taken, state, version, reason, photo, changed_by, changed_at) VALUES (?, NULL, NULL, NULL, ?, 1, NULL, NULL, NULL, ?)'
@@ -404,8 +402,27 @@ export function reviewStore(db, {
     "UPDATE review_items SET state = ?, version = version + 1, reason = NULL, photo = NULL, changed_by = NULL, changed_at = ? WHERE id = ? AND state IN ('waiting', 'gone') AND changed_by IS NULL"
   )
   const selectDigest = db.prepare('SELECT 1 AS found FROM digests WHERE hash = ?')
+  const selectDeletedDigest = db.prepare('SELECT 1 AS found FROM digests WHERE hash = ? AND deleted = 1')
   const countWaitingStmt = db.prepare(`${WAITING_CTE} SELECT COUNT(*) AS count FROM ranked WHERE rn = 1`)
-  const isWaitingItemStmt = db.prepare(`${WAITING_CTE} SELECT 1 AS found FROM ranked WHERE rn = 1 AND id = ?`)
+  const isWaitingItemStmt = db.prepare(`
+    SELECT 1 AS found
+    FROM review_items r
+    WHERE r.id = ?
+      AND r.state = 'waiting'
+      AND r.sha1 IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM digests d WHERE d.hash = r.sha1)
+      AND NOT EXISTS (
+        SELECT 1 FROM review_items r2
+        WHERE r2.sha1 = r.sha1 AND r2.state IN ('approving', 'approved', 'skipped')
+      )
+      AND r.id = (
+        SELECT r3.id
+        FROM review_items r3
+        WHERE r3.sha1 = r.sha1 AND r3.state = 'waiting'
+        ORDER BY (r3.reason IS NOT NULL) ASC, r3.added DESC, r3.id DESC
+        LIMIT 1
+      )
+  `)
   const listWaitingTopStmt = db.prepare(
     `${WAITING_CTE} SELECT id, state, version, added, taken, reason FROM ranked WHERE rn = 1 ORDER BY (reason IS NOT NULL) ASC, added DESC, id DESC LIMIT ?`
   )
@@ -520,6 +537,10 @@ export function reviewStore(db, {
     return sha1 !== null && Boolean(selectDigest.get(sha1))
   }
 
+  function isDeletedDigest(hash) {
+    return hash !== null && Boolean(selectDeletedDigest.get(hash))
+  }
+
   function isOnWaitingList(id) {
     return Boolean(isWaitingItemStmt.get(id))
   }
@@ -569,7 +590,7 @@ export function reviewStore(db, {
     return 'other'
   }
 
-  async function callPassImmich(activeClient, fn, { allowTooBig = false } = {}) {
+  async function callPassImmich(activeClient, fn, { allowTooBig = false, updateUnreachable = true } = {}) {
     for (;;) {
       if (closed || client !== activeClient) throw new ImmichError('closed')
       try {
@@ -587,7 +608,7 @@ export function reviewStore(db, {
             throw err
           }
           if (err.code === 'unreachable') {
-            if (client === activeClient) immichStatus = 'unreachable'
+            if (updateUnreachable && client === activeClient) immichStatus = 'unreachable'
             throw err
           }
           if (isUnexpected(err.code, { allowTooBig })) {
@@ -597,6 +618,23 @@ export function reviewStore(db, {
         }
         throw err
       }
+    }
+  }
+
+  async function checkPassKey(activeClient) {
+    try {
+      await callPassImmich(activeClient, () => activeClient.checkKey())
+      return 'ok'
+    } catch (err) {
+      if (closed || client !== activeClient) return 'aborted'
+      if (err instanceof ImmichError) {
+        if (err.code === 'closed' || err.code === 'aborted') return 'aborted'
+        if (err.code === 'key-permissions') {
+          if (client === activeClient) immichStatus = 'key-refused'
+          return 'failed'
+        }
+      }
+      return 'failed'
     }
   }
 
@@ -619,7 +657,12 @@ export function reviewStore(db, {
   }
 
   async function executeSinglePass(activeClient, isFull) {
-    const progress = selectProgress.get()
+    let progress
+    try {
+      progress = selectProgress.get()
+    } catch {
+      return { outcome: 'failed' }
+    }
     const savedSince = progress?.since ?? null
     const updatedAfter = !isFull && savedSince !== null ? savedSince - QUICK_OVERLAP_MS : undefined
 
@@ -695,94 +738,55 @@ export function reviewStore(db, {
       // Leaving checks: every waiting row unseen in this full pass gets a live check.
       // After an empty full pass, also check approving rows (and hold off marking gone)
       // so 'Show in timeline' off is caught as sharing-off if any row still opens by ID.
-      const unseenWaiting = selectWaitingIds.all()
-        .map(row => row.id)
-        .filter(id => !seenEligible.has(id))
+      let unseenWaiting
+      let approvingIds
+      try {
+        unseenWaiting = selectWaitingIds.all()
+          .map(row => row.id)
+          .filter(id => !seenEligible.has(id))
+        approvingIds = sawAnyItem ? [] : selectApprovingIds.all().map(row => row.id)
+      } catch {
+        return { outcome: 'failed' }
+      }
 
-      if (!sawAnyItem) {
-        const approvingIds = selectApprovingIds.all().map(row => row.id)
-        const toMarkGone = []
-        for (const id of unseenWaiting) {
+      const targets = [
+        ...unseenWaiting.map(id => ({ id, canMarkGone: true })),
+        ...approvingIds.map(id => ({ id, canMarkGone: false }))
+      ]
+      const toMarkGone = []
+      for (const { id, canMarkGone } of targets) {
+        if (closed || client !== activeClient) return { outcome: 'aborted' }
+        let check
+        try {
+          check = await callPassImmich(activeClient, () => activeClient.checkPhoto(id), { updateUnreachable: false })
+        } catch (err) {
           if (closed || client !== activeClient) return { outcome: 'aborted' }
-          let check
-          try {
-            check = await callPassImmich(activeClient, () => activeClient.checkPhoto(id))
-          } catch (err) {
-            if (closed || client !== activeClient) return { outcome: 'aborted' }
-            if (err instanceof ImmichError && err.code === 'unexpected') {
-              sawUnexpectedLeaving = true
-              continue
-            }
-            return { outcome: 'failed' }
+          if (err instanceof ImmichError && err.code === 'unexpected') {
+            sawUnexpectedLeaving = true
+            continue
           }
-          if (closed || client !== activeClient) return { outcome: 'aborted' }
-          if (check.status === 'ok') {
-            if (client === activeClient) immichStatus = 'sharing-off'
-            return { outcome: 'failed' }
-          }
-          if (check.status === 'sharing-off' || check.status === 'key-refused' || check.status === 'unreachable') {
-            if (client === activeClient) immichStatus = check.status
-            return { outcome: 'failed' }
-          }
-          if (check.status === 'gone' || check.status === 'not-eligible') {
-            toMarkGone.push(id)
-          }
-        }
-        for (const id of approvingIds) {
-          if (closed || client !== activeClient) return { outcome: 'aborted' }
-          let check
-          try {
-            check = await callPassImmich(activeClient, () => activeClient.checkPhoto(id))
-          } catch (err) {
-            if (closed || client !== activeClient) return { outcome: 'aborted' }
-            if (err instanceof ImmichError && err.code === 'unexpected') {
-              sawUnexpectedLeaving = true
-              continue
-            }
-            return { outcome: 'failed' }
-          }
-          if (closed || client !== activeClient) return { outcome: 'aborted' }
-          if (check.status === 'ok') {
-            if (client === activeClient) immichStatus = 'sharing-off'
-            return { outcome: 'failed' }
-          }
-          if (check.status === 'sharing-off' || check.status === 'key-refused' || check.status === 'unreachable') {
-            if (client === activeClient) immichStatus = check.status
+          if (err instanceof ImmichError && err.code === 'unreachable') {
+            check = { status: 'unreachable' }
+          } else {
             return { outcome: 'failed' }
           }
         }
-        if (toMarkGone.length > 0) {
-          try {
-            await runTxWithReconcile(() => {
-              for (const id of toMarkGone) {
-                markGoneIfWaiting.run(id)
-                demoted.delete(id)
-              }
-            })
-          } catch {
-            return { outcome: 'failed' }
-          }
+        if (closed || client !== activeClient) return { outcome: 'aborted' }
+        if (!sawAnyItem && check.status === 'ok') {
+          if (client === activeClient) immichStatus = 'sharing-off'
+          return { outcome: 'failed' }
         }
-      } else {
-        for (const id of unseenWaiting) {
-          if (closed || client !== activeClient) return { outcome: 'aborted' }
-          let check
-          try {
-            check = await callPassImmich(activeClient, () => activeClient.checkPhoto(id))
-          } catch (err) {
-            if (closed || client !== activeClient) return { outcome: 'aborted' }
-            if (err instanceof ImmichError && err.code === 'unexpected') {
-              sawUnexpectedLeaving = true
-              continue
-            }
-            return { outcome: 'failed' }
-          }
-          if (closed || client !== activeClient) return { outcome: 'aborted' }
-          if (check.status === 'sharing-off' || check.status === 'key-refused' || check.status === 'unreachable') {
-            if (client === activeClient) immichStatus = check.status
-            return { outcome: 'failed' }
-          }
-          if (check.status === 'gone' || check.status === 'not-eligible') {
+        if (check.status === 'sharing-off' || check.status === 'key-refused') {
+          if (client === activeClient) immichStatus = check.status
+          return { outcome: 'failed' }
+        }
+        if (check.status === 'unreachable') {
+          const keyState = await checkPassKey(activeClient)
+          if (keyState === 'ok') continue
+          return { outcome: keyState }
+        }
+        if (canMarkGone && (check.status === 'gone' || check.status === 'not-eligible')) {
+          if (sawAnyItem) {
             try {
               await runTxWithReconcile(() => {
                 markGoneIfWaiting.run(id)
@@ -791,7 +795,21 @@ export function reviewStore(db, {
             } catch {
               return { outcome: 'failed' }
             }
+          } else {
+            toMarkGone.push(id)
           }
+        }
+      }
+      if (toMarkGone.length > 0) {
+        try {
+          await runTxWithReconcile(() => {
+            for (const id of toMarkGone) {
+              markGoneIfWaiting.run(id)
+              demoted.delete(id)
+            }
+          })
+        } catch {
+          return { outcome: 'failed' }
         }
       }
     }
@@ -826,16 +844,19 @@ export function reviewStore(db, {
     clearTimerHandle(passTimer)
     passTimer = null
     passRunning = true
-    const runFull = forceFull || needsFullPass()
-    passKind = runFull ? 'full' : 'quick'
     const activeClient = client
 
     passPromise = (async () => {
       try {
-        let isFull = runFull
+        let isFull = forceFull || needsFullPass()
         for (;;) {
           passKind = isFull ? 'full' : 'quick'
-          const res = await executeSinglePass(activeClient, isFull)
+          let res
+          try {
+            res = await executeSinglePass(activeClient, isFull)
+          } catch {
+            res = { outcome: 'failed' }
+          }
           if (closed || client !== activeClient) break
           if (res.outcome === 'clock-back') {
             pendingFull = false
@@ -855,6 +876,8 @@ export function reviewStore(db, {
           }
           break
         }
+      } catch {
+        // Count as a failed pass; never leave an unhandled rejection.
       } finally {
         passRunning = false
         passKind = null
@@ -875,15 +898,16 @@ export function reviewStore(db, {
   }
 
   // Worker helpers
-  function scheduleWorkerAt(delayMs) {
+  function scheduleWorkerAt(delayMs, maxMs) {
     clearTimerHandle(workerTimer)
     workerTimer = null
     if (closed || !background || !client) return
+    const clamped = Math.min(Math.max(0, delayMs), maxMs)
     workerTimer = clk.setTimeout(() => {
       workerTimer = null
       if (closed || !background || !client) return
       runWorkerLoop()
-    }, Math.max(0, delayMs))
+    }, clamped)
   }
 
   function wakeWorker(clearPause = false) {
@@ -910,6 +934,79 @@ export function reviewStore(db, {
     return Boolean(row && row.state === 'approving' && row.version === version)
   }
 
+  async function deferLater(id, version, reason) {
+    const prev = retries.get(id)
+    const count = prev && prev.version === version ? prev.count + 1 : 1
+    if (count > RETRY_DELAYS_MS.length) {
+      try {
+        await runTxWithReconcile(() => {
+          workerUpdateState.run('waiting', reason, id, version)
+        })
+        retries.delete(id)
+      } catch {
+        if (!closed) {
+          retries.set(id, {
+            count: RETRY_DELAYS_MS.length,
+            version,
+            retryAt: clk.now() + MAX_RETRY_DELAY_MS
+          })
+        }
+      }
+    } else {
+      retries.set(id, {
+        count,
+        version,
+        retryAt: clk.now() + RETRY_DELAYS_MS[count - 1]
+      })
+    }
+  }
+
+  async function callWorkerImmich(activeClient, id, version, step, itemSignal, fn, { allowTooBig = false, onError } = {}) {
+    for (;;) {
+      if (closed || client !== activeClient) return { done: true, result: 'restart' }
+      if (!isRowStillApproving(id, version)) {
+        retries.delete(id)
+        return { done: true, result: 'next' }
+      }
+      let outcome
+      try {
+        const res = await fn()
+        if (!isRowStillApproving(id, version)) {
+          retries.delete(id)
+          return { done: true, result: 'next' }
+        }
+        if (closed || client !== activeClient) return { done: true, result: 'restart' }
+        if (res.ok) {
+          if (client === activeClient) immichStatus = 'ok'
+          return { done: false, value: res.value }
+        }
+        outcome = res.outcome
+      } catch (err) {
+        if (onError) await onError()
+        if (!isRowStillApproving(id, version)) {
+          retries.delete(id)
+          return { done: true, result: 'next' }
+        }
+        if (closed || client !== activeClient) return { done: true, result: 'restart' }
+        outcome = classifyErrorCode(err, { allowTooBig })
+      }
+      const action = decideWorkerOutcome(step, outcome)
+      if (action.worker === 'repeat-1s') {
+        try {
+          await sleep(BUSY_RETRY_MS, itemSignal)
+        } catch {
+          if (!isRowStillApproving(id, version)) {
+            retries.delete(id)
+            return { done: true, result: 'next' }
+          }
+          return { done: true, result: 'restart' }
+        }
+        continue
+      }
+      return { done: true, result: await applyWorkerAction(activeClient, id, version, action, itemSignal) }
+    }
+  }
+
   async function applyWorkerAction(activeClient, id, version, action, itemSignal) {
     if (!isRowStillApproving(id, version)) {
       retries.delete(id)
@@ -934,6 +1031,10 @@ export function reviewStore(db, {
     }
 
     if (action.worker === 'restart-when-client') {
+      if (!closed && client === activeClient) {
+        workerPausedUntil = clk.now() + PAUSE_RETRY_MS
+        return 'pause'
+      }
       return 'restart'
     }
 
@@ -951,108 +1052,26 @@ export function reviewStore(db, {
     }
 
     if (action.worker === 'later') {
-      const prev = retries.get(id)
-      const count = prev && prev.version === version ? prev.count + 1 : 1
-      if (count > RETRY_DELAYS_MS.length) {
-        await runTxWithReconcile(() => {
-          workerUpdateState.run('waiting', action.reason, id, version)
-        })
-        retries.delete(id)
-      } else {
-        retries.set(id, {
-          count,
-          version,
-          retryAt: clk.now() + RETRY_DELAYS_MS[count - 1]
-        })
-      }
+      await deferLater(id, version, action.reason)
       return 'next'
     }
 
     if (action.worker === 'check-key') {
-      for (;;) {
-        if (closed || client !== activeClient) return 'restart'
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        let keyOutcome
-        try {
-          await activeClient.checkKey({ signal: itemSignal })
-          keyOutcome = 'ok'
-        } catch (err) {
-          if (!isRowStillApproving(id, version)) {
-            retries.delete(id)
-            return 'next'
-          }
-          if (closed || client !== activeClient) return 'restart'
-          keyOutcome = classifyErrorCode(err, { allowTooBig: false })
-        }
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        const keyAction = decideWorkerOutcome('check-key', keyOutcome)
-        if (keyAction.worker === 'repeat-1s') {
-          try {
-            await sleep(BUSY_RETRY_MS, itemSignal)
-          } catch {
-            if (!isRowStillApproving(id, version)) {
-              retries.delete(id)
-              return 'next'
-            }
-            return 'restart'
-          }
-          continue
-        }
-        if (keyOutcome === 'ok' && client === activeClient) {
-          immichStatus = 'ok'
-        }
-        return applyWorkerAction(activeClient, id, version, keyAction, itemSignal)
-      }
+      const call = await callWorkerImmich(activeClient, id, version, 'check-key', itemSignal, async () => {
+        await activeClient.checkKey({ signal: itemSignal })
+        return { ok: true }
+      })
+      if (call.done) return call.result
+      return applyWorkerAction(activeClient, id, version, decideWorkerOutcome('check-key', 'ok'), itemSignal)
     }
 
     if (action.worker === 'live-check') {
-      for (;;) {
-        if (closed || client !== activeClient) return 'restart'
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        let liveOutcome
-        try {
-          const check = await activeClient.checkPhoto(id, { signal: itemSignal })
-          liveOutcome = check.status
-        } catch (err) {
-          if (!isRowStillApproving(id, version)) {
-            retries.delete(id)
-            return 'next'
-          }
-          if (closed || client !== activeClient) return 'restart'
-          liveOutcome = classifyErrorCode(err, { allowTooBig: false })
-        }
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        if (liveOutcome === 'ok') {
-          if (client === activeClient) immichStatus = 'ok'
-          return applyWorkerAction(activeClient, id, version, action.onOk, itemSignal)
-        }
-        const liveAction = decideWorkerOutcome(1, liveOutcome)
-        if (liveAction.worker === 'repeat-1s') {
-          try {
-            await sleep(BUSY_RETRY_MS, itemSignal)
-          } catch {
-            if (!isRowStillApproving(id, version)) {
-              retries.delete(id)
-              return 'next'
-            }
-            return 'restart'
-          }
-          continue
-        }
-        return applyWorkerAction(activeClient, id, version, liveAction, itemSignal)
-      }
+      const call = await callWorkerImmich(activeClient, id, version, 1, itemSignal, async () => {
+        const check = await activeClient.checkPhoto(id, { signal: itemSignal })
+        return check.status === 'ok' ? { ok: true, value: check.photo } : { ok: false, outcome: check.status }
+      })
+      if (call.done) return call.result
+      return applyWorkerAction(activeClient, id, version, action.onOk, itemSignal)
     }
 
     return 'next'
@@ -1078,50 +1097,12 @@ export function reviewStore(db, {
         return await applyWorkerAction(activeClient, id, version, decideWorkerOutcome(1, 'not-owner'), itemSignal)
       }
 
-      let step1Photo
-      for (;;) {
-        if (closed || client !== activeClient) return 'restart'
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        let check
-        let step1Outcome = null
-        try {
-          check = await activeClient.checkPhoto(id, { signal: itemSignal })
-          if (check.status === 'ok') {
-            step1Photo = check.photo
-            if (client === activeClient) immichStatus = 'ok'
-            break
-          }
-          step1Outcome = check.status
-        } catch (err) {
-          if (!isRowStillApproving(id, version)) {
-            retries.delete(id)
-            return 'next'
-          }
-          if (closed || client !== activeClient) return 'restart'
-          step1Outcome = classifyErrorCode(err, { allowTooBig: false })
-        }
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        const action = decideWorkerOutcome(1, step1Outcome)
-        if (action.worker === 'repeat-1s') {
-          try {
-            await sleep(BUSY_RETRY_MS, itemSignal)
-          } catch {
-            if (!isRowStillApproving(id, version)) {
-              retries.delete(id)
-              return 'next'
-            }
-            return 'restart'
-          }
-          continue
-        }
-        return await applyWorkerAction(activeClient, id, version, action, itemSignal)
-      }
+      const step1 = await callWorkerImmich(activeClient, id, version, 1, itemSignal, async () => {
+        const check = await activeClient.checkPhoto(id, { signal: itemSignal })
+        return check.status === 'ok' ? { ok: true, value: check.photo } : { ok: false, outcome: check.status }
+      })
+      if (step1.done) return step1.result
+      const step1Photo = step1.value
 
       // Step 2: check free space, download to work/.
       if (checkpoint) await checkpoint('worker-step-2', { id, version })
@@ -1142,52 +1123,25 @@ export function reviewStore(db, {
       }
       if (pausedReason === 'low-space') pausedReason = null
 
-      let downloaded
-      for (;;) {
-        if (closed || client !== activeClient) return 'restart'
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
+      const step2 = await callWorkerImmich(activeClient, id, version, 2, itemSignal, async () => {
         downloadPath = join(workDir, `review-${randomBytes(12).toString('hex')}`)
-        let step2Outcome = null
-        try {
-          downloaded = await activeClient.downloadOriginal(id, downloadPath, {
-            checksum: step1Photo.sha1,
-            edited: step1Photo.edited,
-            signal: itemSignal
-          })
-          if (client === activeClient) immichStatus = 'ok'
-          break
-        } catch (err) {
-          await unlink(downloadPath).catch(() => {})
-          downloadPath = null
-          if (!isRowStillApproving(id, version)) {
-            retries.delete(id)
-            return 'next'
+        const value = await activeClient.downloadOriginal(id, downloadPath, {
+          checksum: step1Photo.sha1,
+          edited: step1Photo.edited,
+          signal: itemSignal
+        })
+        return { ok: true, value }
+      }, {
+        allowTooBig: true,
+        onError: async () => {
+          if (downloadPath) {
+            await unlink(downloadPath).catch(() => {})
+            downloadPath = null
           }
-          if (closed || client !== activeClient) return 'restart'
-          step2Outcome = classifyErrorCode(err, { allowTooBig: true })
         }
-        if (!isRowStillApproving(id, version)) {
-          retries.delete(id)
-          return 'next'
-        }
-        const action = decideWorkerOutcome(2, step2Outcome)
-        if (action.worker === 'repeat-1s') {
-          try {
-            await sleep(BUSY_RETRY_MS, itemSignal)
-          } catch {
-            if (!isRowStillApproving(id, version)) {
-              retries.delete(id)
-              return 'next'
-            }
-            return 'restart'
-          }
-          continue
-        }
-        return await applyWorkerAction(activeClient, id, version, action, itemSignal)
-      }
+      })
+      if (step2.done) return step2.result
+      const downloaded = step2.value
 
       // Step 3: convert, always removing the download on every path.
       let converted
@@ -1255,56 +1209,18 @@ export function reviewStore(db, {
         }
 
         // Second live check
-        let step4Photo
-        for (;;) {
-          if (closed || client !== activeClient) return 'restart'
-          if (!isRowStillApproving(id, version)) {
-            retries.delete(id)
-            return 'next'
-          }
-          let check
-          let step4Outcome = null
-          try {
-            check = await activeClient.checkPhoto(id, { signal: itemSignal })
-            if (check.status === 'ok') {
-              step4Photo = check.photo
-              if (client === activeClient) immichStatus = 'ok'
-              break
-            }
-            step4Outcome = check.status
-          } catch (err) {
-            if (!isRowStillApproving(id, version)) {
-              retries.delete(id)
-              return 'next'
-            }
-            if (closed || client !== activeClient) return 'restart'
-            step4Outcome = classifyErrorCode(err, { allowTooBig: false })
-          }
-          if (!isRowStillApproving(id, version)) {
-            retries.delete(id)
-            return 'next'
-          }
-          const action = decideWorkerOutcome(4, step4Outcome)
-          if (action.worker === 'repeat-1s') {
-            try {
-              await sleep(BUSY_RETRY_MS, itemSignal)
-            } catch {
-              if (!isRowStillApproving(id, version)) {
-                retries.delete(id)
-                return 'next'
-              }
-              return 'restart'
-            }
-            continue
-          }
-          return await applyWorkerAction(activeClient, id, version, action, itemSignal)
-        }
+        const step4 = await callWorkerImmich(activeClient, id, version, 4, itemSignal, async () => {
+          const check = await activeClient.checkPhoto(id, { signal: itemSignal })
+          return check.status === 'ok' ? { ok: true, value: check.photo } : { ok: false, outcome: check.status }
+        })
+        if (step4.done) return step4.result
+        const step4Photo = step4.value
 
         if (step4Photo.edited !== step1Photo.edited) {
           return await applyWorkerAction(activeClient, id, version, decideWorkerOutcome(4, 'edited-changed'), itemSignal)
         }
 
-        // Step 5: single transaction: verify version & approver, addPhoto, mark approved.
+        // Step 5: single transaction: verify version & approver, check deleted SHA-1, addPhoto, mark approved.
         if (checkpoint) await checkpoint('worker-step-5', { id, version })
         if (closed || client !== activeClient) return 'restart'
         if (!isRowStillApproving(id, version)) {
@@ -1320,8 +1236,14 @@ export function reviewStore(db, {
               return 'changed'
             }
             if (!isOwner(current.changed_by)) {
-              workerUpdateState.run('waiting', null, id, version)
+              const decision = decideWorkerOutcome(5, 'not-owner')
+              workerUpdateState.run(decision.row, decision.reason, id, version)
               return 'not-owner'
+            }
+            if (isDeletedDigest(current.sha1) || isDeletedDigest(downloaded.sha1) || isDeletedDigest(step1Photo.sha1)) {
+              const decision = decideWorkerOutcome(5, 'deleted')
+              workerApprove.run(decision.row, decision.reason, null, id, version)
+              return 'deleted'
             }
             const added = addPhoto({
               state: 'shown',
@@ -1331,9 +1253,10 @@ export function reviewStore(db, {
               photo: converted.photo,
               thumbnail: converted.thumbnail
             })
-            const reason = added.alreadyKnown ? 'already-had' : null
-            workerApprove.run(reason, added.id, id, version)
-            return added.alreadyKnown ? 'already-known' : 'added'
+            const outcome = added.alreadyKnown ? 'already-known' : 'added'
+            const decision = decideWorkerOutcome(5, outcome)
+            workerApprove.run(decision.row, decision.reason, added.id, id, version)
+            return outcome
           })
         } catch (err) {
           const after = selectItem.get(id)
@@ -1357,7 +1280,7 @@ export function reviewStore(db, {
           retries.delete(id)
           return 'next'
         }
-        if (step5Outcome === 'added' || step5Outcome === 'already-known' || step5Outcome === 'changed' || step5Outcome === 'not-owner') {
+        if (action.worker === 'next') {
           retries.delete(id)
           return 'next'
         }
@@ -1395,16 +1318,21 @@ export function reviewStore(db, {
           }
 
           const nowMs = clk.now()
-          if (workerPausedUntil > nowMs) {
-            scheduleWorkerAt(workerPausedUntil - nowMs)
-            break
+          if (workerPausedUntil > 0) {
+            const pauseRemaining = workerPausedUntil - nowMs
+            if (pauseRemaining > 0 && pauseRemaining <= PAUSE_RETRY_MS) {
+              scheduleWorkerAt(pauseRemaining, PAUSE_RETRY_MS)
+              break
+            }
+            workerPausedUntil = 0
           }
 
           let nextRow = null
           let earliestRetry = Infinity
           for (const row of queue) {
             const entry = retries.get(row.id)
-            if (!entry || entry.version !== row.version || entry.retryAt <= nowMs) {
+            if (!entry || entry.version !== row.version ||
+                entry.retryAt <= nowMs || entry.retryAt - nowMs > MAX_RETRY_DELAY_MS) {
               nextRow = row
               break
             }
@@ -1412,19 +1340,37 @@ export function reviewStore(db, {
           }
 
           if (!nextRow) {
-            scheduleWorkerAt(earliestRetry - nowMs)
+            scheduleWorkerAt(earliestRetry - nowMs, MAX_RETRY_DELAY_MS)
             break
           }
 
-          const result = await processOneApproval(activeClient, nextRow)
+          let result
+          try {
+            result = await processOneApproval(activeClient, nextRow)
+          } catch {
+            if (closed || !background || !client) break
+            if (client !== activeClient) continue
+            await deferLater(nextRow.id, nextRow.version, 'could-not-prepare')
+            continue
+          }
           if (closed || !background || !client) break
           if (result === 'pause') {
             if (client !== activeClient || workerPausedUntil === 0) continue
             const remaining = workerPausedUntil - clk.now()
-            scheduleWorkerAt(Math.max(0, remaining))
+            if (remaining <= 0 || remaining > PAUSE_RETRY_MS) {
+              workerPausedUntil = 0
+              continue
+            }
+            scheduleWorkerAt(remaining, PAUSE_RETRY_MS)
             break
           }
-          // 'next' or 'restart' loops immediately to pick the next ready item.
+          if (result === 'restart') {
+            if (client !== activeClient) continue
+            workerPausedUntil = clk.now() + PAUSE_RETRY_MS
+            scheduleWorkerAt(PAUSE_RETRY_MS, PAUSE_RETRY_MS)
+            break
+          }
+          // 'next' loops immediately to pick the next ready item.
         }
       } catch {
         report('controlReviewWorkerFailed')
@@ -1580,11 +1526,11 @@ export function reviewStore(db, {
   }
 
   async function picture(id, size, { signal, actor } = {}) {
+    if (typeof actor !== 'string' || !actor || !isOwner(actor)) {
+      throw new ControlError(403, 'access-denied')
+    }
     if (size !== 'preview' && size !== 'thumb') {
       throw new ControlError(404, 'not-found')
-    }
-    if (actor !== undefined && !isOwner(actor)) {
-      throw new ControlError(403, 'access-denied')
     }
     if (!visible(id)) {
       throw new ControlError(404, 'not-found')
@@ -1706,7 +1652,7 @@ export function reviewStore(db, {
       if (callerAborted || signal?.aborted) {
         throw new ControlError(503, 'picture-unavailable')
       }
-      if (actor !== undefined && !isOwner(actor)) {
+      if (typeof actor !== 'string' || !actor || !isOwner(actor)) {
         throw new ControlError(403, 'access-denied')
       }
       if (!visible(id)) {

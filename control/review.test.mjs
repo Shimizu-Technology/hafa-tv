@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { isCleanConverterJpeg } from './convert.mjs'
-import { ControlError } from './devices.mjs'
+import { ControlError, deviceStore } from './devices.mjs'
 import { createImmichClient, ImmichError } from './immich.mjs'
 import {
   createFakeImmich,
@@ -16,6 +16,7 @@ import {
   sha1Digest,
   sha256Digest
 } from './immich.fixture.mjs'
+import { photoStore } from './photos.mjs'
 import {
   createReviewTables,
   decideWorkerOutcome,
@@ -78,10 +79,14 @@ function createFakeClock(initialMs = BASE_TIME) {
     }
   }
 
+  const timerDelays = []
+
   return {
     now: () => current,
     setNow(ms) { current = ms },
+    timerDelays,
     setTimeout(fn, ms) {
+      timerDelays.push(ms)
       const id = nextId++
       timers.set(id, { at: current + Math.max(0, ms), fn })
       return id
@@ -116,46 +121,34 @@ function createFakeClock(initialMs = BASE_TIME) {
 
 async function createHarness(t, opts = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hafa-review-'))
-  const dbPath = join(dir, 'control.sqlite')
+  const stateDir = join(dir, 'state')
+  const publishedDir = join(dir, 'published')
+  mkdirSync(stateDir, { mode: 0o700 })
+  chmodSync(stateDir, 0o700)
+  mkdirSync(publishedDir, { mode: 0o750 })
+  chmodSync(publishedDir, 0o750)
+  const dbPath = join(stateDir, 'control.sqlite')
   const workDir = join(dir, 'work')
   const clock = opts.clock ?? createFakeClock(opts.now ?? BASE_TIME)
   const fake = opts.fake ?? await createFakeImmich({ now: clock.now(), ...(opts.immichOpts ?? {}) })
 
   const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA foreign_keys = ON;')
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS photos (
-      id TEXT PRIMARY KEY,
-      state TEXT NOT NULL CHECK (state IN ('shown', 'hidden', 'waiting', 'skipped')),
-      source TEXT NOT NULL,
-      source_hash TEXT NOT NULL,
-      added INTEGER NOT NULL,
-      version INTEGER NOT NULL,
-      changed_by TEXT,
-      changed_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS photo_order ON photos(state, added DESC, id DESC);
-    CREATE TABLE IF NOT EXISTS digests (
-      hash TEXT PRIMARY KEY,
-      photo TEXT REFERENCES photos(id),
-      deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
-      CHECK ((deleted = 1) = (photo IS NULL))
-    );
-    CREATE INDEX IF NOT EXISTS digest_photo ON digests(photo);
-  `)
-
-  const insertPhotoRow = db.prepare(
-    'INSERT INTO photos (id, state, source, source_hash, added, version, changed_by, changed_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
+  deviceStore(db, clock.now)
+  const insertDevice = db.prepare(
+    "INSERT OR IGNORE INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, ?, 'owner', ?, 'active', ?, ?)"
   )
+  for (const ownerId of (opts.owners ?? ['owner-1', 'owner-2'])) {
+    insertDevice.run(ownerId, ownerId, createHash('sha256').update(ownerId).digest('hex'), clock.now(), clock.now())
+  }
+  const realPhotos = photoStore(
+    db,
+    { state: stateDir, publishedDir, sharedGid: process.getgid() },
+    clock.now,
+    () => {}
+  )
+
   const selectPhotoRow = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
-  const selectKnownDigest = db.prepare('SELECT photo, deleted FROM digests WHERE hash = ?')
-  const upsertDigest = db.prepare(`
-    INSERT INTO digests (hash, photo, deleted) VALUES (?, ?, ?)
-    ON CONFLICT(hash) DO UPDATE SET photo = excluded.photo, deleted = excluded.deleted
-    WHERE digests.deleted = 1
-  `)
-  const tombstoneDigests = db.prepare('UPDATE digests SET deleted = 1, photo = NULL WHERE photo = ?')
-  const deletePhotoRow = db.prepare('DELETE FROM photos WHERE id = ?')
 
   const owners = new Set(opts.owners ?? ['owner-1', 'owner-2'])
   const reports = []
@@ -165,6 +158,7 @@ async function createHarness(t, opts = {}) {
   let resolveReconcile = null
   let failPublishOnce = false
   let failTxOnce = null
+  let failTxWhen = null
   let beforeTxOnce = null
 
   function startReconcile() {
@@ -195,12 +189,16 @@ async function createHarness(t, opts = {}) {
       fn()
     }
     db.exec('BEGIN IMMEDIATE')
+    realPhotos.begin()
     let result
     try {
       result = job()
+      if (failTxWhen) failTxWhen()
+      realPhotos.beforeCommit()
       db.exec('COMMIT')
     } catch (err) {
       try { db.exec('ROLLBACK') } catch { /* ignore */ }
+      realPhotos.rolledBack()
       throw err
     }
     if (failPublishOnce) {
@@ -208,26 +206,14 @@ async function createHarness(t, opts = {}) {
       startReconcile()
       throw new ControlError(503, 'photo-publish-failed')
     }
+    realPhotos.committed()
     return result
   }
 
-  function addPhoto({ state, source, actor, digests, photo, thumbnail }) {
-    addedCalls.push({ state, source, actor, digests: [...digests], photo, thumbnail })
-    if (opts.onAddPhoto) opts.onAddPhoto({ state, source, actor, digests, photo, thumbnail })
-    const matches = digests.flatMap(h => {
-      const r = selectKnownDigest.get(h)
-      return r ? [r] : []
-    })
-    const existing = matches.find(r => r.photo !== null)
-    const id = existing ? existing.photo : randomBytes(16).toString('hex')
-    if (!existing) {
-      const time = clock.now()
-      insertPhotoRow.run(id, state, source, digests[0], time, actor, time)
-    }
-    for (const h of new Set(digests)) {
-      upsertDigest.run(h, id, 0)
-    }
-    return { id, alreadyKnown: Boolean(existing) }
+  function addPhoto(input) {
+    addedCalls.push({ ...input, digests: [...input.digests] })
+    if (opts.onAddPhoto) opts.onAddPhoto(input)
+    return realPhotos.addPhoto(input)
   }
 
   function photoStatus(id) {
@@ -242,18 +228,26 @@ async function createHarness(t, opts = {}) {
     }
   }
 
-  function insertExistingPhoto({ id = randomBytes(16).toString('hex'), state = 'shown', digests = [], source = 'upload' } = {}) {
-    const time = clock.now()
-    insertPhotoRow.run(id, state, source, digests[0] ?? randomBytes(32).toString('hex'), time, 'owner-1', time)
-    for (const h of new Set(digests)) {
-      upsertDigest.run(h, id, 0)
-    }
-    return id
+  function insertExistingPhoto({ state = 'shown', digests = [], source = 'upload' } = {}) {
+    const photo = makeCleanJpeg(randomBytes(16))
+    const thumbnail = makeCleanJpeg(randomBytes(16))
+    const fullDigests = digests.length >= 2
+      ? digests
+      : [digests[0] ?? randomBytes(32).toString('hex'), createHash('sha256').update(photo).digest('hex')]
+    return transaction(() => realPhotos.addPhoto({
+      state,
+      source,
+      actor: 'owner-1',
+      digests: fullDigests,
+      photo,
+      thumbnail
+    }).id)
   }
 
   function deleteExistingPhoto(id) {
-    tombstoneDigests.run(id)
-    deletePhotoRow.run(id)
+    const row = selectPhotoRow.get(id)
+    assert.ok(row, 'photo must exist to delete')
+    transaction(() => realPhotos.changePhoto(id, 'delete', row.version, 'owner-1'))
   }
 
   let convertFn = 'convert' in opts
@@ -330,7 +324,9 @@ async function createHarness(t, opts = {}) {
     finishReconcile,
     setFailPublishOnce() { failPublishOnce = true },
     setFailTxOnce(err) { failTxOnce = err },
+    setFailTxWhen(fn) { failTxWhen = fn },
     setBeforeTxOnce(fn) { beforeTxOnce = fn },
+    realPhotos,
     insertExistingPhoto,
     deleteExistingPhoto,
     getRow: id => db.prepare('SELECT * FROM review_items WHERE id = ?').get(id),
@@ -870,7 +866,8 @@ test('pictures: WebP thumb, JPEG preview, nothing on disk, trashed/archived, dev
   await keyHold
   await store.setClient(h.makeClient())
 
-  // 7) Slow check (7s) + slow picture (7s) together exceed one 12s signal -> aborted by our 12s timer, NOT server stopping!
+  // 7) Slow check (7s) + slow picture (7s) together exceed one 12s signal -> aborted by our 12s timer, NOT immich.mjs's own timeout!
+  await store.setClient(h.makeClient({ limits: { checkTimeoutMs: 30_000, imageTimeoutMs: 30_000 } }))
   let checkStart, picStart, releaseCheck, releasePic
   const checkStarted = new Promise(r => { checkStart = r })
   const picStarted = new Promise(r => { picStart = r })
@@ -878,17 +875,25 @@ test('pictures: WebP thumb, JPEG preview, nothing on disk, trashed/archived, dev
   const holdPic = new Promise(r => { releasePic = r })
   h.fake.addFault({ endpoint: 'asset', once: true, type: 'slow', hold: holdCheck, onStart: checkStart })
   h.fake.addFault({ endpoint: 'preview', once: true, type: 'slow', hold: holdPic, onStart: picStart })
-  const slowBoth = store.picture(p2.id, 'preview', { actor: 'owner-1' }).then(() => null, err => err)
+  let slowSettled = false
+  const slowBoth = store.picture(p2.id, 'preview', { actor: 'owner-1' }).then(
+    val => { slowSettled = true; return val },
+    err => { slowSettled = true; return err }
+  )
   await checkStarted
   await h.clock.advance(7_000)
   releaseCheck()
   await picStarted
-  await h.clock.advance(5_001) // 7s + 5.001s > 12s!
+  await h.clock.advance(4_999) // 11.999s -> must NOT have timed out yet
+  assert.equal(slowSettled, false, 'must not time out before 12s')
+  await h.clock.advance(1) // 7s + 5s = 12s -> combined 12s timer must abort now!
+  releasePic() // Release immediately so removing our 12s timer would resolve with the image instead of hanging
   const slowErr = await slowBoth
-  assert.ok(slowErr instanceof ControlError)
+  assert.ok(slowErr instanceof ControlError, '12s combined timer must reject with ControlError, not resolve with image')
   assert.equal(slowErr.status, 503)
   assert.equal(slowErr.message, 'picture-unavailable')
-  releasePic()
+  assert.equal(store.overview('owner-1').immich, 'unreachable')
+  await store.setClient(h.makeClient())
 
   // 7b) wrong-type and too-big from picture call also demote for 5 minutes; photo-refused + gone marks item gone (404)
   h.fake.addFault({ endpoint: 'preview', once: true, type: 'wrong-type' })
@@ -954,6 +959,7 @@ test('decideWorkerOutcome covers every row of the section 6 table', () => {
   assert.deepEqual(decideWorkerOutcome(3, 'result_too_big'), { row: 'waiting', reason: 'too-big', worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(4, 'edited-changed'), { row: 'keep', worker: 'later', reason: 'edit-not-ready' })
   assert.deepEqual(decideWorkerOutcome(5, 'photo-checking'), { row: 'keep', worker: 'retry-step-4' })
+  assert.deepEqual(decideWorkerOutcome(5, 'deleted'), { row: 'approved', reason: null, worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(5, 'added'), { row: 'approved', reason: null, worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(5, 'already-known'), { row: 'approved', reason: 'already-had', worker: 'next' })
   assert.deepEqual(decideWorkerOutcome(5, 'publish-failed'), { row: 'keep', worker: 'next-after-reconcile' })
@@ -1982,4 +1988,1008 @@ test('fixed-seed randomized sequence preserves every approval, liveness, edit, a
   await store.setClient(h.makeClient())
   await store.whenIdle()
   assert.ok(h.allPhotos().length >= 1, 'randomized run should approve photos cleanly')
+})
+
+// ============================================================================
+// 9. Rework items 1-9 and protection coverage (item 10)
+// ============================================================================
+
+test('rework 1: one failed write (full disk) defers photo A as Later and photo B still arrives', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const bad = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+  const good = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+  const third = h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+
+  // Photo A hits too-big at step 2, which tries to write 'waiting' via runTxWithReconcile.
+  // Fail every DB write touching Photo A with a full-disk error, always.
+  h.fake.addFault({
+    endpoint: 'original',
+    match: req => req.path.includes(bad.id),
+    type: 'oversized',
+    mode: 'declared',
+    bytes: 50 * 1024 * 1024
+  })
+
+  const store = h.openStore({ background: true })
+  await store.whenIdle()
+
+  store.approve(bad.id, 1, 'owner-1')
+  await h.clock.advance(10)
+  store.approve(good.id, 1, 'owner-1')
+
+  h.setFailTxWhen(() => {
+    const r = h.getRow(bad.id)
+    if (r && r.state !== 'approving') {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    }
+  })
+
+  await store.whenIdle()
+
+  assert.equal(h.getRow(bad.id).state, 'approving', 'photo A becomes Later (stays approving)')
+  assert.equal(h.getRow(good.id).state, 'approved', 'photo B still arrives despite photo A failing writes')
+  assert.ok(h.getRow(good.id).photo)
+  assert.equal(h.reports.includes('controlReviewWorkerFailed'), false)
+
+  // Even across all 4 Later retries (1m, 2m, 4m, 8m) while full disk persists for photo A,
+  // worker stays alive, does not crash, and a third photo still arrives.
+  for (const mins of [1, 2, 4, 8]) {
+    await h.clock.advance(mins * 60_000)
+    await store.whenIdle()
+  }
+  assert.equal(h.getRow(bad.id).state, 'approving')
+  assert.equal(h.reports.includes('controlReviewWorkerFailed'), false)
+
+  store.approve(third.id, 1, 'owner-1')
+  await store.whenIdle()
+  assert.equal(h.getRow(third.id).state, 'approved')
+  assert.equal(h.allPhotos().length, 2)
+})
+
+test('rework 2: photo deleted from Hafa TV before step 5 marks approved with no photo and never calls addPhoto', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const deletedPhoto = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+  const goodPhoto = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+
+  let deletedMidway = false
+  const store = h.openStore({
+    background: true,
+    checkpoint: async (name, info) => {
+      if (name === 'worker-step-3' && info.id === deletedPhoto.id && !deletedMidway) {
+        deletedMidway = true
+        // Real photoStore add + delete: creates digests row with deleted = 1, photo = NULL.
+        const existingId = h.insertExistingPhoto({ digests: [deletedPhoto.sha1] })
+        h.deleteExistingPhoto(existingId)
+      }
+    }
+  })
+  await store.whenIdle()
+
+  store.approve(deletedPhoto.id, 1, 'owner-1')
+  await h.clock.advance(10)
+  store.approve(goodPhoto.id, 1, 'owner-1')
+  await store.whenIdle()
+
+  const row = h.getRow(deletedPhoto.id)
+  assert.equal(row.state, 'approved')
+  assert.equal(row.photo, null)
+  assert.equal(row.reason, null)
+  assert.equal(h.addedCalls.some(c => c.digests.includes(deletedPhoto.sha1)), false, 'addPhoto must not be called')
+  assert.equal(h.db.prepare('SELECT deleted, photo FROM digests WHERE hash = ?').get(deletedPhoto.sha1).deleted, 1)
+  assert.equal(h.getRow(goodPhoto.id).state, 'approved')
+  assert.equal(h.allPhotos().length, 1, 'deleted photo must not come back in photos table')
+})
+
+test('rework 3: clock going back treats overdue pause (>30s) and Later (>8m) as due now and caps timers', async t => {
+  // Subcase A: pause (30 s max)
+  await t.test('clock going back unsticks pause immediately and never schedules > 30 s', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const p2 = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+
+    h.setFreeSpace(false)
+    store.approve(p1.id, 1, 'owner-1')
+    await store.whenIdle()
+    assert.equal(h.getRow(p1.id).state, 'approving')
+    assert.equal(store.overview('owner-1').paused, 'low-space')
+
+    // Jump clock back 2 hours; fix space; wake worker by approving p2 (clearPause=false).
+    h.clock.setNow(h.clock.now() - 2 * 3_600_000)
+    h.setFreeSpace(true)
+    h.clock.timerDelays.length = 0
+    store.approve(p2.id, 1, 'owner-1')
+    await store.whenIdle()
+
+    assert.equal(h.getRow(p1.id).state, 'approved', 'pause wait > 30 s must be due now')
+    assert.equal(h.getRow(p2.id).state, 'approved')
+    assert.ok(h.clock.timerDelays.every(d => d <= 30_000), `no pause timer may exceed 30 s: ${h.clock.timerDelays}`)
+  })
+
+  // Subcase B: Later (8 min max)
+  await t.test('clock going back unsticks Later immediately and never schedules > 8 min', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const p2 = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+
+    h.fake.addFault({
+      endpoint: 'asset',
+      match: req => req.path.endsWith(p1.id),
+      type: 'broken',
+      status: 500
+    })
+    store.approve(p1.id, 1, 'owner-1')
+    await store.whenIdle()
+    assert.equal(h.getRow(p1.id).state, 'approving')
+
+    // Jump clock back 2 hours; clear fault; wake worker by approving p2.
+    h.clock.setNow(h.clock.now() - 2 * 3_600_000)
+    h.fake.clearFaults()
+    h.clock.timerDelays.length = 0
+    store.approve(p2.id, 1, 'owner-1')
+    await store.whenIdle()
+
+    assert.equal(h.getRow(p1.id).state, 'approved', 'Later wait > 8 min must be due now')
+    assert.equal(h.getRow(p2.id).state, 'approved')
+    assert.ok(h.clock.timerDelays.every(d => d <= 480_000), `no Later timer may exceed 8 min: ${h.clock.timerDelays}`)
+  })
+
+  // Subcase C: clock jumps back right between setting workerPausedUntil and computing remaining delay
+  await t.test('clock jumping back during a pause result never schedules > 30 s', async st => {
+    const baseClock = createFakeClock(BASE_TIME)
+    let jumpAfterPauseSet = false
+    let pauseNowSeen = 0
+    const jumpingClock = {
+      ...baseClock,
+      now() {
+        const tNow = baseClock.now()
+        if (jumpAfterPauseSet) {
+          pauseNowSeen++
+          // Call 1 sets workerPausedUntil = tNow + 30_000; call 2 computes remaining = workerPausedUntil - now().
+          if (pauseNowSeen === 2) {
+            jumpAfterPauseSet = false
+            baseClock.setNow(tNow - 3_600_000)
+            h.setFreeSpace(true)
+            return baseClock.now()
+          }
+        }
+        return tNow
+      }
+    }
+    const h = await createHarness(st, { deferOpen: true, clock: jumpingClock })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    let pausedOnce = false
+    const store = h.openStore({
+      background: true,
+      checkpoint: async name => {
+        if (name === 'worker-step-2' && !pausedOnce) {
+          pausedOnce = true
+          h.setFreeSpace(false)
+          jumpAfterPauseSet = true
+        }
+      }
+    })
+    await store.whenIdle()
+
+    baseClock.timerDelays.length = 0
+    store.approve(p1.id, 1, 'owner-1')
+    await store.whenIdle()
+    assert.equal(h.getRow(p1.id).state, 'approved')
+    assert.ok(baseClock.timerDelays.every(d => d <= 30_000), `no timer > 30 s: ${baseClock.timerDelays}`)
+  })
+})
+
+test('rework 4: closed current client and converter returning closed pause 30 s instead of spinning', async t => {
+  await t.test('closed current client pauses 30 s instead of spinning', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const realClient = h.makeClient()
+    let checkCalls = 0
+    const wrapped = {
+      ...realClient,
+      async checkPhoto(id, opts) {
+        checkCalls++
+        return realClient.checkPhoto(id, opts)
+      }
+    }
+    const store = h.openStore({ client: wrapped, background: true })
+    await store.whenIdle()
+
+    // Close the current client directly without calling setClient.
+    await realClient.close()
+    checkCalls = 0
+    store.approve(p1.id, 1, 'owner-1')
+    await store.whenIdle()
+
+    assert.equal(checkCalls, 1, 'must pause 30 s instead of spinning on closed current client')
+    assert.equal(h.getRow(p1.id).state, 'approving')
+
+    await h.clock.advance(29_999)
+    await store.whenIdle()
+    assert.equal(checkCalls, 1, 'must remain paused until 30 s elapse')
+
+    await h.clock.advance(1)
+    await store.whenIdle()
+    assert.equal(checkCalls, 2, 'retries once after 30 s and pauses again')
+
+    await store.setClient(h.makeClient())
+    await store.whenIdle()
+    assert.equal(h.getRow(p1.id).state, 'approved')
+  })
+
+  await t.test('converter returning closed pauses 30 s instead of spinning', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    let convertCalls = 0
+    let converterClosed = true
+    const store = h.openStore({
+      background: true,
+      convert: async inputPath => {
+        convertCalls++
+        if (converterClosed) return { ok: false, reason: 'closed' }
+        const raw = readFileSync(inputPath)
+        return { ok: true, photo: makeCleanJpeg(raw), thumbnail: makeCleanJpeg(Buffer.concat([Buffer.from('t:'), raw])) }
+      }
+    })
+    await store.whenIdle()
+
+    store.approve(p1.id, 1, 'owner-1')
+    await store.whenIdle()
+    assert.equal(convertCalls, 1, 'must pause 30 s instead of spinning when converter answers closed')
+    assert.equal(h.getRow(p1.id).state, 'approving')
+
+    await h.clock.advance(29_999)
+    await store.whenIdle()
+    assert.equal(convertCalls, 1)
+
+    converterClosed = false
+    await h.clock.advance(1)
+    await store.whenIdle()
+    assert.equal(convertCalls, 2)
+    assert.equal(h.getRow(p1.id).state, 'approved')
+  })
+})
+
+test('rework 5: database read errors during a pass count as a failed pass with no unhandled rejection', async t => {
+  const unhandled = []
+  const onUnhandled = err => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  // Subcase A: read error on review_progress (line 622)
+  await t.test('read error on selectProgress counts as failed pass', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    let failProgressOnce = true
+    const origPrepare = h.db.prepare.bind(h.db)
+    h.db.prepare = sql => {
+      const stmt = origPrepare(sql)
+      if (sql.includes('SELECT since, full_on FROM review_progress')) {
+        const origGet = stmt.get.bind(stmt)
+        stmt.get = (...args) => {
+          if (failProgressOnce) {
+            failProgressOnce = false
+            throw new Error('SQLITE_IOERR: simulated progress read failure')
+          }
+          return origGet(...args)
+        }
+      }
+      return stmt
+    }
+
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+    assert.equal(unhandled.length, 0, 'no unhandled rejection')
+    assert.equal(h.getProgress().since, null, 'failed pass must save no progress')
+
+    // Next pass runs full and succeeds once DB reads recover.
+    h.fake.clearRequests()
+    await h.clock.advance(5 * 60_000)
+    await store.whenIdle()
+    assert.equal(unhandled.length, 0)
+    assert.ok(h.getProgress().since !== null)
+    assert.equal(h.getRow(p1.id).state, 'waiting')
+    const searchReqs = h.fake.requests.filter(r => r.path === '/api/search/metadata')
+    assert.ok(searchReqs.some(r => r.body.updatedAfter === undefined), 'retried as full pass')
+  })
+
+  // Subcase B: read error on selectWaitingIds during leaving checks (line 698)
+  await t.test('read error on selectWaitingIds counts as failed pass', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    let failWaitingOnce = true
+    const origPrepare = h.db.prepare.bind(h.db)
+    h.db.prepare = sql => {
+      const stmt = origPrepare(sql)
+      if (sql.trim() === "SELECT id FROM review_items WHERE state = 'waiting'") {
+        const origAll = stmt.all.bind(stmt)
+        stmt.all = (...args) => {
+          if (failWaitingOnce) {
+            failWaitingOnce = false
+            throw new Error('SQLITE_IOERR: simulated waiting read failure')
+          }
+          return origAll(...args)
+        }
+      }
+      return stmt
+    }
+
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+    assert.equal(unhandled.length, 0, 'no unhandled rejection')
+    assert.equal(h.getProgress().since, null, 'failed leaving read must not save progress')
+
+    h.fake.clearRequests()
+    await h.clock.advance(5 * 60_000)
+    await store.whenIdle()
+    assert.equal(unhandled.length, 0)
+    assert.ok(h.getProgress().since !== null)
+    assert.equal(h.getRow(p1.id).state, 'waiting')
+    const searchReqs = h.fake.requests.filter(r => r.path === '/api/search/metadata')
+    assert.ok(searchReqs.some(r => r.body.updatedAfter === undefined), 'retried as full pass')
+  })
+})
+
+test('rework 6: picture() requires actor and rejects when missing or empty even if isOwner returns true', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const p = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+  const store = reviewStore(h.db, {
+    clock: h.clock,
+    workDir: h.workDir,
+    hasFreeSpace: () => true,
+    isOwner: () => true,
+    transaction: h.tx,
+    reconciled: () => Promise.resolve(),
+    addPhoto: () => { throw new Error('unused') },
+    client: h.makeClient(),
+    background: false
+  })
+  t.after(() => store.close())
+
+  store.checkNow()
+  await store.whenIdle()
+  h.fake.clearRequests()
+
+  await assert.rejects(store.picture(p.id, 'preview'), { status: 403, message: 'access-denied' })
+  await assert.rejects(store.picture(p.id, 'preview', {}), { status: 403, message: 'access-denied' })
+  await assert.rejects(store.picture(p.id, 'preview', { actor: undefined }), { status: 403, message: 'access-denied' })
+  await assert.rejects(store.picture(p.id, 'preview', { actor: '' }), { status: 403, message: 'access-denied' })
+  await assert.rejects(store.picture(p.id, 'preview', { actor: null }), { status: 403, message: 'access-denied' })
+  assert.equal(h.fake.requests.length, 0, 'rejected missing actor before contacting Immich')
+
+  const ok = await store.picture(p.id, 'preview', { actor: 'owner-1' })
+  assert.equal(ok.type, 'image/jpeg')
+})
+
+test('rework 7: single unseen photo returning 500 asks checkKey(); skips it if Immich answers, fails if Immich is down', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const pSeen = h.fake.addPhoto({ id: '00000000-0000-4000-8000-000000000001', createdAt: BASE_TIME + 1000 })
+  const pDeleted2 = h.fake.addPhoto({ id: '00000000-0000-4000-8000-000000000002', createdAt: BASE_TIME + 2000 })
+  const pDeleted = h.fake.addPhoto({ id: '00000000-0000-4000-8000-000000000003', createdAt: BASE_TIME + 3000 })
+  const pBroken = h.fake.addPhoto({ id: '00000000-0000-4000-8000-000000000004', createdAt: BASE_TIME + 4000 })
+
+  const store = h.openStore({ background: false })
+  store.checkNow()
+  await store.whenIdle()
+  assert.equal(store.overview('owner-1').waiting, 4)
+
+  // Hide pBroken from search and make its asset endpoint always return 500 while Immich (checkKey) is healthy.
+  h.fake.deletePhoto(pDeleted.id)
+  h.fake.addFault({
+    endpoint: 'search',
+    type: 'broken',
+    mutateBody: body => ({
+      ...body,
+      assets: {
+        ...body.assets,
+        items: body.assets.items.filter(item => item.id !== pBroken.id && item.id !== pDeleted2.id)
+      }
+    })
+  })
+  h.fake.addFault({
+    endpoint: 'asset',
+    match: req => req.path.endsWith(pBroken.id),
+    type: 'broken',
+    status: 500
+  })
+
+  h.fake.clearRequests()
+  h.fake.advanceTime(60_000)
+  store.checkNow()
+  await store.whenIdle()
+
+  assert.ok(h.fake.requests.some(r => r.path === '/api/api-keys/me'), 'asked checkKey() on 500 unseen photo')
+  assert.equal(h.getRow(pBroken.id).state, 'waiting', '500 photo skipped for this pass')
+  assert.equal(h.getRow(pDeleted.id).state, 'gone', 'pass continued and marked pDeleted gone')
+  assert.equal(h.getRow(pSeen.id).state, 'waiting')
+  assert.equal(store.overview('owner-1').immich, 'ok')
+  const savedAfterHealthy = h.getProgress().since
+  assert.equal(savedAfterHealthy, h.fake.now())
+
+  // Now make checkKey() ALSO return 500 (Immich down) and delete pDeleted2 -> pass must fail and stop leaving checks!
+  h.fake.deletePhoto(pDeleted2.id)
+  h.fake.addFault({ endpoint: 'api-key', type: 'broken', status: 500 })
+  h.fake.advanceTime(60_000)
+  store.checkNow()
+  await store.whenIdle()
+
+  assert.equal(store.overview('owner-1').immich, 'unreachable')
+  assert.equal(h.getProgress().since, savedAfterHealthy, 'failed pass must not save progress')
+  assert.equal(h.getRow(pDeleted2.id).state, 'waiting', 'leaving checks must stop when Immich is down')
+})
+
+test('rework 8: waiting-list check for one ID asks the database for that ID, not the whole ranked list', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const dupBytes = makeSyntheticJpeg('dup-id-lookup')
+  const dupOlder = h.fake.addPhoto({ createdAt: BASE_TIME + 1000, originalBytes: dupBytes })
+  const dupNewer = h.fake.addPhoto({ createdAt: BASE_TIME + 2000, originalBytes: dupBytes })
+
+  const calledSql = []
+  const origPrepare = h.db.prepare.bind(h.db)
+  h.db.prepare = sql => {
+    const stmt = origPrepare(sql)
+    const origGet = stmt.get.bind(stmt)
+    stmt.get = (...args) => {
+      calledSql.push(sql)
+      return origGet(...args)
+    }
+    return stmt
+  }
+
+  const store = h.openStore({ background: false })
+  store.checkNow()
+  await store.whenIdle()
+
+  calledSql.length = 0
+  assert.equal(store.visible(dupNewer.id), true)
+  assert.equal(store.visible(dupOlder.id), false)
+
+  const waitingCheckSql = calledSql.find(sql => sql.includes('AS found') && sql.includes('review_items'))
+  assert.ok(waitingCheckSql, 'visible() must execute waiting-list check statement')
+  const plan = origPrepare(`EXPLAIN QUERY PLAN ${waitingCheckSql}`).all(dupNewer.id)
+  const details = plan.map(row => row.detail).join('\n')
+  assert.match(details, /SEARCH r USING .*id=\?/i, `must look up row by id, got:\n${details}`)
+  assert.equal(/CO-ROUTINE ranked|SCAN r\b/i.test(details), false, `must not scan or rank whole table, got:\n${details}`)
+
+  // When dupNewer gets a failure reason, dupOlder (no reason) becomes the waiting-list representative.
+  h.db.prepare("UPDATE review_items SET reason = 'too-big' WHERE id = ?").run(dupNewer.id)
+  assert.equal(store.visible(dupOlder.id), true)
+  assert.equal(store.visible(dupNewer.id), false)
+})
+
+test('rework 9: reviewStore requires transaction option', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  assert.throws(
+    () => reviewStore(h.db, { workDir: h.workDir }),
+    err => err instanceof TypeError && /transaction/.test(err.message)
+  )
+})
+
+test('rework 10a: version checks in Approve and Undo, hiding known SHA-1s, and new Approve resetting retries', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+  const p2 = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+  const p3 = h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+  const store = h.openStore({ background: false })
+  store.checkNow()
+  await store.whenIdle()
+
+  // 1) Version checks in Approve and Undo when state ALREADY matches (so only version check catches it!)
+  // waiting v1 -> skipped v2 -> waiting v3
+  store.skip(p1.id, 1, 'owner-1')
+  store.back(p1.id, 2, 'owner-1')
+  assert.equal(h.getRow(p1.id).state, 'waiting')
+  assert.equal(h.getRow(p1.id).version, 3)
+  assert.throws(() => store.approve(p1.id, 1, 'owner-1'), { status: 409, message: 'review-changed' })
+  assert.throws(() => store.approve(p1.id, 0, 'owner-1'), { status: 400, message: 'invalid-version' })
+  assert.throws(() => store.approve(p1.id, '3', 'owner-1'), { status: 400, message: 'invalid-version' })
+
+  // waiting v3 -> approving v4 -> waiting v5 -> approving v6
+  store.approve(p1.id, 3, 'owner-1')
+  store.back(p1.id, 4, 'owner-1')
+  store.approve(p1.id, 5, 'owner-1')
+  assert.equal(h.getRow(p1.id).state, 'approving')
+  assert.equal(h.getRow(p1.id).version, 6)
+  assert.throws(() => store.back(p1.id, 4, 'owner-1'), { status: 409, message: 'review-changed' })
+  assert.throws(() => store.back(p1.id, -1, 'owner-1'), { status: 400, message: 'invalid-version' })
+  assert.throws(() => store.back(p1.id, 6.5, 'owner-1'), { status: 400, message: 'invalid-version' })
+  store.back(p1.id, 6, 'owner-1')
+
+  // 2) Hiding known SHA-1s from the waiting list via digests ONLY (both deleted = 0 and deleted = 1)
+  assert.equal(store.visible(p2.id), true)
+  const existingPhotoId = h.insertExistingPhoto({ digests: [p2.sha1] })
+  assert.equal(store.visible(p2.id), false)
+  assert.equal(store.overview('owner-1').next.some(item => item.id === p2.id), false)
+  assert.throws(() => store.approve(p2.id, 1, 'owner-1'), { status: 409, message: 'review-changed' })
+
+  h.deleteExistingPhoto(existingPhotoId)
+  assert.equal(store.visible(p2.id), false, 'deleted digest must still hide SHA-1 from waiting list')
+  assert.equal(store.overview('owner-1').next.some(item => item.id === p2.id), false)
+  assert.throws(() => store.approve(p2.id, 1, 'owner-1'), { status: 409, message: 'review-changed' })
+
+  // 3) New Approve resets retries (both backoff delay and failure count)
+  await store.close()
+  const storeBg = h.openStore({ client: h.makeClient(), background: true })
+  await storeBg.whenIdle()
+
+  let attempts = 0
+  h.fake.addFault({
+    endpoint: 'asset',
+    match: req => {
+      if (req.path.endsWith(p3.id)) { attempts++; return true }
+      return false
+    },
+    type: 'broken',
+    status: 500
+  })
+
+  storeBg.approve(p3.id, 1, 'owner-1')
+  await storeBg.whenIdle()
+  assert.equal(attempts, 1)
+  // Run retries at 1m, 2m, 4m -> 4 failures total, next retry would be in 8m (5th failure -> waiting).
+  for (const mins of [1, 2, 4]) {
+    await h.clock.advance(mins * 60_000)
+    await storeBg.whenIdle()
+  }
+  assert.equal(attempts, 4)
+  assert.equal(h.getRow(p3.id).state, 'approving')
+
+  // Undo and immediately re-Approve: must attempt IMMEDIATELY (not wait 8 min) and get 4 fresh retries!
+  storeBg.back(p3.id, 2, 'owner-1')
+  storeBg.approve(p3.id, 3, 'owner-1')
+  await storeBg.whenIdle()
+  assert.equal(attempts, 5, 're-approve must retry immediately without waiting 8 min')
+  assert.equal(h.getRow(p3.id).state, 'approving', 're-approve must reset failure count (1st failure, not 5th)')
+
+  for (const mins of [1, 2, 4]) {
+    await h.clock.advance(mins * 60_000)
+    await storeBg.whenIdle()
+    assert.equal(h.getRow(p3.id).state, 'approving', `still approving after fresh +${mins}m retry`)
+  }
+  await h.clock.advance(8 * 60_000)
+  await storeBg.whenIdle()
+  assert.equal(h.getRow(p3.id).state, 'waiting', '5th fresh failure finally returns to waiting')
+})
+
+test('rework 10b: visible() before and after picture, and busy leaving status alone', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const p1 = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+  const p2 = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+  const store = h.openStore({ background: false })
+  store.checkNow()
+  await store.whenIdle()
+
+  // 1) visible() BEFORE picture: non-visible item (in digests) rejects 404 without calling Immich
+  h.insertExistingPhoto({ digests: [p1.sha1] })
+  h.fake.clearRequests()
+  await assert.rejects(store.picture(p1.id, 'preview', { actor: 'owner-1' }), { status: 404, message: 'not-found' })
+  assert.equal(h.fake.requests.length, 0, 'visible() before picture must prevent Immich calls')
+
+  // 2) visible() AFTER picture: item becomes invisible while Immich answers -> rejects 404, no bytes returned
+  let releasePreview
+  let previewStarted
+  const holdPreview = new Promise(r => { releasePreview = r })
+  const onPreviewStart = new Promise(r => { previewStarted = r })
+  h.fake.addFault({ endpoint: 'preview', once: true, type: 'slow', hold: holdPreview, onStart: previewStarted })
+  const picPromise = store.picture(p2.id, 'preview', { actor: 'owner-1' })
+  await onPreviewStart
+  // Hide p2 by inserting its SHA-1 into digests while Immich is responding.
+  h.insertExistingPhoto({ digests: [p2.sha1] })
+  releasePreview()
+  await assert.rejects(picPromise, { status: 404, message: 'not-found' })
+
+  // 3) busy leaving status alone (both when immichStatus is 'ok' and when 'unreachable')
+  const p3 = h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+  store.checkNow()
+  await store.whenIdle()
+  assert.equal(store.overview('owner-1').immich, 'ok')
+
+  // Force immichStatus to 'unreachable', then trigger busy on picture -> status must stay 'unreachable' (unchanged)
+  h.fake.addFault({ endpoint: 'asset', once: true, type: 'broken', status: 500 })
+  await assert.rejects(store.picture(p3.id, 'preview', { actor: 'owner-1' }), { status: 503, message: 'picture-unavailable' })
+  assert.equal(store.overview('owner-1').immich, 'unreachable')
+
+  const realClient = h.makeClient()
+  const busyOnceClient = {
+    ...realClient,
+    async checkPhoto() { throw new ImmichError('busy') }
+  }
+  await store.setClient(busyOnceClient)
+  // Trigger unreachable via searchPage, then busy via picture
+  h.fake.addFault({ endpoint: 'search', once: true, type: 'broken', status: 500 })
+  store.checkNow()
+  await store.whenIdle()
+  assert.equal(store.overview('owner-1').immich, 'unreachable')
+  await assert.rejects(store.picture(p3.id, 'preview', { actor: 'owner-1' }), { status: 503, message: 'picture-unavailable' })
+  assert.equal(store.overview('owner-1').immich, 'unreachable', 'busy must leave existing immich status alone')
+})
+
+test('rework 10c: pass protections (first server time, failed page no progress, stop leaving on sharing-off, leaving touches only waiting, gone -> waiting, full pass after new key, close old client)', async t => {
+  // 1) Keeping the first server time across multiple pages
+  await t.test('pass keeps first server time across pages', async st => {
+    const h = await createHarness(st, { deferOpen: true, clientOpts: { limits: { pageSize: 2 } } })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+    const page1Time = h.fake.now()
+
+    const store = h.openStore({
+      background: false,
+      checkpoint: async (name, info) => {
+        if (name === 'pass-after-page-save' && info.page === 1) {
+          h.fake.advanceTime(60_000)
+        }
+      }
+    })
+    store.checkNow()
+    await store.whenIdle()
+
+    assert.equal(h.getProgress().since, page1Time, 'must save page 1 serverTime, not page 2')
+  })
+
+  // 2) Not saving progress after a failed page (both full and quick pass)
+  await t.test('failed page 2 saves no progress', async st => {
+    const h = await createHarness(st, { deferOpen: true, clientOpts: { limits: { pageSize: 2 } } })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+
+    h.fake.addFault({
+      endpoint: 'search',
+      match: req => req.body?.page === 2,
+      once: true,
+      type: 'broken',
+      status: 500
+    })
+
+    const store = h.openStore({ background: false })
+    store.checkNow()
+    await store.whenIdle()
+
+    assert.equal(h.allRows().length, 2, 'page 1 saved')
+    assert.equal(h.getProgress().since, null, 'failed page 2 must save no progress')
+    assert.equal(store.overview('owner-1').immich, 'unreachable')
+
+    // Next pass completes full and saves progress
+    store.checkNow()
+    await store.whenIdle()
+    assert.equal(h.allRows().length, 3)
+    const saved = h.getProgress().since
+    assert.ok(saved !== null)
+
+    // Quick pass failing on page 2 keeps prior saved progress
+    h.fake.advanceTime(120_000)
+    h.fake.addFault({
+      endpoint: 'search',
+      match: req => req.body?.page === 2,
+      once: true,
+      type: 'broken',
+      status: 500
+    })
+    await h.clock.advance(5 * 60_000)
+    // Trigger quick pass via background store
+    const store2 = h.openStore({ client: h.makeClient({ limits: { pageSize: 2 } }), background: true })
+    await store2.whenIdle()
+    const saved2 = h.getProgress().since
+    h.fake.advanceTime(120_000)
+    h.fake.addFault({
+      endpoint: 'search',
+      match: req => req.body?.page === 2,
+      once: true,
+      type: 'broken',
+      status: 500
+    })
+    await h.clock.advance(5 * 60_000)
+    await store2.whenIdle()
+    assert.equal(h.getProgress().since, saved2, 'failed quick pass page 2 must not overwrite progress')
+  })
+
+  // 3) Stopping leaving checks immediately on sharing-off
+  await t.test('leaving checks stop immediately on sharing-off', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const pSeen = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const pA = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    const pB = h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+    const pC = h.fake.addPhoto({ createdAt: BASE_TIME + 4000 })
+
+    let flipAfterSearch = false
+    const store = h.openStore({
+      background: false,
+      checkpoint: async name => {
+        if (name === 'pass-after-page-save' && flipAfterSearch) {
+          flipAfterSearch = false
+          h.fake.setSharingEnabled(false)
+        }
+      }
+    })
+    store.checkNow()
+    await store.whenIdle()
+    const savedBefore = h.getProgress().since
+
+    // Next full pass sees pSeen only, then sharing turns off before leaving checks for pA, pB, pC!
+    h.fake.addFault({
+      endpoint: 'search',
+      match: req => Boolean(req.body?.createdAfter),
+      once: true,
+      type: 'broken',
+      mutateBody: body => ({
+        ...body,
+        assets: { ...body.assets, items: body.assets.items.filter(item => item.id === pSeen.id) }
+      })
+    })
+    flipAfterSearch = true
+    h.fake.clearRequests()
+    h.fake.advanceTime(60_000)
+    store.checkNow()
+    await store.whenIdle()
+
+    const assetChecks = h.fake.requests.filter(r => r.path.startsWith('/api/assets/'))
+    assert.equal(assetChecks.length, 1, 'must stop after first sharing-off and not check remaining unseen items')
+    assert.equal(store.overview('owner-1').immich, 'sharing-off')
+    assert.equal(h.getRow(pA.id).state, 'waiting')
+    assert.equal(h.getRow(pB.id).state, 'waiting')
+    assert.equal(h.getRow(pC.id).state, 'waiting')
+    assert.equal(h.getProgress().since, savedBefore)
+  })
+
+  // 4) Leaving checks touch only waiting rows (and don't overwrite a row skipped while check is in flight)
+  await t.test('leaving checks touch only waiting rows', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const pSeen = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const pApproving = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+    const pSkipped = h.fake.addPhoto({ createdAt: BASE_TIME + 3000 })
+    const pApproved = h.fake.addPhoto({ createdAt: BASE_TIME + 4000 })
+    const pRace = h.fake.addPhoto({ createdAt: BASE_TIME + 5000 })
+
+    const store = h.openStore({ background: false })
+    store.checkNow()
+    await store.whenIdle()
+
+    store.approve(pApproving.id, 1, 'owner-1')
+    store.skip(pSkipped.id, 1, 'owner-1')
+    h.db.prepare("UPDATE review_items SET state = 'approved', version = 2 WHERE id = ?").run(pApproved.id)
+
+    // Delete all 4 non-seen photos from Immich; while pRace's live check is in flight, owner skips pRace!
+    for (const p of [pApproving, pSkipped, pApproved, pRace]) h.fake.deletePhoto(p.id)
+    let releaseRace
+    let raceStarted
+    const holdRace = new Promise(r => { releaseRace = r })
+    const onRaceStart = new Promise(r => { raceStarted = r })
+    h.fake.addFault({
+      endpoint: 'asset',
+      match: req => req.path.endsWith(pRace.id),
+      once: true,
+      type: 'slow',
+      hold: holdRace,
+      onStart: raceStarted
+    })
+
+    h.fake.clearRequests()
+    store.checkNow()
+    await onRaceStart
+    store.skip(pRace.id, 1, 'owner-1')
+    releaseRace()
+    await store.whenIdle()
+
+    const checkedIds = h.fake.requests.filter(r => r.path.startsWith('/api/assets/')).map(r => r.path.split('/').at(-1))
+    assert.deepEqual(checkedIds, [pRace.id], 'must only check waiting rows, never approving/skipped/approved')
+    assert.equal(h.getRow(pSeen.id).state, 'waiting')
+    assert.equal(h.getRow(pApproving.id).state, 'approving')
+    assert.equal(h.getRow(pSkipped.id).state, 'skipped')
+    assert.equal(h.getRow(pApproved.id).state, 'approved')
+    assert.equal(h.getRow(pRace.id).state, 'skipped', 'in-flight skip must not be overwritten with gone')
+  })
+
+  // 5) gone becoming waiting again when restored in Immich
+  await t.test('gone row becomes waiting again when restored', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const pKeep = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const pRestore = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+    assert.equal(h.getRow(pRestore.id).state, 'waiting')
+    assert.equal(h.getRow(pRestore.id).version, 1)
+
+    h.fake.updatePhoto(pRestore.id, { isTrashed: true })
+    store.checkNow()
+    await store.whenIdle()
+    assert.equal(h.getRow(pRestore.id).state, 'gone')
+    assert.equal(h.getRow(pRestore.id).version, 2)
+
+    h.fake.advanceTime(5 * 60_000)
+    h.fake.updatePhoto(pRestore.id, { isTrashed: false, updatedAt: h.fake.now() })
+    await h.clock.advance(5 * 60_000)
+    await store.whenIdle()
+
+    assert.equal(h.getRow(pRestore.id).state, 'waiting')
+    assert.equal(h.getRow(pRestore.id).version, 3)
+    assert.equal(h.getRow(pRestore.id).reason, null)
+    assert.equal(store.overview('owner-1').next.some(item => item.id === pRestore.id), true)
+    assert.equal(h.getRow(pKeep.id).state, 'waiting')
+  })
+
+  // 6) Full pass after a new key + closing the old client
+  await t.test('setClient runs a full pass after a new key and closes the old client', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const c1 = h.makeClient()
+    let c1Closed = false
+    const origClose1 = c1.close.bind(c1)
+    const wrappedC1 = {
+      ...c1,
+      async close() {
+        c1Closed = true
+        return origClose1()
+      }
+    }
+
+    const store = h.openStore({ client: wrappedC1, background: true })
+    await store.whenIdle()
+
+    // Verify normal scheduled pass is now quick (updatedAfter present)
+    h.fake.clearRequests()
+    h.fake.advanceTime(5 * 60_000)
+    await h.clock.advance(5 * 60_000)
+    await store.whenIdle()
+    assert.ok(h.fake.requests.some(r => r.path === '/api/search/metadata' && r.body.updatedAfter !== undefined))
+
+    // Swap to a new key -> must close c1 AND run a FULL pass (no updatedAfter)
+    const key2 = 'synthetic-immich-api-key-new-0002'
+    h.fake.addKey(key2, ['asset.read', 'asset.view', 'asset.download'])
+    const c2 = h.makeClient({ key: key2 })
+    let c2Closed = false
+    const origClose2 = c2.close.bind(c2)
+    const wrappedC2 = {
+      ...c2,
+      async close() {
+        c2Closed = true
+        return origClose2()
+      }
+    }
+
+    h.fake.clearRequests()
+    await store.setClient(wrappedC2)
+    await store.whenIdle()
+
+    assert.equal(c1Closed, true, 'old client must be closed on setClient')
+    await assert.rejects(c1.checkKey(), { code: 'closed' })
+    const searches = h.fake.requests.filter(r => r.path === '/api/search/metadata')
+    assert.ok(searches.some(r => r.body.updatedAfter === undefined), 'new key must trigger a full pass')
+
+    await store.setClient(null)
+    assert.equal(c2Closed, true, 'old client must be closed when setting null client')
+  })
+})
+
+test('rework 10d: close() waits for worker and cancels sleeps, step 4 awaits reconciled(), thumbnail clean-JPEG check', async t => {
+  // 1) close() waits for in-flight worker
+  await t.test('close() waits for in-flight worker before resolving', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    let releaseConvert
+    let convertStarted
+    const holdConvert = new Promise(r => { releaseConvert = r })
+    const onConvertStart = new Promise(r => { convertStarted = r })
+    const store = h.openStore({
+      background: true,
+      convert: async inputPath => {
+        convertStarted()
+        await holdConvert
+        const raw = readFileSync(inputPath)
+        return { ok: true, photo: makeCleanJpeg(raw), thumbnail: makeCleanJpeg(Buffer.concat([Buffer.from('t:'), raw])) }
+      }
+    })
+    await store.whenIdle()
+
+    store.approve(p.id, 1, 'owner-1')
+    await onConvertStart
+
+    let closeDone = false
+    const closing = store.close().then(() => { closeDone = true })
+    for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r))
+    assert.equal(closeDone, false, 'close() must wait for worker to finish')
+
+    releaseConvert()
+    await closing
+    assert.equal(closeDone, true)
+    assert.equal(h.getRow(p.id).state, 'approving')
+  })
+
+  // 2) close() cancels active busy sleeps immediately without advancing clock
+  await t.test('close() cancels active sleeps immediately', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const p = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const realClient = h.makeClient()
+    let busyReturned
+    const onBusy = new Promise(r => { busyReturned = r })
+    const wrapped = {
+      ...realClient,
+      async checkPhoto() {
+        busyReturned()
+        throw new ImmichError('busy')
+      }
+    }
+    const store = h.openStore({ client: wrapped, background: true })
+    await store.whenIdle()
+
+    store.approve(p.id, 1, 'owner-1')
+    await onBusy
+    for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r))
+    assert.ok(h.clock.pendingCount() >= 1, 'worker must be in busy sleep timer')
+
+    // Must resolve immediately without advancing fake clock!
+    await store.close()
+    assert.equal(h.clock.pendingCount(), 0, 'close() must cancel all active sleeps and timers')
+  })
+
+  // 3) Step 4 waits for reconciled() before running second live check
+  await t.test('step 4 waits for reconciled() before second live check', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    h.fake.addPhoto({ createdAt: '2026-12-20T00:00:00.000Z' }) // older photo so sharing probe sees library active
+    const p = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    let enteredStep4
+    const onStep4 = new Promise(r => { enteredStep4 = r })
+
+    const store = h.openStore({
+      background: true,
+      checkpoint: async (name, info) => {
+        if (name === 'worker-step-4' && info.id === p.id) {
+          h.startReconcile()
+          enteredStep4()
+        }
+      }
+    })
+    await store.whenIdle()
+
+    h.fake.clearRequests()
+    store.approve(p.id, 1, 'owner-1')
+    await onStep4
+    for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r))
+
+    const assetCallsBefore = h.fake.requests.filter(r => r.path === `/api/assets/${p.id}`).length
+    assert.equal(assetCallsBefore, 1, 'step 4 live check must wait until reconciled() resolves')
+
+    // Trash photo while reconciling, then finish reconcile -> step 4 live check catches it!
+    h.fake.updatePhoto(p.id, { isTrashed: true })
+    h.finishReconcile()
+    await store.whenIdle()
+
+    const assetCallsAfter = h.fake.requests.filter(r => r.path === `/api/assets/${p.id}`).length
+    assert.equal(assetCallsAfter, 2, 'second live check ran after reconciled()')
+    assert.equal(h.getRow(p.id).state, 'gone')
+    assert.equal(h.allPhotos().length, 0)
+  })
+
+  // 4) Thumbnail half of the clean-JPEG check (clean photo + dirty GPS thumbnail rejected)
+  await t.test('clean photo with dirty GPS thumbnail is rejected before addPhoto', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const badThumb = h.fake.addPhoto({ createdAt: BASE_TIME + 1000 })
+    const good = h.fake.addPhoto({ createdAt: BASE_TIME + 2000 })
+
+    const store = h.openStore({
+      background: true,
+      convert: async inputPath => {
+        const raw = readFileSync(inputPath)
+        if (raw.equals(badThumb.originalBytes)) {
+          return { ok: true, photo: makeCleanJpeg(raw), thumbnail: makeJpegWithGps('thumb-gps') }
+        }
+        return { ok: true, photo: makeCleanJpeg(raw), thumbnail: makeCleanJpeg(Buffer.concat([Buffer.from('t:'), raw])) }
+      }
+    })
+    await store.whenIdle()
+
+    store.approve(badThumb.id, 1, 'owner-1')
+    await h.clock.advance(10)
+    store.approve(good.id, 1, 'owner-1')
+    await store.whenIdle()
+
+    assert.equal(h.getRow(badThumb.id).state, 'approving', 'dirty thumbnail must be rejected')
+    assert.equal(h.getRow(good.id).state, 'approved', 'second photo still arrives')
+    assert.equal(h.addedCalls.length, 1)
+    assert.equal(h.allPhotos().length, 1)
+  })
 })
