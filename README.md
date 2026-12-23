@@ -233,3 +233,166 @@ after saving Match. It reports each native result only after the journal
 write finishes. The [Swift pipe test](MacPairing/README.md#offline-seven-favorite-operator)
 uses the served grid, a synthetic TV and a simulated launcher. Both installed
 operators keep their existing launch controls.
+
+## Always-on home on the Mac mini
+
+The mini runs `hafa-tv-home` as `agent` without a desktop session. It serves the
+same seven favorites, photos and Jellyfin Web client. Vizio still owns the Home
+button. **Home** leaves an app and returns to stock Home. After about two seconds
+on the recorded Home screen, the mini requests Hafa TV. **Back** on an active
+launcher requests Vizio Home and pauses takeover for 15 minutes. If the TV
+doesn't deliver Back or ignores the request, use `pause` and press Home.
+
+### Prepare the mini
+
+Use macOS 26 on Apple silicon, Swift 6.2 Command Line Tools and Node with
+`node:sqlite` at `/opt/homebrew/bin/node` (Node 22.13 or newer). Stop the
+supervised session before attempting to use the same TV. The GUI keeps using its
+own Keychain and files. Do not copy a pairing credential.
+
+As `agent`, from this repo, create the private directories.
+
+```sh
+umask 077
+prefix="$HOME/.local/lib/hafa-tv-home"
+state="$HOME/.local/share/hafa-tv-home"
+mkdir -p "$prefix" "$state/photos" "$state/logs"
+chmod 700 "$prefix" "$state" "$state/photos" "$state/logs"
+home="$prefix/hafa-tv-home"
+```
+
+Keep the following files outside Git. Create `$prefix/config.json` with mode
+0600. Replace every placeholder locally. Use absolute paths, the mini's private
+LAN IPv4 address and the approved server's private IPv4 address. For a different
+configuration path, put `--config /absolute/path` before the command and adjust
+the plist arguments accordingly.
+
+```json
+{
+  "hostname": "placeholder.shimizu-technology.com",
+  "localAddress": "<mini LAN IPv4>",
+  "certificate": "/Users/agent/.local/share/hafa-tv-home/acme/certificates/placeholder.shimizu-technology.com.crt",
+  "key": "/Users/agent/.local/share/hafa-tv-home/acme/certificates/placeholder.shimizu-technology.com.key",
+  "jellyfinServer": "<Jellyfin LAN IPv4>",
+  "reviewFile": "/Users/agent/.local/share/hafa-tv-home/jellyfin-review.json",
+  "photosDir": "/Users/agent/.local/share/hafa-tv-home/photos",
+  "stateDir": "/Users/agent/.local/share/hafa-tv-home"
+}
+```
+
+- The separate keeper handles DNS and certificate issuance. Point the name at
+  the mini on the LAN. Provide an agent-owned full chain and matching private
+  key, both regular files with mode 0600. Every 30 seconds the listener checks
+  both files for changes. It verifies the name, dates, key match and TLS context
+  before swapping. A partial renewal leaves the prior context in use and logs
+  one warning until recovery. No daemon restart is needed for renewal.
+- Follow [the Jellyfin review](JELLYFIN.md) for this exact setup. Save the full
+  review JSON at `reviewFile` with mode 0600. Set `launcherHost`, `frontendAddress`
+  and `serverAddress` to match the new host and addresses. A signed-out check
+  alone cannot enable this host. The child checks the approved server version
+  and Quick Connect availability on startup. Allow the TV to reach TCP 8754
+  (HTTPS launcher) and 8753 (HTTP static client) on this trusted LAN only.
+  The TV contacts Jellyfin directly. Home and shutdown do not sign anyone out.
+- Use 0700 directories owned by `agent` for configuration, review, photos and
+  state. Keep state files 0600 with no extended ACLs or links. The mini stores
+  the credential in `Pairing.json`, since this account has no login Keychain.
+  Keep the entire directory private, including backups. Copy prepared JPEGs
+  from the existing photo collection into `photosDir` before starting. The
+  original file names, limits, checks and signed photo grants still apply.
+- Run `MacPairing/deploy/install-mini.sh` as `agent`. It builds the release
+  product, installs the binary and a fixed asset list, validates the config and
+  prints the administrator commands. It never invokes sudo. Check again with
+  `"$home" validate`. Validation reads only local files.
+
+### Pair and record before loading
+
+Keep the TV awake on SmartCast. Pairing uses Bonjour when no address is supplied.
+If more than one TV matches, use `pair "$TV_ADDRESS"` with the selected private
+address. The PIN is read once from non-terminal standard input. Use a private
+FIFO so the command can start the challenge before the PIN is available.
+
+```sh
+mkfifo -m 600 "$state/pin.pipe"
+cat "$state/pin.pipe" | "$home" pair
+rm "$state/pin.pipe"
+```
+
+When the PIN appears on the intended TV, send the four digits from a protected
+file in a second `agent` shell with `cat "$PIN_FILE" > "$HOME/.local/share/hafa-tv-home/pin.pipe"`.
+Remove the temporary PIN file afterward. Never put digits on the command line.
+
+1. Either copy the GUI's private `Apps.json` to `$state/Apps.json` with mode
+   0600, or open each app from stock Home and run `"$home" record YouTube`,
+   `"$home" record 'Disney+'`, `"$home" record Netflix`, `"$home" record Hulu`
+   and `"$home" record Peacock` while each is visible. Leave Spotify unrecorded
+   to keep its tile disabled.
+2. Press Home, wait for Vizio Home to settle, then run `"$home" record-home`.
+   Two readings must agree. Home must have a distinct app identifier outside
+   the launcher runtime and recorded favorites. If it is missing or ambiguous,
+   takeover stays disabled. Never substitute an ID from another model.
+3. Run the printed install and bootstrap commands as an administrator. For a
+   foreground check before loading, run `"$home" run` and stop with Ctrl-C.
+   The daemon, recorder and pairing command share an exclusive lock.
+
+The importer uses the GUI's version-1 parser, size limit, known service names,
+identifier and fixed-address checks. It requires the same stable TV identity,
+TLS leaf fingerprint and firmware. The IP is only a cache. Duplicate app slots
+and collisions with the launcher stay disabled. Move aside an incompatible
+file privately and record again. Home has its own binding in `Home.json`.
+
+### Operation and recovery
+
+```sh
+"$home" status
+"$home" pause 15
+"$home" resume
+tail -f "$state/logs/service.log"
+```
+
+The plist fixes the log location at the default state path. Change both paths
+if relocating the logs. Status reports the last daemon observation and treats
+a stale report as offline. Pause defaults to 15 minutes and accepts 1–1440.
+The end time survives a restart. Pause affects automatic launches only.
+
+The watcher checks power, current input and current app about every two seconds.
+An observed power-on can skip the dwell only once SmartCast shows the recorded
+Home. The daemon checks again just before sending. HDMI, other inputs, native
+apps, the web runtime and unknown readings never trigger takeover. Standby
+slows polling to eight seconds. Unreachable sets back off to a minute and
+Bonjour can find a moved TV by its stable identity. A stuck Home gets at most
+three attempts with increasing delays. Leave Home for another input and return
+to retry. A changed TV certificate or rejected credential stops control and
+logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file
+aside securely and pair again. Record Home and the apps again if their binding
+changed. Never override the pin.
+
+The signed GUI still requires matching and confirmation. Here, a fresh accepted
+launch, a pinned web-runtime reading, signed focus and a signed activation pulse
+replace the comparison step. Only the selected TV's address can enroll over
+HTTPS. Use a trusted household network. Signed heartbeats keep the live page
+available while idle. Nine seconds of silence ends it. Native choices still
+need a baseline and readback. Jellyfin navigation starts immediately. The
+daemon checks for a new completed TV request for the client index and a fresh
+compatible current-app reading. Neither proves playback. Only warnings for this
+same TV are cleared automatically, with an unconfirmed log and no replay.
+
+**Hardware acceptance is still required.** Check the recorded Home return,
+power-on timing, HDMI and native-app immunity, Back and pause expiry, photo
+rotation, disabled Spotify, and a Jellyfin handoff and return. If the TV reports
+only a shared web runtime, status can say `web`. If it keeps reporting the
+launcher URL after navigation, Jellyfin stays unconfirmed.
+
+### Rollback and uninstall
+
+```sh
+sudo launchctl bootout system/com.shimizu.hafa-tv-home
+sudo rm /Library/LaunchDaemons/com.shimizu.hafa-tv-home.plist
+```
+
+Bootout sends SIGTERM and stops takeover and both listeners. Press Home to
+leave any cached page. Stock Vizio operation needs no firmware change. For an
+upgrade, boot out before rerunning the installer. To uninstall, remove only
+the installed prefix and this service's private state after preserving any
+wanted recordings and photos. Coordinate removal of the separate keeper and
+certificate files first. Removing local state does not revoke TV pairings or
+Jellyfin sessions.

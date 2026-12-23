@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import HafaTVHome
+import HafaTVPairing
+import HafaTVOperator
+
+@Test func homeNeedsContinuousDwellAndFreshInput() {
+    for protected in [Screen.otherInput, .native, .unknown, .web, .launcher, .jellyfin, .unreachable] {
+        var watcher = Watcher()
+        #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
+        #expect(watcher.shouldLaunch(.home, at: 1.99, paused: false) == false)
+        #expect(watcher.shouldLaunch(protected, at: 2, paused: false) == false)
+        #expect(watcher.shouldLaunch(.home, at: 4, paused: false) == false)
+        #expect(watcher.shouldLaunch(.home, at: 6, paused: false) == true)
+    }
+}
+
+@Test func powerEdgeWaitsForReadyHomeAndNeverTakesOverAnApp() {
+    var watcher = Watcher()
+    #expect(watcher.shouldLaunch(.off, at: 0, paused: false) == false)
+    #expect(watcher.interval > 2)
+    #expect(watcher.shouldLaunch(.unknown, at: 8, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 10, paused: false) == true)
+    #expect(watcher.shouldLaunch(.home, at: 12, paused: false) == false)
+    #expect(watcher.shouldLaunch(.off, at: 16, paused: false) == false)
+    #expect(watcher.shouldLaunch(.otherInput, at: 26, paused: false) == false)
+    #expect(watcher.shouldLaunch(.native, at: 28, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 30, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 32, paused: false) == true)
+}
+
+@Test func pauseExpiryStartsNewDwell() {
+    var watcher = Watcher()
+    #expect(watcher.shouldLaunch(.home, at: 0, paused: true) == false)
+    #expect(watcher.shouldLaunch(.home, at: 899, paused: true) == false)
+    #expect(watcher.shouldLaunch(.home, at: 900, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 902, paused: false) == true)
+}
+
+@Test func boundedFailuresAndRepairLatch() {
+    var watcher = Watcher()
+    #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == true)
+    #expect(watcher.shouldLaunch(.home, at: 16, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 17, paused: false) == true)
+    #expect(watcher.shouldLaunch(.home, at: 76, paused: false) == false)
+    #expect(watcher.shouldLaunch(.home, at: 77, paused: false) == true)
+    #expect(watcher.shouldLaunch(.home, at: 9000, paused: false) == false)
+    for i in 1...10 { _ = watcher.shouldLaunch(.unreachable, at: 9000 + Double(i), paused: false) }
+    #expect(watcher.interval == 60)
+    watcher.stopForRepair()
+    for (i, screen) in [Screen.off, .home, .home, .home].enumerated() {
+        #expect(watcher.shouldLaunch(screen, at: 10000 + Double(i * 10), paused: false) == false)
+    }
+}
+
+@Test func commandVocabulary() throws {
+    #expect(try Command(["pair"]) == .pair(nil))
+    #expect(try Command(["pause"]) == .pause(15))
+    #expect(try Command(["pause", "30"]) == .pause(30))
+    #expect(try Command(["resume"]) == .resume)
+    #expect(try Command(["record-home"]) == .recordHome)
+    #expect(try Command(["record", "disney+"]) == .record(.disneyPlus))
+    #expect(try Command(["run"]) == .run)
+    #expect(try Command(["status"]) == .status)
+    for args in [[], ["pause", "0"], ["pause", "1441"], ["pair", "192.0.2.1"], ["pair", "--pin"],
+                 ["record", "Jellyfin"], ["record"], ["run", "now"], ["resume", "1"]] {
+        #expect(throws: HomeError.self) { try Command(args) }
+    }
+}
+
+@Test func recordedHomeIsBoundAndDisjoint() throws {
+    let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 1, count: 32))
+    let runtime = try VizioAppIdentifier(appID: "17", namespace: 4)
+    let favorite = try VizioAppIdentifier(appID: "synthetic-video", namespace: 2)
+    let home = try VizioAppIdentifier(appID: "synthetic-home", namespace: 4)
+    let mapping = try VerifiedNativeAppMapping(firmware: "syn", launch: favorite, readback: [favorite])
+    let registry = try VerifiedNativeAppRegistry(target: target, firmware: "syn", runtime: [runtime], mappings: [.hulu: mapping])
+    let saved = try RecordedHome(home, registry: registry)
+    #expect(try saved.validated(for: registry) == home)
+    let changed = try VerifiedNativeAppRegistry(target: target, firmware: "new", runtime: [runtime], mappings: [:])
+    #expect(throws: HomeError.self) { try saved.validated(for: changed) }
+    for collision in [runtime, favorite] {
+        #expect(throws: HomeError.self) { try RecordedHome(collision, registry: registry) }
+    }
+    func screen(_ reading: CurrentAppReading) -> Screen {
+        classify(.smartCast(reading), registry: registry, home: home, launcher: "launcher", jellyfin: "client")
+    }
+    #expect(screen(.none) == .unknown)
+    #expect(screen(.unknown) == .unknown)
+    #expect(screen(.app(home)) == .home)
+    #expect(screen(.app(runtime)) == .web)
+    #expect(screen(.app(favorite)) == .native)
+}
+
+@MainActor
+@Test func tlsNoticesCannotGrantAnEscape() {
+    let feed = HostFeed()
+    feed.consume(.line(Data(#"{"notice":"tlsRetained"}"#.utf8)))
+    #expect(!feed.failed && feed.escape == nil)
+    feed.consume(.line(Data(#"{"revision":1,"state":"active"}"#.utf8)))
+    feed.consume(.line(Data(#"{"revision":2,"state":"vizioHome"}"#.utf8)))
+    #expect(feed.escape == 2)
+    feed.consume(.line(Data(#"{"revision":2,"state":"vizioHome"}"#.utf8)))
+    #expect(feed.failed)
+}

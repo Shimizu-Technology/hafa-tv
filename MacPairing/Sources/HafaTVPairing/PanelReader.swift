@@ -1,0 +1,68 @@
+import Foundation
+
+package enum PanelReading: Equatable, Sendable, PrivateValue {
+    case off, otherInput, smartCast(CurrentAppReading), unknown
+}
+
+/// Read-only polling uses a separate pinned session. It cannot take the
+/// coordinator's native baseline/dispatch slot or rotate credentials each tick.
+package actor PanelReader {
+    static let powerPath = "/state/device/power_mode"
+    static let inputPath = "/menu_native/dynamic/tv_settings/devices/current_input"
+    private let transport: PinnedTransport
+    private let token: PairingToken
+
+    package init(candidate: PairingCandidate, registry: VerifiedNativeAppRegistry, store: FilePairingStore) throws {
+        guard registry.target == candidate.target, registry.firmware == candidate.firmware,
+              try store.matches(candidate.target),
+              case .credential(let record) = try store.read(candidate.target.account) else {
+            throw PairingFailure.forgetRequired
+        }
+        transport = PinnedTransport(try candidate.endpoint.withNativeApps(registry))
+        token = try PairingToken(bytes: record.token)
+    }
+
+    package func close() async { await transport.close() }
+
+    private func get(_ path: String) async throws -> Data {
+        let data = try await transport.exchange(.init(path: path, body: nil, token: token))
+        if VizioChannel.isExplicitDenial(data) { throw PairingFailure.pairingRejected }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (root["STATUS"] as? [String: Any])?["RESULT"] as? String == "SUCCESS" else {
+            throw PairingFailure.unavailable
+        }
+        return data
+    }
+
+    private struct Response<T: Decodable>: Decodable {
+        struct Row: Decodable { let VALUE: T }
+        let ITEM: Row?
+        let ITEMS: [Row]?
+        var value: T? {
+            let rows = [ITEM].compactMap { $0 } + (ITEMS ?? [])
+            return rows.count == 1 ? rows.first?.VALUE : nil
+        }
+    }
+
+    static func power(_ data: Data) -> Bool? {
+        switch try? JSONDecoder().decode(Response<Int>.self, from: data).value {
+        case 0: false
+        case 1: true
+        default: nil
+        }
+    }
+
+    static func smartCast(_ data: Data) -> Bool? {
+        guard let name = try? JSONDecoder().decode(Response<String>.self, from: data).value,
+              !name.isEmpty else { return nil }
+        return ["SMARTCAST", "CAST"].contains(name.uppercased())
+    }
+
+    package func read() async throws -> PanelReading {
+        guard let on = Self.power(try await get(Self.powerPath)) else { return .unknown }
+        guard on else { return .off }
+        guard let smartCast = Self.smartCast(try await get(Self.inputPath)) else { return .unknown }
+        guard smartCast else { return .otherInput }
+        return .smartCast(NativeAppLaunch.decodeCurrentApp(try await get(NativeAppLaunch.currentAppPath)))
+    }
+}

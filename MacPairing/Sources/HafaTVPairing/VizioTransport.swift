@@ -67,7 +67,7 @@ struct PairingEndpoint: Sendable, PrivateValue {
         switch input.path {
         case "/state/device/deviceinfo":
             guard input.body == nil else { throw PairingFailure.unavailable }
-        case NativeAppLaunch.currentAppPath:
+        case NativeAppLaunch.currentAppPath, PanelReader.powerPath, PanelReader.inputPath:
             guard nativeApps != nil, input.body == nil, input.token != nil else {
                 throw PairingFailure.unavailable
             }

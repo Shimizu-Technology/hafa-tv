@@ -50,6 +50,10 @@ public struct FavoriteAppsSummary: Equatable, Sendable {
 package struct FavoriteAppsContext: Sendable, PrivateValue {
     package let registry: VerifiedNativeAppRegistry
     package let status: FavoriteAppsStatus
+    package init(registry: VerifiedNativeAppRegistry, status: FavoriteAppsStatus) {
+        self.registry = registry
+        self.status = status
+    }
     package var recorded: Set<NativeApp> { Set(NativeApp.allCases.filter { registry.mapping(for: $0) != nil }) }
 }
 

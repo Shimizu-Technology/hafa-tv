@@ -1,0 +1,195 @@
+import Foundation
+import HafaTVOperator
+import HafaTVPairing
+import HafaTVOperatorPairing
+
+struct Settings: Decodable, PrivateValue {
+    let hostname, localAddress, certificate, key, jellyfinServer, reviewFile, photosDir, stateDir: String
+}
+
+struct Configuration: Sendable, PrivateValue {
+    let settings: Settings
+    let state: PrivateDirectory
+    let store: FilePairingStore
+    let launcher: FixedLauncher
+    let apps: FavoriteAppsSource
+    let environment: [String: String]
+    let assets: URL
+    let node = "/opt/homebrew/bin/node"
+
+    init(file: URL, assets: URL) throws {
+        let directory = try PrivateDirectory(file.deletingLastPathComponent().path)
+        guard let values = try directory.load(file.lastPathComponent, as: Settings.self),
+              JellyfinSettings.privateIPv4(values.localAddress) else { throw HomeError.config }
+        settings = values
+        self.assets = assets
+        state = try PrivateDirectory(values.stateDir)
+        store = FilePairingStore(state)
+        launcher = try FixedLauncher(host: values.hostname)
+        apps = FavoriteAppsSource(launcher: launcher, file: state.url.appendingPathComponent("Apps.json"))
+        _ = try PrivateDirectory(values.photosDir)
+        let review = URL(fileURLWithPath: values.reviewFile)
+        guard values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
+              let data = try PrivateDirectory(review.deletingLastPathComponent().path).data(review.lastPathComponent, limit: 1024),
+              let text = String(data: data, encoding: .utf8), JellyfinSettings.approvedReview(text) else { throw HomeError.config }
+        environment = ["NAME": values.hostname, "CERT": values.certificate, "KEY": values.key,
+                       "LOCAL": values.localAddress, "JELLYFIN": values.jellyfinServer,
+                       "JELLYFIN_REVIEW": text, "HOME": values.stateDir]
+        guard JellyfinSettings.valid(environment) else { throw HomeError.config }
+    }
+
+    func validate() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: node)
+        process.currentDirectoryURL = assets
+        process.environment = environment
+        process.arguments = ["--input-type=module", "-e",
+            "import './favorites-operator.mjs'; import {homeTLS} from './home-tls.mjs'; homeTLS(process.env)"]
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw HomeError.config }
+    }
+
+    func host(for address: String, target: Target) throws -> HostConfiguration {
+        guard address != settings.localAddress, address != settings.jellyfinServer else { throw HomeError.config }
+        var env = environment
+        env["TV"] = address
+        let base = try HostConfiguration(node: node, script: assets.appendingPathComponent("favorites-operator.mjs").path,
+                                         from: env, entry: .favorites)
+        guard let bound = base.bound(to: target.recoveryBinding) else { throw HomeError.config }
+        return try bound.unattended(photos: settings.photosDir)
+    }
+
+    func pause(_ minutes: Int) throws {
+        try state.save(Date().addingTimeInterval(Double(minutes) * 60), to: "Pause.json")
+    }
+
+    func paused(at now: Date = Date()) throws -> Bool {
+        try (state.load("Pause.json", as: Date.self) ?? .distantPast) > now
+    }
+}
+
+struct Location: Codable, Equatable, PrivateValue {
+    let address: String
+    let port: Int
+}
+
+extension Configuration {
+    /// Inspect without credentials. A cache miss or address reuse falls through
+    /// to Bonjour. Never select a replacement by model or by address alone.
+    func find(pairing: Bool = false, address: String? = nil) async throws -> (Location, PairingCandidate) {
+        func inspect(_ location: Location) async throws -> PairingCandidate? {
+            try Task.checkCancellation()
+            guard let candidate = try? await PairingCandidate.inspect(address: location.address, port: location.port)
+            else { return nil }
+            if pairing { return candidate }
+            return try store.matches(candidate.target) ? candidate : nil
+        }
+        if let address {
+            for port in [7345, 9000] {
+                let location = Location(address: address, port: port)
+                if let candidate = try await inspect(location) { return (location, candidate) }
+            }
+            throw HomeError.offline
+        }
+        if !pairing, let location = try state.load("Location.json", as: Location.self),
+           let candidate = try await inspect(location) { return (location, candidate) }
+        let results = try await VizioDiscovery().search()
+        var found: (Location, PairingCandidate)?
+        for result in results {
+            let location = Location(address: result.address, port: Int(result.port))
+            if let candidate = try await inspect(location) {
+                if !pairing { return (location, candidate) }
+                if let found, found.1.target != candidate.target { throw HomeError.usage }
+                found = (location, candidate)
+            }
+        }
+        guard let found else { throw HomeError.offline }
+        return found
+    }
+
+    func pair(address: String?) async throws {
+        guard isatty(STDIN_FILENO) == 0, try state.data("Pairing.json") == nil else { throw HomeError.usage }
+        let (location, candidate) = try await find(pairing: true, address: address)
+        let coordinator = store.coordinator()
+        try await coordinator.pair(selected: candidate.target, confirmed: true, peer: candidate.openChannel()) {
+            log("PIN requested. Waiting for standard input.")
+            var bytes = [UInt8]()
+            while bytes.count < 5 {
+                var byte: UInt8 = 0
+                let count = Darwin.read(STDIN_FILENO, &byte, 1)
+                guard count >= 0 else { throw PairingFailure.cancelled }
+                if count == 0 || byte == 10 { break }
+                bytes.append(byte)
+            }
+            return try PIN(String(decoding: bytes, as: UTF8.self))
+        }
+        await coordinator.stop()
+        try state.save(location, to: "Location.json")
+        log("Paired.")
+    }
+
+    func connect(daemon: Bool) async throws -> Connection {
+        guard try store.paired else { throw PairingFailure.forgetRequired }
+        let (location, candidate) = try await find()
+        _ = try state.data("Apps.json")
+        guard let context = apps.context(for: candidate), context.status == .empty || context.status == .recorded
+        else { throw HomeError.apps }
+        let base = context.registry
+        var home: VizioAppIdentifier?
+        if daemon {
+            guard let saved = try state.load("Home.json", as: RecordedHome.self) else { throw HomeError.recordHome }
+            home = try saved.validated(for: base)
+        }
+        let registry = try VerifiedNativeAppRegistry(target: candidate.target, firmware: base.firmware,
+            runtime: base.runtime, mappings: base.mappings, recordedHome: home)
+        let coordinator = store.coordinator(launcher: launcher, registry: registry)
+        try await coordinator.resume(selected: candidate.target, peer: candidate.openChannel(nativeApps: registry))
+        do {
+            let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
+            if try state.load("Location.json", as: Location.self) != location {
+                try state.save(location, to: "Location.json")
+            }
+            return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
+                              home: home, coordinator: coordinator, reader: reader)
+        } catch {
+            await coordinator.stop()
+            throw error
+        }
+    }
+}
+
+struct Connection: Sendable {
+    let location: Location
+    let context: FavoriteAppsContext
+    let home: VizioAppIdentifier?
+    let coordinator: PairingCoordinator
+    let reader: PanelReader
+    var target: Target { context.registry.target }
+
+    func close() async {
+        await reader.close()
+        await coordinator.stop()
+    }
+
+    func record(_ app: NativeApp?, config: Configuration) async throws {
+        guard case .smartCast(.app(let observed)) = try await reader.read() else { throw HomeError.recordHome }
+        let firmware = context.registry.firmware
+        let read = await coordinator.recordCurrentApp(on: target, firmware: firmware)
+        guard read == .reading(.app(observed)) else { throw HomeError.offline }
+        if let app {
+            if let saved = try config.state.load("Home.json", as: RecordedHome.self),
+               let home = try? saved.validated(for: context.registry), home.slot == observed.slot {
+                throw HomeError.apps
+            }
+            guard case .recorded = config.apps.record(read, as: app, target: target, firmware: firmware)
+            else { throw HomeError.apps }
+            log("Favorite recorded.")
+        } else {
+            try config.state.save(RecordedHome(observed, registry: context.registry), to: "Home.json")
+            log("Vizio Home recorded.")
+        }
+    }
+}

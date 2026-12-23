@@ -60,6 +60,16 @@ public struct HostConfiguration: Equatable, Sendable {
         self.environment = selected
     }
 
+    /// Only an already validated, TV-bound favorites host can opt in.
+    package func unattended(photos: String) throws -> HostConfiguration {
+        guard script.lastPathComponent == HostEntry.favorites.rawValue,
+              environment[Self.bindingKey] != nil, photos.hasPrefix("/") else { throw ConfigurationError.invalidPath }
+        var env = environment
+        env["HAFA_HOME"] = "1"
+        env["PHOTOS"] = photos
+        return HostConfiguration(node: node, script: script, environment: env)
+    }
+
     init(node: URL, script: URL, environment: [String: String]) {
         self.node = node
         self.script = script

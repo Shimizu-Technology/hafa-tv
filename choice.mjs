@@ -10,8 +10,9 @@ const decode = (value, size) => {
 }
 
 // Single attempt. Nothing here can connect to a TV or execute a command.
-export function choiceTrial(origin, now = () => performance.now(), enabled = ['Jellyfin']) {
+export function choiceTrial(origin, now = () => performance.now(), enabled = ['Jellyfin'], unattended = false) {
   const choices = new Set(ORDER.filter(name => enabled.includes(name)))
+  if (unattended) choices.add('Vizio Home')
   const id = nonce()
   let challenge = nonce()
   const start = now()
@@ -29,7 +30,7 @@ export function choiceTrial(origin, now = () => performance.now(), enabled = ['J
 
   function live() {
     const t = now()
-    if (t - start >= 900000 || t - input >= 300000 ||
+    if ((!unattended && (t - start >= 900000 || t - input >= 300000)) ||
         ((state === 'active' || matchDeadline !== null) && t - contact >= 9000) ||
         (state !== 'active' && t >= (matchDeadline ?? start + 10000))) stop()
     return state !== 'ended'

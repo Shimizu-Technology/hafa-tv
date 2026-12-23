@@ -8,7 +8,7 @@ import HafaTVPairing
 /// opens the operator channel, so `N ready` always precedes operator traffic. Until then at most
 /// a few operator lines wait in memory. Any startup failure closes both channels and the
 /// session sees a closed host that did not exit cleanly.
-final class FavoritesHost: HostChannel, @unchecked Sendable {
+package final class FavoritesHost: HostChannel, @unchecked Sendable {
     private static let pendingLimit = 4
     /// After a delivered Stop, how long close() lets the child end the session itself.
     static let stopDrain = Duration.seconds(8)
@@ -28,7 +28,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
     /// `ended` runs when the native bridge has ended for any reason, and once more if a late
     /// refusal changes that end. Every end disconnects the coordinator, so the pairing owner
     /// must leave its verified state.
-    init(configuration: HostConfiguration, coordinator: PairingCoordinator, context: FavoriteAppsContext,
+    package init(configuration: HostConfiguration, coordinator: PairingCoordinator, context: FavoriteAppsContext,
          generation: Int, ended: @escaping @Sendable (NativeBridgeEnd) -> Void = { _ in }) {
         self.ended = ended
         duplex = SevenDuplexChannel(configuration: configuration)
@@ -37,7 +37,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
                                   channel: duplex.nativeChannel)
     }
 
-    func launch() throws -> AsyncStream<HostOutput> {
+    package func launch() throws -> AsyncStream<HostOutput> {
         let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
         let opened = Task { [duplex, native, ended] () -> AsyncStream<HostOutput>? in
             do {
@@ -81,7 +81,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         return stream
     }
 
-    func send(_ line: Data) -> Bool {
+    package func send(_ line: Data) -> Bool {
         // A Stop withdraws native dispatch now, not when the child's own Stop arrives: a launch
         // still waiting for its window must not leave the Mac in between.
         if Self.isStop(line) { native.gate.revoke() }
@@ -102,7 +102,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         }
     }
 
-    func close() async {
+    package func close() async {
         let opening: Task<AsyncStream<HostOutput>?, Never>? = lock.withLock {
             closed = true
             return startup
@@ -128,7 +128,7 @@ final class FavoritesHost: HostChannel, @unchecked Sendable {
         (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["action"] as? String == "stop"
     }
 
-    var exitedCleanly: Bool {
+    package var exitedCleanly: Bool {
         lock.withLock { !failed && nativeClean } && duplex.exitedCleanly
     }
 }

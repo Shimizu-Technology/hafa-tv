@@ -91,13 +91,15 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
     package let runtime: [VizioAppIdentifier]
     package let mappings: [NativeApp: VerifiedNativeAppMapping]
     private let launchBodies: [NativeApp: Data]
+    let homeBody: Data?
     private let allowedBodies: Set<Data>
 
     package init(
         target: Target,
         firmware: String,
         runtime: [VizioAppIdentifier],
-        mappings: [NativeApp: VerifiedNativeAppMapping]
+        mappings: [NativeApp: VerifiedNativeAppMapping],
+        recordedHome: VizioAppIdentifier? = nil
     ) throws {
         guard VizioAppIdentifier.isValidIdentifier(firmware),
               (1...4).contains(runtime.count),
@@ -140,6 +142,16 @@ package struct VerifiedNativeAppRegistry: Equatable, Sendable, PrivateValue {
         self.runtime = runtime
         self.mappings = mappings
         self.launchBodies = bodies
+        if let recordedHome {
+            guard !reserved.contains(recordedHome.slot), !claimed.contains(recordedHome.slot) else {
+                throw PairingFailure.unavailable
+            }
+            let body = try NativeAppLaunch.body(for: recordedHome)
+            homeBody = body
+            allowed.insert(body)
+        } else {
+            homeBody = nil
+        }
         self.allowedBodies = allowed
     }
 

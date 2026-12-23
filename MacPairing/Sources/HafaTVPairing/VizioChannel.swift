@@ -252,6 +252,15 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         return await dispatch(body, token: token, window: window)
     }
 
+    func openRecordedHome(boundTo target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        guard case .authorized(let observed, let token, let firmware) = state,
+              let nativeApps, let body = nativeApps.homeBody, nativeApps.target == target,
+              firmware == nativeApps.firmware else { return .notSent(.unconfirmed) }
+        do { try check(observed, target) }
+        catch { return .notSent(error as? PairingFailure ?? .unavailable) }
+        return await dispatch(body, token: token, window: window)
+    }
+
     private func dispatch(_ body: Data, token: PairingToken, window: LaunchWindow) async -> LauncherDispatch {
         guard let transport = transport as? any LaunchTransport else { return .notSent(.unavailable) }
         exchanging = true

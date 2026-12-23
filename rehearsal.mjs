@@ -117,13 +117,13 @@ export async function rehearsal({ origin, store, now, report }) {
 }
 
 // Shared by the terminal and Mac operator hosts. Household values arrive only at runtime.
-export function settings({ LOCAL, TV, NAME, CERT, KEY }) {
+export function settings({ LOCAL, TV, NAME, CERT, KEY }, validatedTLS) {
   if (LOCAL === TV ||
     ![LOCAL, TV].every(x => isIPv4(x) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(x)) ||
     !launcherName(NAME)) throw Error()
   const host = NAME + ':8754'
   return { local: LOCAL, tv: TV, host, origin: 'https://' + host,
-    tls: { key: readFileSync(KEY), cert: readFileSync(CERT), minVersion: 'TLSv1.2' } }
+    tls: validatedTLS ?? { key: readFileSync(KEY), cert: readFileSync(CERT), minVersion: 'TLSv1.2' } }
 }
 
 export function privateJournal() {

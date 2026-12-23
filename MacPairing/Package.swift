@@ -5,6 +5,7 @@ let package = Package(
     name: "HafaTVPairing",
     platforms: [.macOS(.v13)],
     products: [
+        .executable(name: "hafa-tv-home", targets: ["HafaTVHome"]),
         .library(name: "HafaTVPairing", targets: ["HafaTVPairing"]),
         .library(name: "HafaTVOperator", targets: ["HafaTVOperator"]),
         // Optional pairing flow. The rehearsal app below does not link it.
@@ -14,6 +15,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "HafaTVPairing"),
+        .executableTarget(name: "HafaTVHome", dependencies: ["HafaTVOperatorPairing", "HafaTVPairing", "HafaTVOperator"]),
+        .testTarget(name: "HafaTVHomeTests", dependencies: ["HafaTVHome", "HafaTVPairing"]),
         .target(name: "HafaTVOperator"),
         .target(name: "HafaTVOperatorPairing", dependencies: ["HafaTVPairing", "HafaTVOperator"]),
         .executableTarget(name: "HafaTVPairedOperatorApp", dependencies: ["HafaTVOperatorPairing", "HafaTVPairing", "HafaTVOperator"]),

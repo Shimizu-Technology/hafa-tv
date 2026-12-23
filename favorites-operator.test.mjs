@@ -57,7 +57,7 @@ function listener(calls, name) {
 }
 
 // The Mac side of the shared pipe: N frames for the paired driver, O frames for the operator.
-async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
+async function fixture(t, { unattended = false, env = {}, readyBinding = TV_A, readyServices = services, sendReady = true,
   launch = () => 'accepted', afterLaunch = null } = {}) {
   const dir = await scratch(t)
   const calls = [], lines = [], native = []
@@ -98,7 +98,7 @@ async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = servi
       runtime, services: readyServices }) + '\n')
   }
   const operator = favoritesOperator({
-    env: environment(dir, env), input, output, now: () => time, handshakeTimeoutMs: 1000,
+    env: environment(dir, env), input, output, unattended, readTLS: () => ({}), now: () => time, handshakeTimeoutMs: 1000,
     schedule(fn) { tick = fn; return 1 }, cancel() { tick = null },
     openJournal: binding => { calls.push('journal'); return store = supervisedJournal(dir, binding) },
     fetchVersion: () => { calls.push('version'); return APPROVED_VERSION },
@@ -129,7 +129,7 @@ async function fixture(t, { env = {}, readyBinding = TV_A, readyServices = servi
   }
   const last = () => lines.at(-1)
   return {
-    calls, lines, native, input, http, origin,
+    calls, lines, native, input, http, origin, frontend, unattended,
     get exit() { return exit },
     get store() { return store },
     now: () => time,
@@ -149,7 +149,7 @@ async function activate(f) {
   assert.equal((await f.send('start')).state, 'launchPending')
   assert.equal((await f.send('launchAccepted')).state, 'waiting')
   const page = await vmGrid(f)
-  await until(() => page.comparing && /^Match on Mac: /.test(page.status))
+  await until(() => page.comparing && (f.unattended || /^Match on Mac: /.test(page.status)))
   f.advance(0)
   assert.equal(f.last().state, 'comparing')
   assert.equal((await f.send('match')).state, 'matchSaved')
@@ -244,6 +244,71 @@ test('a favorite with no recorded mapping stays unavailable and sends nothing', 
   for (let i = 0; i < 5; i++) { f.advance(300); await settle() }
   assert(!f.native.some(message => message.op === 'launch'))
   assert.match(page.status, /not set up|unavailable/i)
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('unattended Jellyfin needs a fresh TV index response and private runtime verification', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const page = await activate(f)
+  const index = (remoteAddress, statusCode = 200) => {
+    const res = Object.assign(new EventEmitter(), { statusCode })
+    f.frontend.emit('request', { method: 'GET', url: '/web/index.html', socket: { remoteAddress } }, res)
+    return res
+  }
+  const stale = index(TV)
+  page.press()
+  await until(() => page.navigation.length === 1)
+  assert.equal(page.navigation[0], 'http://' + LOCAL + ':8753/web/index.html')
+  stale.emit('finish')
+  index(LOCAL).emit('finish')
+  index(TV, 502).emit('finish')
+  f.advance(100)
+  assert.equal(f.last().state, 'active')
+  assert.equal((await f.send('confirmJellyfin')).state, 'active')
+  index(TV).emit('finish')
+  f.advance(100)
+  assert.equal(f.last().state, 'confirmingJellyfin')
+  assert.equal((await f.send('confirmJellyfin')).state, 'confirmedJellyfin')
+  assert(!f.native.some(m => m.op === 'launch'))
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('Back is a single signed escape and does not replace any favorite', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const page = await activate(f)
+  assert.match(page.footer, /Vizio Home/)
+  assert.equal((await f.http('/event', { body: ['Vizio Home', null, 'unsigned'] })).code, 404)
+  page.press('Backspace')
+  await until(() => page.packets.at(-1)?.[0] === 'Vizio Home')
+  f.advance(0)
+  assert.equal(f.last().state, 'vizioHome')
+  assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
+  assert(!f.native.some(m => m.op === 'launch'))
+  assert.equal((await f.send('relaunch')).state, 'launchPending')
+  await f.send('launchNotSent')
+  await f.send('stop')
+  await until(() => f.exit !== null)
+})
+
+test('unattended launcher stays usable past the supervised deadline only with fresh signed pulses', async t => {
+  const f = await fixture(t, { unattended: true })
+  await f.started()
+  const page = await activate(f)
+  for (let i = 0; i < 130; i++) {
+    const count = page.replies.length
+    page.advance(7000)
+    await until(() => page.replies.length > count)
+    await settle()
+    f.advance(0)
+    assert.equal(f.last().state, 'active')
+  }
+  f.advance(9000)
+  assert.equal(f.last().state, 'pageEnded')
+  assert.equal((await f.http('/event', { body: page.packets.at(-1) })).code, 404)
   await f.send('stop')
   await until(() => f.exit !== null)
 })

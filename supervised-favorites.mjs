@@ -18,7 +18,7 @@ const NATIVE_OUTCOME_STATE = Object.freeze({
 // warning (from journal) or failed (e.g. blocked synthetic frontend).
 export async function supervisedFavoritesTrial(options) {
   if (!options || typeof options !== 'object') throw Error('Trial options required')
-  const { origin, store, mac, frontend, now = () => performance.now() } = options
+  const { origin, store, mac, frontend, unattended = false, now = () => performance.now() } = options
   if (frontend === undefined) {
     try { store?.close?.() } catch {}
     throw Error('Explicit synthetic frontend required')
@@ -33,7 +33,7 @@ export async function supervisedFavoritesTrial(options) {
       mac,
       frontend,
       now,
-      supervisedLaunch: true,
+      supervisedLaunch: true, unattended,
       onOutcome: () => syncNativeOutcome()
     })
   } catch (error) {
@@ -49,6 +49,7 @@ export async function supervisedFavoritesTrial(options) {
   let saved = null
   // Hold nativePending for a completed native outcome until its journal clear
   // write is durable so terminal states never outrun disk or race Relaunch.
+  let escape = false, fetched = null
   let pendingNative = null
   let processedOutcomes = operator.outcomes().length
   let broken = operator.status().jellyfin?.state !== 'ready'
@@ -95,7 +96,7 @@ export async function supervisedFavoritesTrial(options) {
     begin() {
       if (closed || broken || settling || pendingNative) return null
       const start = signed.begin()
-      return start ? { ...start, activationPulse: true } : start
+      return start ? { ...start, activationPulse: true, ...(unattended && { unattended: true }) } : start
     },
     comparison: () => closed || broken ? null : signed.comparison(),
     async submit(packet, signal, release) {
@@ -108,6 +109,7 @@ export async function supervisedFavoritesTrial(options) {
       const reply = await signed.submit(packet, signal, release)
       if (closed || broken) return null
       syncNativeOutcome()
+      if (unattended && reply?.state === 'vizioHome') escape = true
       if (pendingMatch && reply?.state === 'active') return { ...reply, state: 'comparing' }
       // The first pulse after the save receives active and a fresh challenge.
       // Only a pulse signed over that challenge proves this page left its opening deadline.
@@ -155,6 +157,7 @@ export async function supervisedFavoritesTrial(options) {
       return warningState(status.warning)
     }
     if (status.jellyfin?.state !== 'ready') return { state: 'failed' }
+    if (escape) return { state: 'vizioHome' }
     if (pendingNative) return { state: 'nativePending', tile: pendingNative.tile }
     if (status.storage === 'failed') return { state: 'failed' }
     const attempt = status.attempt
@@ -177,6 +180,9 @@ export async function supervisedFavoritesTrial(options) {
     }
     // Recovery owns the ten seconds from dispatch. Expiry becomes a warning.
     if (attempt?.target === 'Jellyfin' && attempt.sent) {
+      // Only a completed request for this handoff can ask the daemon for
+      // current-app evidence. A runtime ID by itself cannot identify a page.
+      if (unattended && fetched !== attempt.id) return { state: 'active' }
       shown = attempt.id
       return { state: 'confirmingJellyfin' }
     }
@@ -232,6 +238,7 @@ export async function supervisedFavoritesTrial(options) {
     const result = await operator[input]()
     if (closed) return false
     if (result.ok) {
+      escape = false
       confirmed = false
       outcome = null
     } else if (result.reason === 'storage' || result.reason === 'ended') {
@@ -272,6 +279,16 @@ export async function supervisedFavoritesTrial(options) {
 
   return Object.freeze({
     page,
+    // Capture the attempt at request start, never at response completion.
+    observeIndex(response) {
+      if (!unattended || closed || broken) return
+      const attempt = operator.status().attempt
+      if (attempt?.target !== 'Jellyfin' || !attempt.sent) return
+      response.once('finish', () => {
+        if (!closed && !broken && response.statusCode === 200 &&
+            operator.status().attempt?.id === attempt.id) fetched = attempt.id
+      })
+    },
     snapshot,
     line,
     tick: () => { if (!closed && !broken) { operator.tick(); syncNativeOutcome() } },

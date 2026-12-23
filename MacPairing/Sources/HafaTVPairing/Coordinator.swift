@@ -169,7 +169,12 @@ public actor PairingCoordinator {
         }
     }
 
+    package func openRecordedHome(on target: Target, window: LaunchWindow) async -> LauncherDispatch {
+        await dispatch(on: target, window: window, destination: .home)
+    }
+
     private enum Destination {
+        case home
         case launcher(FixedLauncher)
         case native(NativeApp, VerifiedNativeAppRegistry)
     }
@@ -181,6 +186,11 @@ public actor PairingCoordinator {
         guard !Task.isCancelled else { return .notSent(.cancelled) }
         let send: () async -> LauncherDispatch
         switch destination {
+        case .home:
+            guard let channel = peer as? VizioChannel, let nativeApps, channel.nativeApps == nativeApps else {
+                return .notSent(.unavailable)
+            }
+            send = { await channel.openRecordedHome(boundTo: bound, window: window) }
         case .launcher(let launcher):
             guard let launch = peer as? any LauncherChannel else { return .notSent(.unavailable) }
             send = { await launch.openLauncher(launcher, boundTo: bound, window: window) }

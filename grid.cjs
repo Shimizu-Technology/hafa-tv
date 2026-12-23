@@ -10,6 +10,7 @@
   // home.cjs owns the photo backdrop. It shows photos only with a key from this session.
   var backdrop = window.hafaBackdrop || null
   var ended = false, active = false, sending = false, moved = false, held = false, answering = false
+  var unattended = false
   var selected = null, jellyfinDestination, choiceRequest
   var started = performance.now(), contact = started, input = started
 
@@ -37,13 +38,14 @@
     photoKey = null
     if (backdrop) backdrop.end()
     check.textContent = launcher ? 'Launcher ended' : 'Test ended'
-    status.textContent = message + (launcher ?
+    status.textContent = message + (unattended ? ' Press Home to return.' : launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
   }
   function failed() {
     end(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
   }
   function deadline() {
+    if (unattended && active) return contact + 9000
     return Math.min(contact + 9000, input + 300000, active ? started + 900000 : openingDeadline)
   }
   function live() {
@@ -82,7 +84,8 @@
   function describe(index) {
     var tile = session.tiles[index]
     status.textContent = tile.enabled ? 'Press OK to ' + (launcher ? 'open ' : 'test ') + tile.name + '.' :
-      (tile.reason || tile.name + ' is unavailable. Choose another tile or press Home.')
+      (unattended ? tile.name + ' is unavailable. Choose another app.' :
+        (tile.reason || tile.name + ' is unavailable. Choose another tile or press Home.'))
   }
   function send(event, publicKey) {
     if (!live() || sending) return
@@ -96,13 +99,17 @@
       sending = false
       if (event === selected) {
         if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return failed()
+        if (unattended && selected === 'Vizio Home' && reply.state === 'vizioHome') {
+          choiceRequest = null
+          return end('Opening Vizio Home…')
+        }
         if (mode === 'jellyfin' || (mode === 'combined' && selected === 'Jellyfin')) {
           if (selected !== 'Jellyfin' || reply.state !== 'jellyfinHandoff' ||
               reply.destination !== jellyfinDestination || Object.keys(reply).length !== 2) return failed()
           choiceRequest = null
-          end('Jellyfin opening needs confirmation on the Mac.')
+          end(unattended ? 'Opening Jellyfin…' : 'Jellyfin opening needs confirmation on the Mac.')
           try { location.replace(jellyfinDestination) } catch (_) {
-            status.textContent = 'Jellyfin opening unconfirmed. Press Home and ask the operator for help.'
+            status.textContent = unattended ? 'Press Home to try again.' : 'Jellyfin opening unconfirmed. Press Home and ask the operator for help.'
           }
           return
         }
@@ -111,7 +118,7 @@
           choiceRequest = null
           if (reply.state === 'alreadyOpen') return end(selected + ' · Already open.')
           if (reply.state === 'preDispatchFailed') return end('Could not check the current app. Nothing was sent.')
-          if (reply.state === 'nativeChoice') return end(selected + ' choice received. Check the result on the Mac.')
+          if (reply.state === 'nativeChoice') return end(unattended ? 'Opening ' + selected + '…' : selected + ' choice received. Check the result on the Mac.')
           return failed()
         }
         if (launcher) return failed()
@@ -133,7 +140,7 @@
         for (var i = 0; i < names.length; i++) {
           buttons[i].setAttribute('aria-disabled', String(!session.tiles[i].enabled))
         }
-        check.textContent = mode === 'native' ? 'Favorites · Choose an app' :
+        check.textContent = unattended ? 'Back · Vizio Home for 15 min' : mode === 'native' ? 'Favorites · Choose an app' :
           launcher ? 'Shared TV · Sign out after watching' : 'Test only · No apps open'
         describe(0)
         // Opt-in: answer this reply's challenge at once. The host reports
@@ -168,6 +175,18 @@
     send(selected)
   }
   document.addEventListener('keydown', function (e) {
+    // Only consume Back while the signed page can actually offer the escape.
+    if (unattended && active && !selected && !e.repeat &&
+        (e.key === 'Backspace' || e.key === 'Escape' || e.key === 'BrowserBack' ||
+         e.key === 'GoBack' || e.key === 'Back' || e.keyCode === 461 || e.keyCode === 10009 || e.keyCode === 4 || e.keyCode === 8 || e.keyCode === 27) && live()) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      selected = 'Vizio Home'
+      clearTimeout(pulse)
+      choiceRequest = new AbortController()
+      status.textContent = 'Opening Vizio Home…'
+      return send(selected)
+    }
     var enter = e.keyCode === 13 || e.key === 'Enter'
     var arrow = (e.keyCode >= 37 && e.keyCode <= 40) || /^Arrow(Left|Up|Right|Down)$/.test(e.key)
     if (!enter && !arrow) return
@@ -239,6 +258,7 @@
             (!combinedMode && start.tiles.slice(1).some(function (tile) { return tile.enabled }))) throw Error()
         jellyfinDestination = fixed
       } else if (hasOwn(start, 'jellyfinDestination')) throw Error()
+      unattended = combinedMode && start.unattended === true
       session = start
       return api.generateKey({name: 'ECDSA', namedCurve: 'P-256'}, false, ['sign', 'verify'])
     }).then(function (keys) {
@@ -252,7 +272,7 @@
         var comparison = Array.prototype.map.call(new Uint8Array(digest, 0, 6), function (n) {
           return ('0' + n.toString(16)).slice(-2)
         }).join('')
-        status.textContent = 'Match on Mac: ' + comparison.match(/..../g).join(' ')
+        status.textContent = unattended ? 'Connecting…' : 'Match on Mac: ' + comparison.match(/..../g).join(' ')
         return send('focus', pub)
       })
     }).catch(failed)

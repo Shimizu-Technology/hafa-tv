@@ -1,0 +1,93 @@
+import Foundation
+import HafaTVPairing
+
+enum Screen: String, Codable {
+    case off, otherInput, home, native, launcher, jellyfin, web, unknown, unreachable
+    var power: String {
+        switch self {
+        case .off: "off"
+        case .unreachable, .unknown: "unknown"
+        default: "on"
+        }
+    }
+}
+
+struct Watcher {
+    private var since: TimeInterval?
+    private var waking = false
+    private var attempts = 0
+    private var next: TimeInterval = 0
+    private(set) var repair = false
+    private(set) var interval: TimeInterval = 2
+
+    mutating func stopForRepair() { repair = true }
+    mutating func activated() { attempts = 0 }
+
+    /// Monotonic time. One power edge can skip dwell, never the input or
+    /// recorded Home checks. A stuck Home gets at most three attempts.
+    mutating func shouldLaunch(_ screen: Screen, at now: TimeInterval, paused: Bool) -> Bool {
+        interval = screen == .unreachable ? min(60, interval * 2) : screen == .off ? 8 : 2
+        guard !repair, !paused else { since = nil; waking = false; return false }
+        guard screen == .home else {
+            since = nil
+            switch screen {
+            case .off: waking = true; attempts = 0
+            case .unknown, .unreachable: break
+            case .web, .launcher: waking = false
+            default: waking = false; attempts = 0
+            }
+            return false
+        }
+        since = since ?? now
+        guard attempts < 3, now >= next, waking || now - (since ?? now) >= 2 else { return false }
+        waking = false
+        next = now + [15.0, 60, 300][attempts]
+        attempts += 1
+        return true
+    }
+}
+
+struct RecordedHome: Codable, PrivateValue {
+    let binding: String
+    let firmware: String
+    let appID: String
+    let namespace: Int
+    let message: String?
+
+    init(_ app: VizioAppIdentifier, registry: VerifiedNativeAppRegistry) throws {
+        binding = registry.target.appsBinding
+        firmware = registry.firmware
+        appID = app.appID
+        namespace = app.namespace
+        message = app.message
+        _ = try validated(for: registry)
+    }
+
+    func validated(for registry: VerifiedNativeAppRegistry) throws -> VizioAppIdentifier {
+        guard binding == registry.target.appsBinding, firmware == registry.firmware else {
+            throw HomeError.recordHome
+        }
+        let id = try VizioAppIdentifier(appID: appID, namespace: namespace, message: message)
+        guard !registry.runtime.contains(where: { $0.slot == id.slot }),
+              !registry.mappings.values.contains(where: { $0.launch.slot == id.slot }),
+              id.slot != VizioAppIdentifier.otherAddress.slot else { throw HomeError.recordHome }
+        return id
+    }
+}
+
+func classify(_ panel: PanelReading, registry: VerifiedNativeAppRegistry, home: VizioAppIdentifier?,
+              launcher: String, jellyfin: String) -> Screen {
+    switch panel {
+    case .off: return .off
+    case .otherInput: return .otherInput
+    case .smartCast(.app(let id)):
+        if registry.runtime.contains(where: { $0.slot == id.slot }) {
+            if id.message == launcher { return .launcher }
+            if id.message == jellyfin { return .jellyfin }
+            return id.message == nil ? .web : .unknown
+        }
+        if registry.mappings.values.contains(where: { $0.readback.contains(id) }) { return .native }
+        return id == home ? .home : .unknown
+    default: return .unknown
+    }
+}

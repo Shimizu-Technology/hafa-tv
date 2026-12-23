@@ -70,13 +70,13 @@ export function parseReview(text) {
 
 // The six inherited settings plus the private Jellyfin server, the review and
 // the signed parent's opaque binding for the verified TV.
-export function jellyfinSettings(env) {
+export function jellyfinSettings(env, validatedTLS) {
   const review = parseReview(env.JELLYFIN_REVIEW)
   const jellyfin = env.JELLYFIN
   if (!review || !privateAddress(jellyfin) || jellyfin === env.TV ||
       review.serverAddress !== jellyfin || review.launcherHost !== env.NAME ||
       review.frontendAddress !== env.LOCAL) throw Error()
-  return { ...settings(env), jellyfin, review, binding: recoveryBinding(env) }
+  return { ...settings(env, validatedTLS), jellyfin, review, binding: recoveryBinding(env) }
 }
 
 // Resolves null on abort, at the limit, or if a fetcher ignores its signal.
