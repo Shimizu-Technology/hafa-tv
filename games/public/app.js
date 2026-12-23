@@ -15,6 +15,7 @@
   const BATCH_INTERVAL_MS = 80
   const HERE_INTERVAL_MS = 3000
   const SILENCE_TIMEOUT_MS = 9000
+  const REQUEST_TIMEOUT_MS = 5000
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
 
@@ -169,6 +170,37 @@
     const roundPart = view.game === 'draw' ? 'draw:' + view.turnNumber : 'match:' + view.questionNumber
     const sig = view.choices.map(c => String(c.index) + ':' + String(c.key || c.word || '')).join('|')
     return roundPart + ':' + sig
+  }
+
+  function postJsonWithFetch(fetchImpl, path, body, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    let timer = null
+    if (controller && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try { controller.abort() } catch {}
+      }, timeoutMs)
+    }
+    return Promise.resolve()
+      .then(() => fetchImpl(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {}),
+        credentials: 'same-origin',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      }))
+      .then(res => res.json().catch(() => null).then(data => ({ ok: res.ok, status: res.status, data })))
+      .catch(() => ({ ok: false, status: 0, data: null }))
+      .finally(() => {
+        if (timer !== null) clearTimeout(timer)
+      })
+  }
+
+  function shouldCloseConfirmForStage(confirmStage, nextView) {
+    if (confirmStage === null || confirmStage === undefined) return false
+    if (!nextView || typeof nextView !== 'object') return true
+    if (nextView.status === 'closed' || nextView.status === 'removed' || nextView.status === 'unjoined') return true
+    return nextView.stageNumber !== confirmStage
   }
 
   // Pure drawing sampler & batcher matching section 7 & games/drawing.mjs rules:
@@ -501,6 +533,7 @@
     BATCH_INTERVAL_MS,
     HERE_INTERVAL_MS,
     SILENCE_TIMEOUT_MS,
+    REQUEST_TIMEOUT_MS,
     RECONNECT_DELAYS,
     MESSAGES,
     avatarLabel,
@@ -513,6 +546,8 @@
     classifyConnectionError,
     shouldRestartOnHashChange,
     choicesQuestionKey,
+    postJsonWithFetch,
+    shouldCloseConfirmForStage,
     phoneScreenForState,
     createDrawBatcher,
   }
@@ -538,6 +573,7 @@
 
   const state = {
     checkedSession: false,
+    sessionEstablished: false,
     view: null,
     roomInfo: null,
     code: normalizeCodeInput((typeof location !== 'undefined' && location.hash) ? location.hash.slice(1) : ''),
@@ -564,7 +600,7 @@
   let hereTimer = null
   let drawFlushTimer = null
   let wakeLock = null
-  let confirmAction = null
+  let confirmState = null // { onOk, stage }
 
   let activeCanvas = null
   let activeCanvasCtx = null
@@ -662,21 +698,27 @@
     confirmTitle.textContent = title
     confirmBody.textContent = body
     confirmOk.textContent = okLabel
-    confirmAction = onOk
+    confirmState = {
+      onOk,
+      stage: state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null,
+    }
     confirmDialog.hidden = false
     confirmCancel.focus()
   }
 
   function closeConfirm() {
-    confirmAction = null
+    confirmState = null
     confirmDialog.hidden = true
   }
 
   confirmCancel.addEventListener('click', closeConfirm)
   confirmOk.addEventListener('click', () => {
-    const fn = confirmAction
+    const saved = confirmState
     closeConfirm()
-    if (fn) fn()
+    if (saved && saved.onOk) {
+      if (saved.stage !== null && state.view && state.view.stageNumber !== saved.stage) return
+      saved.onOk(saved.stage)
+    }
   })
 
   // Prevent context menu / save-image sheet on game surfaces
@@ -705,22 +747,9 @@
     }
   }
 
-  // HTTP helper
-  async function postJson(path, body) {
-    try {
-      const res = await fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body || {}),
-        credentials: 'same-origin',
-        cache: 'no-store',
-      })
-      let data = null
-      try { data = await res.json() } catch {}
-      return { ok: res.ok, status: res.status, data }
-    } catch {
-      return { ok: false, status: 0, data: null }
-    }
+  // HTTP helper (aborts after 5 s so one dead socket never stalls retries)
+  function postJson(path, body) {
+    return postJsonWithFetch(fetch, path, body, REQUEST_TIMEOUT_MS)
   }
 
   function handleCommandError(res, sentConnectionId) {
@@ -922,6 +951,7 @@
   }
 
   function enterTerminal(kind) {
+    closeConfirm()
     state.terminal = kind
     state.connectionId = null
     setReconnecting(false)
@@ -1041,6 +1071,9 @@
   }
 
   function applyView(nextView) {
+    if (confirmState && shouldCloseConfirmForStage(confirmState.stage, nextView)) {
+      closeConfirm()
+    }
     state.view = nextView
     if (!nextView) return render()
     if (nextView.open === false || nextView.status === 'closed') {
@@ -1091,7 +1124,44 @@
       render()
       return
     }
+    if (!state.sessionEstablished) {
+      const sess = await postJson('/api/session', {})
+      if (!sess.ok || !sess.data) {
+        state.banner = { text: 'Could not reach the TV. Try again.', isError: true }
+        render()
+        return
+      }
+      state.sessionEstablished = true
+      const sData = sess.data
+      if (sData.open === false || sData.status === 'closed') {
+        if (state.fromClosed) {
+          state.roomInfo = null
+          state.banner = { text: 'The next game is starting. Check the TV and try again.', isError: false }
+          render()
+          return
+        }
+        enterTerminal('closed')
+        return
+      }
+      if (sData.status === 'removed') {
+        enterTerminal('removed')
+        return
+      }
+      if (sData.status === 'unjoined' && sData.full) {
+        state.terminal = 'full'
+        render()
+        return
+      }
+      if (sData.status !== 'unjoined') {
+        applyView(sData)
+        openStream()
+        return
+      }
+    }
     const res = await postJson('/api/room', { code })
+    if (res.status === 401) {
+      state.sessionEstablished = false
+    }
     if (res.ok && res.data) {
       state.banner = null
       state.fromClosed = false
@@ -1179,6 +1249,7 @@
       render()
       return
     }
+    state.sessionEstablished = true
     const data = res.data
     if (data.open === false || data.status === 'closed') {
       enterTerminal('closed')
@@ -1421,8 +1492,10 @@
         rmBtn.type = 'button'
         rmBtn.setAttribute('aria-label', 'Remove ' + label)
         rmBtn.addEventListener('click', () => {
-          openConfirm('Remove ' + label + '?', 'They will be removed from this game.', 'Remove', () => {
-            sendDo({ type: 'remove-player', targetPlayerId: p.id, stage: view.stageNumber })
+          openConfirm('Remove ' + label + '?', 'They will be removed from this game.', 'Remove', stage => {
+            const payload = { type: 'remove-player', targetPlayerId: p.id }
+            if (typeof stage === 'number') payload.stage = stage
+            sendDo(payload)
           })
         })
         row.appendChild(rmBtn)
@@ -1583,8 +1656,8 @@
       const skipBtn = el('button', 'btn btn-danger', 'Skip this drawing')
       skipBtn.type = 'button'
       skipBtn.addEventListener('click', () => {
-        openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', () => {
-          sendDo({ type: 'skip-drawing', stage: view.stageNumber })
+        openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', stage => {
+          sendDo({ type: 'skip-drawing', stage })
         })
       })
       card.appendChild(skipBtn)
@@ -1716,9 +1789,8 @@
         const skipBtn = el('button', 'chip-btn', 'Skip drawing')
         skipBtn.type = 'button'
         skipBtn.addEventListener('click', () => {
-          openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', () => {
-            if (!state.view) return
-            sendDo({ type: 'skip-drawing', stage: state.view.stageNumber })
+          openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', stage => {
+            sendDo({ type: 'skip-drawing', stage })
           })
         })
         mountedChoices.footer.appendChild(skipBtn)
@@ -1923,8 +1995,8 @@
       const skipBtn = el('button', 'btn btn-danger', 'Skip this drawing')
       skipBtn.type = 'button'
       skipBtn.addEventListener('click', () => {
-        openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', () => {
-          sendDo({ type: 'skip-drawing', stage: view.stageNumber })
+        openConfirm('Skip this drawing?', 'No points will be given for this turn.', 'Skip', stage => {
+          sendDo({ type: 'skip-drawing', stage })
         })
       })
       card.appendChild(skipBtn)

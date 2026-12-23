@@ -106,7 +106,8 @@ body {
 }
 
 .stage[data-screen="closed"] .end-game-btn,
-.stage[data-screen="connecting"] .end-game-btn {
+.stage[data-screen="connecting"] .end-game-btn,
+.stage[data-screen="replaced"] .end-game-btn {
   display: none;
 }
 
@@ -1168,6 +1169,51 @@ body {
 
 .standing-row.is-compact .standing-score {
   font-size: 1.75vw;
+}
+
+/* Newcomers who joined during results for the next round */
+.results-newcomers {
+  margin-top: 1.6vh;
+}
+
+.results-newcomers-title {
+  font-size: 1.25vw;
+  font-weight: 800;
+  color: #9ff3dc;
+  margin-bottom: 0.9vh;
+}
+
+.results-newcomers-row {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -0.4vh -0.4vw;
+}
+
+.newcomer-chip {
+  display: flex;
+  align-items: center;
+  margin: 0.4vh 0.4vw;
+  padding: 0.65vh 1vw;
+  border-radius: 999px;
+  background: rgba(20, 52, 72, 0.9);
+  border: 0.14vw solid rgba(159, 243, 220, 0.35);
+}
+
+.newcomer-chip.is-away {
+  opacity: 0.45;
+}
+
+.newcomer-avatar {
+  width: 3.6vh;
+  height: 3.6vh;
+  margin-right: 0.55vw;
+  display: block;
+}
+
+.newcomer-name {
+  font-size: 1.2vw;
+  font-weight: 700;
+  color: #ffffff;
 }
 
 /* End game confirmation modal */

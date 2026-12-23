@@ -103,6 +103,23 @@
     return 'Scan to join the next round'
   }
 
+  function resultsNewcomers(view) {
+    if (!view || !Array.isArray(view.players)) return []
+    var inStandings = {}
+    if (Array.isArray(view.standings)) {
+      for (var i = 0; i < view.standings.length; i++) {
+        inStandings[view.standings[i].id] = true
+      }
+    }
+    var list = []
+    for (var j = 0; j < view.players.length; j++) {
+      if (!inStandings[view.players[j].id]) {
+        list.push(view.players[j])
+      }
+    }
+    return list
+  }
+
   function renderQrToCanvas(canvas, qrRows) {
     if (!canvas || !qrRows || !qrRows.length) return
     var ctx = canvas.getContext && canvas.getContext('2d')
@@ -253,6 +270,7 @@
     screenForView: screenForView,
     isRoomFull: isRoomFull,
     partyInviteCopy: partyInviteCopy,
+    resultsNewcomers: resultsNewcomers,
     renderQrToCanvas: renderQrToCanvas,
     createDrawingModel: createDrawingModel,
     applySnapshotToModel: applySnapshotToModel,
@@ -301,6 +319,7 @@
   var silenceTimer = null
   var reconnectTimer = null
   var reconnectAttempt = 0
+  var replaced = false
   var controlsTimer = null
   var modalTimer = null
 
@@ -579,6 +598,14 @@
     var box = el('div', 'center-state')
     box.appendChild(el('h1', 'center-title', 'Game over'))
     box.appendChild(el('p', 'center-sub', 'Starting a new room in a moment…'))
+    screenRoot.appendChild(box)
+  }
+
+  function renderReplaced() {
+    clearNode(screenRoot)
+    var box = el('div', 'center-state')
+    box.appendChild(el('h1', 'center-title', 'This game is open in another window.'))
+    box.appendChild(el('p', 'center-sub', 'Close this window or reload to take over.'))
     screenRoot.appendChild(box)
   }
 
@@ -869,6 +896,23 @@
       }
     }
     main.appendChild(list)
+
+    var newcomers = resultsNewcomers(view)
+    if (newcomers.length > 0) {
+      var nextBox = el('div', 'results-newcomers')
+      nextBox.appendChild(el('div', 'results-newcomers-title', 'Joined for the next round'))
+      var nextRow = el('div', 'results-newcomers-row')
+      for (var n = 0; n < newcomers.length; n++) {
+        var np = newcomers[n]
+        var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
+        chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
+        chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
+        nextRow.appendChild(chip)
+      }
+      nextBox.appendChild(nextRow)
+      main.appendChild(nextBox)
+    }
+
     layout.appendChild(main)
 
     if (!full) {
@@ -878,7 +922,7 @@
   }
 
   function render() {
-    var screen = screenForView(currentView)
+    var screen = replaced ? 'replaced' : screenForView(currentView)
     var prevScreen = currentScreen
     currentScreen = screen
     stageEl.setAttribute('data-screen', screen)
@@ -898,8 +942,15 @@
 
     updateHeader(screen, currentView)
     updateCornerQr(screen, currentView)
+    if (endGameBtn) {
+      endGameBtn.hidden = (screen === 'replaced')
+    }
 
-    if (screen === 'connecting') {
+    if (screen === 'replaced') {
+      timerSync = null
+      closeEndModal()
+      renderReplaced()
+    } else if (screen === 'connecting') {
       timerSync = null
       renderConnecting()
     } else if (screen === 'closed') {
@@ -1005,7 +1056,19 @@
     }
   }
 
+  function enterReplaced() {
+    replaced = true
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    closeStream()
+    setReconnecting(false)
+    render()
+  }
+
   function handleStreamDrop() {
+    if (replaced) return
     closeStream()
     setReconnecting(true)
     if (reconnectTimer) return
@@ -1013,7 +1076,7 @@
     reconnectAttempt += 1
     reconnectTimer = setTimeout(function () {
       reconnectTimer = null
-      if (document.hidden) return
+      if (document.hidden || replaced) return
       openStream()
     }, wait)
   }
@@ -1078,20 +1141,26 @@
     })
 
     es.addEventListener('clear', function (ev) {
+      if (stream !== es) return
       heard()
       var cleared = safeParseJson(ev.data)
       clearDrawingModel(drawingModel, cleared && cleared.revision)
       if (activeCanvas) renderFullModel(activeCanvas, drawingModel)
     })
 
-    es.onerror = function () {
+    es.addEventListener('replaced', function () {
       if (stream !== es) return
+      enterReplaced()
+    })
+
+    es.onerror = function () {
+      if (stream !== es || replaced) return
       handleStreamDrop()
     }
   }
 
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && !stream) {
+    if (!document.hidden && !stream && !replaced) {
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
@@ -1103,7 +1172,7 @@
 
   if (typeof window !== 'undefined' && window.addEventListener) {
     window.addEventListener('online', function () {
-      if (!document.hidden && !stream) {
+      if (!document.hidden && !stream && !replaced) {
         if (reconnectTimer) {
           clearTimeout(reconnectTimer)
           reconnectTimer = null

@@ -1119,3 +1119,45 @@ test('real browser signed in to control page sends no control cookie to games ho
   assert.equal(afterOverview.invites.length, 0)
   assert.equal(afterOverview.devices.length, 1)
 })
+
+test('network watcher ignores missing readings and single blips, stopping only on two different readings in a row', async t => {
+  const readings = [
+    { address: '127.0.0.1', netmask: '255.0.0.0' }, // startup
+    null,                                            // missing reading -> ignore
+    'throw',                                         // throwing reading -> ignore
+    { address: '127.0.0.2', netmask: '255.0.0.0' }, // single different reading
+    { address: '127.0.0.1', netmask: '255.0.0.0' }, // back to original -> resets count
+    { address: '127.0.0.2', netmask: '255.0.0.0' }, // 1st different
+    { address: '127.0.0.2', netmask: '255.0.0.0' }, // 2nd different in a row -> stop!
+  ]
+  let idx = 0
+  let changedCalls = 0
+  const events = []
+  const games = await startGames(baseConfig(), {
+    publicDir,
+    screenDir,
+    allowedPeer: peer => peer === '127.0.0.1',
+    watchIntervalMs: 15,
+    report: ev => events.push(ev),
+    onAddressChange: () => { changedCalls += 1 },
+    address: () => {
+      const next = readings[Math.min(idx, readings.length - 1)]
+      idx += 1
+      if (next === 'throw') throw new Error('transient-read-failure')
+      return next
+    },
+  })
+  t.after(() => games.close())
+
+  // Wait for 5 readings (startup + null + throw + single different + original) -> still running!
+  await delay(65)
+  assert.equal(changedCalls, 0, 'missing readings and single different blip must not stop server')
+
+  // Wait for the two consecutive different readings -> stops and reports gamesAddressChanged!
+  const deadline = Date.now() + 2000
+  while (changedCalls === 0 && Date.now() < deadline) {
+    await delay(20)
+  }
+  assert.equal(changedCalls, 1)
+  assert.ok(events.includes('gamesAddressChanged'))
+})

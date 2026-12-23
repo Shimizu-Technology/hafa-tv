@@ -25,7 +25,11 @@ const fixtureSource = fs.readFileSync(path.join(MODULE_DIR, 'fixture-server.mjs'
 const LOOPBACK_IFACE = process.platform === 'darwin' ? 'lo0' : 'lo'
 
 function loadAppExports() {
-  const ctx = { module: { exports: {} }, console, Date, Math, Number, Array, Object, Set, Map, Promise, JSON, RegExp }
+  const ctx = {
+    module: { exports: {} },
+    console, Date, Math, Number, Array, Object, Set, Map, Promise, JSON, RegExp,
+    AbortController, setTimeout, clearTimeout,
+  }
   ctx.exports = ctx.module.exports
   ctx.globalThis = ctx
   vm.runInNewContext(appJsSource, ctx)
@@ -318,12 +322,46 @@ test('reconnect timing, not-connected vs replaced classification, hashchange rul
   assert.equal(App.shouldRestartOnHashChange({ terminal: null, view: { status: 'playing' } }, 'BCDF'), false)
   assert.equal(App.shouldRestartOnHashChange({ terminal: 'closed', view: null }, 'AB'), false)
 
-  // Item 6: party feel copy on big screen
+  // Item 6: party feel copy and results newcomers on big screen
   assert.equal(Screen.partyInviteCopy({ seatsMax: 8, players: [{ id: 'p1' }, { id: 'p2' }] }), 'Scan to join the next round')
   assert.equal(
     Screen.partyInviteCopy({ seatsMax: 8, players: Array.from({ length: 8 }, (_, i) => ({ id: `p${i + 1}` })) }),
     '8 of 8 playing. Take turns!',
   )
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Screen.resultsNewcomers({
+      standings: [{ id: 'p1', avatar: 'avatar-01', score: 10 }],
+      players: [
+        { id: 'p1', avatar: 'avatar-01', name: 'One' },
+        { id: 'p2', avatar: 'avatar-02', name: 'Newcomer' },
+      ],
+    }))),
+    [{ id: 'p2', avatar: 'avatar-02', name: 'Newcomer' }],
+  )
+
+  // Item 1 & 4: request timeout constant and stage-bound confirm dialog check
+  assert.equal(App.REQUEST_TIMEOUT_MS, 5000)
+  assert.equal(App.shouldCloseConfirmForStage(4, { status: 'playing', stageNumber: 4 }), false)
+  assert.equal(App.shouldCloseConfirmForStage(4, { status: 'playing', stageNumber: 5 }), true)
+  assert.equal(App.shouldCloseConfirmForStage(4, { status: 'closed', stageNumber: 4 }), true)
+})
+
+test('postJsonWithFetch aborts a hanging request after timeout so reconnect is never stuck', async () => {
+  const App = loadAppExports()
+  let aborted = false
+  const hangingFetch = (_url, opts) => new Promise((_resolve, reject) => {
+    opts.signal.addEventListener('abort', () => {
+      aborted = true
+      reject(new Error('aborted'))
+    })
+  })
+  const started = Date.now()
+  const res = await App.postJsonWithFetch(hangingFetch, '/api/session', {}, 40)
+  const elapsed = Date.now() - started
+  assert.equal(aborted, true)
+  assert.equal(res.ok, false)
+  assert.equal(res.status, 0)
+  assert.ok(elapsed < 1000, `expected fast abort, took ${elapsed}ms`)
 })
 
 // ---------------------------------------------------------------------------
@@ -446,11 +484,30 @@ test('no HTML from names, every art key exists, VoiceOver/a11y/reduced motion/TV
   assert.match(appCssSource, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
   assert.match(screenCssSource, /@media\s*\(prefers-reduced-motion:\s*reduce\)/)
   assert.match(appCssSource, /overscroll-behavior:\s*none/)
+  assert.match(appCssSource, /html,\s*body[\s\S]*?touch-action:\s*pan-y/)
   assert.match(appCssSource, /body\.playing-locked[\s\S]*overflow:\s*hidden/)
-  assert.match(appCssSource, /body\.playing-locked[\s\S]*touch-action:\s*none/)
+  assert.match(appCssSource, /body\.playing-locked[\s\S]*touch-action:\s*pan-y/)
+  assert.doesNotMatch(appHtmlSource, /maximum-scale|user-scalable\s*=\s*no/i)
   assert.match(appHtmlSource, /viewport-fit=cover/)
   assert.match(appJsSource, /Join the next game/)
   assert.match(screenHtmlSource, /Scan to join the next round/)
+  assert.match(screenJsSource, /This game is open in another window\./)
+
+  // Item 9: every dvh/svh/lvh declaration in app.css must have a vh fallback immediately before it
+  const cssLines = appCssSource.split('\n')
+  let dvhCount = 0
+  for (let i = 0; i < cssLines.length; i++) {
+    if (/\b\d+(?:dvh|svh|lvh)\b/.test(cssLines[i])) {
+      dvhCount += 1
+      const prev = i > 0 ? cssLines[i - 1] : ''
+      const prop = cssLines[i].trim().split(':')[0]
+      assert.ok(
+        prev.trim().startsWith(`${prop}:`) && /\b\d+vh\b/.test(prev),
+        `app.css:${i + 1} (${cssLines[i].trim()}) must be preceded by a vh fallback line`,
+      )
+    }
+  }
+  assert.ok(dvhCount >= 10, `expected dvh lines to be checked, saw ${dvhCount}`)
 
   for (const msg of Object.values(App.MESSAGES)) {
     assert.doesNotMatch(msg, /\bwrong\b/i)
@@ -922,6 +979,39 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.waitScreen('results', 5000)
   assert.equal(games.hub.getRoom().getState().players[1].score, p2ScoreBeforeLock, 'Phone 2 kept its score')
 
+  // Item 3 + Item 6: a guest whose first /api/session failed still gets a cookie on code submit,
+  // and joining during results lists them under standings as "Joined for the next round".
+  const p3 = await openPage({ width: 390, height: 844, mobile: true })
+  await send('Network.setBlockedURLs', { urls: ['*/api/session'] }, p3.sessionId)
+  await p3.goto(`${games.origin}/`)
+  await p3.waitScreen('code-entry')
+  await waitFor(
+    async () => /Could not connect to the TV\./.test(await p3.evalJs(`document.body.textContent`)),
+    'Phone 3 initial /api/session failure banner',
+    5000,
+  )
+  await send('Network.setBlockedURLs', { urls: [] }, p3.sessionId)
+  await p3.evalJs(`(() => {
+    const input = document.querySelector('.code-input')
+    input.value = ${JSON.stringify(code1)}
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.form.requestSubmit()
+  })()`)
+  await p3.waitScreen('avatar-pick', 8000)
+  await p3.evalJs(`document.querySelector('.avatar-tile:not(:disabled)').click()`)
+  await p3.waitScreen('results', 8000)
+  await waitFor(
+    async () => /Joined for the next round/.test(await tv.evalJs(`document.body.textContent`)),
+    'TV results lists newcomer under standings',
+    5000,
+  )
+  assert.ok((await tv.evalJs(`document.querySelectorAll('.newcomer-chip').length`)) === 1, 'one newcomer chip shown')
+  // Phone 3 leaves so Game 2 stays 2-player
+  await p3.evalJs(`document.querySelector('[aria-label="Leave game"]').click()`)
+  await delay(80)
+  await p3.evalJs(`document.getElementById('confirm-ok').click()`)
+  await p3.waitScreen('code-entry', 5000)
+
   // 3. Game 2: Draw and Guess from results to results, including RELOAD WHILE DRAWING!
   await p1.evalJs(`document.querySelectorAll('.disclosure-btn')[0].click()`)
   await delay(100)
@@ -981,14 +1071,18 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.evalJs(`document.querySelectorAll('.choice-card')[${d1Ans}].click()`)
   await tv.waitScreen('draw-reveal')
 
-  // Turn 2: Phone 2 draws, Phone 1 guesses -> Draw Results!
+  // Turn 2: Phone 2 draws, Phone 1 guesses -> also test Item 4 (Skip confirm closes when stage changes)!
   fastForwardAlive(6050)
   await tv.waitScreen('draw-ready')
   await p2.waitScreen('draw-drawer-ready')
   fastForwardAlive(5050)
   await p2.waitScreen('draw-drawer-canvas')
+  await p1.waitScreen('draw-guesser-watch')
+  await p1.evalJs(`document.querySelector('.btn-danger').click()`)
+  assert.equal(await p1.evalJs(`document.getElementById('confirm-dialog').hidden`), false, 'Skip confirm opens in draw-watch')
   fastForwardAlive(5050)
   await p1.waitScreen('draw-guesser-guess')
+  assert.equal(await p1.evalJs(`document.getElementById('confirm-dialog').hidden`), true, 'Skip confirm closes when stage changes')
   const d2Ans = games.hub.getRoom().getState().game.turn.answerIndex
   await p1.evalJs(`document.querySelectorAll('.choice-card')[${d2Ans}].click()`)
   await tv.waitScreen('draw-reveal')
@@ -1007,8 +1101,18 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p2.waitScreen('results')
   await p2Tab2.waitScreen('replaced')
 
-  // 5. End game via TV -> "Game over" has "Join the next game", and hashchange with new code starts over!
-  await tv.evalJs(`(() => {
+  // Item 8: Second big screen sends `replaced` to the first, which stops retrying and shows the message.
+  const tv2 = await openPage({ width: 1280, height: 720 })
+  await tv2.goto(`${games.partyOrigin}/`)
+  await tv2.waitScreen('results', 8000)
+  await tv.waitScreen('replaced', 5000)
+  assert.match(await tv.evalJs(`document.body.textContent`), /This game is open in another window\./)
+  assert.equal(await tv.evalJs(`document.getElementById('end-game-btn').hidden`), true)
+  await delay(1500)
+  assert.equal(await tv.evalJs(`document.getElementById('stage').getAttribute('data-screen')`), 'replaced')
+
+  // 5. End game via TV (the active second screen) -> "Game over" has "Join the next game", and hashchange with new code starts over!
+  await tv2.evalJs(`(() => {
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 200, clientY: 200 }))
     document.getElementById('end-game-btn').click()
     document.getElementById('modal-end-btn').click()
@@ -1017,7 +1121,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.match(await p1.evalJs(`document.body.textContent`), /Join the next game/)
 
   // Wait for party server to open the next room (restartDelayMs: 250)
-  await tv.waitScreen('lobby', 5000)
+  await tv2.waitScreen('lobby', 5000)
   const code2 = games.hub.getRoom().getState().code
   assert.ok(code2 && code2.length === 4)
 

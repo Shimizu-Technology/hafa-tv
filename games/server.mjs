@@ -258,15 +258,31 @@ export async function startGames(config, {
 
     if (watchIntervalMs > 0) {
       let warned = false
+      let differentAddressCount = 0
+      let lastDifferentKey = null
       watchTimer = setInterval(() => {
         let current
         try { current = address(config.interface) } catch { current = null }
-        if (current?.address !== initial.address || current.netmask !== initial.netmask) {
-          clearInterval(watchTimer)
-          watchTimer = null
-          report('gamesAddressChanged')
-          void close().then(onAddressChange)
-          return
+        if (current && current.address && current.netmask) {
+          if (current.address === initial.address && current.netmask === initial.netmask) {
+            differentAddressCount = 0
+            lastDifferentKey = null
+          } else {
+            const key = `${current.address}/${current.netmask}`
+            if (key === lastDifferentKey) {
+              differentAddressCount += 1
+            } else {
+              lastDifferentKey = key
+              differentAddressCount = 1
+            }
+            if (differentAddressCount >= 2) {
+              clearInterval(watchTimer)
+              watchTimer = null
+              report('gamesAddressChanged')
+              void close().then(onAddressChange)
+              return
+            }
+          }
         }
         try {
           const next = readTLS(tlsConfig)

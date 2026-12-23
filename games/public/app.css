@@ -39,14 +39,14 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: none;
-  touch-action: manipulation;
+  touch-action: pan-y;
 }
 
 body.playing-locked {
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
-  touch-action: none;
+  touch-action: pan-y;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -920,7 +920,9 @@ body.playing-locked .phone-root {
 }
 
 .canvas-wrap {
+  width: min(calc(100vw - 24px), calc(100vh - 196px), 440px);
   width: min(calc(100vw - 24px), calc(100dvh - 196px), 440px);
+  height: min(calc(100vw - 24px), calc(100vh - 196px), 440px);
   height: min(calc(100vw - 24px), calc(100dvh - 196px), 440px);
   border-radius: 18px;
   background: #ffffff;
@@ -1132,7 +1134,9 @@ body.playing-locked .phone-root {
     border-radius: 14px;
   }
   .canvas-wrap {
+    width: min(calc(100vw - 20px), calc(100vh - 186px));
     width: min(calc(100vw - 20px), calc(100dvh - 186px));
+    height: min(calc(100vw - 20px), calc(100vh - 186px));
     height: min(calc(100vw - 20px), calc(100dvh - 186px));
   }
   .drawer-tools {
@@ -1176,7 +1180,9 @@ body.playing-locked .phone-root {
     gap: 16px;
   }
   .canvas-wrap {
+    width: min(calc(100vh - 96px), 46vw);
     width: min(calc(100dvh - 96px), 46vw);
+    height: min(calc(100vh - 96px), 46vw);
     height: min(calc(100dvh - 96px), 46vw);
   }
   .drawer-tools {

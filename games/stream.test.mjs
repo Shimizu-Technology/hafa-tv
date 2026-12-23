@@ -6,6 +6,7 @@ import { createRoom } from './room.mjs'
 import { hashToken } from './http.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 import {
+  ALL_AWAY_CLOSE_MS,
   BEAT_INTERVAL_MS,
   HERE_TIMEOUT_MS,
   JOIN_STREAM_TIMEOUT_MS,
@@ -275,10 +276,11 @@ test('screen stream strips drawing from state, sends drawing snapshot on connect
   assert.ok(screen1Events.filter(e => e.event === 'state').every(e => !Object.hasOwn(e.data, 'drawing')))
   assert.ok(guesserStream.res.events().every(e => e.event !== 'draw' && e.event !== 'clear'))
 
-  // A reconnecting screen replaces the old one and gets room + state (no drawing) + drawing snapshot.
+  // A reconnecting screen replaces the old one, sends `replaced`, and gets room + state (no drawing) + drawing snapshot.
   const screen2 = makeMockStream()
   f.hub.openScreenStream(screen2.req, screen2.res)
   assert.equal(screen1.res.writableEnded, true)
+  assert.ok(screen1.res.events().some(e => e.event === 'replaced'))
   const s2Events = screen2.res.events()
   assert.equal(s2Events[0].event, 'room')
   assert.equal(s2Events[1].event, 'state')
@@ -377,4 +379,49 @@ test('closing a room sends final closed state, ends phone streams, keeps party s
   assert.equal(screen.res.writableEnded, false)
   assert.equal(screen.res.events().filter(e => e.event === 'state').at(-1).data.status, 'closed')
   assert.deepEqual(f.hub.sessionView(tokA), { open: false })
+})
+
+test('room closes after every player has been away for 60 s using the injected clock', () => {
+  const f = makeFixture()
+  const code = f.room.getState().code
+  const tokA = hashToken('player-a')
+  const tokB = hashToken('player-b')
+
+  const screen = makeMockStream()
+  f.hub.openScreenStream(screen.req, screen.res, { closeOnRoomClose: false })
+  f.hub.join(tokA, code, 'avatar-01')
+  f.hub.join(tokB, code, 'avatar-02')
+  const sA = makeMockStream()
+  const sB = makeMockStream()
+  const openA = f.hub.openPlayerStream(tokA, sA.req, sA.res)
+  const openB = f.hub.openPlayerStream(tokB, sB.req, sB.res)
+
+  // Player A goes silent -> disconnected at +6s, away at +16s. Player B stays connected.
+  f.advance(5_000)
+  f.hub.here(tokB, openB.connectionId)
+  f.advance(2_000) // A disconnected at 6s
+  f.hub.here(tokB, openB.connectionId)
+  f.advance(5_000)
+  f.hub.here(tokB, openB.connectionId)
+  f.advance(5_000) // A is now away (17s > 16s); B still active
+  f.hub.here(tokB, openB.connectionId)
+  assert.equal(f.room.getState().players[0].away, true)
+  assert.equal(f.room.getState().players[1].away, false)
+
+  // Now B goes silent too -> disconnected at +6s, away at +16s from B's last here.
+  f.advance(6_000)
+  assert.equal(f.room.getState().players[1].connected, false)
+  f.advance(10_000)
+  assert.equal(f.room.getState().players[1].away, true)
+
+  // 1 ms before 60 s after ALL players became away -> room still open!
+  f.advance(ALL_AWAY_CLOSE_MS - 1)
+  assert.ok(f.hub.getRoom() !== null)
+  assert.deepEqual(f.closedReasons, [])
+
+  // At 60 s -> room closes with reason 'all-away' and notifies screen & onRoomClosed!
+  f.advance(1)
+  assert.equal(f.hub.getRoom(), null)
+  assert.deepEqual(f.closedReasons, ['all-away'])
+  assert.equal(screen.res.events().filter(e => e.event === 'state').at(-1).data.status, 'closed')
 })

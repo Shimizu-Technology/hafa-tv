@@ -8,6 +8,7 @@ export const MAX_STATE_VIEW_BYTES = 8 * 1024
 export const BEAT_INTERVAL_MS = 3_000
 export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000
+export const ALL_AWAY_CLOSE_MS = 60_000
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 
@@ -276,10 +277,22 @@ export function createRoomHub({
     }
   }
 
+  function allAwayCloseAt() {
+    if (!room) return null
+    const state = room.getState()
+    if (state.status === 'closed' || state.players.length === 0) return null
+    let latestAwayAt = -Infinity
+    for (const p of state.players) {
+      if (!p.away || p.awayAt === null) return null
+      if (p.awayAt > latestAwayAt) latestAwayAt = p.awayAt
+    }
+    return latestAwayAt + ALL_AWAY_CLOSE_MS
+  }
+
   function processOverdue(targetNow) {
     let guard = 0
     while (room && ++guard <= 2000) {
-      // Find the earliest overdue timeout among silence, pending joins, and room deadlines.
+      // Find the earliest overdue timeout among silence, pending joins, room deadlines, and all-away close.
       let earliestTime = Infinity
       let earliestKind = null
       let earliestData = null
@@ -303,6 +316,11 @@ export function createRoomHub({
       if (roomDue !== null && roomDue <= targetNow && roomDue < earliestTime) {
         earliestTime = roomDue
         earliestKind = 'room'
+      }
+      const awayCloseDue = allAwayCloseAt()
+      if (awayCloseDue !== null && awayCloseDue <= targetNow && awayCloseDue < earliestTime) {
+        earliestTime = awayCloseDue
+        earliestKind = 'all-away'
       }
 
       if (earliestKind === null) break
@@ -331,6 +349,9 @@ export function createRoomHub({
       } else if (earliestKind === 'room') {
         const result = room.tick(stepTime, random)
         publish(result, stepTime)
+      } else if (earliestKind === 'all-away') {
+        const result = room.dispatch({ type: 'close', reason: 'all-away' }, stepTime, random)
+        publish(result, stepTime)
       }
     }
   }
@@ -341,6 +362,8 @@ export function createRoomHub({
     if (room) {
       const roomDue = room.nextDeadline()
       if (roomDue !== null && roomDue < earliest) earliest = roomDue
+      const awayCloseDue = allAwayCloseAt()
+      if (awayCloseDue !== null && awayCloseDue < earliest) earliest = awayCloseDue
       for (const stream of playerStreams.values()) {
         const due = stream.lastHereAt + HERE_TIMEOUT_MS
         if (due < earliest) earliest = due
@@ -552,10 +575,11 @@ export function createRoomHub({
     const time = now()
     processOverdue(time)
 
-    // A new screen stream replaces the old one cleanly.
+    // A new screen stream replaces the old one cleanly: tell the old screen `replaced`.
     if (screenStream) {
       const prev = screenStream
       detachScreenStream(prev)
+      writeToStream(prev, formatSSE('replaced', {}), () => {})
       endStreamSafely(prev, false)
     }
 
