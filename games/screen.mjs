@@ -234,6 +234,7 @@ export function createTvScreenController({
 
   function handleRoomClosed(reason) {
     if (destroyed) return
+    sync()
     if (FINISH_REASONS.has(reason) && attempt && attempt.matched && !attempt.finishSent) {
       attempt.finishing = true
       attempt.finishSent = true

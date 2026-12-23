@@ -235,6 +235,9 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
       time += ms
       controller.tick()
     },
+    advanceClockOnly(ms) {
+      time += ms
+    },
   }
 }
 
@@ -656,6 +659,45 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     h.hub.closeRoom('unexpected-close')
     assert.equal(h.hub.getRoom(), null)
     assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
+  }
+
+  // F. Phone request noticing 15-min idle after >= 9 s of TV silence must NOT send `finish`;
+  //    phone request noticing 15-min idle at 8.9 s of TV silence DOES send `finish`.
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    let ch = sess.challenge
+    for (let elapsed = 0; elapsed < ROOM_IDLE_MS - 5_000; elapsed += 5_000) {
+      h.advance(5_000)
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+      assert.equal(r.status, 200)
+      ch = r.data.challenge
+    }
+    // Advance clock 9.5 s without running screen.tick(): both 15-min room idle and 9 s TV silence are due.
+    h.advanceClockOnly(SILENCE_LIMIT_MS + 500)
+    // A phone request on port 8756 notices the room's idle timeout first.
+    const view = h.hub.sessionView(hashToken('phone-noticing-idle'))
+    assert.deepEqual(view, { open: false })
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(h.controller.getAttempt(), null)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0, 'must not send finish after 9 s TV silence')
+  }
+  {
+    const h = makeHarness()
+    const sess = await h.openAndActivate()
+    let ch = sess.challenge
+    for (let elapsed = 0; elapsed < ROOM_IDLE_MS - 5_000; elapsed += 5_000) {
+      h.advance(5_000)
+      const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
+      assert.equal(r.status, 200)
+      ch = r.data.challenge
+    }
+    // Advance clock 8.9 s (room idle IS due at +5 s, TV silence is only 8.9 s < 9 s) without running screen.tick().
+    h.advanceClockOnly(SILENCE_LIMIT_MS - 100)
+    const view = h.hub.sessionView(hashToken('phone-noticing-idle-live'))
+    assert.deepEqual(view, { open: false })
+    assert.equal(h.hub.getRoom(), null)
+    assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1, 'should send finish when TV is still live at 8.9 s')
   }
 })
 
