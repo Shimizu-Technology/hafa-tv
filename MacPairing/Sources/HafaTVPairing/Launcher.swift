@@ -119,3 +119,49 @@ protocol LaunchTransport: VizioTransport {
 protocol LauncherChannel: PairingChannel {
     func openLauncher(_ launcher: FixedLauncher, boundTo: Target, window: LaunchWindow) async -> LauncherDispatch
 }
+
+/// Probe-only fixed web launch target on this unmerged branch.
+/// Allows only the configured local Jellyfin address or the configured probe HTTPS page.
+package struct ProbeWebTarget: Equatable, Sendable, PrivateValue {
+    package let message: String
+
+    package static func jellyfin(localAddress: String) throws -> Self {
+        guard Self.isPrivateIPv4(localAddress) else { throw PairingFailure.unavailable }
+        return Self(message: "http://\(localAddress):8753/web/index.html")
+    }
+
+    package static func testPage(host: String, port: Int) throws -> Self {
+        let validated = try FixedLauncher(host: host)
+        guard (1024...65535).contains(port), !(8753...8756).contains(port) else {
+            throw PairingFailure.unavailable
+        }
+        return Self(message: "https://\(validated.host):\(port)/")
+    }
+
+    private init(message: String) { self.message = message }
+
+    private static func isPrivateIPv4(_ value: String) -> Bool {
+        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var bytes: [Int] = []
+        for part in parts {
+            guard let n = Int(part), (0...255).contains(n), String(n) == part else { return false }
+            bytes.append(n)
+        }
+        return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) ||
+            (bytes[0] == 192 && bytes[1] == 168)
+    }
+
+    private struct Body: Codable {
+        struct Value: Codable { let APP_ID: String; let NAME_SPACE: Int; let MESSAGE: String }
+        let VALUE: Value
+    }
+
+    package func body() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(Body(VALUE: .init(APP_ID: FixedLauncher.appID,
+                                                    NAME_SPACE: FixedLauncher.namespace,
+                                                    MESSAGE: message)))
+    }
+}

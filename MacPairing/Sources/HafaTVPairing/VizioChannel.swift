@@ -261,6 +261,23 @@ actor VizioChannel: LauncherChannel, NativeAppChannel {
         return await dispatch(body, token: token, window: window)
     }
 
+    func openProbeWebTarget(_ targetURL: ProbeWebTarget, boundTo target: Target,
+                            window: LaunchWindow) async -> LauncherDispatch {
+        let token: PairingToken
+        let body: Data
+        do {
+            try check()
+            guard case .authorized(let observed, let issued, _) = state else { return .notSent(.unconfirmed) }
+            try check(observed, target)
+            token = issued
+            body = try targetURL.body()
+        } catch {
+            if error as? PairingFailure == .reconfirmDevice { state = .spent }
+            return .notSent(error as? PairingFailure ?? .unavailable)
+        }
+        return await dispatch(body, token: token, window: window)
+    }
+
     private func dispatch(_ body: Data, token: PairingToken, window: LaunchWindow) async -> LauncherDispatch {
         guard let transport = transport as? any LaunchTransport else { return .notSent(.unavailable) }
         exchanging = true

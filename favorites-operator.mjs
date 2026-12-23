@@ -8,6 +8,7 @@
 // stay in the Mac. This child reads the current app only through the bridge and never
 // accepts a destination from the page.
 import { createServer } from 'node:https'
+import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { createDuplexPipe } from './duplex-pipe.mjs'
 import { bounded, jellyfinSettings } from './jellyfin-operator.mjs'
@@ -64,7 +65,32 @@ export function favoritesOperator({ env, input, output, unattended = false,
   handshakeTimeoutMs = 5000, readTLS }) {
   const startup = new AbortController()
   const duplex = createDuplexPipe({ input, output })
-  const operatorIn = duplex.operator.input, operatorOut = duplex.operator.output
+  const rawOperatorIn = duplex.operator.input, operatorOut = duplex.operator.output
+  let armProbeHandoff = null
+  const hasProbeUrl = unattended && typeof env.PROBE_URL === 'string' && env.PROBE_URL.length > 0
+  let operatorIn = rawOperatorIn
+  if (hasProbeUrl) {
+    operatorIn = new PassThrough()
+    let probeBuf = Buffer.alloc(0)
+    rawOperatorIn.on('data', chunk => {
+      probeBuf = Buffer.concat([probeBuf, chunk])
+      let nl
+      while ((nl = probeBuf.indexOf(0x0a)) !== -1) {
+        const line = probeBuf.subarray(0, nl).toString('latin1')
+        probeBuf = probeBuf.subarray(nl + 1)
+        if (line === '{"probe":"handoff"}') {
+          armProbeHandoff?.()
+        } else {
+          operatorIn.write(line + '\n')
+        }
+      }
+    })
+    rawOperatorIn.once('end', () => {
+      if (probeBuf.length > 0) operatorIn.write(probeBuf)
+      operatorIn.end()
+    })
+    rawOperatorIn.once('error', err => operatorIn.destroy(err))
+  }
   let session = null, bridge = null, bridgeFailed = false, code = 0, early = '', listenerFailed = false, quitting = false, finish
   const done = new Promise(resolve => { finish = resolve })
 
@@ -209,8 +235,39 @@ export function favoritesOperator({ env, input, output, unattended = false,
       if (unattended) loadIcons(env.ICONS).then(loaded => {
         for (const [name, data] of loaded) icons.set(name, data)
       }).catch(quiet)
+      let probeUrl = null
+      let probeHandoff = null
+      if (hasProbeUrl) {
+        let parsed
+        try { parsed = new URL(env.PROBE_URL) } catch { return failed(await close(trial)) }
+        const probePort = Number(parsed.port)
+        const expectedHost = host.replace(/:8754$/, '')
+        if (parsed.protocol !== 'https:' || parsed.hostname !== expectedHost || parsed.pathname !== '/' ||
+            parsed.search || parsed.hash || !Number.isInteger(probePort) || probePort < 1024 ||
+            probePort > 65535 || (probePort >= 8753 && probePort <= 8756)) {
+          return failed(await close(trial))
+        }
+        probeUrl = parsed.href
+        let armedUntil = 0
+        const clockFn = now ?? (() => performance.now())
+        armProbeHandoff = () => { armedUntil = clockFn() + 5000 }
+        probeHandoff = {
+          consume() {
+            if (armedUntil <= 0) return false
+            const ok = clockFn() < armedUntil
+            armedUntil = 0
+            return ok
+          },
+          onSent() {
+            if (operatorOut.writable && !operatorOut.destroyed) {
+              operatorOut.write(JSON.stringify({ notice: 'probeHandoffSent' }) + '\n')
+            }
+          }
+        }
+      }
       serve = gridHandler(host, tv, trial.page, quiet,
-        { jellyfinLocal: local, combinedTrial: true, photos, published, nowStatus, icons, clock: now })
+        { jellyfinLocal: local, combinedTrial: true, photos, published, nowStatus, icons, clock: now,
+          probeUrl, probeHandoff })
       server = createLauncher(tls, unattended ? async (req, res) => {
         await serve(req, res)
         // Publish signed focus and activation without waiting for the

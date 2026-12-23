@@ -47,16 +47,26 @@ struct PairingEndpoint: Sendable, PrivateValue {
     let selected: SelectedAddress
     let pin: Data
     let nativeApps: VerifiedNativeAppRegistry?
+    let probeTargets: Set<Data>
 
-    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil) throws {
+    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil,
+         probeTargets: Set<Data> = []) throws {
         guard pin.count == 32, nativeApps == nil || nativeApps?.target.leafSHA256 == pin else { throw PairingFailure.reconfirmDevice }
         selected = try SelectedAddress(address: address, port: port)
         self.pin = pin
         self.nativeApps = nativeApps
+        self.probeTargets = probeTargets
     }
 
     func withNativeApps(_ registry: VerifiedNativeAppRegistry) throws -> Self {
-        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry)
+        try Self(address: selected.address, port: selected.port, pin: pin,
+                 nativeApps: registry, probeTargets: probeTargets)
+    }
+
+    func withProbeTargets(_ targets: [ProbeWebTarget]) throws -> Self {
+        let bodies = Set(try targets.map { try $0.body() })
+        return try Self(address: selected.address, port: selected.port, pin: pin,
+                        nativeApps: nativeApps, probeTargets: bodies)
     }
 
     func accepts(host: String, port: Int, digest: Data) -> Bool {
@@ -77,7 +87,8 @@ struct PairingEndpoint: Sendable, PrivateValue {
             }
         case FixedLauncher.path:
             guard let body = input.body, input.token != nil,
-                  FixedLauncher.accepts(body) || (nativeApps?.acceptsLaunchBody(body) ?? false) else {
+                  FixedLauncher.accepts(body) || (nativeApps?.acceptsLaunchBody(body) ?? false) ||
+                    probeTargets.contains(body) else {
                 throw PairingFailure.unavailable
             }
         default:

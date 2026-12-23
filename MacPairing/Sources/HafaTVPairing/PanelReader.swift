@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 package enum PanelReading: Equatable, Sendable, PrivateValue {
@@ -6,6 +7,56 @@ package enum PanelReading: Equatable, Sendable, PrivateValue {
     /// after power-on reports a bundle descriptor). Only the slot is kept, so the
     /// watcher can recognize the recorded Home slot. It never authorizes a launch.
     case smartCastSlot(VizioAppIdentifier.Slot)
+}
+
+/// Detailed readback for the TV probe tool: preserves the raw input name, raw MESSAGE
+/// (even when non-URL), and exact SHA-256 fingerprints with and without MESSAGE.
+package struct DetailedPanelReading: Equatable, Sendable, PrivateValue {
+    package let panel: PanelReading
+    package let power: String
+    package let inputName: String?
+    package let appID: String?
+    package let namespace: Int?
+    package let rawMessage: String?
+    package let fingerprint: String
+    package let slotFingerprint: String
+
+    package var shortFingerprint: String { String(fingerprint.prefix(12)) }
+    package var slotShortFingerprint: String { String(slotFingerprint.prefix(12)) }
+
+    package init(panel: PanelReading, power: String, inputName: String?,
+                 appID: String?, namespace: Int?, rawMessage: String?,
+                 fingerprint: String, slotFingerprint: String) {
+        self.panel = panel
+        self.power = power
+        self.inputName = inputName
+        self.appID = appID
+        self.namespace = namespace
+        self.rawMessage = rawMessage
+        self.fingerprint = fingerprint
+        self.slotFingerprint = slotFingerprint
+    }
+
+    package static func fingerprintHash(power: String, inputName: String?,
+                                        value: Any?, includeMessage: Bool) -> String {
+        var envelope: [String: Any] = ["power": power]
+        envelope["input"] = inputName ?? NSNull()
+        if let dict = value as? [String: Any] {
+            if !includeMessage {
+                var stripped = dict
+                stripped.removeValue(forKey: "MESSAGE")
+                envelope["value"] = stripped
+            } else {
+                envelope["value"] = dict
+            }
+        } else if let value {
+            envelope["value"] = value
+        } else {
+            envelope["value"] = NSNull()
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])) ?? Data()
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// Read-only polling uses a separate pinned session. It cannot take the
@@ -99,21 +150,74 @@ package actor PanelReader {
         }
     }
 
-    static func smartCast(_ data: Data) -> Bool? {
+    static func inputName(_ data: Data) -> String? {
         guard let name = try? JSONDecoder().decode(Response<String>.self, from: data).value,
               !name.isEmpty else { return nil }
+        return name
+    }
+
+    static func smartCast(_ data: Data) -> Bool? {
+        guard let name = inputName(data) else { return nil }
         return ["SMARTCAST", "CAST"].contains(name.uppercased())
     }
 
     package func read() async throws -> PanelReading {
-        guard let on = Self.power(try await get(Self.powerPath)) else { return .unknown }
-        guard on else { return .off }
-        guard let smartCast = Self.smartCast(try await get(Self.inputPath)) else { return .unknown }
-        guard smartCast else { return .otherInput }
+        try await readDetailed().panel
+    }
+
+    package func readDetailed() async throws -> DetailedPanelReading {
+        guard let on = Self.power(try await get(Self.powerPath)) else {
+            let fp = DetailedPanelReading.fingerprintHash(power: "unknown", inputName: nil, value: nil, includeMessage: true)
+            return DetailedPanelReading(panel: .unknown, power: "unknown", inputName: nil,
+                                        appID: nil, namespace: nil, rawMessage: nil,
+                                        fingerprint: fp, slotFingerprint: fp)
+        }
+        guard on else {
+            let fp = DetailedPanelReading.fingerprintHash(power: "off", inputName: nil, value: nil, includeMessage: true)
+            return DetailedPanelReading(panel: .off, power: "off", inputName: nil,
+                                        appID: nil, namespace: nil, rawMessage: nil,
+                                        fingerprint: fp, slotFingerprint: fp)
+        }
+        let inputData = try await get(Self.inputPath)
+        guard let name = Self.inputName(inputData) else {
+            let fp = DetailedPanelReading.fingerprintHash(power: "on", inputName: nil, value: nil, includeMessage: true)
+            return DetailedPanelReading(panel: .unknown, power: "on", inputName: nil,
+                                        appID: nil, namespace: nil, rawMessage: nil,
+                                        fingerprint: fp, slotFingerprint: fp)
+        }
+        guard ["SMARTCAST", "CAST"].contains(name.uppercased()) else {
+            let fp = DetailedPanelReading.fingerprintHash(power: "on", inputName: name, value: nil, includeMessage: true)
+            return DetailedPanelReading(panel: .otherInput, power: "on", inputName: name,
+                                        appID: nil, namespace: nil, rawMessage: nil,
+                                        fingerprint: fp, slotFingerprint: fp)
+        }
         let data = try await get(NativeAppLaunch.currentAppPath)
-        let reading = NativeAppLaunch.decodeCurrentApp(data)
-        if reading == .unknown, let slot = Self.slot(data) { return .smartCastSlot(slot) }
-        return .smartCast(reading)
+        return Self.decodeDetailed(inputName: name, appData: data)
+    }
+
+    package static func decodeDetailed(inputName: String, appData: Data) -> DetailedPanelReading {
+        let reading = NativeAppLaunch.decodeCurrentApp(appData)
+        let panel: PanelReading
+        if reading == .unknown, let slot = Self.slot(appData) {
+            panel = .smartCastSlot(slot)
+        } else {
+            panel = .smartCast(reading)
+        }
+        let rawValue = ((try? JSONSerialization.jsonObject(with: appData) as? [String: Any])?["ITEM"] as? [String: Any])?["VALUE"]
+        let dict = rawValue as? [String: Any]
+        let appID = dict?["APP_ID"] as? String
+        let namespace = dict?["NAME_SPACE"] as? Int
+        let rawMessage: String?
+        if let msg = dict?["MESSAGE"] as? String, !msg.isEmpty {
+            rawMessage = msg
+        } else {
+            rawMessage = nil
+        }
+        let fullFP = DetailedPanelReading.fingerprintHash(power: "on", inputName: inputName, value: rawValue, includeMessage: true)
+        let slotFP = DetailedPanelReading.fingerprintHash(power: "on", inputName: inputName, value: rawValue, includeMessage: false)
+        return DetailedPanelReading(panel: panel, power: "on", inputName: inputName,
+                                    appID: appID, namespace: namespace, rawMessage: rawMessage,
+                                    fingerprint: fullFP, slotFingerprint: slotFP)
     }
 
     /// APP_ID and NAME_SPACE of a SUCCESS `/app/current` reply, ignoring MESSAGE.

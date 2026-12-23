@@ -3,13 +3,37 @@ import HafaTVPairing
 import HafaTVOperator
 
 enum HomeError: Error {
-    case usage, config, recordHome, apps, offline, child, journalBlocked
+    case usage, config, recordHome, apps, offline, child, journalBlocked, serviceRunning, tvOff, unfinishedAction
 }
 
 enum Command: Equatable {
     case pair(String?), record(NativeApp), recordHome, run, status, pause(Int), resume, validate
+    case probe(outDir: String?, rehearse: Bool)
 
     init(_ args: [String]) throws {
+        if args.first == "probe" {
+            var rest = Array(args.dropFirst())
+            var outDir: String?
+            var rehearse = false
+            while !rest.isEmpty {
+                let flag = rest.removeFirst()
+                switch flag {
+                case "--rehearse":
+                    guard !rehearse else { throw HomeError.usage }
+                    rehearse = true
+                case "--out":
+                    guard outDir == nil, !rest.isEmpty else { throw HomeError.usage }
+                    let value = rest.removeFirst()
+                    guard value.hasPrefix("/"), !value.utf8.contains(0) else { throw HomeError.usage }
+                    outDir = value
+                default:
+                    throw HomeError.usage
+                }
+            }
+            guard rehearse || outDir != nil else { throw HomeError.usage }
+            self = .probe(outDir: outDir, rehearse: rehearse)
+            return
+        }
         switch args {
         case ["run"]: self = .run
         case ["status"]: self = .status

@@ -31,7 +31,8 @@ export function gridHandler(host, tv, page, report, {
   jellyfinLocal, combinedTrial = false, nativeTrial = false,
   photos, published, nowStatus, icons, clock, wallClock,
   manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
-  schedule = setTimeout, cancel = clearTimeout
+  schedule = setTimeout, cancel = clearTimeout,
+  probeUrl = null, probeHandoff = null
 } = {}) {
   if (typeof combinedTrial !== 'boolean' || (combinedTrial && !jellyfinLocal)) {
     throw Error('Combined grid requires a local frontend')
@@ -53,11 +54,18 @@ export function gridHandler(host, tv, page, report, {
   if (published) {
     grid.set('/', grid.get('/').replace('<main id="proof-trial"', '<main id="proof-trial" data-published-photos="true"'))
   }
+  if (probeUrl) {
+    if (typeof probeUrl !== 'string' || !/^https:\/\/[a-z][a-z0-9.-]*:\d+\/$/.test(probeUrl)) {
+      throw Error('Expected a valid probe HTTPS URL')
+    }
+    grid.set('/', grid.get('/').replace('<main id="proof-trial"', `<main id="proof-trial" data-probe-url="${probeUrl}"`))
+  }
   grid.set('/', grid.get('/').replace('Navigation test only. Use the arrows to move and OK to check a tile.',
     'Checking the TV connection…'))
   grid.set('/proof.cjs', asset('grid.cjs'))
   return serveProof(host, tv, page, report, grid, photos, clock, icons, {
-    published, nowStatus, wallClock, manifestTimeoutMs, photoTimeoutMs, schedule, cancel
+    published, nowStatus, wallClock, manifestTimeoutMs, photoTimeoutMs, schedule, cancel,
+    probeUrl, probeHandoff
   })
 }
 
@@ -121,7 +129,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   {
     published, nowStatus, wallClock = () => Date.now(),
     manifestTimeoutMs = MANIFEST_READ_TIMEOUT, photoTimeoutMs = PHOTO_READ_TIMEOUT,
-    schedule = setTimeout, cancel = clearTimeout
+    schedule = setTimeout, cancel = clearTimeout,
+    probeUrl = null, probeHandoff = null
   } = {}) {
   const pictures = published ? new Map() : (photos?.assets ?? new Map())
   const limitManifest = published ? createReadLimiter(manifestTimeoutMs, schedule, cancel) : null
@@ -298,6 +307,15 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       // Only an active reply to a signed heartbeat grants or renews photos, so the session has
       // been matched. A heartbeat that finishes after a choice or session change cannot reopen access.
       const liveNow = holder()
+      if (probeUrl && probeHandoff && heartbeat && epoch === photoEpoch && result?.state === 'active' &&
+          liveNow !== null && (beforeSession === null || liveNow === beforeSession) && probeHandoff.consume()) {
+        if (ownedGrant) retireGrant(ownedGrant, true)
+        else if (grant) retireGrant(grant, true)
+        if (!writable()) return
+        res.end(JSON.stringify({ state: 'probeHandoff', destination: probeUrl }))
+        probeHandoff.onSent?.()
+        return
+      }
       const session = heartbeat && epoch === photoEpoch && result?.state === 'active' &&
         liveNow !== null && (beforeSession === null || liveNow === beforeSession) ? liveNow : null
       if (session !== null && published) {

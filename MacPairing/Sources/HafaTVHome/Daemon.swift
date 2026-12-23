@@ -35,6 +35,7 @@ struct Report: Codable, Equatable {
 final class HostFeed {
     private(set) var event: HostEvent?
     private(set) var escape: Int?
+    private(set) var probeHandoffSent = false
     private(set) var failed = false
     private var revision = 0
     private var sleeper: Task<Void, Never>?
@@ -53,12 +54,15 @@ final class HostFeed {
         Data("{\"revision\":\(revision),\"state\":\"vizioHome\"}".utf8)
     }
 
+    func resetProbeHandoffNotice() { probeHandoffSent = false }
+
     func consume(_ output: HostOutput) {
         let previous = revision
         defer { if failed || revision != previous { sleeper?.cancel() } }
         guard !failed, case .line(let data) = output else { failed = true; return }
         if data == Data(#"{"notice":"tlsReloaded"}"#.utf8) { log("Launcher certificate reloaded."); return }
         if data == Data(#"{"notice":"tlsRetained"}"#.utf8) { log("Certificate reload failed. Previous context retained."); return }
+        if data == Data(#"{"notice":"probeHandoffSent"}"#.utf8) { probeHandoffSent = true; sleeper?.cancel(); return }
         if let escape, data == Self.escapeLine(escape) { return }
         if let next = try? HostEvent(line: data) {
             if next == event { return }

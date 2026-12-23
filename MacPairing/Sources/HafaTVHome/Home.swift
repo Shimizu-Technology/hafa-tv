@@ -15,12 +15,15 @@ private func redirectLog(_ state: String) throws {
 func diagnostic(_ error: Error) -> String {
     switch error {
     case HomeError.usage:
-        "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate"
+        "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate | probe [--rehearse] [--out /path]"
     case HomeError.apps: "Check Apps.json, TV binding and firmware."
     case HomeError.recordHome: "Need a distinct recorded Vizio Home app on SmartCast."
     case HomeError.journalBlocked: "Journal belongs to another TV or is unreadable. Stop the daemon and review the private recovery journal."
     case HomeError.child: "Host unavailable. Check TLS, Jellyfin review, connectivity and journal."
     case HomeError.offline, PairingFailure.unavailable: "TV unavailable."
+    case HomeError.serviceRunning: "Normal TV service is still running. Unload it before running the probe."
+    case HomeError.tvOff: "TV is off or on another input. Turn it on and switch to SmartCast before starting the probe."
+    case HomeError.unfinishedAction: "Another action is unfinished in the recovery journal. Resolve it before running the probe."
     case PairingFailure.busy: "Another operation owns this state."
     case PairingFailure.forgetRequired, PairingFailure.pairingRejected: "re-pair needed"
     default: "Check configuration, file permissions and pairing."
@@ -42,6 +45,21 @@ struct Home {
                 args.removeFirst(2)
             }
             let command = try Command(args)
+            if case .probe(let outDir, true) = command {
+                let task = Task {
+                    try await ProbeCLI.runRehearsal(outDir: outDir, executableDir: root)
+                }
+                let sources = [SIGTERM, SIGINT].map { number in
+                    signal(number, SIG_IGN)
+                    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+                    source.setEventHandler { task.cancel() }
+                    source.resume()
+                    return source
+                }
+                defer { for source in sources { source.cancel() } }
+                try await task.value
+                return
+            }
             let settings: Settings
             do { settings = try Settings.load(file: path) }
             catch {
@@ -81,6 +99,20 @@ struct Home {
                     do { try await tv.record(command, state: config.state, apps: config.apps) }
                     catch { await tv.close(); throw error }
                     await tv.close()
+                case .probe(let outDir, false):
+                    guard let outDir else { throw HomeError.usage }
+                    let task = Task {
+                        try await ProbeCLI.runLive(config: config, outDir: outDir)
+                    }
+                    let sources = [SIGTERM, SIGINT].map { number in
+                        signal(number, SIG_IGN)
+                        let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+                        source.setEventHandler { task.cancel() }
+                        source.resume()
+                        return source
+                    }
+                    defer { for source in sources { source.cancel() } }
+                    try await task.value
                 default: throw HomeError.usage
                 }
             }
