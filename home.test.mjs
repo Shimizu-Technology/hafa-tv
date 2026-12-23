@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import move from './home.cjs'
 import { screen } from './screen.mjs'
@@ -135,4 +139,218 @@ test('only explicit trial host enables shortcut and a request cannot select anot
   const ui=render()
   ui.tiles[0].onclick()
   assert.deepEqual(ui.visits,[])
+})
+
+function findBrowser() {
+  const direct = [
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium'
+  ].filter(Boolean)
+  for (const p of direct) if (existsSync(p)) return p
+  for (const cache of [join(homedir(), 'Library', 'Caches', 'ms-playwright'), join(homedir(), '.cache', 'ms-playwright')]) {
+    if (!existsSync(cache)) continue
+    for (const dir of readdirSync(cache).sort().reverse()) {
+      for (const rel of [
+        ['chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+        ['chrome-mac', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+        ['chrome-linux', 'chrome'],
+        ['chrome-headless-shell-mac-arm64', 'chrome-headless-shell'],
+        ['chrome-headless-shell-linux64', 'chrome-headless-shell']
+      ]) {
+        const p = join(cache, dir, ...rel)
+        if (existsSync(p)) return p
+      }
+    }
+  }
+  return null
+}
+
+function rectsOverlap(a, b) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+test('browser layout keeps home message clear of header, clock, tiles, caption and reserved Games area without clipping', async t => {
+  const browser = findBrowser()
+  assert.ok(browser, 'Chromium executable must be available for layout test')
+
+  const server = createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(html)
+    } else if (req.url === '/home.cjs') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+      res.end(js)
+    } else {
+      res.writeHead(404)
+      res.end()
+    }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+  const url = `http://127.0.0.1:${port}/`
+  const profile = mkdtempSync(join(tmpdir(), 'hafa-layout-'))
+  const headlessArgs = browser.includes('chrome-headless-shell') ? [] : ['--headless=new']
+  const proc = spawn(browser, [
+    ...headlessArgs, '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+
+  let ws = null
+  t.after(async () => {
+    try { ws?.close() } catch {}
+    if (proc.exitCode === null) {
+      const exited = new Promise(resolve => proc.once('exit', resolve))
+      proc.kill('SIGTERM')
+      const killed = setTimeout(() => { if (proc.exitCode === null) proc.kill('SIGKILL') }, 1000)
+      await exited
+      clearTimeout(killed)
+    }
+    server.close()
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch {}
+  })
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let stderr = ''
+    const timer = setTimeout(() => reject(new Error('Chromium startup timed out: ' + stderr)), 15000)
+    proc.stderr.on('data', chunk => {
+      stderr += chunk.toString()
+      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/)
+      if (m) { clearTimeout(timer); resolve(m[1]) }
+    })
+    proc.once('exit', code => { clearTimeout(timer); reject(new Error(`Chromium exited ${code}: ${stderr}`)) })
+  })
+  const targets = await (await fetch(wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*/, '/json/list'))).json()
+  const target = targets.find(entry => entry.type === 'page')
+  assert.ok(target?.webSocketDebuggerUrl, 'expected page debugging target')
+  ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
+
+  let nextId = 0
+  const pending = new Map()
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data)
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    }
+  }
+  const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++nextId
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  const evalPage = async expression => {
+    const r = await cdp('Runtime.evaluate', { expression, returnByValue: true })
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text || 'Page evaluation failed')
+    return r.result.value
+  }
+
+  await cdp('Page.enable')
+  await cdp('Runtime.enable')
+
+  const viewports = [[1920, 1080], [1280, 720], [1024, 768]]
+  const samples = [
+    ['short', 'Dinner at 6'],
+    ['120W', 'W'.repeat(120)],
+    ['120emoji', '😀'.repeat(120)],
+    ['unbroken', 'supercalifragilisticexpialidocious'.repeat(4).slice(0, 120)],
+    ['accents', "å ñ '"]
+  ]
+
+  for (const [width, height] of viewports) {
+    await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+    const loaded = new Promise(resolve => {
+      const prev = ws.onmessage
+      ws.onmessage = ev => {
+        prev(ev)
+        const m = JSON.parse(ev.data)
+        if (m.method === 'Page.loadEventFired') { ws.onmessage = prev; resolve() }
+      }
+    })
+    await cdp('Page.navigate', { url })
+    await loaded
+
+    // Empty message is hidden.
+    const emptyState = await evalPage(`(() => {
+      const m = document.getElementById('message');
+      const r = m.getBoundingClientRect();
+      return { display: getComputedStyle(m).display, w: r.width, h: r.height };
+    })()`)
+    assert.equal(emptyState.display, 'none', `${width}x${height}: empty message hidden`)
+
+    for (const [label, text] of samples) {
+      const m = await evalPage(`(() => {
+        document.getElementById('check').textContent = 'Shared TV · Sign out after watching';
+        document.getElementById('focused').textContent = 'Jellyfin';
+        document.getElementById('status').textContent = 'OK to open';
+        const el = document.getElementById('message');
+        el.textContent = ${JSON.stringify(text)};
+        const rect = node => {
+          const r = node.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const tr = range.getBoundingClientRect();
+        return {
+          msg: rect(el),
+          textRange: { left: tr.left, top: tr.top, right: tr.right, bottom: tr.bottom },
+          scrollW: el.scrollWidth, clientW: el.clientWidth,
+          scrollH: el.scrollHeight, clientH: el.clientHeight,
+          children: el.children.length,
+          header: rect(document.querySelector('header')),
+          clock: rect(document.querySelector('.clock')),
+          nav: rect(document.querySelector('nav')),
+          caption: rect(document.querySelector('.caption'))
+        };
+      })()`)
+
+      const tag = `${width}x${height} [${label}]`
+      assert.ok(m.msg.width > 0 && m.msg.height > 0, `${tag}: message is visible`)
+      assert.equal(m.children, 0, `${tag}: textContent creates no child elements`)
+      assert.ok(m.msg.left >= 0 && m.msg.top >= 0 && m.msg.right <= width && m.msg.bottom <= height,
+        `${tag}: message stays inside viewport`)
+      assert.ok(m.scrollW <= m.clientW + 1, `${tag}: no horizontal overflow (${m.scrollW} <= ${m.clientW})`)
+      assert.ok(m.scrollH <= m.clientH + 1, `${tag}: no vertical overflow (${m.scrollH} <= ${m.clientH})`)
+      assert.ok(m.textRange.left >= m.msg.left - 1 && m.textRange.right <= m.msg.right + 1 &&
+        m.textRange.top >= m.msg.top - 1 && m.textRange.bottom <= m.msg.bottom + 1,
+        `${tag}: text is not clipped outside message panel`)
+
+      // Reserved rectangle for the future Games button: above the tiles at the right end of the clock line.
+      const gamesRect = {
+        left: Math.max(m.clock.right, width * 0.65),
+        right: width * 0.95,
+        top: m.clock.top,
+        bottom: m.nav.top
+      }
+      assert.equal(rectsOverlap(m.msg, m.header), false, `${tag}: message must not meet header`)
+      assert.equal(rectsOverlap(m.msg, m.clock), false, `${tag}: message must not meet clock`)
+      assert.equal(rectsOverlap(m.msg, m.nav), false, `${tag}: message must not meet tiles`)
+      assert.equal(rectsOverlap(m.msg, m.caption), false, `${tag}: message must not meet caption`)
+      assert.equal(rectsOverlap(m.msg, gamesRect), false, `${tag}: message must not meet future Games button area`)
+    }
+
+    // Markup is shown literally as text and .ended hides the message.
+    const endedCheck = await evalPage(`(() => {
+      const el = document.getElementById('message');
+      el.textContent = '<b>Hi</b><script>1</script>';
+      const kids = el.children.length;
+      const text = el.textContent;
+      document.body.className = 'ended';
+      const endedDisplay = getComputedStyle(el).display;
+      document.body.className = '';
+      el.textContent = '';
+      return { kids, text, endedDisplay };
+    })()`)
+    assert.equal(endedCheck.kids, 0, `${width}x${height}: markup creates no DOM nodes`)
+    assert.equal(endedCheck.text, '<b>Hi</b><script>1</script>')
+    assert.equal(endedCheck.endedDisplay, 'none', `${width}x${height}: .ended hides message`)
+  }
 })
