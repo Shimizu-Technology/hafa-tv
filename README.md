@@ -240,7 +240,9 @@ The mini runs `hafa-tv-home` as `agent` without a desktop session. It serves the
 same seven favorites, photos and Jellyfin Web client. Vizio still owns the Home
 button. **Home** leaves an app and returns to stock Home. After about two seconds
 on the recorded Home screen, the mini requests Hafa TV. **Back** on an active
-launcher requests Vizio Home and pauses takeover for 15 minutes. If the TV
+launcher requests Vizio Home and pauses takeover while the viewer stays there,
+for at most 3 minutes. Leaving Vizio Home (an app, another input or power off)
+ends that pause, so the next Home brings Hafa TV back. If the TV
 doesn't deliver Back or ignores the request, use `pause` and press Home.
 
 ### Prepare the mini

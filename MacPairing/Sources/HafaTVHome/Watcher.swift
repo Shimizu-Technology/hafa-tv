@@ -111,3 +111,26 @@ private func isHome(_ slot: VizioAppIdentifier.Slot, _ home: VizioAppIdentifier?
     guard let home else { return false }
     return slot == home.slot
 }
+
+/// The Back escape pauses takeover only while the viewer stays on Vizio Home.
+/// Once Home has been seen, leaving it (an app, another input, the launcher,
+/// or power off) ends the pause, so the next return to Home brings Hafa TV
+/// back. A manual `pause` from the command line is never cut short.
+struct EscapePause {
+    static let minutes = 3
+    private enum Phase { case idle, requested, onHome }
+    private var phase = Phase.idle
+
+    mutating func requested() { phase = .requested }
+    mutating func clear() { phase = .idle }
+
+    mutating func shouldResume(after screen: Screen) -> Bool {
+        switch (phase, screen) {
+        case (.idle, _): return false
+        case (_, .home), (_, .bootHome): phase = .onHome; return false
+        case (_, .unknown), (_, .unreachable): return false
+        case (.requested, _): return false // Home not shown yet
+        case (.onHome, _): phase = .idle; return true
+        }
+    }
+}

@@ -175,3 +175,28 @@ import HafaTVOperator
     // After the daemon reopens recorded Home, the wake edge still skips dwell.
     #expect(watcher.shouldLaunch(.home, at: 42, paused: false) == true)
 }
+
+@Test func backEscapeEndsWhenTheViewerLeavesVizioHome() {
+    var escape = EscapePause()
+    func step(_ screen: Screen) -> Bool { escape.shouldResume(after: screen) }
+    var r = step(.native); #expect(!r) // manual pause is never cut short
+    escape.requested()
+    r = step(.launcher); #expect(!r) // still leaving the launcher
+    for screen in [Screen.home, .unknown, .unreachable, .bootHome] {
+        r = step(screen); #expect(!r)
+    }
+    r = step(.native); #expect(r)
+    r = step(.home); #expect(!r) // only once
+    r = step(.native); #expect(!r)
+    for left in [Screen.otherInput, .off, .jellyfin, .launcher, .web] {
+        var e = EscapePause()
+        e.requested()
+        _ = e.shouldResume(after: .home)
+        let resumed = e.shouldResume(after: left)
+        #expect(resumed)
+    }
+    escape.requested()
+    escape.clear()
+    _ = step(.home)
+    r = step(.native); #expect(!r)
+}

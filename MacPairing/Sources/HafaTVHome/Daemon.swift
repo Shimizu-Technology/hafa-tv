@@ -164,6 +164,7 @@ final class Daemon {
         let startup = now
         var checkEscape: TimeInterval?
         var nextNormalize: TimeInterval = 0
+        var escape = EscapePause()
         func send(_ action: OperatorAction, _ revision: Int) throws {
             guard child.send(action.line(revision: revision)) else { throw HomeError.child }
         }
@@ -172,8 +173,9 @@ final class Daemon {
             guard !feed.failed, await tv.coordinator.isConnected else { throw HomeError.child }
             if let revision = feed.escape, handled != revision {
                 handled = revision
-                try config.pause(15)
-                log("Vizio Home requested. Takeover paused for 15 minutes.")
+                try config.pause(EscapePause.minutes)
+                escape.requested()
+                log("Vizio Home requested. Takeover paused until the TV leaves Vizio Home (at most \(EscapePause.minutes) minutes).")
                 let screen = try await read(tv)
                 if screen == .launcher || screen == .web {
                     let result = await tv.coordinator.openRecordedHome(on: tv.target, window: .init(deadline: .now + .seconds(4)))
@@ -224,7 +226,13 @@ final class Daemon {
                 let event = feed.event
                 let pollStart = now
                 let screen = try await read(tv)
-                let paused = try config.paused()
+                var paused = try config.paused()
+                if !paused { escape.clear() }
+                if paused, escape.shouldResume(after: screen) {
+                    try config.state.remove("Pause.json")
+                    paused = false
+                    log("Left Vizio Home. Takeover resumed.")
+                }
                 try publish(screen, paused ? .paused : .watching, listening: true)
                 lastMessage = ""
                 let onHome = screen == .home || screen == .bootHome
