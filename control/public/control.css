@@ -56,7 +56,7 @@ label { gap: 6px; font-weight: 600; }
 }
 button, input, select, textarea { font: inherit; min-height: 46px; border-radius: 9px; border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
 input, select, textarea { width: 100%; padding: 10px 12px; min-width: 0; }
-textarea { resize: vertical; line-height: 1.45; }
+textarea { resize: vertical; line-height: 1.45; font-weight: 400; }
 select { appearance: none; padding-right: 36px; background: var(--surface); }
 .access-field { position: relative; }
 .access-field::after { content: ''; position: absolute; right: 16px; bottom: 20px; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
@@ -185,3 +185,4 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
   min-height: 44px; padding: 0; border: none; background: transparent; accent-color: var(--accent);
   cursor: pointer; touch-action: manipulation;
 }
+.tv-save-unchanged:disabled { cursor: default; opacity: .45; }

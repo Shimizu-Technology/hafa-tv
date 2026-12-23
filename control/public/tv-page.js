@@ -395,6 +395,7 @@ export function tvScreen({
       control.setAttribute('aria-pressed', String(preset === chosen))
     }
     speedSave.disabled = view.busySpeed || chosen === view.data.seconds
+    speedSave.classList.toggle('tv-save-unchanged', !view.busySpeed && chosen === view.data.seconds)
   }
 
   function renderNotices() {
@@ -433,13 +434,13 @@ export function tvScreen({
       view.pendingPublish = null
       if (done === 'clear') {
         setInline(messageStatus, 'Cleared.')
-        notify('Cleared.')
+        notify('Cleared.', true)
       } else if (done === 'post') {
         setInline(messageStatus, 'Message is on the TV.')
-        notify('Message is on the TV.')
+        notify('Message is on the TV.', true)
       } else if (done === 'speed') {
         setInline(speedStatus, 'Slideshow speed saved.')
-        notify('Slideshow speed saved.')
+        notify('Slideshow speed saved.', true)
       }
     } else if (fromPoll && data.published && !view.pendingPublish && view.data?.published) {
       // Clear stale "Still trying" notice naturally via renderNotices.
@@ -484,7 +485,7 @@ export function tvScreen({
       } else {
         view.pendingPublish = null
         setInline(messageStatus, 'Message posted to the TV.')
-        notify('Message posted to the TV.')
+        notify('Message posted to the TV.', true)
       }
       applySettings(result)
     } catch (error) {
@@ -524,7 +525,7 @@ export function tvScreen({
       } else {
         view.pendingPublish = null
         setInline(messageStatus, 'Cleared.')
-        notify('Cleared.')
+        notify('Cleared.', true)
       }
       applySettings(result)
     } catch (error) {
@@ -569,7 +570,7 @@ export function tvScreen({
       } else {
         view.pendingPublish = null
         setInline(speedStatus, 'Slideshow speed saved.')
-        notify('Slideshow speed saved.')
+        notify('Slideshow speed saved.', true)
       }
       applySettings(result)
     } catch (error) {
