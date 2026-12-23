@@ -1333,6 +1333,8 @@ test('TV confirms a waiting save only for that save, and says when a message ran
   f.screen.button('15s').fire('click')
   f.screen.button('Save speed').fire('click')
   await setImmediate()
+  assert.equal(line(f, 'tv-current-label').textContent, 'Saved for the TV')
+  assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved\./)
   const until = f.getState().message.until
   f.setState({ message: { text: 'Theirs', until }, messageVersion: 3, published: true })
   f.screen.tick(1000)
@@ -1365,4 +1367,84 @@ test('TV drops the can’t-reach notice as soon as a save gets through', async (
   f.screen.main.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(offline.hidden, true)
+})
+
+test('TV shows a waiting clear truthfully after a reload', async () => {
+  const f = tvPage({ message: null, messageVersion: 2, published: false })
+  await setImmediate()
+  assert.equal(line(f, 'tv-current-label').textContent, 'Updating the TV')
+  assert.doesNotMatch(f.screen.main.textContent, /No message on the TV right now/)
+})
+
+test('TV drops “Cleared.” once someone else posts, and a message and its line once it ends', async () => {
+  const until = Date.parse('2026-12-23T05:00:00Z')
+  const f = tvPage({ message: { text: 'Dinner at 6', until } })
+  await setImmediate()
+  f.screen.button('Clear').fire('click')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Cleared\./)
+  f.setState({ message: { text: 'Theirs', until }, messageVersion: 3 })
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Theirs/)
+  assert.doesNotMatch(f.screen.main.textContent, /Cleared\./)
+
+  type(f, 'Mine')
+  f.screen.button('1 hour').fire('click')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Message is on the TV\./)
+  f.setGetError({ status: 503, error: 'try-again' }) // Even with no server to say so.
+  f.screen.advance(3_600_001)
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(line(f, 'tv-current-label').textContent, 'No message on the TV right now.')
+  assert.doesNotMatch(f.screen.main.textContent, /Mine|Message is on the TV\./)
+})
+
+test('TV recognizes its own post when only the reply was lost, and keeps the draft when the post was lost', async () => {
+  for (const next of ['poll', 'post again']) {
+    let lose = true
+    const f = tvPage({}, {
+      onPost(path, data, state) {
+        if (data.version !== state.messageVersion) return { status: 409, error: 'settings-changed', current: state }
+        if (!lose) return
+        lose = false
+        f.setState({ message: { text: 'Dinner at 6', until: state.serverTime + 3_600_000 }, messageVersion: 2 })
+        throw new TypeError('Load failed')
+      }
+    })
+    await setImmediate()
+    const textarea = type(f, '  Dinner   at 6 ')
+    f.screen.main.querySelector('form').fire('submit')
+    await setImmediate()
+    assert.match(f.screen.main.textContent, /may not have been saved/)
+    assert.equal(textarea.value, '  Dinner   at 6 ')
+    if (next === 'poll') f.screen.tick(3000)
+    else f.screen.main.querySelector('form').fire('submit')
+    await setImmediate()
+    assert.equal(textarea.value, '', next)
+    assert.match(f.screen.main.textContent, /Message is on the TV\./)
+    assert.doesNotMatch(f.screen.main.textContent, /Someone else|may not have been saved/)
+  }
+
+  const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
+  await setImmediate()
+  const textarea = type(f, 'Dinner at 6')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.setState({ message: { text: 'Theirs', until: f.getState().serverTime + 3_600_000 }, messageVersion: 2 })
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(textarea.value, 'Dinner at 6')
+  assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
+})
+
+test('TV sends one post however many times Post is tapped', async () => {
+  const f = tvPage({}, { onPost: () => new Promise(() => {}) })
+  await setImmediate()
+  type(f, 'Dinner at 6')
+  for (let i = 0; i < 3; i++) f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/settings/message').length, 1)
 })

@@ -25,14 +25,18 @@ const guamDay = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', weekday: 'short', month: 'short', day: 'numeric'
 })
 
-function countCharacters(raw) {
-  return [...raw
+// The same clean-up the server does before it saves a message.
+function cleanText(raw) {
+  return raw
     .replace(/[\r\n\u2028\u2029]+/g, ' ')
     .replace(/ +/g, ' ')
     .trim()
     .normalize('NFC')
-  ].length
 }
+
+const countCharacters = raw => [...cleanText(raw)].length
+
+const UNCONFIRMED = 'Couldn’t reach Hafa TV, so this may not have been saved. Check what’s shown here, then try again.'
 
 function previewExpiry(choice, time) {
   if (choice === '1h') return time + HOUR_MS
@@ -80,6 +84,7 @@ function speedLabel(seconds) {
 }
 
 function messageErrorText(error) {
+  if (error.status === undefined) return UNCONFIRMED
   return {
     'message-empty': 'Type a message before posting.',
     'message-too-long': 'Message is too long. Shorten it to 120 characters or fewer.',
@@ -93,6 +98,7 @@ function messageErrorText(error) {
 }
 
 function speedErrorText(error) {
+  if (error.status === undefined) return UNCONFIRMED
   return {
     'invalid-seconds': 'Choose a whole number between 5 and 60 seconds.',
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
@@ -128,6 +134,10 @@ export function tvScreen({
     // version the save returned. Someone else's later change is not this one.
     pendingMessage: null,
     pendingSpeed: null,
+    // A post whose reply was lost, and the version it made if it did get through.
+    lostPost: null,
+    foundVersion: null,
+    wasLive: false,
     expiry: initialExpiry,
     speedDraft: Number.isInteger(savedSpeedDraft) && savedSpeedDraft >= MIN_SECONDS && savedSpeedDraft <= MAX_SECONDS
       ? savedSpeedDraft : null,
@@ -352,6 +362,8 @@ export function tvScreen({
   function renderCurrent() {
     const now = serverNow()
     const live = activeMessage()
+    if (view.wasLive && !live) setInline(messageStatus, '')
+    view.wasLive = !!live
     const pending = view.data?.published === false
     if (live) {
       currentWrap.classList.toggle('tv-empty', false)
@@ -363,9 +375,9 @@ export function tvScreen({
       clearButton.hidden = false
       clearButton.disabled = view.busyMessage
       replaceHint.hidden = false
-    } else if (pending && view.pendingMessage?.kind === 'clear') {
+    } else if (pending) {
       currentWrap.classList.toggle('tv-empty', true)
-      currentHeading.textContent = 'Clearing from the TV'
+      currentHeading.textContent = view.pendingMessage?.kind === 'clear' ? 'Clearing from the TV' : 'Updating the TV'
       currentText.textContent = ''
       currentText.hidden = true
       currentUntil.textContent = 'Waiting for the TV to receive the update.'
@@ -419,8 +431,41 @@ export function tvScreen({
     renderSpeed()
   }
 
+  // Lines about an earlier version would describe someone else's change.
+  function forgetOldLines(data) {
+    if (!view.data) return
+    if (view.data.messageVersion !== data.messageVersion || (view.wasLive && !data.message)) {
+      setInline(messageError, '')
+      setInline(messageStatus, '')
+      view.wasLive = false
+    }
+    if (view.data.secondsVersion !== data.secondsVersion) {
+      setInline(speedError, '')
+      setInline(speedStatus, '')
+    }
+  }
+
+  // The reply to a post can be lost after the server saved it.
+  function findLostPost(data) {
+    const sent = view.lostPost
+    if (!sent || data.messageVersion === sent.version) return
+    view.lostPost = null
+    if (data.messageVersion !== sent.version + 1 || data.message?.text !== cleanText(sent.raw)) return
+    view.foundVersion = data.messageVersion
+    view.pendingMessage = { kind: 'post', version: data.messageVersion }
+    clearSentDraft(sent.raw)
+  }
+
+  // Anything typed since it was sent is a new draft.
+  function clearSentDraft(raw) {
+    if (textarea.value !== raw) return
+    textarea.value = ''
+    saveDraft(draftTextKey, null)
+  }
+
   // Says a saved change is done only when the TV was given that exact change.
   function settlePending(data) {
+    findLostPost(data)
     const message = view.pendingMessage
     if (message && data.messageVersion !== message.version) {
       view.pendingMessage = null
@@ -447,6 +492,7 @@ export function tvScreen({
     if (viewer.role === 'owner' && typeof data.seconds !== 'number') {
       onRoleChange('member')
     }
+    forgetOldLines(data)
     view.data = data
     if (typeof data.serverTime === 'number') {
       view.serverTime = data.serverTime
@@ -487,27 +533,15 @@ export function tvScreen({
       textarea.focus()
       return
     }
+    const version = view.data.messageVersion
     view.busyMessage = true
     renderCurrent()
     try {
-      const result = await api('/api/settings/message', {
-        text: raw,
-        expiry: view.expiry,
-        version: view.data.messageVersion
-      })
+      const result = await api('/api/settings/message', { text: raw, expiry: view.expiry, version })
       if (!view.active) return
-      // Anything typed while this was sending is a new draft.
-      if (textarea.value === raw) {
-        textarea.value = ''
-        saveDraft(draftTextKey, null)
-      }
-      view.pendingMessage = null
-      if (result.published === false) {
-        view.pendingMessage = { kind: 'post', version: result.messageVersion }
-      } else {
-        setInline(messageStatus, 'Message posted to the TV.')
-        notify('Message posted to the TV.', true)
-      }
+      clearSentDraft(raw)
+      view.lostPost = null
+      view.pendingMessage = { kind: 'post', version: result.messageVersion }
       applySaved(result)
     } catch (error) {
       if (!view.active) return
@@ -517,10 +551,12 @@ export function tvScreen({
       }
       if (error.status === 409 && error.current) {
         applySaved(error.current)
+        if (view.foundVersion === error.current.messageVersion) return
         setInline(messageError, error.current.message
           ? 'Someone else updated the message. Review what’s on the TV now, then tap Post again to replace it.'
           : 'Someone else cleared the message. Tap Post again to send yours.')
       } else {
+        if (error.status === undefined) view.lostPost = { raw, version }
         setInline(messageError, messageErrorText(error))
       }
     } finally {
@@ -540,13 +576,7 @@ export function tvScreen({
         version: view.data.messageVersion
       })
       if (!view.active) return
-      view.pendingMessage = null
-      if (result.published === false) {
-        view.pendingMessage = { kind: 'clear', version: result.messageVersion }
-      } else {
-        setInline(messageStatus, 'Cleared.')
-        notify('Cleared.', true)
-      }
+      view.pendingMessage = { kind: 'clear', version: result.messageVersion }
       applySaved(result)
     } catch (error) {
       if (!view.active) return
@@ -582,13 +612,7 @@ export function tvScreen({
         version: view.data.secondsVersion
       })
       if (!view.active) return
-      view.pendingSpeed = null
-      if (result.published === false) {
-        view.pendingSpeed = { version: result.secondsVersion }
-      } else {
-        setInline(speedStatus, 'Slideshow speed saved.')
-        notify('Slideshow speed saved.', true)
-      }
+      view.pendingSpeed = { version: result.secondsVersion }
       applySaved(result)
     } catch (error) {
       if (!view.active) return
@@ -602,7 +626,7 @@ export function tvScreen({
         setInline(speedError, typeof currentSpeed !== 'number'
           ? 'Speed changed on another device.'
           : currentSpeed === chosen
-            ? 'Someone else already set the speed to ' + speedLabel(currentSpeed) + '.'
+            ? 'The speed is already ' + speedLabel(currentSpeed) + '.'
             : 'Someone else set the speed to ' + speedLabel(currentSpeed) + '. Tap Save speed to use ' + speedLabel(chosen) + ' instead.')
       } else {
         setInline(speedError, speedErrorText(error))

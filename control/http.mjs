@@ -19,7 +19,7 @@ const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'allowPendingPublish', 'param'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'param'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -97,9 +97,9 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/show': photoChange('show'),
   '/api/photos/:id/skip': photoChange('skip'),
   '/api/photos/:id/reconsider': photoChange('reconsider'),
-  '/api/photos/:id/hide': photoChange('hide'),
+  '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
-  '/api/photos/:id/delete': photoChange('delete'),
+  '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
   '/api/settings': read(photoReaders, ({ identity, store }) => store.readSettings(identity)),
   '/api/settings/speed': {
     ...write(owner, ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
@@ -144,7 +144,8 @@ function validateRoutes(routes) {
         ('visible' in route && typeof route.visible !== 'function') ||
         (route.public !== true && route.type !== json && !route.visible) ||
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
-        ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET'))) {
+        ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
+        ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET'))) {
       throw Error('invalid-route')
     }
     if ('public' in route
@@ -484,7 +485,8 @@ export function controlHTTP({
       if (req.method !== 'GET') {
         if (photoRoute || settingsWrite) {
           if (!response.socket) await once(response, 'socket', { signal: budget.signal })
-          photoReady()
+          // Taking a photo off the TV never waits for an earlier change to get there.
+          if (!route.allowWhileUpdating) photoReady()
         }
         const mutation = mutate(req, route, session, data, id, uploadSender)
         result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation

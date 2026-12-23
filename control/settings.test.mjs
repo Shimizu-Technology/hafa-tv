@@ -229,7 +229,7 @@ test('message validation refuses 121 characters, spaces-only, control chars, bad
   }
 
   // Control characters and text-direction overrides refused.
-  for (const bad of ['hi\u0000there', 'hi\tthere', 'hi\u001b[31m', 'hi\u007fthere', 'hi\u0085there', '\u202eabc', 'a\u2066b\u2069', 'a\u200fb']) {
+  for (const bad of ['hi\u0000there', 'hi\tthere', 'hi\u001b[31m', 'hi\u007fthere', 'hi\u0085there', '\u202eabc', 'a\u2066b\u2069', 'a\u200fb', '\u200b\u200d']) {
     const reply = await f.post('/api/settings/message', { text: bad, expiry: 'midnight', version: 1 }, member.browser)
     assert.deepEqual([reply.status, reply.data], [400, { error: 'invalid-message' }], JSON.stringify(bad))
   }
@@ -522,4 +522,69 @@ test('cross-site writes and bad origins are refused on settings routes', async t
   }
   assert.equal(published(config).seconds, 8)
   assert.equal(published(config).message, null)
+})
+
+test('a stuck update never stops a photo being hidden, and other changes wait until it clears', async t => {
+  const config = photoConfiguration()
+  const owner = actor()
+  const member = actor()
+  const [photo, kept] = await seed(config, { photos: 2, owner, member })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  // The manifest gets there, then the clean-up after it keeps failing.
+  let failing = true
+  overrideFileOperation(t, 'readdirSync', original => (path, ...rest) => {
+    if (failing && path === config.publishedDir) throw Object.assign(Error('test clean-up failure'), { code: 'EIO' })
+    return original(path, ...rest)
+  })
+  const posted = await f.post('/api/settings/message', { text: 'Dinner at 6', expiry: '4h', version: 1 }, member.browser)
+  assert.deepEqual([posted.status, posted.data.published], [200, false])
+  assert.equal(published(config).message.text, 'Dinner at 6')
+  assert.equal((await f.http('/api/settings', { cookie: owner.browser })).data.published, false)
+
+  const hide = f.post('/api/photos/' + photo.id + '/hide', { version: 1 }, owner.browser)
+  for (let i = 0; i < 40 && published(config).photos.length > 1; i++) await delay(25)
+  assert.deepEqual(published(config).photos, [kept.id])
+  assert.equal(published(config).message.text, 'Dinner at 6')
+
+  for (const [path, body] of [
+    ['/api/settings/speed', { seconds: 20, version: 1 }],
+    ['/api/settings/message', { text: 'Again', expiry: '4h', version: 2 }],
+    ['/api/settings/message/clear', { version: 2 }],
+    ['/api/photos/' + photo.id + '/restore', { version: 2 }]
+  ]) {
+    const reply = await f.post(path, body, owner.browser)
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'photo-checking' }], path)
+  }
+
+  failing = false
+  assert.equal((await hide).status, 200)
+  assert.deepEqual(published(config).photos, [kept.id])
+  assert.equal((await f.http('/api/settings', { cookie: owner.browser })).data.published, true)
+})
+
+test('Clear needs the current version, and versions must be whole numbers', async t => {
+  const config = photoConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  await f.post('/api/settings/message', { text: 'Dinner at 6', expiry: '4h', version: 1 }, owner.browser)
+  const stale = await f.post('/api/settings/message/clear', { version: 1 }, owner.browser)
+  assert.equal(stale.status, 409)
+  assert.equal(stale.data.current.message.text, 'Dinner at 6')
+  for (const version of ['2', 2.5, 0, null, undefined]) {
+    for (const [path, body] of [
+      ['/api/settings/speed', { seconds: 20 }],
+      ['/api/settings/message', { text: 'Again', expiry: '4h' }],
+      ['/api/settings/message/clear', {}]
+    ]) {
+      const reply = await f.post(path, { ...body, version }, owner.browser)
+      assert.deepEqual([reply.status, reply.data], [400, { error: 'invalid-version' }], path + ' ' + version)
+    }
+  }
+  assert.equal(published(config).message.text, 'Dinner at 6')
 })
