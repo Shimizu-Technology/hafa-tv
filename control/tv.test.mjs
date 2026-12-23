@@ -710,15 +710,24 @@ test('socket hanging at each step, tampered lines, and oversized lines return 50
   assert.equal((await f.post('/api/tv/open', { app: 'YouTube' }, owner.browser)).status, 503)
   assert.equal(sock.calls.filter(c => c.command === 'ask').length, droppedAskBefore + 1)
 
-  // Tampered lines: extra key, two lines, non-JSON, oversized > 4 KiB, wrong app in ticket.
+  // Tampered lines: extra key, two lines, non-JSON, oversized > 4 KiB (including valid JSON padded with spaces), wrong app in ticket.
   time += 70_000
+  const validAt4096 = '{"refused":"busy"}' + ' '.repeat(4096 - 19) + '\n'
+  assert.equal(Buffer.byteLength(validAt4096, 'utf8'), 4096)
+  sock.setHandler(() => validAt4096)
+  const atLimit = await f.post('/api/tv/open', { app: 'YouTube' }, owner.browser)
+  assert.deepEqual([atLimit.status, atLimit.data], [200, { refused: 'busy' }])
+
+  const validOver4096 = '{"refused":"busy"}' + ' '.repeat(4097 - 19) + '\n'
+  assert.equal(Buffer.byteLength(validOver4096, 'utf8'), 4097)
   const tamperedCases = [
     JSON.stringify({ ticket: { id: 'a'.repeat(32), what: 'YouTube', question: false, on: 'hafaTV', app: null, left: 10000 }, extra: 1 }) + '\n',
     JSON.stringify({ ticket: { id: 'a'.repeat(32), what: 'Netflix', question: false, on: 'hafaTV', app: null, left: 10000 } }) + '\n',
     JSON.stringify({ refused: 'busy' }) + '\n' + JSON.stringify({ refused: 'busy' }) + '\n',
     'not-json\n',
     '{"refused":"busy"}', // missing trailing newline
-    '{"refused":"' + 'x'.repeat(5000) + '"}\n'
+    '{"refused":"' + 'x'.repeat(5000) + '"}\n',
+    validOver4096
   ]
   for (const badLine of tamperedCases) {
     sock.setHandler(() => badLine)
@@ -815,15 +824,19 @@ test('tv.mjs reserves slots (2 asks max, 1 per device, 1 state, 1 action) and re
   })
 
   const ask1 = clientCap.ask('YouTube', 'd1').catch(e => e)
-  const ask2 = clientCap.ask('Netflix', 'd2').catch(e => e)
-  // Wait for both asks to reach the socket.
-  for (let i = 0; i < 40 && askSockets.length < 2; i++) await delay(5)
-  assert.equal(askSockets.length, 2)
+  // Wait for first ask to reach the socket (only 1 of 2 ask slots is used!).
+  for (let i = 0; i < 40 && askSockets.length < 1; i++) await delay(5)
+  assert.equal(askSockets.length, 1)
 
-  // Same device (d1) gets 503 slow-down immediately with 0 extra socket calls.
-  const sameDevice = await clientCap.ask('Hulu', 'd1').catch(e => e)
-  assert.equal(sameDevice.status, 503)
-  assert.equal(sameDevice.message, 'slow-down')
+  // Same device (d1) gets 503 slow-down even while the second ask slot is still free (0 extra socket calls)!
+  const sameDeviceOneSlot = await clientCap.ask('Hulu', 'd1').catch(e => e)
+  assert.equal(sameDeviceOneSlot.status, 503)
+  assert.equal(sameDeviceOneSlot.message, 'slow-down')
+  assert.equal(askSockets.length, 1)
+
+  // Second device (d2) DOES get the open second ask slot.
+  const ask2 = clientCap.ask('Netflix', 'd2').catch(e => e)
+  for (let i = 0; i < 40 && askSockets.length < 2; i++) await delay(5)
   assert.equal(askSockets.length, 2)
 
   // Third device (d3) gets 503 slow-down immediately with 0 extra socket calls.
