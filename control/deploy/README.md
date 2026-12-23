@@ -7,8 +7,9 @@
 - Host names, addresses and account IDs go in the private settings file, never in Git.
 - Run each step with `--dry-run` first. It prints every command that would change something and runs none. A few lines name a function in the script instead of a command.
 - Every step can be run again after a failure. It ends in the same place.
-- If a step fails after stopping the TV service, it prints the command that starts it again.
+- Before stopping the TV service, the installer prints the recovery commands (rerun the step, `rollback`, and the plain start command). If a step fails after stopping the TV service, it prints `rollback` and the start command again.
 - Nothing touches the TV service while someone may be watching. Turn the TV off or leave it on Hafa TV.
+- Nobody edits the old photo folder by hand between `stage` and the end of `switch`.
 
 ## Check by hand first
 
@@ -91,16 +92,25 @@ Prepare the new release, then run `update` from it. It installs the TV service f
 
 The old photo folder is always left empty. Anything found in it is set aside in a dated `photos-archive-…` folder beside it.
 
-If a step was killed or the Mac lost power, run that step again, or `rollback`. Both first repair a version that was only half replaced.
+After a power cut in the middle of a step, run `rollback`. It first repairs a version that was only half replaced and brings the service back.
+
+### Get the old version back with its old photos
+
+Use this only for the first `switch`, and only if nobody has hidden or deleted a photo since (otherwise a hidden photo could appear on the TV again):
+
+```sh
+sudo "$installer" rollback
+photos=/Users/agent/path/to/photos    # SHOWN_DIR from /private/var/db/hafa-control-install/config
+sudo -u agent rmdir "$photos"
+sudo -u agent mv "$photos-archive" "$photos"
+sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home
+```
+
+Check that `sudo -u agent /Users/agent/.local/lib/hafa-tv-home/hafa-tv-home status` prints `host=listening`, then press Home on the TV remote and check that Hafa TV opens with the old photos. A later `stage` and `switch` still work from this state.
 
 ## When the photos don't match
 
-**Photos changed after stage.** `switch` checks that the photos are still the ones `stage` imported. If they changed while the TV service was stopping, start the service again and run `stage`. If you ran `rollback` instead, the photos are already in the archive. Put them back, then run `stage` and `switch`:
-
-```sh
-photos=/Users/agent/path/to/photos    # SHOWN_DIR
-sudo -u agent rmdir "$photos" && sudo -u agent mv "$photos-archive" "$photos"
-```
+**Photos changed after stage.** `switch` checks that the photos still match `stage` before and after moving them to the archive. If they changed while the TV service was stopping (before the archive exists), start the service again and run `stage`. If they already moved to the archive, run `rollback` and then `stage` (with the archive present, `stage` reads from it), then `switch`.
 
 **The library no longer matches.** `stage` stops when the control server already shows a photo that's now in the hidden folder (`already-shown`), or has photos you've since removed. Before the first `switch` nobody has used the library, so start it over:
 

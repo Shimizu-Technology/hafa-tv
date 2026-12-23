@@ -1,7 +1,7 @@
 import test, { after, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
@@ -600,6 +600,26 @@ describe('going back', base, () => {
     mac.curl = () => ({ code: 35 })
     mac.certificate()
     await fails(mac, 'network', /control server doesn't answer/)
+  })
+
+  test('runbook: get the old version back with its old photos, then stage and switch later', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+    await works(mac, 'rollback')
+    check(mac, old)
+    rmdirSync(mac.photos)
+    renameSync(mac.archive, mac.photos)
+    assert.ok(mac.follow('  sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home'))
+    assert.ok(mac.listening(), 'the TV service listens')
+    assert.equal(mac.jobs['com.shimizu.hafa-tv-home'].program.split(' ')[0], 'old')
+    assert.deepEqual(mac.showing().sort(), ['photo a', 'photo b', 'photo c'])
+    assert.ok(!existsSync(mac.archive))
+    assert.deepEqual(mac.problems, [])
+    await works(mac, 'stage')
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
   })
 })
 
