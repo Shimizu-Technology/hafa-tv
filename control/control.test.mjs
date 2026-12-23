@@ -3853,6 +3853,49 @@ test('album and choice routes refuse during reconcile, failed publish recovers c
   assert.deepEqual(published(config).photos, [p3.id])
 })
 
+test('switching albums when copying a new photo fails removes the old album while stuck and recovers with only the new album', async t => {
+  const config = photoConfiguration()
+  const owner = photoActor()
+  const [pA1, pA2, pB1, pB2] = await seedPhotos(config, { count: 4, owner })
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const albumA = (await f.post('/api/albums/create', { name: 'Album A' }, owner.browser)).data.albums[0]
+  const albumB = (await f.post('/api/albums/create', { name: 'Album B' }, owner.browser)).data.albums.find(a => a.name === 'Album B')
+  await f.post(`/api/albums/${albumA.id}/photos`, { add: [pA1.id, pA2.id], remove: [] }, owner.browser)
+  await f.post(`/api/albums/${albumB.id}/photos`, { add: [pB1.id, pB2.id], remove: [] }, owner.browser)
+  await f.post('/api/tv-choice', { version: 1, mode: 'albums', albums: [albumA.id] }, owner.browser)
+  assert.deepEqual(published(config).photos, [pA2.id, pA1.id])
+
+  const stuck = Promise.withResolvers()
+  const targetB2 = join(config.publishedDir, 'photos', pB2.id + '.jpg')
+  let failCopy = true
+  overrideFileOperation(t, 'renameSync', original => (from, to) => {
+    if (failCopy && to === targetB2) {
+      stuck.resolve()
+      throw Object.assign(Error('test copy failure'), { code: 'EIO' })
+    }
+    return original(from, to)
+  })
+
+  const switching = f.post('/api/tv-choice', { version: 2, mode: 'albums', albums: [albumB.id] }, owner.browser)
+  await stuck.promise
+
+  // Album A's photos are already off the TV while the post-commit copy is stuck in reconcile.
+  assert.deepEqual(published(config).photos, [])
+  const blocked = await f.http('/api/albums', { cookie: owner.browser })
+  assert.deepEqual([blocked.status, blocked.data], [503, { error: 'photo-checking' }])
+
+  // Let the in-process reconcile retry succeed without restarting.
+  failCopy = false
+  const switched = await switching
+  assert.equal(switched.status, 200)
+  assert.deepEqual(published(config).photos, [pB2.id, pB1.id])
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')).sort(),
+    [pB1.id + '.jpg', pB2.id + '.jpg'].sort())
+})
+
 test('SIGKILL at each publish step when a chosen album is dropped, removed or loses a photo never leaves outside photos after commit',
   { timeout: 60_000 }, async t => {
     const owner = photoActor()
