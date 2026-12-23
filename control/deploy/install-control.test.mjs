@@ -594,7 +594,7 @@ describe('going back', base, () => {
   test('a leftover status does not pass for a running TV service', async t => {
     const mac = await FakeMac.create(t)
     await mac.setup(...live)
-    delete mac.jobs['com.shimizu.hafa-tv-home']
+    mac.stopNow('com.shimizu.hafa-tv-home')
     await fails(mac, 'switch', /isn't listening\. Run 'rollback'/)
     await fails(mac, 'update', /one isn't answering\. Run 'rollback'/)
     await works(mac, 'rollback')
