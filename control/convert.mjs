@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { constants, lstatSync, readdirSync, rmSync } from 'node:fs'
+import { constants, lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isJpeg } from '../photos.mjs'
@@ -22,10 +22,6 @@ export const EXIT_REASONS = Object.freeze({
 })
 
 const JFIF_PREFIX = Buffer.from([0x4a, 0x46, 0x49, 0x46, 0x00]) // "JFIF\0"
-const CONV_DIR_RE = /^conv-(\d+)-[0-9a-f]+$/
-
-// Tracks active job directories owned by any live converter instance in this process.
-const activeJobDirs = new Set()
 
 function markerLabel(marker) {
   if (marker >= 0xe0 && marker <= 0xef) return `APP${marker - 0xe0}`
@@ -309,16 +305,6 @@ export function checkJpegOutput(data, {
   return { ok: true, width: info.width, height: info.height, size: info.size }
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return err?.code === 'EPERM'
-  }
-}
-
 function cleanupStaleWorkDirs(workDir) {
   let entries
   try {
@@ -327,21 +313,20 @@ function cleanupStaleWorkDirs(workDir) {
     return
   }
   for (const name of entries) {
-    const match = CONV_DIR_RE.exec(name)
-    if (!match) continue
+    if (!name.startsWith('conv-')) continue
     const fullPath = join(workDir, name)
-    if (activeJobDirs.has(fullPath)) continue
     let st
     try {
       st = lstatSync(fullPath)
     } catch {
       continue
     }
-    if (!st.isDirectory()) continue
-    const ownerPid = Number(match[1])
-    if (ownerPid !== process.pid && isPidAlive(ownerPid)) continue
     try {
-      rmSync(fullPath, { recursive: true, force: true })
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        unlinkSync(fullPath)
+      } else {
+        rmSync(fullPath, { recursive: true, force: true })
+      }
     } catch {
       // Best-effort cleanup; if workDir is unwritable, convert() will report cannot_write.
     }
@@ -519,6 +504,13 @@ function runTool(toolPath, args, timeoutMs, job) {
   })
 }
 
+/**
+ * Creates a queued photo converter backed by `toolPath`.
+ *
+ * Ownership contract: `workDir` belongs exclusively to this single converter
+ * instance in a single process. At creation, every existing `conv-*` entry in
+ * `workDir` is removed without following symlinks.
+ */
 export function createConverter({
   toolPath,
   workDir,
@@ -564,14 +556,12 @@ export function createConverter({
       if (job.cancelled) return { ok: false, reason: 'closed' }
 
       const tag = randomBytes(12).toString('hex')
-      const candidateDir = join(workDir, `conv-${process.pid}-${tag}`)
-      activeJobDirs.add(candidateDir)
+      const candidateDir = join(workDir, `conv-${tag}`)
       try {
         await mkdir(candidateDir, { mode: 0o700 })
         await chmod(candidateDir, 0o700)
         jobDir = candidateDir
       } catch {
-        activeJobDirs.delete(candidateDir)
         return { ok: false, reason: 'cannot_write' }
       }
 
@@ -620,7 +610,6 @@ export function createConverter({
     } finally {
       if (jobDir) {
         await rm(jobDir, { recursive: true, force: true }).catch(() => {})
-        activeJobDirs.delete(jobDir)
       }
     }
   }

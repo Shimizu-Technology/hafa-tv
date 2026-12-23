@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -76,16 +76,54 @@ function makeFakeTool(dir, body, name = 'fake-converter.mjs') {
   return toolPath
 }
 
-async function waitForFile(filePath, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (existsSync(filePath)) {
+function waitForFile(filePath, timeoutMs = 10_000) {
+  const tryRead = () => {
+    if (!existsSync(filePath)) return null
+    try {
       const content = readFileSync(filePath, 'utf8').trim()
-      if (content) return content
+      return content || null
+    } catch {
+      return null
     }
-    await new Promise(r => setTimeout(r, 25))
   }
-  throw new Error(`Timed out waiting for ${filePath}`)
+  const immediate = tryRead()
+  if (immediate) return Promise.resolve(immediate)
+
+  return new Promise((resolveFile, reject) => {
+    const started = Date.now()
+    let settled = false
+    let watcher
+    let poll
+
+    const finish = (err, value) => {
+      if (settled) return
+      settled = true
+      if (watcher) {
+        try { watcher.close() } catch {}
+      }
+      if (poll) clearInterval(poll)
+      if (err) reject(err)
+      else resolveFile(value)
+    }
+
+    const check = () => {
+      const content = tryRead()
+      if (content) {
+        finish(null, content)
+      } else if (Date.now() - started >= timeoutMs) {
+        finish(new Error(`Timed out waiting for ${filePath}`))
+      }
+    }
+
+    try {
+      watcher = watch(dirname(filePath), () => check())
+      watcher.on('error', () => {})
+    } catch {
+      // Fallback to interval check below if directory watching is unavailable.
+    }
+    poll = setInterval(check, 25)
+    check()
+  })
 }
 
 function waitForExit(child, timeoutMs = 5000) {
@@ -161,6 +199,26 @@ test('inspectConverterJpeg and isCleanConverterJpeg allow only exact converter s
   ])
   assert.equal(inspectConverterJpeg(paddedJfif).ok, false)
 
+  // Second valid 16-byte JFIF APP0 segment is refused (at most one JFIF APP0 before scans).
+  const validJfifPayload = Buffer.from('JFIF\0\x01\x01\x00\x00\x48\x00\x48\x00\x00', 'latin1')
+  const withSecondJfif = insertSegment(CLEAN_JPEG, 0xe0, validJfifPayload)
+  const secondJfifRes = inspectConverterJpeg(withSecondJfif)
+  assert.equal(secondJfifRes.ok, false)
+  assert.equal(secondJfifRes.reason, 'disallowed_segment')
+  assert.deepEqual(secondJfifRes.disallowed, ['APP0'])
+  assert.equal(isCleanConverterJpeg(withSecondJfif), false)
+
+  // Baseline-only rule: non-SOF0 frames (e.g. progressive SOF2, extended sequential SOF1) are refused.
+  const sof0Pos = CLEAN_JPEG.indexOf(Buffer.from([0xff, 0xc0]))
+  assert.ok(sof0Pos > 0)
+  for (const nonBaselineMarker of [0xc1, 0xc2]) {
+    const nonBaseline = Buffer.from(CLEAN_JPEG)
+    nonBaseline[sof0Pos + 1] = nonBaselineMarker
+    assert.equal(inspectConverterJpeg(nonBaseline).ok, false, `expected SOF 0x${nonBaselineMarker.toString(16)} to be refused`)
+    assert.equal(isCleanConverterJpeg(nonBaseline), false)
+    assert.equal(checkJpegOutput(nonBaseline).ok, false)
+  }
+
   // Hidden text stuffed into allowed structural segments (DQT, DHT, DRI) is refused!
   const paddedDqt = insertSegment(CLEAN_JPEG, 0xdb, Buffer.concat([Buffer.from([0]), Buffer.alloc(64, 16), Buffer.from('HIDDEN-IN-DQT')]))
   assert.equal(inspectConverterJpeg(paddedDqt).ok, false)
@@ -178,12 +236,23 @@ test('inspectConverterJpeg and isCleanConverterJpeg allow only exact converter s
   assert.equal(inspectConverterJpeg(Buffer.concat([CLEAN_JPEG, Buffer.from('TRAILER')])).ok, false)
   assert.equal(inspectConverterJpeg(Buffer.concat([CLEAN_JPEG, Buffer.from([0x00])])).ok, false)
 
-  // Disallowed segment hidden between two scans is caught.
+  // Disallowed segment hidden between two scans is caught, as is a JFIF APP0 after the first scan.
   const sos = CLEAN_JPEG.indexOf(Buffer.from([0xff, 0xda]))
   const hiddenCom = Buffer.from([0xff, 0xfe, 0x00, 0x06, 0x68, 0x69, 0x21, 0x21])
   const progressiveWithHidden = Buffer.concat([CLEAN_JPEG.subarray(0, -2), hiddenCom, CLEAN_JPEG.subarray(sos)])
   assert.equal(inspectConverterJpeg(progressiveWithHidden).reason, 'disallowed_segment')
   assert.deepEqual(inspectConverterJpeg(progressiveWithHidden).disallowed, ['COM'])
+
+  const jfifAfterScan = Buffer.concat([
+    CLEAN_JPEG.subarray(0, -2),
+    Buffer.from([0xff, 0xe0, 0x00, 0x10]),
+    validJfifPayload,
+    CLEAN_JPEG.subarray(sos)
+  ])
+  const jfifAfterScanRes = inspectConverterJpeg(jfifAfterScan)
+  assert.equal(jfifAfterScanRes.ok, false)
+  assert.equal(jfifAfterScanRes.reason, 'disallowed_segment')
+  assert.deepEqual(jfifAfterScanRes.disallowed, ['APP0'])
 
   // Invalid / truncated JPEG
   assert.equal(inspectConverterJpeg(CLEAN_JPEG.subarray(0, -2)).reason, 'invalid_jpeg')
@@ -244,13 +313,15 @@ test('converter enforces timeout with hard SIGKILL and continues to next item', 
   const dir = makeTempDir(t)
   const workDir = join(dir, 'work')
   const pidFile = join(dir, 'hung.pid')
+  const pidTmp = join(dir, 'hung.pid.tmp')
   const tool = makeFakeTool(dir, `
-    import { readFileSync, writeFileSync } from 'node:fs'
+    import { readFileSync, renameSync, writeFileSync } from 'node:fs'
     const [inp, photo, thumb] = process.argv.slice(2)
     const mode = readFileSync(inp, 'utf8').trim()
     if (mode === 'hang') {
       process.on('SIGTERM', () => {})
-      writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+      writeFileSync(${JSON.stringify(pidTmp)}, String(process.pid))
+      renameSync(${JSON.stringify(pidTmp)}, ${JSON.stringify(pidFile)})
       setInterval(() => {}, 1000)
     } else {
       const clean = Buffer.from(${JSON.stringify(CLEAN_JPEG.toString('base64'))}, 'base64')
@@ -264,14 +335,24 @@ test('converter enforces timeout with hard SIGKILL and continues to next item', 
   writeFileSync(hangFile, 'hang')
   writeFileSync(okFile, 'ok')
 
-  const converter = createConverter({ toolPath: tool, workDir, timeoutMs: 1200 })
-  const [r1, r2] = await Promise.all([converter.convert(hangFile), converter.convert(okFile)])
+  // Mock only setTimeout so we wait for the child-ready event instead of racing a wall clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const timeoutMs = 30_000
+  const converter = createConverter({ toolPath: tool, workDir, timeoutMs })
+  const p1 = converter.convert(hangFile)
+  const p2 = converter.convert(okFile)
 
+  const killedPid = Number(await waitForFile(pidFile))
+  t.after(() => { try { process.kill(killedPid, 'SIGKILL') } catch {} })
+  process.kill(killedPid, 0) // confirm child is live and armed before timeout fires
+
+  t.mock.timers.tick(timeoutMs)
+
+  const [r1, r2] = await Promise.all([p1, p2])
   assert.equal(r1.ok, false)
   assert.equal(r1.reason, 'timeout')
   assert.equal(r2.ok, true, 'a timed-out file must never block the next file')
 
-  const killedPid = Number(readFileSync(pidFile, 'utf8'))
   assert.throws(() => process.kill(killedPid, 0), { code: 'ESRCH' }, 'timed-out child must be dead')
   assert.deepEqual(readdirSync(workDir), [])
 })
@@ -520,7 +601,7 @@ test('SIGTERM wired to close() kills child, rejects queued and new work, removes
   // Confirm active conv-* folder and child exist before SIGTERM.
   const beforeEntries = readdirSync(workDir)
   assert.equal(beforeEntries.length, 1)
-  assert.ok(beforeEntries[0].startsWith(`conv-${caller.pid}-`))
+  assert.ok(beforeEntries[0].startsWith('conv-'))
   process.kill(toolPid, 0) // throws if not alive
 
   caller.kill('SIGTERM')
@@ -545,17 +626,19 @@ test('SIGTERM wired to close() kills child, rejects queued and new work, removes
   assert.equal(summary.rAfter.reason, 'closed')
 })
 
-test('SIGKILL leaves dead caller folder which a new converter removes at creation without touching live callers', async t => {
+test('SIGKILL leaves leftover folder which a new converter removes at creation without following links', async t => {
   const dir = makeTempDir(t)
   const workDir = join(dir, 'work')
   const toolPidFile = join(dir, 'kill-tool.pid')
+  const toolPidTmp = join(dir, 'kill-tool.pid.tmp')
 
   const tool = makeFakeTool(dir, `
-    import { readFileSync, writeFileSync } from 'node:fs'
+    import { readFileSync, renameSync, writeFileSync } from 'node:fs'
     const [inp, photo, thumb] = process.argv.slice(2)
     const mode = readFileSync(inp, 'utf8').trim()
     if (mode === 'hang') {
-      writeFileSync(${JSON.stringify(toolPidFile)}, String(process.pid))
+      writeFileSync(${JSON.stringify(toolPidTmp)}, String(process.pid))
+      renameSync(${JSON.stringify(toolPidTmp)}, ${JSON.stringify(toolPidFile)})
       setTimeout(() => process.exit(0), 15_000)
     } else {
       const clean = Buffer.from(${JSON.stringify(CLEAN_JPEG.toString('base64'))}, 'base64')
@@ -585,50 +668,40 @@ test('SIGKILL leaves dead caller folder which a new converter removes at creatio
   const liveEntries = readdirSync(workDir)
   assert.equal(liveEntries.length, 1)
   const victimFolder = liveEntries[0]
-  assert.ok(victimFolder.startsWith(`conv-${victim.pid}-`))
+  assert.ok(victimFolder.startsWith('conv-'))
 
-  // While victim is STILL ALIVE, creating another converter on the same workDir MUST NOT remove victim's folder!
-  const bystander = createConverter({ toolPath: tool, workDir })
-  assert.deepEqual(readdirSync(workDir), [victimFolder], 'must never remove a folder owned by another live caller')
-  await bystander.close()
-
-  // Now SIGKILL the victim process: its conv-* folder stays on disk.
+  // SIGKILL the victim process: its conv-* folder stays on disk.
   victim.kill('SIGKILL')
   const exit = await waitForExit(victim)
   assert.equal(exit.signal, 'SIGKILL')
-  assert.deepEqual(readdirSync(workDir), [victimFolder], 'SIGKILL leaves the dead caller folder behind')
+  assert.deepEqual(readdirSync(workDir), [victimFolder], 'SIGKILL leaves the leftover folder behind')
 
   // Kill the orphaned fake tool cleanly for test hygiene.
   try { process.kill(orphanToolPid, 'SIGKILL') } catch {}
 
-  // Creating a new converter on the same workDir immediately removes the dead caller's folder.
+  // Add extra leftovers: a conv-* regular file, a conv-* symlink to an external dir,
+  // a symlink inside a conv-* dir pointing outside, and a non-conv-* file that must be kept.
+  const externalDir = join(dir, 'external-target')
+  const externalFile = join(externalDir, 'keep.txt')
+  mkdirSync(externalDir)
+  writeFileSync(externalFile, 'must-survive')
+
+  writeFileSync(join(workDir, 'conv-stale-file'), 'leftover')
+  symlinkSync(externalDir, join(workDir, 'conv-symlink-dir'))
+  symlinkSync(externalFile, join(workDir, victimFolder, 'nested-link'))
+  const unrelatedFile = join(workDir, 'keep-me.txt')
+  writeFileSync(unrelatedFile, 'unrelated')
+
+  // Creating a new converter removes every conv-* entry without following symlinks, and leaves unrelated entries intact.
   const fresh = createConverter({ toolPath: tool, workDir })
-  assert.deepEqual(readdirSync(workDir), [], 'new converter must remove dead caller conv-* folders at creation')
-
-  // Also verify same-process live converter protection: an active job in this process is never deleted by a sibling converter.
-  const localPidFile = join(dir, 'local-tool.pid')
-  const localTool = makeFakeTool(dir, `
-    import { writeFileSync } from 'node:fs'
-    writeFileSync(${JSON.stringify(localPidFile)}, String(process.pid))
-    setTimeout(() => process.exit(0), 15_000)
-  `, 'local-hang-tool.mjs')
-  const localActive = createConverter({ toolPath: localTool, workDir, timeoutMs: 10_000 })
-  const pending = localActive.convert(hangInput)
-  const localChildPid = Number(await waitForFile(localPidFile))
-  t.after(() => { try { process.kill(localChildPid, 'SIGKILL') } catch {} })
-
-  const activeEntries = readdirSync(workDir)
-  assert.equal(activeEntries.length, 1)
-  const sibling = createConverter({ toolPath: tool, workDir })
-  assert.deepEqual(readdirSync(workDir), activeEntries, 'must never remove an in-process active converter folder')
-
-  await localActive.close()
-  assert.equal((await pending).reason, 'closed')
-  await sibling.close()
+  assert.deepEqual(readdirSync(workDir), ['keep-me.txt'], 'new converter must remove every conv-* entry at creation')
+  assert.equal(existsSync(externalDir), true, 'symlink target directory must not be deleted')
+  assert.equal(readFileSync(externalFile, 'utf8'), 'must-survive', 'symlink target file must not be touched')
+  assert.equal(lstatSync(unrelatedFile).isFile(), true)
 
   const good = await fresh.convert(okInput)
   assert.equal(good.ok, true)
-  assert.deepEqual(readdirSync(workDir), [])
+  assert.deepEqual(readdirSync(workDir), ['keep-me.txt'])
   await fresh.close()
 })
 

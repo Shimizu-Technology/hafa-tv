@@ -33,12 +33,60 @@ enum ImageFormat: Equatable, Sendable {
     case webp
 }
 
+struct JPEGSamplingFactor: Equatable, Sendable {
+    let h: UInt8
+    let v: UInt8
+}
+
+struct JPEGFrameInfo: Equatable, Sendable {
+    let sofMarker: UInt8
+    let precision: UInt8
+    let samplingFactors: [JPEGSamplingFactor]
+
+    /// ImageIO's subsampled full-stream completeness decode reports statusUnexpectedEOF on
+    /// valid files with uncommon sampling (e.g. 4:1:1, 2x2/1x2/1x2, subsampled CMYK) or
+    /// non-Huffman coding (e.g. arithmetic coding). Restrict the completeness check to
+    /// 8-bit Huffman baseline/extended/progressive JPEGs with standard sampling factors.
+    var supportsSubsampledCompletenessCheck: Bool {
+        guard precision == 8,
+              sofMarker == 0xC0 || sofMarker == 0xC1 || sofMarker == 0xC2 else {
+            return false
+        }
+        switch samplingFactors.count {
+        case 1:
+            return samplingFactors[0] == JPEGSamplingFactor(h: 1, v: 1)
+        case 3:
+            let c0 = samplingFactors[0]
+            let c1 = samplingFactors[1]
+            let c2 = samplingFactors[2]
+            guard c1 == JPEGSamplingFactor(h: 1, v: 1) && c2 == JPEGSamplingFactor(h: 1, v: 1) else {
+                return false
+            }
+            return c0 == JPEGSamplingFactor(h: 1, v: 1) ||
+                   c0 == JPEGSamplingFactor(h: 2, v: 1) ||
+                   c0 == JPEGSamplingFactor(h: 1, v: 2) ||
+                   c0 == JPEGSamplingFactor(h: 2, v: 2)
+        case 4:
+            return samplingFactors.allSatisfy { $0 == JPEGSamplingFactor(h: 1, v: 1) }
+        default:
+            return false
+        }
+    }
+
+    /// Progressive JPEGs need a 1/4-size decode to detect cut-short AC scans that 1/8 misses.
+    var completenessSubsampleFactor: Int {
+        sofMarker == 0xC2 ? 4 : 8
+    }
+}
+
 struct ConvertedPair: Sendable {
     let photo: Data
     let thumbnail: Data
 }
 
 struct PhotoConverter: Sendable {
+    typealias CandidateEncoder = @Sendable (CGImage, CGFloat) throws(ConvertFailure) -> Data
+
     static let maxPixels = 100_000_000
     static let maxPhotoSide = 1920
     static let maxThumbSide = 480
@@ -49,9 +97,14 @@ struct PhotoConverter: Sendable {
     static let selfTimeoutSeconds: UInt32 = 35
 
     let maxOutputBytes: Int
+    private let candidateEncoder: CandidateEncoder
 
-    init(maxOutputBytes: Int = PhotoConverter.defaultMaxOutputBytes) {
+    init(
+        maxOutputBytes: Int = PhotoConverter.defaultMaxOutputBytes,
+        candidateEncoder: @escaping CandidateEncoder = PhotoConverter.encodeAndStripJPEG
+    ) {
         self.maxOutputBytes = maxOutputBytes
+        self.candidateEncoder = candidateEncoder
     }
 
     /// Redirects stdout and stderr to /dev/null so framework diagnostics never leak to the parent.
@@ -69,6 +122,10 @@ struct PhotoConverter: Sendable {
     /// Arms a kernel-enforced SIGALRM timeout so the process exits even if its parent is SIGKILLed.
     @discardableResult
     static func installSelfTimeout(seconds: UInt32 = PhotoConverter.selfTimeoutSeconds) -> UInt32 {
+        var mask = sigset_t()
+        sigemptyset(&mask)
+        sigaddset(&mask, SIGALRM)
+        _ = sigprocmask(SIG_UNBLOCK, &mask, nil)
         _ = Darwin.signal(SIGALRM, SIG_DFL)
         return Darwin.alarm(seconds)
     }
@@ -86,7 +143,7 @@ struct PhotoConverter: Sendable {
     }
 
     func convertData(_ data: Data) throws(ConvertFailure) -> ConvertedPair {
-        let format = try Self.sniffAndValidateContainer(data)
+        let (format, jpegFrame) = try Self.sniffAndValidateContainerWithDetails(data)
 
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
@@ -127,8 +184,8 @@ struct PhotoConverter: Sendable {
             throw .tooManyPixels
         }
 
-        if format == .jpeg {
-            try Self.verifyCompleteJPEGDecode(data)
+        if format == .jpeg, let frame = jpegFrame, frame.supportsSubsampledCompletenessCheck {
+            try Self.verifyCompleteJPEGDecode(data, subsampleFactor: frame.completenessSubsampleFactor)
         }
 
         let maxInputSide = max(pixelWidth, pixelHeight)
@@ -177,7 +234,7 @@ struct PhotoConverter: Sendable {
 
     /// Forces a subsampled full-stream JPEG decode so truncated scan data fails as damaged
     /// (even when an EOI marker follows a cut-short scan) while keeping memory small.
-    private static func verifyCompleteJPEGDecode(_ data: Data) throws(ConvertFailure) {
+    private static func verifyCompleteJPEGDecode(_ data: Data, subsampleFactor: Int) throws(ConvertFailure) {
         let ok = autoreleasepool { () -> Bool in
             let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
             guard let src = CGImageSourceCreateWithData(data as CFData, srcOpts as CFDictionary) else {
@@ -185,7 +242,7 @@ struct PhotoConverter: Sendable {
             }
             let checkOpts: [CFString: Any] = [
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceSubsampleFactor: 8
+                kCGImageSourceSubsampleFactor: subsampleFactor
             ]
             guard let img = CGImageSourceCreateImageAtIndex(src, 0, checkOpts as CFDictionary),
                   img.width > 0, img.height > 0 else {
@@ -236,18 +293,24 @@ struct PhotoConverter: Sendable {
     }
 
     private func encodeCleanJPEG(_ image: CGImage) throws(ConvertFailure) -> Data {
-        let primary = try Self.encodeAndStripJPEG(image, quality: Self.primaryQuality)
+        let primary = try candidateEncoder(image, Self.primaryQuality)
+        guard Self.isValidOutputJPEG(primary) else {
+            throw .damaged
+        }
         if primary.count <= maxOutputBytes {
             return primary
         }
-        let fallback = try Self.encodeAndStripJPEG(image, quality: Self.fallbackQuality)
+        let fallback = try candidateEncoder(image, Self.fallbackQuality)
+        guard Self.isValidOutputJPEG(fallback) else {
+            throw .damaged
+        }
         if fallback.count <= maxOutputBytes {
             return fallback
         }
         throw .resultTooBig
     }
 
-    private static func encodeAndStripJPEG(_ image: CGImage, quality: CGFloat) throws(ConvertFailure) -> Data {
+    static func encodeAndStripJPEG(_ image: CGImage, quality: CGFloat) throws(ConvertFailure) -> Data {
         let buffer = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(buffer, "public.jpeg" as CFString, 1, nil) else {
             throw .damaged
@@ -259,11 +322,7 @@ struct PhotoConverter: Sendable {
         guard CGImageDestinationFinalize(destination) else {
             throw .damaged
         }
-        let stripped = try stripDisallowedJPEGSegments(buffer as Data)
-        guard isValidOutputJPEG(stripped) else {
-            throw .damaged
-        }
-        return stripped
+        return try stripDisallowedJPEGSegments(buffer as Data)
     }
 
     // MARK: - Single JPEG Walker (Input Validation, Output Stripping, Strict Output Verification)
@@ -277,13 +336,16 @@ struct PhotoConverter: Sendable {
         case strictOutput
     }
 
+    private struct JPEGWalkResult {
+        let data: Data
+        let frame: JPEGFrameInfo
+    }
+
     static func stripDisallowedJPEGSegments(_ data: Data) throws(ConvertFailure) -> Data {
         let result: Result<Data, ConvertFailure> = data.withUnsafeBytes { raw in
             do throws(ConvertFailure) {
-                guard let stripped = try walkJPEG(raw.bindMemory(to: UInt8.self), mode: .stripForOutput) else {
-                    return .failure(.damaged)
-                }
-                return .success(stripped)
+                let walked = try walkJPEG(raw.bindMemory(to: UInt8.self), mode: .stripForOutput)
+                return .success(walked.data)
             } catch {
                 return .failure(error)
             }
@@ -303,7 +365,13 @@ struct PhotoConverter: Sendable {
         }
     }
 
-    private static func walkJPEG(_ bytes: UnsafeBufferPointer<UInt8>, mode: JPEGWalkMode) throws(ConvertFailure) -> Data? {
+    static func inspectInputJPEGFrame(_ data: Data) -> JPEGFrameInfo? {
+        data.withUnsafeBytes { raw in
+            (try? walkJPEG(raw.bindMemory(to: UInt8.self), mode: .input))?.frame
+        }
+    }
+
+    private static func walkJPEG(_ bytes: UnsafeBufferPointer<UInt8>, mode: JPEGWalkMode) throws(ConvertFailure) -> JPEGWalkResult {
         let count = bytes.count
         guard count >= 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else {
             throw .damaged
@@ -319,6 +387,7 @@ struct PhotoConverter: Sendable {
 
         var i = 2
         var frameComponents: Set<UInt8>? = nil
+        var frameInfo: JPEGFrameInfo? = nil
         var sawDQT = false
         var sawDHT = false
         var sawJFIF = false
@@ -335,7 +404,7 @@ struct PhotoConverter: Sendable {
                 continue
             }
             if marker == 0xD9 {
-                guard scans > 0 else { throw .damaged }
+                guard scans > 0, let parsedFrame = frameInfo else { throw .damaged }
                 if mode != .input && i + 2 != count {
                     throw .damaged
                 }
@@ -343,7 +412,7 @@ struct PhotoConverter: Sendable {
                     out.append(0xFF)
                     out.append(0xD9)
                 }
-                return out
+                return JPEGWalkResult(data: out, frame: parsedFrame)
             }
             if marker == 0x00 || marker == 0x01 || marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) {
                 throw .damaged
@@ -392,13 +461,16 @@ struct PhotoConverter: Sendable {
                     guard precision == 8, components == 1 || components == 3 else { throw .damaged }
                 }
                 var ids = Set<UInt8>()
+                var samplingFactors: [JPEGSamplingFactor] = []
+                samplingFactors.reserveCapacity(components)
                 for c in 0..<components {
                     let compOffset = i + 10 + 3 * c
                     ids.insert(bytes[compOffset])
+                    let sampling = bytes[compOffset + 1]
+                    let hFactor = sampling >> 4
+                    let vFactor = sampling & 0x0F
+                    samplingFactors.append(JPEGSamplingFactor(h: hFactor, v: vFactor))
                     if mode != .input {
-                        let sampling = bytes[compOffset + 1]
-                        let hFactor = sampling >> 4
-                        let vFactor = sampling & 0x0F
                         let quantID = bytes[compOffset + 2]
                         guard hFactor >= 1 && hFactor <= 4 && vFactor >= 1 && vFactor <= 4 && quantID <= 3 else {
                             throw .damaged
@@ -407,6 +479,7 @@ struct PhotoConverter: Sendable {
                 }
                 guard ids.count == components else { throw .damaged }
                 frameComponents = ids
+                frameInfo = JPEGFrameInfo(sofMarker: marker, precision: precision, samplingFactors: samplingFactors)
                 if buildOutput { out.append(contentsOf: bytes[i..<segmentEnd]) }
 
             case 0xDA: // SOS
@@ -563,17 +636,21 @@ struct PhotoConverter: Sendable {
     // MARK: - Content Sniffing & Container Completeness Validation
 
     static func sniffAndValidateContainer(_ data: Data) throws(ConvertFailure) -> ImageFormat {
+        try sniffAndValidateContainerWithDetails(data).format
+    }
+
+    private static func sniffAndValidateContainerWithDetails(_ data: Data) throws(ConvertFailure) -> (format: ImageFormat, jpegFrame: JPEGFrameInfo?) {
         guard !data.isEmpty else { throw .damaged }
 
-        let result: Result<ImageFormat, ConvertFailure> = data.withUnsafeBytes { raw in
+        let result: Result<(ImageFormat, JPEGFrameInfo?), ConvertFailure> = data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             let count = bytes.count
 
             // 1. JPEG: FF D8
             if count >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
                 do throws(ConvertFailure) {
-                    _ = try walkJPEG(bytes, mode: .input)
-                    return .success(.jpeg)
+                    let walked = try walkJPEG(bytes, mode: .input)
+                    return .success((.jpeg, walked.frame))
                 } catch {
                     return .failure(error)
                 }
@@ -583,7 +660,7 @@ struct PhotoConverter: Sendable {
             if count >= 8 &&
                bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
                bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A {
-                do throws(ConvertFailure) { try validatePNG(bytes); return .success(.png) }
+                do throws(ConvertFailure) { try validatePNG(bytes); return .success((.png, nil)) }
                 catch { return .failure(error) }
             }
 
@@ -591,14 +668,14 @@ struct PhotoConverter: Sendable {
             if count >= 12 &&
                bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
                bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
-                do throws(ConvertFailure) { try validateWebP(bytes); return .success(.webp) }
+                do throws(ConvertFailure) { try validateWebP(bytes); return .success((.webp, nil)) }
                 catch { return .failure(error) }
             }
 
             // 4. ISO BMFF (HEIC/HEIF vs video/animated)
             if count >= 12 &&
                bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 {
-                do throws(ConvertFailure) { try validateHEIF(bytes); return .success(.heif) }
+                do throws(ConvertFailure) { try validateHEIF(bytes); return .success((.heif, nil)) }
                 catch { return .failure(error) }
             }
 
@@ -699,7 +776,7 @@ struct PhotoConverter: Sendable {
 
         var stream = z_stream()
         var inflateReady = false
-        var sawZlibEnd = false
+        var hasCompleteImageData = false
         var totalInflated: UInt64 = 0
         var scratch = [UInt8](repeating: 0, count: 32 * 1024)
 
@@ -719,10 +796,14 @@ struct PhotoConverter: Sendable {
             let (chunkEnd, overflow) = payloadStart.addingReportingOverflow(length + 4)
             guard !overflow, chunkEnd <= count else { throw .damaged }
 
-            // Verify CRC-32 over chunk type + chunk data.
-            let storedCRC = readUInt32BE(data, at: payloadStart + length)
-            let computedCRC = UInt32(truncatingIfNeeded: zlib.crc32(0, base.advanced(by: offset + 4), uInt(4 + length)))
-            guard storedCRC == computedCRC else { throw .damaged }
+            // Verify CRC-32 on critical chunks (uppercase first letter, bit 5 == 0).
+            // Ancillary chunks (e.g. tEXt) with bad CRCs are ignored by ImageIO and must still convert.
+            let isCriticalChunk = (data[offset + 4] & 0x20) == 0
+            if isCriticalChunk {
+                let storedCRC = readUInt32BE(data, at: payloadStart + length)
+                let computedCRC = UInt32(truncatingIfNeeded: zlib.crc32(0, base.advanced(by: offset + 4), uInt(4 + length)))
+                guard storedCRC == computedCRC else { throw .damaged }
+            }
 
             if !sawIHDR {
                 guard type == cc("IHDR"), length == 13 else { throw .damaged }
@@ -753,39 +834,45 @@ struct PhotoConverter: Sendable {
                 expectedInflated = expected
                 sawIHDR = true
             } else if type == cc("IDAT") {
-                if endedIDAT { throw .damaged }
-                sawIDAT = true
-                if !inflateReady {
-                    let rc = inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-                    guard rc == Z_OK else { throw .damaged }
-                    inflateReady = true
-                }
-                if length > 0 {
-                    // Reject extra data after a completed zlib stream.
-                    if sawZlibEnd { throw .damaged }
-                    stream.next_in = UnsafeMutablePointer<Bytef>(mutating: base.advanced(by: payloadStart))
-                    stream.avail_in = uInt(length)
-                    while stream.avail_in > 0 {
-                        let rc: Int32 = scratch.withUnsafeMutableBufferPointer { outBuf in
-                            stream.next_out = outBuf.baseAddress
-                            stream.avail_out = uInt(outBuf.count)
-                            let r = zlib.inflate(&stream, Z_NO_FLUSH)
-                            let produced = UInt64(outBuf.count - Int(stream.avail_out))
-                            totalInflated &+= produced
-                            return r
+                if endedIDAT {
+                    if !hasCompleteImageData { throw .damaged }
+                } else {
+                    sawIDAT = true
+                    if !hasCompleteImageData {
+                        if !inflateReady {
+                            let rc = inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+                            guard rc == Z_OK else { throw .damaged }
+                            inflateReady = true
                         }
-                        if totalInflated > expectedInflated {
-                            throw .damaged
+                        if length > 0 {
+                            stream.next_in = UnsafeMutablePointer<Bytef>(mutating: base.advanced(by: payloadStart))
+                            stream.avail_in = uInt(length)
+                            while stream.avail_in > 0 && !hasCompleteImageData {
+                                let rc: Int32 = scratch.withUnsafeMutableBufferPointer { outBuf in
+                                    stream.next_out = outBuf.baseAddress
+                                    stream.avail_out = uInt(outBuf.count)
+                                    let r = zlib.inflate(&stream, Z_NO_FLUSH)
+                                    let produced = UInt64(outBuf.count - Int(stream.avail_out))
+                                    totalInflated &+= produced
+                                    return r
+                                }
+                                if rc == Z_STREAM_END {
+                                    guard totalInflated >= expectedInflated else { throw .damaged }
+                                    hasCompleteImageData = true
+                                    break
+                                }
+                                if rc == Z_OK || rc == Z_BUF_ERROR {
+                                    if totalInflated > expectedInflated {
+                                        // All picture scanlines are complete; stop inflating extra trailing data.
+                                        hasCompleteImageData = true
+                                        break
+                                    }
+                                    if stream.avail_in == 0 { break }
+                                    continue
+                                }
+                                throw .damaged
+                            }
                         }
-                        if rc == Z_STREAM_END {
-                            sawZlibEnd = true
-                            break
-                        }
-                        if rc == Z_OK || rc == Z_BUF_ERROR {
-                            if stream.avail_in == 0 { break }
-                            continue
-                        }
-                        throw .damaged
                     }
                 }
             } else if type == cc("acTL") {
@@ -802,7 +889,7 @@ struct PhotoConverter: Sendable {
             offset = chunkEnd
         }
 
-        guard sawIHDR, sawIDAT, sawIEND, sawZlibEnd, totalInflated == expectedInflated else {
+        guard sawIHDR, sawIDAT, sawIEND, hasCompleteImageData else {
             throw .damaged
         }
     }

@@ -263,7 +263,7 @@ private func makeTempDir() throws -> URL {
     return dir
 }
 
-private func makePNGChunk(_ type: String, _ payload: Data) -> Data {
+private func makePNGChunk(_ type: String, _ payload: Data, corruptCRC: Bool = false) -> Data {
     var out = Data()
     var lenBE = UInt32(payload.count).bigEndian
     out.append(Data(bytes: &lenBE, count: 4))
@@ -272,12 +272,49 @@ private func makePNGChunk(_ type: String, _ payload: Data) -> Data {
     out.append(payload)
     var crcInput = typeData
     crcInput.append(payload)
-    let crcVal = crcInput.withUnsafeBytes { raw in
+    var crcVal = UInt32(truncatingIfNeeded: crcInput.withUnsafeBytes { raw in
         zlib.crc32(0, raw.bindMemory(to: Bytef.self).baseAddress, uInt(crcInput.count))
+    })
+    if corruptCRC {
+        crcVal ^= 0xFFFF_FFFF
     }
-    var crcBE = UInt32(crcVal).bigEndian
+    var crcBE = crcVal.bigEndian
     out.append(Data(bytes: &crcBE, count: 4))
     return out
+}
+
+private func encodeProgressiveJPEG(_ image: CGImage, quality: CGFloat = 0.85) -> Data {
+    let buffer = NSMutableData()
+    let dest = CGImageDestinationCreateWithData(buffer, "public.jpeg" as CFString, 1, nil)!
+    let props: [CFString: Any] = [
+        kCGImageDestinationLossyCompressionQuality: quality,
+        kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: true]
+    ]
+    CGImageDestinationAddImage(dest, image, props as CFDictionary)
+    precondition(CGImageDestinationFinalize(dest), "Failed to encode synthetic progressive JPEG")
+    return buffer as Data
+}
+
+private func makeNoiseImage(width: Int, height: Int) -> CGImage {
+    var state: UInt64 = 0x1234_5678_9ABC_DEF0
+    var pixels = [UInt8](repeating: 255, count: width * height * 4)
+    for i in stride(from: 0, to: pixels.count, by: 4) {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        pixels[i] = UInt8((state >> 56) & 0xFF)
+        pixels[i + 1] = UInt8((state >> 48) & 0xFF)
+        pixels[i + 2] = UInt8((state >> 40) & 0xFF)
+    }
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = CGContext(
+        data: &pixels,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: srgb,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    )!
+    return ctx.makeImage()!
 }
 
 private func makeMinimalPNG(
@@ -794,20 +831,316 @@ private func assertSilent(
     }
 }
 
+@Test func convertsValidUncommonSamplingAndArithmeticJPEGs() throws {
+    let converter = PhotoConverter()
+    let fixtures: [(name: String, expectedSOF: UInt8, expectedSampling: [JPEGSamplingFactor])] = [
+        ("synthetic-411", 0xC0, [JPEGSamplingFactor(h: 4, v: 1), JPEGSamplingFactor(h: 1, v: 1), JPEGSamplingFactor(h: 1, v: 1)]),
+        ("synthetic-22-12-12", 0xC0, [JPEGSamplingFactor(h: 2, v: 2), JPEGSamplingFactor(h: 1, v: 2), JPEGSamplingFactor(h: 1, v: 2)]),
+        ("synthetic-arithmetic", 0xC9, [JPEGSamplingFactor(h: 2, v: 2), JPEGSamplingFactor(h: 1, v: 1), JPEGSamplingFactor(h: 1, v: 1)])
+    ]
+
+    for (name, expectedSOF, expectedSampling) in fixtures {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: "Fixtures"))
+        let data = try Data(contentsOf: url)
+
+        let frame = try #require(PhotoConverter.inspectInputJPEGFrame(data), "Expected frame header for \(name)")
+        #expect(frame.sofMarker == expectedSOF, "\(name) SOF marker")
+        #expect(frame.samplingFactors == expectedSampling, "\(name) sampling factors")
+        #expect(!frame.supportsSubsampledCompletenessCheck, "\(name) must skip ImageIO subsampled completeness check")
+
+        // Confirm ImageIO's subsampled decode genuinely misreports statusUnexpectedEOF on this complete file.
+        let src = try #require(CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary))
+        _ = CGImageSourceCreateImageAtIndex(src, 0, [
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceSubsampleFactor: 8
+        ] as CFDictionary)
+        #expect(CGImageSourceGetStatusAtIndex(src, 0) == .statusUnexpectedEOF, "\(name) should reproduce ImageIO unexpected-EOF bug")
+
+        let pair = try converter.convertData(data)
+        assertCleanOutputJPEG(pair.photo, maxSide: 1920)
+        assertCleanOutputJPEG(pair.thumbnail, maxSide: 480)
+        let dim = jpegDimensions(pair.photo)
+        #expect(dim.width == 64 && dim.height == 64, "\(name) output dimensions")
+
+        let tl = sampleRGB(pair.photo, x: 16, y: 16)
+        let tr = sampleRGB(pair.photo, x: 48, y: 16)
+        let bl = sampleRGB(pair.photo, x: 16, y: 48)
+        let br = sampleRGB(pair.photo, x: 48, y: 48)
+        #expect(tl.r > 180 && tl.g < 80 && tl.b < 80, "\(name) top-left red, got \(tl)")
+        #expect(tr.g > 160 && tr.r < 80 && tr.b < 80, "\(name) top-right green, got \(tr)")
+        #expect(bl.b > 180 && bl.r < 80 && bl.g < 80, "\(name) bottom-left blue, got \(bl)")
+        #expect(br.r > 180 && br.g > 160 && br.b < 80, "\(name) bottom-right yellow, got \(br)")
+    }
+}
+
+@Test func convertsCompleteProgressiveJPEGsAtManySizesAndRejectsCutShortProgressive() throws {
+    let converter = PhotoConverter()
+    let sizes = [
+        (1, 1), (2, 2), (3, 5), (7, 7), (8, 8), (9, 9),
+        (15, 17), (16, 16), (31, 33), (65, 47), (127, 129),
+        (256, 256), (513, 389), (1920, 1080), (2400, 1600)
+    ]
+
+    for (w, h) in sizes {
+        let img = (w >= 4 && h >= 4) ? makeQuadrantImage(width: w, height: h) : makeSolidImage(width: w, height: h, r: 0.8, g: 0.2, b: 0.1)
+        let prog = encodeProgressiveJPEG(img, quality: 0.85)
+        let frame = try #require(PhotoConverter.inspectInputJPEGFrame(prog))
+        #expect(frame.sofMarker == 0xC2, "Expected progressive SOF2 for \(w)x\(h)")
+        #expect(frame.supportsSubsampledCompletenessCheck)
+        #expect(frame.completenessSubsampleFactor == 4)
+
+        let pair = try converter.convertData(prog)
+        assertCleanOutputJPEG(pair.photo, maxSide: 1920)
+        assertCleanOutputJPEG(pair.thumbnail, maxSide: 480)
+        let (expW, expH) = PhotoConverter.fitDimensions(width: w, height: h, maxSide: 1920)
+        let dim = jpegDimensions(pair.photo)
+        #expect(dim.width == expW && dim.height == expH, "Progressive \(w)x\(h) dimensions")
+    }
+
+    // Cut-short progressive JPEGs (with valid EOI appended) must fail as damaged.
+    let fullProg = encodeProgressiveJPEG(makeNoiseImage(width: 256, height: 256), quality: 0.90)
+    let firstSOS = try #require(fullProg.range(of: Data([0xFF, 0xDA]))).lowerBound
+    var sawSub8Miss = false
+    for frac in [0.10, 0.40, 0.60, 0.80, 0.90] {
+        let cutAt = firstSOS + Int(Double(fullProg.count - firstSOS) * frac)
+        let cutProg = Data(fullProg[0..<cutAt]) + Data([0xFF, 0xD9])
+
+        // Check whether 1/8 subsample missed this cut (proving 1/4 is needed).
+        let probeSrc = try #require(CGImageSourceCreateWithData(cutProg as CFData, [kCGImageSourceShouldCache: false] as CFDictionary))
+        _ = CGImageSourceCreateImageAtIndex(probeSrc, 0, [
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceSubsampleFactor: 8
+        ] as CFDictionary)
+        if CGImageSourceGetStatusAtIndex(probeSrc, 0) == .statusComplete {
+            sawSub8Miss = true
+        }
+
+        #expect(throws: ConvertFailure.damaged, "Expected damaged for progressive cut at \(Int(frac * 100))%") {
+            _ = try converter.convertData(cutProg)
+        }
+    }
+    #expect(sawSub8Miss, "Expected at least one cut-short progressive fixture to slip past 1/8 subsample")
+}
+
+@Test func convertsPNGWithBadAncillaryCRCAndExtraDataAfterCompleteImage() throws {
+    let converter = PhotoConverter()
+    let width = 64
+    let height = 64
+
+    // Build a valid 64x64 4-quadrant RGB PNG from raw scanlines so we can attach exact chunks.
+    var ihdr = Data()
+    var wBE = UInt32(width).bigEndian
+    var hBE = UInt32(height).bigEndian
+    ihdr.append(Data(bytes: &wBE, count: 4))
+    ihdr.append(Data(bytes: &hBE, count: 4))
+    ihdr.append(contentsOf: [8, 2, 0, 0, 0])
+
+    var raw = Data()
+    raw.reserveCapacity(height * (1 + width * 3))
+    for y in 0..<height {
+        raw.append(0)
+        for x in 0..<width {
+            if y < height / 2 && x < width / 2 {
+                raw.append(contentsOf: [240, 20, 20])
+            } else if y < height / 2 {
+                raw.append(contentsOf: [20, 225, 20])
+            } else if x < width / 2 {
+                raw.append(contentsOf: [20, 30, 240])
+            } else {
+                raw.append(contentsOf: [240, 225, 20])
+            }
+        }
+    }
+    let zlibGood = compressZlib(raw)
+    let sig = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+    // 1. Bad CRC on ancillary tEXt chunk (before and after IDAT).
+    let badTextBefore = sig
+        + makePNGChunk("IHDR", ihdr)
+        + makePNGChunk("tEXt", Data("Comment\0SYNTHETIC-JPEG-COMMENT".utf8), corruptCRC: true)
+        + makePNGChunk("IDAT", zlibGood)
+        + makePNGChunk("IEND", Data())
+    let badTextAfter = sig
+        + makePNGChunk("IHDR", ihdr)
+        + makePNGChunk("IDAT", zlibGood)
+        + makePNGChunk("tEXt", Data("Comment\0SYNTHETIC-JPEG-COMMENT".utf8), corruptCRC: true)
+        + makePNGChunk("IEND", Data())
+
+    // 2. Extra bytes inside IDAT after completed zlib stream.
+    let extraInIDAT = sig
+        + makePNGChunk("IHDR", ihdr)
+        + makePNGChunk("IDAT", zlibGood + Data([0x00, 0x01, 0x02, 0x03]))
+        + makePNGChunk("IEND", Data())
+
+    // 3. Extra IDAT chunk after completed zlib stream.
+    let extraIDATChunk = sig
+        + makePNGChunk("IHDR", ihdr)
+        + makePNGChunk("IDAT", zlibGood)
+        + makePNGChunk("IDAT", Data([0x00, 0x01, 0x02, 0x03]))
+        + makePNGChunk("IEND", Data())
+
+    // 4. Extra uncompressed bytes inside zlib stream after all scanlines.
+    let extraUncompressed = sig
+        + makePNGChunk("IHDR", ihdr)
+        + makePNGChunk("IDAT", compressZlib(raw + Data(repeating: 0x55, count: 64)))
+        + makePNGChunk("IEND", Data())
+
+    // 5. Extra trailing bytes after IEND.
+    let extraAfterIEND = sig
+        + makePNGChunk("IHDR", ihdr)
+        + makePNGChunk("IDAT", zlibGood)
+        + makePNGChunk("IEND", Data())
+        + Data("SYNTHETIC-TRAILER-SECRET".utf8)
+
+    for (label, png) in [
+        ("bad-tEXt-crc-before", badTextBefore),
+        ("bad-tEXt-crc-after", badTextAfter),
+        ("extra-bytes-in-idat", extraInIDAT),
+        ("extra-idat-chunk", extraIDATChunk),
+        ("extra-uncompressed-in-zlib", extraUncompressed),
+        ("extra-after-iend", extraAfterIEND)
+    ] {
+        let pair = try converter.convertData(png)
+        assertCleanOutputJPEG(pair.photo, maxSide: 1920)
+        assertCleanOutputJPEG(pair.thumbnail, maxSide: 480)
+        let dim = jpegDimensions(pair.photo)
+        #expect(dim.width == 64 && dim.height == 64, "\(label) dimensions")
+        let tl = sampleRGB(pair.photo, x: 16, y: 16)
+        #expect(tl.r > 180 && tl.g < 80 && tl.b < 80, "\(label) top-left red, got \(tl)")
+    }
+}
+
+@Test func rejectsWhenSelfOutputCheckFails() throws {
+    let validPNG = encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.png", includeMetadata: false)
+    let dirtyJPEGWithEXIF = encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.jpeg", includeMetadata: true)
+    let cleanPair = try PhotoConverter().convertData(validPNG)
+    let jpegWithTrailer = cleanPair.photo + Data([0x00])
+
+    for (label, badOutput) in [
+        ("exif-left-in", dirtyJPEGWithEXIF),
+        ("trailing-byte", jpegWithTrailer),
+        ("non-jpeg-garbage", Data("not-a-jpeg".utf8))
+    ] {
+        let converter = PhotoConverter(candidateEncoder: { _, _ in badOutput })
+        #expect(throws: ConvertFailure.damaged, "Self output check must reject \(label)") {
+            _ = try converter.convertData(validPNG)
+        }
+    }
+
+    // Fallback quality path must also run the self output check.
+    let fallbackCheckConverter = PhotoConverter(
+        maxOutputBytes: cleanPair.photo.count - 1,
+        candidateEncoder: { _, quality in
+            quality == PhotoConverter.primaryQuality ? cleanPair.photo : dirtyJPEGWithEXIF
+        }
+    )
+    #expect(throws: ConvertFailure.damaged, "Fallback quality output must also fail self output check when dirty") {
+        _ = try fallbackCheckConverter.convertData(validPNG)
+    }
+}
+
+@Test func rejectsWhenImageIOTypeMismatchesContainer() throws {
+    // Build a 1-image HEIC body whose ftyp box has major brand 'mif1' (passes container sniff as .heif)
+    // and compatible brand 'avci' (causing ImageIO to identify it as 'public.avci', not public.heic/heif).
+    let heic = encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.heic", includeMetadata: false)
+    let origFtypSize = Int((UInt32(heic[0]) << 24) | (UInt32(heic[1]) << 16) | (UInt32(heic[2]) << 8) | UInt32(heic[3]))
+    var ftyp = Data()
+    var ftypSizeBE = UInt32(20).bigEndian
+    ftyp.append(Data(bytes: &ftypSizeBE, count: 4))
+    ftyp.append(Data("ftypmif1".utf8))
+    ftyp.append(contentsOf: [0, 0, 0, 0])
+    ftyp.append(Data("avci".utf8))
+    let avciDisguisedAsMif1 = ftyp + heic.dropFirst(origFtypSize)
+
+    // Confirm container sniff accepts it as .heif and ImageIO reports complete 1-image public.avci.
+    #expect(try PhotoConverter.sniffAndValidateContainer(avciDisguisedAsMif1) == .heif)
+    let src = try #require(CGImageSourceCreateWithData(avciDisguisedAsMif1 as CFData, [kCGImageSourceShouldCache: false] as CFDictionary))
+    #expect(CGImageSourceGetStatus(src) == .statusComplete)
+    #expect((CGImageSourceGetType(src) as String?) == "public.avci")
+    #expect(CGImageSourceGetCount(src) == 1)
+
+    // Only verifyImageIOType rejects this file; removing it would allow conversion to succeed.
+    #expect(throws: ConvertFailure.unsupported) {
+        _ = try PhotoConverter().convertData(avciDisguisedAsMif1)
+    }
+}
+
+@Test func realBinaryEnforcesSelfTimeoutViaSIGALRM() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // A named pipe with no writer blocks open(O_RDONLY) in the real binary until its own SIGALRM fires.
+    let fifoPath = dir.appendingPathComponent("stall.fifo").path
+    #expect(mkfifo(fifoPath, 0o600) == 0)
+
+    let outPhoto = dir.appendingPathComponent("photo.jpg").path
+    let outThumb = dir.appendingPathComponent("thumb.jpg").path
+
+    let pipeOut = Pipe()
+    let pipeErr = Pipe()
+    var fileActions: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&fileActions)
+    defer { posix_spawn_file_actions_destroy(&fileActions) }
+    posix_spawn_file_actions_adddup2(&fileActions, pipeOut.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+    posix_spawn_file_actions_adddup2(&fileActions, pipeErr.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+    posix_spawn_file_actions_addclose(&fileActions, pipeOut.fileHandleForReading.fileDescriptor)
+    posix_spawn_file_actions_addclose(&fileActions, pipeErr.fileHandleForReading.fileDescriptor)
+
+    let tool = executablePath()
+    let argvStrings = [tool, fifoPath, outPhoto, outThumb]
+    var cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
+    defer { for ptr in cArgs { free(ptr) } }
+    var emptyEnv: [UnsafeMutablePointer<CChar>?] = [nil]
+
+    var pid: pid_t = 0
+    let spawnRC = posix_spawn(&pid, tool, &fileActions, nil, &cArgs, &emptyEnv)
+    pipeOut.fileHandleForWriting.closeFile()
+    pipeErr.fileHandleForWriting.closeFile()
+    #expect(spawnRC == 0, "posix_spawn failed with \(spawnRC)")
+
+    var reaped = false
+    defer {
+        if !reaped && pid > 0 {
+            _ = kill(pid, SIGKILL)
+            var s: Int32 = 0
+            while waitpid(pid, &s, 0) < 0 && errno == EINTR {}
+        }
+    }
+
+    let start = Date()
+    let deadline = start.addingTimeInterval(Double(PhotoConverter.selfTimeoutSeconds) + 7.0)
+    var wstatus: Int32 = 0
+    while Date() < deadline {
+        let r = waitpid(pid, &wstatus, WNOHANG)
+        if r == pid {
+            reaped = true
+            break
+        }
+        usleep(50_000)
+    }
+
+    let elapsed = Date().timeIntervalSince(start)
+    if !reaped && pid > 0 {
+        _ = kill(pid, SIGKILL)
+        var s: Int32 = 0
+        while waitpid(pid, &s, 0) < 0 && errno == EINTR {}
+        reaped = true
+        #expect(Bool(false), "Real binary did not self-terminate via SIGALRM within \(elapsed) s")
+        return
+    }
+    let termSignal = wstatus & 0x7f
+    #expect(termSignal == SIGALRM, "Expected termination by SIGALRM (\(SIGALRM)), got wstatus=0x\(String(wstatus, radix: 16))")
+    #expect(elapsed >= Double(PhotoConverter.selfTimeoutSeconds) - 2.0, "Self-timeout fired too early (\(elapsed) s)")
+    #expect(pipeOut.fileHandleForReading.readDataToEndOfFile().isEmpty)
+    #expect(pipeErr.fileHandleForReading.readDataToEndOfFile().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: outPhoto))
+    #expect(!FileManager.default.fileExists(atPath: outThumb))
+}
+
 @Test func qualityFallbackTo70AndFailOverLimit() throws {
     let w = 640
     let h = 480
-    var state: UInt64 = 0x1234_5678_9ABC_DEF0
-    var pixels = [UInt8](repeating: 255, count: w * h * 4)
-    for i in stride(from: 0, to: pixels.count, by: 4) {
-        state = state &* 6364136223846793005 &+ 1442695040888963407
-        pixels[i] = UInt8((state >> 56) & 0xFF)
-        pixels[i + 1] = UInt8((state >> 48) & 0xFF)
-        pixels[i + 2] = UInt8((state >> 40) & 0xFF)
-    }
-    let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
-    let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-    let noisePNG = encodeFixture(image: ctx.makeImage()!, uti: "public.png", includeMetadata: false)
+    let noisePNG = encodeFixture(image: makeNoiseImage(width: w, height: h), uti: "public.png", includeMetadata: false)
 
     let full = try PhotoConverter().convertData(noisePNG)
     let q82Size = full.photo.count
