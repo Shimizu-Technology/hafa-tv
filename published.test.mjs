@@ -831,6 +831,35 @@ test('old request finishing after a successor grant is installed cannot revoke t
   }
 })
 
+test('a photo request that finishes after a successor grant exists cannot revoke it', async t => {
+  let gate = null
+  const pause = () => gate ? gate() : undefined
+  const h = hostHarness(t, {
+    photos: [ID1, ID2],
+    wrapReader: base => ({
+      async readManifest() { const value = await base.readManifest(); await pause(); return value },
+      async readPhoto(id) { const value = await base.readPhoto(id); return value }
+    })
+  })
+  // The first pause holds the read before the photo bytes, the second the recheck after them.
+  for (const pausedRead of [1, 2]) {
+    h.session = 'old-' + pausedRead
+    const old = await h.event('pulse')
+    let reads = 0, release
+    gate = () => ++reads === pausedRead ? new Promise(resolve => { release = resolve }) : undefined
+    const late = h.photo(old.key, 0)
+    const end = Date.now() + 3000
+    while (!release) { assert(Date.now() < end); await new Promise(resolve => setImmediate(resolve)) }
+    gate = null
+    h.session = 'new-' + pausedRead
+    const successor = await h.event('pulse')
+    assert.notEqual(successor.key, old.key)
+    release()
+    assert.equal((await late).status, 404, 'the old session gets no photo')
+    assert.equal((await h.photo(successor.key, 0)).status, 200, `read ${pausedRead} must not revoke the successor`)
+  }
+})
+
 test('stalled manifest and photo reads time out without piling up, ignore late results, and Enter still dispatches a choice', async t => {
   // 1. Reader-level timeout (2s default for manifest) and anti-pileup with fake scheduler.
   const fx = createPublishedFixture({ photos: [ID1, ID2] })
@@ -881,8 +910,16 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
   assert.equal(openManifestCalls, 1, 'stuck manifest read did not pile up more reads')
   // Release late read -> late result is ignored, then the next read succeeds.
   releaseStuckManifest()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  const recovered = await reader.readManifest()
+  const recovers = async read => {
+    const end = Date.now() + 3000
+    for (;;) {
+      const value = await read()
+      if (value) return value
+      assert(Date.now() < end, 'reads did not resume')
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+  const recovered = await recovers(() => reader.readManifest())
   assert.equal(recovered.setId, fx.setId)
 
   // Stalled photo read times out and does not pile up.
@@ -895,8 +932,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
   assert.equal(await reader.readPhoto(ID1), null)
   assert.equal(openPhotoCalls, 1, 'stuck photo read did not pile up more reads')
   releaseStuckPhoto()
-  await new Promise(resolve => setTimeout(resolve, 20))
-  assert.ok(Buffer.isBuffer(await reader.readPhoto(ID1)), 'photo reads resume once stuck read clears')
+  assert.ok(Buffer.isBuffer(await recovers(() => reader.readPhoto(ID1))), 'photo reads resume once stuck read clears')
 
   // 2. Host + page integration: stalled manifest times out at 2s, heartbeat returns valid active reply
   //    with count 0 and no key, no pileup on subsequent heartbeats, late result ignored, Enter dispatches a choice!
@@ -1172,6 +1208,8 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
     stepWall(delta) { wall += delta },
     advance,
     advanceWithFrozenMono(ms) { advance(ms, { freezeMono: true }) },
+    // A sleeping device: timers and performance.now() stop, wall time does not.
+    sleep(ms) { wall += ms },
     until, emit,
     setPlan(fn) { responsePlan = fn },
     shown: () => layers.filter(n => n.className === 'on'),
@@ -1293,6 +1331,19 @@ test('paused performance.now(), backwards clocks, hidden/suspended/resume events
   assert.equal(b1.layers.length, 0, 'cleared at 8s wall time even with performance.now() frozen')
   assert.equal(b1.shown().length, 0)
 
+  // 1b. The device sleeps and wakes with no hidden, freeze or resume event.
+  let asleep = false
+  const b1b = browserHarness({
+    onEvent: async () => asleep ? new Promise(() => {}) : { key: K1, count: 2 }
+  })
+  await b1b.activate()
+  b1b.images[0].onload()
+  assert.equal(b1b.shown().length, 1)
+  asleep = true
+  b1b.sleep(60000)
+  b1b.advance(250)
+  assert.equal(b1b.layers.length, 0, 'cleared within 250 ms of waking')
+
   // 2. Wall clock going backwards OR performance.now() going backwards clears photos immediately.
   for (const which of ['wall', 'mono']) {
     let plan = { key: K1, count: 2 }
@@ -1301,10 +1352,12 @@ test('paused performance.now(), backwards clocks, hidden/suspended/resume events
     bb.images[0].onload()
     bb.images[1].onload()
     assert.equal(bb.shown().length, 1)
-    if (which === 'wall') bb.stepWall(-1000)
-    else bb.stepMono(-1000)
-    // Triggering rotation/frame check clears immediately instead of showing another frame.
-    bb.advance(8000)
+    // Step back by less than the time since the lease began, well before it ends.
+    bb.advance(1000)
+    assert.equal(bb.shown().length, 1)
+    if (which === 'wall') bb.stepWall(-600)
+    else bb.stepMono(-600)
+    bb.advance(250)
     assert.equal(bb.layers.length, 0, `backwards ${which} clock clears photos`)
   }
 

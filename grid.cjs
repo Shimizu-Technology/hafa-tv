@@ -7,6 +7,7 @@
   var focused = document.getElementById('focused')
   var icons = ['jellyfin', 'youtube', 'disney', 'netflix', 'hulu', 'spotify', 'peacock']
   var requestedIcons = []
+  var iconFailures = []
   var check = document.getElementById('check')
   var origin = location.origin
   var session, pair, api, encoder, watchdog, pulse, photoKey = null
@@ -86,7 +87,15 @@
       var icon = requestedIcons[index] = new Image()
       icon.alt = ''
       icon.onload = function () {
-        if (!ended && key === photoKey) buttons[index].querySelector('.art').appendChild(icon)
+        if (ended) return
+        if (key === photoKey) buttons[index].querySelector('.art').appendChild(icon)
+        // The key changed while this loaded. Ask again with the next key.
+        else requestedIcons[index] = null
+      }
+      icon.onerror = function () {
+        iconFailures[index] = (iconFailures[index] || 0) + 1
+        // A retired key fails the same way as a bad file, so retry a few times.
+        if (!ended && iconFailures[index] < 5) requestedIcons[index] = null
       }
       icon.src = '/icons/' + key + '/' + name + '.jpg'
     })

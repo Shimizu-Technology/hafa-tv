@@ -40,6 +40,7 @@
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
+  var LEASE_CHECK = 250
   // Copy the center crop into a small canvas once. A portrait and its
   // soft background then share the same request, decode and fade.
   function layer(image) { return image.portrait || image }
@@ -147,7 +148,9 @@
       leaseTimer = setTimeout(function () {
         leaseTimer = null
         if (key && checkLease()) armLease()
-      }, Math.max(1, remaining))
+        // Timers can pause with a sleeping TV while wall time moves on. A short
+        // timer notices an expired lease soon after waking, without any event.
+      }, Math.min(LEASE_CHECK, Math.max(1, remaining)))
     }
     function show(expectedKey) {
       if (!visible() || !ready || rotation !== null) return
