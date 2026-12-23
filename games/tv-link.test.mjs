@@ -19,7 +19,7 @@ let root
 let seq = 0
 
 before(() => {
-  root = mkdtempSync(join(tmpdir(), 'htv-link-'))
+  root = mkdtempSync(join(tmpdir(), 'hl-'))
 })
 
 after(() => {

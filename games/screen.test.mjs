@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpsRequest } from 'node:https'
 import { createConnection, createServer as createNetServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { loadContent } from './content.mjs'
 import { GAME_SECURITY_HEADERS, hashToken } from './http.mjs'
 import { encodeQR } from './qr.mjs'
@@ -23,7 +25,7 @@ import {
   SILENCE_LIMIT_MS,
   createTvScreenController,
 } from './screen.mjs'
-import { startGames } from './server.mjs'
+import { DEFAULT_PUBLIC_DIR, DEFAULT_SCREEN_DIR, startGames } from './server.mjs'
 import { createRoomHub } from './stream.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
@@ -687,9 +689,9 @@ function makeTempTLS(dir, hostName) {
 }
 
 before(() => {
-  tmpRoot = mkdtempSync(join(tmpdir(), 'htv-scr-'))
-  tlsDir = join(tmpRoot, 'games-tls')
-  sockDir = join(tmpRoot, 'games-tv')
+  tmpRoot = mkdtempSync(join(tmpdir(), 'hs-'))
+  tlsDir = join(tmpRoot, 'l')
+  sockDir = join(tmpRoot, 's')
   makeTempTLS(tlsDir, 'games.example.test')
   mkdirSync(sockDir, { mode: 0o750 })
   chmodSync(sockDir, 0o750)
@@ -910,4 +912,303 @@ test('default startGames tv mode peer guard refuses own IP on both guest and scr
       delay(1_500).then(() => { throw new Error(`expected own-IP peer rejected on port ${port}`) }),
     ])
   }
+})
+
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+
+function findHeadlessChrome() {
+  const cacheDirs = [
+    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
+    join(homedir(), '.cache', 'ms-playwright'),
+  ]
+  for (const dir of cacheDirs) {
+    if (!existsSync(dir)) continue
+    const entries = readdirSync(dir)
+      .filter(n => n.startsWith('chromium_headless_shell-') || n.startsWith('chromium-'))
+      .sort()
+      .reverse()
+    for (const entry of entries) {
+      const candidates = [
+        join(dir, entry, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+        join(dir, entry, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
+        join(dir, entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+        join(dir, entry, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+        join(dir, entry, 'chrome-linux', 'chrome'),
+      ]
+      for (const c of candidates) {
+        if (existsSync(c)) return c
+      }
+    }
+  }
+  for (const bin of ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']) {
+    if (existsSync(bin)) return bin
+  }
+  return null
+}
+
+test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js drawing code, and export key helpers', () => {
+  const tvJs = readFileSync(join(MODULE_DIR, 'screen/tv.js'), 'utf8')
+  const tvHtml = readFileSync(join(MODULE_DIR, 'screen/tv.html'), 'utf8')
+  const screenJs = readFileSync(join(MODULE_DIR, 'screen/screen.js'), 'utf8')
+  const screenCss = readFileSync(join(MODULE_DIR, 'screen/screen.css'), 'utf8')
+
+  for (const [label, src] of [['tv.js', tvJs], ['screen.js', screenJs]]) {
+    assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, `${label} must not inject HTML`)
+    const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    assert.doesNotMatch(stripped, /\b(?:const|let|class|async|await)\b/, `${label} must stay ES5`)
+    assert.doesNotMatch(stripped, /=>/, `${label} must not use arrow functions`)
+    assert.doesNotMatch(stripped, /`/, `${label} must not use template literals`)
+  }
+
+  // tv.html loads shared screen.js then tv.js, no inline scripts/styles.
+  assert.match(tvHtml, /<script src="\/screen\/screen\.js" defer><\/script>/)
+  assert.match(tvHtml, /<script src="\/screen\/tv\.js" defer><\/script>/)
+  assert.doesNotMatch(tvHtml, /<style\b/)
+  assert.doesNotMatch(tvHtml, /<script(?![^>]*\bsrc=)/)
+  assert.match(tvHtml, /data-mode="tv"/)
+
+  // tv.js never duplicates canvas/drawing code; delegates to HafaGameScreen.createScreenRenderer.
+  assert.match(tvJs, /createScreenRenderer/)
+  assert.doesNotMatch(tvJs, /getContext\s*\(\s*['"]2d['"]\s*\)/)
+  assert.doesNotMatch(tvJs, /Vizio Home/)
+
+  // CSS rules stay TV-safe (no flex gap, inset, position: fixed).
+  const cssNoComments = screenCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.doesNotMatch(cssNoComments, /(?:^|[;{\s])(?:row-|column-)?gap\s*:/)
+  assert.doesNotMatch(cssNoComments, /(?:^|[;{\s])inset\s*:/)
+  assert.doesNotMatch(cssNoComments, /position\s*:\s*fixed/)
+
+  // Evaluate tv.js pure exports.
+  const ctx = { module: { exports: {} }, console, Date, Math, Number, Array, Object, JSON, RegExp }
+  ctx.exports = ctx.module.exports
+  vm.runInNewContext(tvJs, ctx)
+  const Tv = ctx.HafaTvScreen
+  assert.equal(Tv.COMPARE_BEAT_MS, 500)
+  assert.equal(Tv.ACTIVE_BEAT_MS, 2000)
+  assert.equal(Tv.CLOSING_BEAT_MS, 500)
+  assert.equal(Tv.SILENCE_TIMEOUT_MS, 9000)
+  assert.equal(Tv.CLOSED_FALLBACK_MS, 10000)
+  assert.equal(Tv.MODAL_AUTO_CLOSE_MS, 15000)
+  assert.equal(Tv.END_GAME_SIGNAL, 'End game')
+  assert.equal(Tv.GAME_OVER_HOME_TEXT, 'Game over. Press Home on the remote.')
+  assert.equal(Tv.isBackKey({ key: 'Escape', keyCode: 27 }), true)
+  assert.equal(Tv.isBackKey({ key: 'GoBack', keyCode: 461 }), true)
+  assert.equal(Tv.isBackKey({ key: 'Backspace', keyCode: 8 }), true)
+  assert.equal(Tv.isBackKey({ key: 'Enter', keyCode: 13 }), false)
+  assert.equal(Tv.beatIntervalMs(false, false), 500)
+  assert.equal(Tv.beatIntervalMs(true, false), 2000)
+  assert.equal(Tv.beatIntervalMs(true, true), 500)
+})
+
+test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then lobby, handles Back -> End game -> 500 ms beats -> gone -> Game over', { timeout: 30_000 }, async t => {
+  const chrome = findHeadlessChrome()
+  if (!chrome) {
+    t.skip('Headless Chrome not available in this environment')
+    return
+  }
+
+  const sockPath = join(sockDir, 'e.sock')
+  const daemonMsgs = []
+  let daemonSocket = null
+  const daemonSockets = new Set()
+  const daemonServer = createNetServer(sock => {
+    daemonSockets.add(sock)
+    daemonSocket = sock
+    let buf = ''
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      let idx
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        daemonMsgs.push(JSON.parse(buf.slice(0, idx)))
+        buf = buf.slice(idx + 1)
+      }
+    })
+    sock.on('close', () => {
+      daemonSockets.delete(sock)
+      if (daemonSocket === sock) daemonSocket = null
+    })
+    sock.on('error', () => sock.destroy())
+  })
+  daemonServer.listen(sockPath)
+  await once(daemonServer, 'listening')
+  chmodSync(sockPath, 0o660)
+  t.after(async () => {
+    for (const s of daemonSockets) s.destroy()
+    await new Promise(resolve => daemonServer.close(resolve))
+  })
+
+  const games = await startGames({
+    screen: 'tv',
+    name: 'games.example.test',
+    interface: LOOPBACK_IFACE,
+    tlsDirectory: tlsDir,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    socketPath: sockPath,
+    guestPort: 0,
+    screenPort: 0,
+  }, {
+    publicDir: DEFAULT_PUBLIC_DIR,
+    screenDir: DEFAULT_SCREEN_DIR,
+    allowedPeer: peer => peer === '127.0.0.1',
+    socketReconnectMs: 25,
+    watchIntervalMs: 0,
+  })
+  t.after(() => games.close())
+  await waitUntil(() => daemonSocket !== null)
+
+  // Open attempt before launching TV page.
+  daemonSocket.write(`${JSON.stringify({ type: 'open', attempt: ATTEMPT_1, tv: '127.0.0.1' })}\n`)
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'armed' && m.attempt === ATTEMPT_1))
+
+  const profileDir = join(tmpRoot, 'tv-chrome-profile')
+  mkdirSync(profileDir, { recursive: true })
+  const browser = spawn(chrome, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--window-size=1920,1080',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profileDir}`,
+    '--ignore-certificate-errors',
+    '--host-resolver-rules=MAP games.example.test 127.0.0.1',
+    'about:blank',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const browserExited = once(browser, 'exit')
+  t.after(async () => {
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGTERM')
+    await Promise.race([browserExited, delay(1500)])
+    if (browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL')
+  })
+
+  const wsUrl = await new Promise((resolve, reject) => {
+    let stderr = ''
+    const timer = setTimeout(() => reject(new Error(`Chrome startup timeout: ${stderr}`)), 10_000)
+    browser.stderr.on('data', chunk => {
+      stderr += chunk.toString('utf8')
+      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr)
+      if (m) {
+        clearTimeout(timer)
+        resolve(m[1])
+      }
+    })
+    browser.once('exit', code => {
+      clearTimeout(timer)
+      reject(new Error(`Chrome exited early (${code}): ${stderr}`))
+    })
+  })
+
+  const debugPort = new URL(wsUrl).port
+  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
+  const pageTarget = targets.find(entry => entry.type === 'page')
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+  await once(ws, 'open')
+  t.after(() => ws.close())
+
+  let msgId = 0
+  const pending = new Map()
+  const exceptions = []
+  ws.addEventListener('message', ev => {
+    const msg = JSON.parse(String(ev.data))
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id)
+      pending.delete(msg.id)
+      if (msg.error) reject(new Error(msg.error.message))
+      else resolve(msg.result)
+    } else if (msg.method === 'Runtime.exceptionThrown') {
+      exceptions.push(msg.params.exceptionDetails?.text || 'exception')
+    }
+  })
+  const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++msgId
+    pending.set(id, { resolve, reject })
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  const evalJs = async expr => {
+    const r = await cdp('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.text)
+    return r.result.value
+  }
+
+  await cdp('Page.enable')
+  await cdp('Runtime.enable')
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
+
+  // Navigate to signed TV screen page.
+  await cdp('Page.navigate', { url: `${games.screenOrigin}/` })
+
+  // Wait for sign-in (`shown` arrives at daemon) while screen shows "Starting…".
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'shown' && m.attempt === ATTEMPT_1))
+  const startingText = await evalJs('document.getElementById("screen-root").textContent')
+  assert.match(startingText, /Starting…/)
+
+  // Daemon sends `matched` -> room created -> TV page opens /stream/<key> and shows lobby + QR!
+  daemonSocket.write(`${JSON.stringify({ type: 'matched', attempt: ATTEMPT_1 })}\n`)
+  await waitUntil(() => games.hub.getRoom() !== null)
+  const roomCode = games.hub.getRoom().getState().code
+  await waitUntil(async () => false, 1).catch(() => {}) // allow tick
+  const lobbyDeadline = Date.now() + 5_000
+  let screenState = ''
+  while (Date.now() < lobbyDeadline) {
+    screenState = await evalJs('document.getElementById("stage").getAttribute("data-screen")')
+    if (screenState === 'lobby') break
+    await delay(50)
+  }
+  assert.equal(screenState, 'lobby')
+  const lobbyText = await evalJs('document.getElementById("screen-root").textContent')
+  assert.ok(lobbyText.includes(roomCode), 'lobby shows room code')
+  assert.ok(lobbyText.includes('Phones need to be on the home Wi-Fi'))
+
+  // Verify 5% safe zone at 1920x1080 for header and screen-root!
+  const bounds = await evalJs(`(() => {
+    const top = document.querySelector('.topbar').getBoundingClientRect();
+    const root = document.getElementById('screen-root').getBoundingClientRect();
+    return {
+      topY: top.top, topLeft: top.left, topRight: 1920 - top.right,
+      rootLeft: root.left, rootRight: 1920 - root.right, rootBottom: 1080 - root.bottom,
+    };
+  })()`)
+  assert.ok(bounds.topY >= 53, `topbar within 5% top edge: ${bounds.topY}`)
+  assert.ok(bounds.topLeft >= 95, `topbar within 5% left edge: ${bounds.topLeft}`)
+  assert.ok(bounds.topRight >= 95, `topbar within 5% right edge: ${bounds.topRight}`)
+  assert.ok(bounds.rootLeft >= 95, `root within 5% left edge: ${bounds.rootLeft}`)
+  assert.ok(bounds.rootRight >= 95, `root within 5% right edge: ${bounds.rootRight}`)
+  assert.ok(bounds.rootBottom >= 53, `root within 5% bottom edge: ${bounds.rootBottom}`)
+
+  // Press Back -> opens "End game?" modal with Keep playing focused.
+  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true, cancelable: true }))')
+  const modalState = await evalJs(`({
+    hidden: document.getElementById("end-modal").hidden,
+    focusedId: document.activeElement && document.activeElement.id,
+  })`)
+  assert.equal(modalState.hidden, false)
+  assert.equal(modalState.focusedId, 'modal-keep-btn')
+
+  // Press Back again -> closes modal (keeps playing).
+  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", keyCode: 8, bubbles: true, cancelable: true }))')
+  assert.equal(await evalJs('document.getElementById("end-modal").hidden'), true)
+
+  // Press Back -> ArrowRight -> Enter -> sends signed `End game` -> daemon receives `finish`, page keeps beating every 500 ms!
+  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true, cancelable: true }))')
+  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", keyCode: 39, bubbles: true, cancelable: true }))')
+  assert.equal(await evalJs('document.activeElement && document.activeElement.id'), 'modal-end-btn')
+  await evalJs('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }))')
+
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
+  const shownAtFinish = daemonMsgs.filter(m => m.type === 'shown').length
+  // Wait ~1.2 s -> page keeps beating every 500 ms so daemon sees fresh `shown` messages!
+  await waitUntil(() => daemonMsgs.filter(m => m.type === 'shown').length >= shownAtFinish + 2, 2_500)
+  assert.equal(daemonMsgs.filter(m => m.type === 'finish').length, 1)
+
+  // Daemon sends `gone` -> next 500 ms beat gets 404 -> page displays exact "Game over. Press Home on the remote."!
+  daemonSocket.write(`${JSON.stringify({ type: 'gone', attempt: ATTEMPT_1 })}\n`)
+  const endedDeadline = Date.now() + 3_000
+  let finalText = ''
+  while (Date.now() < endedDeadline) {
+    finalText = await evalJs('document.getElementById("screen-root").textContent')
+    if (finalText.includes('Game over. Press Home on the remote.')) break
+    await delay(50)
+  }
+  assert.equal(finalText, 'Game over. Press Home on the remote.')
+  assert.deepEqual(exceptions, [], `unexpected page exceptions: ${exceptions.join('; ')}`)
 })

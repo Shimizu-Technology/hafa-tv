@@ -1286,6 +1286,47 @@ body {
   color: #ffd5d5;
 }
 
+/* TV overscan-safe overrides (5% margin on all four edges at 1920x1080) */
+.stage.tv-mode .topbar {
+  top: 5vh;
+  left: 5vw;
+  right: 5vw;
+  height: 6.5vh;
+  padding: 0;
+}
+
+.stage.tv-mode .screen-root {
+  top: 11.5vh;
+  left: 5vw;
+  right: 5vw;
+  bottom: 5vh;
+  padding: 1vh 0 0 0;
+}
+
+.stage.tv-mode .corner-qr {
+  top: 12.5vh;
+  right: 5vw;
+}
+
+.stage.tv-mode .reconnect-banner {
+  top: 5vh;
+}
+
+.stage.tv-mode .prompt-card {
+  width: 47vh;
+  height: 47vh;
+}
+
+.stage.tv-mode .draw-ready-avatar-wrap {
+  width: 30vh;
+  height: 30vh;
+}
+
+.stage.tv-mode .center-title {
+  max-width: 82vw;
+  line-height: 1.15;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lobby-player,
   .countdown-num,

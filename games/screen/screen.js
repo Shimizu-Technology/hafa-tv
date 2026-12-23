@@ -260,6 +260,727 @@
     }
   }
 
+  function createScreenRenderer(elements, opts) {
+    var stageEl = elements.stageEl
+    var screenRoot = elements.screenRoot
+    var headerContext = elements.headerContext
+    var roundPill = elements.roundPill
+    var cornerQrEl = elements.cornerQrEl
+    var cornerQrCanvas = elements.cornerQrCanvas
+    var cornerQrCode = elements.cornerQrCode
+    var endGameBtn = elements.endGameBtn || null
+    var options = opts || {}
+    var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting…'
+    var connectingSub = options.connectingSub !== undefined ? options.connectingSub : 'Getting the game room ready'
+    var closedTitle = options.closedTitle !== undefined ? options.closedTitle : 'Game over'
+    var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting a new room in a moment…'
+    var onClosedRender = typeof options.onClosedRender === 'function' ? options.onClosedRender : null
+
+    var roomInfo = null
+    var currentView = null
+    var currentScreen = 'connecting'
+    var currentTurnKey = null
+    var drawingModel = createDrawingModel()
+    var activeCanvas = null
+    var activeTimerFill = null
+    var activeCountdownEl = null
+    var timerSync = null
+    var rafId = null
+    var preloadedKeys = {}
+    var replaced = false
+    var terminalMessage = null
+
+    function nowMono() {
+      return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
+    }
+
+    function el(tag, className, text) {
+      var node = document.createElement(tag)
+      if (className) node.className = className
+      if (text !== undefined && text !== null) node.textContent = String(text)
+      return node
+    }
+
+    function makeCrownSvg() {
+      var ns = 'http://www.w3.org/2000/svg'
+      var svg = document.createElementNS(ns, 'svg')
+      svg.setAttribute('viewBox', '0 0 48 36')
+      svg.setAttribute('aria-hidden', 'true')
+      var path = document.createElementNS(ns, 'path')
+      path.setAttribute('d', 'M4 30 L8 10 L18 19 L24 5 L30 19 L40 10 L44 30 Z')
+      path.setAttribute('fill', '#FFD13B')
+      path.setAttribute('stroke', '#1A2332')
+      path.setAttribute('stroke-width', '3.5')
+      path.setAttribute('stroke-linejoin', 'round')
+      svg.appendChild(path)
+      return svg
+    }
+
+    function makeArtImg(key, className, altText) {
+      var img = document.createElement('img')
+      if (className) img.className = className
+      img.src = safeArtSrc(key)
+      img.alt = altText !== undefined ? altText : artLabel(key)
+      img.draggable = false
+      return img
+    }
+
+    function preloadArt(key) {
+      if (!key || preloadedKeys[key] || typeof Image === 'undefined') return
+      var src = safeArtSrc(key)
+      if (!src) return
+      preloadedKeys[key] = true
+      var img = new Image()
+      img.src = src
+    }
+
+    function clearNode(node) {
+      while (node.firstChild) {
+        node.removeChild(node.firstChild)
+      }
+    }
+
+    function buildQrPanel(inviteText) {
+      var panel = el('section', 'qr-panel')
+      panel.setAttribute('aria-label', 'Join this game')
+
+      if (inviteText) {
+        panel.appendChild(el('p', 'qr-invite', inviteText))
+      }
+
+      var frame = el('div', 'qr-frame-lg')
+      var canvas = document.createElement('canvas')
+      canvas.className = 'qr-canvas-lg'
+      canvas.width = 410
+      canvas.height = 410
+      canvas.setAttribute('aria-label', 'QR code to join on your phone')
+      frame.appendChild(canvas)
+      panel.appendChild(frame)
+
+      if (roomInfo && roomInfo.qr) {
+        renderQrToCanvas(canvas, roomInfo.qr)
+      }
+
+      var codeText = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
+      var codeEl = el('div', 'room-code-lg', codeText)
+      codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
+      panel.appendChild(codeEl)
+
+      var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
+      panel.appendChild(el('div', 'room-address', addrText))
+      panel.appendChild(el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi'))
+      return panel
+    }
+
+    function updateCornerQr(screen, view) {
+      if (!cornerQrEl) return
+      var show = (
+        screen === 'match-countdown' ||
+        screen === 'match-question' ||
+        screen === 'match-reveal' ||
+        screen === 'draw-ready' ||
+        screen === 'draw-watch' ||
+        screen === 'draw-guess' ||
+        screen === 'draw-reveal'
+      ) && !isRoomFull(view) && Boolean(roomInfo && roomInfo.qr)
+
+      cornerQrEl.hidden = !show
+      if (show) {
+        renderQrToCanvas(cornerQrCanvas, roomInfo.qr)
+        cornerQrCode.textContent = (view && view.code) || roomInfo.code || ''
+      }
+    }
+
+    function updateHeader(screen, view) {
+      if (screen === 'lobby') {
+        headerContext.textContent = 'Lobby'
+        roundPill.hidden = true
+      } else if (screen === 'match-countdown' || screen === 'match-question' || screen === 'match-reveal') {
+        headerContext.textContent = 'Picture Match-Up'
+        if (view && view.questionNumber && view.totalQuestions) {
+          roundPill.textContent = 'Picture ' + view.questionNumber + ' of ' + view.totalQuestions
+          roundPill.hidden = false
+        } else {
+          roundPill.hidden = true
+        }
+      } else if (screen === 'draw-ready' || screen === 'draw-watch' || screen === 'draw-guess' || screen === 'draw-reveal') {
+        headerContext.textContent = 'Draw and Guess'
+        if (view && view.turnNumber && view.totalTurns) {
+          roundPill.textContent = 'Turn ' + view.turnNumber + ' of ' + view.totalTurns
+          roundPill.hidden = false
+        } else {
+          roundPill.hidden = true
+        }
+      } else if (screen === 'results') {
+        headerContext.textContent = view && view.game === 'draw' ? 'Draw and Guess · Results' : 'Picture Match-Up · Results'
+        roundPill.hidden = true
+      } else if (screen === 'closed' || screen === 'ended') {
+        headerContext.textContent = 'Game over'
+        roundPill.hidden = true
+      } else {
+        headerContext.textContent = 'Games'
+        roundPill.hidden = true
+      }
+    }
+
+    function findProgressMap(view) {
+      var map = {}
+      if (view && Array.isArray(view.playerProgress)) {
+        for (var i = 0; i < view.playerProgress.length; i++) {
+          var entry = view.playerProgress[i]
+          map[entry.playerId] = entry
+        }
+      }
+      return map
+    }
+
+    function findRoundPointsMap(view) {
+      var map = {}
+      if (view && Array.isArray(view.roundPoints)) {
+        for (var i = 0; i < view.roundPoints.length; i++) {
+          var entry = view.roundPoints[i]
+          map[entry.playerId] = entry.points
+        }
+      }
+      return map
+    }
+
+    function buildPlayerStrip(view, showRevealPoints) {
+      var strip = el('div', 'player-strip')
+      strip.setAttribute('aria-label', 'Players')
+      var players = (view && view.players) || []
+      var progressMap = findProgressMap(view)
+      var pointsMap = showRevealPoints ? findRoundPointsMap(view) : {}
+
+      for (var i = 0; i < players.length; i++) {
+        var p = players[i]
+        var prog = progressMap[p.id]
+        var cls = 'strip-player'
+        if (prog && prog.done) cls += ' is-done'
+        if (p.away) cls += ' is-away'
+        var card = el('div', cls)
+
+        if (p.isHost) {
+          var crown = el('span', 'strip-crown')
+          crown.appendChild(makeCrownSvg())
+          card.appendChild(crown)
+        }
+
+        if (showRevealPoints && pointsMap[p.id] > 0) {
+          card.appendChild(el('span', 'strip-points', '+' + pointsMap[p.id]))
+        } else if (prog && prog.done) {
+          var tick = el('span', 'strip-tick', '✓')
+          tick.setAttribute('aria-label', 'Answered')
+          card.appendChild(tick)
+        }
+
+        card.appendChild(makeArtImg(p.avatar, 'strip-avatar', avatarLabel(p.avatar)))
+        card.appendChild(el('div', 'strip-name', playerDisplayName(p)))
+        card.appendChild(el('div', 'strip-score', String(p.score || 0)))
+        if (p.away) {
+          card.appendChild(el('div', 'strip-away', 'Away'))
+        }
+        strip.appendChild(card)
+      }
+      return strip
+    }
+
+    function buildTimerBar() {
+      var track = el('div', 'timer-track')
+      track.setAttribute('aria-hidden', 'true')
+      var fill = el('div', 'timer-fill')
+      track.appendChild(fill)
+      activeTimerFill = fill
+      return track
+    }
+
+    function setTimerSync(timeLeftMs, durationMs) {
+      if (typeof timeLeftMs === 'number' && typeof durationMs === 'number' && durationMs > 0) {
+        timerSync = {
+          timeLeftMs: Math.max(0, timeLeftMs),
+          durationMs: durationMs,
+          syncedAt: nowMono()
+        }
+      } else {
+        timerSync = null
+      }
+      paintTimerFrame()
+      ensureRaf()
+    }
+
+    function paintTimerFrame() {
+      if (!timerSync) return
+      var elapsed = Math.max(0, nowMono() - timerSync.syncedAt)
+      var left = Math.max(0, timerSync.timeLeftMs - elapsed)
+      var ratio = Math.max(0, Math.min(1, left / timerSync.durationMs))
+
+      if (activeTimerFill) {
+        activeTimerFill.style.transform = 'scaleX(' + ratio.toFixed(4) + ')'
+        if (ratio <= 0.2) {
+          activeTimerFill.className = 'timer-fill is-low'
+        } else {
+          activeTimerFill.className = 'timer-fill'
+        }
+      }
+      if (activeCountdownEl) {
+        var secs = Math.max(1, Math.ceil(left / 1000))
+        var txt = String(secs)
+        if (activeCountdownEl.textContent !== txt) {
+          activeCountdownEl.textContent = txt
+        }
+      }
+    }
+
+    function ensureRaf() {
+      if (rafId !== null || typeof requestAnimationFrame !== 'function') return
+      if (!timerSync) return
+      rafId = requestAnimationFrame(function step() {
+        rafId = null
+        if (!timerSync) return
+        paintTimerFrame()
+        var elapsed = nowMono() - timerSync.syncedAt
+        if (elapsed < timerSync.timeLeftMs + 250) {
+          rafId = requestAnimationFrame(step)
+        }
+      })
+    }
+
+    function findPlayerById(view, playerId) {
+      var list = (view && view.players) || []
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === playerId) return list[i]
+      }
+      return null
+    }
+
+    function renderCenterState(title, sub) {
+      clearNode(screenRoot)
+      var box = el('div', 'center-state')
+      box.appendChild(el('h1', 'center-title', title))
+      if (sub) {
+        box.appendChild(el('p', 'center-sub', sub))
+      }
+      screenRoot.appendChild(box)
+    }
+
+    function renderConnecting() {
+      renderCenterState(connectingTitle, connectingSub)
+    }
+
+    function renderClosed() {
+      renderCenterState(closedTitle, closedSub)
+    }
+
+    function renderReplaced() {
+      renderCenterState('This game is open in another window.', 'Close this window or reload to take over.')
+    }
+
+    function renderLobby(view) {
+      clearNode(screenRoot)
+      var full = isRoomFull(view)
+      var layout = el('div', full ? 'lobby-layout is-full' : 'lobby-layout')
+
+      if (!full) {
+        layout.appendChild(buildQrPanel('Scan to play'))
+      }
+
+      var roster = el('section', 'lobby-roster')
+      roster.setAttribute('aria-label', 'Joined players')
+      var players = view.players || []
+      var count = players.length
+      var max = view.seatsMax || 8
+
+      roster.appendChild(el('h1', 'lobby-heading', full ? partyInviteCopy(view) : "Who's playing"))
+      var subText = full
+        ? 'Crown player starts the game'
+        : count === 0
+          ? 'Up to ' + max + ' players can join'
+          : count === 1
+            ? '1 of ' + max + ' players in · Crown player starts the game'
+            : count + ' of ' + max + ' players in · Crown player starts the game'
+      roster.appendChild(el('p', 'lobby-sub', subText))
+
+      if (count === 0) {
+        var empty = el('div', 'lobby-empty')
+        empty.appendChild(el('p', 'lobby-empty-title', 'Waiting for the first player'))
+        empty.appendChild(el('p', 'lobby-empty-sub', 'Point a phone camera at the QR code or type the address and code'))
+        roster.appendChild(empty)
+      } else {
+        var grid = el('div', 'lobby-grid')
+        for (var i = 0; i < players.length; i++) {
+          var p = players[i]
+          var cls = 'lobby-player'
+          if (p.isHost) cls += ' is-host'
+          if (p.away) cls += ' is-away'
+          var card = el('div', cls)
+
+          if (p.isHost) {
+            var crown = el('span', 'crown-badge')
+            crown.setAttribute('aria-label', 'Crown player')
+            crown.appendChild(makeCrownSvg())
+            card.appendChild(crown)
+          }
+
+          card.appendChild(makeArtImg(p.avatar, 'lobby-avatar', avatarLabel(p.avatar)))
+          card.appendChild(el('div', 'lobby-player-name', playerDisplayName(p)))
+          if (p.away) {
+            card.appendChild(el('div', 'away-tag', 'Away'))
+          }
+          grid.appendChild(card)
+        }
+        roster.appendChild(grid)
+      }
+
+      layout.appendChild(roster)
+      screenRoot.appendChild(layout)
+    }
+
+    function renderMatchCountdown(view) {
+      clearNode(screenRoot)
+      if (view.preloadKey) preloadArt(view.preloadKey)
+      var layout = el('div', 'countdown-layout')
+      var center = el('div', 'countdown-center')
+      center.appendChild(el('div', 'countdown-label', 'Get ready'))
+      var secs = Math.max(1, Math.ceil((view.timeLeftMs || 3000) / 1000))
+      var numEl = el('div', 'countdown-num', String(secs))
+      activeCountdownEl = numEl
+      center.appendChild(numEl)
+      layout.appendChild(center)
+      layout.appendChild(buildPlayerStrip(view, false))
+      screenRoot.appendChild(layout)
+      setTimerSync(view.timeLeftMs, view.durationMs || 3000)
+    }
+
+    function renderMatchQuestionOrReveal(view, isReveal) {
+      clearNode(screenRoot)
+      var full = isRoomFull(view)
+      var layout = el('div', full ? 'match-layout is-full' : 'match-layout')
+
+      var top = el('div', 'match-top')
+      top.appendChild(buildTimerBar())
+      layout.appendChild(top)
+
+      var center = el('div', 'match-center')
+      var card = el('div', isReveal ? 'prompt-card is-reveal' : 'prompt-card')
+      if (view.promptKey) {
+        card.appendChild(makeArtImg(view.promptKey, '', artLabel(view.promptKey)))
+      }
+      if (isReveal) {
+        var chk = el('span', 'reveal-check', '✓')
+        chk.setAttribute('aria-label', 'Right answer')
+        card.appendChild(chk)
+      }
+      center.appendChild(card)
+
+      if (isReveal && view.word) {
+        var banner = el('div', 'reveal-word-banner')
+        banner.appendChild(el('div', 'reveal-word-label', 'Answer'))
+        banner.appendChild(el('div', 'reveal-word-text', view.word))
+        center.appendChild(banner)
+      }
+
+      layout.appendChild(center)
+      layout.appendChild(buildPlayerStrip(view, isReveal))
+      screenRoot.appendChild(layout)
+      setTimerSync(view.timeLeftMs, view.durationMs || (isReveal ? 4000 : 30000))
+    }
+
+    function renderDrawReady(view) {
+      clearNode(screenRoot)
+      var full = isRoomFull(view)
+      var layout = el('div', full ? 'draw-ready-layout is-full' : 'draw-ready-layout')
+      layout.appendChild(buildTimerBar())
+
+      var center = el('div', 'draw-ready-center')
+      center.appendChild(el('h1', 'draw-ready-heading', 'Drawing next'))
+
+      var drawer = findPlayerById(view, view.drawerId)
+      if (drawer) {
+        var wrap = el('div', 'draw-ready-avatar-wrap')
+        wrap.appendChild(makeArtImg(drawer.avatar, 'draw-ready-avatar', avatarLabel(drawer.avatar)))
+        center.appendChild(wrap)
+        center.appendChild(el('div', 'draw-ready-name', playerDisplayName(drawer)))
+      }
+      layout.appendChild(center)
+      layout.appendChild(buildPlayerStrip(view, false))
+      screenRoot.appendChild(layout)
+      setTimerSync(view.timeLeftMs, view.durationMs || 5000)
+    }
+
+    function ensureDrawPlayShell(view) {
+      var turnKey = String(view.turnNumber || 1) + ':' + String(view.drawerId || '')
+      var existing = screenRoot.querySelector('.draw-play-layout')
+      if (existing && activeCanvas && currentTurnKey === turnKey) {
+        // Reuse existing canvas so live strokes are never wiped between draw-watch -> draw-guess -> reveal
+        var full = isRoomFull(view)
+        existing.className = full ? 'draw-play-layout is-full' : 'draw-play-layout'
+        updateDrawSidebar(existing.querySelector('.draw-sidebar'), view)
+        return
+      }
+
+      currentTurnKey = turnKey
+      clearNode(screenRoot)
+      var fullNow = isRoomFull(view)
+      var layout = el('div', fullNow ? 'draw-play-layout is-full' : 'draw-play-layout')
+
+      var col = el('div', 'canvas-column')
+      var frame = el('div', 'tv-canvas-frame')
+      var canvas = document.createElement('canvas')
+      canvas.className = 'tv-draw-canvas'
+      canvas.width = 1000
+      canvas.height = 1000
+      canvas.setAttribute('aria-label', 'Live drawing canvas')
+      frame.appendChild(canvas)
+      col.appendChild(frame)
+      layout.appendChild(col)
+      activeCanvas = canvas
+      renderFullModel(activeCanvas, drawingModel)
+
+      var sidebar = el('div', 'draw-sidebar')
+      layout.appendChild(sidebar)
+      screenRoot.appendChild(layout)
+      updateDrawSidebar(sidebar, view)
+    }
+
+    function updateDrawSidebar(sidebar, view) {
+      if (!sidebar) return
+      clearNode(sidebar)
+
+      var top = el('div', 'draw-sidebar-top')
+      top.appendChild(buildTimerBar())
+
+      var phaseText = view.stage === 'draw-watch'
+        ? 'Watch the drawing!'
+        : view.stage === 'draw-guess'
+          ? 'Guess on your phone!'
+          : (view.skipped ? 'Turn skipped' : 'The answer is…')
+      top.appendChild(el('h2', 'draw-phase-title', phaseText))
+
+      var drawer = findPlayerById(view, view.drawerId)
+      if (drawer) {
+        var chip = el('div', 'drawer-chip')
+        chip.appendChild(makeArtImg(drawer.avatar, 'drawer-chip-avatar', avatarLabel(drawer.avatar)))
+        var meta = el('div', 'drawer-chip-meta')
+        meta.appendChild(el('div', 'drawer-chip-role', 'Drawing'))
+        meta.appendChild(el('div', 'drawer-chip-name', playerDisplayName(drawer)))
+        chip.appendChild(meta)
+        top.appendChild(chip)
+      }
+      sidebar.appendChild(top)
+
+      if (view.stage === 'reveal' && view.promptKey) {
+        var ansBox = el('div', 'draw-answer-box')
+        var pic = el('div', 'draw-answer-pic')
+        pic.appendChild(makeArtImg(view.promptKey, '', artLabel(view.promptKey)))
+        ansBox.appendChild(pic)
+        var info = el('div', 'draw-answer-info')
+        var tag = el('span', view.skipped ? 'draw-answer-tag is-skipped' : 'draw-answer-tag', view.skipped ? (view.message || 'Skipped') : '✓ Answer')
+        info.appendChild(tag)
+        info.appendChild(el('div', 'draw-answer-word', view.word || artLabel(view.promptKey)))
+        ansBox.appendChild(info)
+        sidebar.appendChild(ansBox)
+      }
+
+      var players = view.players || []
+      var progressMap = findProgressMap(view)
+      var pointsMap = view.stage === 'reveal' ? findRoundPointsMap(view) : {}
+      var grid = el('div', 'draw-players-grid')
+      for (var i = 0; i < players.length; i++) {
+        var p = players[i]
+        if (p.id === view.drawerId && view.stage !== 'reveal') continue
+        var prog = progressMap[p.id]
+        var cls = 'draw-player-row'
+        if (prog && prog.done) cls += ' is-done'
+        if (p.away) cls += ' is-away'
+        var row = el('div', cls)
+        row.appendChild(makeArtImg(p.avatar, 'draw-player-avatar', avatarLabel(p.avatar)))
+
+        var txt = el('div', 'draw-player-text')
+        txt.appendChild(el('div', 'draw-player-name', playerDisplayName(p)))
+        txt.appendChild(el('div', 'draw-player-score', String(p.score || 0) + ' pts'))
+        row.appendChild(txt)
+
+        if (view.stage === 'reveal' && pointsMap[p.id] > 0) {
+          row.appendChild(el('span', 'draw-player-badge is-pts', '+' + pointsMap[p.id]))
+        } else if (prog && prog.done) {
+          var tBadge = el('span', 'draw-player-badge is-tick', '✓')
+          tBadge.setAttribute('aria-label', 'Answered')
+          row.appendChild(tBadge)
+        }
+        grid.appendChild(row)
+      }
+      sidebar.appendChild(grid)
+
+      if (view.stage === 'draw-watch' || view.stage === 'draw-guess') {
+        setTimerSync(view.drawTimeLeftMs, view.drawDurationMs || 60000)
+      } else {
+        setTimerSync(view.timeLeftMs, view.durationMs || 6000)
+      }
+    }
+
+    function renderResults(view) {
+      clearNode(screenRoot)
+      var full = isRoomFull(view)
+      var layout = el('div', full ? 'results-layout is-full' : 'results-layout')
+
+      var main = el('section', 'results-main')
+      main.setAttribute('aria-label', 'Final scores')
+      main.appendChild(el('h1', 'results-heading', 'Results'))
+      if (full) {
+        main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
+      }
+      if (view.endMessage) {
+        main.appendChild(el('p', 'results-note', view.endMessage))
+      }
+
+      var standings = view.standings || []
+      var compact = standings.length > 5
+      var list = el('div', 'standings-list')
+      if (standings.length === 0) {
+        var empty = el('div', 'lobby-empty')
+        empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
+        empty.appendChild(el('p', 'lobby-empty-sub', 'Scan the QR code to play another round'))
+        list.appendChild(empty)
+      } else {
+        for (var i = 0; i < standings.length; i++) {
+          var entry = standings[i]
+          var cls = 'standing-row'
+          if (entry.place === 1) cls += ' is-first'
+          if (compact) cls += ' is-compact'
+          var row = el('div', cls)
+
+          row.appendChild(el('div', 'standing-place', '#' + entry.place))
+          row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
+          if (entry.isHost) {
+            var cr = el('span', 'standing-crown')
+            cr.appendChild(makeCrownSvg())
+            row.appendChild(cr)
+          }
+          row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
+          row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
+          list.appendChild(row)
+        }
+      }
+      main.appendChild(list)
+
+      var newcomers = resultsNewcomers(view)
+      if (newcomers.length > 0) {
+        var nextBox = el('div', 'results-newcomers')
+        nextBox.appendChild(el('div', 'results-newcomers-title', 'Joined for the next round'))
+        var nextRow = el('div', 'results-newcomers-row')
+        for (var n = 0; n < newcomers.length; n++) {
+          var np = newcomers[n]
+          var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
+          chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
+          chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
+          nextRow.appendChild(chip)
+        }
+        nextBox.appendChild(nextRow)
+        main.appendChild(nextBox)
+      }
+
+      layout.appendChild(main)
+
+      if (!full) {
+        layout.appendChild(buildQrPanel('Scan to join the next round'))
+      }
+      screenRoot.appendChild(layout)
+    }
+
+    function render() {
+      var screen = terminalMessage ? 'ended' : (replaced ? 'replaced' : screenForView(currentView))
+      var prevScreen = currentScreen
+      currentScreen = screen
+      stageEl.setAttribute('data-screen', screen)
+
+      activeTimerFill = null
+      activeCountdownEl = null
+      if (screen !== 'draw-watch' && screen !== 'draw-guess' && screen !== 'draw-reveal') {
+        activeCanvas = null
+        currentTurnKey = null
+        if (prevScreen === 'draw-watch' || prevScreen === 'draw-guess' || prevScreen === 'draw-reveal') {
+          clearDrawingModel(drawingModel, 0)
+        }
+      }
+      if (screen === 'draw-ready') {
+        clearDrawingModel(drawingModel, 0)
+      }
+
+      updateHeader(screen, currentView)
+      updateCornerQr(screen, currentView)
+      if (endGameBtn) {
+        endGameBtn.hidden = (screen === 'replaced' || screen === 'ended')
+      }
+
+      if (screen === 'ended') {
+        timerSync = null
+        if (onClosedRender) onClosedRender()
+        renderCenterState(terminalMessage.title, terminalMessage.sub)
+      } else if (screen === 'replaced') {
+        timerSync = null
+        if (onClosedRender) onClosedRender()
+        renderReplaced()
+      } else if (screen === 'connecting') {
+        timerSync = null
+        renderConnecting()
+      } else if (screen === 'closed') {
+        timerSync = null
+        if (onClosedRender) onClosedRender()
+        renderClosed()
+      } else if (screen === 'lobby') {
+        timerSync = null
+        renderLobby(currentView)
+      } else if (screen === 'match-countdown') {
+        renderMatchCountdown(currentView)
+      } else if (screen === 'match-question') {
+        renderMatchQuestionOrReveal(currentView, false)
+      } else if (screen === 'match-reveal') {
+        renderMatchQuestionOrReveal(currentView, true)
+      } else if (screen === 'draw-ready') {
+        renderDrawReady(currentView)
+      } else if (screen === 'draw-watch' || screen === 'draw-guess' || screen === 'draw-reveal') {
+        ensureDrawPlayShell(currentView)
+      } else if (screen === 'results') {
+        timerSync = null
+        renderResults(currentView)
+      }
+    }
+
+    return {
+      setRoomInfo: function (data) {
+        roomInfo = data
+        render()
+      },
+      setView: function (data) {
+        currentView = data
+        render()
+      },
+      setReplaced: function (flag) {
+        replaced = Boolean(flag)
+        render()
+      },
+      setTerminalMessage: function (title, sub) {
+        terminalMessage = { title: title, sub: sub || '' }
+        render()
+      },
+      applyDrawingSnapshot: function (snap) {
+        applySnapshotToModel(drawingModel, snap)
+        if (activeCanvas) renderFullModel(activeCanvas, drawingModel)
+      },
+      applyDrawingBatch: function (batch) {
+        var segs = applyBatchToModel(drawingModel, batch)
+        if (activeCanvas) renderSegments(activeCanvas, segs)
+      },
+      applyDrawingClear: function (revision) {
+        clearDrawingModel(drawingModel, revision)
+        if (activeCanvas) renderFullModel(activeCanvas, drawingModel)
+      },
+      render: render,
+      getScreen: function () { return currentScreen },
+      getView: function () { return currentView }
+    }
+  }
+
   var exported = {
     DRAW_COLORS: DRAW_COLORS,
     LINE_WIDTH_UNITS: LINE_WIDTH_UNITS,
@@ -280,7 +1001,8 @@
     applyBatchToModel: applyBatchToModel,
     clearDrawingModel: clearDrawingModel,
     renderFullModel: renderFullModel,
-    renderSegments: renderSegments
+    renderSegments: renderSegments,
+    createScreenRenderer: createScreenRenderer
   }
 
   root.HafaGameScreen = exported
@@ -290,7 +1012,7 @@
 
   if (typeof document === 'undefined' || !document.getElementById) return
 
-  // --- DOM controller ---
+  // --- Party DOM controller (skipped on TV page where data-mode="tv") ---
   var stageEl = document.getElementById('stage')
   var screenRoot = document.getElementById('screen-root')
   var headerContext = document.getElementById('header-context')
@@ -305,18 +1027,7 @@
   var modalEndBtn = document.getElementById('modal-end-btn')
 
   if (!stageEl || !screenRoot) return
-
-  var roomInfo = null
-  var currentView = null
-  var currentScreen = 'connecting'
-  var currentTurnKey = null
-  var drawingModel = createDrawingModel()
-  var activeCanvas = null
-  var activeTimerFill = null
-  var activeCountdownEl = null
-  var timerSync = null
-  var rafId = null
-  var preloadedKeys = {}
+  if (stageEl.getAttribute('data-mode') === 'tv') return
 
   var stream = null
   var silenceTimer = null
@@ -325,659 +1036,6 @@
   var replaced = false
   var controlsTimer = null
   var modalTimer = null
-
-  function nowMono() {
-    return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
-  }
-
-  function el(tag, className, text) {
-    var node = document.createElement(tag)
-    if (className) node.className = className
-    if (text !== undefined && text !== null) node.textContent = String(text)
-    return node
-  }
-
-  function makeCrownSvg() {
-    var ns = 'http://www.w3.org/2000/svg'
-    var svg = document.createElementNS(ns, 'svg')
-    svg.setAttribute('viewBox', '0 0 48 36')
-    svg.setAttribute('aria-hidden', 'true')
-    var path = document.createElementNS(ns, 'path')
-    path.setAttribute('d', 'M4 30 L8 10 L18 19 L24 5 L30 19 L40 10 L44 30 Z')
-    path.setAttribute('fill', '#FFD13B')
-    path.setAttribute('stroke', '#1A2332')
-    path.setAttribute('stroke-width', '3.5')
-    path.setAttribute('stroke-linejoin', 'round')
-    svg.appendChild(path)
-    return svg
-  }
-
-  function makeArtImg(key, className, altText) {
-    var img = document.createElement('img')
-    if (className) img.className = className
-    img.src = safeArtSrc(key)
-    img.alt = altText !== undefined ? altText : artLabel(key)
-    img.draggable = false
-    return img
-  }
-
-  function preloadArt(key) {
-    if (!key || preloadedKeys[key] || typeof Image === 'undefined') return
-    var src = safeArtSrc(key)
-    if (!src) return
-    preloadedKeys[key] = true
-    var img = new Image()
-    img.src = src
-  }
-
-  function clearNode(node) {
-    while (node.firstChild) {
-      node.removeChild(node.firstChild)
-    }
-  }
-
-  function buildQrPanel(inviteText) {
-    var panel = el('section', 'qr-panel')
-    panel.setAttribute('aria-label', 'Join this game')
-
-    if (inviteText) {
-      panel.appendChild(el('p', 'qr-invite', inviteText))
-    }
-
-    var frame = el('div', 'qr-frame-lg')
-    var canvas = document.createElement('canvas')
-    canvas.className = 'qr-canvas-lg'
-    canvas.width = 410
-    canvas.height = 410
-    canvas.setAttribute('aria-label', 'QR code to join on your phone')
-    frame.appendChild(canvas)
-    panel.appendChild(frame)
-
-    if (roomInfo && roomInfo.qr) {
-      renderQrToCanvas(canvas, roomInfo.qr)
-    }
-
-    var codeText = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
-    var codeEl = el('div', 'room-code-lg', codeText)
-    codeEl.setAttribute('aria-label', 'Room code ' + codeText.split('').join(' '))
-    panel.appendChild(codeEl)
-
-    var addrText = (roomInfo && roomInfo.address) ? roomInfo.address : ''
-    panel.appendChild(el('div', 'room-address', addrText))
-    panel.appendChild(el('div', 'wifi-note', 'Phones need to be on the home Wi-Fi'))
-    return panel
-  }
-
-  function updateCornerQr(screen, view) {
-    var show = (
-      screen === 'match-countdown' ||
-      screen === 'match-question' ||
-      screen === 'match-reveal' ||
-      screen === 'draw-ready' ||
-      screen === 'draw-watch' ||
-      screen === 'draw-guess' ||
-      screen === 'draw-reveal'
-    ) && !isRoomFull(view) && Boolean(roomInfo && roomInfo.qr)
-
-    cornerQrEl.hidden = !show
-    if (show) {
-      renderQrToCanvas(cornerQrCanvas, roomInfo.qr)
-      cornerQrCode.textContent = (view && view.code) || roomInfo.code || ''
-    }
-  }
-
-  function updateHeader(screen, view) {
-    if (screen === 'lobby') {
-      headerContext.textContent = 'Lobby'
-      roundPill.hidden = true
-    } else if (screen === 'match-countdown' || screen === 'match-question' || screen === 'match-reveal') {
-      headerContext.textContent = 'Picture Match-Up'
-      if (view && view.questionNumber && view.totalQuestions) {
-        roundPill.textContent = 'Picture ' + view.questionNumber + ' of ' + view.totalQuestions
-        roundPill.hidden = false
-      } else {
-        roundPill.hidden = true
-      }
-    } else if (screen === 'draw-ready' || screen === 'draw-watch' || screen === 'draw-guess' || screen === 'draw-reveal') {
-      headerContext.textContent = 'Draw and Guess'
-      if (view && view.turnNumber && view.totalTurns) {
-        roundPill.textContent = 'Turn ' + view.turnNumber + ' of ' + view.totalTurns
-        roundPill.hidden = false
-      } else {
-        roundPill.hidden = true
-      }
-    } else if (screen === 'results') {
-      headerContext.textContent = view && view.game === 'draw' ? 'Draw and Guess · Results' : 'Picture Match-Up · Results'
-      roundPill.hidden = true
-    } else if (screen === 'closed') {
-      headerContext.textContent = 'Game over'
-      roundPill.hidden = true
-    } else {
-      headerContext.textContent = 'Games'
-      roundPill.hidden = true
-    }
-  }
-
-  function findProgressMap(view) {
-    var map = {}
-    if (view && Array.isArray(view.playerProgress)) {
-      for (var i = 0; i < view.playerProgress.length; i++) {
-        var entry = view.playerProgress[i]
-        map[entry.playerId] = entry
-      }
-    }
-    return map
-  }
-
-  function findRoundPointsMap(view) {
-    var map = {}
-    if (view && Array.isArray(view.roundPoints)) {
-      for (var i = 0; i < view.roundPoints.length; i++) {
-        var entry = view.roundPoints[i]
-        map[entry.playerId] = entry.points
-      }
-    }
-    return map
-  }
-
-  function buildPlayerStrip(view, showRevealPoints) {
-    var strip = el('div', 'player-strip')
-    strip.setAttribute('aria-label', 'Players')
-    var players = (view && view.players) || []
-    var progressMap = findProgressMap(view)
-    var pointsMap = showRevealPoints ? findRoundPointsMap(view) : {}
-
-    for (var i = 0; i < players.length; i++) {
-      var p = players[i]
-      var prog = progressMap[p.id]
-      var cls = 'strip-player'
-      if (prog && prog.done) cls += ' is-done'
-      if (p.away) cls += ' is-away'
-      var card = el('div', cls)
-
-      if (p.isHost) {
-        var crown = el('span', 'strip-crown')
-        crown.appendChild(makeCrownSvg())
-        card.appendChild(crown)
-      }
-
-      if (showRevealPoints && pointsMap[p.id] > 0) {
-        card.appendChild(el('span', 'strip-points', '+' + pointsMap[p.id]))
-      } else if (prog && prog.done) {
-        var tick = el('span', 'strip-tick', '✓')
-        tick.setAttribute('aria-label', 'Answered')
-        card.appendChild(tick)
-      }
-
-      card.appendChild(makeArtImg(p.avatar, 'strip-avatar', avatarLabel(p.avatar)))
-      card.appendChild(el('div', 'strip-name', playerDisplayName(p)))
-      card.appendChild(el('div', 'strip-score', String(p.score || 0)))
-      if (p.away) {
-        card.appendChild(el('div', 'strip-away', 'Away'))
-      }
-      strip.appendChild(card)
-    }
-    return strip
-  }
-
-  function buildTimerBar() {
-    var track = el('div', 'timer-track')
-    track.setAttribute('aria-hidden', 'true')
-    var fill = el('div', 'timer-fill')
-    track.appendChild(fill)
-    activeTimerFill = fill
-    return track
-  }
-
-  function setTimerSync(timeLeftMs, durationMs) {
-    if (typeof timeLeftMs === 'number' && typeof durationMs === 'number' && durationMs > 0) {
-      timerSync = {
-        timeLeftMs: Math.max(0, timeLeftMs),
-        durationMs: durationMs,
-        syncedAt: nowMono()
-      }
-    } else {
-      timerSync = null
-    }
-    paintTimerFrame()
-    ensureRaf()
-  }
-
-  function paintTimerFrame() {
-    if (!timerSync) return
-    var elapsed = Math.max(0, nowMono() - timerSync.syncedAt)
-    var left = Math.max(0, timerSync.timeLeftMs - elapsed)
-    var ratio = Math.max(0, Math.min(1, left / timerSync.durationMs))
-
-    if (activeTimerFill) {
-      activeTimerFill.style.transform = 'scaleX(' + ratio.toFixed(4) + ')'
-      if (ratio <= 0.2) {
-        activeTimerFill.className = 'timer-fill is-low'
-      } else {
-        activeTimerFill.className = 'timer-fill'
-      }
-    }
-    if (activeCountdownEl) {
-      var secs = Math.max(1, Math.ceil(left / 1000))
-      var txt = String(secs)
-      if (activeCountdownEl.textContent !== txt) {
-        activeCountdownEl.textContent = txt
-      }
-    }
-  }
-
-  function ensureRaf() {
-    if (rafId !== null || typeof requestAnimationFrame !== 'function') return
-    if (!timerSync) return
-    rafId = requestAnimationFrame(function step() {
-      rafId = null
-      if (!timerSync) return
-      paintTimerFrame()
-      var elapsed = nowMono() - timerSync.syncedAt
-      if (elapsed < timerSync.timeLeftMs + 250) {
-        rafId = requestAnimationFrame(step)
-      }
-    })
-  }
-
-  function findPlayerById(view, playerId) {
-    var list = (view && view.players) || []
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].id === playerId) return list[i]
-    }
-    return null
-  }
-
-  function renderConnecting() {
-    clearNode(screenRoot)
-    var box = el('div', 'center-state')
-    box.appendChild(el('h1', 'center-title', 'Starting…'))
-    box.appendChild(el('p', 'center-sub', 'Getting the game room ready'))
-    screenRoot.appendChild(box)
-  }
-
-  function renderClosed() {
-    clearNode(screenRoot)
-    var box = el('div', 'center-state')
-    box.appendChild(el('h1', 'center-title', 'Game over'))
-    box.appendChild(el('p', 'center-sub', 'Starting a new room in a moment…'))
-    screenRoot.appendChild(box)
-  }
-
-  function renderReplaced() {
-    clearNode(screenRoot)
-    var box = el('div', 'center-state')
-    box.appendChild(el('h1', 'center-title', 'This game is open in another window.'))
-    box.appendChild(el('p', 'center-sub', 'Close this window or reload to take over.'))
-    screenRoot.appendChild(box)
-  }
-
-  function renderLobby(view) {
-    clearNode(screenRoot)
-    var full = isRoomFull(view)
-    var layout = el('div', full ? 'lobby-layout is-full' : 'lobby-layout')
-
-    if (!full) {
-      layout.appendChild(buildQrPanel('Scan to play'))
-    }
-
-    var roster = el('section', 'lobby-roster')
-    roster.setAttribute('aria-label', 'Joined players')
-    var players = view.players || []
-    var count = players.length
-    var max = view.seatsMax || 8
-
-    roster.appendChild(el('h1', 'lobby-heading', full ? partyInviteCopy(view) : "Who's playing"))
-    var subText = full
-      ? 'Crown player starts the game'
-      : count === 0
-        ? 'Up to ' + max + ' players can join'
-        : count === 1
-          ? '1 of ' + max + ' players in · Crown player starts the game'
-          : count + ' of ' + max + ' players in · Crown player starts the game'
-    roster.appendChild(el('p', 'lobby-sub', subText))
-
-    if (count === 0) {
-      var empty = el('div', 'lobby-empty')
-      empty.appendChild(el('p', 'lobby-empty-title', 'Waiting for the first player'))
-      empty.appendChild(el('p', 'lobby-empty-sub', 'Point a phone camera at the QR code or type the address and code'))
-      roster.appendChild(empty)
-    } else {
-      var grid = el('div', 'lobby-grid')
-      for (var i = 0; i < players.length; i++) {
-        var p = players[i]
-        var cls = 'lobby-player'
-        if (p.isHost) cls += ' is-host'
-        if (p.away) cls += ' is-away'
-        var card = el('div', cls)
-
-        if (p.isHost) {
-          var crown = el('span', 'crown-badge')
-          crown.setAttribute('aria-label', 'Crown player')
-          crown.appendChild(makeCrownSvg())
-          card.appendChild(crown)
-        }
-
-        card.appendChild(makeArtImg(p.avatar, 'lobby-avatar', avatarLabel(p.avatar)))
-        card.appendChild(el('div', 'lobby-player-name', playerDisplayName(p)))
-        if (p.away) {
-          card.appendChild(el('div', 'away-tag', 'Away'))
-        }
-        grid.appendChild(card)
-      }
-      roster.appendChild(grid)
-    }
-
-    layout.appendChild(roster)
-    screenRoot.appendChild(layout)
-  }
-
-  function renderMatchCountdown(view) {
-    clearNode(screenRoot)
-    if (view.preloadKey) preloadArt(view.preloadKey)
-    var layout = el('div', 'countdown-layout')
-    var center = el('div', 'countdown-center')
-    center.appendChild(el('div', 'countdown-label', 'Get ready'))
-    var secs = Math.max(1, Math.ceil((view.timeLeftMs || 3000) / 1000))
-    var numEl = el('div', 'countdown-num', String(secs))
-    activeCountdownEl = numEl
-    center.appendChild(numEl)
-    layout.appendChild(center)
-    layout.appendChild(buildPlayerStrip(view, false))
-    screenRoot.appendChild(layout)
-    setTimerSync(view.timeLeftMs, view.durationMs || 3000)
-  }
-
-  function renderMatchQuestionOrReveal(view, isReveal) {
-    clearNode(screenRoot)
-    var full = isRoomFull(view)
-    var layout = el('div', full ? 'match-layout is-full' : 'match-layout')
-
-    var top = el('div', 'match-top')
-    top.appendChild(buildTimerBar())
-    layout.appendChild(top)
-
-    var center = el('div', 'match-center')
-    var card = el('div', isReveal ? 'prompt-card is-reveal' : 'prompt-card')
-    if (view.promptKey) {
-      card.appendChild(makeArtImg(view.promptKey, '', artLabel(view.promptKey)))
-    }
-    if (isReveal) {
-      var chk = el('span', 'reveal-check', '✓')
-      chk.setAttribute('aria-label', 'Right answer')
-      card.appendChild(chk)
-    }
-    center.appendChild(card)
-
-    if (isReveal && view.word) {
-      var banner = el('div', 'reveal-word-banner')
-      banner.appendChild(el('div', 'reveal-word-label', 'Answer'))
-      banner.appendChild(el('div', 'reveal-word-text', view.word))
-      center.appendChild(banner)
-    }
-
-    layout.appendChild(center)
-    layout.appendChild(buildPlayerStrip(view, isReveal))
-    screenRoot.appendChild(layout)
-    setTimerSync(view.timeLeftMs, view.durationMs || (isReveal ? 4000 : 30000))
-  }
-
-  function renderDrawReady(view) {
-    clearNode(screenRoot)
-    var full = isRoomFull(view)
-    var layout = el('div', full ? 'draw-ready-layout is-full' : 'draw-ready-layout')
-    layout.appendChild(buildTimerBar())
-
-    var center = el('div', 'draw-ready-center')
-    center.appendChild(el('h1', 'draw-ready-heading', 'Drawing next'))
-
-    var drawer = findPlayerById(view, view.drawerId)
-    if (drawer) {
-      var wrap = el('div', 'draw-ready-avatar-wrap')
-      wrap.appendChild(makeArtImg(drawer.avatar, 'draw-ready-avatar', avatarLabel(drawer.avatar)))
-      center.appendChild(wrap)
-      center.appendChild(el('div', 'draw-ready-name', playerDisplayName(drawer)))
-    }
-    layout.appendChild(center)
-    layout.appendChild(buildPlayerStrip(view, false))
-    screenRoot.appendChild(layout)
-    setTimerSync(view.timeLeftMs, view.durationMs || 5000)
-  }
-
-  function ensureDrawPlayShell(view) {
-    var turnKey = String(view.turnNumber || 1) + ':' + String(view.drawerId || '')
-    var existing = screenRoot.querySelector('.draw-play-layout')
-    if (existing && activeCanvas && currentTurnKey === turnKey) {
-      // Reuse existing canvas so live strokes are never wiped between draw-watch -> draw-guess -> reveal
-      var full = isRoomFull(view)
-      existing.className = full ? 'draw-play-layout is-full' : 'draw-play-layout'
-      updateDrawSidebar(existing.querySelector('.draw-sidebar'), view)
-      return
-    }
-
-    currentTurnKey = turnKey
-    clearNode(screenRoot)
-    var fullNow = isRoomFull(view)
-    var layout = el('div', fullNow ? 'draw-play-layout is-full' : 'draw-play-layout')
-
-    var col = el('div', 'canvas-column')
-    var frame = el('div', 'tv-canvas-frame')
-    var canvas = document.createElement('canvas')
-    canvas.className = 'tv-draw-canvas'
-    canvas.width = 1000
-    canvas.height = 1000
-    canvas.setAttribute('aria-label', 'Live drawing canvas')
-    frame.appendChild(canvas)
-    col.appendChild(frame)
-    layout.appendChild(col)
-    activeCanvas = canvas
-    renderFullModel(activeCanvas, drawingModel)
-
-    var sidebar = el('div', 'draw-sidebar')
-    layout.appendChild(sidebar)
-    screenRoot.appendChild(layout)
-    updateDrawSidebar(sidebar, view)
-  }
-
-  function updateDrawSidebar(sidebar, view) {
-    if (!sidebar) return
-    clearNode(sidebar)
-
-    var top = el('div', 'draw-sidebar-top')
-    top.appendChild(buildTimerBar())
-
-    var phaseText = view.stage === 'draw-watch'
-      ? 'Watch the drawing!'
-      : view.stage === 'draw-guess'
-        ? 'Guess on your phone!'
-        : (view.skipped ? 'Turn skipped' : 'The answer is…')
-    top.appendChild(el('h2', 'draw-phase-title', phaseText))
-
-    var drawer = findPlayerById(view, view.drawerId)
-    if (drawer) {
-      var chip = el('div', 'drawer-chip')
-      chip.appendChild(makeArtImg(drawer.avatar, 'drawer-chip-avatar', avatarLabel(drawer.avatar)))
-      var meta = el('div', 'drawer-chip-meta')
-      meta.appendChild(el('div', 'drawer-chip-role', 'Drawing'))
-      meta.appendChild(el('div', 'drawer-chip-name', playerDisplayName(drawer)))
-      chip.appendChild(meta)
-      top.appendChild(chip)
-    }
-    sidebar.appendChild(top)
-
-    if (view.stage === 'reveal' && view.promptKey) {
-      var ansBox = el('div', 'draw-answer-box')
-      var pic = el('div', 'draw-answer-pic')
-      pic.appendChild(makeArtImg(view.promptKey, '', artLabel(view.promptKey)))
-      ansBox.appendChild(pic)
-      var info = el('div', 'draw-answer-info')
-      var tag = el('span', view.skipped ? 'draw-answer-tag is-skipped' : 'draw-answer-tag', view.skipped ? (view.message || 'Skipped') : '✓ Answer')
-      info.appendChild(tag)
-      info.appendChild(el('div', 'draw-answer-word', view.word || artLabel(view.promptKey)))
-      ansBox.appendChild(info)
-      sidebar.appendChild(ansBox)
-    }
-
-    var players = view.players || []
-    var progressMap = findProgressMap(view)
-    var pointsMap = view.stage === 'reveal' ? findRoundPointsMap(view) : {}
-    var grid = el('div', 'draw-players-grid')
-    for (var i = 0; i < players.length; i++) {
-      var p = players[i]
-      if (p.id === view.drawerId && view.stage !== 'reveal') continue
-      var prog = progressMap[p.id]
-      var cls = 'draw-player-row'
-      if (prog && prog.done) cls += ' is-done'
-      if (p.away) cls += ' is-away'
-      var row = el('div', cls)
-      row.appendChild(makeArtImg(p.avatar, 'draw-player-avatar', avatarLabel(p.avatar)))
-
-      var txt = el('div', 'draw-player-text')
-      txt.appendChild(el('div', 'draw-player-name', playerDisplayName(p)))
-      txt.appendChild(el('div', 'draw-player-score', String(p.score || 0) + ' pts'))
-      row.appendChild(txt)
-
-      if (view.stage === 'reveal' && pointsMap[p.id] > 0) {
-        row.appendChild(el('span', 'draw-player-badge is-pts', '+' + pointsMap[p.id]))
-      } else if (prog && prog.done) {
-        var tBadge = el('span', 'draw-player-badge is-tick', '✓')
-        tBadge.setAttribute('aria-label', 'Answered')
-        row.appendChild(tBadge)
-      }
-      grid.appendChild(row)
-    }
-    sidebar.appendChild(grid)
-
-    if (view.stage === 'draw-watch' || view.stage === 'draw-guess') {
-      setTimerSync(view.drawTimeLeftMs, view.drawDurationMs || 60000)
-    } else {
-      setTimerSync(view.timeLeftMs, view.durationMs || 6000)
-    }
-  }
-
-  function renderResults(view) {
-    clearNode(screenRoot)
-    var full = isRoomFull(view)
-    var layout = el('div', full ? 'results-layout is-full' : 'results-layout')
-
-    var main = el('section', 'results-main')
-    main.setAttribute('aria-label', 'Final scores')
-    main.appendChild(el('h1', 'results-heading', 'Results'))
-    if (full) {
-      main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
-    }
-    if (view.endMessage) {
-      main.appendChild(el('p', 'results-note', view.endMessage))
-    }
-
-    var standings = view.standings || []
-    var compact = standings.length > 5
-    var list = el('div', 'standings-list')
-    if (standings.length === 0) {
-      var empty = el('div', 'lobby-empty')
-      empty.appendChild(el('p', 'lobby-empty-title', 'Game finished'))
-      empty.appendChild(el('p', 'lobby-empty-sub', 'Scan the QR code to play another round'))
-      list.appendChild(empty)
-    } else {
-      for (var i = 0; i < standings.length; i++) {
-        var entry = standings[i]
-        var cls = 'standing-row'
-        if (entry.place === 1) cls += ' is-first'
-        if (compact) cls += ' is-compact'
-        var row = el('div', cls)
-
-        row.appendChild(el('div', 'standing-place', '#' + entry.place))
-        row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
-        if (entry.isHost) {
-          var cr = el('span', 'standing-crown')
-          cr.appendChild(makeCrownSvg())
-          row.appendChild(cr)
-        }
-        row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-        row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
-        list.appendChild(row)
-      }
-    }
-    main.appendChild(list)
-
-    var newcomers = resultsNewcomers(view)
-    if (newcomers.length > 0) {
-      var nextBox = el('div', 'results-newcomers')
-      nextBox.appendChild(el('div', 'results-newcomers-title', 'Joined for the next round'))
-      var nextRow = el('div', 'results-newcomers-row')
-      for (var n = 0; n < newcomers.length; n++) {
-        var np = newcomers[n]
-        var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
-        chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
-        chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
-        nextRow.appendChild(chip)
-      }
-      nextBox.appendChild(nextRow)
-      main.appendChild(nextBox)
-    }
-
-    layout.appendChild(main)
-
-    if (!full) {
-      layout.appendChild(buildQrPanel('Scan to join the next round'))
-    }
-    screenRoot.appendChild(layout)
-  }
-
-  function render() {
-    var screen = replaced ? 'replaced' : screenForView(currentView)
-    var prevScreen = currentScreen
-    currentScreen = screen
-    stageEl.setAttribute('data-screen', screen)
-
-    activeTimerFill = null
-    activeCountdownEl = null
-    if (screen !== 'draw-watch' && screen !== 'draw-guess' && screen !== 'draw-reveal') {
-      activeCanvas = null
-      currentTurnKey = null
-      if (prevScreen === 'draw-watch' || prevScreen === 'draw-guess' || prevScreen === 'draw-reveal') {
-        clearDrawingModel(drawingModel, 0)
-      }
-    }
-    if (screen === 'draw-ready') {
-      clearDrawingModel(drawingModel, 0)
-    }
-
-    updateHeader(screen, currentView)
-    updateCornerQr(screen, currentView)
-    if (endGameBtn) {
-      endGameBtn.hidden = (screen === 'replaced')
-    }
-
-    if (screen === 'replaced') {
-      timerSync = null
-      closeEndModal()
-      renderReplaced()
-    } else if (screen === 'connecting') {
-      timerSync = null
-      renderConnecting()
-    } else if (screen === 'closed') {
-      timerSync = null
-      closeEndModal()
-      renderClosed()
-    } else if (screen === 'lobby') {
-      timerSync = null
-      renderLobby(currentView)
-    } else if (screen === 'match-countdown') {
-      renderMatchCountdown(currentView)
-    } else if (screen === 'match-question') {
-      renderMatchQuestionOrReveal(currentView, false)
-    } else if (screen === 'match-reveal') {
-      renderMatchQuestionOrReveal(currentView, true)
-    } else if (screen === 'draw-ready') {
-      renderDrawReady(currentView)
-    } else if (screen === 'draw-watch' || screen === 'draw-guess' || screen === 'draw-reveal') {
-      ensureDrawPlayShell(currentView)
-    } else if (screen === 'results') {
-      timerSync = null
-      renderResults(currentView)
-    }
-  }
 
   // --- Party "End game" control & confirmation ---
   function showControlsTemporarily() {
@@ -1020,6 +1078,19 @@
       cache: 'no-store'
     }).catch(function () {})
   }
+
+  var renderer = createScreenRenderer({
+    stageEl: stageEl,
+    screenRoot: screenRoot,
+    headerContext: headerContext,
+    roundPill: roundPill,
+    cornerQrEl: cornerQrEl,
+    cornerQrCanvas: cornerQrCanvas,
+    cornerQrCode: cornerQrCode,
+    endGameBtn: endGameBtn
+  }, {
+    onClosedRender: closeEndModal
+  })
 
   document.addEventListener('mousemove', showControlsTemporarily)
   if (endGameBtn) {
@@ -1067,7 +1138,7 @@
     }
     closeStream()
     setReconnecting(false)
-    render()
+    renderer.setReplaced(true)
   }
 
   function handleStreamDrop() {
@@ -1107,8 +1178,7 @@
       heard()
       var data = safeParseJson(ev.data)
       if (data) {
-        roomInfo = data
-        render()
+        renderer.setRoomInfo(data)
       }
     })
 
@@ -1116,8 +1186,7 @@
       heard()
       var data = safeParseJson(ev.data)
       if (data) {
-        currentView = data
-        render()
+        renderer.setView(data)
       }
     })
 
@@ -1129,8 +1198,7 @@
       heard()
       var snap = safeParseJson(ev.data)
       if (snap) {
-        applySnapshotToModel(drawingModel, snap)
-        if (activeCanvas) renderFullModel(activeCanvas, drawingModel)
+        renderer.applyDrawingSnapshot(snap)
       }
     })
 
@@ -1138,8 +1206,7 @@
       heard()
       var batch = safeParseJson(ev.data)
       if (batch) {
-        var segs = applyBatchToModel(drawingModel, batch)
-        if (activeCanvas) renderSegments(activeCanvas, segs)
+        renderer.applyDrawingBatch(batch)
       }
     })
 
@@ -1147,8 +1214,7 @@
       if (stream !== es) return
       heard()
       var cleared = safeParseJson(ev.data)
-      clearDrawingModel(drawingModel, cleared && cleared.revision)
-      if (activeCanvas) renderFullModel(activeCanvas, drawingModel)
+      renderer.applyDrawingClear(cleared && cleared.revision)
     })
 
     es.addEventListener('replaced', function () {
@@ -1186,6 +1252,6 @@
     })
   }
 
-  render()
+  renderer.render()
   openStream()
 }(typeof window !== 'undefined' ? window : this))
