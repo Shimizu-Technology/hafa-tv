@@ -82,6 +82,8 @@ control first-owner     # open the link on the owner's device and tap "Ask to jo
 control confirm CODE    # after comparing the code on that device
 ```
 
+**The phone games.** Four optional lines in the settings file put the Games page in touch with the game server. When to add them, and how to take them out, is in `games/deploy/README.md`, under "Tell the control service".
+
 ## Update both services
 
 Prepare the new release, then run `update` from it. It installs the TV service first, waits until it's listening, then installs the control server in the mode it was in. It keeps the version it replaced for `rollback`. If an update fails, you can fix the release and run `update` again. The version to go back to stays the last one that worked.
@@ -238,7 +240,7 @@ Then run `folders`, `private` and `stage`. Never do this after the first `switch
 
 ## Uninstall
 
-There's no script for this. In order:
+There's no script for this. If the phone games are installed, remove them first (`games/deploy/README.md`), because their folders are in `HafaTVShared`. In order:
 
 1. Get the TV service off the published photos. If the last change was `switch`, run `rollback`. Otherwise stop the TV service, remove `publishedDir`, `publishedOwner`, `sharedGroup` and `statusDir` from its `config.json`, and start it. Its status should say `host=listening`.
 2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record, and the second name's if there is one.

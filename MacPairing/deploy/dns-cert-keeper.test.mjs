@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import {
-  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
-  readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync
+  chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import { createSecureContext } from 'node:tls'
 
 const host = 'placeholder.shimizu-technology.com'
 const controlHost = 'ctrl-unit.shimizu-technology.com'
+const gamesHost = 'play-unit.shimizu-technology.com'
 const awayHost = 'away-unit.shimizu-technology.com'
 const address = '192.0.2.11'
 const controlAddress = '192.0.2.12'
@@ -21,7 +22,7 @@ function currentGroup() {
   return String(process.getgid())
 }
 
-function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
+function fixture(t, { withControl = false, withGames = false, away = null, extraEnv = {} } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'synthetic-keeper-'))) // macOS keeps it behind a link.
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const folder = join(root, 'acme/certificates')
@@ -32,9 +33,13 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
   mkdirSync(join(root, 'shared'), { recursive: true, mode: 0o755 })
   mkdirSync(controlTlsDir, { recursive: true, mode: 0o750 })
   chmodSync(controlTlsDir, 0o750)
+  const gamesTlsDir = join(root, 'shared/games-tls')
+  mkdirSync(gamesTlsDir, { mode: 0o750 })
+  chmodSync(gamesTlsDir, 0o750)
 
   const pair = join(folder, host)
   const controlPair = join(folder, controlHost)
+  const gamesPair = join(folder, gamesHost)
   const file = (name, body, mode = 0o600) => {
     writeFileSync(join(root, name), body)
     chmodSync(join(root, name), mode)
@@ -53,6 +58,11 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
     secretsLines.push('HAFA_CONTROL_HOST=' + controlHost)
     secretsLines.push('HAFA_CONTROL_TLS_DIR=' + controlTlsDir)
     secretsLines.push('HAFA_CONTROL_TLS_GROUP=' + currentGroup())
+  }
+  if (withGames) {
+    secretsLines.push('HAFA_GAMES_HOST=' + gamesHost)
+    secretsLines.push('HAFA_GAMES_TLS_DIR=' + gamesTlsDir)
+    secretsLines.push('HAFA_GAMES_TLS_GROUP=' + currentGroup())
   }
   if (away) secretsLines.push('HAFA_CONTROL_AWAY_HOST=' + away)
   file('secrets/cloudflare.env', secretsLines.join('\n') + '\n')
@@ -81,15 +91,20 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
       *"name=${controlHost}"*)
         if [ -f fail-dns-control ]; then exit 22; fi
         cat record-control ;;
+      *"name=${gamesHost}"*)
+        if [ -f fail-dns-games ]; then exit 22; fi
+        cat record-games ;;
       *"name=${host}"*)
         if [ -f fail-dns-launcher ]; then exit 22; fi
         cat record ;;
       *"-X POST "*)
         if [ -f fail-dns-control ] && [[ "$*" == *"${controlHost}"* ]]; then exit 22; fi
+        if [ -f fail-dns-games ] && [[ "$*" == *"${gamesHost}"* ]]; then exit 22; fi
         if [ -f fail-dns-launcher ] && [[ "$*" == *"${host}"* ]]; then exit 22; fi
         echo "$*" >> updates ;;
       *"-X PUT "*)
         if [ -f fail-dns-control ] && [[ "$*" == *"${controlHost}"* ]]; then exit 22; fi
+        if [ -f fail-dns-games ] && [[ "$*" == *"${gamesHost}"* ]]; then exit 22; fi
         if [ -f fail-dns-launcher ] && [[ "$*" == *"${host}"* ]]; then exit 22; fi
         echo "$*" >> updates ;;
       *) exit 2 ;;
@@ -107,6 +122,11 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
         case "$*" in *"--domains ${awayHost}"*) issued=issued-both ;; esac
         cp $issued.crt "$CONTROL_PAIR.crt"
         cp $issued.key "$CONTROL_PAIR.key" ;;
+      *"--domains ${gamesHost}"*)
+        if [ -f hang-lego-games ]; then sleep 30; fi
+        if [ -f fail-lego-games ]; then exit 17; fi
+        cp issued-games.crt "$GAMES_PAIR.crt"
+        cp issued-games.key "$GAMES_PAIR.key" ;;
       *"--domains ${host}"*)
         if [ -f slow-lego-launcher ]; then sleep 2; fi
         if [ -f fail-lego-launcher ]; then exit 17; fi
@@ -147,11 +167,13 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
   }
   issue(join(root, 'issued'), 90, host)
   issue(join(root, 'issued-control'), 90, controlHost, { withChain: true })
+  if (withGames) issue(join(root, 'issued-games'), 90, gamesHost, { withChain: true })
   if (away) issue(join(root, 'issued-both'), 90, controlHost, { withChain: true, alsoFor: [awayHost] })
 
   function run({
     proxied = false,
     controlProxied = false,
+    gamesProxied = false,
     controlRecord = null,
     awayRecord = { result: [{ id: 'synthetic-away', content: awayAddress, proxied: false }] },
     expectFail = false,
@@ -161,6 +183,7 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
     file('record-control', JSON.stringify(controlRecord ?? {
       result: [{ id: 'synthetic-ctrl', content: address, proxied: controlProxied }]
     }))
+    file('record-games', JSON.stringify({ result: [{ id: 'synthetic-games', content: address, proxied: gamesProxied }] }))
     file('record-away', JSON.stringify(awayRecord))
     file('updates', '')
     file('calls', '')
@@ -175,12 +198,14 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
           HAFA_TV_ROOT: root,
           PAIR: pair,
           CONTROL_PAIR: controlPair,
+          GAMES_PAIR: gamesPair,
           LEGO_BIN: join(root, 'lego'),
           ...extraEnv,
           ...env
         }
       })
     } catch (error) {
+      if (error.code === 'ETIMEDOUT') throw error // It hung. That's never the failure a test asks for.
       exitCode = error.status ?? 1
       if (!expectFail) throw error
     }
@@ -190,7 +215,7 @@ function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
     assert.doesNotMatch(logText, /synthetic|192\.0\.2\.|100\.64\.|shimizu-technology|PRIVATE KEY/)
     return { exitCode, updates: read('updates'), calls: read('calls'), log: logText }
   }
-  return { root, folder, pair, controlPair, controlTlsDir, file, stub, run, issue, tunnels }
+  return { root, folder, pair, controlPair, controlTlsDir, gamesPair, gamesTlsDir, file, stub, run, issue, tunnels }
 }
 
 function assertValidCombinedPem(pemPath, targetHost) {
@@ -290,6 +315,18 @@ test('keeper leaves the control name alone while its interface has no address', 
   assert.match(updates, new RegExp(`-X PUT .*${host}`))
   assert.doesNotMatch(updates, new RegExp(controlHost))
   assert.match(log, /control: no private LAN address; leaving DNS unchanged/)
+})
+
+test('keeper can point the games name at another interface, or leave it alone while that has no address', t => {
+  const f = fixture(t, { withGames: true })
+  const moved = f.run({ env: { HAFA_GAMES_IFACE: 'en1' } }).updates
+  assert.match(moved, new RegExp(`-X PUT .*${gamesHost}.*"content":"${controlAddress}"`))
+  assert.equal(moved.trim().split('\n').length, 1, 'the launcher record stays as it is')
+
+  const { updates, log } = f.run({ proxied: true, gamesProxied: true, env: { HAFA_GAMES_IFACE: 'en9' } })
+  assert.match(updates, new RegExp(`-X PUT .*${host}`))
+  assert.doesNotMatch(updates, new RegExp(gamesHost))
+  assert.match(log, /games: no private LAN address; leaving DNS unchanged/)
 })
 
 test('keeper isolates failures: launcher failing DNS or issuance never stops control host', t => {
@@ -499,6 +536,92 @@ test('keeper times out a hung control lego call without timing out the launcher 
   rmSync(join(root, 'slow-lego-launcher'))
 })
 
+test('keeper installs a third certificate copy for the games, and replaces it by rename', t => {
+  const { gamesPair, controlTlsDir, gamesTlsDir, run, issue } = fixture(t, { withControl: true, withGames: true })
+  const first = run({ gamesProxied: true })
+  assert.match(first.updates, new RegExp(`-X PUT .*${gamesHost}`))
+  assert.match(first.log, /games: installed combined certificate/)
+  assert.match(first.calls, new RegExp(`--domains ${gamesHost} .*--no-random-sleep`), 'waiting first would run into the time limit')
+  const pem = join(gamesTlsDir, 'identity.pem')
+  const old = assertValidCombinedPem(pem, gamesHost)
+  assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost)
+  const before = lstatSync(pem).ino
+  const second = run()
+  assert.deepEqual({ updates: second.updates, calls: second.calls, ino: lstatSync(pem).ino }, { updates: '', calls: '', ino: before })
+
+  // A server that has the old file open keeps a whole old file.
+  const reader = openSync(pem, 'r')
+  issue(gamesPair, 90, gamesHost, { withChain: true })
+  run()
+  assert.notDeepEqual(assertValidCombinedPem(pem, gamesHost), old)
+  assert.deepEqual(readFileSync(reader), old)
+  closeSync(reader)
+  assert.deepEqual(readdirSync(gamesTlsDir), ['identity.pem'])
+})
+
+test('keeper runs the games host without a control host', t => {
+  const { controlTlsDir, gamesTlsDir, run } = fixture(t, { withGames: true })
+  run()
+  assertValidCombinedPem(join(gamesTlsDir, 'identity.pem'), gamesHost)
+  assert.deepEqual(readdirSync(controlTlsDir), [])
+})
+
+// Each of the three hosts fails in each way it can. The other two are renewed every time.
+for (const failing of ['launcher', 'control', 'games']) {
+  test(`keeper renews the other two hosts whatever is wrong with ${failing}`, t => {
+    const { root, pair, controlPair, gamesPair, controlTlsDir, gamesTlsDir, file, run, issue } = fixture(t, { withControl: true, withGames: true })
+    run()
+    const hosts = {
+      launcher: { name: host, pair },
+      control: { name: controlHost, pair: controlPair, dir: controlTlsDir },
+      games: { name: gamesHost, pair: gamesPair, dir: gamesTlsDir }
+    }
+    const broken = hosts[failing]
+    const secrets = readFileSync(join(root, 'secrets/cloudflare.env'), 'utf8')
+    const faults = {
+      'DNS fails': [() => file('fail-dns-' + failing, '1'), () => rmSync(join(root, 'fail-dns-' + failing))],
+      'the certificate is refused': [() => file('fail-lego-' + failing, '1'), () => rmSync(join(root, 'fail-lego-' + failing))],
+      'the name is malformed': [
+        () => file('secrets/cloudflare.env', secrets.replace('=' + broken.name, "='not a host; exit'")), () => file('secrets/cloudflare.env', secrets)
+      ]
+    }
+    if (failing !== 'launcher') Object.assign(faults, {
+      'the certificate never comes': [() => file('hang-lego-' + failing, '1'), () => rmSync(join(root, 'hang-lego-' + failing))],
+      'its folder is missing': [() => renameSync(broken.dir, broken.dir + '-away'), () => renameSync(broken.dir + '-away', broken.dir)],
+      'its folder is open to others': [() => chmodSync(broken.dir, 0o755), () => chmodSync(broken.dir, 0o750)],
+      'its folder is a link': [
+        () => { renameSync(broken.dir, broken.dir + '-away'); symlinkSync(broken.dir + '-away', broken.dir) },
+        () => { rmSync(broken.dir); renameSync(broken.dir + '-away', broken.dir) }
+      ],
+      'it has the same name as the launcher': [
+        () => file('secrets/cloudflare.env', secrets.replace('=' + broken.name, '=' + host)), () => file('secrets/cloudflare.env', secrets)
+      ]
+    })
+    for (const [fault, [breakIt, mendIt]] of Object.entries(faults)) {
+      for (const { name, pair } of Object.values(hosts)) issue(pair, 7, name)
+      const stale = Object.fromEntries(Object.entries(hosts).map(([role, { pair }]) => [role, readFileSync(pair + '.crt', 'utf8')]))
+      breakIt()
+      const { calls } = run({ expectFail: true, env: { HAFA_CONTROL_LEGO_TIMEOUT: '1' } })
+      for (const [role, { name, pair, dir }] of Object.entries(hosts)) {
+        if (role === failing) continue
+        assert.match(calls, new RegExp(`--domains ${name}`), `${failing}: ${fault}, ${role}`)
+        assert.notEqual(readFileSync(pair + '.crt', 'utf8'), stale[role], `${failing}: ${fault}, ${role}`)
+        if (dir) assert.equal(readFileSync(join(dir, 'identity.pem'), 'utf8'), readFileSync(pair + '.crt', 'utf8') + readFileSync(pair + '.key', 'utf8'))
+      }
+      mendIt()
+    }
+  })
+}
+
+test('keeper refuses a games host that is the control host', t => {
+  const { controlTlsDir, gamesTlsDir, root, file, run } = fixture(t, { withControl: true, withGames: true })
+  const secrets = readFileSync(join(root, 'secrets/cloudflare.env'), 'utf8')
+  file('secrets/cloudflare.env', secrets.replace('=' + gamesHost, '=' + controlHost))
+  assert.match(run({ expectFail: true }).log, /games: games host must differ/)
+  assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost)
+  assert.deepEqual(readdirSync(gamesTlsDir), [])
+})
+
 test('keeper puts the away host in the control certificate and points it at the Tailscale address only', t => {
   const { controlTlsDir, run, issue, pair, controlPair } = fixture(t, { withControl: true, away: awayHost })
   issue(pair, 90)
@@ -550,6 +673,15 @@ test('keeper carries on with the control host when the away host is wrong or fai
   rmSync(join(root, 'fail-dns-away'))
   assert.equal(run().calls, '')
   assert.deepEqual(readFileSync(join(controlTlsDir, 'identity.pem')), pem)
+})
+
+test('keeper refuses an away host that is the games host, and serves the games as before', t => {
+  const { gamesTlsDir, run } = fixture(t, { withControl: true, withGames: true, away: gamesHost })
+  const { exitCode, log, calls } = run({ expectFail: true })
+  assert.equal(exitCode, 2)
+  assert.match(log, /the away host must differ/)
+  assert.doesNotMatch(calls, new RegExp(`--domains ${controlHost} .*--domains ${gamesHost}`))
+  assertValidCombinedPem(join(gamesTlsDir, 'identity.pem'), gamesHost)
 })
 
 test('keeper keeps the working certificate when the one with both names cannot be had', t => {
