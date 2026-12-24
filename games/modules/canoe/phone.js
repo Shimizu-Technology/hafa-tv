@@ -143,14 +143,21 @@ function paint(now) {
 
 function drawWater(c, width, height, beach, now) {
   c.clearRect(0, 0, width, height)
-  c.fillStyle = '#ffffff'
-  for (const { x, y, side, born } of drops) {
-    const age = now - born
-    c.globalAlpha = 0.6 * (1 - age / FADE_MS)
+  // The wake: a line of foam on each side, wider and fainter the older it is.
+  const place = ({ x, y, side, born }) => [x + side * (now - born) * 0.022, y + (now - born) * FLOW]
+  c.strokeStyle = '#ffffff'
+  c.lineCap = 'butt'
+  drops.forEach((drop, i) => {
+    const before = drops[i - 2] // The one before on the same side.
+    if (!before || drop.born - before.born > DROP_MS * 4) return
+    const age = now - drop.born
+    c.globalAlpha = 0.65 * (1 - age / FADE_MS)
+    c.lineWidth = 8 + age * 0.008
     c.beginPath()
-    c.arc(x + side * age * 0.022, y + age * FLOW, 5 + age * 0.004, 0, Math.PI * 2)
-    c.fill()
-  }
+    c.moveTo(...place(before))
+    c.lineTo(...place(drop))
+    c.stroke()
+  })
   c.globalAlpha = 1
   // The two beaches. The pad's edge is the end of the sand.
   for (const [colour, more] of [['#ffffff', 7], ['#f7e3b5', 0]]) {

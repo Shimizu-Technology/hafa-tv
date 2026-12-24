@@ -27,7 +27,7 @@
   var ON = { wave: 1, scrape: 2, gone: 4, tow: 8, wind: 16 }
   var EVENTS = { bump: 0, scrape: 1, wave: 2, finish: 3 }
   var PACK_TOP = 340 // Where the first canoe is, up from the bottom. The finish stops there too.
-  var NAMES_MS = 2500
+  var NAMES_MS = 900 // After the start. Then the canoes are too close together for names.
   var STROKE_MS = 360
   var BAR_HIGH = 56
   var GOAL = 'Steer round the reef. Ride the waves!'

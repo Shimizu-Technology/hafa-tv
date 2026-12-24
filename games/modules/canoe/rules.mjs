@@ -219,8 +219,8 @@ const TOW = 0.05
 const TOW_FAR = [50, 175]
 const TOW_WIDE = 32
 const WIND = 0.05 // for the last quarter of the pack,
-const WIND_FAR = 0.16 // and up to this much more, the further back a canoe is.
-const WIND_FAR_LITTLE = 0.24
+const WIND_FAR = 0.32 // and up to this much more, the further back a canoe is.
+const WIND_FAR_LITTLE = 0.4
 
 const WAVE_WIDE = 88 // Half of it.
 const WAVE_FAST = 1.34
