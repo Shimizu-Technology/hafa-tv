@@ -16,11 +16,12 @@
 .games-turn { padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--accent-soft); color: var(--ink); font-size: var(--large); font-weight: 600; }
 .games-skip { width: 100%; min-height: var(--action); font-size: var(--large); }
 
-.games-join { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--s3) var(--s4); }
-.games-join-code { width: 128px; overflow: hidden; border-radius: var(--r-small); background: #fff; } /* A camera reads it from white. */
+.games-join { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); }
+.games-join > .details { flex: 1 1 6rem; min-width: 0; }
+.games-join-code { flex: none; width: 128px; overflow: hidden; border-radius: var(--r-small); background: #fff; } /* A camera reads it from white. */
 .games-join-code svg { display: block; width: 100%; height: auto; }
 .games-join-code:empty { display: none; }
-.games-guest-wrap { grid-column: 1 / -1; display: grid; gap: var(--s2); }
+.games-guest-wrap { flex: 1 0 100%; display: grid; gap: var(--s2); }
 /* Once a game is on, the way in is for a phone that lost it. */
 .games-on > .games-join { order: 1; }
 .games-play-link { width: 100%; min-height: var(--action); font-size: var(--large); }
