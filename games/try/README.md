@@ -1,0 +1,66 @@
+# Trying a game with bots
+
+Plays a whole game with the real server, the real TV page and real phone pages, films it, and says what went wrong. Nothing here is served or installed.
+
+```
+node games/try/play.mjs sample-secret --players 5 --seconds 120 --film out/
+```
+
+You get `out/film.mp4` (the TV beside the phones), `out/pictures/` (each kind of stage twice, every screen, and one sheet of them all) and `out/numbers.json`. It exits with 1 when a check fails. The other switches are at the top of `play.mjs`.
+
+No secret may be in anything a page was sent. The files every page gets (scripts, styles, drawings) are looked at once, by themselves: they fail when they have a whole phrase like "coconut crab", a coded secret or all the answers. A single ordinary word like "map" in a script proves nothing, so it's only listed, as `wordsInFiles` in `numbers.json`. Look at that list yourself.
+
+What the room says around a game (the list of games, who is playing) gives away neither a field nor a single word. One word of a longer secret isn't a failure either, because the question may have it too: those are listed as `piecesSent`.
+
+A game that needs family photos gets its own drawn sample pictures instead, from `sample-photos.test.mjs` or `data/sample.json` in its folder.
+
+It needs `ffmpeg` for the film, and Playwright, which stays outside the repo:
+
+```
+npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
+~/.cache/hafa-tv-try/node_modules/.bin/playwright-core install chromium webkit
+```
+
+## Without a browser
+
+```
+node games/try/simulate.mjs sample-secret --games 2000
+```
+
+Two thousand games for every number of players, on a clock that jumps. It checks that every game ends, is never stuck, takes as long as it should, gives the right points and tells nobody a secret, and shows how often each seat and each type of person wins (1 is what luck would give). The last kind of game is an evening: three games in the same room, with people leaving, coming late and the game ended early. A problem comes with the number that plays that one game again. `try.test.mjs` plays 40 of each game in every test run.
+
+## Trouble
+
+`play.mjs <game> --trouble lock`, or `all`, or some of them with commas. Each is one game with one thing going wrong, and a pass or a fail for each thing that must hold:
+
+| | |
+|---|---|
+| `lock` | a phone is locked for 20 s |
+| `off-wifi` | a phone is off the Wi-Fi for 30 s |
+| `reload` | a phone is reloaded: before an answer, right after one, and with points |
+| `second-tab` | the game is opened in a second tab with a tap on its way. The old tab controls nothing and the tap counts once |
+| `leaver` | somebody closes the page, and somebody is taken out from the Control page |
+| `latecomer` | somebody comes in the middle. They may wait up to 240 s for their first turn |
+| `tv-stops-reading` | the TV stays signed in but takes nothing out of its stream until the next round. It never goes back or stays on something old |
+
+In a live game a round is one stage with nothing to tap, so there `reload` is once in a round and once with points, `second-tab` has a thumb on the old tab's pad, and "plays on" means a thumb that counted.
+
+Give a short game more rounds with `--set`, or it's over before they're back.
+
+## Teaching the bots your game
+
+Without help the bots tap anything they can. To make them play properly, put `bot.test.mjs` in your game's folder. The loader refuses files it doesn't know, except tests, so this name keeps the bot from ever being served or installed. `node --test` opens it too, so it must do nothing by itself: only export. Copy `games/try/bots/sample-secret.mjs`:
+
+| | |
+|---|---|
+| `choose({ view, state, id, me, seats })` | What this player does now: `['vote', { entry: 2 }]`, or null to wait. `view` is what their phone got, `state` your game's whole state, to know what's right. `me.knows()` says whether this person gets it right this time, `me.pick(n)` is a number below n, `me.chance(0.1)` is true one time in ten |
+| `press(hand, action, fields, view)` | The same thing done on the page: `hand.tap(where)`, `hand.write(where, text)`, `hand.hold(where, ms)`, `hand.drag(where, [[0.5, 0.5], [0.9, 0.5]], ms)`. `where` is a CSS selector or a Playwright locator. Every one waits the 200 to 400 ms a person needs. `hand.page` is there for the rest |
+| `secrets(state)` | What nobody may have been sent yet: `{ text: 'coconut crab', knows: ['p2'] }` for words, `{ field: 'by' }` for a name in a view. Add `tv: true` when the TV may show it, and `wholeOnly: true` to a phrase of ordinary words ("Brushing your teeth"), so that only the whole phrase counts and not "your" and "teeth" apart. A secret is over when it's no longer in the list |
+| `look(view)` | Optional: a name for the stage on the TV, for the pictures. `view.step` when you leave it out |
+| `points(state)` | Optional: right after a round is shown, the points it should have given, worked out again from scratch. Null at any other time |
+| `pace` | Optional: how long people take at a step, `{ clue: [4, 13] }` in seconds. The name is the one from `look`, or else `view.step`. Slow people take longer and good ones less. Any other step keeps the usual time |
+| `length` | Optional: `[shortest, longest]` in seconds, the band 95 of 100 games must be in |
+
+A live game has `steer({ view, state, scene, frame, id, me })` instead of `choose` and `press`: where this player's thumb is now, as `{ x, y, down }` from -1 to 1, or null for no thumb. `scene` and `frame` are what the TV got last. `button` is the selector of the second button, and `slide: true` goes with a pad that slides. A game with a button between its rounds has `choose` and `press` as well. Copy `games/try/bots/dots.mjs`.
+
+People come in five types: normal, good, slow, wanders (puts the phone down now and then) and little (a little player). `--types good,slow,little` seats them in that order.
