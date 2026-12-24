@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, onProblem? }) -> room object:
+//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, onProblem? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
@@ -71,7 +71,7 @@
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
 //   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results.
 //   - Joined player view includes `setup: { game, packKind, needed }`, all three about the chosen game,
-//     and for the crown `little`, plus `packs` and `games` in the lobby and the results.
+//     and for the crown `little`, plus `games` in the lobby and the results.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
@@ -196,7 +196,7 @@ function closeState(state, reason, events) {
   }
 }
 
-function currentResultsStandings(state) {
+export function currentResultsStandings(state) {
   if (!state.lastResult) return []
   if (state.lastResult.standings) {
     return state.lastResult.standings.map(entry => {
@@ -339,7 +339,7 @@ function advanceTime(state, targetNow, random, events) {
     if (++guard > 1000) {
       throw new Error('Room timer loop exceeded safety guard')
     }
-    cur = advanceSingleDeadline(cur, due, random, events)
+    cur = advanceSingleDeadline(cur, Math.max(due, cur.lastNow), random, events)
   }
   if (cur.status !== 'closed' && targetNow > cur.lastNow) {
     cur = { ...cur, lastNow: targetNow }
@@ -437,7 +437,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room' }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {} }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -469,6 +469,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     hostId: null,
     game: null,
     lastResult: null,
+    used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
   }
 }
 
@@ -690,7 +691,7 @@ export function stepRoom(state, command, now, random) {
           rejoined: true,
           connectionId,
         },
-        state: nextState,
+        state: (existing.away && playing(nextState)?.seat(nextState, existing, 'back', now, random, events)) || nextState,
         events,
       }
     }
@@ -1098,7 +1099,6 @@ export function viewFor(state, viewer, now = state.lastNow) {
       away: player.away,
     }
     const chosen = chosenGame(state)
-    const choosing = isHost && state.status !== 'playing'
     const base = {
       viewer: 'player',
       status: state.status,
@@ -1109,12 +1109,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         packKind: packOf(state, chosen.id)?.kind ?? null,
         needed: chosen.min,
         ...(isHost ? { little: state.players.filter(p => p.little).map(p => p.id) } : {}),
-        ...(choosing
-          ? {
-              packs: { match: state.settings.options.match.pack, draw: state.settings.options.draw.pack },
-              games: gameList(state),
-            }
-          : {}),
+        ...(isHost && state.status !== 'playing' ? { games: gameList(state) } : {}),
       },
       ...(isHost ? { players: publicPlayers(state.players, state.hostId) } : {}),
     }

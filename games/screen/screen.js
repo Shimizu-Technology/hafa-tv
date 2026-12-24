@@ -29,6 +29,8 @@
     'avatar-12': 'Whale'
   }
 
+  var PANEL_AGAIN_MS = 2000
+
   // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads.
   var gamePanels = {}
   root.HafaGames = {
@@ -353,20 +355,31 @@
       if (!loadingPanels[id]) {
         loadingPanels[id] = new Promise(function (resolve, reject) {
           var css = document.createElement('link')
+          var script = document.createElement('script')
+          var waiting = 2
+          var failed = false
+          // Once, whichever file it was: both go, and the next try asks for both again.
+          function fail(why) {
+            if (failed) return
+            failed = true
+            loadingPanels[id] = null
+            document.head.removeChild(css)
+            document.head.removeChild(script)
+            reject(new Error(why))
+          }
+          function loaded() {
+            if (--waiting > 0 || failed) return
+            if (gamePanels[id]) resolve(gamePanels[id])
+            else fail('screen.js did not add ' + id)
+          }
           css.rel = 'stylesheet'
           css.href = '/games/' + id + '/screen.css'
-          document.head.appendChild(css)
-          var script = document.createElement('script')
+          css.onload = loaded
+          css.onerror = function () { fail('screen.css did not load') }
           script.src = '/games/' + id + '/screen.js'
-          script.onload = function () {
-            if (gamePanels[id]) resolve(gamePanels[id])
-            else reject(new Error('screen.js did not add ' + id))
-          }
-          script.onerror = function () {
-            loadingPanels[id] = null
-            css.parentNode.removeChild(css)
-            reject(new Error('screen.js did not load'))
-          }
+          script.onload = loaded
+          script.onerror = function () { fail('screen.js did not load') }
+          document.head.appendChild(css)
           document.head.appendChild(script)
         })
       }
@@ -375,6 +388,10 @@
 
     var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
       load: loadPanel,
+      // Without a reload: a new page couldn't sign in again.
+      again: function () {
+        return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })
+      },
       makeCtx: function (id) {
         return {
           el: el,
@@ -959,7 +976,8 @@
             row.appendChild(cr)
           }
           row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
-          row.appendChild(el('div', 'standing-score', entry.note || String(entry.score || 0)))
+          if (entry.note) row.appendChild(el('div', 'standing-note', entry.note))
+          row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
           list.appendChild(row)
         }
       }

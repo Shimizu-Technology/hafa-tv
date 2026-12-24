@@ -793,6 +793,23 @@
     return res
   }
 
+  // Every picture is on the phone before a question needs it. What failed is asked for again with the next view.
+  let artAsked = false
+  async function keepArt() {
+    if (artAsked) return
+    artAsked = true
+    try {
+      const keys = await fetch('/art/list.json').then(res => res.json())
+      for (const key of keys) {
+        await new Promise((done, fail) => {
+          const img = makeArtImg(key, '')
+          img.onload = done
+          img.onerror = fail
+        })
+      }
+    } catch { artAsked = false }
+  }
+
   // --- New games: their own panel inside this page (panel-host.js) ---
   // One tap at a time, and the same tap again when the answer got lost: the server counts it once.
   let lastAct = Promise.resolve()
@@ -806,6 +823,34 @@
     return lastAct
   }
 
+  const pause = ms => new Promise(done => setTimeout(done, ms))
+  let panelRefusals = 0 // In a row, with the file there.
+  // Remembers over the reload that it was tried. False when it was already, or can't be remembered.
+  function markReload(id, on) {
+    try {
+      const key = 'panel-reload-' + id
+      const fresh = sessionStorage.getItem(key) === null
+      if (on) sessionStorage.setItem(key, '1')
+      else sessionStorage.removeItem(key)
+      return fresh
+    } catch { return false }
+  }
+
+  // Wi-Fi went while a panel loaded: wait until its file can be had, then load it again. Safari goes on
+  // refusing a file that another one imports until the page is new, so then the page reloads once.
+  async function panelAgain(id, wanted) {
+    for (let tries = panelRefusals; wanted(); tries++) {
+      await pause(reconnectDelay(tries))
+      const there = await Promise.race([
+        fetch('/games/' + id + '/phone.js').then(res => res.ok, () => false),
+        pause(REQUEST_TIMEOUT_MS).then(() => false),
+      ])
+      if (there) break
+    }
+    if (!wanted() || ++panelRefusals < 2) return
+    if (markReload(id, true)) location.reload()
+  }
+
   const panels = new Map()
   function loadPanel(id) {
     if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
@@ -813,9 +858,17 @@
       const css = document.createElement('link')
       css.rel = 'stylesheet'
       css.href = '/games/' + id + '/phone.css'
-      const styled = new Promise(done => { css.onload = css.onerror = done })
+      const styled = new Promise((done, fail) => {
+        css.onload = done
+        css.onerror = () => fail(new Error('phone.css did not load'))
+      })
       document.head.appendChild(css)
-      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => file.default)
+      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => {
+        if (!file.default) throw new Error('phone.js has no default export')
+        panelRefusals = 0
+        markReload(id, false)
+        return file.default
+      })
       ready.catch(() => {
         panels.delete(id)
         css.remove()
@@ -853,6 +906,7 @@
 
   const panelHost = root.HafaPanels.createPanelHost({
     load: loadPanel,
+    again: panelAgain,
     makeCtx: makePanelCtx,
     problem() {
       const card = el('section', 'center-card')
@@ -1189,6 +1243,7 @@
       }
     }
 
+    keepArt()
     // The chosen game's files are ready before it starts.
     const chosen = nextView.setup && nextView.setup.game
     if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
@@ -1541,6 +1596,7 @@
 
     const panel = el('div', 'disclosure-panel')
     const packs = view.packs || []
+    const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
 
     panel.appendChild(el('p', 'section-label', 'Draw and Guess'))
     for (const pack of packs) {
@@ -1558,8 +1614,7 @@
       panel.appendChild(btn)
     }
 
-    // The big button plays the pack Picture Match-Up is set to, so the others are here.
-    const otherPacks = packs.filter(p => p.id !== view.setup.packs.match)
+    const otherPacks = packs.filter(p => !kidsPack || p.id !== kidsPack.id)
     if (otherPacks.length > 0) {
       panel.appendChild(el('p', 'section-label', 'Picture Match-Up'))
       for (const pack of otherPacks) {
@@ -1713,9 +1768,13 @@
 
     const you = view.you || {}
     if (you.isHost) {
+      // Always the pictures, whatever Picture Match-Up is set to: this button is for small children.
+      const packs = view.packs || []
+      const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
+
       const heroBtn = el('button', 'kids-hero-btn')
       heroBtn.type = 'button'
-      heroBtn.disabled = !view.canStartMatch
+      heroBtn.disabled = !view.canStartMatch || !kidsPack
       heroBtn.setAttribute('aria-label', 'Play Picture Match-Up')
 
       const artWrap = el('span', 'kids-hero-art')
@@ -1730,7 +1789,8 @@
 
       heroBtn.addEventListener('click', () => {
         const stage = state.view ? state.view.stageNumber : view.stageNumber
-        sendDo({ type: 'start-game', game: 'match', stage })
+        if (!kidsPack) return
+        sendDo({ type: 'start-game', game: 'match', packId: kidsPack.id, stage })
       })
       shell.dynamicSlot.appendChild(heroBtn)
 
@@ -1828,8 +1888,19 @@
         const choiceLabel = choice.word || artLabel(choice.key)
         const btn = el('button', 'choice-card')
         btn.type = 'button'
+        const item = { btn, idx, choiceLabel, badge: null, blank: Boolean(choice.key) }
         if (choice.key) {
-          btn.appendChild(makeArtImg(choice.key, ''))
+          // Nobody answers with a picture they can't see. One that failed is asked for again.
+          const img = makeArtImg(choice.key, '')
+          img.addEventListener('load', () => {
+            item.blank = false
+            btn.removeAttribute('aria-disabled')
+          })
+          img.addEventListener('error', () => setTimeout(() => {
+            if (btn.isConnected) img.src = safeArtSrc(choice.key)
+          }, 1000))
+          btn.setAttribute('aria-disabled', 'true')
+          btn.appendChild(img)
         } else if (choice.word) {
           btn.appendChild(el('span', 'choice-word', choice.word))
         }
@@ -1839,11 +1910,12 @@
         btn.appendChild(badge)
 
         btn.addEventListener('click', () => {
-          if (btn.disabled || !state.view) return
+          if (btn.disabled || item.blank || !state.view) return
           sendDo({ type: 'answer', stage: state.view.stageNumber, choice: idx })
         })
         grid.appendChild(btn)
-        buttons.push({ btn, idx, choiceLabel, badge })
+        item.badge = badge
+        buttons.push(item)
       }
       shell.appendChild(grid)
 
@@ -2217,8 +2289,11 @@
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
         row.appendChild(el('span', '', entry.place ? '#' + entry.place : ''))
         row.appendChild(makeArtImg(entry.avatar, avatarLabel(entry.avatar)))
-        row.appendChild(el('span', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
-        row.appendChild(el('span', 'mini-standing-score', entry.note || String(entry.score || 0)))
+        const who = el('div', 'mini-standing-who')
+        who.appendChild(el('div', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
+        if (entry.note) who.appendChild(el('div', 'mini-standing-note', entry.note))
+        row.appendChild(who)
+        row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
         list.appendChild(row)
       }
       card.appendChild(list)

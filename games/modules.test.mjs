@@ -103,6 +103,13 @@ test('links are refused: a file, a folder inside a game, and a whole game', asyn
   assert.deepEqual(rejected.map(({ id, code }) => [id, code]), [['dir-link', 'link'], ['file-link', 'link'], ['game-link', 'link']])
 })
 
+test('without its folder there are no more games, and the reason is said', async t => {
+  const root = folder(t, { reef: filesOf('reef') })
+  const { modules, rejected } = await loadModules([join(root, 'not-there'), root])
+  assert.deepEqual(modules.map(m => m.manifest.id), ['reef'])
+  assert.deepEqual(rejected, [{ id: 'every-game', code: 'no-folder', reason: 'the games folder can\'t be read (ENOENT)' }])
+})
+
 test('the same id twice keeps the first one', async t => {
   const { modules, rejected } = await loadModules([folder(t, { reef: filesOf('reef') }), folder(t, { reef: filesOf('reef') })])
   assert.equal(modules.length, 1)
