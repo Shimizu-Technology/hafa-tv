@@ -6,7 +6,8 @@
  *                          scene too, with the changes since the last frame, which that scene already has
  *   draw(from, to, mix)    every time the TV paints. The picture is between two frames, `mix` from 0 to 1
  *
- * It paints a little behind the newest frame, just enough that the next one is there in time. The signed
+ * When the TV fell behind and a newer scene is due as well, it goes there and leaves out what came before: that
+ * scene has it all. It paints a little behind the newest frame, just enough that the next one is there in time. The signed
  * heartbeat is in tv.js and never waits for any of this.
  */
 (function (root) {
@@ -16,6 +17,7 @@
   var LEAST_DELAY_MS = 70 // Frames are one or two steps apart, so this is one frame and a little.
   var MOST_DELAY_MS = 150
   var LOST_MS = 250 // Further off than this isn't jitter: the server or the network stopped for a while.
+  var MOST_WAITING = 500 // 25 s of frames nobody painted. Then the page asks for a new start.
 
   function createPlayer(options) {
     var raf = options.raf
@@ -66,7 +68,7 @@
       if (!panel || stage === null) return
       var at = now()
       if (!from) {
-        show(waiting.shift())
+        from = waiting[0]
         head = from.t
       }
       var passed = paintedAt ? Math.min(at - paintedAt, 1000) : 0
@@ -83,7 +85,10 @@
       else delay = Math.max(LEAST_DELAY_MS, delay - passed / 500)
       head = Math.max(head, Math.min(next, newest))
 
-      while (waiting.length > 0 && waiting[0].t <= head) show(waiting.shift())
+      var due = 0
+      var skip = 0
+      for (; due < waiting.length && waiting[due].t <= head; due++) if (waiting[due].s !== undefined) skip = due
+      waiting.splice(0, due).slice(skip).forEach(show)
       var to = waiting[0] || from
       panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t))
       loop = raf(run)
@@ -108,6 +113,11 @@
       if (data.t <= newest) return
       arrived(data.t, now())
       waiting.push(data)
+      if (waiting.length > MOST_WAITING) {
+        reset()
+        options.behind()
+        return
+      }
       start()
     }
 
