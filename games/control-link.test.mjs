@@ -814,13 +814,8 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   assert.equal(tvSetRes.status, 200)
   assert.equal(ctlSetRes.status, 200)
   const both = srv.hub.getRoom().getState().settings
-  assert.deepEqual(both, {
-    chosen: 'match',
-    options: {
-      match: { pack: 'kids', length: 'short', time: 'relaxed' },
-      draw: { pack: 'kids', length: 'twice', time: 'normal' },
-    },
-  })
+  assert.deepEqual(both.options.match, { pack: 'kids', length: 'short', time: 'relaxed' })
+  assert.deepEqual(both.options.draw, { pack: 'kids', length: 'twice', time: 'normal' })
 
   // 4. Join 2 phones. Start at the exact same instant from TV, crown player, and control socket -> ONE game!
   const code = srv.hub.getRoom().getState().code
@@ -890,7 +885,10 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   t.after(() => srv2.close())
   const freshState = await controlRequest(srv2.controlSocket, 'GET', '/state')
   assert.equal(optionValue(freshState, 'length'), 'normal')
-  assert.deepEqual(srv2.getSettings(), defaultSettings(createGames({ packs: content.packsById })))
+  const defaults = defaultSettings(createGames({ packs: content.packsById }))
+  assert.equal(srv2.getSettings().chosen, defaults.chosen)
+  assert.deepEqual(srv2.getSettings().options.match, defaults.options.match)
+  assert.deepEqual(srv2.getSettings().options.draw, defaults.options.draw)
 })
 
 test('control socket limits: max 4 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {

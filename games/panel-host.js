@@ -3,6 +3,7 @@
  *   panel = { mount(root, ctx), update(view), unmount() }
  *
  * - mount once, then update with every view, then unmount when the game is over.
+ * - Where the page has `again(id, wanted)`, a panel that didn't load is loaded again when that resolves.
  * - A panel that can't load or throws is put away and `problem()` is shown in its place. Nothing
  *   else on the page is touched, so End game, leaving and the connection keep working.
  */
@@ -40,6 +41,22 @@
       }
     }
 
+    function load(mine) {
+      options.load(mine.id).then(function (panel) {
+        if (mine !== current) return
+        while (mine.el.firstChild) mine.el.removeChild(mine.el.firstChild)
+        mine.broken = false
+        mine.panel = panel
+        draw(mine)
+      }, function (error) {
+        broke(mine, error)
+        if (!options.again) return
+        options.again(mine.id, function () { return mine === current }).then(function () {
+          if (mine === current) load(mine)
+        })
+      })
+    }
+
     function hide() {
       var mine = current
       current = null
@@ -55,10 +72,7 @@
         mine.el.className = 'game-panel game-' + id
         mine.ctx = options.makeCtx(id, function () { return mine.view })
         current = mine
-        options.load(id).then(function (panel) {
-          mine.panel = panel
-          draw(mine)
-        }).catch(function (error) { broke(mine, error) })
+        load(mine)
       }
       current.view = view
       if (current.el.parentNode !== slot) slot.appendChild(current.el)

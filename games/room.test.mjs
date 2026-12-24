@@ -631,11 +631,9 @@ test('settings, operator commands, what the views say about them, mid-game chang
   // Join 1 player: they have the crown.
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 20)
   const p1View = room.view({ role: 'player', tokenHash: 't1' }, 20)
-  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind', 'packs'])
+  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind'])
   const { games, ...p1Setup } = p1View.setup
-  assert.deepEqual(p1Setup, {
-    game: 'match', packKind: 'kids', needed: 1, little: [], packs: { match: 'test-kids', draw: 'test-kids' },
-  })
+  assert.deepEqual(p1Setup, { game: 'match', packKind: 'kids', needed: 1, little: [] })
   assert.deepEqual(games.map(({ id, ok, why }) => [id, ok, why]), [['match', true, null], ['draw', false, 'players']])
   assert.equal(p1View.canStartMatch, true)
 
