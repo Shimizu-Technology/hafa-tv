@@ -9309,12 +9309,12 @@ test('TV rework 1 (#10, #13): 503 slow-down says TV is busy, and server-down lea
   await setImmediate()
   assert.equal(feedbackEl().textContent, 'Wait a minute and try again.')
 
-  // #13: Control server down -> leaves out "Photos and messages still work".
+  // #13: Control server down -> leaves out "Photos and messages still work", and doesn't blame the TV service.
   errMode = 'server-down'
   f.screen.advance(6_000)
   f.screen.tick(1000)
   await setImmediate()
-  assert.equal(onNowEl().textContent, "The TV service isn't answering.")
+  assert.equal(onNowEl().textContent, 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.')
   assert.doesNotMatch(onNowEl().textContent, /Photos and messages still work/)
 })
 
@@ -13974,6 +13974,9 @@ test('Turn off on Home is sent once, never by a quick second tap, and never agai
   await lost.start()
   await lost.tap(lost.key('tv-power'))
   assert.match(lost.line(), /Look at the TV before you press again/)
+  lost.tv = { ...lost.tv, reading: readingOf('off'), live: false, keys: ['powerOn'] }
+  await lost.p.pass(3000)
+  assert.equal(lost.line(), 'Turn it on below.', 'it did go off')
   await lost.p.pass(20_000)
   assert.equal(lost.asked('/api/tv/key'), 1)
 })

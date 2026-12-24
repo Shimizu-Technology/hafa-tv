@@ -162,6 +162,7 @@ export function tvNow({
     available: false,
     everHadActions: false,
     serverDown: false,
+    noAnswer: '',
     state: null,
     stateAge: 0,
     fetchedAt: performance.now(),
@@ -845,6 +846,7 @@ export function tvNow({
       } else {
         tv.loaded = true
         tv.serverDown = true
+        tv.noAnswer = error.reason ?? '' // Then it's the way to Hafa TV, and not the TV service.
         changed()
       }
     } finally {
@@ -880,7 +882,7 @@ export function tvNow({
     onNow() {
       const live = currentTvView()
       if (!tv.loaded) return 'Checking the TV…'
-      if (!live) return tv.serverDown ? TV_SERVER_DOWN_TEXT : TV_UNAVAILABLE_TEXT
+      if (!live) return tv.serverDown ? tv.noAnswer || TV_SERVER_DOWN_TEXT : TV_UNAVAILABLE_TEXT
       return tvOnNowText(live, can(viewer, 'tv') ? live.state.keys : [])
     },
     // Whether an app can be opened now, or the photos brought back.

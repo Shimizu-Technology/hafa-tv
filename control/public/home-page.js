@@ -305,7 +305,7 @@ export function homeScreen({
     const offered = ['powerOn', 'powerOff'].find(key => keys.includes(key))
     if (offered && offered !== powerKey) {
       powerKey = offered
-      if (note?.tone === 'status') say('') // It turned on, or off.
+      if (note) say('') // It turned on, or off.
     }
     if (offered) powerSeen = true
     // Its place is kept while the TV doesn't answer. A TV that never offers it doesn't have it.
