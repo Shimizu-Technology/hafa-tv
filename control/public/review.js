@@ -354,8 +354,8 @@ export function reviewScreen({
   viewportWrap.append(stage, cardActions, nextRow)
 
   // Empty / not-set-up / saving / refilling panel (outside active card viewport)
-  const statePanel = panel()
-  statePanel.classList.add('review-state-panel')
+  const statePanel = node('div', '', 'empty-state review-state-panel')
+  if (icon) statePanel.append(icon('photos'))
   statePanel.hidden = true
   const stateText = node('p', '', 'review-state-title')
   const stateDetails = node('p', '', 'details')

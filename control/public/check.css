@@ -2,10 +2,10 @@
 
 /* --- The title, "3 of 14" and Undo --- */
 
-.check-header { flex-wrap: nowrap; justify-content: flex-start; }
+.check-header { justify-content: flex-start; }
 .screen > .check-header { margin-bottom: var(--s2); }
 .check-header h1 { flex: 0 1 auto; }
-.check-place { flex: 1 1 0; min-width: min-content; padding-top: .3em; color: var(--dim); font-weight: 600; font-variant-numeric: tabular-nums; }
+.check-place { flex: 1 1 auto; padding-top: .3em; white-space: nowrap; color: var(--dim); font-weight: 600; font-variant-numeric: tabular-nums; }
 .check-header .photo-quiet { flex: none; margin-inline: auto calc(-1 * var(--s3)); font-size: var(--large); }
 .check-header [aria-disabled="true"] { opacity: .5; }
 .check-back { flex: none; width: var(--touch); padding: 0; border-radius: 50%; }
@@ -13,7 +13,7 @@
 
 /* --- The photo, the two buttons and the next few. All in view at once, at any size of screen --- */
 
-.review-panel { --around: 19.5rem; --tall: clamp(170px, calc(100dvh - var(--dock) - var(--around)), 860px); gap: var(--s5); max-width: max(24rem, calc(var(--tall) * 1.55)); }
+.review-panel { --around: 19.5rem; --tall: clamp(min(300px, 44dvh), calc(100dvh - var(--dock) - var(--around)), 860px); gap: var(--s5); max-width: max(24rem, calc(var(--tall) * 1.55)); }
 .review-viewport { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .review-viewport-idle { display: none; }
 main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
@@ -72,8 +72,7 @@ main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
 
 /* --- Nothing left, and what became of the ones from the photo library --- */
 
-.review-state-panel { justify-items: start; }
-.review-state-title { font-size: var(--title); font-weight: 600; }
+.review-state-title { color: var(--ink); font-size: var(--title); font-weight: 600; }
 .review-recovery { justify-items: start; }
 .review-recent h2 { font-size: var(--large); }
 .review-approving-note { color: var(--dim); font-size: var(--small); }

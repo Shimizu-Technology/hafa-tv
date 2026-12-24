@@ -338,7 +338,7 @@ export function checkScreen({
       offline = true
       return messages.render()
     }
-    const line = node('p', 'Couldn’t load photos.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
+    const line = node('p', (review.place()?.left || review.waitingCount() ? 'Couldn’t load what people sent.' : 'Couldn’t load photos.') + (error.reason ? ' ' + error.reason : ''), 'inline-error')
     line.role = 'status'
     recovery.replaceChildren(line, button('Try again', () => void list.refresh('manual')))
     failed = true
