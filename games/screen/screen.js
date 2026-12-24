@@ -2765,7 +2765,7 @@
       shell.noteEl.hidden = !endMsg
 
       var twoCol = standings.length > 4
-      var listCls = twoCol ? 'standings-list is-two-col' : 'standings-list'
+      var listCls = 'standings-list' + (twoCol ? ' is-two-col' : '') + (!hasPoints ? ' is-no-points' : '')
       if (shell.list.className !== listCls) shell.list.className = listCls
 
       // Update standing rows IN PLACE so scores never blink when someone joins or edits a name.

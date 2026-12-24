@@ -1037,7 +1037,7 @@ body {
 
 .results-layout.is-full .results-main {
   margin-right: 0;
-  max-width: 72vw;
+  max-width: 100%;
   margin-left: auto;
   margin-right: auto;
 }
@@ -1050,7 +1050,7 @@ body {
 }
 
 .results-party-sub {
-  margin: 0 0 1.8vh 0;
+  margin: 0 0 4px 0;
   font-size: 1.55vw;
   font-weight: 700;
   color: #9ff3dc;
@@ -1207,6 +1207,59 @@ body {
 
 .stage.tv-mode .standing-note,
 .stage.tv-mode .standing-row.is-compact .standing-note {
+  font-size: 24px;
+}
+
+/* Games without points (e.g. Who's Most Likely To): the title is the prize — biggest words in each row. */
+.standings-list.is-no-points .standing-who {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+}
+
+.standings-list.is-no-points .standing-note {
+  order: -1;
+  flex: 0 0 auto;
+  max-width: 100%;
+  margin-left: 0;
+  margin-top: 0;
+  margin-bottom: 2px;
+  font-size: 2.3vw;
+  font-weight: 900;
+  line-height: 1.08;
+  color: #ffd13b;
+  white-space: normal;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: break-word;
+}
+
+.standings-list.is-no-points .standing-name {
+  flex: 0 0 auto;
+  font-size: 1.65vw;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #d6e6f0;
+}
+
+.standings-list.is-no-points.is-two-col .standing-row {
+  padding: 4px 12px;
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
+.stage.tv-mode .standings-list.is-no-points .standing-note {
+  font-size: 29px;
+}
+
+.stage.tv-mode .standings-list.is-no-points .standing-row.is-compact .standing-note {
+  font-size: 28px;
+}
+
+.stage.tv-mode .standings-list.is-no-points .standing-name,
+.stage.tv-mode .standings-list.is-no-points .standing-row.is-compact .standing-name {
   font-size: 24px;
 }
 
@@ -2428,7 +2481,7 @@ body {
 .results-winner-bar {
   display: flex;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 
 .results-winner-avatars {
@@ -2484,10 +2537,14 @@ body {
 }
 
 .results-actions {
-  margin-top: 12px;
+  margin-top: 6px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.results-actions .tv-cta-btn {
+  padding: 7px 20px;
 }
 
 .results-action-notice {
@@ -2698,6 +2755,16 @@ body {
   .stage.tv-mode .standing-note,
   .stage.tv-mode .standing-row.is-compact .standing-note {
     font-size: 28px;
+  }
+  .stage.tv-mode .standings-list.is-no-points .standing-note {
+    font-size: 44px;
+  }
+  .stage.tv-mode .standings-list.is-no-points .standing-row.is-compact .standing-note {
+    font-size: 38px;
+  }
+  .stage.tv-mode .standings-list.is-no-points .standing-name,
+  .stage.tv-mode .standings-list.is-no-points .standing-row.is-compact .standing-name {
+    font-size: 31px;
   }
   .results-layout .qr-panel-compact {
     width: 500px;

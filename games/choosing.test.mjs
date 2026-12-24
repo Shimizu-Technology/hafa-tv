@@ -93,7 +93,9 @@ export function tv(state) { return { pill: 'Round 1', step: state.step } }
 export function phone(state) { return { pill: 'Round 1', step: state.step } }
 export function finished(state) {
   if (state.step !== 'over') return null
-  const notes = ['Best paintbrush', 'Fastest guesser', 'Most clues spotted', 'Biggest streak', 'Team cheerleader', 'Calm under pressure', 'Wild card', 'Photo detective']
+  const notes = ${g.points
+    ? "['Best paintbrush', 'Fastest guesser', 'Most clues spotted', 'Biggest streak', 'Team cheerleader', 'Calm under pressure', 'Wild card', 'Photo detective']"
+    : "['Most likely to forget the coconut cake!!', 'Always packs three extra beach coolers!!', 'Champion of never reading directions!!!!', 'First to laugh during a serious moment!!', 'Most likely to befriend every stray dog!', 'Captain of turning errands into roadtrip', 'Secretly owns forty bright island shirts', 'Most likely to sleep past the fireworks!']"}
   const standings = state.players.map((id, i) => ({ id, ${g.points ? 'place: i + 1, ' : ''}note: notes[i % notes.length] }))
   return { standings, moment: { text: ${JSON.stringify(g.points ? 'Painted 48% of the floor!' : 'Voted most likely to pack extra snacks!')}, ids: [state.players[0]] } }
 }
@@ -600,6 +602,52 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       assert.equal(await page.run(`[...document.querySelectorAll('.standing-row')].every(r => r.__kept === true)`), true, 'standing rows must update in place without rebuilding/blinking')
       assert.equal(await page.run(`getComputedStyle(document.querySelector('.standing-row')).animationName`), 'none')
       assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! even at 8/8 in results')
+
+      // No-points game (Who's Most Likely To) with 8 players + 40-char titles + longest names at 1280x720:
+      // prize title (.standing-note) is the biggest bold gold text in each row, zero cut names/titles, inside 5% safe zone!
+      server.hub.dispatch({ type: 'choose', game: 'likely' })
+      server.hub.dispatch({ type: 'operator-start', game: 'likely', stage: server.getRoom().getState().stageNumber })
+      server.advanceTime(15_000)
+      server.advanceTime(15_000)
+      await page.until(`document.querySelector('.standings-list.is-no-points') && document.querySelectorAll('.standing-row').length === 8`)
+      const npCheck = await page.run(`(() => {
+        const minX = 1280 * 0.05 - 0.5, maxX = 1280 * 0.95 + 0.5
+        const minY = 720 * 0.05 - 0.5, maxY = 720 * 0.95 + 0.5
+        const badBounds = []
+        const walk = document.createTreeWalker(document.getElementById('stage'), NodeFilter.SHOW_TEXT)
+        let n
+        while ((n = walk.nextNode())) {
+          if (!n.nodeValue || !n.nodeValue.trim()) continue
+          const el = n.parentElement
+          if (!el || el.closest('[hidden]') || el.closest('.sr-only')) continue
+          const cs = getComputedStyle(el)
+          if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue
+          const r = el.getBoundingClientRect()
+          if (r.width === 0 || r.height === 0) continue
+          if (r.left < minX || r.right > maxX || r.top < minY || r.bottom > maxY) badBounds.push(n.nodeValue.trim().slice(0, 20))
+        }
+        const note = document.querySelector('.standing-note')
+        const name = document.querySelector('.standing-name')
+        return {
+          noteFs: parseFloat(getComputedStyle(note).fontSize),
+          nameFs: parseFloat(getComputedStyle(name).fontSize),
+          noteColor: getComputedStyle(note).color,
+          noteWeight: Number(getComputedStyle(note).fontWeight),
+          noteAboveName: note.getBoundingClientRect().top < name.getBoundingClientRect().top,
+          cutNames: [...document.querySelectorAll('.standing-name')].filter(e => e.scrollWidth > e.clientWidth + 1).length,
+          cutNotes: [...document.querySelectorAll('.standing-note')].filter(e => e.scrollHeight > e.clientHeight + 2).length,
+          badBounds,
+          hasPtsOrPlace: /#\\d|\\bpts\\b/.test(document.body.innerText),
+        }
+      })()`)
+      assert.ok(npCheck.noteFs > npCheck.nameFs && npCheck.nameFs >= 24, `prize title (${npCheck.noteFs}px) must be larger than name (${npCheck.nameFs}px >= 24px)`)
+      assert.equal(npCheck.noteColor, 'rgb(255, 209, 59)')
+      assert.ok(npCheck.noteWeight >= 800)
+      assert.equal(npCheck.noteAboveName, true)
+      assert.equal(npCheck.cutNames, 0)
+      assert.equal(npCheck.cutNotes, 0)
+      assert.deepEqual(npCheck.badBounds, [])
+      assert.equal(npCheck.hasPtsOrPlace, false)
     }
   }
 })
