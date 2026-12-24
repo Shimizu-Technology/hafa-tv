@@ -77,6 +77,7 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
   }
   const last = []
   if (server.room() === room) await party.end((name, pass, detail) => last.push({ name, pass, detail: pass ? '' : detail }))
+  await party.makeFilms()
   return { games, last }
 }
 

@@ -3,6 +3,7 @@
 //   node games/try/join.mjs                joins them and says what came of it
 //   node games/try/join.mjs --push         and puts it on integration/p7-all-games, always built anew
 //   node games/try/join.mjs --out <dir>    and checks it out in a new folder, to play it
+//   node games/try/join.mjs --at feature/p7.20-choosing=392d430    not its newest head but this one
 //   node games/try/join.mjs --settle       shows the exact text of what collides, for `settled.mjs`
 //
 // It stops at the first collision and says which two branches it's between. One that somebody has decided is
@@ -127,12 +128,14 @@ export function joinBranches(branches, { cwd = process.cwd(), settled = SETTLED,
 }
 
 function main() {
-  const { values } = parseArgs({ options: { push: { type: 'boolean' }, out: { type: 'string' }, settle: { type: 'boolean' } } })
+  const { values } = parseArgs({ options: { push: { type: 'boolean' }, out: { type: 'string' }, settle: { type: 'boolean' }, at: { type: 'string', multiple: true, default: [] } } })
+  const held = new Map(values.at.map(pair => pair.split('=')))
+  for (const [ref, tip] of held) if (!tip || !BRANCHES.some(([one]) => one === ref)) throw new Error(`--at takes <branch>=<commit> of a branch in the list, not ${ref}`)
   const out = values.out && resolve(values.out)
   if (out && existsSync(out)) throw new Error(`${out} is there already`)
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
   git('fetch', '--quiet', 'origin')
-  const { head, collision } = joinBranches(BRANCHES.map(([ref, name]) => [`origin/${ref}`, name]), { say: console.log })
+  const { head, collision } = joinBranches(BRANCHES.map(([ref, name]) => (held.has(ref) ? [held.get(ref), `${name}, held here`] : [`origin/${ref}`, name])), { say: console.log })
   if (collision) {
     console.log(`\nSTOPPED at ${collision.name}.`)
     for (const { name, files } of collision.between) console.log(`  ${collision.name} and ${name} both change ${files.join(' and ')}`)

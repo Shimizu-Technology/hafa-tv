@@ -133,6 +133,12 @@ export async function openParty(options, closers, say = () => {}) {
     await until(() => phone.seat()?.connected, `${phone.name} to be back`, 15_000)
   }
 
+  const films = []
+  // Puts the films together, after the last game.
+  async function makeFilms() {
+    while (films.length > 0) await films.shift()()
+  }
+
   async function play(gameId, { seconds, folder = null, trouble = null, set = {}, by = null, again = false, canFilm = options.canFilm }) {
     const bot = await loadBot(gameId)
     const module = modules.find(({ manifest }) => manifest.id === gameId) ?? null
@@ -418,7 +424,10 @@ export async function openParty(options, closers, say = () => {}) {
     playing = false
     await Promise.all([...lives, stock])
 
-    if (film) await film.stop(join(folder, 'film.mp4'))
+    if (film) {
+      const make = await film.stop()
+      films.push(() => make(join(folder, 'film.mp4')))
+    }
     const standings = room.getState().players.map(({ id, score }) => ({ id, name: phones.find(phone => phone.id === id)?.name, points: module?.manifest.points === false ? null : score }))
       .sort((a, b) => b.points - a.points)
 
@@ -515,5 +524,5 @@ export async function openParty(options, closers, say = () => {}) {
     await pause(300)
   }
 
-  return { server, room, tv, phones, screens, modules, here, sitDown, comeBack, play, end }
+  return { server, room, tv, phones, screens, modules, here, sitDown, comeBack, play, end, makeFilms }
 }

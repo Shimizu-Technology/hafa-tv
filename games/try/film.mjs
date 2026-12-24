@@ -3,6 +3,7 @@
 
 import { execFile } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -54,12 +55,13 @@ export function startFilm(screens, folder) {
   mkdirSync(folder, { recursive: true })
   const startedAt = Date.now()
   let rolling = true
+  const writing = [] // The game server runs in this process, so it never waits for a picture.
   const reels = screens.map((screen, i) => ({ screen, i, frames: [], stop: async () => {} }))
 
   function keep(reel, bytes) {
     if (!rolling) return
     const file = join(folder, `${reel.i}-${String(reel.frames.length).padStart(5, '0')}.jpg`)
-    writeFileSync(file, bytes)
+    writing.push(writeFile(file, bytes))
     reel.frames.push({ at: Date.now(), file })
   }
 
@@ -96,10 +98,13 @@ export function startFilm(screens, folder) {
       await reel.stop()
       await roll(reel)
     },
-    async stop(to) {
+    // Returns what makes the film, for after the last game: it takes the whole computer for a while, and a TV
+    // that the server doesn't hear for nine seconds is gone, and the room with it.
+    async stop() {
       const endedAt = Date.now()
       rolling = false
       await Promise.all(reels.map(reel => reel.stop()))
+      await Promise.all(writing)
       const lists = reels.filter(({ frames }) => frames.length > 0).map(({ frames, i }) => {
         const shown = frames.map(({ at, file }, n) => {
           const from = n === 0 ? startedAt : at
@@ -113,11 +118,13 @@ export function startFilm(screens, folder) {
       if (lists.length !== screens.length) throw new Error('A screen sent no pictures, so there is no film')
       // A page now and then sends a picture of another size. Without -reinit_filter 0 every screen that
       // isn't changing goes blank then.
-      await run('ffmpeg', ['-y', '-loglevel', 'error', ...lists.flatMap(list => ['-reinit_filter', '0', '-f', 'concat', '-safe', '0', '-i', list]),
-        '-filter_complex', overlay(layout(screens.length - 1)), '-map', `[on${screens.length}]`, '-t', String((endedAt - startedAt) / 1_000),
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', to], { maxBuffer: 1 << 24 })
-      rmSync(folder, { recursive: true, force: true })
-      return { seconds: (endedAt - startedAt) / 1_000, frames: reels.map(({ frames }) => frames.length) }
+      return async to => {
+        await run('ffmpeg', ['-y', '-loglevel', 'error', '-filter_complex_threads', '2',
+          ...lists.flatMap(list => ['-threads', '1', '-reinit_filter', '0', '-f', 'concat', '-safe', '0', '-i', list]),
+          '-filter_complex', overlay(layout(screens.length - 1)), '-map', `[on${screens.length}]`, '-t', String((endedAt - startedAt) / 1_000),
+          '-threads', '4', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', to], { maxBuffer: 1 << 24 })
+        rmSync(folder, { recursive: true, force: true })
+      }
     },
   }
 }

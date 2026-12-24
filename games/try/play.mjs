@@ -38,6 +38,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   const numbers = await party.play(gameId, options)
   await party.end((name, pass, detail) => numbers.checks.push({ name, pass, detail: pass ? '' : detail }))
   if (options.folder) writeFileSync(join(options.folder, 'numbers.json'), `${JSON.stringify(numbers, null, 2)}\n`)
+  await party.makeFilms()
   return numbers
 }
 
