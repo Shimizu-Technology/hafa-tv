@@ -1091,7 +1091,11 @@ test("the installed copy runs, and closes connections from the Mac's own address
   const [tls] = identity(t, [host])
   const { startGames, configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
   const { uid, gid } = lstatSync(tls)
-  const config = { ...configFromEnv(mac.jobs[gamesJob].env), tlsDirectory: tls, tlsUid: uid, tlsGid: gid, guestPort: 0, screenPort: 0 }
+  // Node 22 on a Mac cuts off a socket path longer than 103 letters, and this pretend Mac's own is. The real one has 68.
+  const controlDir = realpathSync(mkdtempSync('/tmp/hafa-link-'))
+  t.after(() => rmSync(controlDir, { recursive: true, force: true }))
+  chmodSync(controlDir, 0o750)
+  const config = { ...configFromEnv(mac.jobs[gamesJob].env), controlDir, tlsDirectory: tls, tlsUid: uid, tlsGid: gid, guestPort: 0, screenPort: 0 }
   const address = () => ({ address: '127.0.0.1', netmask: '255.0.0.0' })
   const get = (port, path = '/') => new Promise(resolve => {
     request({ host: '127.0.0.1', port, path, headers: { host: `${host}:${port}` }, servername: host, rejectUnauthorized: false, agent: false }, response => {
