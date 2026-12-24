@@ -243,6 +243,25 @@ private final class CountingLink: GameLinkClient, @unchecked Sendable {
     func stop() { link.stop() }
 }
 
+/// A link whose socket never opens. It counts the tries.
+private final class ClosedLink: GameLinkClient {
+    private let count = OSAllocatedUnfairLock(initialState: 0)
+    var tries: Int { count.withLock { $0 } }
+
+    func start() throws -> AsyncStream<GameLinkEvent> {
+        count.withLock { $0 += 1 }
+        throw GameLinkError.systemFailure
+    }
+
+    var isReady: Bool { false }
+    var activeAttempt: GameAttemptID? { nil }
+    func lastShown(for attempt: GameAttemptID) -> ContinuousClock.Instant? { nil }
+    func open(tv address: String) -> GameAttemptID? { nil }
+    func matched(_ attempt: GameAttemptID) -> Bool { false }
+    func gone(_ attempt: GameAttemptID) -> Bool { false }
+    func stop() {}
+}
+
 // MARK: - Fake Game Server (Unix Socket Client from #83)
 
 private final class FakeGamePeer: @unchecked Sendable {
@@ -382,6 +401,9 @@ private actor FakeGameTV: LaunchTransport {
     private var nextSwitchOnHome: FakeScreen? = .home
     private var failNextRead = false
     private(set) var powerReads = 0
+    private var lastLooks = 0
+    /// Readings by the daemon's own loop, without the game service's last looks.
+    var polls: Int { powerReads - lastLooks }
     private(set) var sentAt: [ContinuousClock.Instant] = []
     private let now: @Sendable () -> ContinuousClock.Instant
     private var lookHook: (@Sendable () async throws -> Void)?
@@ -397,9 +419,12 @@ private actor FakeGameTV: LaunchTransport {
     /// Runs once, at the start of the game service's next last look and never in a normal poll.
     func setLookHook(_ hook: (@Sendable () async throws -> Void)?) { lookHook = hook }
     func runLookHook() async throws {
-        guard let hook = lookHook else { return }
-        lookHook = nil
-        try await hook()
+        if let hook = lookHook {
+            lookHook = nil
+            try await hook()
+        }
+        // Counted only now, when its power read follows, so `polls` is right while a look is held.
+        lastLooks += 1
     }
 
     func exchange(_ request: VizioRequest) async throws -> Data {
@@ -630,6 +655,7 @@ private final class DaemonHarness: @unchecked Sendable {
         initialPause: Date? = nil,
         initialTurnBytes: Data? = nil,
         clock: GameTestClock = GameTestClock(),
+        closedLink: ClosedLink? = nil,
         makeGameMove: (@Sendable (TurnGate, PageOfferGameMove) -> any GameMove)? = nil
     ) throws {
         let tv = FakeGameTV(screen: screen, now: clock.nowClosure())
@@ -655,7 +681,9 @@ private final class DaemonHarness: @unchecked Sendable {
         )
         let socketDir = enableGames ? try GameSocketDir(mode: socketDirMode) : nil
         let makeLink: (@Sendable () -> any GameLinkClient)?
-        if let dir = socketDir {
+        if let closedLink {
+            makeLink = { closedLink }
+        } else if let dir = socketDir {
             let config = GameLinkConfiguration(directory: dir.dir.path, group: dir.gid, peerUID: geteuid())
             makeLink = {
                 let made = CountingLink(GameLink(config, now: clock.nowClosure()))
@@ -857,17 +885,24 @@ private final class DaemonHarness: @unchecked Sendable {
         try #require(await waitFor { host.linesFromDaemon.dropFirst(before).contains(PipeLine.offer) })
         host.emitNotice("gameReading")
         try #require(await waitFor { host.linesFromDaemon.dropFirst(before).contains(PipeLine.readingOk) })
+        try await followToOn(attempt, peer: peer, host: host, tvReports: tvReportsAfterMove)
+        return attempt
+    }
+
+    /// Follows a start from `readingOk` until the game is on.
+    func followToOn(
+        _ attempt: GameAttemptID, peer: FakeGamePeer, host: FakeChildHost, tvReports: FakeScreen
+    ) async throws {
         host.emitEvent(state: "pageEnded")
         let games = try await games
         try #require(await waitFor { await !games.isChildActive })
 
         try await advance(by: .milliseconds(50))
-        await tv.setScreen(tvReportsAfterMove)
+        await tv.setScreen(tvReports)
         try await deliverShown(peer, attempt)
         // `shown` brings the next poll forward, so no time has to pass.
         try #require(await waitFor { await games.wireGameState == .on })
         try await expectNext("matched", attempt, from: peer)
-        return attempt
     }
 
     /// Sends `finish` and waits until the daemon is ending the game.
@@ -1082,6 +1117,26 @@ struct GameServiceTests {
         await h.stop()
     }
 
+    @Test @MainActor
+    func aSocketThatNeverOpensIsTriedOnceEvery30SecondsUntilTheServiceStops() async throws {
+        let link = ClosedLink()
+        let h = try DaemonHarness(closedLink: link)
+        _ = try await h.waitForActiveChild()
+        #expect(link.tries == 1)
+        for tries in 2...4 {
+            try await h.advance(by: .seconds(30), step: .milliseconds(500))
+            #expect(link.tries == tries)
+        }
+
+        // Kept until the end: a coordinator that is gone couldn't try again anyway.
+        let games = try await h.games
+        await games.shutdown()
+        try await h.advance(by: .seconds(65), step: .milliseconds(500))
+        #expect(link.tries == 4)
+        withExtendedLifetime(games) {}
+        await h.stop()
+    }
+
     // MARK: Starting
 
     @Test(arguments: [FakeScreen.game, .launcher]) @MainActor
@@ -1091,7 +1146,13 @@ struct GameServiceTests {
         let peer = try await h.connectFakeGameServer()
         defer { peer.close() }
 
-        _ = try await h.startMatchedGameViaButton(peer: peer, host: host, tvReportsAfterMove: tvReports)
+        let start = try await drive(h, host, peer, to: .looking)
+        try await h.settle()
+        let polls = await h.tv.polls
+        await start.look.release()
+        try await h.waitForLine(PipeLine.readingOk, to: host)
+        #expect(await waitFor { await h.tv.polls > polls }, "The move brings the next poll forward")
+        try await h.followToOn(start.attempt, peer: peer, host: host, tvReports: tvReports)
         #expect(h.pause.current == nil)
         #expect(await h.gate.snapshot().lastTurn?.outcome == .opened)
 
@@ -1641,9 +1702,11 @@ struct GameServiceTests {
         try await h.deliverEarlyShown(peer, attempt)
         try await h.advance(by: .milliseconds(1))
         #expect(await h.tv.sendCount == 0)
+        let polls = await h.tv.polls
         try await h.deliverShown(peer, attempt)
         #expect(await waitFor { await h.tv.sendCount == 1 })
         #expect(await h.tv.sentAt == [finished + .milliseconds(300)])
+        #expect(await waitFor { await h.tv.polls > polls }, "Our Home brings the next poll forward")
         try await h.expectNext("gone", attempt, from: peer)
 
         // Late messages and the pause: still one send, and the TV stays on Vizio Home.
