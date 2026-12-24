@@ -8,6 +8,9 @@
   ]
   var SLOT_SHAPES = ['circle', 'square', 'diamond', 'pill', 'circle', 'square', 'diamond', 'pill']
   var URGENT_WINDOW_MS = 5000
+  var RETRY_DELAY_MS = 550
+  var MAX_PHOTO_RETRIES = 6
+  var REVEAL_HOLD_MS = 1450
 
   var root = null
   var ctx = null
@@ -16,6 +19,7 @@
   var revealRaf = null
   var revealTimer = null
   var urgentTimer = null
+  var photoRetryTimer = null
 
   function clearTimers() {
     if (revealRaf !== null && typeof cancelAnimationFrame === 'function') {
@@ -29,6 +33,10 @@
     if (urgentTimer !== null) {
       clearTimeout(urgentTimer)
       urgentTimer = null
+    }
+    if (photoRetryTimer !== null) {
+      clearTimeout(photoRetryTimer)
+      photoRetryTimer = null
     }
   }
 
@@ -49,7 +57,14 @@
     return null
   }
 
-  function makePhotoImg(view, className) {
+  function slotOf(found) {
+    if (found && found.player && typeof found.player.colorSlot === 'number') {
+      return found.player.colorSlot
+    }
+    return found ? found.index : 0
+  }
+
+  function buildPhotoElement(view, className) {
     var img = null
     if (typeof ctx.photo === 'function') {
       var res = ctx.photo(view.photoId, view.photoStep)
@@ -66,6 +81,33 @@
     img.className = className
     img.alt = view.caption || 'Mystery photo'
     return img
+  }
+
+  // Loads a photo and retries after ~0.5 s on failure while the same stage is still showing.
+  function mountPhoto(slot, view, className) {
+    var stageAtMount = view.stageNumber
+    var retries = 0
+
+    function attach(img) {
+      img.onerror = function () {
+        if (drawnStage !== stageAtMount || retries >= MAX_PHOTO_RETRIES) return
+        retries += 1
+        if (photoRetryTimer !== null) clearTimeout(photoRetryTimer)
+        photoRetryTimer = setTimeout(function () {
+          photoRetryTimer = null
+          if (drawnStage !== stageAtMount || !slot.parentNode) return
+          var nextImg = buildPhotoElement(view, className)
+          attach(nextImg)
+          clearNode(slot)
+          slot.appendChild(nextImg)
+        }, RETRY_DELAY_MS)
+      }
+    }
+
+    var first = buildPhotoElement(view, className)
+    attach(first)
+    clearNode(slot)
+    slot.appendChild(first)
   }
 
   // Scales years linearly into [4, 96]% instead of clamping, so adjacent years never stack on one spot.
@@ -104,56 +146,24 @@
     }
   }
 
-  function drawReady(view) {
-    var stage = ctx.el('div', 'year-stage year-ready-stage')
-    stage.appendChild(ctx.el('h1', 'year-headline', 'What year was this? Closest wins!'))
-
-    var demo = ctx.el('div', 'year-demo')
-    var card = ctx.el('div', 'year-demo-photo')
-    card.appendChild(ctx.art('icon.svg', 'Guess the Year'))
-    demo.appendChild(card)
-
-    var track = ctx.el('div', 'year-demo-track')
-    track.appendChild(ctx.el('div', 'year-demo-line'))
-    var demoYears = ['1995', '2005', '2015', '2025']
-    for (var d = 0; d < demoYears.length; d++) {
-      var dt = ctx.el('div', 'year-demo-tick')
-      dt.style.left = String(8 + d * 28) + '%'
-      dt.appendChild(ctx.el('span', 'year-demo-mark'))
-      dt.appendChild(ctx.el('span', 'year-demo-yr', demoYears[d]))
-      track.appendChild(dt)
-    }
-    var marker = ctx.el('div', 'year-demo-marker')
-    marker.appendChild(ctx.art('pin.svg', ''))
-    track.appendChild(marker)
-    demo.appendChild(track)
-    stage.appendChild(demo)
-
-    var sub = String(view.totalPhotos) + ' photos · Dial the year on your phone'
-    stage.appendChild(ctx.el('p', 'year-subline', sub))
-
-    var stripWrap = ctx.el('div', 'year-strip-wrap')
-    stripWrap.appendChild(ctx.strip({}))
-    stage.appendChild(stripWrap)
-
-    root.appendChild(stage)
-    parts = { step: 'ready', stripWrap: stripWrap }
-  }
-
   function drawGuess(view) {
     var stage = ctx.el('div', 'year-stage year-guess-stage')
 
     var header = ctx.el('div', 'year-header')
+    var headerLeft = ctx.el('div', 'year-header-left')
     var prompt = ctx.el('h1', 'year-prompt', 'What year was this?')
+    headerLeft.appendChild(prompt)
+    if (view.freshPhoto) {
+      headerLeft.appendChild(ctx.el('span', 'year-fresh-pill', 'Fresh photo'))
+    }
     var counter = ctx.el('div', 'year-counter', '')
-    header.appendChild(prompt)
+    header.appendChild(headerLeft)
     header.appendChild(counter)
     stage.appendChild(header)
 
     var photoWrap = ctx.el('div', 'year-photo-wrap')
-    var frame = ctx.el('div', 'year-photo-frame')
-    frame.appendChild(makePhotoImg(view, 'year-photo-img'))
-    photoWrap.appendChild(frame)
+    var photoSlot = ctx.el('div', 'year-photo-slot')
+    photoWrap.appendChild(photoSlot)
     stage.appendChild(photoWrap)
 
     var stripWrap = ctx.el('div', 'year-strip-wrap')
@@ -166,6 +176,9 @@
       counter: counter,
       stripWrap: stripWrap
     }
+    // Set drawnStage before mounting photo so onerror retry matches the live stage
+    drawnStage = view.stageNumber
+    mountPhoto(photoSlot, view, 'year-photo-img')
   }
 
   function refreshGuess(view) {
@@ -188,13 +201,14 @@
       var g = sorted[i]
       var found = findPlayer(players || [], g.id)
       if (!found) continue
+      var slot = slotOf(found)
       var item = {
         id: g.id,
         year: g.year,
         points: g.points,
         closest: Boolean(g.closest),
         player: found.player,
-        index: found.index
+        slot: slot
       }
       var last = groups.length > 0 ? groups[groups.length - 1] : null
       if (last && last.year === g.year) {
@@ -232,7 +246,7 @@
     return { minYear: start, maxYear: end, span: Math.max(1, end - start) }
   }
 
-  function buildTimeline(view) {
+  function buildTimeline(view, holdBack) {
     var bounds = axisBounds(view)
     var minYear = bounds.minYear
     var maxYear = bounds.maxYear
@@ -242,7 +256,7 @@
     wrap.appendChild(axis)
 
     // Tick labels along the axis; drop interior ticks too close to either end so labels never overlap
-    var tickStep = span > 45 ? 10 : (span <= 15 ? 5 : 5)
+    var tickStep = span > 45 ? 10 : 5
     var firstTick = Math.ceil(minYear / tickStep) * tickStep
     var tickYears = [minYear]
     for (var y = firstTick; y <= maxYear; y += tickStep) {
@@ -263,34 +277,36 @@
       wrap.appendChild(tickEl)
     }
 
-    // Group equal guesses and place across up to 6 non-overlapping tiers (3 above, 3 below)
+    // Group equal guesses and place across up to 6 non-overlapping tiers (3 above, 3 below),
+    // accounting for wider multi-avatar grouped pins so neighboring cards never touch.
     var groups = groupGuessesByYear(view.guesses, view.players)
     var compact = groups.length >= 6
-    var minGap = compact ? 11 : 13
-    var tierLastPct = [-99, -99, -99, -99, -99, -99]
+    var tierRightEdge = [-99, -99, -99, -99, -99, -99]
     var markerEls = []
 
     for (var i = 0; i < groups.length; i++) {
       var grp = groups[i]
       var pct = percentFor(grp.year, minYear, span)
+      var halfW = (compact ? 6.4 : 7.4) + Math.max(0, grp.items.length - 1) * 1.9
+      var leftEdge = pct - halfW
       var tier = -1
-      for (var k = 0; k < tierLastPct.length; k++) {
-        if (pct - tierLastPct[k] >= minGap) {
+      for (var k = 0; k < tierRightEdge.length; k++) {
+        if (leftEdge >= tierRightEdge[k] + 1.5) {
           tier = k
           break
         }
       }
       if (tier === -1) {
         tier = 0
-        for (var m = 1; m < tierLastPct.length; m++) {
-          if (tierLastPct[m] < tierLastPct[tier]) tier = m
+        for (var m = 1; m < tierRightEdge.length; m++) {
+          if (tierRightEdge[m] < tierRightEdge[tier]) tier = m
         }
       }
-      tierLastPct[tier] = pct
+      tierRightEdge[tier] = pct + halfW
 
       var primary = grp.items[0]
-      var color = SLOT_COLORS[primary.index % SLOT_COLORS.length]
-      var shape = grp.items.length === 1 ? SLOT_SHAPES[primary.index % SLOT_SHAPES.length] : 'group'
+      var color = SLOT_COLORS[primary.slot % SLOT_COLORS.length]
+      var shape = grp.items.length === 1 ? SLOT_SHAPES[primary.slot % SLOT_SHAPES.length] : 'group'
       var cls = 'year-pin tier-' + String(tier) + ' shape-' + shape
       if (compact) cls += ' is-compact'
       if (grp.items.length > 1) cls += ' is-grouped'
@@ -307,8 +323,8 @@
       for (var a = 0; a < grp.items.length; a++) {
         var entry = grp.items[a]
         if (entry.points !== primary.points) samePts = false
-        var badge = ctx.el('div', 'year-pin-avatar shape-' + SLOT_SHAPES[entry.index % SLOT_SHAPES.length])
-        badge.style.borderColor = SLOT_COLORS[entry.index % SLOT_COLORS.length]
+        var badge = ctx.el('div', 'year-pin-avatar shape-' + SLOT_SHAPES[entry.slot % SLOT_SHAPES.length])
+        badge.style.borderColor = SLOT_COLORS[entry.slot % SLOT_COLORS.length]
         badge.appendChild(ctx.art(entry.player.avatar, ctx.name(entry.player)))
         avatars.appendChild(badge)
       }
@@ -316,34 +332,37 @@
 
       var meta = ctx.el('div', 'year-pin-meta')
       meta.appendChild(ctx.el('span', 'year-pin-yr', String(grp.year)))
+      var ptsEl = null
       if (samePts && primary.points > 0) {
-        meta.appendChild(ctx.el('span', 'year-pin-pts', '+' + String(primary.points)))
+        ptsEl = ctx.el('span', holdBack ? 'year-pin-pts is-hidden' : 'year-pin-pts', '+' + String(primary.points))
+        meta.appendChild(ptsEl)
       }
       card.appendChild(meta)
 
       pin.appendChild(stem)
       pin.appendChild(card)
       wrap.appendChild(pin)
-      markerEls.push({ el: pin, closest: grp.closest })
+      markerEls.push({ el: pin, closest: grp.closest, ptsEl: ptsEl })
     }
 
-    // True year marker: golden flag anchored cleanly at top edge + full vertical beam through the axis
+    // True year marker: golden flag anchored cleanly at top edge + vertical beam to axis dot
     var truePct = percentFor(view.year, minYear, span)
     var target = ctx.el('div', 'year-true-pin')
     target.style.left = String(truePct) + '%'
-    if (!reducedMotion()) {
+    if (holdBack) {
       var startShift = 50 - truePct
       target.style.transform = 'translateX(' + String(startShift) + 'vw)'
     }
     var flag = ctx.el('div', 'year-true-flag')
     flag.appendChild(ctx.art('pin.svg', ''))
-    flag.appendChild(ctx.el('span', 'year-true-year', String(view.year)))
+    var flagYear = ctx.el('span', 'year-true-year', holdBack ? '????' : String(view.year))
+    flag.appendChild(flagYear)
     target.appendChild(flag)
     target.appendChild(ctx.el('div', 'year-true-line'))
     target.appendChild(ctx.el('div', 'year-true-dot'))
     wrap.appendChild(target)
 
-    return { wrap: wrap, target: target, markerEls: markerEls }
+    return { wrap: wrap, target: target, flagYear: flagYear, markerEls: markerEls }
   }
 
   function showSummary(view) {
@@ -370,57 +389,97 @@
     return names.join(' & ') + ending
   }
 
+  function shouldHoldReveal(view) {
+    if (view.skipped || reducedMotion()) return false
+    if (typeof view.timeLeftMs === 'number' && typeof view.durationMs === 'number') {
+      if (view.timeLeftMs < view.durationMs - 1600) return false
+    }
+    return true
+  }
+
   function drawShow(view) {
+    var holdBack = shouldHoldReveal(view)
     var stage = ctx.el('div', 'year-stage year-show-stage')
 
     var top = ctx.el('div', 'year-show-top')
-    var thumbWrap = ctx.el('div', 'year-show-photo')
-    thumbWrap.appendChild(makePhotoImg(view, 'year-show-img'))
-    top.appendChild(thumbWrap)
+    var photoBox = ctx.el('div', 'year-show-photo')
+    var photoSlot = ctx.el('div', 'year-show-photo-slot')
+    photoBox.appendChild(photoSlot)
+    top.appendChild(photoBox)
 
     var info = ctx.el('div', 'year-show-info')
-    info.appendChild(ctx.el('p', 'year-show-kicker', view.skipped ? 'Round skipped · True year' : 'The year was'))
-    info.appendChild(ctx.el('h1', 'year-show-year', String(view.year)))
-    if (view.caption) {
-      info.appendChild(ctx.el('p', 'year-show-caption', view.caption))
-    }
-    var summary = showSummary(view)
-    if (summary) info.appendChild(ctx.el('p', 'year-show-winner', summary))
+    var kicker = ctx.el('p', 'year-show-kicker',
+      view.skipped ? 'Round skipped · True year' : (holdBack ? 'Sliding to the year…' : 'The year was'))
+    var yearEl = ctx.el('h1', holdBack ? 'year-show-year is-pending' : 'year-show-year',
+      holdBack ? '••••' : String(view.year))
+    var captionEl = ctx.el('p', holdBack ? 'year-show-caption is-hidden' : 'year-show-caption', view.caption || '')
+    var summaryText = showSummary(view)
+    var winnerEl = ctx.el('p', holdBack ? 'year-show-winner is-hidden' : 'year-show-winner', summaryText)
+
+    info.appendChild(kicker)
+    info.appendChild(yearEl)
+    if (view.caption) info.appendChild(captionEl)
+    if (summaryText) info.appendChild(winnerEl)
     top.appendChild(info)
     stage.appendChild(top)
 
-    var timeline = buildTimeline(view)
+    var timeline = buildTimeline(view, holdBack)
     stage.appendChild(timeline.wrap)
 
     var stripWrap = ctx.el('div', 'year-strip-wrap')
-    stripWrap.appendChild(ctx.strip({ points: view.points || {} }))
+    stripWrap.appendChild(ctx.strip(holdBack ? {} : { points: view.points || {} }))
     stage.appendChild(stripWrap)
 
     root.appendChild(stage)
-    parts = { step: 'show', stripWrap: stripWrap }
+    parts = {
+      step: 'show',
+      revealed: !holdBack,
+      stripWrap: stripWrap
+    }
+    drawnStage = view.stageNumber
+    mountPhoto(photoSlot, view, 'year-show-img')
 
-    var highlightClosest = function () {
+    var finishReveal = function () {
+      parts.revealed = true
+      kicker.textContent = view.skipped ? 'Round skipped · True year' : 'The year was'
+      yearEl.textContent = String(view.year)
+      yearEl.className = 'year-show-year'
+      captionEl.className = 'year-show-caption'
+      winnerEl.className = 'year-show-winner'
+      timeline.flagYear.textContent = String(view.year)
       for (var j = 0; j < timeline.markerEls.length; j++) {
-        if (timeline.markerEls[j].closest) {
-          timeline.markerEls[j].el.className += ' is-closest'
+        var m = timeline.markerEls[j]
+        if (m.ptsEl) m.ptsEl.className = 'year-pin-pts'
+        if (m.closest && m.el.className.indexOf('is-closest') === -1) {
+          m.el.className += ' is-closest'
         }
       }
+      clearNode(parts.stripWrap)
+      parts.stripWrap.appendChild(ctx.strip({ points: view.points || {} }))
     }
 
-    if (!reducedMotion() && typeof requestAnimationFrame === 'function') {
-      // Force layout so the initial off-center transform paints before transitioning to 0
-      void timeline.target.offsetWidth
-      revealRaf = requestAnimationFrame(function () {
-        revealRaf = null
+    if (holdBack) {
+      var scheduleReveal = function () {
         timeline.target.style.transform = 'translateX(0)'
         revealTimer = setTimeout(function () {
           revealTimer = null
-          highlightClosest()
-        }, 420)
-      })
+          if (!parts || parts.step !== 'show') return
+          finishReveal()
+        }, REVEAL_HOLD_MS)
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        // Force layout so the initial off-center transform paints before sliding to 0
+        void timeline.target.offsetWidth
+        revealRaf = requestAnimationFrame(function () {
+          revealRaf = null
+          scheduleReveal()
+        })
+      } else {
+        scheduleReveal()
+      }
     } else {
       timeline.target.style.transform = 'translateX(0)'
-      highlightClosest()
+      finishReveal()
     }
   }
 
@@ -428,8 +487,7 @@
     if (view.stageNumber !== drawnStage) {
       clearTimers()
       clearNode(root)
-      if (view.step === 'ready') drawReady(view)
-      else if (view.step === 'guess') drawGuess(view)
+      if (view.step === 'guess') drawGuess(view)
       else drawShow(view)
       drawnStage = view.stageNumber
     }
@@ -437,7 +495,7 @@
       refreshGuess(view)
     } else if (view.step === 'show' && parts && parts.step === 'show') {
       clearNode(parts.stripWrap)
-      parts.stripWrap.appendChild(ctx.strip({ points: view.points || {} }))
+      parts.stripWrap.appendChild(ctx.strip(parts.revealed ? { points: view.points || {} } : {}))
     }
   }
 

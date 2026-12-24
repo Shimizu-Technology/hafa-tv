@@ -1,24 +1,29 @@
 // Guess the Year (`year`): look at a sharp photo on the TV, dial the year on your phone, and lock in.
 // Closest wins!
 //
-// A game goes: ready (5 s) -> [guess (25 s) -> show (11 s)] x N -> over.
+// The room shows its own how-to before the game, so Guess the Year starts straight on Photo 1:
+// [guess (25 s) -> show (12 s)] x N -> over.
+//
+// Calendar year contract:
+// - `server.mjs` runs on a monotonic uptime clock, so the server passes the real calendar year as
+//   `year` (4-digit integer in local time, e.g. 2027) to `start({ ..., photos, year })`,
+//   `photos(state, { ..., photos, year })`, and `checkPhotos(list, year)`.
+// - When `year` is omitted, `resolveYear` uses `new Date(now).getFullYear()` for wall-clock epochs
+//   (>= 2000-01-01) and otherwise `new Date().getFullYear()` (never a fixed hardcoded year).
 //
 // Anti-leak guarantees:
 // - Neither the photo's true year nor its name/caption ever leaves the server before `show`.
 // - `photoId` is sent ONLY to the TV, never to any phone.
 // - The wheel's lower bound `minYear` is strictly at least 5 years below the oldest usable photo
-//   in the full pool, plus a random extra 0, 5, or 10 years, rounded to a multiple of 5. So knowing
-//   `minYear` never equals any photo's year and leaves the oldest photo in a 15-year window.
+//   in the full pool, plus a random extra 0, 5, or 10 years, rounded to a multiple of 5.
 // - Before `show`, views carry `minYear` and `span` (not `maxYear`), and a player's own locked-in
-//   guess is echoed as `guessOffset = year - minYear`, so even a photo from this year or an exact
-//   guess never puts the true 4-digit year into wire bytes before the reveal.
+//   guess is echoed as `guessOffset = year - minYear`.
 
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 
 export const PHOTO_COUNTS = Object.freeze({ four: 4, six: 6, ten: 10 })
-export const READY_MS = 5_000
 export const GUESS_MS = 25_000
-export const SHOW_MS = 11_000
+export const SHOW_MS = 12_000
 export const BAND_SIZE = 5
 export const LITTLE_MAX_POINTS = 3
 export const SOLO_CLOSE_DIFF = 3
@@ -26,7 +31,6 @@ export const MIN_SPREAD_YEARS = 3 // Sets where all photos fall within 2 years (
 
 const EARLIEST_PHOTO_YEAR = 1850
 const WHEEL_FLOOR_MIN = 1800
-const DEFAULT_CURRENT_YEAR = 2026
 const EPOCH_2000_MS = new Date(2000, 0, 1).getTime()
 const VALID_KINDS = new Set(['person', 'place', 'event'])
 const MAX_CAPTION_LETTERS = 80
@@ -35,12 +39,17 @@ export const actions = {
   guess: { from: 'any', fields: { year: { min: WHEEL_FLOOR_MIN, max: 2150 } } },
 }
 
-// Reads the current year in the server's local time zone, falling back to DEFAULT_CURRENT_YEAR
-// only when a test harness uses a synthetic epoch near 1970.
-export function currentYearOf(now) {
-  return Number.isFinite(now) && now >= EPOCH_2000_MS
-    ? new Date(now).getFullYear()
-    : DEFAULT_CURRENT_YEAR
+// Resolves the real calendar year from an explicit `year` integer, a wall-clock epoch `now`,
+// or the machine's local date when `now` is a monotonic uptime counter.
+export function resolveYear(year, now) {
+  if (Number.isInteger(year) && year >= EARLIEST_PHOTO_YEAR && year <= 9999) return year
+  if (Number.isFinite(now) && now >= EPOCH_2000_MS) return new Date(now).getFullYear()
+  return new Date().getFullYear()
+}
+
+export function currentYearOf(yearOrNow) {
+  if (Number.isInteger(yearOrNow) && yearOrNow >= EARLIEST_PHOTO_YEAR && yearOrNow <= 9999) return yearOrNow
+  return resolveYear(undefined, yearOrNow)
 }
 
 function cleanCaption(name) {
@@ -50,9 +59,9 @@ function cleanCaption(name) {
 }
 
 // Filters a raw photo list to usable entries: valid id, kind, name, and a sure integer year up to this year.
-export function usablePhotos(list, now) {
+export function usablePhotos(list, yearOrNow) {
   if (!Array.isArray(list)) return []
-  const maxYear = currentYearOf(now)
+  const maxYear = currentYearOf(yearOrNow)
   const seen = new Set()
   const out = []
   for (const item of list) {
@@ -86,8 +95,8 @@ function oldestOf(photos) {
 }
 
 // Shared pre-start gate shape for photo games: returns `{ ok, reason }`.
-export function checkPhotos(list, now) {
-  const usable = usablePhotos(list, now)
+export function checkPhotos(list, yearOrNow) {
+  const usable = usablePhotos(list, yearOrNow)
   if (usable.length === 0) return { ok: false, reason: 'no-photos' }
   if (spreadOf(usable) < MIN_SPREAD_YEARS) return { ok: false, reason: 'narrow-span' }
   return { ok: true, reason: null }
@@ -104,7 +113,7 @@ export function computeWheelRange(oldest, currentYear, random) {
 
 // Draws `wanted` photos preferring distinct years first, repeating a year only when fewer than
 // `wanted` distinct years exist. Guarantees spread >= MIN_SPREAD_YEARS when the pool allows it.
-function drawDeck(usable, wanted, random, existingYears = new Set()) {
+export function drawDeck(usable, wanted, random, existingYears = new Set()) {
   const byYear = new Map()
   for (const photo of usable) {
     const bucket = byYear.get(photo.year) ?? []
@@ -182,10 +191,12 @@ export function scoreGuesses(guesses, trueYear, { solo = false, little = [] } = 
 }
 
 // Takes ONLY `photos` (array of { id, kind, name, year|null }). Never falls back to sample pictures.
-// Prefers photos not seen earlier this evening (`used`), falling back to the oldest used ones only if needed.
-export function start({ seats, options, photos, used = [], now, random }) {
+// Reads calendar year from `year` (fallback: wall-clock `now`, then machine's local year).
+// Prefers photos not seen earlier this evening (`used`), falling back to oldest used only if needed.
+export function start({ seats, options, photos, used = [], year, now, random }) {
   const targetCount = PHOTO_COUNTS[options?.photos] ?? PHOTO_COUNTS.six
-  const checked = checkPhotos(photos, now)
+  const currentYear = resolveYear(year, now)
+  const checked = checkPhotos(photos, currentYear)
   const seated = seats.map(seat => seat.id)
   if (!checked.ok) {
     return {
@@ -197,14 +208,15 @@ export function start({ seats, options, photos, used = [], now, random }) {
         playedIds: [],
         targetCount,
         round: 0,
-        minYear: DEFAULT_CURRENT_YEAR - 20,
-        maxYear: DEFAULT_CURRENT_YEAR,
+        minYear: currentYear - 20,
+        maxYear: currentYear,
         players: [],
         little: [],
         guesses: {},
         roundPoints: {},
         closestIds: [],
         skipped: false,
+        replaced: false,
         seated,
         scores: {},
         stats: {},
@@ -212,8 +224,7 @@ export function start({ seats, options, photos, used = [], now, random }) {
       },
     }
   }
-  const usable = usablePhotos(photos, now)
-  const currentYear = currentYearOf(now)
+  const usable = usablePhotos(photos, currentYear)
   const { minYear, maxYear } = computeWheelRange(oldestOf(usable), currentYear, random)
   const usedList = Array.isArray(used) ? used : []
   const usedSet = new Set(usedList)
@@ -248,33 +259,32 @@ export function start({ seats, options, photos, used = [], now, random }) {
     deck = drawn.deck
     reserve = drawn.reserve
   }
-  const present = whoPlays(seats)
-  return {
-    state: {
-      step: 'ready',
-      noPhotos: false,
-      deck,
-      reserve,
-      playedIds: [],
-      targetCount: deck.length,
-      round: 0,
-      minYear,
-      maxYear,
-      players: present.length > 0 ? present : seated,
-      little: littleOnes(seats),
-      guesses: {},
-      roundPoints: {},
-      closestIds: [],
-      skipped: false,
-      seated,
-      scores: Object.fromEntries(seated.map(id => [id, 0])),
-      stats: {},
-      dueAt: now + READY_MS,
-    },
+  const baseState = {
+    step: 'guess',
+    noPhotos: false,
+    deck,
+    reserve,
+    playedIds: [],
+    targetCount: deck.length,
+    round: 0,
+    minYear,
+    maxYear,
+    players: [],
+    little: [],
+    guesses: {},
+    roundPoints: {},
+    closestIds: [],
+    skipped: false,
+    replaced: false,
+    seated,
+    scores: Object.fromEntries(seated.map(id => [id, 0])),
+    stats: {},
+    dueAt: null,
   }
+  return startRound(baseState, seats, now, false)
 }
 
-function startRound(state, seats, now) {
+function startRound(state, seats, now, replaced = false) {
   if (state.deck.length === 0 || state.round >= state.deck.length) {
     return { state: { ...state, step: 'over', dueAt: null } }
   }
@@ -298,6 +308,7 @@ function startRound(state, seats, now) {
       roundPoints: {},
       closestIds: [],
       skipped: false,
+      replaced,
       dueAt: now + GUESS_MS,
     },
     window: true,
@@ -328,6 +339,7 @@ function showRound(state, now) {
       roundPoints: points,
       closestIds,
       skipped: false,
+      replaced: false,
       scores,
       stats,
       dueAt: now + SHOW_MS,
@@ -339,15 +351,14 @@ function showRound(state, now) {
 
 export const deadline = state => state.dueAt
 
-export function advance(state, { seats, now, random, photos: livePhotos }) {
-  const base = Array.isArray(livePhotos) ? reconcilePhotos(state, livePhotos, seats, now, random) : { state }
+export function advance(state, { seats, now, random, photos: livePhotos, year }) {
+  const base = Array.isArray(livePhotos) ? reconcilePhotos(state, livePhotos, seats, year, now, random) : { state }
   if (base.window || base.state.step === 'over') return base
   const cur = base.state
-  if (cur.step === 'ready') return startRound(cur, seats, now)
   if (cur.step === 'guess') return showRound(cur, now)
   if (cur.step === 'show') {
     if (cur.round >= cur.deck.length) return { state: { ...cur, step: 'over', dueAt: null } }
-    return startRound(cur, seats, now)
+    return startRound(cur, seats, now, false)
   }
   return { state: cur }
 }
@@ -382,17 +393,9 @@ export function seat(state, { seats, player, change, now }) {
       ...next,
       scores: Object.hasOwn(next.scores, player.id) ? next.scores : { ...next.scores, [player.id]: 0 },
     }
-    if (next.step === 'ready') {
-      const present = whoPlays(seats)
-      next = { ...next, players: present.length > 0 ? present : seated, little: littleOnes(seats) }
-    }
     return { state: next }
   }
   if (change === 'left' || change === 'removed') {
-    if (next.step === 'ready') {
-      const present = whoPlays(seats)
-      return { state: { ...next, players: present.length > 0 ? present : seated, little: littleOnes(seats) } }
-    }
     if (next.step === 'guess') {
       const players = next.players.filter(id => id !== player.id)
       const guesses = { ...next.guesses }
@@ -423,6 +426,7 @@ export function skip(state, { now }) {
       roundPoints: {},
       closestIds: [],
       skipped: true,
+      replaced: false,
       dueAt: now + SHOW_MS,
     },
   }
@@ -431,10 +435,11 @@ export function skip(state, { now }) {
 // Handles live changes to the photo list (e.g., an owner hides, deletes, adds, or edits a photo mid-game).
 // Photos outside the active wheel [minYear, maxYear] are excluded. If removing photos drops the remaining
 // library spread to <= 2 years, the game ends kindly with scores so far. A removed current photo is dropped
-// without points during `guess` or hidden immediately during `show`.
-function reconcilePhotos(state, list, seats, now, random) {
+// without points during `guess` (with `replaced: true` -> "Fresh photo") or hidden immediately during `show`.
+function reconcilePhotos(state, list, seats, year, now, random) {
   if (state.step === 'over') return { state }
-  const inWheel = usablePhotos(list, now).filter(photo => photo.year >= state.minYear && photo.year <= state.maxYear)
+  const currentYear = resolveYear(year, now)
+  const inWheel = usablePhotos(list, currentYear).filter(photo => photo.year >= state.minYear && photo.year <= state.maxYear)
   const narrowNow = inWheel.length === 0 || spreadOf(inWheel) < MIN_SPREAD_YEARS
   const byId = new Map(inWheel.map(photo => [photo.id, photo]))
   const currentIdx = state.round - 1
@@ -467,7 +472,6 @@ function reconcilePhotos(state, list, seats, now, random) {
       : []
 
   if (narrowNow) {
-    // If currently revealing a still-valid photo, let that reveal finish and end immediately after.
     if (state.step === 'show' && !currentGone) {
       return { state: { ...state, deck: [...past, ...keepCurrent], reserve: [] } }
     }
@@ -480,48 +484,32 @@ function reconcilePhotos(state, list, seats, now, random) {
     : { deck: [], reserve: shuffle(poolForRefill, random) }
   const deck = [...past, ...keepCurrent, ...upcoming, ...additions]
 
-  if (state.step === 'ready') {
-    if (deck.length === 0) return { state: { ...state, deck, reserve, step: 'over', dueAt: null }, window: true }
-    return { state: { ...state, deck, reserve, targetCount: Math.min(state.targetCount, deck.length) } }
-  }
-
   if (currentGone) {
     if (state.step === 'show') {
       if (state.round >= deck.length) return { state: { ...state, deck, reserve, step: 'over', dueAt: null }, window: true }
-      return startRound({ ...state, deck, reserve }, seats, now)
+      return startRound({ ...state, deck, reserve }, seats, now, false)
     }
     const nextRoundIdx = past.length
     if (nextRoundIdx >= deck.length) {
       return { state: { ...state, deck, reserve, step: 'over', dueAt: null }, window: true }
     }
-    return startRound({ ...state, deck, reserve, round: nextRoundIdx }, seats, now)
+    return startRound({ ...state, deck, reserve, round: nextRoundIdx }, seats, now, true)
   }
 
   return { state: { ...state, deck, reserve } }
 }
 
-export function photos(state, { seats, photos: list, now, random }) {
-  return reconcilePhotos(state, list, seats, now, random)
+export function photos(state, { seats, photos: list, year, now, random }) {
+  return reconcilePhotos(state, list, seats, year, now, random)
 }
 
 function pillOf(state) {
-  if (state.step === 'ready') return `Photo 1 of ${state.deck.length}`
-  return `Photo ${Math.min(state.round, state.deck.length)} of ${state.deck.length}`
+  return `Photo ${Math.min(Math.max(1, state.round), Math.max(1, state.deck.length))} of ${state.deck.length}`
 }
 
 // What the TV sees. Photo IDs go ONLY here, never to phones. True year and caption stay hidden until `show`.
 export function tv(state) {
   const span = state.maxYear - state.minYear
-  if (state.step === 'ready') {
-    return {
-      pill: pillOf(state),
-      step: 'ready',
-      durationMs: READY_MS,
-      totalPhotos: state.deck.length,
-      minYear: state.minYear,
-      span,
-    }
-  }
   const current = state.deck[state.round - 1]
   if (state.step === 'guess') {
     return {
@@ -534,6 +522,7 @@ export function tv(state) {
       span,
       done: Object.keys(state.guesses),
       totalPlayers: state.players.length,
+      ...(state.replaced ? { freshPhoto: true } : {}),
     }
   }
   if (state.step === 'show') {
@@ -571,15 +560,6 @@ export function tv(state) {
 
 // What one phone sees. Never carries `photoId`, `maxYear`, `caption`, or true `year` before `show`.
 export function phone(state, { player }) {
-  if (state.step === 'ready') {
-    return {
-      pill: pillOf(state),
-      step: 'ready',
-      durationMs: READY_MS,
-      totalPhotos: state.deck.length,
-      band: state.little.includes(player.id),
-    }
-  }
   if (!state.players.includes(player.id)) return null
   const span = state.maxYear - state.minYear
   const band = state.little.includes(player.id)
@@ -593,8 +573,10 @@ export function phone(state, { player }) {
       span,
       band,
       guessOffset: mine ? mine.year - state.minYear : null,
+      done: Object.keys(state.guesses),
       lockedCount: Object.keys(state.guesses).length,
       totalCount: state.players.length,
+      ...(state.replaced ? { freshPhoto: true } : {}),
     }
   }
   if (state.step === 'show') {

@@ -47,15 +47,8 @@ export default {
   },
 
   secrets(state) {
-    if (state.step !== 'ready' && state.step !== 'guess') return []
+    if (state.step !== 'guess') return []
     const fields = ['caption', 'guesses', 'closestIds', 'roundPoints', 'deck', 'reserve'].map(field => ({ field }))
-    if (state.step === 'ready') {
-      return [
-        ...fields,
-        { field: 'year' },
-        ...state.deck.map(photo => ({ text: photo.name, knows: [] })),
-      ]
-    }
     const current = state.deck[state.round - 1]
     if (!current) return fields
     return [

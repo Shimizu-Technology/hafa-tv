@@ -13,41 +13,6 @@
   border: 1px solid var(--border);
 }
 
-.game-year .year-pin-badge {
-  width: 72px;
-  height: 72px;
-  margin-bottom: 12px;
-}
-
-.game-year .year-pin-badge img {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.game-year .year-heading {
-  margin: 0 0 6px;
-  font-size: 26px;
-  line-height: 1.15;
-}
-
-.game-year .year-sub {
-  margin: 0 0 12px;
-  font-size: 16px;
-  color: var(--ink-muted);
-}
-
-.game-year .year-little-pill {
-  margin: 0 0 12px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(159, 243, 220, 0.16);
-  border: 1px solid rgba(159, 243, 220, 0.45);
-  color: var(--accent);
-  font-size: 14px;
-  font-weight: 700;
-}
-
 .game-year .year-guess {
   flex: 1;
   display: flex;
@@ -71,6 +36,10 @@
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--accent);
+}
+
+.game-year .year-kicker.is-fresh {
+  color: var(--gold);
 }
 
 .game-year .year-footer {
@@ -134,14 +103,6 @@
 
 .game-year .year-readout.is-band {
   font-size: 30px;
-}
-
-.game-year .year-band-hint {
-  display: block;
-  margin-top: 2px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--accent);
 }
 
 .game-year .year-wheel-shell {
@@ -276,6 +237,56 @@
   font-variant-numeric: tabular-nums;
 }
 
+.game-year .year-wait-wrap {
+  padding: 2px 0;
+}
+
+.game-year .year-wait-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.game-year .year-wait-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px 4px 5px;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  background: var(--surface);
+  opacity: 0.55;
+  transition: opacity 180ms ease, background-color 180ms ease;
+}
+
+.game-year .year-wait-chip.is-done {
+  opacity: 1;
+  background: rgba(67, 198, 103, 0.18);
+}
+
+.game-year .year-wait-avatar {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.game-year .year-wait-avatar img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.game-year .year-wait-mark {
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--ink-muted);
+}
+
+.game-year .year-wait-chip.is-done .year-wait-mark {
+  color: var(--good);
+}
+
 .game-year .year-lock-btn {
   width: 100%;
   min-height: 58px;
@@ -293,23 +304,7 @@
   box-shadow: 0 0 0 3px var(--gold), 0 0 18px rgba(255, 209, 59, 0.38);
 }
 
-@media (max-width: 350px) {
-  .game-year .year-readout {
-    font-size: 42px;
-  }
-  .game-year .year-readout.is-band {
-    font-size: 24px;
-  }
-  .game-year .year-step-btn {
-    width: 50px;
-    height: 50px;
-    flex: 0 0 50px;
-    font-size: 28px;
-  }
-}
-
-.game-year .year-guess.is-locked .year-wheel-shell,
-.game-year .year-guess.is-locked .year-range-wrap {
+.game-year .year-guess.is-locked .year-wheel-shell {
   opacity: 0.45;
   pointer-events: none;
 }
@@ -345,11 +340,22 @@
   color: var(--gold);
 }
 
+.game-year .year-reveal-year.is-pending {
+  opacity: 0.45;
+  letter-spacing: 0.14em;
+}
+
 .game-year .year-reveal-caption {
   margin: 0 0 14px;
+  min-height: 22px;
   font-size: 17px;
   color: var(--ink);
   overflow-wrap: anywhere;
+  transition: opacity 220ms ease;
+}
+
+.game-year .year-reveal-caption.is-hidden {
+  opacity: 0;
 }
 
 .game-year .year-outcome {
@@ -389,10 +395,27 @@
   color: var(--ink-muted);
 }
 
+@media (max-width: 350px) {
+  .game-year .year-readout {
+    font-size: 42px;
+  }
+  .game-year .year-readout.is-band {
+    font-size: 24px;
+  }
+  .game-year .year-step-btn {
+    width: 50px;
+    height: 50px;
+    flex: 0 0 50px;
+    font-size: 28px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .game-year .year-step-btn,
   .game-year .year-tick,
-  .game-year .year-lock-btn {
+  .game-year .year-lock-btn,
+  .game-year .year-wait-chip,
+  .game-year .year-reveal-caption {
     transition: none;
   }
 }

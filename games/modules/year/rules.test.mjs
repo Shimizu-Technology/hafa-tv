@@ -20,12 +20,13 @@ import {
   BAND_SIZE,
   GUESS_MS,
   LITTLE_MAX_POINTS,
-  READY_MS,
   SHOW_MS,
   checkPhotos,
   computeWheelRange,
   currentYearOf,
+  drawDeck,
   photos as onPhotosChanged,
+  resolveYear,
   scoreGuesses,
   start as startRule,
   usablePhotos,
@@ -52,6 +53,7 @@ async function startYear(opts = {}) {
     little = [],
     names = {},
     startNow = new Date(2026, 11, 24, 12, 0, 0).getTime(),
+    year,
   } = opts
   const photos = Object.hasOwn(opts, 'photos') ? opts.photos : SAMPLE_PHOTOS
   const mod = await getModule()
@@ -63,7 +65,7 @@ async function startYear(opts = {}) {
   }
   const rules = {
     ...mod.rules,
-    start: args => mod.rules.start({ ...args, photos }),
+    start: args => mod.rules.start({ ...args, photos, ...(year !== undefined ? { year } : {}) }),
   }
   const random = mulberry32(seed * 104_729)
   let now = startNow
@@ -130,31 +132,22 @@ async function startYear(opts = {}) {
 
 function assertNoSecretsBeforeReveal(t, lastReply = null) {
   const st = t.state()
-  if (!st || (st.step !== 'ready' && st.step !== 'guess')) return
-  const current = st.step === 'guess' ? st.deck[st.round - 1] : null
+  if (!st || st.step !== 'guess') return
+  const current = st.deck[st.round - 1]
   const tvJson = JSON.stringify(t.tv())
-  if (current) {
-    assert.equal(tvJson.includes(String(current.year)), false, `TV view leaked true year ${current.year}: ${tvJson}`)
-    assert.equal(tvJson.includes(current.name), false, `TV view leaked caption ${current.name}`)
-    assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"maxYear"/.test(tvJson), false, `TV view leaked secret field: ${tvJson}`)
-  } else {
-    for (const p of st.deck) {
-      assert.equal(tvJson.includes(String(p.year)), false, `TV ready view leaked year ${p.year}`)
-      assert.equal(tvJson.includes(p.name), false, `TV ready view leaked caption ${p.name}`)
-    }
-  }
+  assert.equal(tvJson.includes(String(current.year)), false, `TV view leaked true year ${current.year}: ${tvJson}`)
+  assert.equal(tvJson.includes(current.name), false, `TV view leaked caption ${current.name}`)
+  assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"maxYear"/.test(tvJson), false, `TV view leaked secret field: ${tvJson}`)
   for (const id of t.players()) {
     const pv = t.phone(id)
     if (pv === null) continue
     const pJson = JSON.stringify(pv)
     assert.equal(/"photoId"|"photoStep"/.test(pJson), false, `Phone ${id} received photoId!`)
     assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"maxYear"/.test(pJson), false, `Phone ${id} leaked secret field: ${pJson}`)
-    if (current) {
-      assert.equal(pJson.includes(String(current.year)), false, `Phone ${id} leaked true year ${current.year}: ${pJson}`)
-      assert.equal(pJson.includes(current.name), false, `Phone ${id} leaked caption ${current.name}`)
-    }
+    assert.equal(pJson.includes(String(current.year)), false, `Phone ${id} leaked true year ${current.year}: ${pJson}`)
+    assert.equal(pJson.includes(current.name), false, `Phone ${id} leaked caption ${current.name}`)
   }
-  if (lastReply && current) {
+  if (lastReply) {
     const rJson = JSON.stringify(lastReply)
     assert.equal(rJson.includes(String(current.year)), false, `Act reply leaked true year ${current.year}: ${rJson}`)
     assert.equal(rJson.includes(current.name), false, `Act reply leaked caption ${current.name}`)
@@ -237,7 +230,6 @@ test('privacy: a photo hidden mid-game (upcoming in deck or reserve) never appea
 
 test('leaver: a player who guesses exact then leaves does not steal closest from remaining players', async () => {
   const t = await startYear({ players: 3, seed: 11, options: { photos: 'four' } })
-  t.waitForDeadline() // ready -> photo 1
   const trueYear = t.state().deck[0].year
   const minYear = t.state().minYear
   const maxYear = t.state().maxYear
@@ -263,7 +255,6 @@ test('leaver: a player who guesses exact then leaves does not steal closest from
 test('no repeats: a photo already played never comes up again across a full game or after mid-game removal', async () => {
   for (const setting of ['six', 'ten']) {
     const t = await startYear({ players: 2, seed: 19, options: { photos: setting } })
-    t.waitForDeadline()
     const seen = new Set()
     while (t.status() === 'playing') {
       if (t.tv().step === 'guess') {
@@ -342,13 +333,26 @@ test('deck draws different years first, never draws a narrow set, and beats a fi
     const yrs = st.deck.map(p => p.year)
     assert.ok(Math.max(...yrs) - Math.min(...yrs) >= 3, `Drawn set was all within 2 years: ${yrs}`)
   }
+
+  // Direct test of the drawDeck spread guard (when wanted <= 3 and 3 distinct years fall within 2 years):
+  // removing the spread swap guard fails this test immediately.
+  const tightPool = [
+    { id: 't-22', kind: 'event', name: 'Tight 2022', year: 2022 },
+    { id: 't-23', kind: 'place', name: 'Tight 2023', year: 2023 },
+    { id: 't-24', kind: 'event', name: 'Tight 2024', year: 2024 },
+    { id: 't-10', kind: 'place', name: 'Anchor 2010', year: 2010 },
+  ]
+  for (let seed = 1; seed <= 60; seed++) {
+    const { deck } = drawDeck(tightPool, 3, mulberry32(seed * 53))
+    const yrs = deck.map(p => p.year)
+    assert.ok(Math.max(...yrs) - Math.min(...yrs) >= 3, `drawDeck spread guard failed on seed ${seed}: ${yrs}`)
+  }
 })
 
 // ---- Removal #5 of 9: Little is read again at the start of each round
 
 test('little flag is re-read at the start of each round, not frozen from round 1', async () => {
   const t = await startYear({ players: 2, seed: 8, options: { photos: 'four' }, little: [] })
-  t.waitForDeadline() // ready -> photo 1
   assert.equal(t.phone('p2').band, false)
 
   // Crown turns Little ON for p2 mid-round 1: stays false during round 1, becomes true in round 2!
@@ -375,7 +379,6 @@ test('little flag is re-read at the start of each round, not frozen from round 1
 test('away players are excluded from next round when others are present, but a solo player briefly away is not shut out', async () => {
   // Multi-player: p2 goes away during round 1 -> excluded from round 2
   const t = await startYear({ players: 2, seed: 9, options: { photos: 'four' } })
-  t.waitForDeadline() // ready -> photo 1
   t.lock('p2')
   t.wait(11_000) // > AWAY_MS (10 s): p2 is now away
   const y1 = t.state().deck[0].year
@@ -386,14 +389,13 @@ test('away players are excluded from next round when others are present, but a s
   assert.equal(t.phone('p2'), null, 'Away player must not be put in round 2 while p1 is present')
   assert.notEqual(t.phone('p1'), null)
 
-  // Solo player locks phone during the 11 s reveal and comes back right after photo 2 starts
+  // Solo player locks phone during the 12 s reveal and comes back right after photo 2 starts
   const solo = await startYear({ players: 1, seed: 10, options: { photos: 'four' } })
-  solo.waitForDeadline() // ready -> photo 1
   solo.act('p1', 'guess', { year: solo.state().deck[0].year })
   assert.equal(solo.tv().step, 'show')
   solo.lock('p1')
   solo.waitForDeadline() // 10 s AWAY_MS fires first -> p1 becomes away during reveal
-  solo.waitForDeadline() // 1 s later SHOW_MS (11 s) fires -> photo 2 starts while p1 is away
+  solo.waitForDeadline() // 2 s later SHOW_MS (12 s) fires -> photo 2 starts while p1 is away
   assert.equal(solo.tv().step, 'guess')
   solo.unlock('p1') // p1 unlocks right as photo 2 starts -> NOT shut out!
   assert.notEqual(solo.phone('p1'), null, 'Solo player returning after reveal must not see You are in next')
@@ -404,7 +406,6 @@ test('away players are excluded from next round when others are present, but a s
 
 test('skip clears all locked-in guesses, awards 0 points, and names no closest player', async () => {
   const t = await startYear({ players: 3, seed: 12, options: { photos: 'four' } })
-  t.waitForDeadline() // ready -> photo 1
   const y1 = t.state().deck[0].year
   t.act('p1', 'guess', { year: y1 })
   t.act('p2', 'guess', { year: y1 })
@@ -435,7 +436,6 @@ test('little player: server aligns unaligned guesses to 5-year band, caps points
   assert.equal(JSON.stringify(t.tv()).includes('little'), false)
   assert.equal(JSON.stringify(t.tv()).includes('band'), false)
 
-  t.waitForDeadline() // ready -> round 1
   const trueYear = t.state().deck[0].year
   const minYear = t.state().minYear
   const bandStart = minYear + Math.floor((trueYear - minYear) / BAND_SIZE) * BAND_SIZE
@@ -466,7 +466,6 @@ test('long photo captions are trimmed to at most 80 letters with ellipsis', asyn
     { id: 'c3', kind: 'event', name: 'Short Caption', year: 2022 },
   ]
   const t = await startYear({ players: 1, seed: 3, options: { photos: 'four' }, photos: pool })
-  t.waitForDeadline()
   let sawLong = false
   while (t.status() === 'playing') {
     if (t.tv().step === 'guess') {
@@ -566,7 +565,6 @@ test('solo play scores purely by distance with closest only within 3 years; mult
 
   // Verify end-to-end solo far miss gives 0 pts and solo: true in views
   const solo = await startYear({ players: 1, seed: 5, options: { photos: 'four' } })
-  solo.waitForDeadline()
   const y = solo.state().deck[0].year
   const farYear = y - 10 >= solo.state().minYear ? y - 10 : Math.min(solo.state().maxYear, y + 10)
   solo.act('p1', 'guess', { year: farYear })
@@ -578,10 +576,41 @@ test('solo play scores purely by distance with closest only within 3 years; mult
   assert.equal(solo.scores().p1, 0)
 })
 
-test('currentYearOf reads local time zone, not UTC', () => {
+test('calendar year across New Year: reads explicit year field on monotonic clock and never falls back to fixed 2026', async () => {
   // Construct 00:30 AM on Jan 1, 2027 in the server's LOCAL time zone
   const localNewYear = new Date(2027, 0, 1, 0, 30, 0).getTime()
   assert.equal(currentYearOf(localNewYear), 2027)
+  // Monotonic uptime clock (now = 1000) without explicit year uses machine's local date, never hardcoded 2026
+  assert.equal(resolveYear(undefined, 1_000), new Date().getFullYear())
+  // Explicit `year` overrides monotonic `now` cleanly
+  assert.equal(resolveYear(2027, 1_000), 2027)
+  assert.equal(resolveYear(2026, 1_000), 2026)
+
+  // Across New Year on a monotonic room clock (startNow = 1_000):
+  // - On Dec 31, 2026 (`year: 2026`), a 2027 photo is excluded and the wheel caps at 2026.
+  // - On Jan 1, 2027 (`year: 2027`), the 2027 photo is included and the wheel reaches 2027.
+  const nyPool = [
+    { id: 'ny-1', kind: 'event', name: 'Old Harbor', year: 2010 },
+    { id: 'ny-2', kind: 'place', name: 'Midway Coast', year: 2018 },
+    { id: 'ny-3', kind: 'event', name: 'Late 2026', year: 2026 },
+    { id: 'ny-4', kind: 'place', name: 'New Year 2027', year: 2027 },
+  ]
+  assert.deepEqual(usablePhotos(nyPool, 2026).map(p => p.id), ['ny-1', 'ny-2', 'ny-3'])
+  assert.deepEqual(usablePhotos(nyPool, 2027).map(p => p.id), ['ny-1', 'ny-2', 'ny-3', 'ny-4'])
+  assert.deepEqual(checkPhotos(nyPool, 2027), { ok: true, reason: null })
+
+  const game2026 = await startYear({ players: 2, seed: 4, startNow: 1_000, year: 2026, options: { photos: 'four' }, photos: nyPool })
+  assert.equal(game2026.state().maxYear, 2026)
+  assert.equal(game2026.state().deck.some(p => p.id === 'ny-4'), false)
+
+  const game2027 = await startYear({ players: 2, seed: 4, startNow: 1_000, year: 2027, options: { photos: 'four' }, photos: nyPool })
+  assert.equal(game2027.state().maxYear, 2027)
+  assert.equal(game2027.state().deck.some(p => p.id === 'ny-4'), true)
+
+  // Live photos() call also honors `year: 2027` on monotonic clock
+  const seats = [{ id: 'p1', connected: true, away: false, little: false, crown: true }]
+  const afterNy = onPhotosChanged(game2027.state(), { seats, photos: nyPool, year: 2027, now: 5_000, random: mulberry32(9) }).state
+  assert.equal([...afterNy.deck, ...afterNy.reserve].some(p => p.id === 'ny-4'), true)
 })
 
 test('evening memory (used) avoids repeating photos in the next game and finished() supports early ends', async () => {
@@ -599,7 +628,6 @@ test('evening memory (used) avoids repeating photos in the next game and finishe
 
   // Early end (e.g. everyone away for 30 s) calls finished(state, { seats, early: true }) and gets a moment
   const t = await startYear({ players: 1, seed: 30, options: { photos: 'four' } })
-  t.waitForDeadline() // ready -> photo 1
   t.act('p1', 'guess', { year: t.state().deck[0].year })
   assert.equal(t.tv().step, 'show')
   t.waitForDeadline() // show -> photo 2
@@ -613,15 +641,14 @@ test('evening memory (used) avoids repeating photos in the next game and finishe
 
 // ---- Core game flow, secrets, wheel range, removals, and size bounds
 
-test('full game: ready -> guess -> show -> results with 4, 6, and 10 photos settings', async () => {
+test('full game: starts straight on Photo 1 (no duplicate intro) -> guess -> show -> results with 4, 6, and 10 photos', async () => {
   for (const [setting, expectedRounds] of [['four', 4], ['six', 6], ['ten', 10]]) {
     const t = await startYear({ players: 3, seed: 7, options: { photos: setting } })
-    assert.equal(t.tv().step, 'ready')
-    assert.equal(t.tv().durationMs, READY_MS)
-    assert.equal(t.tv().totalPhotos, expectedRounds)
+    assert.equal(t.tv().step, 'guess')
+    assert.equal(t.tv().durationMs, GUESS_MS)
+    assert.equal(t.tv().pill, `Photo 1 of ${expectedRounds}`)
     assertNoSecretsBeforeReveal(t)
 
-    t.waitForDeadline() // ready -> photo 1 guess
     for (let r = 1; r <= expectedRounds; r++) {
       assert.equal(t.tv().step, 'guess')
       assert.equal(t.tv().pill, `Photo ${r} of ${expectedRounds}`)
@@ -633,9 +660,11 @@ test('full game: ready -> guess -> show -> results with 4, 6, and 10 photos sett
       const r1 = t.act('p1', 'guess', { year: trueYear })
       assert.equal(r1.ok, true)
       assertNoSecretsBeforeReveal(t, r1.reply)
+      assert.deepEqual(t.phone('p1').done, ['p1'])
       const r2 = t.act('p2', 'guess', { year: Math.max(minYear, trueYear - 2) })
       assert.equal(r2.ok, true)
       assertNoSecretsBeforeReveal(t, r2.reply)
+      assert.deepEqual([...t.phone('p1').done].sort(), ['p1', 'p2'])
       const r3 = t.act('p3', 'guess', { year: trueYear - 5 })
       assert.equal(r3.ok, true)
 
@@ -664,8 +693,6 @@ test('true year is in no byte before reveal even when oldest is multiple of 5, p
   ]
   for (let seed = 1; seed <= 12; seed++) {
     const t = await startYear({ players: 2, seed, options: { photos: 'four' }, photos: trickyPhotos })
-    assertNoSecretsBeforeReveal(t)
-    t.waitForDeadline()
     for (let r = 1; r <= 4; r++) {
       const current = t.state().deck[r - 1]
       assertNoSecretsBeforeReveal(t)
@@ -721,7 +748,6 @@ test('photo filtering and current-photo removal during guess and show', async ()
     { id: 'k5', kind: 'event', name: 'Photo Five', year: 2023 },
   ]
   const t = await startYear({ players: 2, seed: 3, options: { photos: 'four' }, photos: pool })
-  t.waitForDeadline()
   const cur1 = t.state().deck[0]
   t.act('p1', 'guess', { year: cur1.year })
   const seats = t.room.getState().players.map(p => ({ id: p.id, connected: p.connected, away: p.away, little: false, crown: p.id === 'p1' }))
@@ -730,11 +756,11 @@ test('photo filtering and current-photo removal during guess and show', async ()
   assert.equal(resGuess.points, undefined)
   assert.equal(resGuess.state.step, 'guess')
   assert.equal(resGuess.state.round, 1)
+  assert.equal(resGuess.state.replaced, true, 'Mid-round hidden photo must flag freshPhoto')
   assert.notEqual(resGuess.state.deck[0].id, cur1.id)
   assert.equal(JSON.stringify(resGuess.state).includes(cur1.name), false)
 
   const t2 = await startYear({ players: 2, seed: 3, options: { photos: 'four' }, photos: pool })
-  t2.waitForDeadline()
   const firstPhoto = t2.state().deck[0]
   t2.act('p1', 'guess', { year: firstPhoto.year })
   t2.act('p2', 'guess', { year: firstPhoto.year })
@@ -749,10 +775,6 @@ test('photo filtering and current-photo removal during guess and show', async ()
 
 test('latecomers, action validation, stale stage, idempotent replay, and 8-player longest-text view size', async () => {
   const t = await startYear({ players: 2, seed: 4, options: { photos: 'four' } })
-  assert.equal(t.skip().ok, false)
-  assert.equal(t.act('p1', 'guess', { year: 2010 }).code, 'not-now')
-
-  t.waitForDeadline()
   const late = t.join()
   assert.equal(t.phone(late), null)
   assert.equal(t.act(late, 'guess', { year: 2010 }).code, 'not-you')
@@ -767,6 +789,7 @@ test('latecomers, action validation, stale stage, idempotent replay, and 8-playe
   t.act('p2', 'guess', { year: y1 - 2 })
   assert.equal(t.tv().step, 'show')
   assert.equal(t.act('p1', 'guess', { year: y1 - 2 }, stage1).code, 'stale-stage')
+  assert.equal(t.act('p1', 'guess', { year: y1 - 2 }).code, 'not-now')
 
   t.waitForDeadline()
   assert.notEqual(t.phone(late), null)
@@ -778,7 +801,6 @@ test('latecomers, action validation, stale stage, idempotent replay, and 8-playe
     id: `long-${i}`, kind: 'event', name: '🌺'.repeat(120), year: 1995 + i * 5,
   }))
   const full = await startYear({ players: 8, seed: 6, options: { photos: 'six' }, names, photos: longPhotos })
-  full.waitForDeadline()
   for (const id of full.players()) full.act(id, 'guess', { year: 2010 })
   assert.ok(Buffer.byteLength(JSON.stringify(full.tv()), 'utf8') <= MAX_VIEW_BYTES)
   for (const id of full.players()) {
@@ -829,12 +851,17 @@ function makeMockEl(tag, className = '', text = '') {
   return node
 }
 
-test('phone panel: touching the wheel shows auto-use message and sends the dialled year ~1 s before deadline', async () => {
+test('phone panel: touching the wheel shows auto-use message, sends dialled year, shows live waiting strip, and holds reveal year', async () => {
   const root = makeMockEl('div')
   const sent = []
+  const players = [
+    { id: 'p1', name: 'Ada', avatar: 'avatar-01', colorSlot: 3 },
+    { id: 'p2', name: 'Ben', avatar: 'avatar-02', colorSlot: 6 },
+  ]
   const ctx = {
     el: makeMockEl,
     art: (key, alt) => makeMockEl('img', '', alt),
+    name: p => p.name || p.id,
     buzz: () => {},
     act: name => async fields => { sent.push({ name, fields }); return { ok: true, reply: { locked: true, guessOffset: 0 } } },
   }
@@ -842,7 +869,9 @@ test('phone panel: touching the wheel shows auto-use message and sends the diall
   phonePanel.update({
     stageNumber: 2, step: 'guess', durationMs: GUESS_MS, timeLeftMs: 1_060,
     minYear: 1990, span: 36, band: false, guessOffset: null, lockedCount: 0, totalCount: 2,
+    freshPhoto: true, done: [], players,
   })
+  assert.match(root.findAll('year-kicker')[0].textContent, /Fresh photo/)
   // Tap "+" to dial a year (marks wheel as touched!)
   const steppers = root.findAll('year-step-btn')
   steppers[1].dispatch('pointerdown')
@@ -853,7 +882,97 @@ test('phone panel: touching the wheel shows auto-use message and sends the diall
   await new Promise(resolve => setTimeout(resolve, 120))
   assert.equal(sent.length, 1)
   assert.deepEqual(sent[0], { name: 'guess', fields: { year: 2009 } })
+
+  // While waiting after locking in, phone shows the live waiting strip with players' colorSlot rings
+  phonePanel.update({
+    stageNumber: 2, step: 'guess', durationMs: GUESS_MS, timeLeftMs: 12_000,
+    minYear: 1990, span: 36, band: false, guessOffset: 19, lockedCount: 1, totalCount: 2,
+    freshPhoto: false, done: ['p1'], players,
+  })
+  assert.equal(root.findAll('year-wait-wrap')[0].hidden, false)
+  assert.equal(root.findAll('year-wait-chip').length, 2)
+  assert.equal(root.findAll('year-wait-chip')[0].classList.contains('is-done'), true)
+  assert.equal(root.findAll('year-wait-chip')[1].classList.contains('is-done'), false)
+
+  // Reveal holds the big year back (~1.45 s) until the pin arrives on TV
+  phonePanel.update({
+    stageNumber: 3, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
+    year: 2015, caption: 'Beach Sunset', skipped: false, solo: false,
+    mine: { year: 2015, bandEnd: 2015, diff: 0, points: 5, closest: true },
+    closestIds: ['p1'], players,
+  })
+  assert.equal(root.findAll('year-reveal-year')[0].textContent, '••••')
+  assert.equal(root.findAll('year-reveal-kicker')[0].textContent, 'Watch the TV!')
   phonePanel.unmount()
+})
+
+test('TV panel: colorSlot drives pin color, photo retries on error, Fresh photo badge shows, and reveal holds year back', async () => {
+  const screenSrc = readFileSync(new URL('./screen.js', import.meta.url), 'utf8')
+  let panel = null
+  const sandbox = {
+    HafaGames: { add: (id, def) => { if (id === 'year') panel = def } },
+    document: { createElement: tag => makeMockEl(tag) },
+    window: { matchMedia: () => ({ matches: false }) },
+    setTimeout,
+    clearTimeout,
+  }
+  new Script(screenSrc, { filename: 'screen.js' }).runInNewContext(sandbox)
+  assert.ok(panel)
+
+  const root = makeMockEl('div')
+  let photoRequests = 0
+  const ctx = {
+    el: makeMockEl,
+    art: (k, a) => makeMockEl('img', '', a),
+    photo: (id, step) => {
+      photoRequests += 1
+      return `/test-photo/${id}/${step}`
+    },
+    name: p => p.name || p.id,
+    strip: () => makeMockEl('div', 'strip'),
+  }
+  panel.mount(root, ctx)
+
+  // 1) Guess stage: Fresh photo badge + failed photo retries after ~550 ms
+  panel.update({
+    stageNumber: 2, step: 'guess', durationMs: GUESS_MS, timeLeftMs: GUESS_MS,
+    photoId: 'ph-a7k2', photoStep: 4, freshPhoto: true, done: [], totalPlayers: 2,
+    players: [
+      { id: 'p2', name: 'P2', avatar: 'avatar-02', colorSlot: 5 },
+      { id: 'p3', name: 'P3', avatar: 'avatar-03', colorSlot: 7 },
+    ],
+  })
+  assert.equal(root.findAll('year-fresh-pill')[0].textContent, 'Fresh photo')
+  assert.equal(photoRequests, 1)
+  const firstImg = root.findAll('year-photo-img')[0]
+  assert.equal(typeof firstImg.onerror, 'function')
+  firstImg.onerror()
+  await new Promise(resolve => setTimeout(resolve, 650))
+  assert.equal(photoRequests, 2, 'Failed photo must be retried after ~0.5 s while still showing')
+
+  // 2) Show stage: pin color comes from player.colorSlot (NOT list index) + big year held back initially
+  const players = [
+    { id: 'p2', name: 'P2', avatar: 'avatar-02', colorSlot: 5 },
+    { id: 'p3', name: 'P3', avatar: 'avatar-03', colorSlot: 7 },
+  ]
+  panel.update({
+    stageNumber: 3, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
+    photoId: 'ph-a7k2', photoStep: 4, minYear: 1995, span: 31, year: 2020, caption: 'Harbor Pier',
+    skipped: false, solo: false, players,
+    guesses: [
+      { id: 'p2', year: 2019, diff: 1, points: 4, closest: true },
+      { id: 'p3', year: 2010, diff: 10, points: 0, closest: false },
+    ],
+    points: { p2: 4 },
+  })
+  // Held back immediately at reveal start (non-reduced motion)
+  assert.equal(root.findAll('year-show-year')[0].textContent, '••••')
+  assert.equal(root.findAll('year-true-year')[0].textContent, '????')
+  // colorSlot 5 -> #F0489A (index 5 of SLOT_COLORS), colorSlot 7 -> #AD6306 (index 7), NOT index 0/1!
+  const pinCards = root.findAll('year-pin-card')
+  assert.equal(pinCards[0].style.borderColor, '#AD6306')
+  assert.equal(pinCards[1].style.borderColor, '#F0489A')
+  panel.unmount()
 })
 
 test('TV panel: scales positions without clamping collisions, drops crowded edge ticks, and groups equal guesses', () => {
@@ -947,7 +1066,7 @@ test('40 seeded games for each player count (1 to 8) always end, score accuratel
         assert.ok(++steps < 5_000, `Stuck at players=${players} seed=${seed}`)
         assertNoSecretsBeforeReveal(t)
         const st = t.state()
-        if (st.step === 'ready' || st.step === 'show') {
+        if (st.step === 'show') {
           t.waitForDeadline()
           continue
         }

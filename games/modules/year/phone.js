@@ -5,6 +5,12 @@
 const BAND_SIZE = 5
 const AUTO_LOCK_BEFORE_END_MS = 1_000
 const URGENT_WINDOW_MS = 5_000
+const REVEAL_HOLD_MS = 1_450
+
+const SLOT_COLORS = [
+  '#C72646', '#1294F0', '#B58E00', '#7149F5',
+  '#007C70', '#F0489A', '#1FA65E', '#AD6306',
+]
 
 let root = null
 let ctx = null
@@ -16,6 +22,7 @@ let scrollSyncRaf = null
 let scrollEndTimer = null
 let autoLockTimer = null
 let urgentTimer = null
+let revealTimer = null
 
 function clearHold() {
   if (holdTimer !== null) {
@@ -45,6 +52,10 @@ function clearTimers() {
   if (urgentTimer !== null) {
     clearTimeout(urgentTimer)
     urgentTimer = null
+  }
+  if (revealTimer !== null) {
+    clearTimeout(revealTimer)
+    revealTimer = null
   }
 }
 
@@ -80,21 +91,33 @@ function snapChoice(value, choices) {
   return best
 }
 
-function drawReady(view) {
-  const card = ctx.el('section', 'year-card year-ready')
-  const badge = ctx.el('div', 'year-pin-badge')
-  badge.append(ctx.art('pin.svg', ''))
-  card.append(badge)
-  card.append(ctx.el('h1', 'year-heading', 'Look at the TV!'))
-  card.append(ctx.el('p', 'year-sub', 'What year was this? Closest wins!'))
-  if (view.band) {
-    card.append(ctx.el('p', 'year-little-pill', 'Your wheel picks 5-year bands'))
+function shouldHoldReveal(view) {
+  if (view.skipped || prefersReducedMotion()) return false
+  if (typeof view.timeLeftMs === 'number' && typeof view.durationMs === 'number') {
+    if (view.timeLeftMs < view.durationMs - 1_600) return false
   }
-  const status = ctx.el('p', 'year-status', `${view.totalPhotos} photos coming up…`)
-  status.setAttribute('role', 'status')
-  card.append(status)
-  parts = { step: 'ready', status }
-  root.append(card)
+  return true
+}
+
+function renderWaitStrip(container, view) {
+  container.replaceChildren()
+  const players = view.players || []
+  const doneSet = new Set(view.done || [])
+  if (players.length <= 1) return
+  for (let i = 0; i < players.length; i++) {
+    const p = players[i]
+    const isDone = doneSet.has(p.id)
+    const slot = typeof p.colorSlot === 'number' ? p.colorSlot : i
+    const chip = ctx.el('div', isDone ? 'year-wait-chip is-done' : 'year-wait-chip')
+    chip.style.borderColor = SLOT_COLORS[slot % SLOT_COLORS.length]
+    const label = typeof ctx.name === 'function' ? ctx.name(p) : (p.name || p.id)
+    chip.setAttribute('aria-label', `${label}: ${isDone ? 'locked in' : 'thinking'}`)
+    const av = ctx.el('span', 'year-wait-avatar')
+    av.append(ctx.art(p.avatar, ''))
+    chip.append(av)
+    chip.append(ctx.el('span', 'year-wait-mark', isDone ? '✓' : '…'))
+    container.append(chip)
+  }
 }
 
 function drawGuess(view) {
@@ -109,7 +132,10 @@ function drawGuess(view) {
   const sendGuess = ctx.act('guess')
   const wrap = ctx.el('div', 'year-guess')
   const dialGroup = ctx.el('div', 'year-dial-group')
-  dialGroup.append(ctx.el('p', 'year-kicker', band ? 'Look at the TV · Pick a 5-year band' : 'Look at the TV · Dial the year'))
+  const kickerText = view.freshPhoto
+    ? (band ? 'Fresh photo · Pick a 5-year band' : 'Fresh photo · Dial the year')
+    : (band ? 'Look at the TV · Pick a 5-year band' : 'Look at the TV · Dial the year')
+  dialGroup.append(ctx.el('p', view.freshPhoto ? 'year-kicker is-fresh' : 'year-kicker', kickerText))
 
   const hero = ctx.el('div', 'year-hero')
   const minus = ctx.el('button', 'year-step-btn', '−')
@@ -164,6 +190,15 @@ function drawGuess(view) {
   bounds.append(ctx.el('span', 'year-bound', String(minYear)), ctx.el('span', 'year-bound', String(maxYear)))
   rangeWrap.append(range, bounds)
   dialGroup.append(rangeWrap)
+
+  // Live waiting strip (replaces disabled range slider once locked in so waiting feels alive)
+  const waitWrap = ctx.el('div', 'year-wait-wrap')
+  waitWrap.hidden = true
+  const waitStrip = ctx.el('div', 'year-wait-strip')
+  waitStrip.setAttribute('aria-label', 'Who has locked in')
+  waitWrap.append(waitStrip)
+  dialGroup.append(waitWrap)
+
   wrap.append(dialGroup)
 
   // Footer with primary lock-in button and reserved status slot
@@ -172,7 +207,6 @@ function drawGuess(view) {
   lockBtn.type = 'button'
   footer.append(lockBtn)
 
-  // Reserved status slot so feedback never shifts layout
   const status = ctx.el('p', 'year-status', 'Look at the TV, then lock in your year.')
   status.setAttribute('role', 'status')
   footer.append(status)
@@ -200,9 +234,9 @@ function drawGuess(view) {
 
   function updateStatusText() {
     if (locked) {
-      const waiting = lastView.totalCount > 1 && lastView.lockedCount < lastView.totalCount
-      status.textContent = waiting
-        ? `Waiting for others… (${lastView.lockedCount} of ${lastView.totalCount})`
+      const remaining = Math.max(0, (lastView.totalCount || 1) - (lastView.lockedCount || 0))
+      status.textContent = remaining > 0 && lastView.totalCount > 1
+        ? `Waiting for ${remaining} more…`
         : 'Locked in! Watch the TV.'
       return
     }
@@ -322,6 +356,10 @@ function drawGuess(view) {
     wrap.classList.toggle('is-locked', locked)
     range.disabled = locked || submitting
     lockBtn.disabled = locked || submitting
+    const showWait = locked && (lastView.totalCount || 1) > 1
+    rangeWrap.hidden = showWait
+    waitWrap.hidden = !showWait
+    if (showWait) renderWaitStrip(waitStrip, lastView)
     const idx = choices.indexOf(selected)
     minus.disabled = locked || submitting || idx <= 0
     plus.disabled = locked || submitting || idx >= choices.length - 1
@@ -357,6 +395,11 @@ function drawGuess(view) {
 
   function syncTimers(nextView) {
     lastView = nextView
+    if (locked && (nextView.totalCount || 1) > 1) {
+      rangeWrap.hidden = true
+      waitWrap.hidden = false
+      renderWaitStrip(waitStrip, nextView)
+    }
     if (autoLockTimer !== null) { clearTimeout(autoLockTimer); autoLockTimer = null }
     if (urgentTimer !== null) { clearTimeout(urgentTimer); urgentTimer = null }
     if (locked || typeof nextView.timeLeftMs !== 'number' || nextView.timeLeftMs <= 0) return
@@ -409,51 +452,78 @@ function drawGuess(view) {
 }
 
 function drawShow(view) {
+  const holdBack = shouldHoldReveal(view)
   const card = ctx.el('section', 'year-card year-reveal')
-  card.append(ctx.el('p', 'year-reveal-kicker', view.skipped ? 'Round skipped' : 'The year was'))
-  card.append(ctx.el('h1', 'year-reveal-year', String(view.year)))
-  if (view.caption) card.append(ctx.el('p', 'year-reveal-caption', view.caption))
+  const kicker = ctx.el('p', 'year-reveal-kicker',
+    view.skipped ? 'Round skipped' : (holdBack ? 'Watch the TV!' : 'The year was'))
+  const yearEl = ctx.el('h1', holdBack ? 'year-reveal-year is-pending' : 'year-reveal-year',
+    holdBack ? '••••' : String(view.year))
+  const captionEl = ctx.el('p', holdBack ? 'year-reveal-caption is-hidden' : 'year-reveal-caption', view.caption || '')
 
   const box = ctx.el('div', 'year-outcome')
-  if (view.skipped) {
-    box.append(ctx.el('p', 'year-outcome-main', 'No points this round'))
-  } else if (!view.mine) {
-    box.append(ctx.el('p', 'year-outcome-main', 'No guess locked in'))
-    box.append(ctx.el('p', 'year-outcome-sub', 'Get ready for the next photo!'))
-  } else {
-    const pickedText = view.mine.bandEnd && view.mine.bandEnd !== view.mine.year
-      ? `${view.mine.year}–${view.mine.bandEnd}`
-      : String(view.mine.year)
-    const diffText = view.mine.diff === 0
-      ? 'Exact match!'
-      : `${view.mine.diff} year${view.mine.diff === 1 ? '' : 's'} off`
-    if (view.mine.closest) {
-      box.classList.add('is-closest')
-      const badgeText = view.mine.diff === 0
-        ? 'Spot on!'
-        : (view.solo ? 'Close!' : 'Closest!')
-      box.append(ctx.el('span', 'year-closest-tag', badgeText))
-    }
-    const ptsText = view.mine.points > 0
-      ? `+${view.mine.points} pt${view.mine.points === 1 ? '' : 's'}`
-      : (view.solo ? 'Tricky one!' : '0 pts')
-    box.append(ctx.el('p', 'year-outcome-main', ptsText))
-    box.append(ctx.el('p', 'year-outcome-sub', `You picked ${pickedText} · ${diffText}`))
-  }
-  card.append(box)
-
-  const status = ctx.el('p', 'year-status', 'Watch the timeline on the TV!')
+  const status = ctx.el('p', 'year-status', holdBack ? 'Sliding to the year…' : 'Watch the timeline on the TV!')
   status.setAttribute('role', 'status')
-  card.append(status)
+
+  function fillOutcome() {
+    box.replaceChildren()
+    box.className = 'year-outcome'
+    if (view.skipped) {
+      box.append(ctx.el('p', 'year-outcome-main', 'No points this round'))
+    } else if (!view.mine) {
+      box.append(ctx.el('p', 'year-outcome-main', 'No guess locked in'))
+      box.append(ctx.el('p', 'year-outcome-sub', 'Get ready for the next photo!'))
+    } else {
+      const pickedText = view.mine.bandEnd && view.mine.bandEnd !== view.mine.year
+        ? `${view.mine.year}–${view.mine.bandEnd}`
+        : String(view.mine.year)
+      const diffText = view.mine.diff === 0
+        ? 'Exact match!'
+        : `${view.mine.diff} year${view.mine.diff === 1 ? '' : 's'} off`
+      if (view.mine.closest) {
+        box.classList.add('is-closest')
+        const badgeText = view.mine.diff === 0
+          ? 'Spot on!'
+          : (view.solo ? 'Close!' : 'Closest!')
+        box.append(ctx.el('span', 'year-closest-tag', badgeText))
+      }
+      const ptsText = view.mine.points > 0
+        ? `+${view.mine.points} pt${view.mine.points === 1 ? '' : 's'}`
+        : (view.solo ? 'Tricky one!' : '0 pts')
+      box.append(ctx.el('p', 'year-outcome-main', ptsText))
+      box.append(ctx.el('p', 'year-outcome-sub', `You picked ${pickedText} · ${diffText}`))
+    }
+  }
+
+  if (holdBack) {
+    box.append(ctx.el('p', 'year-outcome-main', 'Here it comes…'))
+    box.append(ctx.el('p', 'year-outcome-sub', 'See who came closest on the TV'))
+  } else {
+    fillOutcome()
+  }
+
+  card.append(kicker, yearEl)
+  if (view.caption) card.append(captionEl)
+  card.append(box, status)
   parts = { step: 'show', status }
   root.append(card)
+
+  if (holdBack) {
+    revealTimer = setTimeout(() => {
+      revealTimer = null
+      kicker.textContent = 'The year was'
+      yearEl.textContent = String(view.year)
+      yearEl.className = 'year-reveal-year'
+      captionEl.className = 'year-reveal-caption'
+      fillOutcome()
+      status.textContent = 'Watch the timeline on the TV!'
+    }, REVEAL_HOLD_MS)
+  }
 }
 
 function draw(view) {
   clearTimers()
   root.replaceChildren()
-  if (view.step === 'ready') drawReady(view)
-  else if (view.step === 'guess') drawGuess(view)
+  if (view.step === 'guess') drawGuess(view)
   else drawShow(view)
 }
 
