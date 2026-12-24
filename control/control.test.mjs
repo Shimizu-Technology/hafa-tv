@@ -873,6 +873,65 @@ test('a repeat waits for the first change, which goes on without its connection'
   assert.equal(stopped, false)
 })
 
+test('a TV command that may have been sent is never sent again by a repeat', async t => {
+  let sent = 0
+  let refuse = true
+  const f = await standalone(t, {
+    store: syntheticOwner,
+    routes: new Map([['/pause', syntheticRoute({
+      method: 'POST', body: { kind: 'json', size: 100 }, tvAction: true,
+      handler() {
+        if (refuse) throw new ControlError(409, 'not-now')
+        return {}
+      },
+      async act() {
+        sent++
+        throw new ControlError(503, 'tv-unavailable') // The command went out, its answer never came.
+      }
+    })]])
+  })
+  const cookie = '__Host-hafa=' + token()
+  const send = number => f.http('/pause', { method: 'POST', cookie, body: {}, headers: { 'Hafa-Change': number } })
+  const number = changeNumber()
+  assert.equal((await send(number)).data.error, 'not-now')
+  refuse = false
+  for (let i = 0; i < 3; i++) {
+    const reply = await send(number)
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'tv-unavailable' }])
+  }
+  assert.equal(sent, 1)
+  await send(changeNumber())
+  assert.equal(sent, 2, 'another tap is another command')
+})
+
+test('an answer that was pushed out and given again gets its full time', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let time = Date.now()
+  let done = 0
+  const agent = new Agent({ keepAlive: true })
+  t.after(() => agent.destroy())
+  const f = await standalone(t, {
+    now: () => (time += 1000), store: syntheticOwner,
+    routes: new Map([['/change', syntheticRoute({
+      method: 'POST', body: { kind: 'json', size: 100 }, handler: () => ({ done: ++done })
+    })]])
+  })
+  const cookie = '__Host-hafa=' + token()
+  const send = async number => (await f.http('/change', {
+    method: 'POST', cookie, body: {}, headers: { 'Hafa-Change': number }, agent
+  })).data.done
+  const number = changeNumber()
+  assert.equal(await send(number), 1)
+  for (let i = 0; i < 200; i++) await send(changeNumber())
+  t.mock.timers.tick(200_000)
+  const second = await send(number)
+  assert.equal(second, 202)
+  t.mock.timers.tick(150_000) // The first answer would have been forgotten by now.
+  assert.equal(await send(number), second)
+  t.mock.timers.tick(150_000)
+  assert.equal(await send(number), 203)
+})
+
 test('every change on the page can be repeated, and a new one can too without doing anything for it', async t => {
   const done = new Map()
   const count = path => () => {

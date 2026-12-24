@@ -183,15 +183,16 @@ async function read(path, wanted) {
   return api(path)
 }
 
-const unanswered = new Set()
+const unanswered = new Map()
 
 // This line says there's no connection. It changes by itself once that's no longer true.
 function untilBack(line) {
-  unanswered.add(line)
+  unanswered.set(line, line.textContent)
 }
 
 function connectionWorks() {
-  for (const line of unanswered) {
+  for (const [line, text] of unanswered) {
+    if (line.textContent !== text) continue // It says something else by now.
     line.textContent = 'Hafa TV is back. Try again.'
     line.classList.toggle('inline-error', false)
   }

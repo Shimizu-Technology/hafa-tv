@@ -581,10 +581,12 @@ function rememberedChanges(keepFor) {
     makeRoom(device)
     const change = { device, content, finished: false, result: perform() }
     changes.set(key, change)
+    // Its place may have been given up and taken again by then.
+    const forget = () => { if (changes.get(key) === change) changes.delete(key) }
     change.result.then(() => {
       change.finished = true
-      setTimeout(() => changes.delete(key), keepFor).unref()
-    }, () => changes.delete(key))
+      setTimeout(forget, keepFor).unref()
+    }, forget)
     return change.result
   }
 }
@@ -721,10 +723,15 @@ export function controlHTTP({
     }
     signal.throwIfAborted()
     recheck()
-    const result = await route.act({
-      id, data, identity: { id: done.actorId, role: done.actorRole }, prepared: done.result, tv, recheck
-    }, signal)
-    return { ...done, result }
+    try {
+      const result = await route.act({
+        id, data, identity: { id: done.actorId, role: done.actorRole }, prepared: done.result, tv, recheck
+      }, signal)
+      return { ...done, result }
+    } catch (failure) {
+      // The TV may have done it all the same. So this is an outcome to remember, not a refusal.
+      return { ...done, failure }
+    }
   }
 
   // A numbered change goes on when the connection breaks, because the page will ask for its result.
@@ -776,6 +783,7 @@ export function controlHTTP({
           ? doOnce(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
             () => changeForRepeats(req, route, details))
           : change(req, route, details, budget.signal))
+        if ('failure' in result) throw result.failure
       } else if (route.prepare) {
         if (photoRoute) photoReady()
         checkVisibility(route, { identity: sender, session, store, data, id })
