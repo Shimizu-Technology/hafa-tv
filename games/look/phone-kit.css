@@ -1,0 +1,1027 @@
+/* Hafa TV party games — Phone & Tablet UI Kit (`games/look/phone-kit.css`)
+ *
+ * Requires: games/look/tokens.css
+ * Targets: 320 px to 430 px phones (portrait & landscape) and tablets (>= 640 px).
+ * Prefix: every selector class starts with `k-`.
+ * Motion: animates ONLY `transform` and `opacity`, with a full still fallback
+ *         under `@media (prefers-reduced-motion: reduce)` and `.k-reduced-motion`.
+ */
+
+.k-phone,
+.k-phone *,
+.k-phone *::before,
+.k-phone *::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.k-phone {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  width: 100%;
+  background: #08131c radial-gradient(130% 80% at 80% -10%, #173a52 0%, #0b1d2a 50%, #070f16 100%);
+  color: var(--k-ink, #ffffff);
+  font-family: var(--k-font, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.k-phone-stage {
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 12px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.k-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.k-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.k-card {
+  padding: 16px;
+  border-radius: var(--k-radius-lg, 24px);
+  background: var(--k-surface, rgba(18, 43, 62, 0.92));
+  border: 1.5px solid var(--k-border, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  min-width: 0;
+}
+
+.k-card-light {
+  padding: 16px;
+  border-radius: var(--k-radius-lg, 24px);
+  background: var(--k-card, #fffdf8);
+  border: 2px solid rgba(26, 35, 50, 0.14);
+  color: var(--k-ink-dark, #1a2332);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * 1. Type scale (phone & tablet)
+ * ------------------------------------------------------------------------- */
+.k-t-display {
+  margin: 0;
+  font-size: clamp(36px, 11vw, 52px);
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+.k-t-title {
+  margin: 0;
+  font-size: clamp(22px, 6.2vw, 28px);
+  font-weight: 900;
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+}
+
+.k-t-heading {
+  margin: 0;
+  font-size: clamp(18px, 4.8vw, 21px);
+  font-weight: 800;
+  line-height: 1.24;
+}
+
+.k-t-body {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--k-ink-muted, #c6d7e3);
+}
+
+.k-card-light .k-t-body {
+  color: #364759;
+}
+
+.k-t-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-accent, #9ff3dc);
+}
+
+.k-card-light .k-t-label {
+  color: var(--k-p5-dark, #00695f);
+}
+
+.k-t-caption {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--k-ink-muted, #c6d7e3);
+}
+
+.k-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. Player swatches & chips (colour + pattern + animal)
+ * ------------------------------------------------------------------------- */
+.k-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 2.5px solid #ffffff;
+  color: var(--k-player-ink, #ffffff);
+  font-size: 14px;
+  font-weight: 900;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.k-card-light .k-swatch {
+  border-color: var(--k-ink-dark, #1a2332);
+}
+
+.k-player-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 12px 6px 6px;
+  border-radius: var(--k-radius-pill, 999px);
+  background: var(--k-surface-strong, #153348);
+  border: 2px solid var(--k-player, #9ff3dc);
+}
+
+.k-player-avatar {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+}
+
+.k-player-name {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--k-ink, #ffffff);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. Buttons (>= 48 px standard, >= 92 px kids' hero)
+ * ------------------------------------------------------------------------- */
+.k-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+
+.k-btn-row .k-btn {
+  flex: 1 1 132px;
+}
+
+.k-btn {
+  appearance: none;
+  font: inherit;
+  min-height: 52px;
+  min-width: 52px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  border: 2px solid transparent;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  text-align: center;
+  transition: transform var(--k-dur-fast, 140ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-fast, 140ms) ease;
+}
+
+.k-btn:focus-visible {
+  outline: 3px solid var(--k-accent, #9ff3dc);
+  outline-offset: 3px;
+}
+
+.k-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.k-btn:disabled,
+.k-btn.k-is-disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.k-btn-primary {
+  background: var(--k-accent, #9ff3dc);
+  color: var(--k-ink-dark, #1a2332);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.k-btn-secondary {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: var(--k-border, rgba(255, 255, 255, 0.18));
+  color: var(--k-ink, #ffffff);
+}
+
+.k-btn-danger {
+  background: rgba(239, 75, 76, 0.24);
+  border-color: var(--k-danger, #ef4b4c);
+  color: #ffe3e3;
+}
+
+.k-btn-player {
+  background: var(--k-player, #c72646);
+  color: var(--k-player-ink, #ffffff);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.k-btn-kid {
+  width: 100%;
+  min-height: 96px;
+  padding: 14px 18px;
+  border-radius: 26px;
+  background: linear-gradient(160deg, #b8fae7 0%, #7eecc9 100%);
+  color: var(--k-ink-dark, #1a2332);
+  border: 3px solid #ffffff;
+  font-size: 21px;
+  font-weight: 900;
+  justify-content: flex-start;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.36);
+}
+
+.k-btn-kid-art {
+  width: 68px;
+  height: 68px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--k-card, #fffdf8);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.k-btn-kid-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.k-btn-kid-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.k-btn-kid-play {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--k-ink-dark, #1a2332);
+  color: var(--k-accent, #9ff3dc);
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. Big thumb pad (live-game steering + optional action button)
+ * ------------------------------------------------------------------------- */
+.k-pad-zone {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 14px;
+  width: 100%;
+  padding: 10px 6px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.k-pad {
+  position: relative;
+  width: clamp(164px, 48vw, 212px);
+  height: clamp(164px, 48vw, 212px);
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, rgba(21, 51, 72, 0.95) 0%, rgba(8, 19, 28, 0.95) 100%);
+  border: 4px solid var(--k-player, var(--k-accent, #9ff3dc));
+  box-shadow: inset 0 0 0 6px rgba(255, 255, 255, 0.06), 0 12px 28px rgba(0, 0, 0, 0.42);
+  touch-action: none;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.k-pad-ring {
+  position: absolute;
+  inset: 18px;
+  border-radius: 50%;
+  border: 2px dashed rgba(159, 243, 220, 0.34);
+  pointer-events: none;
+}
+
+.k-pad-cross {
+  position: absolute;
+  inset: 26px;
+  pointer-events: none;
+}
+
+.k-pad-cross::before,
+.k-pad-cross::after {
+  content: "";
+  position: absolute;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+.k-pad-cross::before {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  transform: translateX(-50%);
+}
+
+.k-pad-cross::after {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 3px;
+  transform: translateY(-50%);
+}
+
+.k-pad-nub {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background-color: var(--k-player, #1294f0);
+  border: 4px solid #ffffff;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  transform: translate(var(--k-pad-x, 0px), var(--k-pad-y, 0px));
+  transition: transform 90ms var(--k-ease-out, ease-out);
+  pointer-events: none;
+}
+
+.k-pad-action {
+  width: clamp(92px, 26vw, 118px);
+  height: clamp(92px, 26vw, 118px);
+  border-radius: 50%;
+  border: 4px solid #ffffff;
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+  font: inherit;
+  font-size: 18px;
+  font-weight: 900;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.38);
+  transition: transform var(--k-dur-fast, 140ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-fast, 140ms) ease;
+}
+
+.k-pad-action:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+/* ---------------------------------------------------------------------------
+ * 5. Slider (Guess the Year, Coconut Catch basket, Canoe fallback steering)
+ * ------------------------------------------------------------------------- */
+.k-slider-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.k-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.k-slider-value {
+  font-size: clamp(24px, 7vw, 32px);
+  font-weight: 900;
+  line-height: 1.1;
+  color: var(--k-accent, #9ff3dc);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.k-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 52px;
+  background: transparent;
+  margin: 0;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.k-slider:focus-visible {
+  outline: 3px solid var(--k-accent, #9ff3dc);
+  outline-offset: 4px;
+  border-radius: 14px;
+}
+
+.k-slider::-webkit-slider-runnable-track {
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 2px solid rgba(159, 243, 220, 0.45);
+}
+
+.k-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 48px;
+  height: 48px;
+  margin-top: -18px;
+  border-radius: 50%;
+  background: var(--k-gold, #ffd13b);
+  border: 4px solid var(--k-ink-dark, #1a2332);
+  box-shadow: 0 0 0 3px #ffffff, 0 6px 14px rgba(0, 0, 0, 0.4);
+  transition: transform var(--k-dur-fast, 140ms) var(--k-ease-out, ease-out);
+}
+
+.k-slider:active::-webkit-slider-thumb {
+  transform: scale(1.06);
+}
+
+.k-slider::-moz-range-track {
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 2px solid rgba(159, 243, 220, 0.45);
+}
+
+.k-slider::-moz-range-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--k-gold, #ffd13b);
+  border: 4px solid var(--k-ink-dark, #1a2332);
+  box-shadow: 0 0 0 3px #ffffff, 0 6px 14px rgba(0, 0, 0, 0.4);
+}
+
+.k-slider-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--k-ink-muted, #c6d7e3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+ * 6. Countdown 3-2-1
+ * ------------------------------------------------------------------------- */
+.k-countdown {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px 16px;
+  min-height: 152px;
+}
+
+.k-countdown-label {
+  font-size: 14px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--k-accent, #9ff3dc);
+}
+
+.k-countdown-num {
+  margin-top: 4px;
+  font-size: clamp(72px, 22vw, 112px);
+  font-weight: 900;
+  line-height: 0.96;
+  color: var(--k-ink, #ffffff);
+  font-variant-numeric: tabular-nums;
+  animation: k-pop-in var(--k-dur-pop, 260ms) var(--k-ease-out, ease-out) both;
+}
+
+.k-countdown-go {
+  color: var(--k-gold, #ffd13b);
+}
+
+@keyframes k-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 7. Timer bar (transform: scaleX only)
+ * ------------------------------------------------------------------------- */
+.k-timer {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.k-timer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--k-ink-muted, #c6d7e3);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-timer-track {
+  width: 100%;
+  height: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.k-timer-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--k-accent, #9ff3dc);
+  transform-origin: left center;
+  transform: scaleX(var(--k-progress, 1));
+  transition: transform 160ms linear;
+}
+
+.k-timer-fill.k-is-low {
+  background: var(--k-gold, #ffd13b);
+}
+
+.k-timer-fill.k-is-urgent {
+  background: var(--k-danger, #ef4b4c);
+}
+
+/* ---------------------------------------------------------------------------
+ * 8. Score rows (resilient to long names, 1-letter names, large scores)
+ * ------------------------------------------------------------------------- */
+.k-scores {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.k-score-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  min-width: 0;
+  transition: transform var(--k-dur-mid, 220ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-mid, 220ms) ease;
+}
+
+.k-score-row.k-is-first {
+  background: rgba(255, 209, 59, 0.16);
+  border-color: var(--k-gold, #ffd13b);
+}
+
+.k-score-row.k-is-me {
+  background: rgba(159, 243, 220, 0.15);
+  border-color: var(--k-accent, #9ff3dc);
+}
+
+.k-score-row.k-is-away {
+  opacity: 0.48;
+}
+
+.k-score-rank {
+  min-width: 28px;
+  font-size: 16px;
+  font-weight: 900;
+  color: var(--k-accent, #9ff3dc);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  text-align: center;
+}
+
+.k-score-row.k-is-first .k-score-rank {
+  color: var(--k-gold, #ffd13b);
+}
+
+.k-score-avatar {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
+}
+
+.k-score-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.k-score-name {
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--k-ink, #ffffff);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-score-meta {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--k-ink-muted, #c6d7e3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-score-delta {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+  font-size: 13px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.k-score-tick {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--k-good, #43c667);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.k-score-points {
+  font-size: 18px;
+  font-weight: 900;
+  color: var(--k-accent, #9ff3dc);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.k-score-row.k-is-first .k-score-points {
+  color: var(--k-gold, #ffd13b);
+}
+
+/* ---------------------------------------------------------------------------
+ * 9. "Winner" moment (who won, and why)
+ * ------------------------------------------------------------------------- */
+.k-winner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 22px 18px;
+  border-radius: var(--k-radius-lg, 24px);
+  background: radial-gradient(120% 100% at 50% 0%, rgba(255, 209, 59, 0.24) 0%, rgba(21, 51, 72, 0.96) 62%);
+  border: 2.5px solid var(--k-gold, #ffd13b);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.42);
+  animation: k-pop-in var(--k-dur-pop, 260ms) var(--k-ease-out, ease-out) both;
+}
+
+.k-winner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.k-winner-ring {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  padding: 12px;
+  background: var(--k-surface-strong, #153348);
+  border: 4px solid var(--k-player, var(--k-gold, #ffd13b));
+  box-shadow: 0 0 0 5px rgba(255, 209, 59, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.k-winner-avatar {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.k-winner-name {
+  margin: 0;
+  max-width: 100%;
+  font-size: clamp(24px, 7vw, 32px);
+  font-weight: 900;
+  line-height: 1.15;
+  color: var(--k-ink, #ffffff);
+  overflow-wrap: anywhere;
+}
+
+.k-winner-reason {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--k-accent, #9ff3dc);
+  overflow-wrap: anywhere;
+}
+
+.k-winner-score {
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--k-gold, #ffd13b);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+ * 10. Message strip (reserved min-height prevents tap layout shift — UI-07)
+ * ------------------------------------------------------------------------- */
+.k-strip {
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 2px solid rgba(159, 243, 220, 0.45);
+  background: rgba(18, 43, 62, 0.92);
+  color: var(--k-ink, #ffffff);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.32;
+}
+
+.k-strip-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--k-accent, #9ff3dc);
+  color: var(--k-ink-dark, #1a2332);
+  font-size: 15px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.k-strip-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-strip-good {
+  border-color: var(--k-good, #43c667);
+  background: rgba(36, 147, 74, 0.22);
+}
+.k-strip-good .k-strip-icon {
+  background: var(--k-good, #43c667);
+  color: #ffffff;
+}
+
+.k-strip-warn {
+  border-color: var(--k-gold, #ffd13b);
+  background: rgba(255, 209, 59, 0.16);
+  color: #fff6e5;
+}
+.k-strip-warn .k-strip-icon {
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+}
+
+.k-strip-danger {
+  border-color: var(--k-danger, #ef4b4c);
+  background: rgba(239, 75, 76, 0.22);
+  color: #ffe3e3;
+}
+.k-strip-danger .k-strip-icon {
+  background: var(--k-danger, #ef4b4c);
+  color: #ffffff;
+}
+
+/* ---------------------------------------------------------------------------
+ * 11. Game choosing wall tiles (12 games)
+ * ------------------------------------------------------------------------- */
+.k-game-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.k-game-tile {
+  appearance: none;
+  font: inherit;
+  min-height: 148px;
+  padding: 12px 10px;
+  border-radius: 20px;
+  background: var(--k-surface-strong, #153348);
+  border: 2px solid var(--k-border, rgba(255, 255, 255, 0.18));
+  color: var(--k-ink, #ffffff);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--k-dur-fast, 140ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-fast, 140ms) ease;
+}
+
+.k-game-tile:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.k-game-icon {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+  display: block;
+}
+
+.k-game-title {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+/* Narrow phone (320 px) */
+@media (max-width: 360px) {
+  .k-phone-stage {
+    padding: 10px 10px 16px;
+  }
+  .k-pad {
+    width: 156px;
+    height: 156px;
+  }
+  .k-pad-nub {
+    width: 60px;
+    height: 60px;
+  }
+  .k-pad-action {
+    width: 88px;
+    height: 88px;
+    font-size: 16px;
+  }
+}
+
+/* Tablet layout (>= 640 px) */
+@media (min-width: 640px) {
+  .k-phone-stage {
+    max-width: 820px;
+    padding: 20px 28px 32px;
+    gap: 18px;
+  }
+  .k-game-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .k-game-icon {
+    width: 104px;
+    height: 104px;
+  }
+  .k-pad {
+    width: 224px;
+    height: 224px;
+  }
+}
+
+/* Pointer-fine hover only (no sticky hover on touch phones) */
+@media (hover: hover) and (pointer: fine) {
+  .k-btn:hover:not(:disabled),
+  .k-game-tile:hover:not(:disabled) {
+    transform: translateY(-2px);
+  }
+}
+
+/* Still version for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .k-phone .k-btn,
+  .k-phone .k-pad-nub,
+  .k-phone .k-pad-action,
+  .k-phone .k-slider::-webkit-slider-thumb,
+  .k-phone .k-countdown-num,
+  .k-phone .k-timer-fill,
+  .k-phone .k-score-row,
+  .k-phone .k-winner,
+  .k-phone .k-game-tile {
+    animation: none !important;
+    transition: none !important;
+  }
+  .k-phone .k-btn:active,
+  .k-phone .k-btn:hover,
+  .k-phone .k-game-tile:active,
+  .k-phone .k-game-tile:hover,
+  .k-phone .k-pad-action:active {
+    transform: none !important;
+  }
+}
+
+.k-reduced-motion .k-btn,
+.k-reduced-motion .k-pad-nub,
+.k-reduced-motion .k-pad-action,
+.k-reduced-motion .k-countdown-num,
+.k-reduced-motion .k-timer-fill,
+.k-reduced-motion .k-score-row,
+.k-reduced-motion .k-winner,
+.k-reduced-motion .k-game-tile {
+  animation: none !important;
+  transition: none !important;
+}
+
+.k-reduced-motion .k-btn:active,
+.k-reduced-motion .k-btn:hover,
+.k-reduced-motion .k-game-tile:active,
+.k-reduced-motion .k-game-tile:hover,
+.k-reduced-motion .k-pad-action:active {
+  transform: none !important;
+}

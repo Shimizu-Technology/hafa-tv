@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M128 52 C116 38 100 34 88 42 C100 50 108 60 114 68 Z" fill="#9FF3DC" stroke-width="8"/>
+    <path d="M128 52 C140 36 158 32 170 42 C158 50 148 60 142 68 Z" fill="#9FF3DC" stroke-width="8"/>
+    <ellipse cx="128" cy="148" rx="78" ry="82" fill="#FFD13B"/>
+    <path d="M68 182 C88 214 134 226 172 210 C190 202 200 184 204 162 C180 186 150 196 120 194 C96 192 80 188 68 182 Z" fill="#F2A91D" stroke="none"/>
+    <path d="M78 102 C90 80 116 74 138 78" fill="none" stroke="#FFFFFF" stroke-width="11"/>
+    <ellipse cx="128" cy="148" rx="78" ry="82" fill="none"/>
+    <circle cx="104" cy="120" r="12" fill="#B57406" stroke-width="6"/>
+    <circle cx="140" cy="116" r="11" fill="#B57406" stroke-width="6"/>
+    <circle cx="122" cy="146" r="11" fill="#B57406" stroke-width="6"/>
+    <path d="M36 42 L44 62 L64 70 L44 78 L36 98 L28 78 L8 70 L28 62 Z" fill="#FFFFFF" stroke-width="6"/>
+    <path d="M216 34 L222 50 L238 56 L222 62 L216 78 L210 62 L194 56 L210 50 Z" fill="#FFFFFF" stroke-width="6"/>
+    <path d="M222 182 L226 194 L238 198 L226 202 L222 214 L218 202 L206 198 L218 194 Z" fill="#FFF6E5" stroke-width="5"/>
+  </g>
+</svg>
