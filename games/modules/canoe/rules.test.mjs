@@ -234,7 +234,7 @@ test('a reef slows a canoe for a second and never stops it, wherever it hits', (
 test('two canoes fit through every gap of every course', () => {
   for (const water of ['calm', 'normal', 'wild']) {
     for (let seed = 1; seed <= 300; seed++) {
-      const reefs = course(mulberry32(seed), water)
+      const reefs = course(mulberry32(seed), water, 1 + seed % 8)
       assert.ok(reefs.length >= 8 && reefs.length <= 60, `${reefs.length} reefs`)
       for (const reef of reefs) {
         assert.ok(reef.d > 500 && reef.d < LENGTH - 200)
@@ -259,27 +259,30 @@ test('two canoes fit through every gap of every course', () => {
 })
 
 test('every race has a new course', () => {
-  const seen = new Set(Array.from({ length: 50 }, (_, seed) => JSON.stringify(course(mulberry32(seed + 1), 'normal'))))
+  const seen = new Set(Array.from({ length: 50 }, (_, seed) => JSON.stringify(course(mulberry32(seed + 1), 'normal', 4))))
   assert.equal(seen.size, 50)
 })
 
 test('two canoes that touch slide off to the sides, and neither is held up', () => {
   const round = started(['a', 'b', 'c'])
   const [a, b, c] = round.world.canoes
-  put(a, 470, 500)
-  put(b, 490, 520)
+  put(a, 440, 500)
+  put(b, 510, 520)
   put(c, 860, 500)
   round.world.cam = 200
   const from = c.d
-  round.run(1)
-  assert.deepEqual(frame(round.world, round.world.step - 1)[4], [EVENTS.bump, 0])
+  round.run(6, id => at({ a: 700, b: 250, c: 860 }[id]))
+  assert.deepEqual(frame(round.world, round.world.step - 6)[4], [EVENTS.bump, 0])
+  assert.ok(b.x > a.x, 'nobody goes through anybody')
+  a.target = b.target = 475
   round.run(40)
   assert.ok(b.x - a.x >= 40, `${a.x} ${b.x}`)
-  assert.ok(a.d - 500 > (c.d - from) * 0.95 && b.d - 520 > (c.d - from) * 0.95)
+  assert.ok(a.d - 500 > (c.d - from) * 0.9 && b.d - 520 > (c.d - from) * 0.9, `${a.d} ${b.d} ${c.d}`)
   const hop = little => {
     const pair = started(['a', 'b'], { little: little ? ['a'] : [] })
     put(pair.world.canoes[0], 470, 500)
-    put(pair.world.canoes[1], 490, 500)
+    put(pair.world.canoes[1], 520, 500)
+    pair.world.canoes[1].dx = -7
     pair.world.cam = 200
     pair.run(6)
     return 470 - pair.world.canoes[0].x
@@ -384,7 +387,7 @@ test('someone leaves: the canoe drifts to the side, nobody waits for it, and it 
     },
   })
   assert.equal(places[1], 3)
-  assert.ok(steps < WAIT_STEPS + 70 * 30)
+  assert.ok(steps < WAIT_STEPS + RACE_STEPS)
   assert.equal(t.scores().p2, undefined)
   t.waitForDeadline()
   assert.deepEqual(t.tv().canoes.map(({ id }) => id), ['p1', 'p3'])

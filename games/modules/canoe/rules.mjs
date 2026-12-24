@@ -168,7 +168,8 @@ const CLOSE_STEPS = 2
 const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one second.
 export const LENGTH = 6_900
 
-// Pixels a step, how many steps from wave to wave, how far a wave drifts, and how tight the reefs are.
+// Pixels a step, how many steps from wave to wave, how far a wave drifts, the narrowest way past a long reef, and how
+// often there's nothing for a while.
 const WATER = {
   calm: { speed: 4, waveEvery: 190, drift: 0, gap: 320, open: 0.3 },
   normal: { speed: 4.4, waveEvery: 135, drift: 0.6, gap: 250, open: 0.12 },
@@ -182,8 +183,11 @@ const SPEEDING = 0.09
 
 export const HALF_WIDTH = 20 // Of a canoe, against a reef.
 const HALF_LENGTH = 34
-const SIDE_BY_SIDE = 46 // Two canoes touch when they're closer than this,
-const NOSE_TO_TAIL = 74 // and this.
+const SIDE_BY_SIDE = 56 // Two canoes touch when they're closer than this,
+const NOSE_TO_TAIL = 88 // and this.
+const HARD = 4.5 // Closing in this fast is a bump. Slower than that they only lean on each other.
+const BUMP_STEPS = 40 // until the next one
+const PUSH = 0.7 // how far apart two in a line are moved, at most
 const KNOCK = 3.4
 const KNOCK_LITTLE = 1.2
 
@@ -231,7 +235,7 @@ const PIECES = {
     return [[fromLeft(at - gap / 2), fromRight(at + gap / 2)], 380]
   },
   zigzag(random, gap, side) {
-    const long = [fromLeft(MIDDLE + 60 + random() * 60), fromRight(MIDDLE - 60 - random() * 60)]
+    const long = [fromLeft(SHORE[1] - gap - 20 - random() * 80), fromRight(SHORE[0] + gap + 20 + random() * 80)]
     const [first, second] = side < 0 ? long : long.reverse()
     return [[first, [...second, 330]], 730]
   },
@@ -241,8 +245,9 @@ const fromLeft = to => [(SHORE[0] + to - 36) / 2, (to - 36 - SHORE[0]) / 2, 36]
 const fromRight = from => [(SHORE[1] + from + 36) / 2, (SHORE[1] - from - 36) / 2, 36]
 
 // A new course every time. All six pieces come before any comes back, and never the same one twice in a row.
-export function course(random, water) {
-  const { gap, open } = WATER[water]
+export function course(random, water, canoes) {
+  const { gap: least, open } = WATER[water]
+  const gap = least + Math.max(0, canoes - 4) * 28 // Eight need more room than two.
   const reefs = []
   let bag = []
   let last = null
@@ -280,7 +285,7 @@ export function world(state, { random }) {
     step: 0,
     stopAt: WAIT_STEPS + RACE_STEPS,
     water: state.water,
-    reefs: course(random, state.water),
+    reefs: course(random, state.water, state.canoes.length),
     canoes: state.canoes.map(({ id, little }, i) => ({
       id, little, ...places[i], dx: 0, v: 0, target: places[i].x, held: false,
       gone: false, wave: null, tow: false, wind: false, scraped: 0, bumped: 0, time: null, thinkAt: 0,
@@ -432,9 +437,11 @@ function reefs(world, canoe, i, on) {
   }
 }
 
-// Two canoes that touch slide off to the sides. Neither is ever held up.
+// Two canoes that touch slide off to the sides. Nose to tail the front one is pushed on a little and the other waits a
+// little, which keeps eight canoes in one gap apart. Neither is ever held up.
 function bump(world) {
   const { canoes } = world
+  const on = racing(world)
   for (let i = 0; i < canoes.length; i++) {
     for (let j = i + 1; j < canoes.length; j++) {
       const a = canoes[i]
@@ -446,15 +453,16 @@ function bump(world) {
       const across = b.x - a.x
       if (Math.abs(across) >= touch) continue
       const side = across > 0 || (across === 0 && (i + world.step) % 2 === 0) ? 1 : -1
-      const apart = Math.min(3, (touch - Math.abs(across)) / 2)
-      const fresh = racing(world) && a.bumped === 0 && b.bumped === 0
+      const apart = Math.min(4, (touch - Math.abs(across)) / 2)
+      const hard = on && a.bumped === 0 && b.bumped === 0 && (a.dx - b.dx) * side > HARD
       for (const [canoe, way] of [[a, -side], [b, side]]) {
         canoe.x = clamp(canoe.x + way * apart, LEAST_X, MOST_X)
-        if (!fresh) continue
+        if (on && canoe.time === null) canoe.d += way * side * along * PUSH
+        if (!hard) continue
         canoe.dx += way * (canoe.little ? KNOCK_LITTLE : KNOCK)
-        canoe.bumped = 24
+        canoe.bumped = BUMP_STEPS
       }
-      if (fresh) world.events.push([world.step, EVENTS.bump, i])
+      if (hard) world.events.push([world.step, EVENTS.bump, i])
     }
   }
 }
