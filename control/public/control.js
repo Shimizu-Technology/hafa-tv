@@ -90,6 +90,7 @@ function status() {
 
 function setStatus(line, error) {
   line.hidden = !error
+  line.classList.toggle('inline-error', true)
   line.textContent = error ? (problem[error.message] ?? problem['try-again']) : ''
 }
 
@@ -182,10 +183,18 @@ async function read(path, wanted) {
   return api(path)
 }
 
-const unanswered = new Set() // Lines that say a change got no answer.
+const unanswered = new Set()
+
+// This line says there's no connection. It changes by itself once that's no longer true.
+function untilBack(line) {
+  unanswered.add(line)
+}
 
 function connectionWorks() {
-  for (const line of unanswered) line.textContent = 'Hafa TV is back. Look at what’s shown here before you try again.'
+  for (const line of unanswered) {
+    line.textContent = 'Hafa TV is back. Try again.'
+    line.classList.toggle('inline-error', false)
+  }
   unanswered.clear()
 }
 
@@ -200,7 +209,7 @@ async function run(control, errorLine, action) {
       setStatus(errorLine, error)
       if (error.reason) {
         errorLine.textContent += ' This may not have gone through.'
-        unanswered.add(errorLine)
+        untilBack(errorLine)
       }
       if (!errorLine.isConnected) notify(errorLine.textContent) // Somebody closed the question meanwhile.
     }
@@ -2167,7 +2176,9 @@ const deviceSections = [
     return row(title, 'Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
-          await api('/api/invites/cancel', { id: item.id })
+          try { await api('/api/invites/cancel', { id: item.id }) } catch (error) {
+            if (error.message !== 'cancelled') throw error // Somebody else did it, or an earlier try did.
+          }
           if (inviteLink?.id === item.id) {
             setInviteLink(null)
             devicesView?.share.replaceChildren()
@@ -2319,7 +2330,7 @@ async function load(message) {
       } else if (location.pathname === '/tv') {
         tvView = tvScreen({
           main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-          viewer, openModal, closeModal, setDialogBusy,
+          viewer, openModal, closeModal, setDialogBusy, untilBack,
           onRoleChange(role) {
             viewer.role = role
             renderNav()
@@ -2343,7 +2354,8 @@ async function load(message) {
     if (message) notify(message)
   } catch (error) {
     if (generation !== screenGeneration) return
-    showEntry('Couldn’t load Hafa TV', node('p', problem[error.message] ?? problem['try-again']),
+    const words = problem[error.message] ?? problem['try-again']
+    showEntry('Couldn’t load Hafa TV', node('p', error.reason ? words + ' This page keeps trying.' : words),
       button('Try again', () => void load(), 'primary'))
     if (error.reason) loadWhenBack(generation)
   }

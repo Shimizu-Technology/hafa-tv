@@ -16,7 +16,7 @@ function albumValidName(raw) {
 }
 
 function albumErrorText(error, fallback) {
-  if (error?.status === undefined) return (error?.reason ? error.reason + ' ' : '') + ALBUM_UNCONFIRMED
+  if (error?.status === undefined) return ALBUM_UNCONFIRMED
   return {
     'invalid-album-name': 'Enter a name with 1 to 40 characters.',
     'album-name-taken': 'An album with that name already exists.',

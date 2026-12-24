@@ -575,7 +575,7 @@ function createButtonGuard({ main, onObserve } = {}) {
 
 export function tvScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, openModal, closeModal, onRoleChange, onAccessLost
+  viewer, openModal, closeModal, untilBack, onRoleChange, onAccessLost
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
   if (location.hash === TV_CONFIRM_HASH) {
@@ -1124,6 +1124,7 @@ export function tvScreen({
     if (!element) return
     element.hidden = !text
     if (element.textContent !== (text || '')) element.textContent = text || ''
+    if (text && (element === messageError || element === speedError)) element.classList.toggle('inline-error', true)
   }
 
   function setTextIfChanged(element, text) {
@@ -2148,6 +2149,7 @@ export function tvScreen({
       } else {
         if (error.status === undefined) view.lostPost = { raw, version }
         setInline(messageError, messageErrorText(error))
+        if (error.reason) untilBack(messageError)
       }
     } finally {
       view.busyMessage = false
@@ -2185,6 +2187,7 @@ export function tvScreen({
           : 'The message was already cleared.')
       } else {
         setInline(messageError, messageErrorText(error))
+        if (error.reason) untilBack(messageError)
       }
     } finally {
       view.busyMessage = false
@@ -2228,6 +2231,7 @@ export function tvScreen({
             : 'Someone else set the speed to ' + speedLabel(currentSpeed) + '. Tap Save speed to use ' + speedLabel(chosen) + ' instead.')
       } else {
         setInline(speedError, speedErrorText(error))
+        if (error.reason) untilBack(speedError)
       }
     } finally {
       view.busySpeed = false
