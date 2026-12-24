@@ -1073,6 +1073,16 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   assert.equal(await p1.evalJs(`document.getElementById('confirm-dialog').hidden`), true, 'Skip confirm closes when stage changes')
   const d2Ans = games.hub.getRoom().getState().game.turn.answerIndex
   await p1.tapChoice(d2Ans)
+  // Everyone has guessed but nothing is drawn yet: the turn waits for Phone 2's first line.
+  await waitFor(() => games.hub.getRoom().getState().game.turn.responses.p1.finished, 'the guess at a blank canvas')
+  assert.equal(games.hub.getRoom().getState().game.stage, 'draw-guess')
+  await p2.evalJs(`(() => {
+    const c = document.querySelector('.draw-canvas')
+    const r = c.getBoundingClientRect()
+    for (const [type, x] of [['pointerdown', 0.3], ['pointermove', 0.7], ['pointerup', 0.7]]) {
+      c.dispatchEvent(new PointerEvent(type, { pointerId: 3, clientX: r.left + x * r.width, clientY: r.top + 0.5 * r.height, bubbles: true }))
+    }
+  })()`)
   await tv.waitScreen('draw-reveal')
   fastForwardAlive(6050)
   await tv.waitScreen('results')
