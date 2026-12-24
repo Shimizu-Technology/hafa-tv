@@ -584,6 +584,33 @@ test('currentYearOf reads local time zone, not UTC', () => {
   assert.equal(currentYearOf(localNewYear), 2027)
 })
 
+test('evening memory (used) avoids repeating photos in the next game and finished() supports early ends', async () => {
+  const seats = [
+    { id: 'p1', connected: true, away: false, little: false, crown: true },
+    { id: 'p2', connected: true, away: false, little: false, crown: false },
+  ]
+  const now = new Date(2026, 6, 1).getTime()
+  const g1 = startRule({ seats, options: { photos: 'six' }, photos: SAMPLE_PHOTOS, used: [], now, random: mulberry32(21) }).state
+  const firstIds = g1.deck.map(p => p.id)
+  const g2 = startRule({ seats, options: { photos: 'six' }, photos: SAMPLE_PHOTOS, used: firstIds, now, random: mulberry32(22) }).state
+  const secondIds = g2.deck.map(p => p.id)
+  // Sample pool has 12 photos: second 6-photo game should draw all 6 unseen photos!
+  assert.equal(secondIds.some(id => firstIds.includes(id)), false, `Second game repeated evening photos: ${secondIds}`)
+
+  // Early end (e.g. everyone away for 30 s) calls finished(state, { seats, early: true }) and gets a moment
+  const t = await startYear({ players: 1, seed: 30, options: { photos: 'four' } })
+  t.waitForDeadline() // ready -> photo 1
+  t.act('p1', 'guess', { year: t.state().deck[0].year })
+  assert.equal(t.tv().step, 'show')
+  t.waitForDeadline() // show -> photo 2
+  t.lock('p1')
+  t.wait(11_000) // away
+  t.wait(31_000) // SHORT_OF_PLAYERS_MS (30 s) -> early end to results
+  assert.equal(t.view().stage, 'results')
+  assert.equal(t.view().endReason, 'too-few-players')
+  assert.ok(t.view().moment && t.view().moment.text.length > 0 && [...t.view().moment.text].length <= MAX_NOTE_LETTERS)
+})
+
 // ---- Core game flow, secrets, wheel range, removals, and size bounds
 
 test('full game: ready -> guess -> show -> results with 4, 6, and 10 photos settings', async () => {
@@ -870,16 +897,36 @@ test('TV panel: scales positions without clamping collisions, drops crowded edge
     points: { p1: 5, p2: 5, p3: 5, p4: 3, p5: 4, p6: 4, p7: 4, p8: 4 },
   })
 
+  // Clustered guesses (4 on 2025, 4 on 2026): zooms axis cleanly and groups equal guesses into 2 pins
   const tickLabels = root.findAll('year-axis-label').map(el => el.textContent)
-  assert.equal(tickLabels.includes('1995'), true)
-  assert.equal(tickLabels.includes('2026'), true)
-  assert.equal(tickLabels.includes('2025'), false, `Edge tick 2025 should be dropped near 2026: ${tickLabels}`)
+  assert.ok(Number(tickLabels[0]) >= 1995 && Number(tickLabels[0]) <= 2020, `Zoomed axis start expected <= 2020: ${tickLabels}`)
+  assert.equal(tickLabels.at(-1), '2026')
 
   const pins = root.findAll('year-pin')
   assert.equal(pins.length, 2, '8 guesses on 2 years should group into 2 pin cards')
   assert.notEqual(pins[0].style.left, pins[1].style.left, '2025 and 2026 pins must sit at distinct scaled positions')
   assert.equal(pins[0].findAll('year-pin-avatar').length, 4)
   assert.equal(pins[1].findAll('year-pin-avatar').length, 4)
+  // Mixed points on grouped pin (5 and 3) omits slash-list so Little is never revealed on TV
+  assert.equal(pins[0].findAll('year-pin-pts').length, 0)
+  // 4+ closest winners use crisp count summary instead of wrapping 4 names
+  assert.equal(root.findAll('year-show-winner')[0].textContent, '4 players nailed it!')
+
+  // Wide spread (1995..2026): edge tick 2025 is too close to 2026 and must be dropped
+  panel.update({
+    stageNumber: 4, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
+    photoId: 'ph-a7k2', photoStep: 4, minYear: 1995, span: 31, year: 2025, caption: 'Wide Spread',
+    skipped: false, solo: false, players,
+    guesses: [
+      { id: 'p1', year: 1995, diff: 30, points: 0, closest: false },
+      { id: 'p2', year: 2025, diff: 0, points: 5, closest: true },
+    ],
+    points: { p2: 5 },
+  })
+  const wideTicks = root.findAll('year-axis-label').map(el => el.textContent)
+  assert.equal(wideTicks[0], '1995')
+  assert.equal(wideTicks.at(-1), '2026')
+  assert.equal(wideTicks.includes('2025'), false, `Edge tick 2025 should be dropped near 2026 on wide axis: ${wideTicks}`)
   panel.unmount()
 })
 

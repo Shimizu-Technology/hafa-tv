@@ -108,6 +108,8 @@ function drawGuess(view) {
 
   const sendGuess = ctx.act('guess')
   const wrap = ctx.el('div', 'year-guess')
+  const dialGroup = ctx.el('div', 'year-dial-group')
+  dialGroup.append(ctx.el('p', 'year-kicker', band ? 'Look at the TV · Pick a 5-year band' : 'Look at the TV · Dial the year'))
 
   const hero = ctx.el('div', 'year-hero')
   const minus = ctx.el('button', 'year-step-btn', '−')
@@ -118,17 +120,16 @@ function drawGuess(view) {
   const readout = ctx.el('div', band ? 'year-readout is-band' : 'year-readout', formatChoice(initial, maxYear, band))
   readout.setAttribute('aria-live', 'polite')
   readoutWrap.append(readout)
-  if (band) readoutWrap.append(ctx.el('span', 'year-band-hint', '5-year band'))
 
   const plus = ctx.el('button', 'year-step-btn', '+')
   plus.type = 'button'
   plus.setAttribute('aria-label', band ? 'Later 5-year band' : 'Later year')
 
   hero.append(minus, readoutWrap, plus)
-  wrap.append(hero)
+  dialGroup.append(hero)
 
   // Scroll-snap tactile wheel
-  const wheelShell = ctx.el('div', 'year-wheel-shell')
+  const wheelShell = ctx.el('div', band ? 'year-wheel-shell is-band' : 'year-wheel-shell')
   const lens = ctx.el('div', 'year-wheel-lens')
   lens.setAttribute('aria-hidden', 'true')
   const wheel = ctx.el('div', 'year-wheel')
@@ -148,7 +149,7 @@ function drawGuess(view) {
     ticks.set(y, btn)
   }
   wheelShell.append(lens, wheel)
-  wrap.append(wheelShell)
+  dialGroup.append(wheelShell)
 
   // Accessible quick-scrub range input (synced 2-way with wheel and +/-)
   const rangeWrap = ctx.el('div', 'year-range-wrap')
@@ -162,17 +163,20 @@ function drawGuess(view) {
   const bounds = ctx.el('div', 'year-range-bounds')
   bounds.append(ctx.el('span', 'year-bound', String(minYear)), ctx.el('span', 'year-bound', String(maxYear)))
   rangeWrap.append(range, bounds)
-  wrap.append(rangeWrap)
+  dialGroup.append(rangeWrap)
+  wrap.append(dialGroup)
 
-  // Primary lock-in button
+  // Footer with primary lock-in button and reserved status slot
+  const footer = ctx.el('div', 'year-footer')
   const lockBtn = ctx.el('button', 'btn btn-primary year-lock-btn', `Lock in ${formatChoice(initial, maxYear, band)}`)
   lockBtn.type = 'button'
-  wrap.append(lockBtn)
+  footer.append(lockBtn)
 
   // Reserved status slot so feedback never shifts layout
   const status = ctx.el('p', 'year-status', 'Look at the TV, then lock in your year.')
   status.setAttribute('role', 'status')
-  wrap.append(status)
+  footer.append(status)
+  wrap.append(footer)
 
   let selected = initial
   let touched = false

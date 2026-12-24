@@ -115,6 +115,14 @@
 
     var track = ctx.el('div', 'year-demo-track')
     track.appendChild(ctx.el('div', 'year-demo-line'))
+    var demoYears = ['1995', '2005', '2015', '2025']
+    for (var d = 0; d < demoYears.length; d++) {
+      var dt = ctx.el('div', 'year-demo-tick')
+      dt.style.left = String(8 + d * 28) + '%'
+      dt.appendChild(ctx.el('span', 'year-demo-mark'))
+      dt.appendChild(ctx.el('span', 'year-demo-yr', demoYears[d]))
+      track.appendChild(dt)
+    }
     var marker = ctx.el('div', 'year-demo-marker')
     marker.appendChild(ctx.art('pin.svg', ''))
     track.appendChild(marker)
@@ -199,16 +207,42 @@
     return groups
   }
 
+  // Frames the reveal timeline around the guesses and true year so clustered guesses spread out cleanly.
+  function axisBounds(view) {
+    var fullMin = view.minYear
+    var fullMax = view.minYear + view.span
+    var guesses = view.guesses || []
+    if (guesses.length === 0) return { minYear: fullMin, maxYear: fullMax, span: Math.max(1, fullMax - fullMin) }
+    var lo = view.year
+    var hi = view.year
+    for (var i = 0; i < guesses.length; i++) {
+      if (guesses[i].year < lo) lo = guesses[i].year
+      if (guesses[i].year > hi) hi = guesses[i].year
+    }
+    var pad = Math.max(3, Math.ceil((hi - lo) * 0.25))
+    var start = Math.max(fullMin, Math.floor((lo - pad) / 5) * 5)
+    var end = Math.min(fullMax, Math.ceil((hi + pad) / 5) * 5)
+    if (end - start < 10) {
+      var need = 10 - (end - start)
+      var leftAdd = Math.floor(need / 2)
+      start = Math.max(fullMin, start - leftAdd)
+      end = Math.min(fullMax, start + 10)
+      if (end - start < 10) start = Math.max(fullMin, end - 10)
+    }
+    return { minYear: start, maxYear: end, span: Math.max(1, end - start) }
+  }
+
   function buildTimeline(view) {
-    var minYear = view.minYear
-    var maxYear = view.minYear + view.span
-    var span = view.span
+    var bounds = axisBounds(view)
+    var minYear = bounds.minYear
+    var maxYear = bounds.maxYear
+    var span = bounds.span
     var wrap = ctx.el('div', 'year-timeline')
     var axis = ctx.el('div', 'year-axis')
     wrap.appendChild(axis)
 
     // Tick labels along the axis; drop interior ticks too close to either end so labels never overlap
-    var tickStep = span > 45 ? 10 : 5
+    var tickStep = span > 45 ? 10 : (span <= 15 ? 5 : 5)
     var firstTick = Math.ceil(minYear / tickStep) * tickStep
     var tickYears = [minYear]
     for (var y = firstTick; y <= maxYear; y += tickStep) {
@@ -232,7 +266,7 @@
     // Group equal guesses and place across up to 6 non-overlapping tiers (3 above, 3 below)
     var groups = groupGuessesByYear(view.guesses, view.players)
     var compact = groups.length >= 6
-    var minGap = compact ? 9 : 11
+    var minGap = compact ? 11 : 13
     var tierLastPct = [-99, -99, -99, -99, -99, -99]
     var markerEls = []
 
@@ -282,14 +316,8 @@
 
       var meta = ctx.el('div', 'year-pin-meta')
       meta.appendChild(ctx.el('span', 'year-pin-yr', String(grp.year)))
-      if (samePts) {
-        if (primary.points > 0) meta.appendChild(ctx.el('span', 'year-pin-pts', '+' + String(primary.points)))
-      } else {
-        var ptsList = []
-        for (var p = 0; p < grp.items.length; p++) {
-          ptsList.push('+' + String(grp.items[p].points))
-        }
-        meta.appendChild(ctx.el('span', 'year-pin-pts', ptsList.join('/')))
+      if (samePts && primary.points > 0) {
+        meta.appendChild(ctx.el('span', 'year-pin-pts', '+' + String(primary.points)))
       }
       card.appendChild(meta)
 
@@ -299,7 +327,7 @@
       markerEls.push({ el: pin, closest: grp.closest })
     }
 
-    // True year pin that slides along the axis to the exact year
+    // True year marker: golden flag anchored cleanly at top edge + full vertical beam through the axis
     var truePct = percentFor(view.year, minYear, span)
     var target = ctx.el('div', 'year-true-pin')
     target.style.left = String(truePct) + '%'
@@ -312,6 +340,7 @@
     flag.appendChild(ctx.el('span', 'year-true-year', String(view.year)))
     target.appendChild(flag)
     target.appendChild(ctx.el('div', 'year-true-line'))
+    target.appendChild(ctx.el('div', 'year-true-dot'))
     wrap.appendChild(target)
 
     return { wrap: wrap, target: target, markerEls: markerEls }
@@ -336,7 +365,9 @@
       }
     }
     if (names.length === 0) return ''
-    return names.join(' & ') + (bestDiff === 0 ? ' nailed it!' : ' came closest!')
+    var ending = bestDiff === 0 ? ' nailed it!' : ' came closest!'
+    if (names.length >= 3) return String(names.length) + ' players' + ending
+    return names.join(' & ') + ending
   }
 
   function drawShow(view) {

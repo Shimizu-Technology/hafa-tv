@@ -182,7 +182,8 @@ export function scoreGuesses(guesses, trueYear, { solo = false, little = [] } = 
 }
 
 // Takes ONLY `photos` (array of { id, kind, name, year|null }). Never falls back to sample pictures.
-export function start({ seats, options, photos, now, random }) {
+// Prefers photos not seen earlier this evening (`used`), falling back to the oldest used ones only if needed.
+export function start({ seats, options, photos, used = [], now, random }) {
   const targetCount = PHOTO_COUNTS[options?.photos] ?? PHOTO_COUNTS.six
   const checked = checkPhotos(photos, now)
   const seated = seats.map(seat => seat.id)
@@ -214,7 +215,39 @@ export function start({ seats, options, photos, now, random }) {
   const usable = usablePhotos(photos, now)
   const currentYear = currentYearOf(now)
   const { minYear, maxYear } = computeWheelRange(oldestOf(usable), currentYear, random)
-  const { deck, reserve } = drawDeck(usable, targetCount, random)
+  const usedList = Array.isArray(used) ? used : []
+  const usedSet = new Set(usedList)
+  const freshPool = usable.filter(photo => !usedSet.has(photo.id))
+  const staleByAge = usedList.map(id => usable.find(photo => photo.id === id)).filter(Boolean)
+  let deck, reserve
+  if (freshPool.length >= targetCount && spreadOf(freshPool) >= MIN_SPREAD_YEARS) {
+    const drawn = drawDeck(freshPool, targetCount, random)
+    deck = drawn.deck
+    reserve = [...drawn.reserve, ...staleByAge]
+  } else if (freshPool.length > 0) {
+    const drawnFresh = drawDeck(freshPool, Math.min(targetCount, freshPool.length), random)
+    const needMore = Math.min(targetCount, usable.length) - drawnFresh.deck.length
+    const existingYears = new Set(drawnFresh.deck.map(p => p.year))
+    const drawnStale = needMore > 0
+      ? drawDeck(staleByAge, needMore, random, existingYears)
+      : { deck: [], reserve: staleByAge }
+    deck = shuffle([...drawnFresh.deck, ...drawnStale.deck], random)
+    reserve = [...drawnFresh.reserve, ...drawnStale.reserve]
+    if (deck.length >= 2 && spreadOf(deck) < MIN_SPREAD_YEARS && reserve.length > 0) {
+      const baseYear = deck[0].year
+      const idx = reserve.findIndex(photo => Math.abs(photo.year - baseYear) >= MIN_SPREAD_YEARS)
+      if (idx !== -1) {
+        const swapped = deck[deck.length - 1]
+        deck[deck.length - 1] = reserve[idx]
+        reserve[idx] = swapped
+        deck = shuffle(deck, random)
+      }
+    }
+  } else {
+    const drawn = drawDeck(usable, targetCount, random)
+    deck = drawn.deck
+    reserve = drawn.reserve
+  }
   const present = whoPlays(seats)
   return {
     state: {
@@ -252,6 +285,7 @@ function startRound(state, seats, now) {
   // If everyone is briefly away when a round starts (e.g., solo player locked during reveal),
   // include all seated players so returning doesn't lock them out for 25 s.
   const players = present.length > 0 ? present : seats.map(seat => seat.id)
+  const used = [...current.id].length <= 40 ? [current.id] : undefined
   return {
     state: {
       ...state,
@@ -267,6 +301,7 @@ function startRound(state, seats, now) {
       dueAt: now + GUESS_MS,
     },
     window: true,
+    ...(used ? { used } : {}),
   }
 }
 
@@ -593,9 +628,11 @@ export function phone(state, { player }) {
   return { pill: pillOf(state), step: 'over', minYear: state.minYear, span, band }
 }
 
-function buildMoment(state) {
+function buildMoment(state, seats) {
   if (state.noPhotos) return { text: 'Needs photos from different years' }
-  const active = state.seated.length > 0 ? state.seated : Object.keys(state.scores)
+  const active = Array.isArray(seats) && seats.length > 0
+    ? seats.map(seat => seat.id)
+    : (state.seated.length > 0 ? state.seated : Object.keys(state.scores))
   if (active.length === 0) return { text: 'A quick flip through the album!' }
   const bestScore = Math.max(...active.map(id => state.scores[id] ?? 0))
   if (bestScore === 0) return { text: 'A quick flip through the album!' }
@@ -619,7 +656,7 @@ function buildMoment(state) {
   return { text: 'Closest eye on the timeline!' }
 }
 
-export function finished(state) {
-  if (state.step !== 'over') return null
-  return { moment: buildMoment(state) }
+export function finished(state, { seats, early = false } = {}) {
+  if (state.step !== 'over' && !early) return null
+  return { moment: buildMoment(state, seats) }
 }

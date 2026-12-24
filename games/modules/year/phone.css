@@ -52,9 +52,32 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: center;
+  gap: 16px;
   padding: 6px 0 4px;
+}
+
+.game-year .year-dial-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: auto 0;
+}
+
+.game-year .year-kicker {
+  margin: 0;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--accent);
+}
+
+.game-year .year-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
 }
 
 .game-year .year-hero {
@@ -130,6 +153,27 @@
   min-height: 82px;
 }
 
+.game-year .year-wheel-shell::before,
+.game-year .year-wheel-shell::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.game-year .year-wheel-shell::before {
+  left: 0;
+  background: linear-gradient(to right, #11293b 15%, rgba(17, 41, 59, 0));
+}
+
+.game-year .year-wheel-shell::after {
+  right: 0;
+  background: linear-gradient(to left, #11293b 15%, rgba(17, 41, 59, 0));
+}
+
 .game-year .year-wheel-lens {
   position: absolute;
   top: 6px;
@@ -144,6 +188,10 @@
   z-index: 2;
 }
 
+.game-year .year-wheel-shell.is-band .year-wheel-lens {
+  width: 118px;
+}
+
 .game-year .year-wheel {
   display: flex;
   align-items: center;
@@ -152,6 +200,10 @@
   scrollbar-width: none;
   padding: 10px calc(50% - 39px);
   -webkit-overflow-scrolling: touch;
+}
+
+.game-year .year-wheel-shell.is-band .year-wheel {
+  padding: 10px calc(50% - 59px);
 }
 
 .game-year .year-wheel::-webkit-scrollbar {
@@ -170,6 +222,10 @@
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   transition: color 140ms ease, transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-year .year-wheel-shell.is-band .year-tick {
+  flex: 0 0 118px;
 }
 
 .game-year .year-tick-mark {
@@ -234,7 +290,22 @@
 }
 
 .game-year .year-lock-btn.is-urgent {
-  box-shadow: 0 0 0 3px var(--gold);
+  box-shadow: 0 0 0 3px var(--gold), 0 0 18px rgba(255, 209, 59, 0.38);
+}
+
+@media (max-width: 350px) {
+  .game-year .year-readout {
+    font-size: 42px;
+  }
+  .game-year .year-readout.is-band {
+    font-size: 24px;
+  }
+  .game-year .year-step-btn {
+    width: 50px;
+    height: 50px;
+    flex: 0 0 50px;
+    font-size: 28px;
+  }
 }
 
 .game-year .year-guess.is-locked .year-wheel-shell,
