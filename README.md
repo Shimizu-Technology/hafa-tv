@@ -28,7 +28,7 @@ The test uses the household installation’s own [Jellyfin Web](https://github.c
 
 Every launcher page shares `home.html` and `home.cjs`. The screen shows the Guam time and date, a Chamorro greeting for the hour (Buenas dias, Buenas tatdes or Buenas noches) and one row of seven favorites. The focused icon grows inside a white ring. Left and Right wrap at both ends. Up and Down leave focus in place. Only `transform` and `opacity` animate, and Reduce Motion turns both off. The page fetches no fonts, scripts or images from the internet.
 
-After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything. The next one works as usual. The icons stay whenever there is no photo, while a choice is under way and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
+After ten seconds without a key, and only while a photo is showing, the icons, the large clock, the shading and the Hafa TV mark fade off the photo. A small clock with the date stays in the bottom left corner, and so does a home screen message. The first key only brings everything back. It neither moves nor opens anything, also while it is held down. The next press works as usual. The icons stay whenever there is no photo, while a choice is under way and after the session ends. A waking arrow counts as input for the session as before, and a waking OK sends nothing.
 
 Household photos can fill the background. Add them on the Mac:
 

@@ -3036,6 +3036,14 @@ test('Space, Tab or a click made from the waking key never choose or move', asyn
     b.buttons[0].onclick()
     await b.until(() => b.events.at(-1) === 'Jellyfin')
   }
+  // A quick second press counts, also when the first made no click at all.
+  const b = await withPhoto({}, 10000)
+  for (let i = 0; i < 2; i++) {
+    b.emit('keydown', { key: 'Select', keyCode: 41 })
+    b.emit('keyup', { key: 'Select', keyCode: 41 })
+  }
+  b.buttons[0].onclick()
+  await b.until(() => b.events.at(-1) === 'Jellyfin')
 })
 
 test('a waking key held down stays one key, also on a remote that never marks repeats or sends no keyup', async () => {
