@@ -5989,6 +5989,27 @@ test('rework 1 (#16): choosing photos for an album has the count, Cancel and Add
   assert.match(pageStyle('base'), /--safe: env\(safe-area-inset-bottom[^]*--tabs: calc\([^;]*var\(--safe\)\);\s*--dock: var\(--tabs\)/, 'above the tabs, which are clear of the home bar')
 })
 
+test('new photos can be sent straight into the open album, from its top, its "…" and when it’s empty', async () => {
+  const [a1, a2] = [albumId(1), albumId(2)]
+  const f = albumsHarness({ albums: [{ id: a1, name: 'Beach' }, { id: a2, name: 'Empty' }], photos: [albumPhoto(1, 'shown', { albums: [a1] })] })
+  const { screen } = f
+  await settled()
+  screen.buttonByKey('open:' + a1).fire('click')
+  assert.equal(screen.buttonByKey('album-send-new').hidden, false)
+  screen.buttonByKey('album-more').fire('click')
+  inSheet(screen, 'album-send-here').fire('click')
+  await settled()
+  assert.equal(screen.dialog.open, false, 'the sheet is out of the way of choosing files')
+  assert.equal(screen.location.pathname, '/albums')
+  assert.ok(uploadPickers(screen).length > 0, 'a file picker is there')
+  screen.buttonByKey('album-back').fire('click')
+  await settled()
+  screen.buttonByKey('open:' + a2).fire('click')
+  await settled()
+  assert.equal(screen.buttonByKey('album-send-new').hidden, true, 'once is enough')
+  assert.ok(screen.buttonByKey('album-empty-send'))
+})
+
 // --- Photo review rework 1 regression tests (items 1–10) ---
 
 test('review rework 1 (#1): tap never lands on a different photo, poll never swaps viewed photo, 700 ms post-load unsolicited guard, and 5 failed Skips return in one step', async () => {

@@ -127,10 +127,12 @@ export function albumsScreen({
   const more = rowButton('album-more', '', openMore, 'album-back')
   more.setAttribute('aria-haspopup', 'dialog')
   more.append(icon('more'))
-  const sendNew = rowButton('album-send-new', '', () => {
+  // New photos from this phone, straight into the open album.
+  function sendHere() {
     const { id, name } = findAlbum(at.album)
     addPhotos({ album: { id, name } })
-  }, 'album-pill')
+  }
+  const sendNew = rowButton('album-send-new', '', sendHere, 'album-pill album-send')
   sendNew.append(photoIcon('send'), node('span', 'Send new photos'))
   const headerActions = node('div', '', 'actions')
   headerActions.append(create, select, add, more, sendNew)
@@ -247,8 +249,9 @@ export function albumsScreen({
     back.hidden = !album
     create.hidden = Boolean(album)
     select.hidden = add.hidden = more.hidden = !album || picking
-    sendNew.hidden = !picking
+    sendNew.hidden = !album
     header.classList.toggle('album-open', Boolean(album))
+    header.classList.toggle('album-choosing', picking)
     if (picking) startPicking()
     messages.render()
   }
@@ -269,7 +272,7 @@ export function albumsScreen({
     }
     if (!album) return
     back.setAttribute('aria-label', at.picking ? 'Back to ' + album.name : 'Back to all albums')
-    more.setAttribute('aria-label', 'Rename or remove ' + album.name)
+    more.setAttribute('aria-label', 'More for ' + album.name)
   }
 
   // --- What the TV plays ---
@@ -552,12 +555,13 @@ export function albumsScreen({
     select.hidden = !photos.length
     select.classList.toggle('photo-away', grid.isChoosing())
     const empty = grid.isEmpty()
-    add.hidden = empty // The one in the middle of the page is enough.
+    add.hidden = sendNew.hidden = empty // The ones in the middle of the page are enough.
     if (nothing.hidden === empty || !nothing.childElementCount) {
       nothing.hidden = !empty
       if (empty) {
         const addSome = rowButton('album-empty-add', 'Add photos', openPicker, 'primary')
-        nothing.replaceChildren(emptyState('album', 'No photos in this album yet', 'Choose from the photos that are here, or send new ones.', addSome))
+        const sendSome = rowButton('album-empty-send', 'Send new photos', sendHere)
+        nothing.replaceChildren(emptyState('album', 'No photos in this album yet', 'Choose from the photos that are here, or send new ones.', addSome, sendSome))
       }
     }
     bar.render()
@@ -815,11 +819,17 @@ export function albumsScreen({
     const title = node('h2', album.name)
     title.id = 'dialog-title'
     title.tabIndex = -1
+    const send = listRow({ picture: photoIcon('send'), title: 'Send new photos', details: 'From this phone, straight into the album', onTap() {
+      closeModal(content)
+      sendHere()
+    }, arrow: false })
+    send.dataset.control = 'album-send-here'
     const rename = listRow({ picture: photoIcon('rename'), title: 'Rename', onTap: () => openRename(opener, album), arrow: false })
     rename.dataset.control = 'album-rename'
     const remove = listRow({ picture: photoIcon('delete'), title: 'Remove album', details: 'The photos stay', danger: true, onTap: () => openRemove(opener, album), arrow: false })
     remove.dataset.control = 'album-remove'
-    openModal(opener, box(title, listCard(rename, remove)), { focus: () => title.focus({ preventScroll: true }) })
+    const content = box(title, listCard(send, rename, remove))
+    openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
   }
 
   function openRename(opener, album) {

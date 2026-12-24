@@ -9,6 +9,8 @@ button.primary.album-pill { min-height: var(--touch); font-size: var(--body); }
 .album-open { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s2) var(--s3); }
 .album-open .actions { grid-area: 1 / 2; justify-content: flex-end; }
 .album-open h1 { grid-area: 2 / 1 / 3 / 3; }
+/* On a phone sending new ones into an open album is in its "…". */
+@media (max-width: 39.99em) { .album-open:not(.album-choosing) .album-send { display: none; } }
 .screen > .album-open { margin-bottom: var(--s1); }
 .screen:has(> .album-open) > .segments { display: none; }
 @media (min-width: 40em) {
