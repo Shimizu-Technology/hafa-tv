@@ -141,6 +141,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // With a published set, each key is bound to photosId (SHA-256 of the ordered photo list)
   // so speed or message changes do not blink photos, while the grant still records the full
   // manifest setId for now.json.
+  // With published.order the host picks each photo, so a round continues across keys and page
+  // loads. The number in the URL then only tells the page's requests apart.
   let grant = null, photoEpoch = 0, grantSeq = 0
   let lastMono = null, lastOffset = null, messageBlockedSetId = null
   const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
@@ -196,6 +198,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     }
   }
   function close() {
+    void published?.order?.flush()
     const current = grant
     if (current) {
       retireGrant(current, true)
@@ -256,9 +259,14 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
           if (writable()) deny()
           return
         }
-        const photoId = manifest.photos[index]
+        const order = published.order
+        // The page loads one photo ahead, so asking for another means the last one was on screen.
+        if (activeGrant.waiting) order?.shown(activeGrant.waiting)
+        activeGrant.waiting = null
+        const photoId = order ? order.next(manifest.photos) : manifest.photos[index]
         const data = await readPhoto(photoId)
         if (!data) {
+          order?.failed(photoId)
           if (writable()) deny()
           return
         }
@@ -274,6 +282,10 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
         // If a newer manifest replaces the file just after this check, the page's
         // 8-second lease (from heartbeat send time, before the switch) still covers it.
         activeGrant.setId = confirmed.setId
+        // The first photo appears at once. A later one waits in the page, and if the session ends
+        // before it shows, it stays in this round.
+        if (activeGrant.recent.length) activeGrant.waiting = photoId
+        else order?.shown(photoId)
         const recent = activeGrant.recent.filter(id => id !== photoId)
         recent.push(photoId)
         if (recent.length > 2) recent.shift()
