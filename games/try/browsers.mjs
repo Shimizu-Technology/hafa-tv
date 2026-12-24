@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { PHOTO_ADDRESS } from '../photo-names.mjs'
 
 const HOME_COPY = join(homedir(), '.cache/hafa-tv-try')
 const HELP = `Playwright isn't on this computer. It stays outside the repo:
@@ -158,11 +159,13 @@ export function whatAndWhere(error) {
   return `${String(error?.message ?? error).split('\n')[0]}${file ? ` (${file}:${line})` : ''}`
 }
 
-// An answer no page of ours should ever get. A 409 is part of playing: too late, already done, another tab.
+// An answer no page of ours should ever get. A 409 is part of playing: too late, already done, another tab. So is
+// a family photo that's not there: the round went on while the TV asked. party.mjs looks whether it stays away.
 export function isBadAnswer(method, status, url) {
   if (status >= 500) return true
   if (method === 'POST') return status === 400 || status === 404
-  return status >= 400 && !url.endsWith('/favicon.ico')
+  const { pathname } = new URL(url)
+  return status >= 400 && pathname !== '/favicon.ico' && !(status === 404 && PHOTO_ADDRESS.test(pathname))
 }
 
 // One screen: its own cookies, its own relay, its own size.

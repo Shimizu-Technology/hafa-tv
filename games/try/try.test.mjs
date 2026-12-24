@@ -567,6 +567,8 @@ test('points in the middle of a round, a button that is always refused and a mis
   const bad = (method, status, path = '/x.js') => isBadAnswer(method, status, `http://tv${path}`)
   assert.deepEqual([bad('GET', 404), bad('GET', 500), bad('POST', 500), bad('POST', 400), bad('POST', 404)], [true, true, true, true, true])
   assert.deepEqual([bad('GET', 200), bad('GET', 404, '/favicon.ico'), bad('POST', 409)], [false, false, false])
+  const photo = `/photos/${'0'.repeat(32)}`
+  assert.deepEqual([bad('GET', 404, photo), bad('GET', 500, photo), bad('GET', 404, '/photos/1')], [false, true, true])
   assert.equal(whatAndWhere({ message: 'x is not a function', stack: 'TypeError\n at y (https://tv/games/photo/phone.js?v=2:158:7)' }), 'x is not a function (phone.js:158)')
 })
 

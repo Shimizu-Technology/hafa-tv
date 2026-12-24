@@ -132,8 +132,15 @@ export async function openParty(options, closers, say = () => {}) {
   const room = await server.matchTv()
   // Every picture the TV was sent, which one it was, and what the round had come to by then.
   const sentPhotos = []
+  const lostPhotos = [] // The answers for a picture that stayed on the TV without coming.
   tv.page.on('response', async response => {
-    if (!PHOTO_ADDRESS.test(new URL(response.url()).pathname) || response.status() !== 200) return
+    if (!PHOTO_ADDRESS.test(new URL(response.url()).pathname)) return
+    if (response.status() !== 200) {
+      await pause(500)
+      const still = await tv.page.evaluate(src => [...document.images].some(image => image.src === src), response.url()).catch(() => false)
+      if (still) lostPhotos.push(response.status())
+      return
+    }
     const { photoId, photoStep } = room.view({ role: 'tv' }).panel ?? {}
     const picture = album?.which(await response.body().catch(() => Buffer.alloc(0)))
     if (picture) sentPhotos.push({ ...picture, early: picture.id === photoId && picture.step > photoStep })
@@ -201,6 +208,7 @@ export async function openParty(options, closers, say = () => {}) {
     const title = module?.manifest.title ?? TITLES[gameId]
 
     sentPhotos.length = 0
+    lostPhotos.length = 0
     const checks = []
     const check = (name, pass, detail = '') => {
       checks.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
@@ -509,7 +517,7 @@ export async function openParty(options, closers, say = () => {}) {
     if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
 
     if (module?.manifest.needs?.includes('photos')) {
-      check('the TV shows the photos', sentPhotos.length > 0, 'it was sent none')
+      check('the TV shows the photos', sentPhotos.length > 0 && lostPhotos.length === 0, sentPhotos.length > 0 ? `some never came: ${lostPhotos.join(', ')}` : 'it was sent none')
       const early = sentPhotos.filter(photo => photo.early)
       check('the TV gets no photo sharper than the round has come to', early.length === 0, early.map(({ id, step }) => `${id} at step ${step}`).join(', '))
     }

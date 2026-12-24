@@ -409,7 +409,6 @@ async function photoHidden({ check, isOn, room, tv, album, say }) {
   check('the game leaves the photo within 10 s', gone, 'it was still on')
   say(`  the photo was gone after ${((Date.now() - since) / 1_000).toFixed(1)} s`)
   const status = await tv.page.evaluate(url => fetch(url).then(({ status }) => status), address)
-  tv.bad.length = 0 // That one was asked for here.
   check('its picture is not there any more', status >= 400, `it answered ${status}`)
   check('its name is in no list any more', !JSON.stringify(room.getState().photos).includes(name), name)
   await pause(1_500)
