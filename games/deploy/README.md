@@ -178,7 +178,7 @@ To undo it, take the four lines out of the settings file and run `sudo "$control
 
 ## Family photos in the games
 
-Photo Reveal and Guess the Year play with photos that somebody chose for the games on the control page. Without the settings below they say "Needs photos", and the other games don't notice. Do this only when the family agrees to see its photos in the games, and when both installed services are versions that know these settings.
+Photo Reveal and Guess the Year play with photos that somebody chose for the games on the control page. Without the settings below they say "Needs photos", and the other games don't notice. Do this only when the family agrees to see its photos in the games, and when both services are installed from a release that has this section, or a later one. An older control server can already know the photo settings, but its Games page fails when a game says how many photos it still needs.
 
 What goes where:
 
