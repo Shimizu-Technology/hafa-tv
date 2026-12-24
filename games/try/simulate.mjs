@@ -21,7 +21,7 @@ import { createRoom, shownScore } from '../room.mjs'
 import { shuffle } from '../packs.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
 import { CAST, anyAction, loadBot, makePerson, stepOf } from './bots.mjs'
-import { withPhotos } from './photos.mjs'
+import { samplePhotos } from './photos.mjs'
 import { findSecret, keyOf, mayKnow, readView } from './secrets.mjs'
 
 const LONGEST_MS = 60 * 60_000
@@ -34,14 +34,14 @@ const KINDS = ['same', 'mixed', 'same', 'trouble', 'mixed', 'same', 'idle', 'mix
 export const kindOf = seed => KINDS[seed % KINDS.length]
 
 export async function loadGame(id) {
-  const { dirs, close } = await withPhotos([MODULES_DIR, SAMPLES_DIR])
+  const dirs = [MODULES_DIR, SAMPLES_DIR]
   const { modules, rejected } = await loadModules(dirs)
-  close()
   const module = modules.find(({ manifest }) => manifest.id === id) ?? null
   const why = rejected.find(other => other.id === id)?.reason
   if (!module && !['match', 'draw'].includes(id)) throw new Error(why ? `${id} doesn't load: ${why}` : `There is no game "${id}"`)
   const game = createGames({ modules: module ? [module] : [], packs: new Map(packs.map(pack => [pack.id, pack])) }).get(id)
-  return { id, module, min: game.min, bot: await loadBot(id) }
+  const photos = module?.manifest.needs?.includes('photos') ? (await samplePhotos(dirs)).list : []
+  return { id, module, min: game.min, bot: await loadBot(id), photos }
 }
 
 // The game's rules, with a note of every point they hand out.
@@ -59,7 +59,7 @@ function withNotes(module, given) {
 }
 
 // One game. Returns { problems, ms, winners, kind, seats } and never throws for a game that breaks.
-export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
+export function simulateOne({ id, module, bot, photos = [] }, { players, seed, set = {} }) {
   const kind = kindOf(seed)
   const random = mulberry32(seed * 104_729 + players)
   const chance = share => random() < share
@@ -171,8 +171,16 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     return result
   }
 
+  let chosen = photos
   function trouble() {
     const all = state().players
+    // Somebody takes a photo out of the games, now and then the one that's on.
+    if (chosen.length > 0 && chance(0.15)) {
+      const shown = chance(0.5) && room.view({ role: 'tv' }, now).panel?.photoId
+      const gone = shown || chosen[Math.floor(random() * chosen.length)].id
+      chosen = chosen.filter(photo => photo.id !== gone)
+      return step({ type: 'photos', photos: chosen })
+    }
     const { tokenHash, connected } = all[Math.floor(random() * all.length)]
     if (chance(0.5)) return step({ type: connected ? 'disconnect' : 'connect', tokenHash })
     if (chance(0.3) && all.length > 1) return step({ type: 'leave', tokenHash })
@@ -302,7 +310,7 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
   const seats = []
   try {
     room = createRoom({
-      now, random, packs, avatars,
+      now, random, packs, avatars, photos,
       modules: module ? [withNotes(module, given)] : [],
       settings: { chosen: id, options: { [id]: set } },
     })

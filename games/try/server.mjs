@@ -6,6 +6,7 @@
 //   server.phoneUrl, server.tvUrl, server.guestPort, server.screenPort, server.room(), server.hub
 //   await server.openTv(), await server.matchTv()    what the TV service does before and after the TV signs in
 //   server.daemon                                    what the game server told the TV service
+//   photosDir                                        a folder with made-up photos (photos.mjs), for the games that need some
 //   server.control('/start', {...})                  the control page's private socket
 //   server.reports                                   what the server had to say (a rule that threw, a dropped stream)
 //   await server.close()
@@ -99,7 +100,7 @@ async function startDaemon(dir) {
   }
 }
 
-export async function startServer({ moduleDirs, random, onChange = () => {} } = {}) {
+export async function startServer({ moduleDirs, random, photosDir, onChange = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hafa-try-'))
   const reports = []
   let daemon = null
@@ -126,6 +127,7 @@ export async function startServer({ moduleDirs, random, onChange = () => {} } = 
       tlsGid: process.getegid(),
       socketPath: daemon.path,
       controlDir,
+      ...(photosDir ? { photosDir, photosUid: process.geteuid(), photosGid: process.getegid() } : {}),
       guestPort: 0,
       screenPort: 0,
     }, {

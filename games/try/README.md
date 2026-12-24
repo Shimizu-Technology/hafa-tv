@@ -14,7 +14,7 @@ Every other phone is in light mode and the rest in dark, so a picture of all scr
 
 What the room says around a game (the list of games, who is playing) gives away neither a field nor a single word. One word of a longer secret isn't a failure either, because the question may have it too: those are listed as `piecesSent`.
 
-A game that needs family photos gets made-up ones instead: the names in `sample-photos.test.mjs` or `data/sample.json` in its folder, and real JPEG files for the TV at 12, 24, 48, 96 and 1280 pixels. Some are wide, some tall, square and very wide. The TV fails when it asks for a sharper one than the round has come to.
+A game that needs family photos gets made-up ones: the names in `sample-photos.test.mjs` or `data/sample.json` in its folder, and JPEG files at 12, 24, 48, 96 and 1280 pixels. Some are wide, some tall, square and very wide. They're in a folder like the one the control page's server writes, and the game server reads it as it reads the family's. It's a fail when the TV gets a sharper one than the round has come to, or none.
 
 It needs `ffmpeg` for the film, and Playwright, which stays outside the repo:
 
@@ -64,6 +64,7 @@ Two thousand games for every number of players, on a clock that jumps. It checks
 | `latecomer` | somebody comes in the middle. They may wait up to 240 s for their first turn |
 | `tv-stops-reading` | the TV stays signed in but takes nothing out of its stream until the next round. It never goes back or stays on something old |
 | `standstill` | the server's process is stopped for 0.6 s and for 5 s in the middle of a round, between two steps and within one. The game goes on where it was, for everybody |
+| `photo-hidden` | in a game with family photos, somebody takes the one on the TV out of the games. Within 10 s the game shows another, and the picture isn't there any more |
 
 In a live game a round is one stage with nothing to tap, so there `reload` is once in a round and once with points, `second-tab` has a thumb on the old tab's pad, and "plays on" means a thumb that counted.
 
