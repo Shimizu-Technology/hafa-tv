@@ -21,6 +21,7 @@ export const BRANCHES = [
   ['feature/p7.01-game-contract', 'contract #95'],
   ['feature/p7.03-game-look', 'look #96'],
   ['feature/p7.04-game-words', 'words #94'],
+  ['feature/p7.24-word-pictures', 'word pictures #123'],
   ['feature/p7.20-choosing', 'choosing #99'],
   ['feature/p7.01b-live-path', 'live path #101'],
   ['feature/p7-game-likely', "Who's Most Likely To #97"],

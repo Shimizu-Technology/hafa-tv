@@ -54,7 +54,7 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
       .catch(error => ({ game, players: party.here().length, seconds: null, checks: [{ name: 'it could be played', pass: false, detail: String(error.message).split('\n')[0] }] }))
     const check = (name, pass, detail) => numbers.checks.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
     const same = server.room() === room && room.getState().id === id
-    check('it is still the same room', same, 'the room was closed')
+    check('it is still the same room', same, `the room was closed: ${room.getState().closeReason}`)
     if (same) {
       check('the stage number only grows', room.getState().stageNumber > before, `it was ${before} and is ${room.getState().stageNumber}`)
       const left = await party.tv.page.evaluate(() => document.querySelectorAll('.game-panel').length)
