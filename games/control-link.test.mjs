@@ -891,6 +891,50 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   assert.deepEqual(srv2.getSettings().options.draw, defaults.options.draw)
 })
 
+test('TV mode: what a game has asked is kept for the next room after End game, and the control answers never hold it', async t => {
+  const daemon = makeFakeDaemon()
+  await daemon.start()
+  t.after(() => daemon.close())
+  const srv = await startGames({
+    screen: 'tv',
+    name: 'games.example.test',
+    interface: LOOPBACK_IFACE,
+    tlsDirectory: tlsDir,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    socketPath: daemon.socketPath,
+    controlDir: makeControlDir(),
+    guestPort: 0,
+    screenPort: 0,
+  }, { publicDir, screenDir, moduleDirs: [SAMPLES_DIR], allowedPeer: () => true, watchIntervalMs: 0, socketReconnectMs: 50 })
+  t.after(() => srv.close())
+  await daemon.waitFor(() => daemon.isConnected() && srv.tvLink.isConnected())
+  const screenSend = makeHttpsClient(srv.screenPort, srv.screenOrigin)
+  const state = () => srv.hub.getRoom().getState()
+  function start() {
+    for (const n of [1, 2, 3]) {
+      assert.ok(srv.hub.dispatch({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
+    }
+    assert.ok(srv.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+    return state().game.state.words
+  }
+  await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_1)
+  const [shown] = start()
+  const answers = [await controlRequest(srv.controlSocket, 'GET', '/state')]
+  answers.push(await controlRequest(srv.controlSocket, 'POST', '/end', { room: state().id }))
+  await daemon.waitFor(() => daemon.received.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
+  daemon.send({ type: 'gone', attempt: ATTEMPT_1 })
+  await delay(20)
+  await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_2)
+  assert.deepEqual(state().used['sample-secret'].ids, [shown])
+  const second = start()
+  assert.equal(second.includes(shown), false)
+  answers.push(await controlRequest(srv.controlSocket, 'GET', '/state'))
+  const text = JSON.stringify(answers.map(({ status, data }) => [status, data]))
+  assert.deepEqual(answers.map(({ status }) => status), [200, 200, 200])
+  for (const word of [shown, ...second, '"used"']) assert.equal(text.includes(word), false)
+})
+
 test('control socket limits: max 4 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {
   const daemon = makeFakeDaemon()
   await daemon.start()

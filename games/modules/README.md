@@ -25,7 +25,7 @@ Every function gets the state and returns `{ state, points, window, reply, used 
 - **In `seat`, check whether you're still waiting for anybody** (`allDone`). In `act`, check the same after each answer.
 - **Votes go by number**, into a list in your state, so nobody can send a name or an id.
 - **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
-- **Don't ask the same thing twice in an evening.** Return `used: ['q12']` with the ids a round shows, and the next game's `start` gets them back as `used`, the oldest first. The room keeps each game's last 300 until it closes, and no screen ever gets them. When everything has been used, start again with the oldest.
+- **Don't ask the same thing twice in an evening.** Return `used: ['q12']` when a round shows it, not at the start of the game, so a game that ends early uses up nothing it didn't show. The next game's `start` gets the ids as `used`, the oldest first, also after End game and in a new room. The server keeps each game's last 300 in memory, forgets them once the game has used nothing for 12 hours, and sends them to no screen. **With too few unused ones left, take those, then start the list again from the front of `used`:** `[...fresh, ...used].slice(0, rounds)` in the sample.
 - **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. While the game goes on, return `null`: nothing at all is an error.
 - **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
 

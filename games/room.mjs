@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, onProblem? }) -> room object:
+//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, onProblem? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
@@ -193,7 +193,6 @@ function closeState(state, reason, events) {
     hostId: null,
     game: null,
     lastResult: null,
-    used: {},
   }
 }
 
@@ -438,7 +437,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room' }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {} }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -470,7 +469,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     hostId: null,
     game: null,
     lastResult: null,
-    used: {}, // What each game has used up, by game id (module-game.mjs). In no view and no answer.
+    used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
   }
 }
 
