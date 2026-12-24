@@ -16,7 +16,7 @@ import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { thumbOnPad } from './party.mjs'
 import { withPhotos } from './photos.mjs'
-import { findInFile, findPiece, findSecret, mayKnow, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
+import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
 import { TROUBLES } from './trouble.mjs'
 
@@ -227,6 +227,7 @@ test('a phrase of ordinary words may count only as a whole', () => {
   assert.match(findSecret(loose, drawing), /picture's name/)
   assert.equal(findSecret(strict, drawing), null)
   assert.match(findPiece(loose, apart), /the piece/)
+  assert.match(quote({ text: 'dog' }, readBytes('{"stageNumber":4,"panel":{"last":"the dog"}}')), /^stage 4: .*the dog/)
   assert.equal(findPiece(strict, apart), null)
 
   assert.equal(findSecret(strict, readBytes('{"word":"brushing your teeth"}')), 'whole')

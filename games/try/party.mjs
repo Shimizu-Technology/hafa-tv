@@ -18,7 +18,7 @@ import { startWith } from './choose.mjs'
 import { sheet, startFilm } from './film.mjs'
 import { PHOTO_PATH, openCamera, withPhotos } from './photos.mjs'
 import { startRelay } from './relay.mjs'
-import { findInFile, findPiece, findSecret, mayKnow, readBytes, takeOutFiles, watchSecrets } from './secrets.mjs'
+import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { TV_ADDRESS, pause, startServer, until } from './server.mjs'
 import { TROUBLES } from './trouble.mjs'
 
@@ -462,7 +462,11 @@ export async function openParty(options, closers, say = () => {}) {
         const during = chunks.slice(from.get(screen.name) ?? 0, to.get(screen.name))
         const sent = readBytes(during.map(chunk => (rest.get(chunk) ?? chunk.bytes).toString('utf8')).join(''))
         const found = findSecret(secret, sent, new Set(texts))
-        if (found) leaks.add(`${screen.name} was sent ${found}${secret.text ? ` of "${secret.text}"` : ''}`)
+        if (found) {
+          const text = `${screen.name} was sent ${found}${secret.text ? ` of "${secret.text}"` : ''}`
+          leaks.add(text)
+          say(`  ${text}: ${quote(secret, sent) ?? 'packed up'}`)
+        }
         const piece = findPiece(secret, sent)
         if (piece) pieces.add(`${piece} of "${secret.text}"`)
       }

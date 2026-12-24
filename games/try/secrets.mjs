@@ -90,6 +90,20 @@ export function findSecret(secret, sent, others = []) {
   return null
 }
 
+// The words around a secret that was found, and which stage that message was about, for whoever has to find out why.
+export function quote(secret, sent) {
+  const wanted = (secret.text ?? `"${secret.field}"`).toLowerCase()
+  for (const { own, rest } of sent) {
+    for (const part of [own, rest]) {
+      const at = part.toLowerCase().indexOf(wanted)
+      if (at === -1) continue
+      const stage = /"stageNumber":(\d+)/.exec(rest + own)?.[1]
+      return `${stage ? `stage ${stage}: ` : ''}…${part.slice(Math.max(0, at - 70), at + wanted.length + 40)}…`
+    }
+  }
+  return null
+}
+
 // One word of a longer secret, in the game's own part. It may be the question's own word, so it's for a person.
 export function findPiece(secret, sent) {
   if (secret.text === undefined || secret.wholeOnly) return null
