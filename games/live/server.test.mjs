@@ -1,6 +1,9 @@
 // The live path over real connections: what a phone may send, and a TV that signs but stops reading.
 
 import assert from 'node:assert/strict'
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startFixtureServer } from '../fixture-server.mjs'
@@ -104,9 +107,23 @@ test('what a phone may send, and 100 thumbs a second from one phone leave the ot
   assert.equal((await loud.post('/api/do', { connection: loud.connection, type: 'set-name', name: 'Loud' })).status, 200) // Its taps have their own allowance.
 })
 
-test('a TV that keeps signing but does not read for 10 s is right again when it reads, and End game works', { timeout: 90_000 }, async t => {
+// Dots in a folder of its own, always so crowded that the TV gets a scene of 30 KB. Small frames would all fit in
+// the system's own buffers, and the server would never see that nobody reads.
+function crowdedDots(t) {
+  const top = mkdtempSync(join(tmpdir(), 'hafa-crowded-'))
+  t.after(() => rmSync(top, { recursive: true, force: true }))
+  cpSync(join(SAMPLES_DIR, 'dots'), join(top, 'dots'), { recursive: true })
+  const rules = JSON.stringify(new URL('../samples/dots/rules.mjs', import.meta.url).href)
+  writeFileSync(join(top, 'dots', 'rules.mjs'), `export * from ${rules}
+export const frame = () => Array(600).fill(10)
+export const scene = () => ({ more: 'x'.repeat(30_000) })
+`)
+  return top
+}
+
+test('a TV that keeps signing but does not read for 10 s is cut off, is right again when it reads, and End game works', { timeout: 90_000 }, async t => {
   const reports = []
-  const tv = await startTvServer({ report: code => reports.push(code) })
+  const tv = await startTvServer({ moduleDirs: [crowdedDots(t)], report: code => reports.push(code) })
   const phones = []
   t.after(async () => {
     for (const phone of phones) phone.stop()
@@ -131,7 +148,8 @@ test('a TV that keeps signing but does not read for 10 s is right again when it 
   phones.push(await openPhone(send, tv.games.hub.getRoom().getState().code, 'avatar-01'))
   const [phone] = phones
   assert.equal((await phone.command({ type: 'start-game', game: 'dots' })).status, 200)
-  await until(() => seen.some(({ event }) => event === 'frame'), 'a frame')
+  const live = () => seen.filter(({ event }) => event === 'frame' || event === 'scene')
+  await until(() => live().length > 5, 'the round')
   const steer = setInterval(() => void phone.thumb().catch(() => {}), 150)
   t.after(() => clearInterval(steer))
 
@@ -139,18 +157,19 @@ test('a TV that keeps signing but does not read for 10 s is right again when it 
   const before = seen.length
   await delay(10_000)
   assert.ok(seen.length - before <= 1, 'nothing was read')
+  assert.ok(reports.includes('liveScreenBehind'), 'the server noticed')
   assert.equal(tv.games.screenController.getAttempt()?.matched, true, 'still signed in')
   stream.resume()
-  await delay(300)
-  if (stream.destroyed) await watch() // The server had cut it off: what the page does too.
+  await until(() => seen.at(-1).event === 'closed', 'the end of the old stream')
+  await watch() // What the page does too.
   await until(() => ['scene', 'frame'].includes(seen.at(-1).event), 'the newest frame')
 
   // Steps only ever go up, also across the gap, and the last one is the present.
-  const steps = seen.filter(({ event }) => event === 'frame' || event === 'scene').map(({ data }) => data.t)
+  const steps = live().map(({ data }) => data.t)
   for (let i = 1; i < steps.length; i++) assert.ok(steps[i] >= steps[i - 1])
   const now = steps.at(-1)
   await delay(1_000)
-  const later = seen.at(-1).data?.t ?? seen.at(-2).data.t
+  const later = live().at(-1).data.t
   assert.ok(later - now >= 15 && later - now <= 45, `${later - now} steps in a second`)
 
   clearInterval(beat)
