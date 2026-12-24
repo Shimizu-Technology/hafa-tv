@@ -219,8 +219,8 @@
     // No scroll, zoom, magnifier or selection while steering.
     on(surface, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
 
-    let holder = null // The finger on the button.
     if (button) {
+      let holder = null
       const press = (id, down) => {
         holder = down ? id : null
         button.classList.toggle('is-down', down)
@@ -244,7 +244,6 @@
 
     const everything = () => {
       fingers.clear()
-      holder = null
       button?.classList.remove('is-down')
       rest()
       thumb.release()

@@ -181,6 +181,10 @@ test('letting go of everything is one request, at once, even while another is ru
   await h.passSlowly(1_000)
   assert.equal(h.sent.length, 2)
   assert.equal(h.waiting(), 0)
+
+  h.thumb.press(true) // The phone is back in a hand.
+  await h.passSlowly(100)
+  assert.equal(h.sent.at(-1).button, 3)
 })
 
 test('letting go of everything also sends what was waiting its turn, and tries again when it gets lost', async () => {
