@@ -1,7 +1,7 @@
 import { albumsScreen } from './albums.js'
 import { gamePhotosPanel } from './game-photos.js'
 import { accessChange, accessChooser, accessSummary, personScreen, roleName, switchLabel } from './people.js'
-import { daysLeftText, photoChanges, photoDownload, photoIcon, photoImagePath, photoOrigin } from './photo-changes.js'
+import { daysLeftText, leavesGamesText, photoChanges, photoDownload, photoIcon, photoImagePath, photoOrigin } from './photo-changes.js'
 import { photoSelection } from './photo-select.js'
 import { qrSvg } from './qr.js'
 import { reviewScreen } from './review.js'
@@ -1531,6 +1531,7 @@ function confirmPhotoDelete(view, photo, opener, allowEmpty = view.many.leavesNo
   const actions = node('div', '', 'actions')
   const lines = ['It leaves the TV and albums now, and stays in Recently deleted for 30 days. Until then you can restore it.']
   if (photo.fromLibrary) lines.push('This only removes it from Hafa TV. It stays in your photo library.')
+  if (photo.game) lines.push(leavesGamesText([photo]))
   if (allowEmpty) lines.push('No other photo is playing, so the TV will show the plain background.')
   const content = box(heading, ...lines.map(line => node('p', line)), actions)
   const confirm = button('Delete photo', () => void changePhoto(view, photo, 'delete', { content, confirm, allowEmpty, opener }), 'danger')

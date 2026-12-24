@@ -65,7 +65,7 @@ export function tvSet(shown, guamDate, limit = MAX_PHOTOS) {
 }
 
 export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, {
-  readSettings, maxPhotos, ran = () => performance.now(), photoGone = () => {}, photoTurned = () => {}
+  readSettings, maxPhotos, ran = () => performance.now(), photoGone = () => {}
 } = {}) {
   createPhotoTables(db)
   createAlbumTables(db)
@@ -591,6 +591,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     uploadReceipt(id, identity) {
       return uploads.receipt(id, identity) ?? { received: false }
     },
+    photoFile: fileOf,
     photoPath: id => join(assets, fullName(fileOf(id))),
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
@@ -654,7 +655,6 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         noteTurn.run(id, quarters, file)
         remember.run(digest(photo), id, 0, 0)
       } else forgetTurn.run(id)
-      photoTurned(id)
       const time = now()
       update.run(state, actor, time, id)
       event.run(actor, 'turn', id, time)

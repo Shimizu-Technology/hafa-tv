@@ -11741,6 +11741,36 @@ test('a deleted photo is out of the games on the page too, and restoring it does
   assert.equal(gamesSection(f), undefined)
 })
 
+test('the question before deleting says when a photo leaves the games too', async () => {
+  const f = photoTools(several(5, index => ({ plays: true, game: index < 3 ? gameMark('Captain ' + index) : null, takenYear: null })))
+  await f.settle()
+  const all = [...f.library.values()]
+  const said = () => f.screen.dialog.querySelectorAll('p').map(line => line.textContent).filter(text => /games/.test(text))
+  const one = 'It leaves the games too, and has to be chosen for them again if you restore it.'
+  for (const [photos, text] of [
+    [[all[0]], one], [[all[3]], null], [all.slice(3), null],
+    [all.slice(2, 4), 'The photo chosen for the games leaves those too, and has to be chosen again if you restore it.'],
+    [all.slice(0, 4), 'The 3 photos chosen for the games leave those too, and have to be chosen again if you restore them.']
+  ]) {
+    await f.select(...photos)
+    await f.tap(f.key('selected:delete'))
+    assert.match(f.screen.dialog.textContent, /Delete/)
+    assert.deepEqual(said(), text ? [text] : [])
+    await f.tap(f.ask('Cancel'))
+    f.screen.event('keydown', { key: 'Escape' })
+    await f.settle()
+  }
+  // From the photo's own page.
+  for (const [photo, text] of [[all[0], one], [all[4], null]]) {
+    await f.tap(f.key('open-photo:' + photo.id))
+    await f.tap(f.key('delete:' + photo.id))
+    assert.deepEqual(said(), text ? [text] : [])
+    await f.tap(f.ask('Cancel'))
+    await f.tap(f.screen.button('Back to photos'))
+  }
+  assert.deepEqual(f.changes(), [])
+})
+
 test('Photos for games shows a turned photo the way it’s turned', async () => {
   const f = photoTools(several(2, index => ({ plays: true, turned: index ? 3 : undefined, game: index ? gameMark('Captain Test') : null, takenYear: null })))
   await f.settle()

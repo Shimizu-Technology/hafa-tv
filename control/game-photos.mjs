@@ -38,10 +38,14 @@ export function createGamePhotoTable(db) {
       kind TEXT NOT NULL CHECK (kind IN ('person', 'place', 'event')),
       name TEXT NOT NULL,
       year INTEGER,
-      version INTEGER NOT NULL CHECK (version >= 1)
+      version INTEGER NOT NULL CHECK (version >= 1),
+      source TEXT -- The file its pictures are drawn from: the photo's own, or that of its turn.
     ) STRICT;
-    -- An older version of the server deletes photos without knowing this table.
-    DELETE FROM game_photos WHERE photo IN (SELECT id FROM photos WHERE state = 'deleted');
+    -- An older version of the server deletes and restores photos without knowing this table.
+    DELETE FROM game_photos WHERE photo IN (SELECT id FROM photos WHERE state = 'deleted') OR photo IN (
+      SELECT photo FROM events GROUP BY photo HAVING MAX(CASE WHEN action = 'delete' THEN id END) >
+        COALESCE(MAX(CASE WHEN action IN ('game-photo-use', 'game-photo-edit') THEN id END), 0)
+    );
   `)
 }
 
@@ -54,15 +58,15 @@ export function createGamePhotoTable(db) {
  * hidden in between.
  */
 export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
-  now, photoStatus, photoPath, convert, hasFreeSpace = () => true, report = () => {}, checkpoint = () => {}
+  now, photoStatus, photoFile, photoPath, convert, hasFreeSpace = () => true, report = () => {}, checkpoint = () => {}
 }) {
   createGamePhotoTable(db)
-  const rows = db.prepare('SELECT photo, id, kind, name, year, version FROM game_photos ORDER BY id')
+  const rows = db.prepare('SELECT photo, id, kind, name, year, version, source FROM game_photos ORDER BY id')
   const byPhoto = db.prepare('SELECT photo, id, kind, name, year, version FROM game_photos WHERE photo = ?')
   const count = db.prepare('SELECT COUNT(*) AS count FROM game_photos')
-  const insert = db.prepare('INSERT INTO game_photos (photo, id, kind, name, year, version) VALUES (?, ?, ?, ?, ?, ?)')
+  const insert = db.prepare('INSERT INTO game_photos (photo, id, kind, name, year, version, source) VALUES (?, ?, ?, ?, ?, ?, ?)')
   const update = db.prepare('UPDATE game_photos SET kind = ?, name = ?, year = ?, version = version + 1 WHERE photo = ?')
-  const rename = db.prepare('UPDATE game_photos SET id = ? WHERE photo = ?')
+  const redraw = db.prepare('UPDATE game_photos SET id = ?, source = ? WHERE photo = ?')
   const remove = db.prepare('DELETE FROM game_photos WHERE photo = ?')
   const event = db.prepare('INSERT INTO events(actor, action, photo, created) VALUES (?, ?, ?, ?)')
   const takenRows = db.prepare('SELECT photo, MIN(taken) AS taken FROM review_items WHERE photo IS NOT NULL AND taken IS NOT NULL GROUP BY photo')
@@ -77,18 +81,29 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   let list = null // What list.json says now, or null when the games can't read one.
   let rewrite = false // The last attempt failed, perhaps halfway.
   let healthy = true
+  let leftBehind = false // Pictures the games may not have are still in the folder.
   let checkedAt = null
   let changed = false
   let working = null
 
+  const newId = () => randomBytes(16).toString('hex')
+
   // Only photos the TV may play: shown, in a chosen album if there are any, and with a good file.
-  const usable = () => rows.all().filter(row => photoStatus(row.photo)?.plays)
+  const playing = () => rows.all().filter(row => photoStatus(row.photo)?.plays)
+  const upToDate = row => row.source === photoFile(row.photo)
+
+  // The same without photos that were turned after their pictures were drawn, here or by an older version.
+  const usable = () => playing().filter(upToDate)
+
+  // Those get a new ID, so the old pictures leave at once, also ones being drawn just now.
+  function renewTurned() {
+    for (const row of playing()) if (!upToDate(row)) redraw.run(newId(), photoFile(row.photo), row.photo)
+  }
 
   // What the games may be told now: the one answer to which photos, under which name and year.
   const allowed = () => usable().filter(({ id }) => made.has(id))
     .map(({ id, kind, name, year }) => ({ id, kind, name, year, sizes: made.get(id) }))
 
-  const newId = () => randomBytes(16).toString('hex')
   const listed = () => new Set(list?.photos.map(photo => JSON.stringify(photo)))
 
   // The same, but nothing once the list ran out, because the reader refuses it then.
@@ -98,11 +113,13 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   }
 
   // Does the list hold a photo, name or year that it may not? Only a broken disk leaves it that way.
-  function behind() {
+  function listBehind() {
     if (!list) return false
     const may = new Set(allowed().map(photo => JSON.stringify(photo)))
     return [...listed()].some(photo => !may.has(photo))
   }
+
+  const behind = () => leftBehind || listBehind()
 
   function dropList() {
     const path = join(dir, GAME_LIST_FILENAME)
@@ -139,7 +156,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       putList(allowed())
     } catch (error) {
       rewrite = true
-      if (behind()) dropList()
+      if (listBehind()) dropList()
       throw error
     }
   }
@@ -155,29 +172,40 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     healthy = false
   }
 
-  function cleanup(names) {
+  function cleanup() {
     const keep = new Set([...made.keys()].flatMap(id => GAME_PHOTO_SIDES.map((_, step) => gamePhotoFile(id, step))))
     if (list) keep.add(GAME_LIST_FILENAME)
-    const leftover = names.filter(name => MANAGED.test(name) && !keep.has(name))
+    const leftovers = () => readdirSync(dir).filter(name => MANAGED.test(name) && !keep.has(name))
+    const pictures = names => names.some(name => name.includes('.jpg'))
+    let left
+    try { left = leftovers() } catch (error) {
+      leftBehind = error.code !== 'ENOENT' // Nobody can say what's in there.
+      throw error
+    }
+    leftBehind = pictures(left)
+    ownDirectory(dir, uid) // With a wrong mode or group nothing is written, but files still go.
+    if (!left.length) return
     let failure = null
-    for (const name of leftover) {
+    for (const name of left) {
       try { discardFile(join(dir, name)) } catch (error) { failure = error } // The others still go.
       checkpoint('file-removed')
     }
-    if (leftover.length) syncDirectory(dir)
+    leftBehind = pictures(leftovers())
+    syncDirectory(dir)
     if (failure) throw failure
   }
 
   function settle() {
     if (!enabled) return
     checkedAt = now()
+    // Each step runs even if the one before it failed: a full disk doesn't keep a deleted photo's files.
+    let failed = false
+    const attempt = step => { try { step() } catch { failed = true } }
+    attempt(renewTurned)
     const ids = new Set(usable().map(({ id }) => id))
     for (const known of [made, failures]) {
       for (const id of known.keys()) if (!ids.has(id)) known.delete(id)
     }
-    // Each step runs even if the one before it failed: a full disk doesn't keep a deleted photo's files.
-    let failed = false
-    const attempt = step => { try { step() } catch { failed = true } }
     attempt(() => {
       const present = new Set(readdirSync(dir))
       for (const id of made.keys()) {
@@ -185,10 +213,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       }
     })
     attempt(updateList)
-    attempt(() => {
-      ownDirectory(dir, uid) // With a wrong mode or group nothing is written, but files still go.
-      cleanup(readdirSync(dir))
-    })
+    attempt(cleanup)
     if (failed) return unhealthy()
     rewrite = false
     healthy = true
@@ -320,10 +345,6 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     forget(photo) {
       if (remove.run(photo).changes) changed = true
     },
-    // A turned photo gets a new ID, so its old pictures leave at once, also those being made just now.
-    renew(photo) {
-      if (rename.run(newId(), photo).changes) changed = true
-    },
     takenYears: () => new Map(takenRows.all().map(({ photo, taken }) => [photo, new Date(taken).getUTCFullYear()])
       .filter(([, year]) => isGameYear(year) && year <= guamYear(now()))),
     use(photo, { version, kind, name: rawName, year }, actor) {
@@ -337,7 +358,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       else {
         if (count.get().count >= MAX_GAME_PHOTOS) throw new ControlError(409, 'too-many-game-photos', { current: null })
         // A random first version, so an old page can't change a photo that was taken out and added again.
-        insert.run(photo, newId(), kind, name, year, randomInt(1, 2 ** 48 - 1))
+        insert.run(photo, newId(), kind, name, year, randomInt(1, 2 ** 48 - 1), photoFile(photo))
       }
       event.run(actor, row ? 'game-photo-edit' : 'game-photo-use', photo, now())
       changed = true

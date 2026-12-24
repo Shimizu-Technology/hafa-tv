@@ -376,7 +376,7 @@ export async function startControl(config, {
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
       readSettings: time => settings.forManifest(time), maxPhotos, ran,
-      photoGone: id => gamePhotos.forget(id), photoTurned: id => gamePhotos.renew(id)
+      photoGone: id => gamePhotos.forget(id)
     }))
     settings = settingsStore(db, config, now, {
       markChanged: () => photos.markChanged(),
@@ -409,7 +409,7 @@ export async function startControl(config, {
       checkpoint: reviewCheckpoint ?? null
     })
     gamePhotos = gamePhotoStore(db, config, {
-      now, photoStatus: photos.photoStatus, photoPath: photos.photoPath,
+      now, photoStatus: photos.photoStatus, photoFile: photos.photoFile, photoPath: photos.photoPath,
       convert: uploads.convertForGames, hasFreeSpace: uploads.hasFreeSpace,
       report, checkpoint: gamePhotoCheckpoint
     })

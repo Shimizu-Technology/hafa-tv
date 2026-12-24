@@ -185,8 +185,10 @@ and its files are removed right after. With nothing marked, nothing is written.
 A hidden photo keeps its name and year, and is back in the games when it's shown
 again. Deleting a photo ends its place there: `photoLeaves` in `photos.mjs` forgets
 it. If the photo is restored or sent again, somebody has to choose it for the games
-again. Turning a photo gives it a new ID in the games, so the old pictures leave at
-once and it's back when the converter has drawn the turned ones. Photos that
+again. The same goes for one that an older version of the server deleted and restored.
+The row remembers which file its pictures are drawn from (`source`). When the photo is
+turned, here or by an older version, it gets a new ID in the games, so the old pictures
+leave at once and it's back when the converter has drawn the turned ones. Photos that
 somebody chose stay in the games when that person loses the right.
 
 The list is good for ten minutes, and the server renews it about every five. If
@@ -199,8 +201,8 @@ If the folder can't be used, the log says `controlGamePhotosFailed`. The rest of
 the control page keeps working and the server tries again every few seconds. If
 the right list can't be written, for example because the disk is full, the list is
 removed, so the games have no family photos instead of a hidden one. Only when it
-can't be removed or emptied either do the page and the reply to a change say that a
-game may still show a photo until the list runs out. If only the folder's mode or
+can't be removed or emptied either, or while pictures that should be gone can't be
+removed, do the page and the reply to a change say that a game may still show a photo. If only the folder's mode or
 group is wrong, nothing new is written, but files of hidden photos are still removed.
 
 `games-photos.mjs` in the repository root has the reader for the game server.

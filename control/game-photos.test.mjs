@@ -189,6 +189,10 @@ async function harness(t, states = ['shown'], { config = configuration(), settin
   return h
 }
 
+function readPhotoList(dir) {
+  try { return parseGameList(readFileSync(join(dir, 'list.json'))).photos } catch { return [] }
+}
+
 // What the games see, and that the folder holds exactly the files for it.
 async function gamesSee(h) {
   const list = await h.reader.list()
@@ -331,7 +335,7 @@ test('the games hold 300 photos at most', async t => {
   const h = await harness(t)
   await h.restart(db => {
     const photo = db.prepare("INSERT INTO photos VALUES (?, 'hidden', 'fixture', ?, 0, 1, NULL, 0)")
-    const mark = db.prepare("INSERT INTO game_photos VALUES (?, ?, 'person', 'Captain Test', NULL, 1)")
+    const mark = db.prepare("INSERT INTO game_photos VALUES (?, ?, 'person', 'Captain Test', NULL, 1, NULL)")
     for (let i = 0; i < MAX_GAME_PHOTOS; i++) {
       const id = hash('full' + i).slice(0, 32)
       photo.run(id, hash(id))
@@ -465,6 +469,7 @@ test('hiding works on a full disk or with a broken folder, and the games lose th
   assert.equal((await h.change(h.owner, first, 'hide')).status, 200)
   assert.deepEqual(await h.reader.list(), [], 'no list is better than an old one')
   assert.equal(h.folder().length, 15, 'the hidden photo’s files are gone too')
+  assert.equal((await h.list(h.owner)).gamesBehind, undefined, 'so there’s nothing to warn about')
   assert.equal((await h.change(h.owner, fourth, 'delete')).status, 200)
   assert.equal(h.folder().length, 10)
   assert.ok(h.reports.includes('controlGamePhotosFailed'))
@@ -638,8 +643,8 @@ test('a deleted photo loses its place in the games, however long the photo itsel
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   // A deleted photo is kept for 30 days. Its place in the games doesn't wait there.
-  db.exec("CREATE TABLE photos (id TEXT PRIMARY KEY, state TEXT) STRICT; CREATE TABLE review_items (photo TEXT, taken INTEGER) STRICT; CREATE TABLE events (actor, action, photo, created); INSERT INTO photos VALUES ('a', 'shown'), ('b', 'shown')")
-  const store = gamePhotoStore(db, configuration(), { now: Date.now, photoStatus: () => ({ state: 'shown', plays: true }) })
+  db.exec("CREATE TABLE photos (id TEXT PRIMARY KEY, state TEXT) STRICT; CREATE TABLE review_items (photo TEXT, taken INTEGER) STRICT; CREATE TABLE events (id INTEGER PRIMARY KEY, actor, action, photo, created); INSERT INTO photos VALUES ('a', 'shown'), ('b', 'shown')")
+  const store = gamePhotoStore(db, configuration(), { now: Date.now, photoStatus: () => ({ state: 'shown', plays: true }), photoFile: id => id })
   for (const photo of ['a', 'b']) store.use(photo, { version: 0, kind: 'person', name: 'Captain Test', year: null }, 'owner')
   store.begin()
   store.forget('unknown')
@@ -737,6 +742,112 @@ test('a photo an older server deleted has lost its place in the games when it’
   assert.deepEqual(await gamesSee(h), ['Second'])
 })
 
+test('a photo an older server deleted and restored has to be chosen for the games again', async t => {
+  const h = await harness(t, ['shown', 'shown', 'shown'])
+  const [photo, stays, chosen] = h.photos
+  await h.mark(photo, 'First')
+  await h.mark(stays, 'Stays')
+  const event = (db, action, { id }) => db.prepare('INSERT INTO events(actor, action, photo, created) VALUES (?, ?, ?, ?)')
+    .run(h.owner.id, action, id, Date.now())
+  // Its events are all an older version leaves behind: it doesn't know the games' table.
+  await h.restart(db => {
+    for (const action of ['delete', 'undelete']) event(db, action, photo)
+    for (const action of ['hide', 'restore']) event(db, action, stays)
+    for (const action of ['delete', 'undelete']) event(db, action, chosen)
+    db.prepare('UPDATE photos SET version = version + 2').run()
+  })
+  assert.equal(await h.game(photo), null)
+  await h.ready(stays)
+  assert.deepEqual(await gamesSee(h), ['Stays'])
+  // Chosen again, or for the first time after that, it stays.
+  await h.mark(photo, 'First again')
+  await h.mark(chosen, 'Chosen later')
+  await h.restart(() => {})
+  assert.deepEqual(await gamesSee(h), ['Chosen later', 'First again', 'Stays'])
+})
+
+test('a photo turned while the games’ part wasn’t running gets new pictures, and so does one nobody can vouch for', async t => {
+  const turned = drawing(48, 64)
+  const convertPhoto = async () => ({ ok: true, photo: turned, thumbnail: turned })
+  const h = await harness(t, ['shown', 'shown', 'shown'], { settings: { convertPhoto } })
+  h.converter.turned = turned
+  const [photo, other, unknown] = h.photos
+  await h.mark(photo, 'Turned')
+  await h.mark(other, 'Other')
+  await h.mark(unknown, 'Unknown')
+  const ids = async () => Object.fromEntries((await h.reader.list()).map(({ id, name }) => [name, id]))
+  const before = await ids()
+  await h.control.close()
+  // An older version turns it, and leaves the folder and the games' table as they are.
+  const older = await startControl({ ...h.config, gamePhotosDir: undefined, gamePhotosGid: undefined }, { convertPhoto })
+  assert.equal((await client(older).turn(h.owner, photo, 'right')).status, 200)
+  await older.close()
+  assert.deepEqual(await ids(), before)
+  query(h.config, db => db.prepare('UPDATE game_photos SET source = NULL WHERE photo = ?').run(unknown.id))
+
+  const held = h.converter.held = Promise.withResolvers()
+  await h.start()
+  assert.deepEqual(await gamesSee(h), ['Other'], 'the old pictures are gone from the first moment')
+  h.converter.held = null
+  held.resolve()
+  await h.ready(photo)
+  await h.ready(unknown)
+  const after = await ids()
+  assert.equal(after.Other, before.Other)
+  assert.notEqual(after.Turned, before.Turned)
+  assert.notEqual(after.Unknown, before.Unknown)
+  assert.deepEqual(await gamesSee(h), ['Other', 'Turned', 'Unknown'])
+  const { calls } = h.converter
+  assert.equal(calls, 5)
+  await h.restart(() => {})
+  assert.deepEqual([await ids(), h.converter.calls], [after, calls])
+})
+
+test('when a photo’s turned file is lost, the games get the one that’s shown instead', async t => {
+  const turned = drawing(48, 64)
+  const h = await harness(t, ['shown'], { settings: { convertPhoto: async () => ({ ok: true, photo: turned, thumbnail: turned }) } })
+  h.converter.turned = turned
+  const [photo] = h.photos
+  assert.equal((await h.turn(h.owner, photo, 'right')).status, 200)
+  await h.mark(photo, 'Captain Test')
+  assert.ok(h.converter.source.equals(turned))
+  const [{ id }] = await h.reader.list()
+  const stored = join(h.config.state, 'photos')
+  for (const name of readdirSync(stored)) if (!name.startsWith(photo.id)) rmSync(join(stored, name))
+  h.advance(6_000)
+  await until(async () => { const [now] = await h.reader.list(); return now && now.id !== id }, 'a new entry')
+  assert.ok(!h.converter.source.equals(turned))
+  assert.deepEqual(await gamesSee(h), ['Captain Test'])
+})
+
+test('while pictures that should be gone can’t be removed, the owner is told', async t => {
+  const h = await harness(t, ['shown', 'shown', 'shown'])
+  const [first, second, stays] = h.photos
+  await h.mark(first, 'First')
+  const { game: { version } } = await h.mark(second, 'Second')
+  await h.mark(stays, 'Stays')
+  const dir = h.config.gamePhotosDir
+  t.after(() => chmodSync(dir, 0o750))
+  chmodSync(dir, 0o550)
+  assert.equal((await h.change(h.owner, first, 'hide')).status, 200)
+  assert.deepEqual(await h.reader.list(), [])
+  assert.equal((await h.list(h.owner)).gamesBehind, true)
+  const taken = await h.stop(h.owner, second, version)
+  assert.deepEqual([taken.status, taken.data], [200, { id: second.id, game: null, gamesBehind: true }])
+  assert.equal(h.folder().filter(name => name.endsWith('.jpg')).length, 15)
+  h.advance(6_000)
+  await delay(1_200)
+  assert.equal((await h.list(h.owner)).gamesBehind, true, 'for as long as they are there')
+  await h.restart(() => {})
+  assert.equal((await h.list(h.owner)).gamesBehind, true, 'also after a restart')
+
+  chmodSync(dir, 0o750)
+  h.advance(6_000)
+  await until(async () => !(await h.list(h.owner)).gamesBehind, 'the warning ends')
+  await h.ready(stays)
+  assert.deepEqual(await gamesSee(h), ['Stays'])
+})
+
 test('a turned photo leaves the games at once and comes back turned', async t => {
   const turned = drawing(48, 64)
   const h = await harness(t, ['shown', 'shown'], { settings: { convertPhoto: async () => ({ ok: true, photo: turned, thumbnail: turned }) } })
@@ -796,6 +907,25 @@ test('a turned photo leaves the games at once and comes back turned', async t =>
   await h.change(h.owner, upside.data, 'restore')
   await h.ready(photo)
   assert.ok(h.converter.source.equals(stored))
+})
+
+test('the turn is saved only after the old pictures left the list', async t => {
+  const turned = drawing(48, 64)
+  const saved = []
+  const h = await harness(t, ['shown', 'shown'], { settings: {
+    convertPhoto: async () => ({ ok: true, photo: turned, thumbnail: turned }),
+    gamePhotoCheckpoint(step) {
+      if (step !== 'committed') return
+      const list = readPhotoList(h.config.gamePhotosDir)
+      saved.push(list.map(({ name }) => name))
+    }
+  } })
+  h.converter.turned = turned
+  await h.mark(h.photos[0], 'Turned')
+  await h.mark(h.photos[1], 'Other')
+  saved.length = 0
+  assert.equal((await h.turn(h.owner, h.photos[0], 'right')).status, 200)
+  assert.deepEqual(saved, [['Other']])
 })
 
 test('a turn that couldn’t be saved leaves the games as they were', async t => {
