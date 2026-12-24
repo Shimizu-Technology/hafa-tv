@@ -82,6 +82,8 @@ try {
       tlsGid: Number(env.HAFA_CONTROL_TLS_GID),
       publishedDir: env.HAFA_CONTROL_PUBLISHED,
       sharedGid: env.HAFA_CONTROL_SHARED_GID === undefined ? undefined : Number(env.HAFA_CONTROL_SHARED_GID),
+      gamePhotosDir: env.HAFA_CONTROL_GAME_PHOTOS,
+      gamePhotosGid: env.HAFA_CONTROL_GAME_PHOTOS_GID === undefined ? undefined : Number(env.HAFA_CONTROL_GAME_PHOTOS_GID),
       statusDir: env.HAFA_CONTROL_STATUS,
       statusUid: Number(env.HAFA_CONTROL_STATUS_UID),
       immichAddress: env.HAFA_CONTROL_IMMICH,

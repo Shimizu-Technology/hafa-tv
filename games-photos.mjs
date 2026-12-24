@@ -1,0 +1,165 @@
+// Family photos an owner chose for the games. The control server writes them to a folder of their
+// own (control/game-photos.mjs). The game server reads them with createGamePhotosReader.
+//
+//   list.json                 which photos there are, each with the size and hash of its five files
+//   ID-0.jpg to ID-4.jpg      the same picture, from 16 to 1280 pixels wide
+//
+// The ID is random and made for the games. It is never the photo's own ID in the library.
+import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { readSharedFile } from './published.mjs'
+import { isPhotoId, MAX_PHOTO_BYTES } from './published-manifest.mjs'
+
+export const GAME_LIST_FILENAME = 'list.json'
+export const GAME_PHOTO_WIDTHS = Object.freeze([16, 48, 144, 432, 1280])
+export const GAME_KINDS = Object.freeze(['person', 'place', 'event'])
+export const MAX_GAME_PHOTOS = 300
+export const MAX_GAME_NAME = 30
+export const MAX_GAME_LIST_BYTES = 256 * 1024
+export const MIN_GAME_YEAR = 1800
+const MAX_GAME_YEAR = 2199
+const MAX_HEIGHT = 1920
+// A list is good for ten minutes and the control server keeps renewing it. If that server stops, or
+// goes back to a version that doesn't know this folder, hiding a photo no longer changes the list.
+// Then the list runs out, and the games have no family photos instead of a hidden one.
+export const GAME_LIST_LIFE_MS = 10 * 60_000
+
+const SHA256 = /^[0-9a-f]{64}$/
+const VISIBLE = /[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u
+const FORBIDDEN = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u
+const utf8 = new TextDecoder('utf-8', { fatal: true })
+const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
+
+export const gamePhotoFile = (id, step) => id + '-' + step + '.jpg'
+export const isGameYear = value => integer(value, MIN_GAME_YEAR, MAX_GAME_YEAR)
+
+// One line of 1 to 30 characters with something to see in it. Returns null for anything else.
+export function normalizeGameName(raw) {
+  if (typeof raw !== 'string' || !raw.isWellFormed() || FORBIDDEN.test(raw)) return null
+  const name = raw.normalize('NFC').replace(/\p{White_Space}+/gu, ' ').trim()
+  return VISIBLE.test(name) && [...name].length <= MAX_GAME_NAME ? name : null
+}
+
+function parseSizes(raw) {
+  if (!Array.isArray(raw) || raw.length !== GAME_PHOTO_WIDTHS.length) return null
+  const sizes = []
+  for (const [step, size] of raw.entries()) {
+    if (!size || !integer(size.width, sizes.at(-1)?.width ?? 1, GAME_PHOTO_WIDTHS[step]) ||
+        !integer(size.height, 1, MAX_HEIGHT) || !integer(size.bytes, 1, MAX_PHOTO_BYTES) ||
+        typeof size.sha256 !== 'string' || !SHA256.test(size.sha256)) return null
+    const { width, height, bytes, sha256 } = size
+    sizes.push(Object.freeze({ width, height, bytes, sha256 }))
+  }
+  return Object.freeze(sizes)
+}
+
+function parseList(raw) {
+  if (raw?.v !== 1 || !integer(raw.until, 0, Number.MAX_SAFE_INTEGER) ||
+      !Array.isArray(raw.photos) || raw.photos.length > MAX_GAME_PHOTOS) return null
+  const seen = new Set()
+  const photos = []
+  for (const photo of raw.photos) {
+    const sizes = parseSizes(photo?.sizes)
+    if (!sizes || !isPhotoId(photo.id) || seen.has(photo.id) || !GAME_KINDS.includes(photo.kind) ||
+        normalizeGameName(photo.name) !== photo.name || (photo.year !== null && !isGameYear(photo.year))) return null
+    const { id, kind, name, year } = photo
+    seen.add(id)
+    photos.push(Object.freeze({ id, kind, name, year, sizes }))
+  }
+  return Object.freeze({ until: raw.until, photos: Object.freeze(photos) })
+}
+
+// Returns { until, photos }, or null if anything at all is wrong with it.
+export function parseGameList(bytes) {
+  if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > MAX_GAME_LIST_BYTES) return null
+  try { return parseList(JSON.parse(utf8.decode(bytes))) } catch { return null }
+}
+
+export function serializeGameList({ until, photos }) {
+  const list = parseList({ v: 1, until, photos })
+  if (!list) throw new TypeError('invalid-game-list')
+  const bytes = Buffer.from(JSON.stringify({ v: 1, ...list }))
+  if (bytes.length > MAX_GAME_LIST_BYTES) throw new RangeError('game-list-too-large')
+  return bytes
+}
+
+function within(ms, work) {
+  let timer
+  const late = new Promise(resolve => { timer = setTimeout(resolve, ms, null) })
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Reads the folder for the game server. It keeps no picture, and a list that is missing, damaged,
+ * too old, or in a folder or file with another owner, group or mode counts as no photos.
+ *
+ * list()           [{ id, kind, name, year }], read from the disk each time
+ * photo(id, step)  the JPEG bytes, or null if that photo isn't in the list now or its file is wrong
+ * watch(changed)   calls changed({ photos, removed }) now and after every change, and returns a
+ *                  function that stops it. `removed` has the IDs to forget. A photo taken out of
+ *                  the list is noticed after at most `every` plus `timeout`.
+ *
+ * Names and years are answers. They must not reach a phone, the TV or a log before the reveal.
+ */
+export function createGamePhotosReader({
+  dir, ownerUid, groupGid, now = Date.now, every = 2_000, timeout = 3_000, read = readSharedFile
+}) {
+  let reading = null
+
+  async function readList() {
+    // A list that was replaced while being read counts as unreadable, so look again.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await delay(20)
+      const bytes = await read([dir], GAME_LIST_FILENAME, { ownerUid, groupGid, maxBytes: MAX_GAME_LIST_BYTES })
+      const list = bytes && parseGameList(bytes)
+      if (!list) continue
+      const left = list.until - now()
+      return left > 0 && left <= GAME_LIST_LIFE_MS ? list.photos : []
+    }
+    return []
+  }
+
+  // One read at a time, so a stuck disk can't pile them up.
+  async function entries() {
+    reading ??= readList().catch(() => []).finally(() => { reading = null })
+    return await within(timeout, reading) ?? []
+  }
+
+  const list = async () => (await entries()).map(({ id, kind, name, year }) => ({ id, kind, name, year }))
+
+  async function photo(id, step) {
+    if (!isPhotoId(id) || !integer(step, 0, GAME_PHOTO_WIDTHS.length - 1)) return null
+    const size = (await entries()).find(entry => entry.id === id)?.sizes[step]
+    if (!size) return null
+    const file = read([dir], gamePhotoFile(id, step), { ownerUid, groupGid, maxBytes: size.bytes }).catch(() => null)
+    const bytes = await within(timeout, file)
+    return bytes?.length === size.bytes &&
+      createHash('sha256').update(bytes).digest('hex') === size.sha256 ? bytes : null
+  }
+
+  function watch(changed) {
+    let stopped = false
+    let timer
+    let known = []
+    let shown = null
+    async function look() {
+      const photos = await list()
+      if (stopped) return
+      timer = setTimeout(look, every)
+      const text = JSON.stringify(photos)
+      if (text === shown) return
+      const ids = new Set(photos.map(({ id }) => id))
+      const removed = known.filter(id => !ids.has(id))
+      known = [...ids]
+      shown = text
+      changed({ photos, removed })
+    }
+    void look()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }
+
+  return Object.freeze({ list, photo, watch })
+}

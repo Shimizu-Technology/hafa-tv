@@ -412,6 +412,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     uploadReceipt(id, identity) {
       return uploads.receipt(id, identity) ?? { received: false }
     },
+    photoPath: id => join(assets, fullName(id)),
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)

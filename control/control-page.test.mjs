@@ -6,11 +6,13 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
+const gamesScript = readFileSync(new URL('./public/game-photos.js', import.meta.url), 'utf8')
 const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8')
 const reviewScript = readFileSync(new URL('./public/review.js', import.meta.url), 'utf8')
 const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
 const script = albumsScript.replace('export function', 'function') +
+  gamesScript.replace('export function', 'function') +
   qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
   reviewScript.replace('export function', 'function') +
   tvScript.replace('export function', 'function') +
@@ -9300,4 +9302,219 @@ test('Show more still reaches every skipped photo after more than a page of new 
   const section = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
   assert.equal(section.querySelectorAll('article').length, 66)
   assert.ok(f.screen.buttonByKey('skipped-back:' + fresh[60].id))
+})
+
+// The control server's answers for photos in games, with made-up names.
+function gamesHarness(photos, { role = owner, onGames } = {}) {
+  const requests = []
+  const h = albumsHarness({
+    path: '/', role, photos,
+    onRequest(path, data, state) {
+      const [, id, action] = /^\/api\/photos\/([0-9a-f]{32})\/(games|games-remove)$/.exec(path) ?? []
+      if (!action) return
+      requests.push({ id, action, data })
+      const target = state.photos.find(photo => photo.id === id)
+      const apply = () => {
+        const current = target.game
+        if ((current?.version ?? 0) !== data.version) {
+          return { status: 409, error: 'game-photo-changed', current: structuredClone(current) }
+        }
+        const { version, ...fields } = data
+        target.game = action === 'games' ? { ...fields, version: version + 1, state: 'preparing' } : null
+        return { id, game: structuredClone(target.game) }
+      }
+      return onGames ? onGames({ id, action, data, target, apply }) : apply()
+    }
+  })
+  return { ...h, requests }
+}
+const gamePhoto = (number, extra = {}) => ({ ...albumPhoto(number), game: null, takenYear: null, ...extra })
+const inputs = p => p.dialog.querySelectorAll('input')
+const settled = async () => { await setImmediate(); await setImmediate(); await setImmediate() }
+
+test('an owner uses a photo in games with the year from its date, edits it, and takes it out again', async () => {
+  const f = gamesHarness([gamePhoto(1, { takenYear: 2004 })])
+  const p = f.screen
+  await settled()
+  const { id } = f.getPhotos()[0]
+  p.buttonByKey('open-photo:' + id).click()
+  p.button('Use in games', p.main).click()
+  assert.equal(p.dialog.open, true)
+  const [name, year] = inputs(p)
+  assert.equal(year.value, '2004')
+  assert.match(p.dialog.textContent, /From the photo’s date\. Change it if this is a picture of an older photo\./)
+
+  // Nothing is sent until the kind and a name are there.
+  p.dialog.querySelector('form').fire('submit')
+  assert.match(p.dialog.textContent, /Choose Person, Place or Event\./)
+  p.button('Place', p.dialog).click()
+  assert.match(p.dialog.textContent, /Where is it\?/)
+  p.dialog.querySelector('form').fire('submit')
+  assert.match(p.dialog.textContent, /Enter a name with 1 to 30 characters\./)
+  name.value = '  Lantern   Cove '
+  for (const wrong of ['98', '19x8']) {
+    year.value = wrong
+    p.dialog.querySelector('form').fire('submit')
+    assert.match(p.dialog.textContent, /Enter a year like 1998, or choose Not sure\./)
+  }
+  assert.deepEqual(f.requests, [])
+  year.value = '1987'
+  p.dialog.querySelector('form').fire('submit')
+  p.dialog.querySelector('form').fire('submit') // A second tap while it's saving does nothing.
+  await settled()
+  assert.deepEqual(f.requests, [{ id, action: 'games', data: { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 } }])
+  assert.equal(p.dialog.open, false)
+  assert.equal(p.notice.textContent, 'Added to the games.')
+  assert.match(p.main.textContent, /Lantern Cove · 1987Getting it ready for the games…/)
+
+  f.getPhotos()[0].game.state = 'ready'
+  p.tick(3000)
+  await settled()
+  assert.match(p.main.textContent, /Lantern Cove · 1987In the games\./)
+  p.button('Edit', p.main).click()
+  assert.deepEqual(inputs(p).map(input => input.value), ['Lantern Cove', '1987'])
+  assert.equal(p.button('Place', p.dialog).getAttribute('aria-pressed'), 'true')
+  p.button('Not sure', p.dialog).click()
+  assert.equal(p.button('Not sure', p.dialog).getAttribute('aria-pressed'), 'true')
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.deepEqual(f.requests.at(-1).data, { version: 1, kind: 'place', name: 'Lantern Cove', year: null })
+  assert.match(p.main.textContent, /Lantern Cove · year not sure/)
+
+  p.button('Take out of games', p.main).click()
+  await settled()
+  assert.deepEqual(f.requests.at(-1), { id, action: 'games-remove', data: { version: 2 } })
+  assert.equal(p.notice.textContent, 'Taken out of the games.')
+  assert.ok(p.button('Use in games', p.main))
+})
+
+test('several photos go into the games one after another', async () => {
+  const f = gamesHarness([
+    gamePhoto(1, { takenYear: 1999 }), gamePhoto(2), gamePhoto(3, { takenYear: 2011 }),
+    gamePhoto(4, { state: 'hidden' }), gamePhoto(5, { fileMissing: true }),
+    gamePhoto(6, { game: { kind: 'person', name: 'Captain Test', year: 1960, version: 1, state: 'ready' } })
+  ])
+  const p = f.screen
+  await settled()
+  const ids = f.getPhotos().map(photo => photo.id)
+  const image = () => p.dialog.querySelector('img').src
+  p.button('Photos for games', p.main).click()
+  assert.match(p.dialog.textContent, /1 person, 0 places, 0 events\. A game needs at least 4 different names of one kind\./)
+  p.button('Go through 3 photos', p.dialog).click()
+  assert.match(p.dialog.textContent, /3 to go\./)
+  assert.equal(image(), '/api/photos/' + ids[0] + '/full')
+  assert.equal(inputs(p)[1].value, '1999')
+
+  // A name used before is one tap, and the kind stays for the next photo.
+  p.button('Person', p.dialog).click()
+  p.button('Captain Test', p.dialog).click()
+  p.button('Save and next', p.dialog)
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.deepEqual(f.requests, [{ id: ids[0], action: 'games', data: { version: 0, kind: 'person', name: 'Captain Test', year: 1999 } }])
+  assert.match(p.dialog.textContent, /1 added\. 2 to go\./)
+  assert.equal(image(), '/api/photos/' + ids[1] + '/full')
+  assert.deepEqual(inputs(p).map(input => input.value), ['', ''])
+  assert.equal(p.button('Person', p.dialog).getAttribute('aria-pressed'), 'true')
+  assert.equal(p.button('Not sure', p.dialog).getAttribute('aria-pressed'), 'true')
+
+  p.button('Skip', p.dialog).click()
+  assert.match(p.dialog.textContent, /Last one\./)
+  assert.equal(image(), '/api/photos/' + ids[2] + '/full')
+  inputs(p)[0].value = 'Aunt Example'
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(f.requests.at(-1).data.year, 2011)
+  assert.match(p.dialog.textContent, /You’ve gone through every photo on the TV\./)
+  assert.match(p.dialog.textContent, /2 people/)
+  p.button('Go through skipped photos again', p.dialog).click()
+  assert.equal(image(), '/api/photos/' + ids[1] + '/full')
+  p.button('Done', p.dialog).click()
+  assert.equal(p.dialog.open, false)
+  assert.equal(p.document.activeElement, p.button('Photos for games', p.main))
+})
+
+test('a lost reply is settled by trying again, and another owner’s change is never replaced unseen', async () => {
+  let lose = true
+  const f = gamesHarness([gamePhoto(1)], {
+    onGames({ apply }) {
+      const reply = apply()
+      if (!lose) return reply
+      lose = false
+      throw TypeError('Load failed')
+    }
+  })
+  const p = f.screen
+  await settled()
+  const { id } = f.getPhotos()[0]
+  p.buttonByKey('open-photo:' + id).click()
+  p.button('Use in games', p.main).click()
+  p.button('Event', p.dialog).click()
+  inputs(p)[0].value = 'Kite Day'
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(p.dialog.open, true)
+  assert.match(p.dialog.textContent, /Couldn’t confirm whether this was saved\. Try again\./)
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(p.dialog.open, false)
+  assert.equal(f.getPhotos()[0].game.version, 1)
+
+  p.button('Edit', p.main).click()
+  inputs(p)[0].value = 'Kite Morning'
+  Object.assign(f.getPhotos()[0].game, { name: 'Boat Day', year: 1975, version: 2 })
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.match(p.dialog.textContent, /Someone else just saved “Boat Day · 1975”\. Save again to replace it\./)
+  assert.equal(inputs(p)[0].value, 'Kite Morning')
+  assert.equal(f.getPhotos()[0].game.name, 'Boat Day')
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(f.getPhotos()[0].game.name, 'Kite Morning')
+
+  lose = true
+  p.button('Take out of games', p.main).click()
+  await settled()
+  assert.match(p.main.textContent, /Couldn’t confirm whether this was saved/)
+  p.button('Take out of games', p.main).click()
+  await settled()
+  assert.equal(p.notice.textContent, 'Taken out of the games.')
+})
+
+test('a hidden photo can only be taken out of the games', async () => {
+  const game = { kind: 'person', name: 'Captain Test', year: null, version: 3, state: 'resting' }
+  const f = gamesHarness([gamePhoto(1, { state: 'hidden', game }), gamePhoto(2)])
+  const p = f.screen
+  await settled()
+  p.button('Hidden').click()
+  p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+  assert.match(p.main.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
+  assert.ok(p.button('Take out of games', p.main))
+  assert.equal(p.main.querySelectorAll('button').some(item => item.textContent === 'Edit'), false)
+})
+
+test('members, and a Hafa TV without a folder for games, see nothing about games', async () => {
+  for (const options of [{ role: { ...owner, role: 'member' } }, {}]) {
+    const f = gamesHarness([albumPhoto(1)], options)
+    const p = f.screen
+    await settled()
+    assert.equal(p.button('Photos for games', p.main).hidden, true)
+    p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+    const games = p.main.querySelectorAll('section').filter(item => !item.hidden && /games/i.test(item.textContent))
+    assert.deepEqual(games, [])
+  }
+})
+
+test('losing owner access while saving closes the dialog', async () => {
+  const f = gamesHarness([gamePhoto(1)], { onGames: () => ({ status: 403, error: 'access-denied' }) })
+  const p = f.screen
+  await settled()
+  p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+  p.button('Use in games', p.main).click()
+  p.button('Person', p.dialog).click()
+  inputs(p)[0].value = 'Captain Test'
+  f.setSession({ ...owner, role: 'member' })
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(p.dialog.open, false)
 })

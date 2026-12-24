@@ -818,6 +818,66 @@ private func assertSilent(
     #expect(st.width == 480 && st.height == 1)
 }
 
+@Test func gamePicturesAreDrawnAgainInFiveWidthsWithNothingHidden() throws {
+    let converter = PhotoConverter()
+    let formats = ["public.jpeg", "public.heic", "public.png"]
+    for (width, height) in [(1600, 1000), (1000, 1600)] {
+        for uti in formats {
+            let source = encodeFixture(image: makeQuadrantImage(width: width, height: height), uti: uti)
+            let pictures = try converter.convertDataForGames(source)
+            let sizes = pictures.map(jpegDimensions)
+            #expect(sizes.map(\.width) == [16, 48, 144, 432, min(1280, width)])
+            for (picture, size) in zip(pictures, sizes) {
+                assertCleanOutputJPEG(picture, maxSide: 1920)
+                #expect(size.height == Int((Double(height) * Double(size.width) / Double(width)).rounded()))
+                // The same picture, the right way up.
+                let red = sampleRGB(picture, x: size.width / 4, y: size.height / 4)
+                let yellow = sampleRGB(picture, x: size.width * 3 / 4, y: size.height * 3 / 4)
+                #expect(red.r > 180 && red.g < 90 && red.b < 90)
+                #expect(yellow.r > 180 && yellow.g > 170 && yellow.b < 110)
+            }
+        }
+    }
+}
+
+@Test func smallGamePicturesAreNeverEnlarged() throws {
+    let small = encodeFixture(image: makeQuadrantImage(width: 100, height: 60), uti: "public.jpeg")
+    #expect(try PhotoConverter().convertDataForGames(small).map(jpegDimensions).map(\.width) == [16, 48, 100, 100, 100])
+    let panorama = encodeFixture(image: makeQuadrantImage(width: 1900, height: 20), uti: "public.jpeg")
+    let sizes = try PhotoConverter().convertDataForGames(panorama).map(jpegDimensions)
+    #expect(sizes.map(\.width) == [16, 48, 144, 432, 1280])
+    #expect(sizes.map(\.height) == [1, 1, 2, 5, 13])
+}
+
+@Test func gamesCommandWritesFivePrivateFilesOrNone() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let input = dir.appendingPathComponent("in.jpg").path
+    try encodeFixture(image: makeQuadrantImage(width: 600, height: 400), uti: "public.jpeg").write(to: URL(fileURLWithPath: input))
+    let outputs = (0..<5).map { dir.appendingPathComponent("out-\($0).jpg").path }
+
+    let good = try runCLI(["--games", input] + outputs)
+    #expect(good.status == 0)
+    #expect(good.stdout.isEmpty && good.stderr.isEmpty)
+    for path in outputs {
+        var info = stat()
+        #expect(lstat(path, &info) == 0 && (info.st_mode & 0o7777) == 0o600)
+        assertCleanOutputJPEG(try Data(contentsOf: URL(fileURLWithPath: path)), maxSide: 1920)
+        try FileManager.default.removeItem(atPath: path)
+    }
+
+    // One file is in the way. It stays, and the others aren't left behind.
+    let taken = Data("someone else's file".utf8)
+    try taken.write(to: URL(fileURLWithPath: outputs[3]))
+    #expect(try runCLI(["--games", input] + outputs).status == ConvertFailure.cannotWrite.exitCode)
+    #expect(try Data(contentsOf: URL(fileURLWithPath: outputs[3])) == taken)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() == ["in.jpg", "out-3.jpg"])
+
+    let repeated = [outputs[0], outputs[0], outputs[1], outputs[2], outputs[4]]
+    #expect(try runCLI(["--games", input] + repeated).status == ConvertFailure.cannotWrite.exitCode)
+    #expect(try runCLI(["--games", input] + outputs.dropLast()).status == ConvertFailure.usage.exitCode)
+}
+
 @Test func refusesOver100MegapixelsBeforeDecoding() throws {
     let width = 10_001
     let height = 10_001

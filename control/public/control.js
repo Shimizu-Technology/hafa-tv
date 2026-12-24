@@ -1,4 +1,5 @@
 import { albumsScreen } from './albums.js'
+import { gamePhotosPanel } from './game-photos.js'
 import { qrSvg } from './qr.js'
 import { reviewScreen } from './review.js'
 import { tvScreen } from './tv-page.js'
@@ -870,11 +871,18 @@ function photos() {
     })
     collection.append(view.reviewPanel.skippedWrapper)
   }
+  view.games = gamePhotosPanel({
+    node, box, button, api, notify, openModal, closeModal, setDialogBusy,
+    photos: () => allPhotos(view.data),
+    find: id => findPhoto(view, id),
+    refresh: () => refreshPhotos(view, 'change'),
+    onAccessLost: () => reloadPhotoAccess()
+  })
   photosView = view
   collection.hidden = full.hidden = true
   const header = node('div', '', 'heading photo-header')
   const actions = node('div', '', 'actions')
-  actions.append(refreshButton, view.uploads.add)
+  actions.append(refreshButton, view.games.start, view.uploads.add)
   header.append(heading, actions)
   if (view.reviewPanel) {
     main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
@@ -1376,6 +1384,7 @@ function renderPhotos(view, navigate = false) {
     activeTab.scrollIntoView?.({ inline: 'center', block: 'nearest' })
   }
   view.uploads.show(!photo)
+  view.games.renderStart()
 
   const inImmich = !photo && view.filter === 'immich' && Boolean(view.reviewPanel)
   const returning = !view.full.hidden && !photo
@@ -1402,7 +1411,8 @@ function renderPhotos(view, navigate = false) {
       view.fullAlbums = node('section', '', 'panel stack photo-full-albums')
       view.fullAlbumsList = null
       view.fullAlbumsRows = null
-      view.full.replaceChildren(bar, view.fullImage, view.fullStatus, view.fullAlbums)
+      view.fullGames = node('section', '', 'panel stack photo-full-albums')
+      view.full.replaceChildren(bar, view.fullImage, view.fullStatus, view.fullAlbums, view.fullGames)
       if (navigate || view.position !== null) {
         window.scrollTo(0, 0)
         view.back.focus()
@@ -1422,6 +1432,7 @@ function renderPhotos(view, navigate = false) {
     view.fullStatus.textContent = photo.sentAgain ? (stateText ? stateText + ' · Sent again' : 'Sent again') : stateText
     renderPhotoActions(view, view.fullActions, photo, description, true)
     renderPhotoFullAlbums(view, photo)
+    view.games.render(view.fullGames, photo)
   } else {
     view.full.replaceChildren()
     view.fullAlbums = null

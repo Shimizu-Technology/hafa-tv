@@ -97,6 +97,7 @@ export const controlRoutes = new Map(Object.entries({
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/game-photos.js': readCode('game-photos.js', 'text/javascript; charset=utf-8'),
   '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
@@ -137,6 +138,14 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/photos/:id/games': {
+    ...write(owner, ({ id, data, identity, store }) => store.useInGames(id, data, identity.id)),
+    param: PHOTO_ID, photoState: true, visible: photoAccess
+  },
+  '/api/photos/:id/games-remove': {
+    ...write(owner, ({ id, data, identity, store }) => store.stopUsingInGames(id, data.version, identity.id)),
+    param: PHOTO_ID, photoState: true, visible: photoAccess, allowWhileUpdating: true
+  },
   '/api/albums': { ...read(owner, ({ store }) => store.listAlbums()), photoState: true },
   '/api/albums/create': {
     ...write(owner, ({ data, store }) => store.createAlbum(data.name)),
