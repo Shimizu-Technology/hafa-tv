@@ -151,8 +151,8 @@ export function sharedState({ read, clock, pollMs, maxAgeMs, watchTtlMs, onDown 
 
   return {
     keep,
-    // An action is about to be sent, or was answered.
-    changed() { generation += 1 },
+    // An action is about to be sent, or was answered. It returns how many times that has happened.
+    changed() { return generation += 1 },
     get state() { return kept?.state ?? null },
     get at() { return kept?.at },
     // Changes the kept copy. Unless it's `current`, the next page to look still asks the service.

@@ -532,6 +532,26 @@ test('games.mjs checks the socket\'s owner, mode and links, shares one read a se
   await slowPoll
   const afterChoose = await good.readState()
   assert.equal(afterChoose.state.chosen, 'draw')
+
+  // Two phones choose at once, and the older answer comes last. Nobody sees the older choice come back.
+  let releaseFirst = null
+  srv.setHandler((entry, res) => {
+    if (entry.path !== '/choose' || releaseFirst) return false
+    const { body } = srv.games.handle('choose', entry.body)
+    releaseFirst = () => sendJson(res, 200, body)
+    return true
+  })
+  const first = good.send('choose', { game: 'sumo' })
+  for (let i = 0; i < 40 && !releaseFirst; i++) await delay(5)
+  await good.send('choose', { game: 'canoe' })
+  releaseFirst()
+  assert.equal((await first).chosen, 'sumo')
+  assert.equal((await good.readState()).state.chosen, 'canoe')
+  // An action on its own still saves the next look a question.
+  await good.send('choose', { game: 'match' })
+  const asked = srv.calls.length
+  assert.equal((await good.readState()).state.chosen, 'match')
+  assert.equal(srv.calls.length, asked)
 })
 
 test('a folder that belongs to someone else is refused even when the socket in it is right', async t => {

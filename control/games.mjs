@@ -288,12 +288,12 @@ export function createGamesClient(config = {}, {
       return Object.fromEntries(keys.map(key => [key, data[key]]))
     },
     async send(command, payload, options) {
-      shared.changed()
+      const started = shared.changed()
       const startedAt = clock()
       try {
         const state = await callSocket('POST', '/' + command, payload, options)
-        shared.changed()
-        shared.keep(state, startedAt)
+        // With another action under way at the same time, nobody can say whose answer is newer. The next look asks.
+        if (shared.changed() === started + 1) shared.keep(state, startedAt)
         return state
       } catch (error) {
         shared.changed()
