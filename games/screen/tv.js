@@ -151,7 +151,8 @@
     connectingSub: '',
     closedTitle: 'Game over',
     closedSub: 'Returning to Hafa TV…',
-    onClosedRender: closeEndModal
+    onClosedRender: closeEndModal,
+    onLiveBehind: handleStreamDrop
   })
 
   function closeStream() {

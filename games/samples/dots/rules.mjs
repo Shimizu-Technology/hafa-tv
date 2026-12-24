@@ -20,7 +20,7 @@ const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one s
 export const actions = {}
 
 export const start = ({ seats, options, now }) => ({
-  state: ready({ ...LENGTHS[options.length], numbers: options.numbers === 'on', round: 0 }, seats, now),
+  state: ready({ ...LENGTHS[options.length], numbers: options.numbers === 'on', round: 0, played: false }, seats, now),
 })
 const ready = (state, seats, now) => ({ ...state, step: 'ready', round: state.round + 1, players: whoPlays(seats), dueAt: now + READY_MS })
 
@@ -29,7 +29,7 @@ export const deadline = state => state.dueAt
 
 export function advance(state, { seats, now, outcome }) {
   if (state.step === 'ready') return { state: { ...state, step: 'play', dueAt: null }, window: true }
-  return { ...afterRound(state, seats, now), points: outcome.points }
+  return { ...afterRound({ ...state, played: true }, seats, now), points: outcome.points }
 }
 const afterRound = (state, seats, now) => ({
   state: state.round < state.rounds ? ready(state, seats, now) : { ...state, step: 'over', dueAt: null },
@@ -39,8 +39,8 @@ const afterRound = (state, seats, now) => ({
 export const act = () => ({ refuse: 'unknown' })
 export const seat = state => ({ state })
 export const skip = (state, { seats, now }) => afterRound(state, seats, now)
-// `early`: too few players are left. Then it says so for the rounds played, if there was one.
-export const finished = (state, { early }) => (state.step === 'over' || (early && state.round > 1) ? { moment: { text: 'Painted the most floor' } } : null)
+// `early`: too few players are left. Then it says so for the rounds played, if there was one. A skipped one wasn't.
+export const finished = (state, { early }) => (state.step === 'over' || (early && state.played) ? { moment: { text: 'Painted the most floor' } } : null)
 
 const pill = state => (state.rounds > 1 ? `Round ${state.round} of ${state.rounds}` : '')
 export const tv = ({ step, round, rounds, players, numbers }) => ({ step, who: players, numbers, pill: pill({ round, rounds }) })

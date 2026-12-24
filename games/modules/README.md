@@ -27,7 +27,7 @@ Every function gets the state and returns `{ state, points, window, reply, used 
 - **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
 - **Don't ask the same thing twice in an evening.** Return `used: ['q12']` when a round shows it, not at the start of the game, so a game that ends early uses up nothing it didn't show. The next game's `start` gets the ids as `used`, the oldest first, also after End game and in a new room. The server keeps each game's last 300 in memory, forgets them once the game has used nothing for 12 hours, and sends them to no screen. **With too few unused ones left, take those, then start the list again from the front of `used`:** `[...fresh, ...used].slice(0, rounds)` in the sample.
 - **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. While the game goes on, return `null`: nothing at all is an error.
-- **Too few players left ends the game early.** Then `finished(state, { seats, early })` is asked once more, with `early: true` and only the people still there in `seats`. Return the moment and the notes for what was played so far. `null` shows just the points so far.
+- **Too few players left ends the game early.** Then `finished(state, { seats, early })` is asked once more, with `early: true` and only the people still there in `seats`. Return the moment and the notes for what was played so far. A skipped round wasn't played. `null` shows just the points so far.
 - **A game without points** says `"points": false` in `game.json`, for example because points would give away who voted for whom. Then `points` and a `place` are errors, every `score` in a view is `null`, and the results show each player's `note` in the order people sit. Give everyone one.
 - **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
 
@@ -63,7 +63,7 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 | `world(state, { seats, random })` | The world a stage starts with, or `null` for a stage without a live round, such as a countdown or the scores. Asked once for every new stage |
 | `step(world, inputs, random)` | The next world. It may change the one it got and return that |
 | `frame(world, since)` | Numbers only, nested lists are fine, at most 1 KiB, or your test stops: where things are now, and what changed **after** step `since` |
-| `scene(world)` | Everything the TV needs to start from nothing, the painted floor too. At most 32 KiB |
+| `scene(world)` | Everything the TV needs to start from nothing, the painted floor too. At most 32 KiB, the numbers of its frame included |
 | `over(world)` | `null`, or the outcome as plain data |
 
 - **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Half a second of silence is hands off.
@@ -75,7 +75,7 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 
 **Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
 
-**TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
+**TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame, and a TV that fell behind leaves out the ones a newer scene replaces. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
 
 **Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.
 

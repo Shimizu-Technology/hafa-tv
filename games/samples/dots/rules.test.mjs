@@ -3,7 +3,6 @@ import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
-import { finished } from './rules.mjs'
 
 const table = (more = {}) => startTable({ folder: new URL('.', import.meta.url), players: 4, ...more })
 const wander = seed => {
@@ -52,11 +51,19 @@ test('a player who leaves stops and keeps the paint, and a latecomer waits for t
   assert.equal(t.scores().p2, undefined)
 })
 
-test('too few players left: the ending so far, once a round has been played', () => {
-  const ending = (step, round, early) => finished({ step, round }, { seats: [], early })
-  assert.equal(ending('play', 1, true), null)
-  assert.equal(ending('play', 2, false), null)
-  assert.deepEqual(ending('play', 2, true), { moment: { text: 'Painted the most floor' } })
+test('too few players left: the ending so far, once a round has really been played', async () => {
+  for (const played of [false, true]) {
+    const t = await table({ players: 2, options: { length: 'long' } })
+    t.waitForDeadline()
+    if (played) playLiveRound(t, wander(5))
+    else t.skip()
+    assert.deepEqual([t.tv().step, t.tv().pill], ['ready', 'Round 2 of 5'])
+    for (const id of t.players()) t.lock(id)
+    t.wait(10_000) // Now they're away.
+    t.wait(30_000)
+    assert.equal(t.room.getState().lastResult.endReason, 'too-few-players')
+    assert.equal(t.room.getState().lastResult.moment?.text, played ? 'Painted the most floor' : undefined)
+  }
 })
 
 test('the busiest moment fits: eight dots at full speed, all splashing at once', async () => {
