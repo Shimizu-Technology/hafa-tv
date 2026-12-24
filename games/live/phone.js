@@ -5,8 +5,8 @@
  *   reply()                                    how long the server took to answer lately, in ms, or null
  *
  * One request at a time, the newest thumb only, at most 20 a second, again every 200 ms while held, and at
- * once on letting go. When the phone locks or the page closes, letting go of everything doesn't even wait for the
- * request that is running. games/live/world.mjs is the other end.
+ * once on letting go. When the phone locks, letting go of everything doesn't even wait for the request that is
+ * running. When the page closes the server lets go by itself. games/live/world.mjs is the other end.
  */
 (function (root) {
   'use strict'

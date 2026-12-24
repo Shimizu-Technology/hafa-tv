@@ -269,7 +269,7 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
       if (input.round !== round.stage) return 'old-round'
       return slots.put(id, connection, input, time)
     },
-    newTab: id => slots.clear(id),
+    letGo: id => slots.clear(id),
     newScreen() {
       shown = null
       stuckSince = null

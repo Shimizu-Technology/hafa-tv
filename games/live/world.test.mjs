@@ -135,6 +135,20 @@ test('an input with an old number, round, connection or tab changes nothing', ()
   assert.ok(p.x(0) > at)
 })
 
+test('a page that closes lets go at once: the server sees the stream end, and the page has no way left to say it', () => {
+  const p = party()
+  const { req, res } = stream()
+  p.tokens[0].connection = p.hub.openPlayerStream(p.tokens[0].token, req, res).connectionId
+  const held = () => p.tv.of('frame', 'scene').at(-1).data.f[1][2]
+  p.say(0)
+  p.pass(100)
+  assert.equal(held(), 1)
+  res.end()
+  p.pass(100)
+  assert.equal(held(), 0)
+  assert.equal(p.say(0, { x: null, y: null }).code, 'not-connected')
+})
+
 test('someone removed, or nobody we know, is refused', () => {
   const p = party({ players: 3 })
   assert.ok(p.hub.dispatch({ type: 'remove-player', tokenHash: p.tokens[0].token, targetPlayerId: 'p2' }).ok)

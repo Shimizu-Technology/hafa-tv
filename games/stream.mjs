@@ -113,6 +113,9 @@ export function createRoomHub({
   function detachPlayerStream(tokenHash, stream) {
     if (playerStreams.get(tokenHash) === stream) {
       playerStreams.delete(tokenHash)
+      // A page that closes, a phone out of the Wi-Fi or a new tab: whatever the thumb held, it holds no more.
+      const player = room?.getState().players.find(p => p.tokenHash === tokenHash)
+      if (player) live.letGo(player.id)
     }
     if (stream.onClose) {
       stream.res.off?.('close', stream.onClose)
@@ -561,7 +564,6 @@ export function createRoomHub({
     }
 
     pendingJoins.delete(tokenHash)
-    live.newTab(result.reply.playerId)
 
     // Replace any existing stream for this cookie: send `replaced` and end it.
     const previous = playerStreams.get(tokenHash)
