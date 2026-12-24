@@ -13,6 +13,9 @@ Run the control server with Node 22.13 or later. It serves the pages in `public/
 | `HAFA_CONTROL_TLS_UID`, `HAFA_CONTROL_TLS_GID` | Numeric owner and group IDs for the shared TLS material |
 | `HAFA_CONTROL_IMMICH` | Optional local Immich address (`http://127.0.0.1:PORT`) |
 | `HAFA_CONTROL_IMMICH_FROM` | Start date for photo review (`YYYY-MM-DD` in `Pacific/Guam`, or ISO timestamp); required when `HAFA_CONTROL_IMMICH` is set |
+| `HAFA_CONTROL_GAMES` | Optional games host name for the guest link (`https://<host>:8756/`); set together with `HAFA_CONTROL_GAMES_DIR` and `HAFA_CONTROL_GAMES_UID` |
+| `HAFA_CONTROL_GAMES_DIR` | Absolute path to the games control socket directory containing `control.sock` |
+| `HAFA_CONTROL_GAMES_UID`, `HAFA_CONTROL_GAMES_GID` | Numeric owner ID (and optional group ID) for the games control socket directory and socket |
 
 Run `node control/cli.mjs serve` as the control service account. Use `serve --private` to open the local administration socket by itself. That mode uses the configured name and port when preparing a link for the next HTTPS session.
 
@@ -22,7 +25,7 @@ Run these commands as the control service account on the same host, with `HAFA_C
 2. Compare the code on that device, then run `node control/cli.mjs confirm CODE` on the host.
 3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
 
-Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs control/games.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
 
 ## Startup permissions
 
@@ -124,3 +127,19 @@ owners and members, and provides automatic-return pause and resume controls for
 owners. If the socket is absent or the TV service does not answer, `/tv` notes
 that the TV service isn't answering while home screen messages and slideshow
 speed keep working.
+
+## Games
+
+Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`
+(plus optional `HAFA_CONTROL_GAMES_GID`) together, or leave all of them unset.
+Partial or invalid values refuse to start (`invalid-games-host`,
+`invalid-games-directory`, `invalid-games-uid`, `invalid-games-gid`). Without
+these settings, the header hides the **Games** link and `/games` reports that
+games aren't set up yet.
+
+The games control directory must use mode `0750` and `control.sock` must use
+mode `0660`, both owned by `HAFA_CONTROL_GAMES_UID` (and `HAFA_CONTROL_GAMES_GID`
+when set), with no symlinks. Owners and members can view `/games`, change game
+settings, start a game on the TV when the TV service lists `game` in `actions`,
+and start or replay a room. Skipping a drawing turn, removing a player, and
+ending a game are owner only.

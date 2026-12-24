@@ -138,6 +138,7 @@ function tvOnNowText(state, readingAge) {
   if (reading.on === 'off') return 'The TV is off. Turn it on with the TV remote.'
   if (reading.on === 'otherInput') return 'The TV is on another input. Switch it back with the TV remote.'
   if (state.busy) return 'The TV is busy. Try again in a few seconds.'
+  if (reading.on === 'game' || state.game === 'on') return 'A game is on.'
   if (reading.on === 'hafaTV') return 'Hafa TV is on.'
   if (reading.on === 'app' && reading.app) return reading.app + ' is on.'
   if (reading.on === 'web') return "Hafa TV or Jellyfin is on. The TV can't say which."
@@ -151,14 +152,18 @@ function tvRefusalText(why, what, state) {
   if (why === 'otherInput') return 'The TV is on another input. Switch it back with the TV remote.'
   if (why === 'unreachable') return "Can't reach the TV. Trying again."
   if (why === 'needsPairing') return "The TV needs pairing again. That's done on the Mac mini."
-  if (why === 'alreadyOpen') return what === 'return' ? 'Hafa TV is on.' : 'Already open.'
+  if (why === 'alreadyOpen') return what === 'return' ? 'Hafa TV is on.' : what === 'game' ? 'A game is already on the TV.' : 'Already open.'
+  if (why === 'gamesDown') return "Games aren't ready. Try again in a minute."
+  if (why === 'notLive') return 'Press Home on the TV remote first.'
   if (why === 'notListed') return state?.actions?.length ? "That action isn't ready yet. Use the TV remote." : TV_NO_ACTIONS_TEXT
   if (why === 'tooSoon') return 'Wait a moment and try again.'
   return "Couldn't send it. Nothing was sent."
 }
 
 function tvWorkingText(what) {
-  return what === 'return' ? 'Returning to Hafa TV…' : 'Opening ' + what + '…'
+  if (what === 'return') return 'Returning to Hafa TV…'
+  if (what === 'game') return 'Opening games on the TV…'
+  return 'Opening ' + what + '…'
 }
 
 function tvResultText(result) {
@@ -166,7 +171,11 @@ function tvResultText(result) {
   if (result.outcome === 'working') {
     text = tvWorkingText(result.what ?? 'return')
   } else if (result.outcome === 'opened') {
-    text = result.what === 'return' ? 'Hafa TV is on.' : result.what + ' is open.'
+    text = result.what === 'return'
+      ? 'Hafa TV is on.'
+      : result.what === 'game'
+        ? 'The game is on the TV.'
+        : result.what + ' is open.'
   } else if (result.outcome === 'alreadyLive') {
     text = 'Hafa TV is on.'
   } else if (result.outcome === 'throughHome') {
@@ -198,11 +207,14 @@ function tvResultTone(outcome) {
 }
 
 function tvQuestionTarget(what) {
-  return what === 'return' ? 'Hafa TV' : what
+  if (what === 'return') return 'Hafa TV'
+  if (what === 'game') return 'a game'
+  return what
 }
 
 function tvQuestionOnNow(on, app) {
   if (on === 'app' && app) return 'On now: ' + app
+  if (on === 'game') return 'On now: Games'
   if (on === 'web') return 'On now: Hafa TV or Jellyfin'
   if (on === 'vizioHome') return 'On now: Vizio Home'
   if (on === 'hafaTV') return 'On now: Hafa TV'
@@ -232,7 +244,11 @@ function tvResultClaim(result) {
   if (result.outcome === 'working') return { kind: 'progress' }
   if (result.outcome === 'unconfirmed') return { kind: 'unconfirmed', resultId: result.id }
   if (result.outcome === 'opened') {
-    return result.what === 'return' ? { kind: 'hafa-live' } : { kind: 'app-open', app: result.what }
+    return result.what === 'return'
+      ? { kind: 'hafa-live' }
+      : result.what === 'game'
+        ? { kind: 'game-on' }
+        : { kind: 'app-open', app: result.what }
   }
   if (result.outcome === 'alreadyLive') return { kind: 'hafa-live' }
   if (result.outcome === 'throughHome') return { kind: 'through-home' }
@@ -258,6 +274,9 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
   }
   if (claim.kind === 'app-open') {
     return readingFresh && (reading.on !== 'app' || reading.app !== claim.app)
+  }
+  if (claim.kind === 'game-on') {
+    return readingFresh && reading.on !== 'game' && state.game !== 'on'
   }
   if (claim.kind === 'through-home') {
     return readingFresh && !state.busy && reading.on !== 'vizioHome' && reading.on !== 'unknown' && reading.on !== 'web'

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
 import { albumStore } from './albums.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
+import { buildGuestUrl, createGamesClient } from './games.mjs'
 import { controlHTTP } from './http.mjs'
 import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
@@ -70,6 +71,28 @@ function validateImmichConfig(config) {
     return { address: config.immichAddress, start: config.immichFrom }
   }
   return null
+}
+
+function validateGamesConfig(config) {
+  const any = config.gamesHost !== undefined || config.gamesDir !== undefined ||
+    config.gamesUid !== undefined || config.gamesGid !== undefined
+  if (!any) return null
+  if (!buildGuestUrl(config.gamesHost)) throw new StartupError('invalid-games-host')
+  if (typeof config.gamesDir !== 'string' || !isAbsolute(config.gamesDir)) {
+    throw new StartupError('invalid-games-directory')
+  }
+  if (!Number.isInteger(config.gamesUid) || config.gamesUid < 0) {
+    throw new StartupError('invalid-games-uid')
+  }
+  if (config.gamesGid !== undefined && (!Number.isInteger(config.gamesGid) || config.gamesGid < 0)) {
+    throw new StartupError('invalid-games-gid')
+  }
+  return {
+    gamesHost: config.gamesHost,
+    gamesDir: config.gamesDir,
+    gamesUid: config.gamesUid,
+    ...(config.gamesGid !== undefined && { gamesGid: config.gamesGid })
+  }
 }
 
 // An unusable key file is never used, but it must not stop photos and TV control from working.
@@ -156,17 +179,18 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, gamesOptions
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
+  const gamesConfig = validateGamesConfig(config)
   const initial = config.private ? null : address(config.interface)
   let origin = authority(config.name, config.port)
   const getOrigin = () => origin
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, photoTimer, store, photos, review, tv, closing, reconciling, importing, keyChanging, uploads, warming
+  let db, server, admin, timer, photoTimer, store, photos, review, tv, games, closing, reconciling, importing, keyChanging, uploads, warming
   const stopped = new AbortController()
 
   async function close() {
@@ -175,7 +199,7 @@ export async function startControl(config, {
       stopped.abort()
       clearInterval(timer)
       clearInterval(photoTimer)
-      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close(), tv?.close()])
+      await Promise.all([closeServer(server, sockets), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close()])
       await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
@@ -355,6 +379,7 @@ export async function startControl(config, {
     })
     const albums = albumStore(db, now, photos)
     tv = createTvClient(config, { now, report, ...tvOptions })
+    games = createGamesClient(gamesConfig ?? {}, { now, report, ...gamesOptions })
     const logTvEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
     const tvStep = (action, check) => (data, identity) => {
       const prepared = check(data, identity.id)
@@ -421,9 +446,15 @@ export async function startControl(config, {
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
       prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
       prepareTvReturn: tvStep('tv-return', tv.prepareReturn),
+      prepareTvGame: tvStep('tv-game', tv.prepareGame),
       prepareTvGo: tvStep('tv-go', tv.prepareGo),
       prepareTvPause: tvStep('tv-pause', tv.preparePause),
-      prepareTvResume: tvStep('tv-resume', tv.prepareResume)
+      prepareTvResume: tvStep('tv-resume', tv.prepareResume),
+      prepareGamesSet: tvStep('games-set', games.prepareSet),
+      prepareGamesStart: tvStep('games-start', games.prepareStage),
+      prepareGamesSkip: tvStep('games-skip', games.prepareStage),
+      prepareGamesRemove: tvStep('games-remove', games.prepareRemove),
+      prepareGamesEnd: tvStep('games-end', games.prepareStage)
     })
     db.exec('COMMIT')
     try {
@@ -452,7 +483,7 @@ export async function startControl(config, {
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
         store, transaction, now, report, beforeReply, sockets, routes, photoReady,
-        readUpload: uploads.read, reviewPicture: review.picture, tv
+        readUpload: uploads.read, reviewPicture: review.picture, tv, games
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')

@@ -8,6 +8,7 @@ import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
+import { createGamesClient } from './games.mjs'
 import { createTvClient } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
@@ -84,19 +85,21 @@ const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
   '/tv': shell,
+  '/games': shell,
   '/albums': shell,
   '/join': shell,
   '/devices': shell,
   '/control.js': readAsset('control.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readAsset('albums.js', 'text/javascript; charset=utf-8'),
+  '/games-page.js': readAsset('games-page.js', 'text/javascript; charset=utf-8'),
   '/review.js': readAsset('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readAsset('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
-  '/api/session': read(sessionRoles, ({ identity }) => {
+  '/api/session': read(sessionRoles, ({ identity, gamesConfigured }) => {
     if (identity.state !== 'active') return identity
     const { id, name, role, state } = identity
-    return { id, name, role, state }
+    return { id, name, role, state, ...(gamesConfigured ? { games: true } : {}) }
   }),
   '/api/join-cookie': write(participant, ({ identity, session }) => {
     if (!session.token || (identity.state !== 'signed-out' && identity.state !== 'waiting')) {
@@ -209,6 +212,11 @@ export const controlRoutes = new Map(Object.entries({
     tvAction: true,
     act: ({ identity, tv, recheck }, signal) => tv.ask('return', identity.id, { signal, recheck })
   },
+  '/api/tv/game': {
+    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvGame(data, identity)),
+    tvAction: true,
+    act: ({ identity, tv, recheck }, signal) => tv.ask('game', identity.id, { signal, recheck })
+  },
   '/api/tv/go': {
     ...write(photoReaders, ({ data, identity, store }) => store.prepareTvGo(data, identity)),
     tvAction: true,
@@ -223,6 +231,36 @@ export const controlRoutes = new Map(Object.entries({
     ...write(owner, ({ data, identity, store }) => store.prepareTvResume(data, identity)),
     tvAction: true,
     act: ({ tv, recheck }, signal) => tv.resume({ signal, recheck })
+  },
+  '/api/games': {
+    ...read(photoReaders, ({ identity, acted }) => ({
+      configured: acted.configured,
+      available: acted.available,
+      ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null }),
+      guestUrl: acted.guestUrl,
+      canManage: identity.role === 'owner'
+    })),
+    act: ({ games, recheck }, signal) => games.readState({ signal, recheck })
+  },
+  '/api/games/set': {
+    ...write(photoReaders, ({ data, identity, store }) => store.prepareGamesSet(data, identity)),
+    act: ({ prepared, games, recheck }, signal) => games.set(prepared.key, prepared.value, { signal, recheck })
+  },
+  '/api/games/start': {
+    ...write(photoReaders, ({ data, identity, store }) => store.prepareGamesStart(data, identity)),
+    act: ({ prepared, games, recheck }, signal) => games.start(prepared.stage, { signal, recheck })
+  },
+  '/api/games/skip': {
+    ...write(owner, ({ data, identity, store }) => store.prepareGamesSkip(data, identity)),
+    act: ({ prepared, games, recheck }, signal) => games.skip(prepared.stage, { signal, recheck })
+  },
+  '/api/games/remove': {
+    ...write(owner, ({ data, identity, store }) => store.prepareGamesRemove(data, identity)),
+    act: ({ prepared, games, recheck }, signal) => games.remove(prepared.playerId, prepared.stage, { signal, recheck })
+  },
+  '/api/games/end': {
+    ...write(owner, ({ data, identity, store }) => store.prepareGamesEnd(data, identity)),
+    act: ({ prepared, games, recheck }, signal) => games.end(prepared.stage, { signal, recheck })
   },
   '/api/devices': read(owner, ({ store }) => store.overview()),
   '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id)),
@@ -556,7 +594,7 @@ export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
   routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
   reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
-  tv = createTvClient(),
+  tv = createTvClient(), games = createGamesClient(),
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
   const matchRoute = validateRoutes(routes)
@@ -683,7 +721,7 @@ export function controlHTTP({
           recheck()
           const actResult = await budget.wait(route.act({
             id, data, identity: { id: result.actorId, role: result.actorRole },
-            prepared: result.result, tv, recheck
+            prepared: result.result, tv, games, recheck
           }, budget.signal))
           result = { ...result, result: actResult }
         }
@@ -700,7 +738,7 @@ export function controlHTTP({
           }
         }
         recheck()
-        acted = await budget.wait(route.act({ id, data, identity: sender, tv, recheck }, budget.signal))
+        acted = await budget.wait(route.act({ id, data, identity: sender, tv, games, recheck }, budget.signal))
       }
 
       if (replyAt) await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal })
@@ -736,6 +774,7 @@ export function controlHTTP({
       // Both reads and serialization are synchronous after this check.
       const context = {
         identity, session, store, data, id, query,
+        gamesConfigured: Boolean(games?.configured),
         ...(route.prepare && { prepared }),
         ...(route.act && req.method === 'GET' && { acted })
       }

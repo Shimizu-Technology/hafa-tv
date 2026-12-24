@@ -5,13 +5,15 @@ import { SHARED_DIR_MODE } from '../published-manifest.mjs'
 import { ControlError } from './devices.mjs'
 
 export const TV_APPS = Object.freeze(['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock'])
-export const TV_WHATS = Object.freeze(['return', ...TV_APPS])
+export const TV_WHATS = Object.freeze(['return', 'game', ...TV_APPS])
 export const PAUSE_MINUTES = Object.freeze([15, 60, 120, 240])
 export const TV_ON = Object.freeze([
-  'hafaTV', 'web', 'app', 'vizioHome', 'unknown', 'off', 'otherInput', 'unreachable', 'needsPairing'
+  'hafaTV', 'web', 'app', 'game', 'vizioHome', 'unknown', 'off', 'otherInput', 'unreachable', 'needsPairing'
 ])
+export const TV_GAME_STATES = Object.freeze(['down', 'ready', 'on'])
 export const TV_REFUSED = Object.freeze([
-  'busy', 'off', 'otherInput', 'unreachable', 'needsPairing', 'alreadyOpen', 'notListed', 'tooSoon', 'failed'
+  'busy', 'off', 'otherInput', 'unreachable', 'needsPairing', 'alreadyOpen', 'notListed', 'tooSoon', 'failed',
+  'notLive', 'gamesDown'
 ])
 export const TV_OUTCOMES = Object.freeze([
   'working', 'opened', 'alreadyLive', 'throughHome', 'unconfirmed',
@@ -87,7 +89,14 @@ function parseResultValue(value) {
 export function parseStateResponse(value) {
   if (!hasExactKeys(value, ['state'])) throw Error('invalid-state')
   const state = value.state
-  if (!hasExactKeys(state, ['reading', 'live', 'busy', 'actions', 'pause', 'last'])) throw Error('invalid-state')
+  const hasGame = state && typeof state === 'object' && Object.hasOwn(state, 'game')
+  const expectedKeys = hasGame
+    ? ['reading', 'live', 'busy', 'actions', 'pause', 'last', 'game']
+    : ['reading', 'live', 'busy', 'actions', 'pause', 'last']
+  if (!hasExactKeys(state, expectedKeys)) throw Error('invalid-state')
+  if (hasGame && (typeof state.game !== 'string' || !TV_GAME_STATES.includes(state.game))) {
+    throw Error('invalid-state')
+  }
   const reading = state.reading
   if (!hasExactKeys(reading, ['on', 'app', 'age'])) throw Error('invalid-reading')
   if (!isValidOnApp(reading.on, reading.app)) throw Error('invalid-reading')
@@ -110,7 +119,8 @@ export function parseStateResponse(value) {
       busy: state.busy,
       actions,
       pause,
-      last
+      last,
+      ...(hasGame ? { game: state.game } : {})
     }
   }
 }
@@ -185,7 +195,8 @@ function adjustStateForAge(state, stateAge) {
     busy: state.busy,
     actions: [...state.actions],
     pause,
-    last
+    last,
+    ...(state.game !== undefined ? { game: state.game } : {})
   }
 }
 
@@ -465,6 +476,10 @@ export function createTvClient(config = {}, {
       return { app: data.app }
     },
     prepareReturn(data) {
+      if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
+      return {}
+    },
+    prepareGame(data) {
       if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
       return {}
     },

@@ -1,4 +1,5 @@
 import { albumsScreen } from './albums.js'
+import { gamesScreen } from './games-page.js'
 import { reviewScreen } from './review.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
@@ -18,6 +19,7 @@ let refreshSequence = 0
 let devicesView
 let photosView
 let tvView
+let gamesView
 let albumsView
 let discardDialogDraft
 let dialogOpener
@@ -282,9 +284,14 @@ function waiting(session, generation) {
 
 function renderNav() {
   const owner = viewer.role === 'owner'
+  const hasGames = Boolean(viewer.games)
   nav.hidden = false
   for (const anchor of nav.querySelectorAll('a')) {
-    anchor.hidden = (anchor.pathname === '/devices' || anchor.pathname === '/albums') && !owner
+    if (anchor.pathname === '/games') {
+      anchor.hidden = !hasGames
+    } else {
+      anchor.hidden = (anchor.pathname === '/devices' || anchor.pathname === '/albums') && !owner
+    }
     if (anchor.pathname === location.pathname) anchor.setAttribute('aria-current', 'page')
     else anchor.removeAttribute('aria-current')
   }
@@ -1846,6 +1853,10 @@ function closeDialog() {
     if (!focusNearestControl(main, key, tvView.fallbackFocus?.())) {
       main.querySelector('h1')?.focus({ preventScroll: true })
     }
+  } else if (gamesView) {
+    if (!focusNearestControl(main, key, gamesView.fallbackFocus?.())) {
+      main.querySelector('h1')?.focus({ preventScroll: true })
+    }
   } else if (photosView) {
     if (!focusNearestControl(main, key, photosView.refreshButton)) {
       photosView.refreshButton.focus({ preventScroll: true })
@@ -2040,8 +2051,9 @@ async function load(message) {
   photosView?.uploads.stop()
   photosView?.reviewPanel?.stop()
   tvView?.stop()
+  gamesView?.stop()
   albumsView?.stop()
-  devicesView = photosView = tvView = albumsView = null
+  devicesView = photosView = tvView = gamesView = albumsView = null
   nav.hidden = true
   if (dialog.open) {
     dialog.close()
@@ -2100,6 +2112,17 @@ async function load(message) {
           },
           onAccessLost: () => load()
         })
+      } else if (location.pathname === '/games') {
+        gamesView = gamesScreen({
+          main, node, box, panel, button, api, notify, enterScreen,
+          viewer, openModal, closeModal,
+          onRoleChange(role) {
+            viewer.role = role
+            renderNav()
+            clearOwnerDrafts(role === 'owner' ? viewer.id : null)
+          },
+          onAccessLost: () => load()
+        })
       } else photos()
       if (message) notify(message)
       return
@@ -2125,6 +2148,7 @@ window.addEventListener('hashchange', () => {
   if (location.pathname === '/join') void load()
   else if (albumsView) albumsView.onHashChange()
   else if (tvView) tvView.onHashChange?.()
+  else if (gamesView) gamesView.onHashChange?.()
   else if (photosView) {
     if (!photoFragment()) resetPhotoGrid(photosView)
     renderPhotos(photosView, true)
@@ -2139,6 +2163,9 @@ window.addEventListener('visibilitychange', () => {
   if (tvView && document.visibilityState === 'visible') {
     void tvView.refresh()
   }
+  if (gamesView && document.visibilityState === 'visible') {
+    void gamesView.refresh()
+  }
   if (albumsView && document.visibilityState === 'visible') {
     void albumsView.refresh()
   }
@@ -2149,6 +2176,7 @@ window.addEventListener('online', () => {
     photosView.reviewPanel?.onOnline()
   }
   if (tvView) void tvView.refresh()
+  if (gamesView) void gamesView.refresh()
   if (albumsView) void albumsView.refresh()
 })
 window.addEventListener('pagehide', () => {
@@ -2163,13 +2191,17 @@ window.addEventListener('pagehide', () => {
     tvView.stop()
     main.replaceChildren()
   }
+  if (gamesView) {
+    gamesView.stop()
+    main.replaceChildren()
+  }
   if (albumsView) {
     albumsView.stop()
     main.replaceChildren()
   }
   ++screenGeneration
   clearTimeout(poll)
-  devicesView = photosView = tvView = albumsView = null
+  devicesView = photosView = tvView = gamesView = albumsView = null
   main.hidden = true
   nav.hidden = true
   if (dialog.open) {

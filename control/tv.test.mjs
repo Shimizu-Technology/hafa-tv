@@ -292,13 +292,15 @@ test('wire parser validates exact schema and rejects every tampered shape', () =
   assert.ok(parseStateResponse({
     state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   }))
-  // Extra keys, missing keys, Spotify/game in actions, app set when on != app, float ms, wrong ID.
+  // Extra keys, missing keys, Spotify in actions, app set when on != app, float ms, wrong ID; game is allowed in actions and state.game.
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: [], pause: null, last: null }, extra: 1 }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: 'YouTube', age: 0 }, live: true, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'app', app: null, age: 0 }, live: false, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 1.5 }, live: true, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['Spotify'], pause: null, last: null } }))
-  assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['game'], pause: null, last: null } }))
+  assert.ok(parseStateResponse({ state: { reading: { on: 'game', app: null, age: 0 }, live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'on' } }))
+  assert.throws(() => parseStateResponse({ state: { reading: { on: 'game', app: 'YouTube', age: 0 }, live: false, busy: false, actions: ['game'], pause: null, last: null } }))
+  assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['game'], pause: null, last: null, game: 'invalid' } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['YouTube', 'YouTube'], pause: null, last: null } }))
 
   // ask: ticket what must match expectedWhat; refused must be in allowed list.
@@ -1029,4 +1031,56 @@ test('tv.mjs drops state reads started before pause, resume, or go, and rejects 
   const postOpen = await tvClient.readState()
   assert.equal(postOpen.state.reading.on, 'app')
   assert.equal(postOpen.state.reading.app, 'YouTube')
+})
+
+test('POST /api/tv/game allows owners and members when game is listed, enforces ticket owner, and rejects extra body', async t => {
+  const config = tvConfiguration()
+  const owner = actor()
+  const member = actor()
+  await seed(config, { owner, member })
+  const sock = await createFakeTvSocket(config.statusDir, {
+    initialState: {
+      reading: { on: 'hafaTV', app: null, age: 50 },
+      live: true,
+      busy: false,
+      actions: ['return', 'game', ...TV_APPS],
+      pause: null,
+      last: null,
+      game: 'ready'
+    }
+  })
+  t.after(() => sock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  // Extra fields rejected before touching socket.
+  assert.equal((await f.post('/api/tv/game', { extra: true }, member.browser)).status, 400)
+  assert.equal(sock.calls.length, 0)
+
+  // Member can ask for game and go with their own ticket.
+  const asked = await f.post('/api/tv/game', {}, member.browser)
+  assert.equal(asked.status, 200)
+  assert.equal(asked.data.ticket.what, 'game')
+  assert.equal(asked.data.ticket.question, false)
+
+  // Owner cannot use member's game ticket.
+  const stolen = await f.post('/api/tv/go', { ticket: asked.data.ticket.id }, owner.browser)
+  assert.deepEqual([stolen.status, stolen.data], [404, { error: 'invalid-ticket' }])
+
+  // Member runs go with their own ticket.
+  const went = await f.post('/api/tv/go', { ticket: asked.data.ticket.id }, member.browser)
+  assert.equal(went.status, 200)
+  assert.equal(went.data.result.what, 'game')
+  assert.equal(went.data.result.outcome, 'working')
+  assert.equal(sock.sends, 1)
+
+  // GET /api/tv exposes state.game when provided by the daemon.
+  sock.completeLast('opened', { on: 'game', app: null, live: false })
+  sock.state.game = 'on'
+  const st = await f.http('/api/tv', { cookie: owner.browser })
+  assert.equal(st.status, 200)
+  assert.equal(st.data.state.reading.on, 'game')
+  assert.equal(st.data.state.game, 'on')
+  assert.ok(st.data.state.actions.includes('game'))
 })
