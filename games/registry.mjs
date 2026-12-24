@@ -5,7 +5,7 @@ import { drawGame } from './draw-game.mjs'
 import { matchGame } from './match-game.mjs'
 import { moduleGame } from './module-game.mjs'
 
-export function createGames({ modules = [], packs = new Map() } = {}) {
+export function createGames({ modules = [], packs = new Map(), year } = {}) {
   const older = [matchGame, drawGame].map(game => ({ ...game, options: game.options(packs) }))
-  return new Map([...older, ...modules.map(moduleGame)].map(game => [game.id, game]))
+  return new Map([...older, ...modules.map(module => moduleGame({ ...module, year }))].map(game => [game.id, game]))
 }

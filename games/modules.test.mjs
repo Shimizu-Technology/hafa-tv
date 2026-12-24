@@ -78,6 +78,7 @@ test('a bad game is left out with its reason, and the others start', async t => 
     'bad-screen': [{ 'screen.js': 'var = 1' }, {}, 'syntax-error'],
     'half-rules': [{ 'rules.mjs': 'export const actions = {}' }, {}, 'bad-rules'],
     'half-live': [{}, { kind: 'live' }, 'bad-rules'],
+    'half-photos': [{ 'rules.mjs': `${RULES}export const checkPhotos = () => ({ ok: true })\nexport const photosNeeded = () => null` }, { needs: ['photos'] }, 'bad-rules'],
     'bad-actions': [{ 'rules.mjs': RULES.replace('actions = {}', 'actions = { go: { from: "everyone", fields: {} } }') }, {}, 'bad-rules'],
     'other-name': [{}, { id: 'reef' }, 'bad-manifest'],
     'match': [{}, {}, 'reserved-id'],

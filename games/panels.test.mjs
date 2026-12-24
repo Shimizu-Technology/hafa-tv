@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { startFixtureServer } from './fixture-server.mjs'
-import { SAMPLES_DIR } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
@@ -352,3 +352,27 @@ for (const [who, reduce, old] of [['someone who asked for less movement', true],
     }
   })
 }
+
+test("the TV's panel gets the address of a family photo for this step and no other, and a phone gets none", { timeout: 90_000 }, async t => {
+  const photos = ['Captain Koa', 'Chef Nani', 'Auntie Tala', 'Uncle Bo'].map((name, n) => ({ id: String(n).repeat(32), kind: 'person', name, year: null }))
+  const table = await openRoom(t, [MODULES_DIR], { photos })
+  if (!table) return
+  const { phone, tv, press, room } = table
+  await tv.run(`(() => {
+    const add = HafaGames.add
+    HafaGames.add = (id, panel) => {
+      const mount = panel.mount
+      panel.mount = (root, ctx) => { window.__photo = ctx.photo; return mount.call(panel, root, ctx) }
+      return add.call(HafaGames, id, panel)
+    }
+  })()`)
+  await press('Photo Reveal')
+  await press('Play Photo Reveal')
+  await tv.until(`typeof window.__photo === 'function' && performance.getEntriesByType('resource').some(({ name }) => name.includes('/photos/'))`)
+  const asked = await tv.run(`performance.getEntriesByType('resource').map(({ name }) => new URL(name).pathname).filter(name => name.startsWith('/photos/'))`)
+  for (const path of asked) assert.match(path, /^\/photos\/[0-9a-f]{32}$/)
+  const { photoId } = room().game.state.roundData
+  assert.deepEqual(await tv.run(`[0, 1, 2, 3, 4].map(step => window.__photo(${JSON.stringify(photoId)}, step))`), Array(5).fill(null), 'not by its real ID')
+  assert.ok(!(await tv.run('document.documentElement.outerHTML')).includes(photoId))
+  assert.ok(!(await phone.run('document.documentElement.outerHTML')).includes('/photos/'))
+})

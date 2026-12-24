@@ -6,17 +6,18 @@
 //
 // `closers` gets everything that must be stopped, in order.
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { loadavg } from 'node:os'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hashToken } from '../http.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
+import { PHOTO_ADDRESS } from '../photo-names.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
 import { CAST, loadBot, makePerson, stepOf } from './bots.mjs'
 import { makeHand, openScreen, pressAnything } from './browsers.mjs'
 import { startWith } from './choose.mjs'
 import { sheet, startFilm } from './film.mjs'
-import { PHOTO_PATH, openCamera, withPhotos } from './photos.mjs'
+import { openAlbum, samplePhotos } from './photos.mjs'
 import { startRelay } from './relay.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { TV_ADDRESS, pause, startServer, until } from './server.mjs'
@@ -92,15 +93,24 @@ export async function openParty(options, closers, say = () => {}) {
   const random = mulberry32(options.seed * 7_919)
   // The sample games are only on the wall when one of them is played.
   const folders = options.samples ? [MODULES_DIR, SAMPLES_DIR] : [MODULES_DIR]
-  const { dirs, photos, close } = options.noPhotos ? { dirs: folders, photos: new Map(), close() {} } : await withPhotos(folders)
-  closers.push(close)
-  const { modules, rejected } = await gameList(dirs)
+  const { modules, rejected } = await gameList(folders)
+  const samples = await samplePhotos(folders)
+  let album = null
+  if (samples.list.length > 0 && !options.noPhotos) {
+    const home = mkdtempSync(join(tmpdir(), 'hafa-try-photos-'))
+    closers.push(() => rmSync(home, { recursive: true, force: true }))
+    const studio = await browsers.chromium.newPage()
+    album = await openAlbum(studio, samples, join(home, 'photos'))
+    closers.push(album.close)
+    await studio.close()
+  }
   const screens = []
   const phones = []
   let game = null // The one that's played: what it wants to hear about every change.
 
   const server = await startServer({
-    moduleDirs: dirs,
+    moduleDirs: folders,
+    photosDir: album?.folder,
     random: mulberry32(options.seed * 104_729),
     onChange: change => game?.(change),
   })
@@ -120,20 +130,21 @@ export async function openParty(options, closers, say = () => {}) {
   closers.push(() => tv.context.close())
   screens.push(tv)
   const room = await server.matchTv()
-  // The made-up photos go to the TV alone, and it may only ask for what the round has come to.
-  const asked = []
-  if (photos.size > 0) {
-    const studio = await browsers.chromium.newPage()
-    const camera = await openCamera(studio, photos)
-    await studio.close()
-    await tv.context.route(`**${PHOTO_PATH}**`, route => {
-      const [id, step] = new URL(route.request().url()).pathname.slice(PHOTO_PATH.length, -'.jpg'.length).split('/')
-      const panel = room.view({ role: 'tv' }).panel
-      asked.push({ id, step: Number(step), early: panel?.photoId === id && Number(step) > panel.photoStep })
-      const body = camera.file(id, Number(step))
-      return body ? route.fulfill({ body, contentType: 'image/jpeg', headers: { 'Cache-Control': 'no-store' } }) : route.fulfill({ status: 404 })
-    })
-  }
+  // Every picture the TV was sent, which one it was, and what the round had come to by then.
+  const sentPhotos = []
+  const lostPhotos = [] // The answers for a picture that stayed on the TV without coming.
+  tv.page.on('response', async response => {
+    if (!PHOTO_ADDRESS.test(new URL(response.url()).pathname)) return
+    if (response.status() !== 200) {
+      await pause(500)
+      const still = await tv.page.evaluate(src => [...document.images].some(image => image.src === src), response.url()).catch(() => false)
+      if (still) lostPhotos.push(response.status())
+      return
+    }
+    const { photoId, photoStep } = room.view({ role: 'tv' }).panel ?? {}
+    const picture = album?.which(await response.body().catch(() => Buffer.alloc(0)))
+    if (picture) sentPhotos.push({ ...picture, early: picture.id === photoId && picture.step > photoStep })
+  })
   await until(async () => await tv.showing() === 'lobby', 'the TV to show the code')
 
   const code = room.getState().code
@@ -196,7 +207,8 @@ export async function openParty(options, closers, say = () => {}) {
     }
     const title = module?.manifest.title ?? TITLES[gameId]
 
-    asked.length = 0
+    sentPhotos.length = 0
+    lostPhotos.length = 0
     const checks = []
     const check = (name, pass, detail = '') => {
       checks.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
@@ -421,7 +433,7 @@ export async function openParty(options, closers, say = () => {}) {
     const lives = here().map(play)
     const stock = Promise.all([takeStock(), isLive ? watchTv() : null])
     const context = {
-      room, server, tv, phones: here(), check, say, isOn, film, commands, stages, isLive,
+      room, server, tv, phones: here(), check, say, album, isOn, film, commands, stages, isLive,
       hasPoints: module?.manifest.points !== false,
       // Grows as long as the game goes on. A live round is one long stage, so there the steps on the TV count too.
       progress: () => room.getState().stageNumber * 1e6 + (picture.stage === room.getState().stageNumber ? picture.step : 0),
@@ -504,9 +516,10 @@ export async function openParty(options, closers, say = () => {}) {
     }
     if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
 
-    if (asked.length > 0) {
-      const early = asked.filter(photo => photo.early)
-      check('the TV asks for no photo sharper than the round has come to', early.length === 0, early.map(({ id, step }) => `${id} at step ${step}`).join(', '))
+    if (module?.manifest.needs?.includes('photos')) {
+      check('the TV shows the photos', sentPhotos.length > 0 && lostPhotos.length === 0, sentPhotos.length > 0 ? `some never came: ${lostPhotos.join(', ')}` : 'it was sent none')
+      const early = sentPhotos.filter(photo => photo.early)
+      check('the TV gets no photo sharper than the round has come to', early.length === 0, early.map(({ id, step }) => `${id} at step ${step}`).join(', '))
     }
     if (bot.points || badPoints.size > 0) check('the points add up', badPoints.size === 0, [...badPoints].slice(0, 4).join('; '))
 
@@ -558,7 +571,7 @@ export async function openParty(options, closers, say = () => {}) {
         memoryMB: logs[i]?.memory ? round(logs[i].memory / 1e6) : null,
         ...(screen.relay.drops ? { linesDropped: screen.relay.drops } : {}),
       })),
-      ...(asked.length > 0 ? { photosShown: new Set(asked.map(({ id }) => id)).size, photoFiles: asked.length } : {}),
+      ...(sentPhotos.length > 0 ? { photosShown: new Set(sentPhotos.map(({ id }) => id)).size, photoFiles: sentPhotos.length } : {}),
       film: null,
     }
     if (folder) writeFileSync(join(folder, 'numbers.json'), `${JSON.stringify(numbers, null, 2)}\n`)
@@ -583,5 +596,5 @@ export async function openParty(options, closers, say = () => {}) {
     await pause(300)
   }
 
-  return { server, room, tv, phones, screens, modules, here, sitDown, comeBack, play, end, makeFilms }
+  return { server, room, tv, album, phones, screens, modules, here, sitDown, comeBack, play, end, makeFilms }
 }

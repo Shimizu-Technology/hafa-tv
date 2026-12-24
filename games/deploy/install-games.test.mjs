@@ -107,8 +107,8 @@ describe('the installer, end to end', base, () => {
     }
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
-    const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined)
-    assert.deepEqual(missing, [], 'every setting of the server is given')
+    const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
+    assert.deepEqual(missing, ['photosDir', 'photosUid', 'photosGid'], 'every setting of the server is given, but the photos, which are off')
   })
 
   test("leaves HAFA_GAMES_CONTROL out with a clear line when the server doesn't know it", async t => {
@@ -157,6 +157,151 @@ describe('the installer, end to end', base, () => {
     mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, text => text.replace(/^.*HAFA_GAMES_CONTROL.*\n/m, ''))
     await works(mac, 'code')
     assert.match((await works(mac, 'start')).text, /doesn't know HAFA_GAMES_CONTROL yet/)
+  })
+})
+
+describe('the photos for the games', base, () => {
+  const given = mac => Object.entries(mac.jobs[gamesJob].env).filter(([name]) => name.startsWith('HAFA_GAMES_PHOTOS')).map(([, value]) => value)
+  const on = mac => [mac.gamePhotos, '360', '372']
+  const settings = { GAMES_PHOTOS: 'on' }
+  async function withPhotos(t, ...steps) {
+    const mac = await GamesMac.create(t)
+    mac.configure(settings)
+    await does(mac, ...steps)
+    return mac
+  }
+  // What the control server writes there.
+  const fill = mac => mac.put(join(mac.gamePhotos, 'list.json'), 360, gamesControlGid, 0o640, 'for the games')
+
+  test('without the setting there is no folder and nothing about it in the job', async t => {
+    const mac = await installed(t, ...running)
+    for (const step of ['account', 'folders', 'start', 'verify']) {
+      const { text } = await works(mac, step)
+      assert.doesNotMatch(text, /HAFA_GAMES_PHOTOS|games-photos/, step)
+      assert.ok(!mac.calls.some(({ args }) => args.includes(mac.gamePhotos)), step)
+    }
+    assert.ok(!existsSync(mac.gamePhotos))
+    assert.deepEqual(given(mac), [])
+  })
+
+  test('the folder is the control account\'s, the game account reads it, and the job has all three settings', async t => {
+    const mac = await withPhotos(t, 'account', 'folders')
+    const { uid, gid } = mac.owner(mac.gamePhotos)
+    assert.deepEqual([uid, gid, lstatSync(mac.gamePhotos).mode & 0o777], [360, gamesControlGid, 0o750])
+    await does(mac, 'code', 'start')
+    assert.deepEqual(given(mac), on(mac))
+    const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')) + '?photos')
+    const { photosDir, photosUid, photosGid } = configFromEnv(mac.jobs[gamesJob].env)
+    assert.deepEqual([photosDir, photosUid, photosGid], on(mac))
+    assert.ok(existsSync(join(mac.gamesCode, 'games-photos.mjs')), 'the reader is installed')
+    assert.match((await works(mac, 'verify')).text, /Not there yet, so not checked: .*games-photos\/list\.json/)
+    fill(mac)
+    assert.doesNotMatch((await works(mac, 'verify')).text, /list\.json/)
+    for (const step of ['folders', 'code', 'start']) {
+      await works(mac, step)
+      assert.equal(readFileSync(join(mac.gamePhotos, 'list.json'), 'utf8'), 'for the games', step)
+    }
+  })
+
+  test('are left out, with a line, by a version that does not know them, and the way back leaves the folder alone', async t => {
+    const mac = await GamesMac.create(t)
+    mac.release('old', { photos: false })
+    mac.configure(settings)
+    const says = /doesn't know HAFA_GAMES_PHOTOS yet, so it's left out/
+    await does(mac, 'account', 'folders', 'code')
+    assert.match((await works(mac, 'start')).text, says)
+    assert.deepEqual(given(mac), [])
+    assert.equal(mac.playing(), 'old')
+    mac.release('new')
+    await works(mac, 'code')
+    assert.doesNotMatch((await works(mac, 'start')).text, says)
+    assert.deepEqual(given(mac), on(mac))
+    fill(mac)
+    assert.match((await works(mac, 'rollback')).text, says)
+    assert.deepEqual(given(mac), [])
+    assert.equal(mac.playing(), 'old')
+    assert.deepEqual(readdirSync(mac.gamePhotos), ['list.json'])
+    // Switched off again: the same step takes them out.
+    mac.release('newer')
+    await works(mac, 'code')
+    mac.configure()
+    assert.doesNotMatch((await works(mac, 'start')).text, says)
+    assert.deepEqual(given(mac), [])
+    assert.deepEqual(readdirSync(mac.gamePhotos), ['list.json'])
+  })
+
+  test('verify notices access that is too wide or too narrow, and folders mends the folder', async t => {
+    const mac = await withPhotos(t, ...running)
+    fill(mac)
+    const dir = mac.gamePhotos
+    const list = join(dir, 'list.json')
+    for (const [spoil, reason] of [
+      [() => chmodSync(dir, 0o755), /games-photos is '360 372 755/],
+      [() => chmodSync(dir, 0o770), /games-photos is '360 372 770/],
+      [() => mac.owners.set(mac.key(dir), { uid: 370, gid: 372 }), /games-photos is '370 372/],
+      [() => mac.owners.set(mac.key(dir), { uid: 360, gid: 361 }), /games-photos is '360 361/],
+      [() => mac.acls.set(mac.key(dir), ['0: user:_www allow list']), /games-photos has access rules/],
+    ]) {
+      spoil()
+      await fails(mac, 'verify', reason)
+      await fails(mac, 'start', reason)
+      assert.equal(mac.playing(), 'one', 'the running one was left alone')
+      await works(mac, 'folders')
+      await works(mac, 'verify')
+    }
+    chmodSync(list, 0o600)
+    await fails(mac, 'verify', /_hafagames should have access to .*list\.json/)
+    chmodSync(list, 0o660)
+    await fails(mac, 'verify', /_hafagames must not have access to .*list\.json \(test -w\)/)
+    rmSync(dir, { recursive: true })
+    await fails(mac, 'verify', /games-photos is missing/)
+    symlinkSync(join(mac.shared, 'published'), dir)
+    await fails(mac, 'folders', /games-photos is a link/)
+  })
+
+  test('go onto a Mac that already plays without them: code and start, and the setting, folders and start later', async t => {
+    const mac = await GamesMac.create(t)
+    mac.release('old', { photos: false })
+    mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, text => text.replace(/^.*HAFA_GAMES_PHOTOS.*\n/gm, ''))
+    await does(mac, ...running)
+    const job = readFileSync(mac.plist, 'utf8')
+    mac.release('new')
+    await works(mac, 'code')
+    await works(mac, 'start')
+    await works(mac, 'verify')
+    assert.equal(mac.playing(), 'new')
+    assert.equal(readFileSync(mac.plist, 'utf8').replace(/<!--.*?-->/s, ''), job.replace(/<!--.*?-->/s, ''), 'the same job')
+    assert.ok(!existsSync(mac.gamePhotos))
+
+    mac.configure(settings)
+    await fails(mac, 'start', /games-photos is missing.*Run 'folders'/)
+    assert.equal(mac.playing(), 'new', 'the running one was left alone')
+    await works(mac, 'folders')
+    await works(mac, 'start')
+    await works(mac, 'verify')
+    assert.deepEqual(given(mac), on(mac))
+  })
+
+  test('go onto a Mac where the games were installed without them and never started', async t => {
+    const mac = await GamesMac.create(t)
+    mac.release('old', { photos: false })
+    await does(mac, 'account', 'folders', 'code')
+    mac.release('new')
+    for (const step of ['code', 'start', 'verify']) await works(mac, step)
+    assert.equal(mac.playing(), 'new')
+    assert.deepEqual(given(mac), [])
+    // The one from before never worked, so there's nothing to go back to.
+    await works(mac, 'rollback')
+    assert.equal(mac.playing(), 'new')
+  })
+
+  test('refuses anything but on', async t => {
+    const mac = await GamesMac.create(t)
+    for (const value of ['off', 'yes', 'On', '/tmp', 'on ']) {
+      mac.configure({ GAMES_PHOTOS: value })
+      await fails(mac, 'account', /GAMES_PHOTOS is missing or wrong/)
+      assert.equal(mac.changes, 0)
+    }
   })
 })
 
@@ -490,7 +635,9 @@ describe('versions', base, () => {
     const files = []
     mac.walk(mac.gamesCode, path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 1)))
     const inside = folder => files.filter(name => name.startsWith(folder + '/')).map(name => name.slice(folder.length + 1)).sort()
-    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs', 'worked'])
+    // Then how Photo Reveal compares names, and the reader of the family photos with what that imports.
+    assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs', 'worked',
+      'game-names.mjs', 'games-photos.mjs', 'home.cjs', 'photos.mjs', 'published-manifest.mjs', 'published.mjs'].sort())
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
       assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
     }

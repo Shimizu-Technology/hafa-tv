@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomInt } from 'node:crypto'
 import { closeSync, constants, fsyncSync, openSync, readdirSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
+import { gameNameKey } from '../game-names.mjs'
 import {
   GAME_KINDS, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_SIDES, gamePhotoFile, gamePhotoSides, isGameYear,
   MAX_GAME_LIST_BYTES, MAX_GAME_PHOTOS, normalizeGameName, parseGameList, serializeGameList
@@ -65,6 +66,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   const byPhoto = db.prepare('SELECT photo, id, kind, name, year, version FROM game_photos WHERE photo = ?')
   const count = db.prepare('SELECT COUNT(*) AS count FROM game_photos')
   const insert = db.prepare('INSERT INTO game_photos (photo, id, kind, name, year, version, source) VALUES (?, ?, ?, ?, ?, ?, ?)')
+  const respell = db.prepare('UPDATE game_photos SET name = ?, version = version + 1 WHERE photo = ?')
   const update = db.prepare('UPDATE game_photos SET kind = ?, name = ?, year = ?, version = version + 1 WHERE photo = ?')
   const redraw = db.prepare('UPDATE game_photos SET id = ?, source = ? WHERE photo = ?')
   const remove = db.prepare('DELETE FROM game_photos WHERE photo = ?')
@@ -349,11 +351,18 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       .filter(([, year]) => isGameYear(year) && year <= guamYear(now()))),
     use(photo, { version, kind, name: rawName, year }, actor) {
       const row = requireRow(photo, version, 0)
-      const name = normalizeGameName(rawName)
+      let name = normalizeGameName(rawName)
       if (!GAME_KINDS.includes(kind)) throw new ControlError(400, 'invalid-game-kind')
       if (name === null) throw new ControlError(400, 'invalid-game-name')
       if (year !== null && (!isGameYear(year) || year > guamYear(now()))) throw new ControlError(400, 'invalid-game-year')
       if (photoStatus(photo)?.state !== 'shown') throw new ControlError(409, 'photo-not-shown', { current: view(row) })
+      // Names that differ only in capitals, spaces or punctuation are one, with one spelling. A photo that gets
+      // such a name takes the spelling that's there. Writing the same name anew on a photo changes it on all.
+      const key = gameNameKey(name)
+      const same = rows.all().filter(other => other.photo !== photo && other.kind === kind && gameNameKey(other.name) === key)
+      if (row?.kind === kind && gameNameKey(row.name) === key) {
+        for (const other of same) if (other.name !== name) respell.run(name, other.photo)
+      } else name = same[0]?.name ?? name
       if (row) update.run(kind, name, year, photo)
       else {
         if (count.get().count >= MAX_GAME_PHOTOS) throw new ControlError(409, 'too-many-game-photos', { current: null })

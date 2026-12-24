@@ -133,7 +133,7 @@
 
   function whyNotText(game) {
     if (!game || game.ok) return ''
-    if (game.why === 'photos') return 'Needs photos'
+    if (game.why === 'photos') return 'Needs ' + (game.short ? game.short.what : 'photos')
     if (game.why === 'words') return 'Needs words'
     return game.min === 1 ? 'Needs 1 player' : 'Needs ' + game.min + ' players'
   }
@@ -141,8 +141,8 @@
   // What the server says about choosing. Every phone gets the chosen game and who has the crown. The crown
   // player's phone also gets all the games and the chosen one's options, except while a game is on.
   function readSetup(view) {
-    const { game, title, icon, ok, why, needed, crown, games = [], options = [], little = [] } = view.setup
-    return { chosen: { id: game, title, icon, ok, why, min: needed }, crown, games, options, little }
+    const { game, title, icon, ok, why, short, needed, crown, games = [], options = [], little = [] } = view.setup
+    return { chosen: { id: game, title, icon, ok, why, short, min: needed }, crown, games, options, little }
   }
 
   function groupGames(games) {

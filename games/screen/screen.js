@@ -161,7 +161,7 @@
 
   function whyNotText(game) {
     if (!game || game.ok) return ''
-    if (game.why === 'photos') return 'Needs photos'
+    if (game.why === 'photos') return game.short ? 'Add ' + game.short.more + (game.short.more === 1 ? ' photo' : ' photos') : 'Needs photos'
     if (game.why === 'words') return 'Needs words'
     var min = typeof game.min === 'number' ? game.min : 1
     return min === 1 ? '1+ player' : min + '+ players'
@@ -170,7 +170,7 @@
   function whyNotFullText(game, connectedCount) {
     if (!game) return ''
     if (game.ok) return 'Press OK to start'
-    if (game.why === 'photos') return 'Add family photos in Games settings first.'
+    if (game.why === 'photos') return 'Needs ' + (game.short ? game.short.what : 'family photos from the control page')
     if (game.why === 'words') return 'Needs a word pack first.'
     var min = typeof game.min === 'number' ? game.min : 1
     if ((connectedCount || 0) === 0 && min === 1) return 'Scan the code to join first.'
@@ -264,6 +264,7 @@
           max: typeof g.max === 'number' ? g.max : 8,
           ok: Boolean(g.ok),
           why: g.why || null,
+          short: g.short || null,
           icon: g.icon || null
         })
       }
@@ -1109,9 +1110,11 @@
       }
 
       // The bar always describes the button currently in focus, and Start always names the chosen game.
+      var blockedGame = null // The one it says what's missing for.
       if (focusKey === 'action:start' && activeGame) {
         shell.actionTitle.textContent = activeGame.title
         if (!activeGame.ok) {
+          blockedGame = activeGame
           shell.actionReason.textContent = whyNotFullText(activeGame, setup.connected)
         } else {
           shell.actionReason.textContent = isTvMode ? ('Press OK to start ' + activeGame.title) : 'Chosen \u00b7 Crown player starts'
@@ -1128,6 +1131,7 @@
           shell.actionTitle.textContent = previewGame.title
           var line = ''
           if (!previewGame.ok) {
+            blockedGame = previewGame
             line = whyNotFullText(previewGame, setup.connected)
           } else if (previewGame.id === setup.chosen) {
             if (remotePickGuard && remotePickGuard.id === previewGame.id) {
@@ -1141,6 +1145,9 @@
           shell.actionReason.textContent = line
         }
       }
+      // What a game with photos needs takes both lines. The game's name is on the card or on Start already.
+      var needsPhotos = Boolean(blockedGame && blockedGame.why === 'photos')
+      shell.actionInfo.className = 'tv-action-info' + (needsPhotos ? ' is-long' : '')
 
       var showActions = isTvMode || Boolean(onSignal)
       shell.startBtn.hidden = !showActions
@@ -1337,9 +1344,15 @@
       again: function () {
         return new Promise(function (resolve) { setTimeout(resolve, PANEL_AGAIN_MS) })
       },
-      makeCtx: function (id) {
+      makeCtx: function (id, viewNow) {
+        // The address of a family photo at this step, or null when the round isn't there.
+        function photo(name, step) {
+          var may = viewNow().photo
+          return may && may.id === name && may.step === step ? may.src : null
+        }
         return {
           el: el,
+          photo: viewNow().photo ? photo : undefined, // Without a real photo the games draw a made-up one.
           art: function (key, alt) {
             var img = makeArtImg(key, '', alt || '')
             if (/^[a-z0-9-]+(\/[a-z0-9-]+)?\.svg$/.test(key)) img.src = '/games/' + id + '/' + key
@@ -2062,6 +2075,7 @@
         tileNodes: {},
         lastGamesSig: '',
         actionBar: actionBar,
+        actionInfo: actionInfo,
         actionTitle: actionTitle,
         actionReason: actionReason,
         noticeEl: noticeEl,

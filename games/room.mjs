@@ -8,7 +8,8 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, howToMs?, onProblem? }) -> room object:
+//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, photos?, year?, howToMs?, onProblem? })
+//   -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
 //                                       A refused command can still move the room on, because due timers
@@ -27,6 +28,8 @@
 // Settings are the chosen game and every game's options (settings.mjs). `id` is the room's own random
 // name for the control socket, because stage numbers start again in the next room. `howToMs` is how long
 // the how-to before a game may stay (how-to.mjs). Without it there is none; the real server always has it.
+// `photos` is the list for the games with family photos, [{ id, kind, name, year }]. The room holds it for them
+// and puts none of it in a view. `year()` says which calendar year it is.
 //
 // Commands (strictly validated; unknown/client-smuggled fields like points/time return 400):
 //   - { type: 'tick' }
@@ -49,6 +52,8 @@
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
 //   Only games/live/ sends this one, when a live round's world is over or broke:
 //   - { type: 'world', stage, outcome } or { type: 'world', stage, error }
+//   Only server.mjs sends this one, when the list of family photos changed:
+//   - { type: 'photos', photos }
 //   Operator commands (no tokenHash; created only by signed TV screen or control socket):
 //   - { type: 'choose', game }
 //   - { type: 'set-up', game, key, value }     (counts from that game's next start)
@@ -143,6 +148,7 @@ const COMMAND_KEYS = {
   'choose': new Set(['type', 'game']),
   'set-up': new Set(['type', 'game', 'key', 'value']),
   'world': new Set(['type', 'stage', 'outcome', 'error']),
+  'photos': new Set(['type', 'photos']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
   'operator-skip': new Set(['type', 'stage']),
@@ -244,19 +250,24 @@ export function currentResultsStandings(state) {
   return computeStandings(remaining, state.hostId)
 }
 
-// What a game still needs before it can start, or null. Photos come later.
-function missingFor({ min, needs = [] }, { packs, players }) {
-  const missing = { photos: true, words: ![...packs.values()].some(pack => pack.kind === 'words') }
-  const connected = players.filter(p => p.connected).length
-  return needs.find(need => missing[need]) ?? (connected < min ? 'players' : null)
+// What a game still needs before it can start: { why }, with null for nothing. When there are photos
+// but too few, `short` is { more, what }: how many more, and what for in words.
+function missingFor(game, { packs, players, photos }) {
+  const { min, needs = [] } = game
+  if (needs.includes('photos')) {
+    const missing = game.missingPhotos(photos)
+    if (missing) return { why: 'photos', ...(missing.short ? { short: missing.short } : {}) }
+  }
+  if (needs.includes('words') && ![...packs.values()].some(pack => pack.kind === 'words')) return { why: 'words' }
+  return { why: players.filter(p => p.connected).length < min ? 'players' : null }
 }
 
 // Every game with whether it can start now, and if not, what is missing.
-export function gameList({ games, packs, players }) {
+export function gameList({ games, packs, players, photos = [] }) {
   return [...games.values()].map(game => {
     const { id, title, group, min } = game
-    const why = missingFor(game, { packs, players })
-    return { id, title, group, min, max: MAX_SEATS, ok: why === null, why }
+    const missing = missingFor(game, { packs, players, photos })
+    return { id, title, group, min, max: MAX_SEATS, ok: missing.why === null, ...missing }
   })
 }
 
@@ -447,7 +458,7 @@ function removePlayer(state, target, now, random, events) {
 // Every start comes through here, so every start uses the same options.
 function startGame(state, by, now, random, events) {
   const game = chosenGame(state)
-  const missing = missingFor(game, state)
+  const { why: missing } = missingFor(game, state)
   if (missing === 'players') {
     const connected = state.players.filter(p => p.connected).length
     return by === 'crown'
@@ -496,7 +507,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, howToMs = 0 }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0 }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -506,7 +517,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
   if (!avatarsResult.ok) {
     throw new Error(`Invalid avatars: ${avatarsResult.message}`)
   }
-  const games = createGames({ modules, packs: packsResult.packs })
+  const games = createGames({ modules, packs: packsResult.packs, year })
   const code = generateRoomCode(random)
   return {
     id,
@@ -529,6 +540,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     game: null,
     lastResult: null,
     howToMs,
+    photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
   }
 }
@@ -607,6 +619,11 @@ export function stepRoom(state, command, now, random) {
 
   if (command.type === 'tick') {
     return { ok: true, status: 200, state: cur, events }
+  }
+
+  if (command.type === 'photos') {
+    const told = { ...cur, photos: command.photos }
+    return { ok: true, status: 200, state: playing(told)?.photos?.(told, now, random, events) ?? told, events }
   }
 
   if (command.type === 'remote-key') {
@@ -1187,7 +1204,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     }
     const chosen = chosenGame(state)
     const crown = state.players.find(p => p.id === state.hostId)
-    const why = missingFor(chosen, state)
+    const missing = missingFor(chosen, state)
     const base = {
       viewer: 'player',
       status: state.status,
@@ -1197,8 +1214,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
         game: chosen.id,
         title: chosen.title,
         icon: iconOf(chosen),
-        ok: why === null,
-        why,
+        ok: missing.why === null,
+        ...missing,
         packKind: packOf(state, chosen.id)?.kind ?? null,
         needed: chosen.min,
         crown: crown ? { id: crown.id, name: crown.name, avatar: crown.avatar } : null,

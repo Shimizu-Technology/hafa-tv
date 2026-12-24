@@ -23,15 +23,16 @@ The control service has to be installed first (see `control/deploy/README.md`), 
 
 ## Who can see what
 
-The shared folder is open for anyone to pass through (`root:wheel`, 0755). Each folder inside it is closed by its own group. The game account isn't in the photo group, so it can enter only the three folders below. The control account can enter `games-control` and neither of the other two; the TV account can't enter `games-control`; every other account is refused from all three.
+The shared folder is open for anyone to pass through (`root:wheel`, 0755). Each folder inside it is closed by its own group. The game account isn't in the photo group, so it can enter only the folders below. The control account can enter `games-control` and, if it's there, `games-photos`, and neither of the other two; the TV account can't enter `games-control` or `games-photos`; every other account is refused from all of them.
 
 | Folder in `HafaTVShared` | Owner, group, mode | Holds |
 | --- | --- | --- |
 | `games-tls` | `agent:_hafagameshare`, 0750 | the game server's certificate copy |
 | `games-tv` | `agent:_hafagameshare`, 0750 | the socket to the TV service |
 | `games-control` | `_hafagames:_hafagamectl`, 0750 | the socket to the control service |
+| `games-photos`, only with `GAMES_PHOTOS=on` | `_hafacontrol:_hafagamectl`, 0750 | small copies of the photos chosen for the games, with their names and years. The control service writes them and the game server only reads them |
 
-Every account on the Mac can see the names, owners, modes and dates of the folders in `HafaTVShared`, as it could before, but nothing inside them. Three names are added.
+Every account on the Mac can see the names, owners, modes and dates of the folders in `HafaTVShared`, as it could before, but nothing inside them. Three names are added, or four with the photos.
 
 ## Prepare a release
 
@@ -59,7 +60,7 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 | Step | What it does | If it doesn't work |
 | --- | --- | --- |
 | `account` | Creates the hidden `_hafagames` account, with no shell or password, the `_hafagameshare` group holding it and `agent`, and the `_hafagamectl` group holding it and `_hafacontrol` | It refuses a missing `_hafacontrol` account, a taken ID, an existing account with other settings, or a group with anyone else in it, by name or by ID. Fix those by hand |
-| `folders` | Creates the three folders above and the log file | It names the link, owner or mode that's wrong |
+| `folders` | Creates the folders above and the log file | It names the link, owner or mode that's wrong |
 | The certificate | See below. The server can't start without it | |
 | `code` | Loads the game server from the release and copies the files it reads, and no others (see "Which files" below). Loads the copy too before putting it in place | It names the file that's missing or that it doesn't know. The installed version stays |
 | `start` | Checks the certificate copy, passes `HAFA_GAMES_CONTROL` when the installed server reads it (and prints a line leaving it out if it doesn't yet), starts the server and waits until it holds port 8756 | `sudo tail -20 /private/var/log/hafa-games.log` says why |
@@ -175,6 +176,69 @@ From then on every step of the control installer keeps the four lines, `update` 
 
 To undo it, take the four lines out of the settings file and run `sudo "$control_installer" network` again. The check then prints `0`, and the file is exactly what it was before.
 
+## Family photos in the games
+
+Photo Reveal and Guess the Year play with photos that somebody chose for the games on the control page. Without the settings below they say "Needs photos", and the other games don't notice. Do this only when the family agrees to see its photos in the games, and when both services are installed from a release that has this section, or a later one.
+
+What goes where:
+
+- The control service puts five sizes of each chosen photo in `games-photos`, with a list of names and years. The list is good for ten minutes and is renewed about every five.
+- The game server reads that folder and can't write in it or open the rest of the photos. Its pictures go only to the TV, one step at a time, under a new address each round.
+- A hidden or deleted photo leaves the folder at once and a running game within 10 seconds.
+- Names and years aren't in either service's log.
+
+### Update first
+
+On a Mac that has the games without photos, prepare the new release for both installers and run these. Nothing about photos changes yet, and the settings files stay as they are:
+
+1. `sudo "$control_installer" update`, when nobody is watching. It restarts the TV service, so press Home on the TV remote afterwards. `update-page` refuses the first release with this section, because the TV service has a copy of the files that changed. Later releases may work with `update-page`: it says so itself, before it changes anything.
+2. `sudo "$installer" code`, then `sudo "$installer" start`. This ends any game in progress. It's the same when an earlier release was installed with `code` and never started.
+3. `sudo "$control_installer" verify` and `sudo "$installer" verify`.
+
+`account` and `folders` don't have to run again for this. From then on use only the new release's installers, because the older ones stop at the new settings with `unknown setting`.
+
+If the Swift code is the same as in the control service's installed release, the programs can be copied from it instead of built. "Reuse the installed programs" in `control/deploy/README.md` has the check and the command.
+
+### Switch it on
+
+1. Add this line to the games' settings file, `/private/var/db/hafa-games-install/config`:
+
+   ```text
+   GAMES_PHOTOS=on
+   ```
+
+2. Make the folder: `sudo "$installer" folders --dry-run`, then `sudo "$installer" folders`.
+3. Add these two lines to `/private/var/db/hafa-control-install/config`. The number is `GAMES_CONTROL_GID` from the games' settings file:
+
+   ```text
+   HAFA_CONTROL_GAME_PHOTOS=/Library/Application Support/HafaTVShared/games-photos
+   HAFA_CONTROL_GAME_PHOTOS_GID=000
+   ```
+
+4. `sudo "$control_installer" network --dry-run`, then `sudo "$control_installer" network`. The control page is away for a few seconds and the TV service keeps running. If it says the control server doesn't know the photos for the games yet, that server is too old. Update it first.
+5. `sudo "$installer" start`. This ends any game in progress.
+6. `sudo "$installer" verify` and `sudo "$control_installer" verify`. The first says `list.json` isn't there yet until somebody has chosen a photo. The second also checks that the folder has no access rules, that `_hafagamectl` holds the two service accounts and nobody else, and that the game account can't open the TV's photos.
+7. On the control page, choose photos with **Photos for games**. The Games page and the TV say how many more a game needs. Photo Reveal counts names, and Guess the Year counts photos with a year.
+8. With enough photos chosen, start Photo Reveal and hide the photo that's on the TV. The game leaves it within 10 seconds.
+
+### Switch it off
+
+Take the lines out of both settings files, then run `sudo "$control_installer" network` and `sudo "$installer" start`. The first empties the folder between stopping the old control server and starting the new one. The choices, names and years stay in the control service's own database, so switching it on again brings them back.
+
+To take the photos out of the games at once, without a restart of the control page, use **Photos for games** on the page.
+
+### When the control service goes back to an older version
+
+Whenever the control server that's about to start doesn't look after `games-photos`, this release's control installer empties the folder first, `rollback`, `rollback-page` and the automatic way back included. The games then have no family photos. The choices stay in the database, and a later `update` fills the folder again.
+
+Always use the newest release's control installer to go back. An older one doesn't know the folder and leaves the files in it. The games stop using them when the list runs out, within 10 minutes, but a photo hidden in that time stays in the games until then. Empty the folder by hand if you did use an older one:
+
+```sh
+sudo find -x "/Library/Application Support/HafaTVShared/games-photos" -mindepth 1 -delete
+```
+
+If an installer says it couldn't empty the folder, do the same.
+
 ## Update and go back
 
 Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked and its files are unchanged, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
@@ -198,10 +262,10 @@ To stop the games for now: `sudo launchctl bootout system/com.shimizu.hafa-games
 There's no script for this. In order:
 
 1. Take the four settings out of the TV service, as described above, when nobody is using the TV.
-2. Take the four `HAFA_CONTROL_GAMES` lines out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control`, which step 5 deletes.
+2. Take the four `HAFA_CONTROL_GAMES` lines and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
 4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`.
-5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv` and `games-control` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install` and `/private/var/log/hafa-games.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
+5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control` and `games-photos` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install` and `/private/var/log/hafa-games.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
    Delete `dns-cert-keeper.sh.before-games` beside the keeper, the releases in `/usr/local/src/hafa-games-*`, and the games' certificate and key in the keeper's own folder, the ones named after `GAMES_HOST`.
 6. `sudo dscl . -delete /Users/_hafagames`, `sudo dscl . -delete /Groups/_hafagameshare` and `sudo dscl . -delete /Groups/_hafagamectl`.
 7. Both other services were started while the two groups still existed, and a running service keeps its groups. Restart them when the TV is off or on Hafa TV: `sudo launchctl kickstart -k system/com.shimizu.hafa-control`, then `sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home` and press Home on the TV remote.
