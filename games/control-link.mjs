@@ -14,7 +14,7 @@ import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
-import { currentResultsStandings, gameList } from './room.mjs'
+import { currentResultsStandings, gameList, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
@@ -187,7 +187,7 @@ function playersOf(state) {
     id: player.id,
     avatar: player.avatar,
     name: player.name ?? '',
-    score: player.score,
+    score: shownScore(state, player),
     place: standings.find(entry => entry.id === player.id)?.place ?? null,
     isHost: player.id === state.hostId,
     connected: player.connected,

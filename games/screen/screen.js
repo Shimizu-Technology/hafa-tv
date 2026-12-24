@@ -618,7 +618,7 @@
 
         card.appendChild(makeArtImg(p.avatar, 'strip-avatar', avatarLabel(p.avatar)))
         card.appendChild(el('div', 'strip-name', playerDisplayName(p)))
-        card.appendChild(el('div', 'strip-score', String(p.score || 0)))
+        if (p.score !== null) card.appendChild(el('div', 'strip-score', String(p.score || 0)))
         if (p.away) {
           card.appendChild(el('div', 'strip-away', 'Away'))
         }
@@ -965,8 +965,10 @@
       var full = isRoomFull(view)
       var layout = el('div', full ? 'results-layout is-full' : 'results-layout')
 
+      // A game without points sends null for every score, and nobody has a place.
+      var hasPoints = !(view.standings || []).some(function (entry) { return entry.score === null })
       var main = el('section', 'results-main')
-      main.setAttribute('aria-label', 'Final scores')
+      main.setAttribute('aria-label', hasPoints ? 'Final scores' : 'Results')
       main.appendChild(el('h1', 'results-heading', 'Results'))
       if (full) {
         main.appendChild(el('p', 'results-party-sub', partyInviteCopy(view)))
@@ -1003,7 +1005,7 @@
           if (compact) cls += ' is-compact'
           var row = el('div', cls)
 
-          row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
+          if (hasPoints) row.appendChild(el('div', 'standing-place', entry.place ? '#' + entry.place : ''))
           row.appendChild(makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar)))
           if (entry.isHost) {
             var cr = el('span', 'standing-crown')
@@ -1012,7 +1014,7 @@
           }
           row.appendChild(el('div', 'standing-name', playerDisplayName(entry)))
           if (entry.note) row.appendChild(el('div', 'standing-note', entry.note))
-          row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
+          if (hasPoints) row.appendChild(el('div', 'standing-score', String(entry.score || 0)))
           list.appendChild(row)
         }
       }

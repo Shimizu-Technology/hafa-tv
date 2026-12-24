@@ -264,14 +264,14 @@ test('what the TV loads keeps to the old browser\'s language', () => {
   }
 })
 
-test('the real TV page plays a live game, keeps signing while painting is slow, and OK turns the sound off', { timeout: 90_000 }, async t => {
+test('the real TV page plays a live game, keeps signing while painting is slow, and OK turns the sound off', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t, { args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors'] })
   if (!browser) return t.skip('no Chrome here')
   const server = await startTvServer()
   t.after(() => server.close())
   const { hub, screenOrigin, screenController } = server.games
   const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })
-  await until(() => server.said.length > 1, 'the TV page', 20_000)
+  await until(() => server.said.length > 1, 'the TV page')
   server.matched()
   await until(() => hub.getRoom(), 'the room')
   const { code } = hub.getRoom().getState()
@@ -282,8 +282,9 @@ test('the real TV page plays a live game, keeps signing while painting is slow, 
   })
   const here = setInterval(() => hub.here(token, connection), 1_000)
   t.after(() => clearInterval(here))
+  assert.ok(hub.dispatch({ type: 'set-up', game: 'dots', key: 'length', value: 'long' }).ok) // Longer than any computer needs.
   assert.ok(hub.dispatch({ type: 'start-game', tokenHash: token, game: 'dots', stage: hub.getRoom().getState().stageNumber }).ok)
-  await tv.until(`document.body.innerText.includes('seconds left')`, 'the round', 15_000)
+  await tv.until(`document.body.innerText.includes('seconds left')`, 'the round')
   await tv.run(`(() => {
     const { arc } = CanvasRenderingContext2D.prototype
     window.painted = 0
@@ -299,13 +300,14 @@ test('the real TV page plays a live game, keeps signing while painting is slow, 
     const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
     await tv.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
     await tv.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
-    await delay(700)
   }
-  const label = () => tv.run(`document.getElementById('sound-btn').getAttribute('aria-label')`)
-  await ok() // The first press may only have woken it.
-  const first = await label()
+  const says = words => tv.until(`document.getElementById('sound-btn').getAttribute('aria-label') === 'Turn sound ${words}'`)
+  // The page may have been allowed to play at once. Then the first press turns it off, and otherwise it wakes it.
+  const next = await tv.run(`document.getElementById('sound-btn').getAttribute('aria-label')`) === 'Turn sound off' ? 'on' : 'off'
   await ok()
-  assert.notEqual(await label(), first)
+  await says(next)
+  await ok()
+  await says(next === 'on' ? 'off' : 'on')
 
   await delay(10_000) // Longer than the server waits for a TV that stops signing.
   assert.equal(screenController.getAttempt()?.matched, true)

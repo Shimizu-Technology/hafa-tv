@@ -59,6 +59,11 @@ test('a game is loaded with its rules, its data and only its own files to serve'
   assert.equal(reef.files.tv.get('/games/reef/screen.js').type, 'text/javascript; charset=utf-8')
 })
 
+test('a game may say that it has no points', async t => {
+  const { modules: [reef], rejected } = await loadModules([folder(t, { reef: filesOf('reef', { points: false }) })])
+  assert.deepEqual([rejected, reef.manifest.points], [[], false])
+})
+
 test('a bad game is left out with its reason, and the others start', async t => {
   const options = (...values) => [{ key: 'k', label: 'K', value: 'a', values: values.map(value => ({ value, label: value })) }]
   const bad = {
@@ -78,6 +83,7 @@ test('a bad game is left out with its reason, and the others start', async t => 
     'match': [{}, {}, 'reserved-id'],
     'Shout': [{}, {}, 'bad-manifest'],
     'extra-key': [{}, { sound: true }, 'bad-manifest'],
+    'some-points': [{}, { points: 'none' }, 'bad-manifest'],
     'nine': [{}, { players: { min: 1, max: 9 } }, 'bad-manifest'],
     'html-title': [{}, { title: '<b>Try</b>' }, 'bad-manifest'],
     'five-values': [{}, { options: options('a', 'b', 'c', 'd', 'e') }, 'bad-manifest'],
