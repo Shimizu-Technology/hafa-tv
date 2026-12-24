@@ -24,7 +24,6 @@ import {
   MAX_SCREEN_BODY_BYTES,
   SIGN_IN_WINDOW_MS,
   SILENCE_LIMIT_MS,
-  START_SIGNAL,
   buildScreenSignals,
   createScreenServer,
   createTvScreenController,
@@ -73,7 +72,7 @@ function makeSigner(originStr = ORIGIN.origin) {
   }
 }
 
-function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs } = {}) {
+function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs } = {}) {
   let time = 10_000
   const random = mulberry32(42)
   const sentToDaemon = []
@@ -98,7 +97,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     assets: makeAssets(),
     games: createGames({ packs: new Map(packs.map(pack => [pack.id, pack])) }),
     createRoomForAttempt: () => {
-      const room = createRoom({ now: time, random, packs, avatars: content.avatars })
+      const room = createRoom({ now: time, random, packs, avatars: content.avatars, howToMs })
       const code = room.getState().code
       return {
         room,
@@ -1721,9 +1720,8 @@ test('TV signed Choose, Set and Start: allowed signals update settings/start; un
   // Verify signal list built from the game list.
   const { signals } = buildScreenSignals(createGames({ packs: content.packsById }))
   assert.ok(signals.includes(END_GAME_SIGNAL))
-  assert.ok(signals.includes(START_SIGNAL))
   for (const signal of [
-    'Choose match', 'Choose draw',
+    'Choose match', 'Choose draw', 'Start match', 'Start draw', 'Continue match', 'Continue draw',
     'Set match pack kids', 'Set match length short', 'Set match length normal', 'Set match length long',
     'Set match time normal', 'Set match time relaxed',
     'Set draw pack kids', 'Set draw length once', 'Set draw length twice', 'Set draw time relaxed',
@@ -1736,7 +1734,10 @@ test('TV signed Choose, Set and Start: allowed signals update settings/start; un
     'Set match __proto__ bad',
     'Set match length huge',
     'Set match length twice',
+    'Start',
     'Start game',
+    'Start chess',
+    'Continue',
     'Skip turn',
     'Remove player',
   ]) {
@@ -1768,7 +1769,7 @@ test('TV signed Choose, Set and Start: allowed signals update settings/start; un
   // Start with 0 players: session stays active, room refuses silently and stays in lobby.
   const startEmpty = await h.call('/event', {
     method: 'POST',
-    body: signer.signPacket(id, challenge, START_SIGNAL),
+    body: signer.signPacket(id, challenge, 'Start match'),
   })
   assert.equal(startEmpty.status, 200)
   assert.equal(h.hub.getRoom().getState().status, 'lobby')
@@ -1777,7 +1778,7 @@ test('TV signed Choose, Set and Start: allowed signals update settings/start; un
   // Join a player and send signed Start -> starts 5-question relaxed Match-Up.
   const code = h.hub.getRoom().getState().code
   assert.equal(h.hub.join(hashToken('p1'), code, 'avatar-01').ok, true)
-  const startPacket = signer.signPacket(id, challenge, START_SIGNAL)
+  const startPacket = signer.signPacket(id, challenge, 'Start match')
   const startRaw = JSON.stringify(startPacket)
   const startOk = await h.call('/event', { method: 'POST', rawBody: startRaw })
   assert.equal(startOk.status, 200)
@@ -1795,8 +1796,29 @@ test('TV signed Choose, Set and Start: allowed signals update settings/start; un
   challenge = startOk.data.challenge
   const startMid = await h.call('/event', {
     method: 'POST',
-    body: signer.signPacket(id, challenge, START_SIGNAL),
+    body: signer.signPacket(id, challenge, 'Start match'),
   })
   assert.equal(startMid.status, 200)
   assert.equal(h.hub.getRoom().getState().stageNumber, stageAfterStart)
+})
+
+test('an OK on the TV starts, or goes on to, only the game it was drawn for', async () => {
+  const h = makeHarness({ howToMs: 15_000 })
+  let { id, challenge, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
+  const state = () => h.hub.getRoom().getState()
+  async function press(signal) {
+    const res = await h.call('/event', { method: 'POST', body: signer.signPacket(id, challenge, signal) })
+    assert.deepEqual([res.status, res.data.state], [200, 'active'], signal)
+    challenge = res.data.challenge
+    return state().status === 'playing' ? `${state().game.kind} ${state().game.stage}` : state().status
+  }
+  h.hub.join(hashToken('p1'), state().code, 'avatar-01')
+  h.hub.join(hashToken('p2'), state().code, 'avatar-02')
+  // The crown phone chose Draw just before the OK on "Play Picture Match-Up".
+  assert.ok(h.hub.dispatch({ type: 'choose-game', tokenHash: hashToken('p1'), game: 'draw', stage: 1 }).ok)
+  assert.equal(await press('Start match'), 'lobby')
+  assert.equal(await press('Start draw'), 'draw how-to')
+  assert.equal(await press('Continue match'), 'draw how-to')
+  assert.equal(await press('Continue draw'), 'draw ready')
+  assert.equal(await press('Continue draw'), 'draw ready')
 })

@@ -120,6 +120,7 @@
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
     if (view.status === 'playing') {
+      if (view.stage === 'how-to') return 'how-to'
       if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.role === 'late-joiner') return 'late-joiner'
       if (view.game === 'match') {
@@ -1840,6 +1841,26 @@
     setTimerSync(view.timeLeftMs, view.durationMs || 5000)
   }
 
+  // Plain on purpose: the screens for choosing a game bring the goal line and the drawing.
+  function renderHowTo(view) {
+    const key = 'how-to-' + view.stageNumber + (view.you.isHost ? '-crown' : '')
+    if (!rootEl.firstChild || rootEl.firstChild.id !== key) {
+      clearNode(rootEl)
+      const card = el('section', 'center-card')
+      card.id = key
+      card.appendChild(el('h1', 'screen-title', view.title))
+      card.appendChild(el('p', 'screen-copy', view.you.isHost ? 'Tap when everyone is ready.' : 'Starting soon on the TV.'))
+      if (view.you.isHost) {
+        const go = el('button', 'btn btn-primary', "Let's play")
+        go.type = 'button'
+        go.addEventListener('click', () => sendDo({ type: 'continue', stage: view.stageNumber }))
+        card.appendChild(go)
+      }
+      rootEl.appendChild(card)
+    }
+    timerSync = null
+  }
+
   function renderMatchGetReady(view) {
     clearNode(rootEl)
     const card = el('section', 'center-card')
@@ -2373,6 +2394,7 @@
 
   function isLockedPlayScreen(screen) {
     return (
+      screen === 'how-to' ||
       screen === 'match-get-ready' ||
       screen === 'match-question' ||
       screen === 'match-reveal' ||
@@ -2426,6 +2448,8 @@
       renderLobby(state.view)
     } else if (screen === 'late-joiner') {
       renderLateJoiner(state.view)
+    } else if (screen === 'how-to') {
+      renderHowTo(state.view)
     } else if (screen === 'match-get-ready') {
       renderMatchGetReady(state.view)
     } else if (screen === 'match-question') {
