@@ -102,25 +102,25 @@ export function gamesScreen({
 
   function refusalText(error, what, state) {
     const chosen = gameById(state, state?.chosen)
-    if (error.status === undefined) return (error.reason ?? "Can't reach Hafa TV.") + ' This may not have gone through.'
+    if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + ' This may not have gone through.'
     switch (error.message) {
       case 'no-room': return GAMES_ENDED_TEXT
       // Another room's id gets the same word as an old stage. Remove and End name only the room.
       case 'stage-changed': return what === 'remove' || what === 'end' ? GAMES_ENDED_TEXT : 'The game moved on before that tap arrived.'
       case 'game-changed': return what === 'start'
         ? 'Someone chose another game first. Check the game, then start.'
-        : "Someone chose another game first. That setting wasn't changed."
+        : 'Someone chose another game first. That setting wasn’t changed.'
       case 'needs-players': return chosen ? chosen.title + ' needs ' + players(chosen.min) + '.' : 'More players need to join first.'
       case 'needs-photos': return (chosen?.title ?? 'This game') + ' needs ' + (chosen?.short?.what ?? 'photos') + '.'
       case 'needs-words': return (chosen?.title ?? 'This game') + ' needs words.'
       case 'game-problem': return 'That game had a problem. Choose another one.'
-      case 'not-now': return "That can't be done right now."
-      case 'unknown-setting': return "That option isn't available."
+      case 'not-now': return 'That can’t be done right now.'
+      case 'unknown-setting': return 'That option isn’t available.'
       case 'unknown-player': return GAMES_PLAYER_LEFT_TEXT
       case 'slow-down': return 'Wait a minute and try again.'
-      case 'games-unavailable': return "The games service isn't answering. Try again in a moment."
+      case 'games-unavailable': return 'The games service isn’t answering. Try again in a moment.'
       case 'games-outdated': return GAMES_OUTDATED_TEXT
-      default: return "Couldn't update the game. Try again."
+      default: return 'Couldn’t update the game. Try again.'
     }
   }
 
@@ -323,7 +323,7 @@ export function gamesScreen({
     clearTimeout(flow.waitTimer)
     flow.phase = 'asking-game'
     showOpening()
-    const reply = await askTv(runId, '/api/tv/game', "Games didn't open. Try again in a few seconds.")
+    const reply = await askTv(runId, '/api/tv/game', 'Games didn’t open. Try again in a few seconds.')
     if (!reply) return
     if (reply.refused) {
       if (reply.refused === 'notLive' && mayReturn && view.tv.state?.actions.includes('return')) {
@@ -331,7 +331,7 @@ export function gamesScreen({
         return
       }
       finishStart(runId, reply.refused === 'notLive' && !mayReturn
-        ? "Hafa TV didn't stay open. Try again once Hafa TV is on."
+        ? 'Hafa TV didn’t stay open. Try again once Hafa TV is on.'
         : startRefusedText(reply.refused, 'game'))
       void refreshTv()
       return
@@ -349,9 +349,9 @@ export function gamesScreen({
     if (why === 'alreadyOpen') return 'A game is already on the TV.'
     if (why === 'notListed') {
       return what === 'return' ? tvRefusedText('notLive')
-        : "Starting games from a phone isn't ready yet. Open Games on the TV with the remote."
+        : 'Starting games from a phone isn’t ready yet. Open Games on the TV with the remote.'
     }
-    return tvRefusedText(why) || (what === 'game' ? "Games didn't open. Try again in a few seconds." : tvOutcomeText('notSent'))
+    return tvRefusedText(why) || (what === 'game' ? 'Games didn’t open. Try again in a few seconds.' : tvOutcomeText('notSent'))
   }
 
   async function sendStartGo(ticket, runId, what) {
@@ -418,7 +418,7 @@ export function gamesScreen({
       void refreshTv()
     } else {
       const text = what === 'game' && outcome === 'notSent'
-        ? "Games didn't open. Try again in a few seconds."
+        ? 'Games didn’t open. Try again in a few seconds.'
         : what === 'game' && outcome === 'throughHome' ? TV_MAYBE_SENT_TEXT : tvOutcomeText(outcome)
       finishStart(runId, text + tvPauseOverText(result))
     }
@@ -428,7 +428,7 @@ export function gamesScreen({
     clearTimeout(flow.waitTimer)
     flow.phase = 'waiting-live'
     flow.waitTimer = setTimeout(() => {
-      finishStart(runId, "Hafa TV didn't come back in time. Try again once Hafa TV is on.")
+      finishStart(runId, 'Hafa TV didn’t come back in time. Try again once Hafa TV is on.')
     }, GAMES_RETURN_WAIT_MS)
     showOpening()
     void refreshTv()
@@ -467,14 +467,14 @@ export function gamesScreen({
     } else if (reading.on === 'needsPairing') {
       finishStart(runId, tvRefusedText('needsPairing'))
     } else if (fresh && reading.on === 'off') {
-      finishStart(runId, "The TV turned off. Games weren't started.")
+      finishStart(runId, 'The TV turned off. Games weren’t started.')
     } else if (fresh && reading.on === 'otherInput') {
-      finishStart(runId, "The TV switched to another input. Games weren't started.")
+      finishStart(runId, 'The TV switched to another input. Games weren’t started.')
     } else if (fresh && reading.on === 'app' && reading.app) {
-      finishStart(runId, 'Someone opened ' + reading.app + ". Games weren't started.")
+      finishStart(runId, 'Someone opened ' + reading.app + '. Games weren’t started.')
     } else if (last && last.id !== flow.returnTicketId && last.id !== flow.prevLastId &&
         last.what !== 'return' && last.what !== 'game') {
-      finishStart(runId, "Someone else used the TV. Games weren't started.")
+      finishStart(runId, 'Someone else used the TV. Games weren’t started.')
     } else if (fresh && reading.on === 'hafaTV' && state.live && !busy) {
       void askGameAndGo(runId)
     }
@@ -1026,7 +1026,7 @@ export function gamesScreen({
     if (!view.tv.loaded) return 'Checking the TV…'
     const tv = currentTv()
     if (!tv) {
-      return view.tv.failed ? "The TV service isn't answering. Use the TV remote to open Games." : 'Checking the TV…'
+      return view.tv.failed ? 'The TV service isn’t answering. Use the TV remote to open Games.' : 'Checking the TV…'
     }
     if (!tv.state.actions.includes('game')) return startRefusedText('notListed', 'game')
     if (tv.state.game === 'down') return tvRefusedText('gamesDown')
@@ -1123,10 +1123,10 @@ export function gamesScreen({
     const waiting = !state && view.configured && !view.failed
     drawn = state
     checking.hidden = !waiting
-    setTextIfChanged(noticeText, !view.configured ? "Games aren't set up on this Hafa TV yet."
+    setTextIfChanged(noticeText, !view.configured ? 'Games aren’t set up on this Hafa TV yet.'
       : view.outdated ? GAMES_OUTDATED_TEXT
-        : view.serverDown ? "Can't reach Hafa TV. Trying again."
-          : "The games service isn't answering. Trying again.")
+        : view.serverDown ? 'Can’t reach Hafa TV. Trying again.'
+          : 'The games service isn’t answering. Trying again.')
     notice.hidden = Boolean(state) || waiting
     // With nothing to show there's nothing to ask about either. One already sent waits for its answer.
     if (!state && !waiting) {

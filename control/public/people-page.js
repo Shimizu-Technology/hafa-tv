@@ -452,11 +452,10 @@ export function peopleScreen({
       if (error.message === 'access-denied') await onAccessLost()
       else {
         view.loading.hidden = true
-        const words = 'Couldn’t refresh People.' + (error.reason ? ' ' + error.reason : '')
         // With the list on the screen a line over it is enough: it's asked for again every few seconds.
-        if (view.overview) strip(words)
+        if (view.overview) strip('Couldn’t refresh People. Trying again.')
         else {
-          view.error.textContent = words
+          view.error.textContent = 'Couldn’t open People.' + (error.reason ? ' ' + error.reason : '')
           view.recovery.hidden = false
         }
       }

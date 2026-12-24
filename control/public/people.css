@@ -1,8 +1,8 @@
 /* People, invites, and what one person may do (people-page.js, people.js). */
 
-.people-heading { justify-content: flex-start; flex-wrap: nowrap; }
-.people-heading h1 { flex: 1 1 auto; min-width: 0; }
-.people-heading button { flex: none; }
+.people-heading { justify-content: flex-start; }
+.people-heading h1 { flex: 1 1 auto; overflow-wrap: normal; }
+.people-heading button { flex: none; margin-left: auto; }
 .people-heading .icon, .person-back .icon { width: 20px; height: 20px; }
 .people-back { display: grid; place-items: center; flex: none; width: var(--touch); height: var(--touch); margin-left: calc(-1 * var(--s2)); border-radius: 50%; color: var(--ink); touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 @media (min-width: 52.5em) { .people-back { display: none; } } /* There People is in the column at the side. */
@@ -17,11 +17,11 @@
 }
 
 /* Somebody at the door. */
-.waiting { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s3); padding: var(--s4); box-shadow: 0 0 0 2px var(--accent); }
+.waiting { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); padding: var(--s4); box-shadow: 0 0 0 2px var(--accent); }
 .waiting-words { flex: 1 1 9rem; display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .waiting-words > strong { font-size: var(--large); }
 .waiting-code { color: var(--ink); font-size: var(--title); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .06em; white-space: nowrap; }
-.waiting > button { flex: 0 1 auto; }
+.waiting > button { flex: 0 1 auto; margin-left: auto; }
 
 /* The sheet with the link. */
 .invite-share { gap: var(--s4); }
@@ -30,6 +30,9 @@
 .invite-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: var(--s2); }
 .invite-ways[data-count="3"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr)); }
 .invite-ways > * { min-height: 48px; padding-inline: var(--s2); }
+
+.access-about { min-height: 2.9em; }
+.list-row[aria-disabled="true"] { cursor: default; opacity: .55; }
 
 /* One person. */
 .person { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); max-width: 640px; }

@@ -91,7 +91,7 @@ function accessSwitches({ node }, name, onRight) {
   for (const right of switches) {
     const row = listRow({
       picture: words[right].picture, title: words[right].label, details: words[right].details, arrow: false,
-      onTap: () => onRight(right, row.getAttribute('aria-checked') !== 'true')
+      onTap: () => { if (row.getAttribute('aria-disabled') !== 'true') onRight(right, row.getAttribute('aria-checked') !== 'true') }
     })
     row.append(node('span', '', 'switch'))
     row.dataset.control = name + ':right:' + right
@@ -106,11 +106,15 @@ function accessSwitches({ node }, name, onRight) {
     element: listCard(...[...rowViews.values()].map(({ row }) => row)),
     // On a small screen the message can cover the switch it's about.
     show(right) { rowViews.get(right).row.scrollIntoView({ block: 'nearest' }) },
-    update(rights = [], saving = new Set()) {
+    // `all`: an owner's, all on and not to be changed.
+    update(rights = [], { saving = new Set(), all = false } = {}) {
       for (const [right, { row, details }] of rowViews) {
         const partly = right === 'tv' && rights.includes(earlierTv)
+        // "Partly on" takes more words. Without them the row stays as high, so what's below doesn't move after the tap.
+        if (!partly && details.textContent === partOfTv && details.offsetHeight) details.style.minHeight = details.offsetHeight + 'px'
         row.setAttribute('role', partly ? 'checkbox' : 'switch') // Only a checkbox can say it's between on and off.
-        row.setAttribute('aria-checked', partly ? 'mixed' : String(rights.includes(right)))
+        row.setAttribute('aria-checked', partly ? 'mixed' : String(all || rights.includes(right)))
+        row.setAttribute('aria-disabled', String(all))
         row.setAttribute('aria-busy', String(saving.has(right)))
         details.textContent = partly ? partOfTv : words[right].details
       }
@@ -122,7 +126,7 @@ function accessSwitches({ node }, name, onRight) {
 export function accessChooser({ node }, name, { onRole, onRight }) {
   const element = node('div', '', 'stack')
   const roles = segments('Member or owner', [{ key: 'member', label: 'Member' }, { key: 'owner', label: 'Owner' }], { onPick: onRole })
-  const about = node('p', '', 'details')
+  const about = node('p', '', 'details access-about')
   const rows = accessSwitches({ node }, name, onRight)
   element.append(roles.element, about, rows.element)
   return {
@@ -130,8 +134,7 @@ export function accessChooser({ node }, name, { onRole, onRight }) {
     update({ role, rights }) {
       roles.update({}, role)
       about.textContent = role === 'owner' ? aboutOwners : 'They can always see the photos and send new ones. What else?'
-      rows.element.hidden = role === 'owner'
-      rows.update(rights)
+      rows.update(rights, { all: role === 'owner' }) // They stay where they are, or the sheet would shrink under the finger.
     }
   }
 }
@@ -191,7 +194,7 @@ export function personScreen({ node, box, button, api, toast, isViewer, onBack, 
       picture.replaceChildren(initial(person.name))
     }
     seen.textContent = (owner ? 'Owner' : 'Member') + (isViewer(person) ? ' · You' : '') + ' · ' + lastSeenText(person.lastSeen)
-    may.textContent = owner ? 'What owners can do' : 'What ' + person.name + ' can do'
+    may.textContent = owner ? 'What owners can do' : 'What they can do'
     about.textContent = onlyOwner ? 'This is the only owner. Make somebody else an owner before changing or removing this one.'
       : owner ? aboutOwners : 'Members can always see the photos and send new ones.'
     rows.element.hidden = owner
@@ -200,7 +203,7 @@ export function personScreen({ node, box, button, api, toast, isViewer, onBack, 
     remove.hidden = onlyOwner
     let rights = person.rights ?? []
     for (const [right, on] of saving) rights = withRight(rights, right, on)
-    rows.update(rights, new Set([...saving.keys()].map(right => right === earlierTv ? 'tv' : right)))
+    rows.update(rights, { saving: new Set([...saving.keys()].map(right => right === earlierTv ? 'tv' : right)) })
   }
 
   function succeeded({ right, on, before }) {

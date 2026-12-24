@@ -10178,7 +10178,7 @@ async function inRoom(f, count, game) {
 test('Games stays out of the links when it is not set up, and /games says so', async () => {
   const f = await openGames({ configured: false })
   assert.deepEqual(f.screen.links, ['/', '/photos', '/tv', '/devices'])
-  assert.match(f.text(), /Games aren't set up on this Hafa TV yet\./)
+  assert.match(f.text(), /Games aren’t set up on this Hafa TV yet\./)
   await f.screen.pass(5_000)
   assert.deepEqual([f.calls('/api/games').length, f.calls('/api/games/tv').length], [0, 0])
 
@@ -10269,7 +10269,7 @@ test('a setting for a game someone else just changed away from stays with that g
   // A server that refuses it instead gets its own words.
   const g = await openGames({ on: path => path === '/api/games/set' ? { status: 409, error: 'game-changed' } : undefined })
   await g.tap(g.get('games-set:time:relaxed'))
-  assert.equal(g.said(), "Someone chose another game first. That setting wasn't changed.")
+  assert.equal(g.said(), "Someone chose another game first. That setting wasn’t changed.")
 })
 
 test('Start names the game that was on the page, so nobody starts a game they did not see', async () => {
@@ -10597,10 +10597,10 @@ test('Start on the TV stops when someone else uses the TV, when 45 seconds run o
   const used = await waitForHafa()
   used.tv.reading = { on: 'app', app: 'YouTube', age: 10 }
   await used.screen.pass(1_000)
-  assert.equal(used.said(), "Someone opened YouTube. Games weren't started.")
+  assert.equal(used.said(), "Someone opened YouTube. Games weren’t started.")
   const slow = await waitForHafa()
   await slow.screen.pass(46_000)
-  assert.equal(slow.said(), "Hafa TV didn't come back in time. Try again once Hafa TV is on.")
+  assert.equal(slow.said(), "Hafa TV didn’t come back in time. Try again once Hafa TV is on.")
   assert.deepEqual([used, slow].map(f => f.calls('/api/tv/game').length), [0, 0])
 
   const stuck = await openGames({ tv: { ...netflix, actions: ['game'] } })
@@ -10672,7 +10672,7 @@ test('the page never shows anything about the games that is over 5 seconds old',
   assert.match(f.text(), /Little kids/)
   await f.screen.pass(2_000)
   assert.doesNotMatch(f.text(), /Little kids/)
-  assert.match(f.text(), /Can't reach Hafa TV\. Trying again\./)
+  assert.match(f.text(), /Can’t reach Hafa TV\. Trying again\./)
 })
 
 test('End and Remove work however long the question is read while the game moves on', async () => {
@@ -10868,7 +10868,7 @@ test('an error goes away when the room appears or changes, or the service is bac
 
   const nothing = { configured: true, available: false, state: null, guestUrl: null }
   for (const [down, words] of [
-    [path => path === '/api/games' ? nothing : { status: 503, error: 'games-unavailable' }, /^The games service isn't answering\./],
+    [path => path === '/api/games' ? nothing : { status: 503, error: 'games-unavailable' }, /^The games service isn’t answering\./],
     [() => { throw TypeError('Load failed') }, /^Can’t reach Hafa TV\. .*This may not have gone through\.$/]
   ]) {
     let away = false
@@ -11035,9 +11035,9 @@ test('an open question goes away when its room or its player does', async () => 
 test('an open question goes away when the games do: not answering, another version, or not set up any more', async () => {
   const nothing = { configured: true, available: false, state: null, guestUrl: null }
   for (const [answer, words] of [
-    [nothing, /The games service isn't answering\./],
+    [nothing, /The games service isn’t answering\./],
     [{ ...nothing, outdated: true }, /Update Hafa TV to use games\./],
-    [{ ...nothing, configured: false }, /Games aren't set up/]
+    [{ ...nothing, configured: false }, /Games aren’t set up/]
   ]) {
     for (const [ask, sure] of [['games-end', 'games-end-game-confirm'], ['games-remove:p1', 'games-remove-player-confirm']]) {
       let gone = false
@@ -11374,7 +11374,7 @@ test('a change refused in the moment “Start games” was off frees its questio
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
   assert.equal(f.screen.dialog.open, false)
-  assert.equal(f.said(), "Couldn't update the game. Try again.")
+  assert.equal(f.said(), "Couldn’t update the game. Try again.")
   assert.ok(f.get('games-end'))
   assert.notEqual(f.get('games-end').getAttribute('aria-disabled'), 'true')
 })
@@ -12907,7 +12907,8 @@ test('an invite carries the switches that were chosen, and the next one starts w
   form = inviteForm(f.p)
   assert.equal(right('uploads').getAttribute('aria-checked'), 'true')
   inSheet(f.p, 'segment:owner').fire('click')
-  assert.equal(right('uploads').parentElement.hidden, true)
+  assert.deepEqual([right('uploads').getAttribute('aria-checked'), right('uploads').getAttribute('aria-disabled')], ['true', 'true'])
+  right('uploads').fire('click')
   form.fire('submit')
   await answered()
   assert.deepEqual(invites, [{ role: 'member', rights: ['photos', 'games'] }, { role: 'owner' }])
