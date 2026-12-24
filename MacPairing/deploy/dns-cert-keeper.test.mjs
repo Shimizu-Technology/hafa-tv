@@ -12,14 +12,16 @@ import { createSecureContext } from 'node:tls'
 
 const host = 'placeholder.shimizu-technology.com'
 const controlHost = 'ctrl-unit.shimizu-technology.com'
+const awayHost = 'away-unit.shimizu-technology.com'
 const address = '192.0.2.11'
 const controlAddress = '192.0.2.12'
+const awayAddress = '100.64.0.1'
 
 function currentGroup() {
   return String(process.getgid())
 }
 
-function fixture(t, { withControl = false, extraEnv = {} } = {}) {
+function fixture(t, { withControl = false, away = null, extraEnv = {} } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'synthetic-keeper-'))) // macOS keeps it behind a link.
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const folder = join(root, 'acme/certificates')
@@ -52,7 +54,17 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
     secretsLines.push('HAFA_CONTROL_TLS_DIR=' + controlTlsDir)
     secretsLines.push('HAFA_CONTROL_TLS_GROUP=' + currentGroup())
   }
+  if (away) secretsLines.push('HAFA_CONTROL_AWAY_HOST=' + away)
   file('secrets/cloudflare.env', secretsLines.join('\n') + '\n')
+  const tunnels = (...addresses) => file('interfaces', [
+    'en0: flags=8863<UP> mtu 1500', '\tinet ' + address + ' netmask 0xffffff00',
+    // An address in the same range on something that is not a tunnel, and a tunnel outside the range.
+    'en5: flags=8863<UP> mtu 1500', '\tinet 100.64.9.9 netmask 0xffc00000',
+    'utun0: flags=8051<UP> mtu 1380', '\tinet 100.128.0.1 --> 100.128.0.1 netmask 0xffffffff',
+    ...addresses.flatMap((value, i) => [`utun${4 + i}: flags=8051<UP> mtu 1280`, `\tinet ${value} --> ${value} netmask 0xffffffff`])
+  ].join('\n') + '\n')
+  tunnels(awayAddress)
+  stub('ifconfig', 'cat interfaces')
 
   if (process.platform === 'linux') stub('stat', `case "$2" in
     %Lp) /usr/bin/stat -c %a "$3" ;;
@@ -63,6 +75,9 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
   stub('ipconfig', `case "$2" in en1) echo ${controlAddress} ;; en9) exit 1 ;; *) echo ${address} ;; esac`)
   stub('curl', `cat >/dev/null
     case "$*" in
+      *"name=${awayHost}"*)
+        if [ -f fail-dns-away ]; then exit 22; fi
+        cat record-away ;;
       *"name=${controlHost}"*)
         if [ -f fail-dns-control ]; then exit 22; fi
         cat record-control ;;
@@ -84,8 +99,10 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
       *"--domains ${controlHost}"*)
         if [ -f hang-lego-control ]; then sleep 30; fi
         if [ -f fail-lego-control ]; then exit 17; fi
-        cp issued-control.crt "$CONTROL_PAIR.crt"
-        cp issued-control.key "$CONTROL_PAIR.key" ;;
+        issued=issued-control
+        case "$*" in *"--domains ${awayHost}"*) issued=issued-both ;; esac
+        cp $issued.crt "$CONTROL_PAIR.crt"
+        cp $issued.key "$CONTROL_PAIR.key" ;;
       *"--domains ${host}"*)
         if [ -f slow-lego-launcher ]; then sleep 2; fi
         if [ -f fail-lego-launcher ]; then exit 17; fi
@@ -94,7 +111,7 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
       *) exit 2 ;;
     esac`)
 
-  function issue(name, days, targetHost = host, { withChain = false } = {}) {
+  function issue(name, days, targetHost = host, { withChain = false, alsoFor = [] } = {}) {
     const cfg = join(root, 'openssl-' + targetHost + '.cnf')
     writeFileSync(cfg, [
       '[req]',
@@ -102,7 +119,7 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
       'x509_extensions=ext',
       '[dn]',
       '[ext]',
-      'subjectAltName=DNS:' + targetHost
+      'subjectAltName=' + [targetHost, ...alsoFor].map(name => 'DNS:' + name).join(',')
     ].join('\n') + '\n')
     execFileSync('openssl', [
       'req', '-config', cfg, '-new', '-newkey', 'rsa:2048', '-nodes', '-x509',
@@ -126,11 +143,13 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
   }
   issue(join(root, 'issued'), 90, host)
   issue(join(root, 'issued-control'), 90, controlHost, { withChain: true })
+  if (away) issue(join(root, 'issued-both'), 90, controlHost, { withChain: true, alsoFor: [awayHost] })
 
   function run({
     proxied = false,
     controlProxied = false,
     controlRecord = null,
+    awayRecord = { result: [{ id: 'synthetic-away', content: awayAddress, proxied: false }] },
     expectFail = false,
     env = {}
   } = {}) {
@@ -138,6 +157,7 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
     file('record-control', JSON.stringify(controlRecord ?? {
       result: [{ id: 'synthetic-ctrl', content: address, proxied: controlProxied }]
     }))
+    file('record-away', JSON.stringify(awayRecord))
     file('updates', '')
     file('calls', '')
     let exitCode = 0
@@ -163,10 +183,10 @@ function fixture(t, { withControl = false, extraEnv = {} } = {}) {
     if (expectFail) assert.notEqual(exitCode, 0, 'expected keeper to fail')
     const read = name => readFileSync(join(root, name), 'utf8').trim()
     const logText = read('logs/dns-cert.log')
-    assert.doesNotMatch(logText, /synthetic|192\.0\.2\.|shimizu-technology|PRIVATE KEY/)
+    assert.doesNotMatch(logText, /synthetic|192\.0\.2\.|100\.64\.|shimizu-technology|PRIVATE KEY/)
     return { exitCode, updates: read('updates'), calls: read('calls'), log: logText }
   }
-  return { root, folder, pair, controlPair, controlTlsDir, file, stub, run, issue }
+  return { root, folder, pair, controlPair, controlTlsDir, file, stub, run, issue, tunnels }
 }
 
 function assertValidCombinedPem(pemPath, targetHost) {
@@ -473,4 +493,65 @@ test('keeper times out a hung control lego call without timing out the launcher 
   assert.equal(existsSync(join(controlTlsDir, 'identity.pem')), false)
   rmSync(join(root, 'hang-lego-control'))
   rmSync(join(root, 'slow-lego-launcher'))
+})
+
+test('keeper puts the away host in the control certificate and points it at the Tailscale address only', t => {
+  const { controlTlsDir, run, issue, pair, controlPair } = fixture(t, { withControl: true, away: awayHost })
+  issue(pair, 90)
+  issue(controlPair, 90, controlHost) // From before there was a second name.
+  const first = run({ awayRecord: { result: [] } })
+  assert.equal(first.calls.split('\n').length, 1, 'one certificate, for both names')
+  assert.match(first.calls, new RegExp(`--domains ${controlHost} .*--domains ${awayHost}`), 'filed under the control host')
+  assert.equal(first.updates.split('\n').length, 1)
+  assert.match(first.updates, new RegExp(`-X POST .*${awayHost}.*"content":"${awayAddress}".*"proxied":false`))
+  assert.match(first.log, /control: adding the away host to the certificate/)
+  assert.ok(new X509Certificate(assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost)).checkHost(awayHost))
+  const second = run()
+  assert.deepEqual([second.updates, second.calls], ['', ''], 'nothing left to do')
+  assert.match(run({ awayRecord: { result: [{ id: 'synthetic-away', content: '100.64.0.7', proxied: false }] } }).updates,
+    new RegExp(`-X PUT .*${awayHost}.*"content":"${awayAddress}"`), 'the address changed')
+  issue(controlPair, 7, controlHost, { alsoFor: [awayHost] })
+  assert.match(run().calls, new RegExp(`--domains ${controlHost} .*--domains ${awayHost} .*--renew-days 30`))
+})
+
+test('keeper leaves the away name alone while Tailscale has no address or more than one', t => {
+  const { run, tunnels } = fixture(t, { withControl: true, away: awayHost })
+  for (const addresses of [[], [awayAddress, '100.64.0.2']]) {
+    tunnels(...addresses)
+    const { updates, log } = run({ controlProxied: true, awayRecord: { result: [] } })
+    assert.match(updates, new RegExp(controlHost), 'the home name is still kept up')
+    assert.doesNotMatch(updates, new RegExp(awayHost))
+    assert.match(log, /away: no Tailscale address; leaving DNS unchanged/)
+  }
+})
+
+test('keeper carries on with the control host when the away host is wrong or fails', t => {
+  for (const away of [host, controlHost, 'away.example.test', '-bad']) {
+    const { run, controlTlsDir } = fixture(t, { withControl: true, away })
+    const { exitCode, calls, updates, log } = run({ controlProxied: true, expectFail: true })
+    assert.equal(exitCode, 2)
+    assert.match(log, /the away host (?:is invalid|must differ)/)
+    assert.match(calls, new RegExp(`--domains ${controlHost} --key-type`), away)
+    assert.equal(updates.split('\n').length, 1, away)
+    assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost)
+  }
+  const { run, file, controlTlsDir, root } = fixture(t, { withControl: true, away: awayHost })
+  file('fail-dns-away', '1')
+  assert.match(run({ controlProxied: true, expectFail: true }).updates, new RegExp(controlHost))
+  const pem = assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost)
+  rmSync(join(root, 'fail-dns-away'))
+  assert.equal(run().calls, '')
+  assert.deepEqual(readFileSync(join(controlTlsDir, 'identity.pem')), pem)
+})
+
+test('keeper keeps the working certificate when the one with both names cannot be had', t => {
+  const { run, file, issue, pair, controlPair, controlTlsDir } = fixture(t, { withControl: true, away: awayHost })
+  issue(pair, 90)
+  issue(controlPair, 90, controlHost)
+  const before = readFileSync(controlPair + '.crt', 'utf8')
+  writeFileSync(join(controlTlsDir, 'identity.pem'), before + readFileSync(controlPair + '.key', 'utf8'), { mode: 0o640 })
+  file('fail-lego-control', '1')
+  const { updates } = run({ awayRecord: { result: [] }, expectFail: true })
+  assert.match(updates, new RegExp(awayHost), 'its address does not wait for the certificate')
+  assert.ok(assertValidCombinedPem(join(controlTlsDir, 'identity.pem'), controlHost).toString().startsWith(before))
 })

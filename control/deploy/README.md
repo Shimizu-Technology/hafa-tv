@@ -71,6 +71,8 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 
 **Another interface for the control page.** The page can use a different interface from the TV service, for example Wi-Fi when the cable is slow. Set `CONTROL_INTERFACE` in this installer's settings and `HAFA_CONTROL_IFACE` in the keeper's settings to the same name, run the keeper once, then run `network`. The TV service isn't touched. Without `HAFA_CONTROL_IFACE` both names follow the TV service's interface.
 
+**The second address.** Optional, for using the page away from home. See "The second address, with Tailscale" below.
+
 **The first owner.** After `network`:
 
 ```sh
@@ -108,6 +110,33 @@ sudo "$installer" update-page
 - `rollback-page` goes back to the page before the last `update-page`, also without touching the TV service. It works once. `rollback` still goes back to both versions from before the last `update`.
 - After a power cut in the middle, run `rollback-page`. The TV service isn't affected.
 - If it says the TV service's job file differs, compare `MacPairing/deploy/com.shimizu.hafa-tv-home.plist` with the one in `/Library/LaunchDaemons`. No step installs that file. Put the right one in place by hand. The TV service reads it the next time it's loaded.
+
+## The second address, with Tailscale
+
+The page can have a second name that works wherever a phone has Tailscale on. It needs no route, port forwarding or Funnel: the page listens on this Mac's own Tailscale address, and Tailscale brings the phone there. Phones on the home Wi-Fi keep using the first name with Tailscale off, and the TV isn't involved.
+
+Before you start: Tailscale is installed and connected on this Mac, a control server that knows the setting is installed, and your Tailscale access rules let the family's phones reach port 8755 on this Mac. The second name sits in the same DNS zone as the first, and isn't the TV's or the first page's name. The page still asks every device to join. Being on Tailscale alone opens nothing.
+
+1. Install the current `MacPairing/deploy/dns-cert-keeper.sh` and add `HAFA_CONTROL_AWAY_HOST` to the keeper's private settings. Run the keeper once. Its log says `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If the request fails, the certificate that's there stays, and the keeper tries again on its next run.
+2. Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched.
+3. Check that it listens: `sudo tail -20 /private/var/log/hafa-control.log` shows `controlAwayOpened`. The other words are explained in `control/README.md`.
+4. Check it from this Mac. The first line must print `200`. The other two must fail, because each address only answers for its own name:
+
+   ```sh
+   home=control.example.test away=control-away.example.test
+   tailnet=$(tailscale ip -4) lan=$(ipconfig getifaddr en0)
+   curl -sS -o /dev/null -w '%{http_code}\n' --resolve "$away:8755:$tailnet" "https://$away:8755/"
+   curl -fsS -o /dev/null --resolve "$home:8755:$tailnet" "https://$home:8755/"
+   curl -fsS -o /dev/null --resolve "$away:8755:$lan" "https://$away:8755/"
+   ```
+
+5. Check it from a phone that's already signed in at home. Turn Tailscale on, open Devices and tap "Open the away page". Then turn Wi-Fi off and reload. Turn Tailscale off and reload: now it must not open.
+
+If a phone can't find the second name but step 4 works, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
+
+If Tailscale stops on this Mac, only the second address goes. It comes back by itself, also with another address. The keeper then corrects the DNS record on its next run, within 15 minutes.
+
+**Take it out.** Remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name, which does no harm. Sign-ins made there stop working, and the ones at home stay.
 
 ## Go back
 
@@ -165,7 +194,7 @@ Then run `folders`, `private` and `stage`. Never do this after the first `switch
 There's no script for this. In order:
 
 1. Get the TV service off the published photos. If the last change was `switch`, run `rollback`. Otherwise stop the TV service, remove `publishedDir`, `publishedOwner`, `sharedGroup` and `statusDir` from its `config.json`, and start it. Its status should say `host=listening`.
-2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record.
+2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record, and the second name's if there is one.
 3. `sudo launchctl bootout system/com.shimizu.hafa-control`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-control.plist`.
 4. Delete `/usr/local/lib/hafa-control` and anything beside it that starts with that name, `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-control-install` and `/private/var/log/hafa-control.log`.
 5. `sudo dscl . -delete /Users/_hafacontrol` and `sudo dscl . -delete /Groups/_hafashare`.

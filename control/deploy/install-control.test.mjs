@@ -90,8 +90,12 @@ describe('the installer, end to end', base, () => {
       HAFA_CONTROL_SHARED_GID: '361', HAFA_CONTROL_STATUS: shared + '/status', HAFA_CONTROL_STATUS_UID: '501',
       HAFA_CONTROL_CONVERTER: join(mac.code, 'hafa-photo-convert')
     })
-    mac.configure({ HAFA_CONTROL_IMMICH: 'http://127.0.0.1:2000', HAFA_CONTROL_IMMICH_FROM: '2000-01-02' })
+    mac.configure({
+      HAFA_CONTROL_IMMICH: 'http://127.0.0.1:2000', HAFA_CONTROL_IMMICH_FROM: '2000-01-02', CONTROL_AWAY_HOST: 'away.example.test'
+    })
     await works(mac, 'private')
+    assert.equal(env().HAFA_CONTROL_AWAY_NAME, 'away.example.test')
+    assert.equal(env().HAFA_CONTROL_NAME, 'control.example.test')
     assert.equal(env().HAFA_CONTROL_IMMICH, 'http://127.0.0.1:2000')
     assert.equal(env().HAFA_CONTROL_IMMICH_FROM, '2000-01-02')
     // Node runs as the control account, before launchd is asked to start the job.
@@ -114,6 +118,8 @@ describe('settings and accounts', base, () => {
     for (const [changes, reason] of [
       [{ CONTROL_HOST: undefined }, /CONTROL_HOST is missing or wrong/],
       [{ CONTROL_HOST: 'a|b.test' }, /CONTROL_HOST is missing or wrong/],
+      [{ CONTROL_AWAY_HOST: 'a|b.test' }, /CONTROL_AWAY_HOST is missing or wrong/],
+      [{ CONTROL_AWAY_HOST: 'control.example.test' }, /are the same name/],
       [{ CONTROL_UID: 'auto' }, /CONTROL_UID is missing or wrong/],
       [{ SHARED_GID: '501' }, /SHARED_GID is missing or wrong/],
       [{ SHOWN_DIR: '/Users/../Library' }, /can't contain '\.\.'/],
