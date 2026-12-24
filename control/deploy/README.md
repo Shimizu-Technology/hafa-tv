@@ -86,7 +86,36 @@ control confirm CODE    # after comparing the code on that device
 
 Prepare the new release, then run `update` from it. It installs the TV service first, waits until it's listening, then installs the control server in the mode it was in. It keeps the version it replaced for `rollback`. If an update fails, you can fix the release and run `update` again. The version to go back to stays the last one that worked.
 
+## Update only the page
+
+`update-page` installs this release's control server and page and leaves the TV service running, so the photos stay on the TV and nobody has to press Home. It works while someone is watching. The page itself is away for a few seconds.
+
+It refuses, and names what changed, when the release differs in anything the TV service has: its program, any module or page beside it, the settings the installer writes into its `config.json`, or its job file. Then nothing has changed, and the release needs `update`.
+
+**Reuse the installed programs.** Building the same Swift code twice gives two different files, and `update-page` can't tell those from a real change. So for a page-only release, don't build. Follow "Prepare a release" without the two `swift build` lines and the last `sudo install` line, and copy the programs from the release that's installed now. `installed` is the commit it was made from. If the Swift code did change, the first line stops, and this isn't a page-only release:
+
+```sh
+git diff --exit-code --stat "$installed" HEAD -- MacPairing/Package.swift MacPairing/Sources &&
+sudo install -o root -g wheel -m 755 "/usr/local/src/hafa-tv-$installed/bin/hafa-tv-home" "/usr/local/src/hafa-tv-$installed/bin/hafa-photo-convert" "$release/bin/"
+```
+
+Then:
+
+```sh
+sudo "$installer" update-page --dry-run
+sudo "$installer" update-page
+```
+
+- If the new page doesn't start, the page from before is put back by itself, and the script says so. That can take three minutes, because a first start may have photos to prepare.
+- `rollback-page` goes back to the page before the last `update-page`, also without touching the TV service. It works once. Read "Go back" about open invites first. `rollback` still goes back to both versions from before the last `update`.
+- After a power cut in the middle, run `rollback-page`. The TV service isn't affected.
+- If it says the TV service's job file differs, compare `MacPairing/deploy/com.shimizu.hafa-tv-home.plist` with the one in `/Library/LaunchDaemons`. No step installs that file. Put the right one in place by hand. The TV service reads it the next time it's loaded.
+
 ## Go back
+
+**Cancel the open invites first**, on the page under Devices, Open invites. This goes for `rollback` and `rollback-page` when the version you go back to is from before the switches for each member (#125). That version doesn't know the switches. If it approves an invite, the next update gives that person part of Control the TV (opening apps, going back to Hafa TV and messages), even if the invite had it off. If the page can't be reached, don't approve anybody until you've updated again, or check each new person under Devices after the update.
+
+The people already there keep their switches for the next update. Until then every member can do what members could before, so somebody with Control the TV off can open apps again.
 
 `rollback` undoes the last `switch` or `update`. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
 

@@ -14,6 +14,7 @@ import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate
 import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
 import { importPhotos, photoStore } from './photos.mjs'
+import { can } from './public/rights.js'
 import { readDecidedLists, reviewStore } from './review.mjs'
 import { settingsStore } from './settings.mjs'
 import { createTvClient } from './tv.mjs'
@@ -344,7 +345,6 @@ export async function startControl(config, {
       if (/^\.immich-key\.[0-9a-f]{16}\.tmp$/.test(name)) discardFile(join(config.state, name))
     }
     store = deviceStore(db, now)
-    const activeOwner = db.prepare("SELECT 1 FROM devices WHERE id = ? AND state = 'active' AND role = 'owner'")
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
       readSettings: time => settings.forManifest(time), maxPhotos
@@ -369,7 +369,7 @@ export async function startControl(config, {
       convert: uploads.convert ?? null,
       workDir: uploads.work,
       hasFreeSpace: uploads.hasFreeSpace,
-      isOwner: id => typeof id === 'string' && Boolean(activeOwner.get(id)),
+      mayApprove: id => typeof id === 'string' && store.mayNow(id, 'photos'),
       transaction: reviewTransaction,
       reconciled,
       addPhoto: photos.addPhoto,
@@ -384,7 +384,7 @@ export async function startControl(config, {
     }
     function listPhotos(identity) {
       const result = photos.listPhotos(identity)
-      if (identity.role !== 'owner') return result
+      if (!can(identity, 'photos')) return result
       const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
       const { choice, albums: albumList } = albums.list(playable)
       const states = albums.photoStates(playable)
@@ -417,7 +417,7 @@ export async function startControl(config, {
       backReview: review.back,
       checkReview: review.checkNow,
       visibleReview: review.visible,
-      readSettings: settings.readSettings, setSpeed: settings.setSpeed,
+      readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
       prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
       prepareTvReturn: tvStep('tv-return', tv.prepareReturn),

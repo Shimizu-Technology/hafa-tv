@@ -197,10 +197,11 @@ export class FakeMac {
       'published-manifest.mjs': '', 'photos.test.mjs': 'never installed', 'published.fixture.mjs': 'never installed',
       'control/server.mjs': "import '../photos.mjs'\nimport './later-part.mjs'", 'control/later-part.mjs': '',
       'control/control.test.mjs': 'never installed', 'control/public/index.html': version, 'control/public/later.js': '',
-      'control/version': control, 'control/cli.mjs': `// ${version} ${control}\n${games.map(name => `void process.env.${name}\n`).join('')}` + cli(this.port)
+      ['MacPairing/deploy/' + tvJob + '.plist']: 'the TV service', 'control/version': control, 'control/cli.mjs': `// ${version} ${control}\n` + cli(this.port)
     })) this.write(join(dir, name), text)
     this.write(join(dir, 'bin/hafa-tv-home'), shim + `# ${version} ${tv}`, 0o755)
     this.write(join(dir, 'bin/hafa-photo-convert'), 'converter', 0o755)
+    if (games.length) this.write(join(dir, 'control/cli.mjs'), `// ${version} ${control}\n${games.map(name => `void process.env.${name}\n`).join('')}` + cli(this.port))
     if (this.realControl) {
       for (const name of readdirSync(this.realControl)) {
         if (/\.(mjs|cjs|html)$/.test(name)) copyFileSync(join(this.realControl, name), join(dir, name))
@@ -211,6 +212,15 @@ export class FakeMac {
     for (const name of ['install-control.sh', controlJob + '.plist.tmpl']) {
       this.write(join(dir, 'control/deploy', name), readFileSync(join(repo, 'control/deploy', name)), 0o755)
     }
+    this.sweep()
+  }
+
+  // A release with a new control server and page. The TV service's part is the one that's installed.
+  pageRelease(version, options) {
+    const { program } = this.jobs[tvJob]
+    this.release(version, options)
+    this.write(join(this.source, 'bin/hafa-tv-home'), shim + '# ' + program, 0o755)
+    copyFileSync(join(this.lib, 'assets/home.html'), join(this.source, 'home.html'))
     this.sweep()
   }
 

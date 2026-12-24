@@ -331,6 +331,14 @@ and reads `manifest.json` from `publishedDir` before every heartbeat and every
 photo request, with a 2-second manifest read time limit so a stalled read never
 disables the launcher.
 
+The host picks each published photo itself, so every photo is shown once before
+any repeats, across apps, Home presses and restarts. The last 50 photos of a
+round (half the set if it is small) wait at the start of the next one. It keeps
+the IDs shown this round in `PhotoOrder.json` in `stateDir` (mode 0600, at most
+256 KiB), written every 30 seconds at most and when the host stops. Deleting the
+file only starts a new round. If it is missing, damaged or can't be written,
+photos keep playing and the round lasts until the host restarts.
+
 Shared directories (`publishedDir`, `publishedDir/photos` and `statusDir`) use
 mode 0750 and shared files use mode 0640 under the configured `sharedGroup`
 (published files owned by `publishedOwner`; `statusDir` and `now.json` owned by

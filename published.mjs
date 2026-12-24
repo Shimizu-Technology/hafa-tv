@@ -1,12 +1,13 @@
 // Shared-file contract reader for the published photo set and atomic writer for "On TV now".
 // Separate from private 0600/0700 checks: shared directories are 0750 and files are 0640.
+// createPhotoOrder at the end keeps the one private file, with those stricter modes.
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath, rename, unlink } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { isJpeg } from './photos.mjs'
 import {
-  isPhotoId, isSetId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_PHOTO_BYTES,
+  isPhotoId, isSetId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_PHOTO_BYTES, MAX_PHOTOS,
   NOW_FILENAME, parseManifest, PHOTOS_SUBDIR, serializeNowStatus,
   SHARED_DIR_MODE, SHARED_FILE_MODE
 } from './published-manifest.mjs'
@@ -342,6 +343,158 @@ export function createNowStatusWriter({ dir, ownerUid = process.geteuid?.(), gro
     },
     flush() {
       return idle
+    }
+  })
+}
+
+export const PHOTO_ORDER_FILENAME = 'PhotoOrder.json'
+// Room for a full set of 5,000 IDs plus the resting ones.
+const MAX_ORDER_BYTES = 256 * 1024
+const MAX_RESTING = 50
+const ORDER_SAVE_MS = 30000
+
+// Picks each photo so that every one is shown before any repeats, across page loads and sessions.
+// Remembers only the IDs shown this round. What is left is worked out from the live set each time,
+// so added photos join the round and removed ones are never picked. When none are left a new round
+// starts, and the last photos of the old round wait until as many others have been shown.
+// Given a private directory (0700, own account), the round also survives a restart. The file is
+// written at most every 30 seconds and on flush. A missing, damaged or unwritable file only costs
+// that memory: next() never waits for the disk, and a failed save is tried again later.
+export function createPhotoOrder({
+  dir, random = Math.random, fs = defaultFs, saveMs = ORDER_SAVE_MS, schedule = setTimeout, cancel = clearTimeout
+} = {}) {
+  const shown = new Set()
+  const failed = new Set()
+  let resting = []
+  let dirty = false, timer = null, saving = null
+  const owner = process.geteuid?.()
+  const kept = validDirPath(dir) && validId(owner)
+  const target = kept ? join(resolve(dir), PHOTO_ORDER_FILENAME) : null
+  const ready = kept ? load().catch(() => {}) : Promise.resolve()
+
+  async function openDir() {
+    if (await fs.realpath(dir) !== resolve(dir)) throw Error()
+    const handle = await fs.open(resolve(dir), DIR_FLAGS)
+    try {
+      const stat = await handle.stat()
+      if (!stat.isDirectory() || stat.uid !== owner || (stat.mode & 0o7777) !== 0o700) throw Error()
+      return handle
+    } catch (error) {
+      await handle.close()
+      throw error
+    }
+  }
+
+  async function load() {
+    const folder = await openDir()
+    let file
+    try {
+      file = await fs.open(target, READ_FLAGS)
+      const stat = await file.stat()
+      if (!stat.isFile() || stat.uid !== owner || (stat.mode & 0o7777) !== 0o600 || stat.nlink !== 1) return
+      const bytes = await readBounded(file, MAX_ORDER_BYTES)
+      const saved = bytes && JSON.parse(bytes.toString('utf8'))
+      if (saved?.v !== 1 || ![saved.shown, saved.resting].every(ids => Array.isArray(ids) && ids.every(isPhotoId))) return
+      // A photo can be shown before a slow read finishes. Keep both, oldest first.
+      const early = [...shown]
+      shown.clear()
+      for (const id of [...saved.shown.slice(-MAX_PHOTOS), ...early]) {
+        shown.delete(id)
+        shown.add(id)
+      }
+      if (!resting.length) resting = saved.resting.slice(-MAX_RESTING)
+    } finally {
+      await file?.close().catch(() => {})
+      await folder.close().catch(() => {})
+    }
+  }
+
+  async function write() {
+    const bytes = JSON.stringify({ v: 1, shown: [...shown], resting })
+    const folder = await openDir()
+    // The same steps as writeSharedFile, with private modes.
+    const tmp = join(resolve(dir), '.' + PHOTO_ORDER_FILENAME + '.' + randomBytes(8).toString('hex') + '.tmp')
+    let renamed = false
+    try {
+      const file = await fs.open(tmp, WRITE_TMP_FLAGS, 0o600)
+      try {
+        await file.writeFile(bytes)
+        await file.sync()
+      } finally {
+        await file.close()
+      }
+      await fs.rename(tmp, target)
+      renamed = true
+      await folder.sync()
+    } finally {
+      if (!renamed) await fs.unlink(tmp).catch(() => {})
+      await folder.close().catch(() => {})
+    }
+  }
+
+  function changed() {
+    if (!kept) return
+    dirty = true
+    if (timer !== null) return
+    timer = schedule(save, saveMs)
+    timer?.unref?.()
+  }
+
+  async function save() {
+    cancel(timer)
+    timer = null
+    await ready
+    if (saving || !dirty) return saving
+    dirty = false
+    saving = write().catch(() => { dirty = true }).then(() => {
+      saving = null
+      if (dirty) changed()
+    })
+    return saving
+  }
+
+  const without = (ids, avoid) => {
+    const rest = ids.filter(id => !avoid.has(id))
+    return rest.length ? rest : ids
+  }
+
+  return Object.freeze({
+    // `busy` holds photos already being read for another request.
+    next(photos, busy = new Set()) {
+      if (!photos.length) return undefined
+      const current = new Set(photos)
+      // Removed photos stay remembered in case they return, but never past the size of a full set.
+      if (shown.size >= MAX_PHOTOS) for (const id of shown) if (!current.has(id)) shown.delete(id)
+      let left = photos.filter(id => !shown.has(id) && !busy.has(id))
+      if (!left.length) {
+        const round = [...shown].filter(id => current.has(id))
+        resting = round.slice(round.length - Math.min(MAX_RESTING, Math.floor(photos.length / 2)))
+        shown.clear()
+        failed.clear()
+        left = without(photos, busy)
+        changed()
+      }
+      // The photo shown longest ago rests least, so each one waits for the same number of others.
+      const pool = without(without(left, failed), new Set(resting.slice(shown.size)))
+      return pool[Math.floor(random() * pool.length)]
+    },
+    shown(id) {
+      if (shown.has(id)) return
+      shown.add(id)
+      if (shown.size > MAX_PHOTOS) shown.delete(shown.values().next().value)
+      changed()
+    },
+    // An unreadable photo gets one more try at the end of the round, then sits the round out.
+    failed(id) {
+      if (failed.has(id)) this.shown(id)
+      else failed.add(id)
+    },
+    // Saves now. A stuck disk never holds up a stop for longer than the limit.
+    async flush(limitMs = 1000) {
+      let wait
+      const late = new Promise(done => { wait = setTimeout(done, limitMs) })
+      await Promise.race([save().then(() => dirty ? save() : undefined), late])
+      clearTimeout(wait)
     }
   })
 }
