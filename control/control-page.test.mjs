@@ -831,19 +831,21 @@ test('Devices is up to date as soon as you come back to it', async () => {
   let devices = [owner, tablet]
   const p = page('/devices', path => path === '/api/session' ? owner : overview({ devices }))
   await settled()
+  const asked = p.calls.length
   p.document.visibilityState = 'hidden'
   p.event('visibilitychange')
   devices = [owner]
   await p.pass(9000)
-  assert.ok(p.buttonByKey('remove:tablet'), 'it rests while nobody looks')
+  assert.equal(p.calls.length, asked, 'it rests while nobody looks')
+  assert.ok(p.buttonByKey('person:tablet'))
   p.document.visibilityState = 'visible'
   p.event('visibilitychange')
   await settled()
-  assert.equal(p.main.querySelectorAll('button').some(button => button.dataset.control === 'remove:tablet'), false)
+  assert.equal(p.buttonByKey('person:tablet'), undefined)
   devices = [owner, tablet]
   p.event('online')
   await settled()
-  assert.ok(p.buttonByKey('remove:tablet'))
+  assert.ok(p.buttonByKey('person:tablet'))
 })
 
 test('New album can be cancelled while it is on its way, and says how it ended', async () => {
