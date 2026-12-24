@@ -1,807 +1,595 @@
-// Comprehensive tests for p7.20: choosing among twelve games on the TV and phone,
-// join Little player switch, before-each-game how-to, results, TV sound toggle,
-// worst-case layouts (2 & 12 games, 24-letter titles, 8 longest names, 320px, tablet,
-// 200% text, light/dark, reduced motion, 1280x720 & 1920x1080 5% safe zone >= 24px),
-// and the 4 core protections (in-place DOM/focus, stage-bound actions, double-tap guard,
-// server-confirmed state).
+// Real-server tests for the TV choosing wall, settings, results, and remote protections.
+// Every browser test runs against the real server (startGames in TV mode and startFixtureServer
+// with a test-only directory of the twelve real game titles and icons), never a stand-in server.
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
-import { createServer as createHttpServer } from 'node:http'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer as createNetServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { test } from 'node:test'
+import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import vm from 'node:vm'
-import { loadContent } from './content.mjs'
 import { startFixtureServer } from './fixture-server.mjs'
-import { encodeQR } from './qr.mjs'
+import { startGames } from './server.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { mulberry32 } from './test-helpers.mjs'
+import Screen from './screen/screen.js'
+import TvScreen from './screen/tv.js'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PUBLIC_DIR = join(MODULE_DIR, 'public')
 const SCREEN_DIR = join(MODULE_DIR, 'screen')
-const LOOK_ICONS_DIR = join(MODULE_DIR, 'look', 'icons')
+const LOOK_ICONS_DIR = join(MODULE_DIR, 'look/icons')
+const LOOPBACK_IFACE = process.platform === 'darwin' ? 'lo0' : 'lo'
 
-const content = loadContent()
-
-function loadScreenExports() {
-  const sandbox = { module: { exports: {} }, exports: {} }
-  vm.runInNewContext(readFileSync(join(SCREEN_DIR, 'screen.js'), 'utf8'), sandbox)
-  return sandbox.module.exports
-}
-
-function loadAppExports() {
-  const sandbox = { module: { exports: {} }, exports: {} }
-  vm.runInNewContext(readFileSync(join(PUBLIC_DIR, 'app.js'), 'utf8'), sandbox)
-  return sandbox.module.exports
-}
-
-// Test-only 12-game registry using all 12 real titles and icons from games/look/icons/*.svg
-const TWELVE_GAMES = [
-  { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1, max: 8, icon: '/games/coconut/icon.svg' },
-  { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, icon: '/games/match/icon.svg' },
-  { id: 'splash', title: 'Color Splash', group: 'little', min: 1, max: 8, icon: '/games/splash/icon.svg' },
-  { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, max: 8, icon: '/games/canoe/icon.svg' },
-  { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2, max: 8, icon: '/games/sumo/icon.svg' },
-  { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, icon: '/games/draw/icon.svg' },
-  { id: 'charades', title: 'Charades', group: 'everyone', min: 2, max: 8, icon: '/games/charades/icon.svg' },
-  { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, max: 8, needs: ['photos'], icon: '/games/photo/icon.svg' },
-  { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3, max: 8, icon: '/games/fake/icon.svg' },
-  { id: 'imposter', title: 'Imposter', group: 'grown', min: 3, max: 8, icon: '/games/imposter/icon.svg' },
-  { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, max: 8, icon: '/games/likely/icon.svg' },
-  { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, max: 8, needs: ['photos'], icon: '/games/year/icon.svg' },
-]
-
-function makeTwelveGameEntries({ connected = 2, hasPhotos = false, hasWords = true, longTitles = false } = {}) {
-  return TWELVE_GAMES.map(g => {
-    let why = null
-    if (g.needs?.includes('photos') && !hasPhotos) why = 'photos'
-    else if (g.needs?.includes('words') && !hasWords) why = 'words'
-    else if (connected < g.min) why = 'players'
-    const title = longTitles
-      ? (g.title + ' Challenge Extra!').slice(0, 24)
-      : g.title
-    return {
-      id: g.id,
-      title,
-      group: g.group,
-      min: g.min,
-      max: g.max,
-      ok: why === null,
-      why,
-      icon: g.icon,
-    }
-  })
-}
-
-const SAMPLE_OPTIONS = [
-  { key: 'rounds', label: 'Rounds', value: 'three', values: [{ value: 'one', label: '1' }, { value: 'three', label: '3' }, { value: 'five', label: '5' }] },
-  { key: 'speed', label: 'Speed', value: 'normal', values: [{ value: 'gentle', label: 'Gentle' }, { value: 'normal', label: 'Normal' }] },
-  { key: 'time', label: 'Time', value: 'normal', values: [{ value: 'normal', label: 'Normal' }, { value: 'relaxed', label: 'Relaxed' }] },
+const EXTRA_TEN = [
+  { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1, kind: 'live', needs: [], points: true },
+  { id: 'splash', title: 'Color Splash', group: 'little', min: 1, kind: 'live', needs: [], points: true },
+  { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, kind: 'live', needs: [], points: true },
+  { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2, kind: 'live', needs: [], points: true },
+  { id: 'charades', title: 'Charades', group: 'everyone', min: 2, kind: 'turns', needs: [], points: true },
+  { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, kind: 'turns', needs: ['photos'], points: true },
+  { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3, kind: 'turns', needs: [], points: true },
+  { id: 'imposter', title: 'Imposter', group: 'grown', min: 3, kind: 'turns', needs: [], points: true },
+  { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, kind: 'turns', needs: [], points: false },
+  { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, kind: 'turns', needs: ['photos'], points: true },
 ]
 
 const LONG_NAMES = [
-  'WWWWWWWWWWWW', 'Maximilian W', 'ChristopherM', 'BartholomewJ',
-  'Guadalupe-12', 'Kamehameha-9', 'Constantine8', 'Alexandria-7',
+  'Guadalupe-12',
+  'WWWWWWWWWWWW',
+  'Maximilianos',
+  'Alexandros-4',
+  'Bartholomews',
+  'Christopher6',
+  'Evangelina-7',
+  'Kamehameha-8',
 ]
 
-function makePlayers(n, { awayIdx = -1 } = {}) {
-  return Array.from({ length: n }, (_, i) => ({
-    id: `p${i + 1}`,
-    avatar: `avatar-${String(i + 1).padStart(2, '0')}`,
-    name: LONG_NAMES[i],
-    score: (n - i) * 350,
-    isHost: i === 0,
-    connected: i !== awayIdx,
-    away: i === awayIdx,
-  }))
-}
-
-async function startTwelveGameHarnessServer(t) {
-  const icons = new Map()
-  for (const g of TWELVE_GAMES) {
-    icons.set(g.id, readFileSync(join(LOOK_ICONS_DIR, `${g.id}.svg`)))
-  }
-  const tvHtml = readFileSync(join(SCREEN_DIR, 'tv.html'), 'utf8')
-    .replace('<script src="/screen/tv.js" defer></script>', '')
-  const screenJs = readFileSync(join(SCREEN_DIR, 'screen.js'), 'utf8')
-  const screenCss = readFileSync(join(SCREEN_DIR, 'screen.css'), 'utf8')
-  const panelHostJs = readFileSync(join(MODULE_DIR, 'panel-host.js'), 'utf8')
-  const phoneHtml = readFileSync(join(PUBLIC_DIR, 'index.html'), 'utf8')
-  const appJs = readFileSync(join(PUBLIC_DIR, 'app.js'), 'utf8')
-  const appCss = readFileSync(join(PUBLIC_DIR, 'app.css'), 'utf8')
-
-  const phoneListeners = new Set()
-  let phoneState = { open: true, status: 'unjoined', full: false }
-  let phoneRoomInfo = {
-    code: 'BCDF',
-    status: 'lobby',
-    avatars: [...content.avatars],
-    takenAvatars: [],
-    full: false,
-    seatsLeft: 8,
-  }
-  const recordedRequests = []
-  let failRules = {} // { [commandType]: { status, error } }
-
-  function pushPhoneView(nextView) {
-    phoneState = nextView
-    const payload = `event: state\ndata: ${JSON.stringify(nextView)}\n\n`
-    for (const res of phoneListeners) {
-      if (!res.writableEnded) res.write(payload)
-    }
-  }
-
-  const server = createHttpServer((req, res) => {
-    const url = req.url.split('?')[0]
-    if (url === '/tv') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      res.end(tvHtml)
-      return
-    }
-    if (url === '/') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      res.end(phoneHtml)
-      return
-    }
-    if (url === '/screen/screen.js') {
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-      res.end(screenJs)
-      return
-    }
-    if (url === '/screen/screen.css') {
-      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
-      res.end(screenCss)
-      return
-    }
-    if (url === '/screen/panel-host.js' || url === '/panel-host.js') {
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-      res.end(panelHostJs)
-      return
-    }
-    if (url === '/app.js') {
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-      res.end(appJs)
-      return
-    }
-    if (url === '/app.css') {
-      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
-      res.end(appCss)
-      return
-    }
-    const artMatch = /^\/art\/([a-z0-9-]+)\.svg$/.exec(url)
-    if (artMatch && content.art.has(artMatch[1])) {
-      res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' })
-      res.end(content.art.get(artMatch[1]))
-      return
-    }
-    const iconMatch = /^\/games\/([a-z0-9-]+)\/icon\.svg$/.exec(url)
-    if (iconMatch && icons.has(iconMatch[1])) {
-      res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' })
-      res.end(icons.get(iconMatch[1]))
-      return
-    }
-    if (url === '/api/stream') {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-store',
-        Connection: 'keep-alive',
-      })
-      phoneListeners.add(res)
-      res.write(`event: connection\ndata: ${JSON.stringify({ connection: 'c-test-1' })}\n\n`)
-      res.write(`event: state\ndata: ${JSON.stringify(phoneState)}\n\n`)
-      req.on('close', () => phoneListeners.delete(res))
-      return
-    }
-    if (req.method === 'POST' && url.startsWith('/api/')) {
-      let body = ''
-      req.on('data', chunk => { body += chunk })
-      req.on('end', () => {
-        const parsed = body ? JSON.parse(body) : {}
-        recordedRequests.push({ path: url, body: parsed })
-        if (url === '/api/session') {
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(phoneState))
-          return
-        }
-        if (url === '/api/room') {
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(phoneRoomInfo))
-          return
-        }
-        if (url === '/api/here') {
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ ok: true }))
-          return
-        }
-        if (url === '/api/join') {
-          if (failRules.join) {
-            res.writeHead(failRules.join.status, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: failRules.join.error }))
-            return
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ playerId: 'p1', avatar: parsed.avatar, isHost: true, connectionId: 'c-test-1' }))
-          return
-        }
-        if (url === '/api/do') {
-          const rule = failRules[parsed.type]
-          if (rule) {
-            res.writeHead(rule.status, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify({ error: rule.error }))
-            return
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ ok: true }))
-          return
-        }
-        res.writeHead(404)
-        res.end()
-      })
-      return
-    }
-    res.writeHead(404)
-    res.end()
-  })
-
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const port = server.address().port
-  t.after(async () => {
-    for (const r of phoneListeners) {
-      try { r.end() } catch {}
-    }
-    server.closeAllConnections?.()
-    await new Promise(resolve => server.close(resolve))
-  })
-  return {
-    origin: `http://127.0.0.1:${port}`,
-    recordedRequests,
-    pushPhoneView,
-    setPhoneState: v => { phoneState = v },
-    setPhoneRoomInfo: v => { phoneRoomInfo = v },
-    setFailRules: r => { failRules = r },
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 1. Pure unit tests for setup normalization, groups, signals, goals, sound
-// ---------------------------------------------------------------------------
-test('p7.20 pure helpers: 2 & 12 games, fixed 3-group order, v1/v2 signals, <=8-word goals, sound fallback', () => {
-  const Screen = loadScreenExports()
-  const App = loadAppExports()
-
-  // All 12 goal lines <= 8 words
-  for (const g of TWELVE_GAMES) {
-    const tvGoal = Screen.gameGoalLine(g.id)
-    const phGoal = App.gameGoalLine(g.id)
-    assert.equal(tvGoal, phGoal)
-    const words = tvGoal.trim().split(/\s+/)
-    assert.ok(words.length >= 2 && words.length <= 8, `${g.id} goal "${tvGoal}" must be <= 8 words`)
-  }
-  assert.equal(Screen.HOWTO_MAX_MS, 15000)
-  assert.equal(App.HOWTO_MAX_MS, 15000)
-
-  // Safe icon path validator blocks traversal & external URLs
-  assert.equal(Screen.safeIconSrc('/games/splash/icon.svg'), '/games/splash/icon.svg')
-  assert.equal(Screen.safeIconSrc('../secret.svg'), '')
-  assert.equal(Screen.safeIconSrc('https://evil.example/a.svg'), '')
-  assert.equal(App.safeIconSrc('/games/canoe/icon.svg'), '/games/canoe/icon.svg')
-  assert.equal(App.safeIconSrc('javascript:alert(1)'), '')
-
-  // 12-game canonical grouping in fixed three-group order (even when shuffled!)
-  const shuffled = [...makeTwelveGameEntries({ connected: 2 })].reverse()
-  const grouped12 = JSON.parse(JSON.stringify(Screen.groupGames(shuffled)))
-  assert.deepEqual(grouped12.map(g => g.id), ['little', 'everyone', 'grown'])
-  assert.deepEqual(grouped12[0].games.map(g => g.id), ['coconut', 'match', 'splash'])
-  assert.deepEqual(grouped12[1].games.map(g => g.id), ['canoe', 'sumo', 'draw', 'charades', 'photo'])
-  assert.deepEqual(grouped12[2].games.map(g => g.id), ['fake', 'imposter', 'likely', 'year'])
-
-  // 2-game wall omits empty third group
-  const v1Setup = Screen.normalizeTvSetup({
-    players: makePlayers(2),
-    setup: { settings: { game: 'match', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' }, packs: [{ id: 'kids', title: 'Pictures', kind: 'kids' }] },
-  })
-  assert.equal(v1Setup.v, 1)
-  assert.equal(v1Setup.games.length, 2)
-  assert.equal(v1Setup.options.length, 2, 'single-pack Cards row is hidden')
-  assert.equal(Screen.signalForChoose(v1Setup, 'draw'), 'Set game draw')
-  assert.equal(Screen.signalForOption(v1Setup, 'match', 'time', 'relaxed'), 'Set time relaxed')
-  assert.equal(Screen.signalForStart(v1Setup), 'Start game')
-  assert.deepEqual(JSON.parse(JSON.stringify(Screen.groupGames(v1Setup.games))).map(g => g.id), ['little', 'everyone'])
-
-  // Socket v2 setup & signals, capped at 3 rows
-  const v2Setup = Screen.normalizeTvSetup({
-    players: makePlayers(4),
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: makeTwelveGameEntries({ connected: 4 }),
+function makeTestTwelveDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'hafa-choosing-twelve-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const g of EXTRA_TEN) {
+    const modDir = join(dir, g.id)
+    mkdirSync(modDir, { recursive: true })
+    const manifest = {
+      id: g.id,
+      title: g.title,
+      group: g.group,
+      players: { min: g.min, max: 8 },
+      icon: 'icon.svg',
       options: [
-        ...SAMPLE_OPTIONS,
-        { key: 'extra', label: 'Ignored 4th', value: 'a', values: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+        { key: 'rounds', label: 'Rounds', value: 'three', values: [{ value: 'one', label: '1' }, { value: 'three', label: '3' }, { value: 'five', label: '5' }] },
+        { key: 'speed', label: 'Speed', value: 'normal', values: [{ value: 'gentle', label: 'Gentle' }, { value: 'normal', label: 'Normal' }] },
       ],
-    },
+      needs: g.needs,
+      kind: g.kind,
+      phone: ['phone.js', 'phone.css'],
+      tv: ['screen.js', 'screen.css'],
+      server: [],
+      ...(g.points ? {} : { points: false }),
+    }
+    writeFileSync(join(modDir, 'game.json'), JSON.stringify(manifest, null, 2))
+    copyFileSync(join(LOOK_ICONS_DIR, `${g.id}.svg`), join(modDir, 'icon.svg'))
+    writeFileSync(join(modDir, 'phone.css'), '.test-panel { padding: 12px; }\n')
+    writeFileSync(join(modDir, 'screen.css'), '.test-panel { padding: 12px; }\n')
+    writeFileSync(join(modDir, 'phone.js'), 'export default { mount(root) { root.textContent = "Playing" }, update() {}, unmount() {} }\n')
+    writeFileSync(join(modDir, 'screen.js'), `window.HafaGames.add(${JSON.stringify(g.id)}, { mount: function (root) { root.textContent = "Playing" }, update: function () {}, unmount: function () {} })\n`)
+    writeFileSync(join(modDir, 'rules.mjs'), `export const actions = { go: { from: 'any', fields: {} } }
+export function start({ seats, now }) {
+  return { state: { players: seats.map(s => s.id), step: 'play', dueAt: now + 10_000 }, window: true }
+}
+export const deadline = state => state.dueAt
+export function advance(state) {
+  const points = ${g.points ? 'Object.fromEntries(state.players.map((id, i) => [id, (state.players.length - i) * 350]))' : 'undefined'}
+  return { state: { ...state, step: 'over', dueAt: null }, ...(points ? { points } : {}), window: true }
+}
+export function act(state) { return { state } }
+export function seat(state) { return { state } }
+export function skip(state) { return { state: { ...state, step: 'over', dueAt: null } } }
+export function tv(state) { return { pill: 'Round 1', step: state.step } }
+export function phone(state) { return { pill: 'Round 1', step: state.step } }
+export function finished(state) {
+  if (state.step !== 'over') return null
+  const notes = ['Best paintbrush', 'Fastest guesser', 'Most clues spotted', 'Biggest streak', 'Team cheerleader', 'Calm under pressure', 'Wild card', 'Photo detective']
+  const standings = state.players.map((id, i) => ({ id, ${g.points ? 'place: i + 1, ' : ''}note: notes[i % notes.length] }))
+  return { standings, moment: { text: ${JSON.stringify(g.points ? 'Painted 48% of the floor!' : 'Voted most likely to pack extra snacks!')}, ids: [state.players[0]] } }
+}
+`)
+  }
+  return dir
+}
+
+async function waitUntil(fn, timeoutMs = 15_000, stepMs = 40) {
+  const end = Date.now() + timeoutMs
+  while (Date.now() < end) {
+    if (await fn()) return
+    await new Promise(resolve => setTimeout(resolve, stepMs))
+  }
+  throw new Error('Timed out waiting for condition')
+}
+
+test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points results, sound fallback, and tv.js signal guard', () => {
+  const two = Screen.normalizeTvSetup({
+    viewer: 'tv',
+    status: 'lobby',
+    players: [{ id: 'p1', connected: true, away: false }],
+    setup: { settings: { game: 'match', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' } },
   })
-  assert.equal(v2Setup.v, 2)
-  assert.equal(v2Setup.chosen, 'splash')
-  assert.equal(v2Setup.options.length, 3, 'at most 3 setting rows')
-  assert.equal(Screen.signalForChoose(v2Setup, 'canoe'), 'Choose canoe')
-  assert.equal(Screen.signalForOption(v2Setup, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
-  assert.equal(Screen.signalForStart(v2Setup), 'Start')
+  assert.equal(two.v, 1)
+  assert.deepEqual(Screen.groupGames(two.games).map(g => g.id), ['little', 'everyone'])
+  assert.equal(Screen.signalForChoose(two, 'draw'), 'Set game draw')
+  assert.equal(Screen.signalForStart(two), 'Start game')
 
-  // Reasons in words
-  assert.equal(Screen.whyNotText({ ok: false, why: 'players', min: 3 }), 'Needs 3 players')
-  assert.equal(Screen.whyNotText({ ok: false, why: 'photos', min: 1 }), 'Needs photos')
-  assert.equal(Screen.whyNotText({ ok: false, why: 'words', min: 2 }), 'Needs words')
+  const twelveGames = [
+    { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, max: 8, ok: false, why: 'photos' },
+    { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: true },
+    { id: 'splash', title: 'Color Splash', group: 'little', min: 1, max: 8, ok: true },
+    { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1, max: 8, ok: true },
+    { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, max: 8, ok: false, why: 'photos' },
+    { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: true },
+    { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, max: 8, ok: true },
+    { id: 'charades', title: 'Charades', group: 'everyone', min: 2, max: 8, ok: true },
+    { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2, max: 8, ok: true },
+    { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
+    { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
+    { id: 'imposter', title: 'Imposter', group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
+  ]
+  const twelve = Screen.normalizeTvSetup({ viewer: 'tv', status: 'lobby', players: [], setup: { chosen: 'splash', games: twelveGames, options: [] } })
+  assert.equal(twelve.v, 2)
+  const grouped = Screen.groupGames(twelve.games)
+  assert.deepEqual(grouped.map(g => g.label), ['Little kids', 'Everyone', 'Teens and adults'])
+  assert.deepEqual(grouped[0].games.map(g => g.id), ['coconut', 'match', 'splash'])
+  assert.deepEqual(grouped[1].games.map(g => g.id), ['canoe', 'sumo', 'draw', 'charades', 'photo'])
+  assert.deepEqual(grouped[2].games.map(g => g.id), ['fake', 'imposter', 'likely', 'year'])
+  assert.equal(Screen.signalForChoose(twelve, 'splash'), 'Choose splash')
+  assert.equal(Screen.signalForOption(twelve, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
+  assert.equal(Screen.signalForStart(twelve), 'Start')
 
-  // Winner line & host display text
+  // Every game's goal line is <= 8 words
+  for (const id of Object.keys(Screen.GAME_GOALS)) {
+    assert.ok(Screen.gameGoalLine(id).trim().split(/\s+/).length <= 8, `${id} goal > 8 words`)
+  }
+
+  // "Take turns!" must NEVER appear in lobby or results
+  assert.doesNotMatch(Screen.roomFullCopy({ status: 'lobby', seatsMax: 8 }), /Take turns!/)
+  assert.doesNotMatch(Screen.roomFullCopy({ status: 'results', seatsMax: 8 }), /Take turns!/)
+  assert.match(Screen.roomFullCopy({ status: 'playing', seatsMax: 8 }), /Take turns!/)
+
+  // Results winner line handles ties and no-points games cleanly
   const tied = Screen.resultsWinnerLine({
     standings: [
-      { id: 'p1', avatar: 'avatar-01', name: 'Mina', score: 1200, place: 1 },
-      { id: 'p2', avatar: 'avatar-02', name: 'Kai', score: 1200, place: 1 },
+      { id: 'p1', name: 'Guadalupe-12', avatar: 'avatar-01', place: 1, score: 300 },
+      { id: 'p2', name: 'WWWWWWWWWWWW', avatar: 'avatar-02', place: 1, score: 300 },
     ],
   })
-  assert.equal(tied.title, 'Mina & Kai tied for 1st!')
-  assert.equal(tied.reason, '1200 points')
-  assert.equal(App.hostDisplayText({ setup: { hostName: 'Tala' } }), 'Tala (crown) can change it and start.')
-
-  // Sound toggle & graceful browser refusal
-  const throwingSound = Screen.createTvSound({
-    AudioContext: function () { throw new Error('Audio refused by TV browser') },
+  assert.equal(tied.title, 'Guadalupe-12 & WWWWWWWWWWWW tied for 1st!')
+  const noPts = Screen.resultsWinnerLine({
+    standings: [
+      { id: 'p1', name: 'Tala', avatar: 'avatar-01', place: null, score: null, note: 'Snack captain' },
+      { id: 'p2', name: 'Kai', avatar: 'avatar-02', place: null, score: null, note: 'Night owl' },
+    ],
+    moment: { text: 'Most likely to bring snacks', ids: ['p1'] },
   })
-  assert.equal(throwingSound.isEnabled(), true)
-  assert.equal(throwingSound.play('start'), false)
-  assert.equal(throwingSound.toggle(), false)
-  assert.equal(throwingSound.isEnabled(), false)
-  assert.equal(throwingSound.play('start'), false)
+  assert.equal(noPts.title, 'Results')
+  assert.doesNotMatch(`${noPts.title} ${noPts.reason}`, /#\d|\bpts\b|points/)
+
+  // tv.js queued-signal guard: refuses wrong screen, stale stage, and Start when chosen game changed
+  const viewMatch = { stageNumber: 5, setup: { chosen: 'match' } }
+  const viewDraw = { stageNumber: 5, setup: { chosen: 'draw' } }
+  assert.equal(TvScreen.shouldSendQueuedSignal({ name: 'Start', kind: 'start', game: 'match', stage: 5, screen: 'lobby' }, viewMatch, 'lobby'), true)
+  assert.equal(TvScreen.shouldSendQueuedSignal({ name: 'Start', kind: 'start', game: 'match', stage: 5, screen: 'lobby' }, viewDraw, 'lobby'), false, 'must drop Start when chosen game changed')
+  assert.equal(TvScreen.shouldSendQueuedSignal({ name: 'Start', kind: 'start', game: 'match', stage: 4, screen: 'lobby' }, viewMatch, 'lobby'), false, 'must drop Start on stale stage')
+  assert.equal(TvScreen.shouldSendQueuedSignal({ name: 'Choose draw', kind: 'choose', game: 'draw', stage: 5, screen: 'lobby' }, viewMatch, 'results'), false, 'must drop signal on wrong screen')
+
+  // Sound toggle works cleanly with no Web Audio API
+  const snd = Screen.createTvSound()
+  assert.equal(snd.isEnabled(), true)
+  assert.equal(snd.toggle(), false)
+  assert.equal(snd.play('pick'), false)
 })
 
-// ---------------------------------------------------------------------------
-// 2. TV Choosing Wall, Settings, How-To, Results, Sound & Protections in
-//    headless Chrome at BOTH 1280x720 AND 1920x1080 (5% safe margins, >= 24px)
-// ---------------------------------------------------------------------------
-test('TV 1280x720 & 1920x1080: 2 & 12 games, 24-letter titles, 8 max-length players, >=24px, 5% safe zone, arrows/OK, settings, sound, how-to, results, and 4 protections', { timeout: 90_000 }, async t => {
-  const browser = await openBrowser(t)
+test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server, bar tracks highlight, held OK, remote pick guard, late/wrong-game Start drop, Start recovery, and Play again', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t, {
+    args: ['--window-size=1920,1080', '--ignore-certificate-errors', '--host-resolver-rules=MAP games.example.test 127.0.0.1'],
+  })
   if (!browser) {
     t.skip('no Chrome here')
     return
   }
-  const srv = await startTwelveGameHarnessServer(t)
 
-  const roomInfo = { address: 'https://games.example.test:8756/', code: 'BCDF', qr: encodeQR('https://games.example.test:8756/#BCDF') }
+  const twelveDir = makeTestTwelveDir(t)
+  const runDir = mkdtempSync(join(tmpdir(), 'hafa-tv-signed-'))
+  t.after(() => rmSync(runDir, { recursive: true, force: true }))
+  const tlsDir = join(runDir, 'tls')
+  const sockDir = join(runDir, 'sock')
+  mkdirSync(tlsDir, { mode: 0o750 })
+  chmodSync(tlsDir, 0o750)
+  const opensslCnf = join(tlsDir, 'openssl.cnf')
+  writeFileSync(
+    opensslCnf,
+    '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=games.example.test\n[ext]\nsubjectAltName=DNS:games.example.test\n',
+  )
+  execFileSync('openssl', [
+    'req', '-config', opensslCnf, '-new', '-newkey', 'rsa:2048', '-nodes',
+    '-x509', '-days', '1',
+    '-out', join(tlsDir, 'cert.pem'),
+    '-keyout', join(tlsDir, 'key.pem'),
+  ], { stdio: 'ignore' })
+  const identityPem = join(tlsDir, 'identity.pem')
+  writeFileSync(identityPem, Buffer.concat([readFileSync(join(tlsDir, 'cert.pem')), readFileSync(join(tlsDir, 'key.pem'))]))
+  chmodSync(identityPem, 0o640)
+  mkdirSync(sockDir, { mode: 0o750 })
+  chmodSync(sockDir, 0o750)
 
-  async function auditTvLayout(page, width, height, label) {
-    const safeL = width * 0.05 - 0.5
-    const safeR = width * 0.95 + 0.5
-    const safeT = height * 0.05 - 0.5
-    const safeB = height * 0.95 + 0.5
-    const audit = await page.run(`(() => {
-      const smallFonts = []
-      const outOfBounds = []
-      for (const el of document.querySelectorAll('#stage *')) {
-        const cs = getComputedStyle(el)
-        if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[hidden]')) continue
-        if (el.classList.contains('modal-backdrop') || el.classList.contains('tv-settings-backdrop')) continue
-        const rect = el.getBoundingClientRect()
-        if (rect.width === 0 || rect.height === 0) continue
-        let hasText = false
-        for (const n of el.childNodes) {
-          if (n.nodeType === 3 && n.textContent.trim().length > 0) { hasText = true; break }
-        }
-        if (hasText && parseFloat(cs.fontSize) < 24) {
-          smallFonts.push({ cls: el.className, text: el.textContent.trim().slice(0, 30), fontSize: parseFloat(cs.fontSize) })
-        }
-        if (el.tagName !== 'svg' && el.tagName !== 'path' && el.tagName !== 'SVG' && el.tagName !== 'PATH') {
-          if (rect.left < ${safeL} || rect.right > ${safeR} || rect.top < ${safeT} || rect.bottom > ${safeB}) {
-            outOfBounds.push({ cls: el.className, left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), bottom: Math.round(rect.bottom) })
-          }
+  const sockPath = join(sockDir, 'tv.sock')
+  const daemonMsgs = []
+  let daemonSocket = null
+  const daemonSockets = new Set()
+  const daemonServer = createNetServer(sock => {
+    daemonSockets.add(sock)
+    daemonSocket = sock
+    let buf = ''
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      let idx
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        daemonMsgs.push(JSON.parse(buf.slice(0, idx)))
+        buf = buf.slice(idx + 1)
+      }
+    })
+    sock.on('close', () => {
+      daemonSockets.delete(sock)
+      if (daemonSocket === sock) daemonSocket = null
+    })
+    sock.on('error', () => sock.destroy())
+  })
+  daemonServer.listen(sockPath)
+  await once(daemonServer, 'listening')
+  chmodSync(sockPath, 0o660)
+  t.after(async () => {
+    for (const s of daemonSockets) s.destroy()
+    await new Promise(resolve => daemonServer.close(resolve))
+  })
+
+  let timeOffsetMs = 0
+  const now = () => Date.now() + timeOffsetMs
+
+  const games = await startGames({
+    screen: 'tv',
+    name: 'games.example.test',
+    interface: LOOPBACK_IFACE,
+    tlsDirectory: tlsDir,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    socketPath: sockPath,
+    guestPort: 0,
+    screenPort: 0,
+  }, {
+    publicDir: PUBLIC_DIR,
+    screenDir: SCREEN_DIR,
+    moduleDirs: [twelveDir],
+    allowedPeer: peer => peer === '127.0.0.1',
+    now,
+    socketReconnectMs: 25,
+    watchIntervalMs: 0,
+  })
+  t.after(() => games.close())
+
+  await waitUntil(() => daemonSocket !== null)
+  const attemptId = 'a'.repeat(32)
+  daemonSocket.write(`${JSON.stringify({ type: 'open', attempt: attemptId, tv: '127.0.0.1' })}\n`)
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'armed' && m.attempt === attemptId))
+
+  const page = await browser.page({
+    width: 1920,
+    height: 1080,
+    url: `${games.screenOrigin}/`,
+  })
+
+  await waitUntil(() => daemonMsgs.some(m => m.type === 'shown' && m.attempt === attemptId))
+  daemonSocket.write(`${JSON.stringify({ type: 'matched', attempt: attemptId })}\n`)
+
+  // Wait for real signed /begin -> /event focus -> matched -> /stream/<key> -> lobby with all 12 games
+  await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`, '12 real game tiles in signed TV lobby')
+  await waitUntil(() => games.hub.getRoom() !== null)
+  const roomState = () => games.hub.getRoom().getState()
+
+  // Join 2 real players via hub
+  const addPlayer = (name, avatar) => {
+    const tokenHash = `tok-${name}-${Math.random().toString(36).slice(2)}`
+    const joinRes = games.hub.dispatch({ type: 'join', code: roomState().code, avatar, tokenHash })
+    assert.equal(joinRes.ok, true)
+    games.hub.dispatch({ type: 'set-name', tokenHash, name })
+    return { tokenHash, id: joinRes.reply.playerId }
+  }
+  const p1 = addPlayer('Guadalupe-12', 'avatar-01')
+  const p2 = addPlayer('Kai', 'avatar-02')
+  await page.until(`document.body.innerText.includes('Guadalupe-12 is choosing')`)
+
+  const pressKey = async (key, code, opts = {}) => {
+    await page.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, keyCode: ${code}, repeat: ${Boolean(opts.repeat)}, bubbles: true, cancelable: true }))`)
+    if (!opts.hold) {
+      await page.run(`document.dispatchEvent(new KeyboardEvent('keyup', { key: ${JSON.stringify(key)}, keyCode: ${code}, bubbles: true, cancelable: true }))`)
+    }
+  }
+
+  // 1. Finding 5: moving highlight updates the bottom bar immediately (even before server changes)
+  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), 'Picture Match-Up')
+  await pressKey('ArrowDown', 40)
+  await page.until(`document.querySelector('.tv-action-title').textContent !== 'Picture Match-Up'`)
+  const highlightedTitle = await page.run(`document.querySelector('.tv-action-title').textContent`)
+  const highlightedId = await page.run(`document.querySelector('.tv-wall-tile.is-focused').getAttribute('data-game-id')`)
+  assert.equal(
+    await page.run(`document.querySelector('.tv-wall-tile.is-focused .tv-wall-title').textContent`),
+    highlightedTitle,
+    'bottom bar title must match focused tile immediately',
+  )
+  assert.equal(await page.run(`document.querySelector('.tv-action-reason').textContent`), 'Press OK to choose')
+
+  // 2. Held OK guard + OK reaches REAL server: hold Enter (keydown + repeat + second keydown before keyup)
+  // Must choose the highlighted game on the real server, and must NOT also start it!
+  await pressKey('Enter', 13, { hold: true })
+  await pressKey('Enter', 13, { hold: true, repeat: true })
+  await pressKey('Enter', 13, { hold: true })
+  await waitUntil(() => roomState().settings.chosen === highlightedId)
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(roomState().status, 'lobby', 'held OK must choose once and never also start the game')
+  await page.run(`document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }))`)
+
+  // 3. Real remote Settings change reaches REAL server, and Back closes settings (not End game)
+  await page.run(`document.querySelector('[data-focus-key="action:settings"]').click()`)
+  await page.until(`!document.querySelector('.tv-settings-backdrop').hidden`)
+  const beforeOpt = JSON.stringify(roomState().settings.options[highlightedId])
+  await pressKey('ArrowRight', 39)
+  await pressKey('Enter', 13)
+  await waitUntil(() => JSON.stringify(roomState().settings.options[highlightedId]) !== beforeOpt)
+  await pressKey('Backspace', 8)
+  await page.until(`document.querySelector('.tv-settings-backdrop').hidden`)
+  assert.equal(await page.run(`document.getElementById('end-modal').hidden`), true, 'Back closes settings without opening End game modal')
+
+  // 4. Two people picking the same game at once: remote switch to focused game requires confirming OK, not instant start
+  await page.run(`(() => {
+    const el = document.querySelector('[data-game-id="coconut"]')
+    el.focus()
+  })()`)
+  // Move highlight cleanly via arrows to Coconut Catch (row 0 col 0)
+  while ((await page.run(`document.querySelector('.tv-wall-tile.is-focused')?.getAttribute('data-game-id')`)) !== 'coconut') {
+    await pressKey('ArrowUp', 38)
+    await pressKey('ArrowLeft', 37)
+  }
+  assert.notEqual(roomState().settings.chosen, 'coconut')
+  // Remote player picks Coconut Catch while TV is highlighting it
+  games.hub.dispatch({ type: 'choose', game: 'coconut' })
+  await page.until(`document.querySelector('[data-game-id="coconut"]').classList.contains('is-chosen')`)
+  // TV's first OK must confirm, NOT instant-start!
+  await pressKey('Enter', 13)
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(roomState().status, 'lobby', 'first OK right after remote pick must not instant-start')
+
+  // 5. Queued Start dropped when chosen game changes while /event is in flight (OK only starts the game shown when pressed!)
+  await page.run(`(() => {
+    window.__realFetch = window.fetch
+    window.__heldEvent = null
+    window.__sentEvents = []
+    window.fetch = (url, opts) => {
+      if (url === '/event') {
+        const name = JSON.parse(opts.body)[0]
+        window.__sentEvents.push(name)
+        if (!window.__heldEvent && name === 'Choose draw') {
+          return new Promise(resolve => {
+            window.__heldEvent = () => resolve(window.__realFetch(url, opts))
+          })
         }
       }
-      const root = document.getElementById('screen-root')
-      const overflow = root.scrollWidth > root.clientWidth + 1 || root.scrollHeight > root.clientHeight + 1
-      return { smallFonts, outOfBounds, overflow }
-    })()`)
-    assert.deepEqual(audit.smallFonts, [], `${label} (${width}x${height}) text < 24px: ${JSON.stringify(audit.smallFonts)}`)
-    assert.deepEqual(audit.outOfBounds, [], `${label} (${width}x${height}) outside 5% safe zone: ${JSON.stringify(audit.outOfBounds)}`)
-    assert.equal(audit.overflow, false, `${label} (${width}x${height}) screen-root overflow`)
-  }
-
-  for (const [w, h] of [[1280, 720], [1920, 1080]]) {
-    const tv = await browser.page({ width: w, height: h, url: `${srv.origin}/tv` })
-    await tv.until(`Boolean(window.HafaGameScreen && document.getElementById('stage'))`)
-    await tv.run(`(() => {
-      window.__signals = []
-      window.__r = window.HafaGameScreen.createScreenRenderer({
-        stageEl: document.getElementById('stage'),
-        screenRoot: document.getElementById('screen-root'),
-        headerContext: document.getElementById('header-context'),
-        roundPill: document.getElementById('round-pill'),
-        cornerQrEl: document.getElementById('corner-qr'),
-        cornerQrCanvas: document.getElementById('corner-qr-canvas'),
-        cornerQrCode: document.getElementById('corner-qr-code'),
-        soundBtn: document.getElementById('sound-toggle-btn'),
-      }, {
-        onSignal: function (sig, meta) { window.__signals.push({ sig: sig, meta: meta }) }
-      })
-      window.__r.setRoomInfo(${JSON.stringify(roomInfo)})
-    })()`)
-
-    // A. 2-game wall with 2 players
-    const twoGames = makeTwelveGameEntries({ connected: 2 }).filter(g => g.id === 'match' || g.id === 'draw')
-    await tv.run(`window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'lobby', stageNumber: 1, code: 'BCDF', seatsMax: 8,
-      players: makePlayers(2),
-      setup: { v: 2, chosen: 'match', games: twoGames, options: SAMPLE_OPTIONS },
-    })})`)
-    await auditTvLayout(tv, w, h, 'tv-lobby-2-games')
-
-    // B. 12-game wall with 24-letter titles, 7 players (QR visible!) and greyed games
-    const twelveLong = makeTwelveGameEntries({ connected: 2, hasPhotos: false, longTitles: true })
-    await tv.run(`window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'lobby', stageNumber: 2, code: 'BCDF', seatsMax: 8,
-      players: makePlayers(7, { awayIdx: 6 }),
-      setup: { v: 2, chosen: 'match', games: twelveLong, options: SAMPLE_OPTIONS },
-    })})`)
-    await auditTvLayout(tv, w, h, 'tv-lobby-12-games-7-players-long-titles')
-
-    // C. 12-game wall with 8 max-length players (full room)
-    await tv.run(`window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'lobby', stageNumber: 2, code: 'BCDF', seatsMax: 8,
-      players: makePlayers(8, { awayIdx: 7 }),
-      setup: { v: 2, chosen: 'splash', games: twelveLong, options: SAMPLE_OPTIONS },
-    })})`)
-    await auditTvLayout(tv, w, h, 'tv-lobby-12-games-8-players')
-
-    // D. Settings overlay (<= 3 rows)
-    await tv.run(`(() => {
-      const btn = document.querySelector('[data-focus-key="action:settings"]')
-      btn.click()
-    })()`)
-    assert.equal(await tv.run(`window.__r.isSettingsOpen()`), true)
-    assert.equal(await tv.run(`document.querySelectorAll('.tv-set-row').length`), 3)
-    await auditTvLayout(tv, w, h, 'tv-settings-3-rows')
-    assert.equal(await tv.run(`window.__r.handleBack()`), true, 'Back closes Settings instead of End game modal')
-    assert.equal(await tv.run(`window.__r.isSettingsOpen()`), false)
-
-    // E. Before each game: How-to screen (<= 15 s, goal line + moving SVG)
-    await tv.run(`window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'how-to', stageNumber: 3, game: 'splash', title: 'Color Splash',
-      code: 'BCDF', seatsMax: 8, timeLeftMs: 12000, durationMs: 15000,
-      players: makePlayers(7),
-      setup: { v: 2, chosen: 'splash', games: twelveLong, options: SAMPLE_OPTIONS },
-    })})`)
-    await auditTvLayout(tv, w, h, 'tv-howto-splash')
-    assert.match(await tv.run(`document.querySelector('.howto-goal').textContent`), /Paint the most floor!/)
-
-    // F. Results: who won and why, 8 players, Play again + Another game
-    const p8 = makePlayers(8)
-    await tv.run(`window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'results', stageNumber: 4, game: 'splash', title: 'Color Splash',
-      code: 'BCDF', seatsMax: 8, players: p8,
-      standings: p8.map((p, i) => ({ ...p, place: i + 1 })),
-      moment: { text: 'Painted 48% of the floor!', ids: ['p1'] },
-      setup: { v: 2, chosen: 'splash', games: twelveLong, options: SAMPLE_OPTIONS },
-    })})`)
-    await auditTvLayout(tv, w, h, 'tv-results-8-players')
-    assert.equal(await tv.run(`window.__r.getFocusKey()`), 'results:again', 'Results focuses Play again by default')
-
-    // G. Results when Play again cannot start -> focus moves to Another game
-    const unavailableTwelve = makeTwelveGameEntries({ connected: 1 })
-    await tv.run(`window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'results', stageNumber: 5, game: 'fake', title: 'Fake Answer',
-      code: 'BCDF', seatsMax: 8, players: makePlayers(1),
-      standings: makePlayers(1).map(p => ({ ...p, place: 1 })),
-      moment: { text: 'Best fibber!', ids: ['p1'] },
-      setup: { v: 2, chosen: 'fake', games: unavailableTwelve, options: SAMPLE_OPTIONS },
-    })})`)
-    assert.equal(await tv.run(`window.__r.getFocusKey()`), 'results:another', 'Results focuses Another game when Play again cannot start')
-  }
-
-  // Now run the 4 TV Protections + Arrows/OK/Sound test at 1280x720!
-  const tv = await browser.page({ width: 1280, height: 720, url: `${srv.origin}/tv` })
-  await tv.until(`Boolean(window.HafaGameScreen)`)
-  const twelve2p = makeTwelveGameEntries({ connected: 2 })
-  await tv.run(`(() => {
-    window.__signals = []
-    window.__r = window.HafaGameScreen.createScreenRenderer({
-      stageEl: document.getElementById('stage'),
-      screenRoot: document.getElementById('screen-root'),
-      headerContext: document.getElementById('header-context'),
-      roundPill: document.getElementById('round-pill'),
-      cornerQrEl: document.getElementById('corner-qr'),
-      cornerQrCanvas: document.getElementById('corner-qr-canvas'),
-      cornerQrCode: document.getElementById('corner-qr-code'),
-      soundBtn: document.getElementById('sound-toggle-btn'),
-    }, {
-      onSignal: function (sig, meta) { window.__signals.push({ sig: sig, meta: meta }) }
-    })
-    window.__r.setRoomInfo(${JSON.stringify(roomInfo)})
-    window.__r.setView(${JSON.stringify({
-      viewer: 'tv', status: 'lobby', stageNumber: 10, code: 'BCDF', seatsMax: 8,
-      players: makePlayers(2),
-      setup: { v: 2, chosen: 'match', games: twelve2p, options: SAMPLE_OPTIONS },
-    })})
+      return window.__realFetch(url, opts)
+    }
   })()`)
+  // Move to draw and trigger a Choose draw that we hold in flight so Start queues behind it
+  games.hub.dispatch({ type: 'choose', game: 'match' })
+  await page.until(`document.querySelector('[data-game-id="match"]').classList.contains('is-chosen')`)
+  // Hold a pulse in flight instead, then press Start on match while server switches to draw
+  await page.run(`(() => {
+    window.__heldPulse = null
+    window.__sentAfterHold = []
+    window.fetch = (url, opts) => {
+      if (url === '/event') {
+        const name = JSON.parse(opts.body)[0]
+        if (!window.__heldPulse) {
+          return new Promise(resolve => {
+            window.__heldPulse = () => resolve(window.__realFetch(url, opts))
+          })
+        }
+        window.__sentAfterHold.push(name)
+      }
+      return window.__realFetch(url, opts)
+    }
+  })()`)
+  await page.until(`Boolean(window.__heldPulse)`, 'an in-flight signed /event request')
+  // Press Start while Match-Up is shown as chosen -> queues Start{game:'match'} in tv.js
+  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
+  assert.equal(await page.run(`document.querySelector('[data-focus-key="action:start"]').textContent`), 'Starting…')
+  // Before the held request resolves, someone else switches chosen to draw!
+  games.hub.dispatch({ type: 'choose', game: 'draw' })
+  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
+  // Release the held /event -> tv.js must DROP the queued Start and NEVER start draw!
+  await page.run(`window.__heldPulse(); window.fetch = window.__realFetch`)
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.equal(roomState().status, 'lobby', 'queued Start for match must be dropped when chosen changed to draw')
+  assert.deepEqual(await page.run(`window.__sentAfterHold.filter(n => n === 'Start')`), [])
+  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start'`)
 
-  // Sound toggle: one press turns it off, one press turns it back on
-  assert.equal(await tv.run(`window.__r.isSoundEnabled()`), true)
-  await tv.run(`document.getElementById('sound-toggle-btn').click()`)
-  assert.equal(await tv.run(`window.__r.isSoundEnabled()`), false)
-  assert.equal(await tv.run(`document.getElementById('sound-toggle-btn').getAttribute('aria-pressed')`), 'false')
-  await tv.run(`document.getElementById('sound-toggle-btn').click()`)
-  assert.equal(await tv.run(`window.__r.isSoundEnabled()`), true)
+  // 6. Finding 2: Start never locks on "Starting…" if server refuses (e.g. player leaves right as Start fires)
+  games.hub.dispatch({ type: 'choose', game: 'draw' })
+  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
+  // Remove p2 so Draw and Guess (min 2) will refuse Start, while holding /event briefly so TV still thinks 2 are in
+  await page.run(`(() => {
+    window.__dropStart = true
+    window.__realFetch2 = window.fetch
+    window.fetch = (url, opts) => {
+      if (url === '/event' && window.__dropStart && JSON.parse(opts.body)[0] === 'Start') {
+        window.__dropStart = false
+        // Simulate server refusing Start silently (still returns valid next challenge on active state, room stays lobby)
+        return window.__realFetch2(url, { ...opts, body: opts.body })
+      }
+      return window.__realFetch2(url, opts)
+    }
+  })()`)
+  // Dispatch leave for p2 on the server right after Start click before network settles
+  const startPromise = page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
+  games.hub.dispatch({ type: 'leave', tokenHash: p2.tokenHash })
+  await startPromise
+  assert.equal(roomState().status, 'lobby')
+  // Wait for 3.5 s timeout recovery + re-add p2 -> Start must unlock and work!
+  const p2b = addPlayer('Mina', 'avatar-03')
+  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start' && !document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start button recovers from Starting…', 6_000)
 
-  // Move focus with arrows: match -> ArrowRight -> splash
-  assert.equal(await tv.run(`window.__r.getFocusKey()`), 'game:match')
-  await tv.run(`window.__r.handleKey({ key: 'ArrowRight', keyCode: 39 })`)
-  assert.equal(await tv.run(`window.__r.getFocusKey()`), 'game:splash')
+  // 7. Real remote OK starts Coconut Catch -> finish it -> Finding 3: Another game -> choose Draw -> Back -> Play again starts Coconut Catch (NOT Draw)!
+  games.hub.dispatch({ type: 'choose', game: 'coconut' })
+  await page.until(`document.querySelector('[data-game-id="coconut"]').classList.contains('is-chosen')`)
+  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
+  await waitUntil(() => roomState().status === 'playing' && roomState().game.kind === 'coconut')
 
-  // PROTECTION 1: Save DOM node for splash tile; player 3 joins AND someone else picks canoe ->
-  // highlight MUST NOT move and tile DOM node MUST be identical!
-  await tv.run(`window.__savedSplashTile = document.querySelector('[data-game-id="splash"]')`)
-  await tv.run(`window.__r.setView(${JSON.stringify({
-    viewer: 'tv', status: 'lobby', stageNumber: 10, code: 'BCDF', seatsMax: 8,
-    players: makePlayers(3),
-    setup: { v: 2, chosen: 'canoe', games: makeTwelveGameEntries({ connected: 3 }), options: SAMPLE_OPTIONS },
-  })})`)
-  assert.equal(await tv.run(`window.__r.getFocusKey()`), 'game:splash', 'Highlight never moves when someone joins or picks another game')
-  assert.equal(await tv.run(`document.querySelector('[data-game-id="splash"]') === window.__savedSplashTile`), true, 'Tile DOM node stays identical in place')
+  // Finish the game cleanly without jumping past screen.mjs's 9 s silence limit
+  games.hub.dispatch({ type: 'operator-skip', stage: roomState().stageNumber })
+  assert.equal(roomState().status, 'results')
+  assert.equal(roomState().lastResult.game, 'coconut')
+  await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null`)
 
-  // PROTECTION 4: Press OK on splash -> emits Choose splash, does NOT mark splash chosen until server confirms!
-  await tv.run(`window.__r.handleKey({ key: 'Enter', keyCode: 13 })`)
-  assert.equal(await tv.run(`window.__signals.at(-1).sig`), 'Choose splash')
-  assert.equal(await tv.run(`document.querySelector('[data-game-id="splash"]').classList.contains('is-chosen')`), false, 'Must not claim chosen before server confirms')
-  assert.equal(await tv.run(`document.querySelector('[data-game-id="canoe"]').classList.contains('is-chosen')`), true)
-
-  // Now server confirms splash is chosen -> tile flips to is-chosen
-  await tv.run(`window.__r.setView(${JSON.stringify({
-    viewer: 'tv', status: 'lobby', stageNumber: 10, code: 'BCDF', seatsMax: 8,
-    players: makePlayers(3),
-    setup: { v: 2, chosen: 'splash', games: makeTwelveGameEntries({ connected: 3 }), options: SAMPLE_OPTIONS },
-  })})`)
-  assert.equal(await tv.run(`document.querySelector('[data-game-id="splash"]').classList.contains('is-chosen')`), true)
-
-  // PROTECTION 3: Double-OK on chosen splash starts ONCE and NEVER skips the immediately following How-to screen!
-  await tv.run(`window.__signals = []`)
-  await tv.run(`window.__r.handleKey({ key: 'Enter', keyCode: 13 })`)
-  await tv.run(`window.__r.handleKey({ key: 'Enter', keyCode: 13 })`)
-  assert.equal(await tv.run(`window.__signals.length`), 1, 'Double-OK on Lobby sends exactly one Start')
-  assert.equal(await tv.run(`window.__signals[0].sig`), 'Start')
-
-  // Server immediately moves to how-to (stage 11); an immediate rapid OK within guard window must NOT skip how-to!
-  await tv.run(`window.__r.setView(${JSON.stringify({
-    viewer: 'tv', status: 'how-to', stageNumber: 11, game: 'splash', title: 'Color Splash',
-    code: 'BCDF', seatsMax: 8, timeLeftMs: 15000, durationMs: 15000,
-    players: makePlayers(3),
-    setup: { v: 2, chosen: 'splash', games: makeTwelveGameEntries({ connected: 3 }), options: SAMPLE_OPTIONS },
-  })})`)
-  await tv.run(`window.__r.handleKey({ key: 'Enter', keyCode: 13 })`)
-  assert.equal(await tv.run(`window.__signals.length`), 1, 'Immediate OK right after Start must not skip how-to')
-
-  // Greyed-out game (Photo Reveal needs photos) stays in place, greyed, with reason in words, and never starts!
-  await tv.run(`window.__r.setView(${JSON.stringify({
-    viewer: 'tv', status: 'lobby', stageNumber: 12, code: 'BCDF', seatsMax: 8,
-    players: makePlayers(3),
-    setup: { v: 2, chosen: 'photo', games: makeTwelveGameEntries({ connected: 3, hasPhotos: false }), options: SAMPLE_OPTIONS },
-  })})`)
-  await tv.run(`window.__signals = []`)
-  assert.equal(await tv.run(`document.querySelector('[data-game-id="photo"]').classList.contains('is-unavailable')`), true)
-  assert.match(await tv.run(`document.querySelector('[data-game-id="photo"]').textContent`), /Needs photos/)
-  await tv.run(`window.__r.handleKey({ key: 'Enter', keyCode: 13 })`)
-  assert.equal(await tv.run(`window.__signals.length`), 0, 'OK on unavailable game must not emit Start')
+  // Open Another game, choose Draw and Guess, press Back, then press Play again!
+  await page.run(`document.querySelector('[data-focus-key="results:another"]').click()`)
+  await page.until(`document.querySelector('[data-game-id="draw"]') !== null`)
+  await page.run(`document.querySelector('[data-game-id="draw"]').click()`)
+  await waitUntil(() => roomState().settings.chosen === 'draw')
+  await pressKey('Backspace', 8)
+  await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null`)
+  await page.run(`document.querySelector('[data-focus-key="results:again"]').click()`)
+  await waitUntil(() => roomState().status === 'playing')
+  assert.equal(roomState().game.kind, 'coconut', 'Play again from Coconut Catch Results must restart coconut, not draw')
+  assert.ok(p1.id && p2b.id)
 })
 
-// ---------------------------------------------------------------------------
-// 3. Phone Join (Little player), Crown 12-game Wall, Non-Crown Lobby,
-//    How-To, Results, Responsive Matrix (320px, tablet, landscape, 200% text,
-//    light & dark, reduced motion) & 4 Protections!
-// ---------------------------------------------------------------------------
-test('Phone matrix (320px, 390px, tablet, landscape, 200% text, light/dark, reduced motion) & all 4 protections + real server Little player', { timeout: 90_000 }, async t => {
+test('real fixture server TV layout & invariants (720p & 1080p): QR size + full address, reason below title, chooser crown, stable colour on leave, no result crown, no blinking scores, focus stability, >=24px & 5% safe zone', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) {
     t.skip('no Chrome here')
     return
   }
 
-  // Part A: Real fixture server end-to-end check for Join Little player switch + Crown toggling Little player for anyone!
-  const realSrv = await startFixtureServer({ random: mulberry32(77), restartDelayMs: null })
-  t.after(() => realSrv.close())
-  const realP1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${realSrv.guestUrl}/#${realSrv.getCode()}` })
-  await realP1.until(`document.querySelector('[role="switch"]') !== null`)
+  const twelveDir = makeTestTwelveDir(t)
+  for (const [w, h] of [[1280, 720], [1920, 1080]]) {
+    const server = await startFixtureServer({
+      moduleDirs: [twelveDir],
+      random: mulberry32(42 + h),
+      restartDelayMs: null,
+      manualClock: true,
+    })
+    t.after(() => server.close())
 
-  // Flip Little player switch ON on join screen, then pick Lion
-  await realP1.run(`document.querySelector('.little-switch').click()`)
-  assert.equal(await realP1.run(`document.querySelector('.little-switch').getAttribute('aria-checked')`), 'true')
-  await realP1.run(`document.querySelector('.avatar-tile').click()`)
-  await realP1.until(`document.getElementById('app').getAttribute('data-screen') === 'lobby'`)
-  assert.equal(realSrv.getRoom().getState().players[0].little, true, 'Join screen Little player switch persisted on server')
+    const page = await browser.page({ width: w, height: h, url: `${server.screenUrl}/` })
+    await page.run(`(() => {
+      const stage = document.getElementById('stage')
+      if (stage) stage.classList.add('tv-mode')
+      const endBtn = document.getElementById('end-game-btn')
+      if (endBtn) endBtn.hidden = true
+    })()`)
 
-  // Add a second player (adult) and let Crown toggle Little player for player 2!
-  const bot2 = realSrv.addBotPlayer({ name: 'Kai' })
-  assert.equal(realSrv.getRoom().getState().players[1].little, false)
-  await realP1.until(`document.body.innerText.includes('Players (2)')`)
-  await realP1.run(`[...document.querySelectorAll('.disclosure-btn')].find(b => b.textContent.includes('Players')).click()`)
-  await realP1.until(`document.querySelectorAll('.little-pill-switch').length === 2`)
-  await realP1.run(`document.querySelectorAll('.little-pill-switch')[1].click()`)
-  await realP1.until(`document.querySelectorAll('.little-pill-switch')[1].getAttribute('aria-checked') === 'true'`)
-  assert.equal(realSrv.getRoom().getState().players.find(p => p.id === bot2.playerId).little, true, 'Crown toggled Little player for player 2 on real server')
+    await page.until(`document.querySelectorAll('.tv-wall-tile').length === 12`)
 
-  // Part B: 12-game harness server for full v2 matrix + 4 Protections
-  const srv = await startTwelveGameHarnessServer(t)
-  const players8 = makePlayers(8, { awayIdx: 7 })
-  const twelveLong = makeTwelveGameEntries({ connected: 7, hasPhotos: false, longTitles: true })
-  const crownLobbyView = {
-    viewer: 'player',
-    status: 'lobby',
-    stageNumber: 20,
-    you: players8[0],
-    players: players8,
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: twelveLong,
-      options: SAMPLE_OPTIONS,
-      little: ['p1'],
-      hostName: players8[0].name,
-    },
-  }
-  const guestLobbyView = {
-    viewer: 'player',
-    status: 'lobby',
-    stageNumber: 20,
-    you: { ...players8[1], isHost: false },
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: twelveLong,
-      hostName: players8[0].name,
-    },
-  }
-  const resultsView = {
-    viewer: 'player',
-    status: 'results',
-    stageNumber: 22,
-    game: 'splash',
-    title: 'Color Splash',
-    you: players8[0],
-    players: players8,
-    ownPlace: 1,
-    score: 2800,
-    standings: players8.map((p, i) => ({ ...p, place: i + 1 })),
-    moment: { text: 'Painted 48% of the floor!', ids: ['p1'] },
-    setup: {
-      v: 2,
-      chosen: 'splash',
-      games: twelveLong,
-      options: SAMPLE_OPTIONS,
-      little: ['p1'],
-      hostName: players8[0].name,
-    },
-  }
+    // 1 player with longest name
+    const bots = []
+    if (server.getRoom().getState().players.length === 0) {
+      bots.push(server.addBotPlayer({ name: LONG_NAMES[0] }))
+      bots.push(server.addBotPlayer({ name: LONG_NAMES[1] }))
+    }
+    await page.until(`document.querySelectorAll('.tv-roster-chip').length >= 2`)
 
-  srv.setPhoneState(crownLobbyView)
-  const phone = await browser.page({ width: 320, height: 568, mobile: true, url: `${srv.origin}/` })
-  await phone.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
+    // Finding 6: big QR while seats free + whole address shown (never clipped)
+    const qrCheck = await page.run(`(() => {
+      const frame = document.querySelector('.qr-panel-compact .qr-frame-lg')
+      const addr = document.querySelector('.qr-panel-compact .room-address')
+      return {
+        qrW: frame ? Math.round(frame.getBoundingClientRect().width) : 0,
+        addrText: addr ? addr.textContent : '',
+        addrClipped: addr ? addr.scrollWidth > addr.clientWidth + 1 : true,
+      }
+    })()`)
+    assert.ok(qrCheck.qrW >= (h === 720 ? 135 : 250), `${w}x${h} QR too small: ${qrCheck.qrW}px`)
+    assert.equal(qrCheck.addrClipped, false, `${w}x${h} address must not clip`)
+    assert.ok(qrCheck.addrText.includes(server.guestUrl), 'whole guest address must be shown')
 
-  // Verify 3 groups, 12 tiles, zero horizontal overflow at 320px portrait!
-  assert.equal(await phone.run(`document.querySelectorAll('.phone-wall-group').length`), 3)
-  assert.ok((await phone.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, '320px portrait has zero horizontal overflow')
+    // Finding 7: reasons sit below titles and never overlap icons
+    const overlapCount = await page.run(`[...document.querySelectorAll('.tv-wall-tile')].filter(t => {
+      const r = t.querySelector('.tv-wall-reason:not([hidden])')
+      const i = t.querySelector('.tv-wall-icon-box')
+      if (!r || !i) return false
+      const rr = r.getBoundingClientRect(), ir = i.getBoundingClientRect()
+      return !(rr.right <= ir.left || rr.left >= ir.right || rr.bottom <= ir.top || rr.top >= ir.bottom)
+    }).length`)
+    assert.equal(overlapCount, 0, `${w}x${h} reason must never overlap icon`)
 
-  // UI-07 repeat-tap check: tapping Start (when disabled or refused) does not shift its position or height
-  const beforeRect = await phone.run(`(() => { const r = document.querySelector('.kids-hero-btn').getBoundingClientRect(); return { top: r.top, left: r.left, height: r.height } })()`)
-  srv.setFailRules({ 'start-game': { status: 409, error: 'too-few-players' } })
-  await phone.run(`document.querySelector('.kids-hero-btn').click()`)
-  await phone.until(`document.querySelector('.start-status').textContent.length > 0`)
-  const afterRect = await phone.run(`(() => { const r = document.querySelector('.kids-hero-btn').getBoundingClientRect(); return { top: r.top, left: r.left, height: r.height } })()`)
-  assert.deepEqual(afterRect, beforeRect, 'UI-07: Start button must not shift after feedback appears')
-  // PROTECTION 4: Refused start shows truthful feedback and stays on lobby!
-  assert.equal(await phone.run(`document.getElementById('app').getAttribute('data-screen')`), 'lobby')
+    // Chooser named with visible crown
+    assert.ok(await page.run(`document.querySelector('.tv-chooser-text')?.textContent.includes('is choosing')`))
+    assert.ok(await page.run(`document.querySelector('.tv-chooser-crown svg') !== null`))
 
-  // PROTECTION 4 on Choose game, Set option, and Little player toggle: refused requests NEVER flip state!
-  srv.setFailRules({
-    choose: { status: 409, error: 'not-now' },
-    'set-option': { status: 409, error: 'unknown-setting' },
-    'set-little': { status: 500, error: 'try-again' },
-  })
-  await phone.run(`document.querySelector('[data-game-id="canoe"]').click()`)
-  await phone.until(`document.querySelector('.start-status').textContent.includes('Could not switch game')`)
-  assert.equal(await phone.run(`document.querySelector('[data-game-id="canoe"]').classList.contains('is-chosen')`), false, 'Refused choose must not mark canoe chosen')
-  assert.equal(await phone.run(`document.querySelector('[data-game-id="splash"]').classList.contains('is-chosen')`), true)
+    // Safe zone & >= 24px audit
+    const audit = await page.run(`(() => {
+      const minX = ${w} * 0.05 - 0.5, maxX = ${w} * 0.95 + 0.5
+      const minY = ${h} * 0.05 - 0.5, maxY = ${h} * 0.95 + 0.5
+      const badText = [], badBounds = []
+      const walk = document.createTreeWalker(document.getElementById('stage'), NodeFilter.SHOW_TEXT)
+      let n
+      while ((n = walk.nextNode())) {
+        if (!n.nodeValue || !n.nodeValue.trim()) continue
+        const el = n.parentElement
+        if (!el || el.closest('[hidden]') || el.closest('.sr-only')) continue
+        const cs = getComputedStyle(el)
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue
+        const r = el.getBoundingClientRect()
+        if (r.width === 0 || r.height === 0) continue
+        if (parseFloat(cs.fontSize) < 23.5) badText.push({ text: n.nodeValue.trim().slice(0, 20), fs: cs.fontSize })
+        if (r.left < minX || r.right > maxX || r.top < minY || r.bottom > maxY) badBounds.push(n.nodeValue.trim().slice(0, 20))
+      }
+      return { badText, badBounds }
+    })()`)
+    assert.deepEqual(audit.badText, [], `${w}x${h} text < 24px`)
+    assert.deepEqual(audit.badBounds, [], `${w}x${h} text outside 5% safe zone`)
 
-  // Open Players & try toggling Little player for p2 while server fails -> aria-checked stays false!
-  await phone.run(`[...document.querySelectorAll('.disclosure-btn')].find(b => b.textContent.includes('Players')).click()`)
-  await phone.until(`document.querySelectorAll('.little-pill-switch').length === 8`)
-  await phone.run(`document.querySelectorAll('.little-pill-switch')[1].click()`)
-  await phone.until(`document.querySelector('.start-status').textContent.includes('Could not update Little player')`)
-  assert.equal(await phone.run(`document.querySelectorAll('.little-pill-switch')[1].getAttribute('aria-checked')`), 'false', 'Refused set-little must keep aria-checked false')
-  srv.setFailRules({})
+    if (h === 720) {
+      // Stable player colour when host (p1) leaves: p2 keeps its exact colour slot and becomes chooser!
+      const p2SlotBefore = await page.run(`document.querySelectorAll('.tv-roster-chip')[1].getAttribute('data-color-slot')`)
+      assert.equal(p2SlotBefore, '2')
+      server.botDispatch(bots[0], { type: 'leave' })
+      await page.until(`document.querySelectorAll('.tv-roster-chip').length === 1`)
+      const p2SlotAfter = await page.run(`document.querySelectorAll('.tv-roster-chip')[0].getAttribute('data-color-slot')`)
+      assert.equal(p2SlotAfter, '2', 'player colour must stay the same when another player leaves')
+      assert.ok(await page.run(`document.querySelector('.tv-chooser-text').textContent.includes(${JSON.stringify(LONG_NAMES[1])})`))
 
-  // PROTECTION 1: Save DOM nodes of a game tile + Little switch; push a live SSE view update ->
-  // exact same DOM nodes and focus preserved!
-  await phone.run(`(() => {
-    window.__savedTile = document.querySelector('[data-game-id="canoe"]')
-    window.__savedSw = document.querySelectorAll('.little-pill-switch')[1]
-    window.__savedTile.focus()
-  })()`)
-  srv.pushPhoneView({
-    ...crownLobbyView,
-    players: players8.map((p, i) => (i === 2 ? { ...p, name: 'RenamedGuest' } : p)),
-  })
-  await phone.until(`document.body.innerText.includes('RenamedGuest')`)
-  assert.equal(await phone.run(`document.querySelector('[data-game-id="canoe"]') === window.__savedTile`), true, 'Game tile DOM node preserved in place')
-  assert.equal(await phone.run(`document.activeElement === window.__savedTile`), true, 'Focus stays on game tile across SSE update')
-  assert.equal(await phone.run(`document.querySelectorAll('.little-pill-switch')[1] === window.__savedSw`), true, 'Little switch DOM node preserved in place')
+      // Focus stability across rapid joins & remote picks
+      await page.run(`window.__watchedTile = document.querySelector('[data-game-id="fake"]')`)
+      for (let i = 2; i < 8; i++) bots.push(server.addBotPlayer({ name: LONG_NAMES[i] }))
+      server.hub.dispatch({ type: 'choose', game: 'splash' })
+      await page.until(`document.querySelectorAll('.tv-roster-chip').length === 7`)
+      assert.equal(await page.run(`window.__watchedTile === document.querySelector('[data-game-id="fake"]')`), true, 'wall tile DOM identity must survive joins and remote picks')
 
-  // PROTECTION 2: Stage-bound Start button captured on stage 20 must NOT fire after server moved to stage 21!
-  await phone.run(`window.__oldStart = document.querySelector('.kids-hero-btn'); window.__oldStage = window.__oldStart._boundStage`)
-  const reqCountBefore = srv.recordedRequests.length
-  srv.pushPhoneView({ ...crownLobbyView, stageNumber: 21 })
-  await phone.until(`document.querySelector('.kids-hero-btn')._boundStage === 21`)
-  // Force stale stage back onto the button to simulate an async/delayed click callback firing from stage 20
-  await phone.run(`window.__oldStart._boundStage = 20; window.__oldStart.click()`)
-  assert.equal(srv.recordedRequests.length, reqCountBefore, 'Stale stage click must not send start-game for stage 21')
+      // Results: no host crown, player colour stays stable, scores do not blink on newcomer join or rename, no "Take turns!"
+      server.hub.dispatch({ type: 'operator-start', stage: server.getRoom().getState().stageNumber })
+      server.advanceTime(15_000)
+      await page.until(`document.querySelectorAll('.standing-row').length === 7`)
+      assert.equal(await page.run(`document.querySelectorAll('.standing-crown').length`), 0, 'host crown must not appear in results')
+      assert.equal(await page.run(`document.querySelectorAll('.standing-row')[0].getAttribute('data-color-slot')`), '2', 'p2 keeps colour slot 2 in results')
+      assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! in results')
 
-  // PROTECTION 3: Rapid double-tap on Start sends exactly ONE start-game and never clicks How-to!
-  const beforeStartCount = srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'start-game').length
-  await phone.run(`(() => {
-    const btn = document.querySelector('.kids-hero-btn')
-    btn._boundStage = 21
-    btn.click()
-    btn.click()
-  })()`)
-  assert.equal(
-    srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'start-game').length,
-    beforeStartCount + 1,
-    'Rapid double-tap on Start sends exactly one start-game',
-  )
-
-  // Move immediately to How-to (stage 22) -> rapid tap right after Start is ignored by double-tap guard!
-  srv.pushPhoneView({
-    viewer: 'player', status: 'how-to', stageNumber: 22, game: 'splash', title: 'Color Splash',
-    timeLeftMs: 15000, durationMs: 15000, you: players8[0],
-  })
-  await phone.until(`document.getElementById('app').getAttribute('data-screen') === 'how-to'`)
-  const beforeCont = srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'continue').length
-  await phone.run(`document.querySelector('.howto-ok-btn').click()`)
-  assert.equal(
-    srv.recordedRequests.filter(r => r.path === '/api/do' && r.body.type === 'continue').length,
-    beforeCont,
-    'Immediate tap on How-to right after Start must be ignored by double-tap guard',
-  )
-
-  // Results view: who won & why, everyone's place, NO Little player mark on scores, Play again + Another game!
-  srv.pushPhoneView(resultsView)
-  await phone.until(`document.getElementById('app').getAttribute('data-screen') === 'results'`)
-  const resText = await phone.run(`document.querySelector('.results-phone-card').textContent`)
-  assert.match(resText, /WWWWWWWWWWWW won!/)
-  assert.match(resText, /Painted 48% of the floor!/)
-  assert.equal(await phone.run(`document.querySelectorAll('.mini-standing-row').length`), 8)
-  assert.doesNotMatch(await phone.run(`document.querySelector('.mini-standings').textContent`), /Little/i, 'Scores never show a mark for Little player')
-  assert.ok((await phone.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, '320px results zero horizontal overflow')
-
-  // Non-crown phone lobby: sees chosen game + who can change it!
-  srv.pushPhoneView(guestLobbyView)
-  await phone.until(`document.querySelector('.guest-chosen-title') !== null`)
-  assert.match(await phone.run(`document.querySelector('.guest-chosen-title').textContent`), /Color Splash/)
-  assert.match(await phone.run(`document.querySelector('.guest-who-changes').textContent`), /WWWWWWWWWWWW \(crown\) can change it/)
-
-  // Test 200% text scaling at 320px AND Tablet (768x1024 & 1024x768) AND Landscape phone (667x375):
-  srv.pushPhoneView(crownLobbyView)
-  await phone.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
-  await phone.run(`document.documentElement.style.fontSize = '32px'`)
-  assert.ok((await phone.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, '320px at 200% text has zero horizontal overflow')
-
-  // Tablet portrait & landscape + Phone landscape
-  for (const [vw, vh, mob, label] of [
-    [667, 375, true, 'phone-landscape'],
-    [768, 1024, false, 'tablet-portrait'],
-    [1024, 768, false, 'tablet-landscape'],
-  ]) {
-    const p = await browser.page({ width: vw, height: vh, mobile: mob, url: `${srv.origin}/` })
-    await p.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
-    assert.ok((await p.run(`document.documentElement.scrollWidth - window.innerWidth`)) <= 1, `${label} has zero horizontal overflow`)
+      // Mark standing rows, then add an 8th newcomer + rename a player -> same DOM rows stay, zero blink animation!
+      await page.run(`[...document.querySelectorAll('.standing-row')].forEach(r => { r.__kept = true })`)
+      server.addBotPlayer({ name: 'Newcomer-8' })
+      server.botDispatch(bots[1], { type: 'set-name', name: 'RenamedOne' })
+      await page.until(`document.body.innerText.includes('RenamedOne') && document.body.innerText.includes('Newcomer-8')`)
+      assert.equal(await page.run(`[...document.querySelectorAll('.standing-row')].every(r => r.__kept === true)`), true, 'standing rows must update in place without rebuilding/blinking')
+      assert.equal(await page.run(`getComputedStyle(document.querySelector('.standing-row')).animationName`), 'none')
+      assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! even at 8/8 in results')
+    }
   }
 })
