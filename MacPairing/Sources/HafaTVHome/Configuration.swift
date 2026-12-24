@@ -189,8 +189,11 @@ struct Configuration: Sendable, PrivateValue {
         baseEnvironment = ["NAME": values.hostname, "CERT": values.certificate, "KEY": values.key,
                            "JELLYFIN": values.jellyfinServer, "HOME": values.stateDir]
         // The interface may be down right now, so check the review with a stand-in for its address.
-        _ = try environment(local: values.localInterface == nil ? values.localAddress ?? "" : "10.0.0.1")
+        _ = try environment(local: values.localInterface == nil ? values.localAddress ?? "" : Self.standIn)
     }
+
+    /// Stands for the interface's address in checks that don't need the real one.
+    private static let standIn = "10.0.0.1"
 
     /// What the child gets when this Mac is at `local`.
     func environment(local: String) throws -> [String: String] {
@@ -222,10 +225,19 @@ struct Configuration: Sendable, PrivateValue {
 
     static func jellyfinURL(at local: String) -> String { "http://\(local):8753/web/index.html" }
 
-    func validate() throws {
-        let environment = try environment(local: localAddress())
+    /// Checks everything that is on this Mac. An interface without an address at this moment is no fault
+    /// of the configuration, since the service waits for one: that comes back as a warning.
+    func validate(node testNode: String? = nil) throws -> String? {
+        var warning: String?
+        let local: String
+        do { local = try localAddress() }
+        catch HomeError.interfaceDown {
+            local = Self.standIn
+            warning = "Warning: the interface in localInterface has no private IPv4 address right now. The service waits for one."
+        }
+        let environment = try environment(local: local)
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: node)
+        process.executableURL = URL(fileURLWithPath: testNode ?? node)
         process.currentDirectoryURL = assets
         process.environment = environment
         process.arguments = ["--input-type=module", "-e",
@@ -235,6 +247,7 @@ struct Configuration: Sendable, PrivateValue {
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw HomeError.config }
+        return warning
     }
 
     func host(for address: String, target: Target, local: String) throws -> HostConfiguration {

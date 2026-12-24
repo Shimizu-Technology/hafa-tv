@@ -208,6 +208,8 @@ private final class RelayedCall: @unchecked Sendable {
     private func refuse(_ status: String) {
         guard !over, !open else { return }
         open = true
+        // Its end must not end the client: the answer below isn't out yet.
+        tv?.stateUpdateHandler = nil
         tv?.cancel()
         client.send(content: Data("HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
                     contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in self.end() })

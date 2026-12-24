@@ -24,9 +24,11 @@ The operator supplies the existing LOCAL, NAME, CERT and KEY settings along
 with JELLYFIN (private IPv4 only) and JELLYFIN_REVIEW (one JSON object).
 No values are bundled. The playback review must have exactly these fields.
 
-- `launcherHost`, `frontendAddress` (or `frontendInterface`, see the README) and `serverAddress` are the reviewed
+- `launcherHost`, `frontendAddress` and `serverAddress` are the reviewed
   values of `NAME`, `LOCAL` and `JELLYFIN`. Changing any of them requires
   a new review. The operator checks the network and browser in person.
+  Only the unattended service on the mini also takes `frontendInterface` in
+  place of `frontendAddress` (see the README). The commands here do not.
 - `approvedVersion` is the string `10.11.6`. The child checks the public server
   version and Quick Connect availability before offering any opening.
 - `provenanceVerified` and `licenseCompatible` cover the installed web files,

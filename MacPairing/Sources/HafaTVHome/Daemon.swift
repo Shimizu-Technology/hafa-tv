@@ -354,6 +354,7 @@ final class Daemon {
         }
         let startupSnap = await gate.snapshot()
         seenAutomaticResets = startupSnap.automaticResetCount
+        recovery = PageRecovery(leftOnHome: startupSnap.leftOnHome)
         watcher.applyRestoredAutomaticTries(startupSnap.spentAutomaticTries, at: elapsed())
         while !Task.isCancelled {
             do { try await session() }
@@ -705,6 +706,7 @@ final class Daemon {
                             paused: paused
                         )
                         let recoveryDue = recovery.isDue(look, at: elapsed())
+                        await gate.noteLeftOnHome(recovery.leftOnHome)
                         if recovery.shouldRetryFromHome(
                             look, triesSpent: gateSnap.spentAutomaticTries >= TurnLimits.maxAutomaticTries, at: elapsed()
                         ) {

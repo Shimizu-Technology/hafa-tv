@@ -2056,6 +2056,7 @@ struct TurnGateProtectionTests {
         #expect(await gate.confirmOpened(for: t2, proofArrivedAt: clock.now))
 
         // Also check a stale save-retry timer after storage recovered.
+        await gate.flushWrites() // The save of the confirmation must not use up the scripted failure.
         await probe.script([.fail, .succeed])
         guard case .taken(let t3) = await gate.take(.tile) else { Issue.record("expected t3"); return }
         #expect(await gate.beginSending(for: t3) == .refused(.storageUnavailable))
@@ -2329,6 +2330,64 @@ struct TurnGateProtectionTests {
     }
 
     /// Jellyfin opens from our page and may keep its address, so the gate remembers whose page it is.
+    /// A tile that has its reading may open Jellyfin by itself. A turn that then closes as not sent,
+    /// because its mark was late or failed, must not call that film our page.
+    @Test func tileThatMayHaveOpenedJellyfinNeverGivesOurPageBack() async throws {
+        func opened() async throws -> (TurnGate, ManualClock, SaveProbe) {
+            let (gate, clock, probe) = makeGate()
+            guard case .taken(let handle) = await gate.take(.automaticReturn) else { throw TestSaveError.diskFull }
+            #expect(await gate.beginSending(for: handle) == .ready)
+            #expect(try #require(await gate.issuePass(for: handle, readingArrivedAt: clock.now)).claim())
+            #expect(await gate.tvAnswered(for: handle))
+            await clock.advance(by: .milliseconds(1))
+            #expect(await gate.confirmOpened(for: handle, proofArrivedAt: clock.now))
+            #expect(await gate.snapshot().launcherPage)
+            return (gate, clock, probe)
+        }
+        for way in ["never marked", "refused", "marked and taken back"] {
+            let (gate, clock, probe) = try await opened()
+            guard case .taken(let film) = await gate.take(.tile) else { Issue.record("no turn"); return }
+            #expect(await gate.beginSending(for: film) == .ready)
+            switch way {
+            case "refused": #expect(await gate.refuse(for: film, reason: .timedOut))
+            case "marked and taken back":
+                #expect(await gate.markExternalSend(for: film))
+                #expect(await gate.externalNotReleased(for: film))
+            default: await clock.advance(by: .seconds(9))
+            }
+            let snap = await gate.snapshot()
+            #expect(snap.activeTurn == nil && snap.lastTurn?.outcome == .notSent, "\(way)")
+            #expect(!snap.launcherPage, "\(way)")
+            await gate.flushWrites()
+            let last = try #require(await probe.requests.last)
+            #expect(TurnFile.decoded(from: last.payload)?.recoveredLauncherPage == false, "\(way)")
+            await gate.shutdown()
+        }
+
+        // With a pass it is one of our own sends, and an unsaved turn never got as far as a reading.
+        let (gate, clock, _) = try await opened()
+        guard case .taken(let app) = await gate.take(.tile) else { Issue.record("no turn"); return }
+        #expect(await gate.beginSending(for: app) == .ready)
+        #expect(await gate.issuePass(for: app, readingArrivedAt: clock.now) != nil)
+        await clock.advance(by: .seconds(9))
+        #expect(await gate.snapshot().lastTurn?.outcome == .notSent)
+        #expect(await gate.snapshot().launcherPage)
+        // A game has no page that could open it by itself: it always needs a pass.
+        guard case .taken(let game) = await gate.take(.gameStart) else { Issue.record("no turn"); return }
+        #expect(await gate.beginSending(for: game) == .ready)
+        #expect(await gate.refuse(for: game))
+        #expect(await gate.snapshot().launcherPage)
+        await gate.shutdown()
+
+        let (blocked, _, failing) = try await opened()
+        await blocked.flushWrites()
+        await failing.script([.fail])
+        guard case .taken(let unsaved) = await blocked.take(.tile) else { Issue.record("no turn"); return }
+        #expect(await blocked.beginSending(for: unsaved) == .refused(.storageUnavailable))
+        #expect(await blocked.snapshot().launcherPage)
+        await blocked.shutdown()
+    }
+
     @Test func remembersWhosePageTheLauncherAddressIs() async throws {
         func sent(_ request: TurnRequest, on gate: TurnGate, _ clock: ManualClock) async throws -> TurnHandle {
             guard case .taken(let handle) = await gate.take(request) else { throw TestSaveError.diskFull }
@@ -2351,13 +2410,13 @@ struct TurnGateProtectionTests {
         await gate.flushWrites()
         #expect(try await saved(probe).launcherPage == true)
 
-        // A refused tile released nothing.
+        // A tile refused before the page had its reading released nothing.
         guard case .taken(let refused) = await gate.take(.tile) else { Issue.record("no turn"); return }
         #expect(await gate.beginSending(for: refused) == .ready)
         // On disk before the tile may go on: a crash now must not call Jellyfin our page.
         #expect(try await saved(probe).launcherPage == false)
         #expect(try await saved(probe).recoveredLauncherPage == false)
-        #expect(await gate.refuse(for: refused))
+        #expect(await gate.refuse(for: refused, beforeHanding: true))
         #expect(await gate.snapshot().launcherPage)
 
         // An app tile is sent with a pass, so our page is still behind the app.

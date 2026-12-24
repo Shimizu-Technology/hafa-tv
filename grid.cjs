@@ -59,7 +59,7 @@
   // An unconfirmed Jellyfin may be on its way to the screen, so the Mac leaves that one alone.
   function lost(message) {
     if (ended) return
-    if (!comesBack || selected === 'Jellyfin') return end(message)
+    if (!comesBack || selected === 'Jellyfin') return end(message, comesBack)
     close()
     if (!backdrop || typeof backdrop.hold !== 'function' || !backdrop.hold()) dropPictures()
     photoKey = null
@@ -69,16 +69,16 @@
     status.textContent = selected ? message : 'Hafa TV comes back by itself'
     setTimeout(function () {
       ended = false
-      end('Hafa TV couldn’t reconnect.')
+      end('Hafa TV couldn’t reconnect.', true)
     }, Math.max(1, contact + RECONNECT - performance.now()))
   }
-  function end(message) {
+  function end(message, disconnected) {
     if (ended) return
     close()
     // Take any household photo off the screen with the session. home.cjs stops rotating too.
     if (document.body) document.body.className += ' ended'
     dropPictures()
-    check.textContent = comesBack ? 'Connection lost' : launcher ? 'Launcher ended' : 'Test ended'
+    check.textContent = disconnected ? 'Connection lost' : launcher ? 'Launcher ended' : 'Test ended'
     status.textContent = message + (unattended || comesBack ? ' Press Home to return.' : launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
   }
@@ -157,6 +157,8 @@
         home.seconds >= 5 && home.seconds <= 60 && home.seconds === Math.floor(home.seconds)) {
       if (backdrop && typeof backdrop.speed === 'function') backdrop.speed(home.seconds)
     }
+    // Decoration only: a fault in it must never end the photos.
+    try { if (backdrop && typeof backdrop.theme === 'function') backdrop.theme(home.theme) } catch (_) {}
     var msg = home.message
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
       clearMessage()

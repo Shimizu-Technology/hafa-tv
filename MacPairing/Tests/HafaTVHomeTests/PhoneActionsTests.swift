@@ -64,7 +64,10 @@ private final class PhoneTestClock: @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var entries: [Entry] = []
     private var activeSleeps = 0
-    private var sleepWaiters: [@Sendable () -> Void] = []
+    /// Woken sleepers that are still at work and have not gone back to sleep.
+    private var awake = 0
+    /// Waits for work that needs no clock, such as the last look and the send of a phone's turn.
+    private var beforeStep: (@Sendable () async -> Void)?
 
     init(
         start: ContinuousClock.Instant = ContinuousClock.now,
@@ -100,13 +103,10 @@ private final class PhoneTestClock: @unchecked Sendable {
                         return true
                     }
                     s.cont = cont
-                    let waiters: [@Sendable () -> Void] = self.lock.withLock {
+                    self.lock.withLock {
                         self.activeSleeps += 1
-                        let w = self.sleepWaiters
-                        self.sleepWaiters.removeAll()
-                        return w
+                        self.awake = max(0, self.awake - 1)
                     }
-                    for w in waiters { w() }
                     s.handle = self.schedule(after: duration) {
                         let c: CheckedContinuation<Void, Never>? = state.withLock { s in
                             guard !s.done else { return nil }
@@ -115,7 +115,7 @@ private final class PhoneTestClock: @unchecked Sendable {
                             defer { s.cont = nil }
                             return s.cont
                         }
-                        if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+                        if c != nil { self.woke() }
                         c?.resume()
                     }
                     return false
@@ -132,53 +132,32 @@ private final class PhoneTestClock: @unchecked Sendable {
                 s.cont = nil
                 return (h, c)
             }
-            if c != nil { self.lock.withLock { self.activeSleeps -= 1 } }
+            if c != nil { self.woke() }
             h?.cancel()
             c?.resume()
         }
     }
 
-    func waitUntilSleeping(fallback: Duration = .milliseconds(5)) async {
-        if lock.withLock({ activeSleeps > 0 }) { return }
-        let gate = OSAllocatedUnfairLock<(done: Bool, cont: CheckedContinuation<Void, Never>?)>(initialState: (false, nil))
-        let resumeOnce: @Sendable () -> Void = {
-            let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
-                guard !g.done else { return nil }
-                g.done = true
-                defer { g.cont = nil }
-                return g.cont
-            }
-            c?.resume()
+    private func woke() {
+        lock.withLock {
+            activeSleeps -= 1
+            awake += 1
         }
-        let timeoutTask = Task {
-            try? await Task.sleep(for: fallback)
-            resumeOnce()
+    }
+
+    /// Waits until everything that woke up sleeps again, so the clock can't run ahead of the daemon
+    /// on a busy Mac. A sleeper that ended, or that the test holds, is waited for once.
+    func waitUntilSleeping() async {
+        let started = ContinuousClock.now
+        while true {
+            let (sleeping, working) = lock.withLock { (activeSleeps > 0, awake > 0) }
+            if sleeping, !working { return }
+            let waited = started.duration(to: .now)
+            if working ? waited > .seconds(1) : waited > .milliseconds(5) { break }
+            for _ in 0..<20 { await Task.yield() }
+            try? await Task.sleep(for: .microseconds(100))
         }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let resumeNow: Bool = lock.withLock {
-                if activeSleeps > 0 { return true }
-                let registered: Bool = gate.withLock { g in
-                    guard !g.done else { return false }
-                    g.cont = cont
-                    return true
-                }
-                if registered {
-                    sleepWaiters.append(resumeOnce)
-                    return false
-                }
-                return true
-            }
-            if resumeNow {
-                let c: CheckedContinuation<Void, Never>? = gate.withLock { g in
-                    guard !g.done else { return nil }
-                    g.done = true
-                    g.cont = nil
-                    return cont
-                }
-                c?.resume()
-            }
-        }
-        timeoutTask.cancel()
+        lock.withLock { awake = 0 }
     }
 
     private func schedule(after delay: Duration, action: @escaping @Sendable () async -> Void) -> any TurnTimerHandle {
@@ -199,7 +178,11 @@ private final class PhoneTestClock: @unchecked Sendable {
         }
     }
 
+    func setBeforeStep(_ wait: @escaping @Sendable () async -> Void) { lock.withLock { beforeStep = wait } }
+
     func advance(by duration: Duration) async {
+        if let wait = lock.withLock({ beforeStep }) { await wait() }
+        await waitUntilSleeping()
         let target = lock.withLock { current + duration }
         while true {
             let next: Entry? = lock.withLock {
@@ -321,7 +304,8 @@ private func stepClock(
         await clock.advance(by: step)
         if await condition() { return true }
     }
-    return false
+    // Saving and reading take real time, and a busy Mac may still be at it when the steps are used up.
+    return await waitFor(condition)
 }
 
 // MARK: - Fake Storage, Pause Store, Fake TV & Fake Daemon Host
@@ -948,6 +932,19 @@ private struct Harness {
             schedule: clock.scheduler(),
             save: turnStore.saveFunction()
         )
+        // A phone's turn has 1 s from its last look to its send. On a busy Mac the clock must not use
+        // that up. A turn that the test holds is waited for once.
+        let held = OSAllocatedUnfairLock<TurnHandle?>(initialState: nil)
+        clock.setBeforeStep {
+            @Sendable func preparing() async -> TurnHandle? {
+                guard let turn = await gate.snapshot().activeTurn, case .phone = turn.handle.kind,
+                      turn.step == .taken || turn.step == .sending(saved: false) || turn.step == .sending(saved: true),
+                      held.withLock({ $0 }) != turn.handle else { return nil }
+                return turn.handle
+            }
+            guard let turn = await preparing() else { return }
+            if await !waitFor(timeout: .seconds(1), { await preparing() != turn }) { held.withLock { $0 = turn } }
+        }
         let runtime = DaemonRuntime(
             now: clock.nowClosure(),
             wallNow: clock.wallClosure(),
@@ -1391,6 +1388,8 @@ struct PhoneActionsTests {
             _ = await h.daemon.phoneActions.handle(.go(ticket: ticket.id))
             #expect(await waitFor { await h.tv.sendCount == 1 })
 
+            // The automatic return may already follow within these 10 s.
+            await h.tv.setDispatchMode(.accept(switchTo: .launcher))
             // Advance 10 s -> phone turn closes unconfirmed.
             await clock.advance(by: .seconds(10))
             #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
@@ -1398,7 +1397,6 @@ struct PhoneActionsTests {
             })
 
             // Automatic return now takes its own turn on Vizio Home and opens Hafa TV.
-            await h.tv.setDispatchMode(.accept(switchTo: .launcher))
             #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 60) {
                 (await h.state()).live == true
             })

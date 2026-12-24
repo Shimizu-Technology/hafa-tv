@@ -36,7 +36,9 @@ struct PageRecovery {
     private var sent = 0
     private var notBefore: TimeInterval = -.infinity
     /// We put Vizio Home on the TV and Hafa TV hasn't come up since.
-    private(set) var leftOnHome = false
+    private(set) var leftOnHome: Bool
+
+    init(leftOnHome: Bool = false) { self.leftOnHome = leftOnHome }
 
     /// Whether to open Vizio Home now.
     mutating func isDue(_ look: Look, at now: TimeInterval) -> Bool {

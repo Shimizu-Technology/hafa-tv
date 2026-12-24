@@ -318,7 +318,9 @@ Optional keys for the control page's TV screen. List only what this TV does:
   it starts again on the new one, and while the interface has no address it
   waits. Set the keeper's `HAFA_TV_IFACE` to the same name, so the DNS name
   follows too. A fixed `localAddress` with `frontendAddress` keeps working as
-  before and leaves the choice of interface to macOS.
+  before and leaves the choice of interface to macOS. Two things are not tied to
+  the interface: name lookups, and the calls that the Node child makes to the
+  Jellyfin server. macOS picks the way for those.
 - The separate keeper handles DNS and certificate issuance. Point the name at
   the mini on the LAN. Provide an agent-owned full chain and matching private
   key, both regular files with mode 0600. Every 30 seconds the listener checks
@@ -344,7 +346,8 @@ Optional keys for the control page's TV screen. List only what this TV does:
 - Run `MacPairing/deploy/install-mini.sh` as `agent`. It builds the release
   product, installs the binary and a fixed asset list, validates the config and
   prints the administrator commands. It never invokes sudo. Check again with
-  `"$home" validate`. Validation reads only local files.
+  `"$home" validate`. Validation reads only local files. If the interface in
+  `localInterface` has no address at that moment, it warns and checks the rest.
 
 ### Optional published photo set
 

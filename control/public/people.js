@@ -29,6 +29,7 @@ const list = (items, last = ' and ') => items.length < 2 ? items.join('') : item
 const sentence = text => text[0].toUpperCase() + text.slice(1)
 
 export const switchLabel = right => words[right].label
+const nameOf = right => switchLabel(right === earlierTv ? 'tv' : right)
 export const roleName = role => role === 'owner' ? 'Owner' : 'Member'
 
 // One line about what somebody may do, for lists.
@@ -97,11 +98,13 @@ export function accessChooser({ node, button }, name, { onRole, onRight }) {
     const details = node('span', words[right].details, 'access-switch-details')
     details.id = name + '-' + right + '-details'
     text.append(label, details)
+    const side = node('span', '', 'access-switch-side')
     const state = node('span', '', 'access-switch-state')
     state.id = name + '-' + right + '-state'
     const track = node('span', '', 'access-switch-track')
     track.setAttribute('aria-hidden', 'true')
-    control.append(text, state, track)
+    side.append(state, track)
+    control.append(text, side)
     control.setAttribute('aria-labelledby', label.id)
     control.setAttribute('aria-describedby', state.id + ' ' + details.id)
     rowViews.set(right, { control, state, details })
@@ -138,7 +141,7 @@ export function accessChooser({ node, button }, name, { onRole, onRight }) {
 }
 
 // One person's own page under Devices. Each switch saves by itself as soon as it's tapped.
-export function personScreen({ node, panel, button, api, isViewer, onBack, onRename, onRole, onRemove, onSaved, errorText }, person) {
+export function personScreen({ node, panel, button, api, notify, isViewer, onBack, onRename, onRole, onRemove, onSaved, errorText }, person) {
   const back = button('Back to Devices', onBack)
   back.dataset.control = 'person-back'
   const heading = node('h1')
@@ -161,7 +164,8 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
   })
   const saving = new Map() // What was tapped and hasn't been answered yet.
   let undoing = null
-  let unsure = null
+  let wasPartly = false // Until it's back the way it was, or somebody else changes it.
+  const unsure = new Map() // Got no answer, so they may or may not have been saved.
   let onlyOwner = false
   let stopped = false
 
@@ -199,34 +203,51 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
     })
   }
 
+  // Somebody may have left this page before the answer came. They hear it all the same.
+  function tell(text, error = false) {
+    say(text, error)
+    if (stopped) notify(text)
+  }
+
+  function succeeded({ right, on, before }) {
+    // On and off can't bring back the state in between, so this can, however often it's switched.
+    const undoes = before.includes(earlierTv)
+    if (right === earlierTv) wasPartly = false
+    else if (right === 'tv' && (undoes || wasPartly)) {
+      wasPartly = true
+      undoing = { right: earlierTv, on: true }
+      undo.textContent = undoes ? 'Undo' : 'Back to “Partly”'
+    }
+    tell(saved(right, on))
+  }
+
   async function save(right, on) {
     if (saving.has(right) || (right === 'tv' && saving.has(earlierTv)) || (right === earlierTv && saving.has('tv'))) return
     const before = person.rights ?? []
     saving.set(right, on)
     undoing = null
-    unsure = null
+    unsure.delete(right)
     say('Saving…')
     render()
     chooser.show(right === earlierTv ? 'tv' : right)
     try {
       await api('/api/devices/right', { id: person.id, right, on })
       person = { ...person, rights: withRight(person.rights, right, on) }
-      // On and off can't bring back the state in between, so this can.
-      if (right === 'tv' && before.includes(earlierTv)) undoing = { right: earlierTv, on: true }
-      say(saved(right, on))
+      succeeded({ right, on, before })
     } catch (error) {
-      if (stopped) return
-      if (error.message === 'already-owner') say('Somebody just made this device an owner, so it can do everything.', true)
+      if (error.message === 'already-owner') tell('Somebody just made this device an owner, so it can do everything.', true)
       else if (error.status === undefined || error.status >= 500) {
-        unsure = { right, on }
+        unsure.set(right, { right, on, before })
         say((error.reason ?? 'Can’t reach Hafa TV.') + ' Checking whether that was saved…', true)
-      } else say(errorText(error), true)
+        if (stopped) {
+          notify((error.reason ?? 'Can’t reach Hafa TV.') + ' “' + nameOf(right) +
+            '” for ' + person.name + ' may not have been saved.')
+        }
+      } else tell(errorText(error), true)
     } finally {
       saving.delete(right)
-      if (!stopped) {
-        render()
-        if (!saving.size) onSaved()
-      }
+      render()
+      if (!saving.size) onSaved()
     }
   }
 
@@ -239,13 +260,16 @@ export function personScreen({ node, panel, button, api, isViewer, onBack, onRen
       if (saving.size) return
       const before = JSON.stringify([person.role, person.rights])
       person = next
-      if (unsure) {
-        const { right, on } = unsure
-        const arrived = person.role === 'member' && person.rights.includes(right) === on
-        say(arrived ? saved(right, on) : 'That wasn’t saved. Try again.', !arrived)
-        unsure = null
+      if (unsure.size) {
+        const changes = [...unsure.values()]
+        const missing = changes.filter(({ right, on }) => person.role !== 'member' || person.rights.includes(right) !== on)
+        unsure.clear()
+        if (missing.length) {
+          say(list(missing.map(({ right }) => '“' + nameOf(right) + '”')) + (missing.length > 1 ? ' weren’t' : ' wasn’t') + ' saved. Try again.', true)
+        } else for (const change of changes) succeeded(change)
       } else if (JSON.stringify([person.role, person.rights]) !== before) {
         undoing = null
+        wasPartly = false
         say('')
       }
       render()

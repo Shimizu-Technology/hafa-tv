@@ -216,6 +216,10 @@ export const controlRoutes = new Map(Object.entries({
     ...write('tv', ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
     allowPendingPublish: true
   },
+  '/api/settings/theme': {
+    ...write('tv', ({ data, identity, store }) => store.setTheme(data.theme, data.version, identity)),
+    allowPendingPublish: true
+  },
   '/api/settings/message': {
     ...write('tv-apps', ({ data, identity, store }) => store.setMessage(data.text, data.expiry, data.version, identity)),
     allowPendingPublish: true
@@ -601,6 +605,7 @@ function rememberedChanges(keepFor) {
     if (!full) return
     const oldest = full.find(([, change]) => change.finished)
     if (!oldest) throw new ControlError(429, 'slow-down')
+    clearTimeout(oldest[1].timer)
     changes.delete(oldest[0])
   }
 
@@ -614,11 +619,11 @@ function rememberedChanges(keepFor) {
     makeRoom(device)
     const change = { device, content, finished: false, result: perform() }
     changes.set(key, change)
-    // Its place may have been given up and taken again by then.
+    // Only this change, never a newer one with the same number.
     const forget = () => { if (changes.get(key) === change) changes.delete(key) }
     change.result.then(() => {
       change.finished = true
-      setTimeout(forget, keepFor).unref()
+      change.timer = setTimeout(forget, keepFor).unref()
     }, forget)
     return change.result
   }
@@ -660,7 +665,9 @@ export function controlHTTP({
   const matchRoute = validateRoutes(routes)
   const limits = rateLimits(now)
   const pending = new WeakMap()
-  const resting = new Set() // Connections waiting for their next request, the longest first.
+  // Connections waiting for their next request, the longest first, with the bytes they had received by then.
+  const resting = new Map()
+  const latest = new WeakMap() // The last response of each connection.
   const doOnce = rememberedChanges(keepChanges)
   const pressOnce = rememberedChanges(rememberKeyFor)
 
@@ -777,6 +784,10 @@ export function controlHTTP({
   async function handle(req, response, expect = false) {
     const socket = req.socket
     resting.delete(socket)
+    latest.set(socket, response)
+    response.once('finish', () => {
+      if (latest.get(socket) === response && !socket.destroyed) resting.set(socket, socket.bytesRead)
+    })
     pending.set(socket, (pending.get(socket) ?? 0) + 1)
     const cleanup = []
     let budget, replyAt
@@ -818,7 +829,7 @@ export function controlHTTP({
           ? (route.tvKey ? pressOnce : doOnce)(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
             () => changeForRepeats(req, route, details))
           : change(req, route, details, budget.signal))
-        if ('failure' in result) throw result.failure
+        if (result?.failure) throw result.failure
       } else if (route.prepare) {
         if (photoRoute) photoReady()
         checkVisibility(route, { identity: sender, session, store, data, id })
@@ -913,10 +924,7 @@ export function controlHTTP({
       budget?.clear()
       const left = pending.get(socket) - 1
       if (left) pending.set(socket, left)
-      else {
-        pending.delete(socket)
-        if (!socket.destroyed) resting.add(socket)
-      }
+      else pending.delete(socket)
       await drainCleanup()
     }
   }
@@ -929,8 +937,9 @@ export function controlHTTP({
   const peers = new Map()
   // A phone that lost its Wi-Fi leaves connections behind. They must not keep it, or anyone else, out.
   function closeLongestResting(peer) {
-    for (const socket of resting) {
+    for (const [socket, received] of resting) {
       if (peer !== undefined && socket.remoteAddress !== peer) continue
+      if (socket.bytesRead !== received) continue // Its next request is on its way.
       resting.delete(socket)
       socket.destroy()
       return true
