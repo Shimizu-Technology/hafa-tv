@@ -387,6 +387,7 @@ const SEATS = [1, 2, 3, 4, 5].map(n => ({ id: `p${n}`, connected: true, away: fa
 const NAMES = ['zubel', 'quorp', 'mivax', 'dorfin', 'blenk', 'tryggo']
 const data = {
   questions: NAMES.map(name => ({
+    id: `id-${name}`,
     about: 'world',
     question: `The ${name} is really a ___.`,
     answer: `${name}ito`,
@@ -399,7 +400,7 @@ function pure(seed) {
   const more = { seats: SEATS, now: 0, random: mulberry32(seed) }
   return {
     ...more,
-    state: rules.start({ ...more, options: {}, data }).state,
+    state: rules.start({ ...more, options: {}, data, used: [] }).state,
     act: (state, n, action) => rules.act(state, { ...more, player: SEATS[n - 1], action }),
     due: state => rules.advance(state, more).state,
     tv: state => rules.tv(state, more),
@@ -415,7 +416,7 @@ test("while people write, no screen has anybody's words, an idea or the real ans
       state = t.act(state, n, action).state
     }
     const { answer, accept, decoys } = state.questions[0]
-    const secret = [answer, ...accept, ...decoys, 'silly', 'Purple', 'Loud', ...state.questions.slice(1).map(one => one.question)]
+    const secret = [...state.questions.map(({ id }) => id), answer, ...accept, ...decoys, 'silly', 'Purple', 'Loud', ...state.questions.slice(1).map(one => one.question)]
     const check = (view, own) => {
       const bytes = JSON.stringify(view).toUpperCase()
       for (const text of secret) if (text !== own) assert.equal(bytes.includes(text.toUpperCase()), false, text)

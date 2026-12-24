@@ -39,9 +39,10 @@ export const actions = {
 
 // ---- One question after the other
 
-export function start({ seats, options, data, now, random }) {
+export function start({ seats, options, data, used, now, random }) {
   const total = HOW_MANY[options.questions] ?? HOW_MANY.five
-  const questions = mixed(data.questions ?? QUESTIONS, total, random) // Only tests bring their own.
+  const all = data.questions ?? QUESTIONS // Only tests bring their own.
+  const questions = mixed(notAskedYet(all, used, total, random), total, random)
   return write({
     questions,
     silly: shuffle(data.silly.answers, random),
@@ -50,6 +51,17 @@ export function start({ seats, options, data, now, random }) {
     q: -1,
     tally: {},
   }, seats, now, random)
+}
+
+// The questions nobody has had this evening. With too few of those left the list starts again: they all come,
+// and the rest is picked from the half that was asked the longest ago.
+function notAskedYet(all, used, total, random) {
+  const fresh = all.filter(({ id }) => !used.includes(id))
+  const missing = Math.min(total, all.length) - fresh.length
+  if (missing <= 0) return fresh
+  const asked = used.map(id => all.find(one => one.id === id)).filter(Boolean)
+  const longAgo = asked.slice(0, Math.max(missing, Math.ceil(asked.length / 2)))
+  return [...fresh, ...shuffle(longAgo, random).slice(0, missing)]
 }
 
 // About a third of them from the Pacific, wherever they fall.
@@ -77,6 +89,7 @@ function write(before, seats, now, random) {
   ], random)]))
   return {
     window: true,
+    used: [questions[q].id], // Only what was shown: a game that ends early keeps the rest for later.
     state: {
       questions, silly, sillyUsed: sillyUsed + little.length, times, tally,
       q, phase: 'write', who, ready, decoys, ideas: {}, written: {}, dueAt: now + times.write,
