@@ -5,6 +5,7 @@ import { createServer } from 'node:https'
 import { METHODS } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { MAX_PHOTOS, PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, hashFor, isToken, token } from './devices.mjs'
@@ -33,7 +34,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless', 'signsIn'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'packed', 'harmless', 'signsIn'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -63,7 +64,24 @@ function readAsset(file, type) {
   return publicAsset(readFileSync(new URL(`./public/${file}`, import.meta.url)), type)
 }
 
-const publicAsset = (bytes, type) => ({ method: 'GET', public: true, body: noBody, type, handler: () => bytes })
+// The page's own files, the same for everybody, are packed once at the start. Answers about the family aren't
+// packed: how small one gets could tell something about what's in it.
+const publicAsset = (bytes, type) => ({
+  method: 'GET', public: true, body: noBody, type, handler: () => bytes,
+  packed: {
+    br: brotliCompressSync(bytes, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }),
+    gzip: gzipSync(bytes, { level: 9 })
+  }
+})
+
+// The packing to send: Brotli, else gzip, else none. A browser that says q=0 doesn't want that one.
+function packing(accepted) {
+  const wants = new Map(String(accepted ?? '').toLowerCase().split(',').map(part => {
+    const [name, ...options] = part.split(';').map(word => word.trim())
+    return [name, !options.some(option => /^q=0(?:\.0*)?$/.test(option))]
+  }))
+  return ['br', 'gzip'].find(name => wants.get(name))
+}
 
 // Browsers may keep the page's own code and pictures, but ask every time whether they changed.
 const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
@@ -1027,16 +1045,24 @@ export function controlHTTP({
       if (!contentType || (Array.isArray(route.type) && !route.type.includes(contentType))) {
         throw Error('invalid-byte-response')
       }
+      const packed = route.packed && packing(req.headers['accept-encoding'])
+      if (route.packed) response.setHeader('Vary', 'Accept-Encoding')
       if (route.etag) {
+        // Other bytes, so another mark.
+        const etag = packed ? route.etag.slice(0, -1) + '-' + packed + '"' : route.etag
         response.setHeader('Cache-Control', 'no-cache')
-        response.setHeader('ETag', route.etag)
-        if (req.headers['if-none-match'] === route.etag) {
+        response.setHeader('ETag', etag)
+        if (req.headers['if-none-match'] === etag) {
           response.writeHead(304)
           response.end()
           return
         }
       }
       response.setHeader('Content-Type', contentType)
+      if (packed) {
+        response.setHeader('Content-Encoding', packed)
+        payload = route.packed[packed]
+      }
       response.end(route.type === json ? JSON.stringify(payload) : payload)
     } catch (error) {
       if (replyAt && !budget.signal.aborted) {
