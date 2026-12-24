@@ -446,9 +446,11 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     await p1.until(says('Who guessed first?'))
     await new Promise(r => setTimeout(r, 650))
     await p1.run(`(() => { ${PRESS}; return press('Bear') })()`)
+    await p1.until(says('GOT IT!'))
 
     // Re-check #1: After picking a guesser, the next word auto-opens immediately (they are looking at the phone)!
     const word2 = server.getRoom().getState().game.state.turn.current.word
+    assert.notEqual(word2, word1)
     await p1.until(`!document.querySelector('.ch-card-btn').classList.contains('is-tucked') && document.body.innerText.includes(${JSON.stringify(word2)})`, 'next word auto-opened after pick')
 
     // #6 & re-check #5: TV shows bouncy winner animal + word + real `.strip-points` +1 badges; guesser phone shows finished word toast.
@@ -467,11 +469,13 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     await new Promise(r => setTimeout(r, 1_100))
     assert.equal(await p1.run(`document.querySelector('.ch-card-btn').classList.contains('is-tucked')`), true, 'auto-opened word must hide after 4 s')
     await p1.run(`document.querySelector('.ch-btn-pass').click()`)
+    await p1.until(says('Pass (1 left)'))
     const word3 = server.getRoom().getState().game.state.turn.current.word
+    assert.notEqual(word3, word2)
     await p1.until(`!document.querySelector('.ch-card-btn').classList.contains('is-tucked') && document.body.innerText.includes(${JSON.stringify(word3)})`, 'next word auto-opened after pass')
     const reloadAt = Date.now()
-    await p1.run(`location.reload()`)
-    await p1.until(`Boolean(document.querySelector('.ch-card-btn'))`, 'actor card reloaded')
+    await p1.run(`window.__reloading = true; location.reload()`)
+    await p1.until(`!window.__reloading && Boolean(document.querySelector('.ch-card-btn'))`, 'actor card reloaded')
     const afterReload = await p1.run(`({
       tucked: document.querySelector('.ch-card-btn').classList.contains('is-tucked'),
       leaked: document.body.innerText.includes(${JSON.stringify(word3)}),

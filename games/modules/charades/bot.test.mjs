@@ -79,11 +79,14 @@ export default {
   secrets(state) {
     if (!state || state.done || !state.turn) return []
     const { turn } = state
+    const entry = word => (/\s/.test(word)
+      ? { text: word, knows: [turn.actorId], wholeOnly: true }
+      : { text: word, knows: [turn.actorId] })
     if ((turn.phase === 'ready' || turn.phase === 'acting') && turn.current) {
-      return [{ text: turn.current.word, knows: [turn.actorId], wholeOnly: true }]
+      return [entry(turn.current.word)]
     }
     if (turn.phase === 'pick' && turn.pendingWord) {
-      return [{ text: turn.pendingWord.word, knows: [turn.actorId], wholeOnly: true }]
+      return [entry(turn.pendingWord.word)]
     }
     return []
   },
