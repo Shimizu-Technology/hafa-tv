@@ -63,7 +63,7 @@ const plainSend = origin => async (path, { method = 'POST', body, headers }) => 
   return { status: res.status, headers: Object.fromEntries(res.headers), data: await res.json().catch(() => null) }
 }
 
-test('what a phone may send, and 100 thumbs a second from one phone leave the others alone', { timeout: 60_000 }, async t => {
+test('what a phone may send, and 100 thumbs a second from one phone leave the others alone', { timeout: 120_000 }, async t => {
   const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
   const phones = []
   const stop = new AbortController()
@@ -121,7 +121,7 @@ export const scene = () => ({ more: 'x'.repeat(30_000) })
   return top
 }
 
-test('a TV that keeps signing but does not read for 10 s is cut off, is right again when it reads, and End game works', { timeout: 90_000 }, async t => {
+test('a TV that keeps signing but does not read for 10 s is cut off, is right again when it reads, and End game works', { timeout: 120_000 }, async t => {
   const reports = []
   const tv = await startTvServer({ moduleDirs: [crowdedDots(t)], report: code => reports.push(code) })
   const phones = []

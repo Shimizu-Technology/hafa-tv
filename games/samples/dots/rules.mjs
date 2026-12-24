@@ -39,7 +39,8 @@ const afterRound = (state, seats, now) => ({
 export const act = () => ({ refuse: 'unknown' })
 export const seat = state => ({ state })
 export const skip = (state, { seats, now }) => afterRound(state, seats, now)
-export const finished = state => (state.step === 'over' ? { moment: { text: 'Painted the most floor' } } : null)
+// `early`: too few players are left. Then it says so for the rounds played, if there was one.
+export const finished = (state, { early }) => (state.step === 'over' || (early && state.round > 1) ? { moment: { text: 'Painted the most floor' } } : null)
 
 const pill = state => (state.rounds > 1 ? `Round ${state.round} of ${state.rounds}` : '')
 export const tv = ({ step, round, rounds, players, numbers }) => ({ step, who: players, numbers, pill: pill({ round, rounds }) })

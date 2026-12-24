@@ -3,6 +3,7 @@ import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
+import { finished } from './rules.mjs'
 
 const table = (more = {}) => startTable({ folder: new URL('.', import.meta.url), players: 4, ...more })
 const wander = seed => {
@@ -49,6 +50,13 @@ test('a player who leaves stops and keeps the paint, and a latecomer waits for t
   assert.ok(points.p2 > 0)
   assert.equal(points[late], undefined)
   assert.equal(t.scores().p2, undefined)
+})
+
+test('too few players left: the ending so far, once a round has been played', () => {
+  const ending = (step, round, early) => finished({ step, round }, { seats: [], early })
+  assert.equal(ending('play', 1, true), null)
+  assert.equal(ending('play', 2, false), null)
+  assert.deepEqual(ending('play', 2, true), { moment: { text: 'Painted the most floor' } })
 })
 
 test('the busiest moment fits: eight dots at full speed, all splashing at once', async () => {
