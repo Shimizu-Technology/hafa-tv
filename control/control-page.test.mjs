@@ -2720,6 +2720,74 @@ test('coming back never replaces a newer line on the TV page', async () => {
   assert.doesNotMatch(f.screen.main.textContent, /Hafa TV is back/)
 })
 
+test('a late theme reply never takes away a speed chosen since, whichever reply comes first', async () => {
+  for (const conflict of [false, true]) for (const themeFirst of [true, false]) {
+    const theme = Promise.withResolvers(), speed = Promise.withResolvers()
+    const f = tvPage({ theme: 'auto', themeVersion: 1 }, {
+      onPost: path => path === '/api/settings/theme' ? theme.promise : path === '/api/settings/speed' ? speed.promise : undefined
+    })
+    const tap = name => { f.screen.advance(600); f.screen.button(name).fire('click') }
+    const chosen = () => f.screen.main.querySelector('input').value
+    await setImmediate()
+    tap('Christmas')
+    f.setState({ theme: 'christmas', themeVersion: 2 })
+    const themeReply = conflict ? { status: 409, error: 'settings-changed', current: f.getState() } : f.getState()
+    tap('30s')
+    tap('Save speed')
+    tap('8s')
+    f.setState({ seconds: 30, secondsVersion: 2 })
+    const replies = [() => theme.resolve(themeReply), () => speed.resolve(f.getState())]
+    for (const reply of themeFirst ? replies : replies.reverse()) {
+      reply()
+      await setImmediate()
+      assert.equal(chosen(), '8')
+    }
+    f.screen.tick(3000)
+    await setImmediate()
+    assert.equal(chosen(), '8')
+    assert.equal(f.screen.button('Save speed').disabled, false, 'and it can still be saved over the 30')
+  }
+
+  // The reply to the speed itself settles the choice, so a later change elsewhere shows.
+  const g = tvPage()
+  await setImmediate()
+  g.screen.advance(600)
+  g.screen.button('30s').fire('click')
+  g.screen.advance(600)
+  g.screen.button('Save speed').fire('click')
+  await setImmediate()
+  g.setState({ seconds: 15, secondsVersion: 3 })
+  g.screen.tick(3000)
+  await setImmediate()
+  assert.equal(g.screen.main.querySelector('input').value, '15')
+})
+
+test('a speed set on another device while ours is being saved is shown and never saved over', async () => {
+  const ours = Promise.withResolvers()
+  const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? ours.promise : undefined })
+  await setImmediate()
+  f.screen.advance(600)
+  f.screen.button('30s').fire('click')
+  f.screen.advance(600)
+  f.screen.button('Save speed').fire('click')
+  f.setState({ seconds: 30, secondsVersion: 2 })
+  const reply = f.getState()
+  f.setState({ seconds: 15, secondsVersion: 3 })
+  f.screen.tick(3000)
+  await setImmediate()
+  ours.resolve(reply)
+  await setImmediate()
+  const settled = () => {
+    assert.equal(f.screen.main.querySelector('input').value, '15')
+    assert.equal(f.screen.button('Save speed').disabled, true)
+    assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved/)
+  }
+  settled()
+  f.screen.tick(3000)
+  await setImmediate()
+  settled()
+})
+
 test('a speed save that fails after the speed panel is gone is no problem', async () => {
   const lost = Promise.withResolvers()
   const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? lost.promise : undefined })
