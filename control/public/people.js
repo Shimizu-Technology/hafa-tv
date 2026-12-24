@@ -98,11 +98,13 @@ export function accessChooser({ node, button }, name, { onRole, onRight }) {
     const details = node('span', words[right].details, 'access-switch-details')
     details.id = name + '-' + right + '-details'
     text.append(label, details)
+    const side = node('span', '', 'access-switch-side')
     const state = node('span', '', 'access-switch-state')
     state.id = name + '-' + right + '-state'
     const track = node('span', '', 'access-switch-track')
     track.setAttribute('aria-hidden', 'true')
-    control.append(text, state, track)
+    side.append(state, track)
+    control.append(text, side)
     control.setAttribute('aria-labelledby', label.id)
     control.setAttribute('aria-describedby', state.id + ' ' + details.id)
     rowViews.set(right, { control, state, details })
@@ -162,6 +164,7 @@ export function personScreen({ node, panel, button, api, notify, isViewer, onBac
   })
   const saving = new Map() // What was tapped and hasn't been answered yet.
   let undoing = null
+  let wasPartly = false // Until it's back the way it was, or somebody else changes it.
   const unsure = new Map() // Got no answer, so they may or may not have been saved.
   let onlyOwner = false
   let stopped = false
@@ -207,8 +210,14 @@ export function personScreen({ node, panel, button, api, notify, isViewer, onBac
   }
 
   function succeeded({ right, on, before }) {
-    // On and off can't bring back the state in between, so this can.
-    if (right === 'tv' && before.includes(earlierTv)) undoing = { right: earlierTv, on: true }
+    // On and off can't bring back the state in between, so this can, however often it's switched.
+    const undoes = before.includes(earlierTv)
+    if (right === earlierTv) wasPartly = false
+    else if (right === 'tv' && (undoes || wasPartly)) {
+      wasPartly = true
+      undoing = { right: earlierTv, on: true }
+      undo.textContent = undoes ? 'Undo' : 'Back to “Partly”'
+    }
     tell(saved(right, on))
   }
 
@@ -260,6 +269,7 @@ export function personScreen({ node, panel, button, api, notify, isViewer, onBac
         } else for (const change of changes) succeeded(change)
       } else if (JSON.stringify([person.role, person.rights]) !== before) {
         undoing = null
+        wasPartly = false
         say('')
       }
       render()

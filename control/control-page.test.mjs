@@ -9914,6 +9914,45 @@ test('what earlier members could do on the TV shows as partly, and Undo brings i
   assert.equal(f.p.buttonByKey('person-undo').hidden, true)
 })
 
+test('the way back to partly stays while the TV switch is turned on and off', async () => {
+  const f = peoplePage()
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  const back = f.p.buttonByKey('person-undo')
+  const tap = async right => { f.right(right).fire('click'); await answered() }
+  await tap('tv')
+  assert.deepEqual([back.hidden, back.textContent], [false, 'Undo'])
+  await tap('tv')
+  assert.equal(f.state('tv'), 'false')
+  assert.deepEqual([back.hidden, back.textContent], [false, 'Back to “Partly”'])
+  await tap('tv')
+  assert.deepEqual([f.state('tv'), back.hidden], ['true', false])
+  await tap('games') // It says what was saved last, and that isn't about the TV.
+  assert.equal(back.hidden, true)
+  await tap('tv')
+  assert.deepEqual([f.state('tv'), back.hidden], ['false', false])
+  back.fire('click')
+  await answered()
+  assert.deepEqual([f.state('tv'), back.hidden], ['mixed', true])
+  assert.equal(f.said(), 'Saved. This is how it was before.')
+})
+
+test('the way back to partly is gone once somebody else changed what they can do', async () => {
+  const f = peoplePage()
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  f.right('tv').fire('click')
+  await answered()
+  f.set('tablet', { rights: [] })
+  await f.p.pass(3000)
+  await answered()
+  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+  f.right('tv').fire('click')
+  await answered()
+  assert.equal(f.state('tv'), 'true')
+  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+})
+
 test('a switch whose answer got lost says whether it was saved once the server answers again', async () => {
   for (const arrives of [true, false]) {
     let cut = true
@@ -10185,6 +10224,23 @@ test('turning on photo editing on an open Photos page keeps the photos and the p
   assert.equal(p.main.querySelector('article'), tile)
   assert.deepEqual([tabs(), hide()], [[], false])
   assert.equal(p.notice.textContent, 'An owner changed what you can do here. You can’t edit photos and albums any more.')
+})
+
+test('a line about what this device can do goes once the device is removed', async () => {
+  let me = { ...owner, state: 'active' }
+  const p = page('/devices', path => path === '/api/session' ? me : me.state === 'removed' ? { error: 'access-denied', access: null }
+    : path === '/api/photos' ? { shown: [] } : overview())
+  await answered()
+  me = { ...me, role: 'member', rights: [] }
+  p.setAccess('member')
+  await p.pass(3000)
+  await answered()
+  assert.match(p.notice.textContent, /^You’re a member now\./)
+  me = { state: 'removed' }
+  await p.pass(3000)
+  await answered()
+  assert.equal(p.main.querySelector('h1').textContent, 'Device removed')
+  assert.equal(p.notice.textContent, '')
 })
 
 test('somebody who stops being an owner loses the drafts of Devices but not of Albums', async () => {
