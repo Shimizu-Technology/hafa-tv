@@ -71,7 +71,7 @@
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
 //   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results.
 //   - Joined player view includes `setup: { game, packKind, needed }`, all three about the chosen game,
-//     and for the crown `little`, plus `packs` and `games` in the lobby and the results.
+//     and for the crown `little`, plus `games` in the lobby and the results.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
@@ -1098,7 +1098,6 @@ export function viewFor(state, viewer, now = state.lastNow) {
       away: player.away,
     }
     const chosen = chosenGame(state)
-    const choosing = isHost && state.status !== 'playing'
     const base = {
       viewer: 'player',
       status: state.status,
@@ -1109,12 +1108,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         packKind: packOf(state, chosen.id)?.kind ?? null,
         needed: chosen.min,
         ...(isHost ? { little: state.players.filter(p => p.little).map(p => p.id) } : {}),
-        ...(choosing
-          ? {
-              packs: { match: state.settings.options.match.pack, draw: state.settings.options.draw.pack },
-              games: gameList(state),
-            }
-          : {}),
+        ...(isHost && state.status !== 'playing' ? { games: gameList(state) } : {}),
       },
       ...(isHost ? { players: publicPlayers(state.players, state.hostId) } : {}),
     }
