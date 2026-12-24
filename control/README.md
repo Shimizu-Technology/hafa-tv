@@ -67,6 +67,31 @@ The server uses the configured converter for uploads and import. Set
 server still serves the existing photo library and reports that new photos
 cannot be prepared.
 
+### Deleted photos
+
+Deleting a photo moves it to **Recently deleted**. It leaves the TV's folder
+before the change is saved, and only owners can still see it. The server removes
+its files after 30 days: once a second while it runs, and at start for photos
+whose time ran out while it was off. **Delete now** and **Empty** remove them at
+once. Afterwards only the photo's checksum stays, so the import and the Immich
+review don't bring it back. Adding the same photo again by hand does.
+
+`control/photo-rights.mjs` says who may change photos and who may remove them
+for good.
+
+### Turned photos
+
+A turn never touches the photo as it was added. The server makes a second pair
+of files from it under a new name, so the TV loads the new picture. If those
+files are lost, the photo shows the way it was added.
+
+### Databases from before "Recently deleted"
+
+At the first start the server rebuilds the photo table in one transaction. It
+checks that every photo, state and album is still there and otherwise leaves
+the old table alone. An older version of the server can still use the new
+database, and doesn't show recently deleted photos.
+
 ## Immich photo review
 
 Set `HAFA_CONTROL_IMMICH` (`http://127.0.0.1:PORT`) and `HAFA_CONTROL_IMMICH_FROM`

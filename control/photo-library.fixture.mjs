@@ -1,6 +1,8 @@
 // A made-up photo library, as the control server left it before "Recently deleted" existed.
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { request } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -37,6 +39,44 @@ export function makeFolders() {
     chmodSync(folder, 0o750)
   }
   return folders
+}
+
+// What startControl needs to serve such a library over HTTPS on this computer only.
+export function configuration({ root, state, publishedDir, statusDir }) {
+  const tlsDirectory = join(root, 'tls')
+  const gid = statSync(publishedDir).gid
+  if (!existsSync(tlsDirectory)) {
+    mkdirSync(tlsDirectory, { mode: 0o750 })
+    const settings = join(root, 'openssl.cnf')
+    writeFileSync(settings, '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\n')
+    execFileSync('openssl', ['req', '-config', settings, '-new', '-newkey', 'rsa:2048', '-nodes', '-x509', '-days', '2',
+      '-out', join(root, 'cert.pem'), '-keyout', join(root, 'key.pem')], { stdio: 'ignore' })
+    const identity = join(tlsDirectory, 'identity.pem')
+    writeFileSync(identity, ['cert.pem', 'key.pem'].map(name => readFileSync(join(root, name), 'utf8')).join(''))
+    chmodSync(identity, 0o640)
+  }
+  return {
+    state, publishedDir, statusDir, sharedGid: gid, statusUid: process.geteuid(),
+    name: 'localhost', port: 0, interface: process.platform === 'darwin' ? 'lo0' : 'lo',
+    tlsDirectory, tlsUid: process.geteuid(), tlsGid: gid
+  }
+}
+
+export async function ask(control, someone, path, data) {
+  const raw = Buffer.isBuffer(data)
+  const body = data === undefined || raw ? data : JSON.stringify(data)
+  const origin = new URL(control.origin)
+  const reply = await new Promise((resolve, reject) => request({
+    host: '127.0.0.1', port: control.port, path, method: body === undefined ? 'GET' : 'POST', rejectUnauthorized: false, agent: false,
+    headers: {
+      Host: origin.host, Cookie: someone.cookie,
+      ...(body !== undefined && { Origin: origin.origin, 'Content-Type': raw ? 'application/octet-stream' : 'application/json', 'Content-Length': Buffer.byteLength(body) })
+    }
+  }, resolve).on('error', reject).end(body))
+  const parts = []
+  for await (const part of reply) parts.push(part)
+  const bytes = Buffer.concat(parts)
+  return { status: reply.statusCode, bytes, data: reply.headers['content-type'] === 'application/json' ? JSON.parse(bytes) : null }
 }
 
 const states = ['shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'hidden', 'waiting', 'skipped']

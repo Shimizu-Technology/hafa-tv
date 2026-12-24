@@ -20,6 +20,9 @@ const day = 24 * 60 * 60 * 1_000
 const retention = 90 * day
 export const DELETED_DAYS = 30
 const warmUpBatch = 10
+// How long one pass may copy photos to the TV's folder before it lets other requests through.
+const copyBudget = 400
+const copyAtLeast = 20
 const nextTurn = signal => yieldTurn(undefined, { signal })
 
 function waitStep(step, signal) {
@@ -95,6 +98,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   // A turned photo has files of its own under another name, so nothing keeps showing the old ones.
   const turnOf = db.prepare('SELECT quarters, file FROM photo_turns WHERE photo = ?')
   const turnedPhoto = db.prepare('SELECT photo FROM photo_turns WHERE file = ?')
+  const noteTurn = db.prepare('INSERT OR REPLACE INTO photo_turns (photo, quarters, file) VALUES (?, ?, ?)')
+  const forgetTurn = db.prepare('DELETE FROM photo_turns WHERE photo = ?')
   const review = db.prepare("SELECT id, state, version, added FROM photos WHERE state = ? ORDER BY added, id")
   const known = db.prepare('SELECT photo FROM digests WHERE hash = ?')
   const add = db.prepare('INSERT INTO photos VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
@@ -247,6 +252,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let leftOut = [] // Shown photos whose files couldn't be used last time.
   let renamed = false
   let changed = false
+  let copying = false // More photos are on their way to the TV's folder.
   const written = []
   const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null }
   const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
@@ -291,7 +297,11 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const all = tvPhotos.all()
       const usable = all.filter(({ id }) => available(id))
       let selected
+      const began = performance.now()
+      let copied = 0
+      let left
       for (;;) {
+        left = new Set()
         selected = tvSet(usable, today, maxPhotos).map(id => ({ id, file: fileOf(id) }))
         const unavailable = new Set()
         for (const { id, file } of selected) {
@@ -308,9 +318,15 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
               if (error.code !== 'ENOENT') throw error
             }
           }
+          if (!starting && !recovering && copied >= copyAtLeast && performance.now() - began > copyBudget) {
+            left.add(file)
+            continue
+          }
           const bytes = readPhotoFile(join(assets, name), privateFile)
-          if (preparedJpeg(bytes)) atomicPhotoFile(output, name, bytes, shared)
-          else unavailable.add(id)
+          if (preparedJpeg(bytes)) {
+            atomicPhotoFile(output, name, bytes, { ...shared, sync: false })
+            copied++
+          } else unavailable.add(id)
         }
         if (!unavailable.size) break
         for (let i = usable.length - 1; i >= 0; i--) {
@@ -319,10 +335,18 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }
       leftOut = all.filter(photo => !usable.includes(photo)).map(({ id }) => id)
       const files = selected.map(({ file }) => file)
+      // Until every copy is there, the TV goes on with what it had, or starts with what's ready.
+      copying = left.size > 0
+      let ready = files
+      if (copying) {
+        const had = new Set(manifest?.photos)
+        ready = files.filter(file => had.has(file) && !left.has(file))
+        if (!ready.length) ready = files.filter(file => !left.has(file))
+      }
       const settings = currentSettings(time)
       // A previous attempt may have renamed a JPEG or manifest before its directory sync failed.
-      if (recovering || starting) syncDirectory(output)
-      if (!sameSet(files, settings)) publish(files, settings)
+      if (copied || recovering || starting) syncDirectory(output)
+      if (!sameSet(ready, settings)) publish(ready, settings)
       else if (recovering || starting) syncDirectory(publishedDir)
       if (mutation) checkpoint(4)
       const names = new Set(files.map(fullName))
@@ -411,6 +435,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     return select.get(id)
   }
 
+  function requireTurnable(id, version) {
+    if (!Number.isSafeInteger(version) || version < 1) throw new ControlError(400, 'invalid-version')
+    const current = select.get(id)
+    if (!current) throw missing()
+    if (current.version !== version || current.state === 'deleted') throw new ControlError(409, 'photo-changed', { current })
+  }
+
   const anyPlayable = () => tvPhotos.all().some(({ id }) => available(id))
 
   function forEach(photos, done, from, act) {
@@ -452,7 +483,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     get renamed() { return renamed },
     get changed() { return changed },
     isSettingsPublished,
-    needsMaintenance: () => publishedDate !== date.format(now()) || manifest?.photos.some(file => !validFiles(file)) ||
+    needsMaintenance: () => copying || publishedDate !== date.format(now()) || manifest?.photos.some(file => !validFiles(file)) ||
       leftOut.some(available),
     beforeCommit() {
       if (!changed) return
@@ -531,7 +562,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)
-      return !!photo && canSee(identity, photo.state) && (identity.role === 'owner' || available(id))
+      return !!photo && canSee(identity, photo.state) && (mayEdit(identity) || available(id))
     },
     confirmPhotoResult(result) {
       const current = select.get(result.id)
@@ -558,7 +589,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     changePhotos(action, photos, actor, { allowEmpty } = {}) {
       const { from, to } = changes[action]
       const done = current => current && (to ? current.state === to : !from.includes(current.state))
-      const before = to !== 'shown' && allowEmpty !== true && anyPlayable()
+      const before = ['hidden', 'deleted'].includes(to) && allowEmpty !== true && anyPlayable()
       const result = forEach(photos, done, from, (current, time) => apply(current, action, actor, time))
       if (before && !anyPlayable()) throw new ControlError(409, 'nothing-to-show')
       return result
@@ -568,6 +599,30 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         removeForGood(id, actor, 'remove')
         return { id }
       })
+    },
+    planTurn(id, version, to) {
+      if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+      if (!['left', 'right'].includes(to)) throw new ControlError(400, 'invalid-turn')
+      requireTurnable(id, version)
+      const quarters = ((turnOf.get(id)?.quarters ?? 0) + (to === 'right' ? 1 : 3)) % 4
+      const original = readPhotoFile(join(assets, fullName(id)), privateFile)
+      if (!preparedJpeg(original)) throw missing()
+      return { quarters, original }
+    },
+    turnPhoto(id, version, { quarters, photo, thumbnail }, actor) {
+      requireTurnable(id, version)
+      const { state } = select.get(id)
+      if (quarters) {
+        const file = savePrepared(photo, thumbnail)
+        written.push(file)
+        noteTurn.run(id, quarters, file)
+        remember.run(digest(photo), id, 0, 0)
+      } else forgetTurn.run(id)
+      const time = now()
+      update.run(state, actor, time, id)
+      event.run(actor, 'turn', id, time)
+      changed = true
+      return select.get(id)
     },
     hasExpired: () => !!expired.get(now() - DELETED_DAYS * day),
     removeExpired() {

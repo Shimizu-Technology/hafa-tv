@@ -188,6 +188,9 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/turn': { method: 'POST', body: { version: 1, to: 'left' }, status: [403, 403, 403, 403, 403, 404] },
+    ...Object.fromEntries(['hide', 'restore', 'delete', 'undelete', 'remove'].map(action => ['/api/photos/many/' + action,
+      { method: 'POST', body: { photos: [{ id: syntheticPhotoId(0), version: 1 }] }, status: [403, 403, 403, 403, 403, 200] }])),
     '/api/albums': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
     '/api/albums/create': { method: 'POST', body: { name: 'Test album' }, status: [403, 403, 403, 403, 403, 200] },
     '/api/albums/:id/rename': { method: 'POST', body: { version: 1, name: 'Test album' }, status: [403, 403, 403, 403, 403, 404] },
@@ -511,6 +514,9 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ method: 'GET', prepare: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ method: 'GET', prepare: () => {} }, 'invalid-route'],
     [{ method: 'POST', prepare: () => {}, visible: () => true }, 'invalid-route'],
+    [{ method: 'GET', first: () => {}, visible: () => true }, 'invalid-route'],
+    [{ method: 'POST', first: () => {} }, 'invalid-route'],
+    [{ method: 'POST', first: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])
@@ -2818,6 +2824,27 @@ test('member uploads stay private and all repeat states return the same receipt'
   } finally { db.close() }
 })
 
+test('adding a recently deleted photo again brings that photo back, and a hidden one stays hidden', async t => {
+  const f = await uploadFixture(t)
+  const source = Buffer.from([42, 7])
+  const { photo } = (await send(f, f.owner, source)).data
+  assert.equal((await change(f, f.owner, photo, 'delete')).status, 200)
+  assert.deepEqual(published(f.configs).photos, [])
+
+  const back = (await send(f, f.owner, source)).data.photo
+  assert.deepEqual([back.id, back.state], [photo.id, 'shown'])
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+  assert.deepEqual((await listPhotos(f, f.owner)).deleted, [])
+
+  const hidden = (await change(f, f.owner, back, 'hide')).data
+  assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
+  const still = (await send(f, f.owner, source)).data.photo
+  assert.deepEqual([still.id, still.state], [photo.id, 'hidden'])
+  assert.deepEqual(published(f.configs).photos, [])
+  const list = await listPhotos(f, f.owner)
+  assert.deepEqual([list.shown.length, list.hidden.length, list.deleted.length], [0, 1, 0])
+})
+
 test('the upload pool admits one upload per device and three total; conversion serializes concurrent repeats', async t => {
   const staging = []
   const f = await uploadFixture(t, { block: true, settings: { uploadCheckpoint: stage => staging.push(stage) } })
@@ -3266,6 +3293,12 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos/:id/show',
     '/api/photos/:id/skip',
     '/api/photos/:id/thumb',
+    '/api/photos/:id/turn',
+    '/api/photos/many/delete',
+    '/api/photos/many/hide',
+    '/api/photos/many/remove',
+    '/api/photos/many/restore',
+    '/api/photos/many/undelete',
     '/api/photos/receipt/:id',
     '/api/photos/upload/:id',
     '/api/review',
@@ -3284,7 +3317,7 @@ test('photoState flag marks every photo, upload, album, choice and review route 
       assert.equal(route.photoState, true, path)
     }
   }
-  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 8192)
+  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 401_024)
   assert.equal(controlRoutes.get('/api/tv-choice').body.size, 4096)
   for (const overrides of [
     { photoState: false },
@@ -3458,10 +3491,10 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
     assert.equal((await f.post(path, body, owner.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
   }
 
-  // Body size limits: 8 KB on /api/albums/:id/photos, 4 KB on /api/tv-choice.
+  // Body size limits: enough for a whole library on /api/albums/:id/photos, 4 KB on /api/tv-choice.
   const ids200 = Array.from({ length: 200 }, (_, i) => syntheticPhotoId(500 + i))
   assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, { add: ids200, remove: [] }, owner.browser)).status, 200)
-  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, 'x'.repeat(8193), owner.browser)).status, 413)
+  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, 'x'.repeat(401_025), owner.browser)).status, 413)
   assert.equal((await f.post('/api/tv-choice', 'x'.repeat(4097), owner.browser)).status, 413)
 
   // Removing an album never deletes its photos.

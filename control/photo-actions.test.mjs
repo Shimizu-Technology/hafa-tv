@@ -1,0 +1,432 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { cpSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { test } from 'node:test'
+import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
+import { albumId, ask, configuration, makeFolders, oldLibrary, person, photoId, plainJpeg } from './photo-library.fixture.mjs'
+import { startControl } from './server.mjs'
+
+const day = 86_400_000
+
+async function library(t, { count = 6, stateOf = () => 'shown', settings, converterPath, ...options } = {}) {
+  const made = makeFolders()
+  const ana = person('Ana')
+  const ben = person('Ben')
+  const kiko = person('Kiko', 'member')
+  const photos = oldLibrary(made, { count, stateOf, people: [ana, ben, kiko], ...options })
+  let time = Date.now()
+  let control
+  const f = {
+    ...made, photos, ana, ben, kiko,
+    config: { ...configuration(made), ...(converterPath && { converterPath }) },
+    get control() { return control },
+    now: () => time,
+    advance(ms) { time += ms },
+    async start(more) {
+      control = await startControl(f.config, { now: () => time, ...settings, ...more })
+    },
+    async stop() { await control?.close() },
+    ask: (someone, path, data) => ask(control, someone, path, data),
+    many: (someone, action, photos, more) => ask(control, someone, '/api/photos/many/' + action,
+      { photos: photos.map(({ id, version }) => ({ id, version })), ...more }),
+    list: async (someone = ana) => (await ask(control, someone, '/api/photos')).data,
+    onTv: () => parseManifest(readFileSync(join(made.publishedDir, 'manifest.json'))).photos,
+    copies: () => readdirSync(join(made.publishedDir, 'photos')).map(name => name.slice(0, 32)).sort(),
+    files: () => readdirSync(join(made.state, 'photos')).sort()
+  }
+  t.after(async () => {
+    await f.stop()
+    rmSync(made.root, { recursive: true, force: true })
+  })
+  await f.start()
+  return f
+}
+const ids = photos => photos.map(photo => photo.id).sort()
+
+async function until(check, what) {
+  for (let i = 0; i < 600; i++) {
+    if (await check()) return
+    await delay(50)
+  }
+  assert.fail('never happened: ' + what)
+}
+
+test('a deleted photo leaves the TV, members and albums at once, and restoring puts it back exactly where it was', async t => {
+  const f = await library(t, { count: 12, stateOf: index => ['shown', 'hidden', 'waiting', 'skipped'][index % 4] })
+  const before = await f.list()
+  assert.deepEqual(before.deleted, [])
+  const chosen = [...before.shown.slice(0, 2), before.hidden[0], before.waiting[0], before.skipped[0]]
+  const albumsBefore = before.albums.map(({ name, photos }) => [name, photos])
+  const reply = await f.many(f.ana, 'delete', chosen)
+  assert.equal(reply.status, 200)
+  assert.deepEqual([reply.data.already, reply.data.failed], [[], []])
+  assert.deepEqual(reply.data.changed, chosen.map(({ id, version }) => ({ id, state: 'deleted', version: version + 1 })))
+
+  const during = await f.list()
+  const gone = new Set(ids(chosen))
+  for (const list of [during.shown, during.hidden, during.waiting, during.skipped]) assert.ok(list.every(({ id }) => !gone.has(id)))
+  assert.deepEqual(ids(during.deleted), [...gone].sort())
+  assert.ok(during.deleted.every(photo => photo.daysLeft === 30 && photo.albums === undefined))
+  assert.ok(f.onTv().every(id => !gone.has(id)))
+  assert.ok(f.copies().every(id => !gone.has(id)))
+  assert.notDeepEqual(during.albums.map(({ name, photos }) => [name, photos]), albumsBefore)
+  assert.deepEqual(Object.keys(await f.list(f.kiko)), ['shown'])
+  for (const id of gone) {
+    for (const kind of ['thumb', 'full']) {
+      assert.equal((await f.ask(f.kiko, `/api/photos/${id}/${kind}`)).status, 404, 'a member never gets the file')
+      assert.equal((await f.ask(f.ana, `/api/photos/${id}/${kind}`)).status, 200)
+    }
+  }
+
+  const back = await f.many(f.ben, 'undelete', reply.data.changed)
+  assert.deepEqual(back.data.failed, [])
+  const after = await f.list()
+  const plain = photos => photos.map(({ version, ...photo }) => photo)
+  for (const list of ['shown', 'hidden', 'waiting', 'skipped']) {
+    assert.deepEqual(plain(after[list]).map(({ sentAgain, ...photo }) => photo), plain(before[list]).map(({ sentAgain, ...photo }) => photo), list)
+  }
+  assert.deepEqual(after.albums.map(({ name, photos }) => [name, photos]), albumsBefore)
+  assert.deepEqual(after.deleted, [])
+  assert.deepEqual([...f.onTv()].sort(), ids(before.shown))
+})
+
+test('the files really go after 30 days, while running and when the server was off', async t => {
+  const f = await library(t)
+  const [first, second, ...rest] = (await f.list()).shown
+  assert.equal((await f.many(f.ana, 'delete', [first])).status, 200)
+  f.advance(10 * day)
+  assert.equal((await f.many(f.ana, 'delete', [second])).status, 200)
+  f.advance(20 * day - 60_000)
+  assert.deepEqual((await f.list()).deleted.map(photo => [photo.id, photo.daysLeft]), [[second.id, 11], [first.id, 1]])
+  assert.equal(f.files().length, 12)
+  f.advance(60_000)
+  await until(() => f.files().length === 10, 'the first photo expires while running')
+  assert.ok(f.files().every(name => !name.startsWith(first.id)))
+  assert.deepEqual((await f.list()).deleted.map(photo => photo.id), [second.id])
+
+  await f.stop()
+  f.advance(10 * day)
+  await f.start()
+  assert.deepEqual(f.files(), rest.flatMap(({ id }) => [id + '.jpg', id + '.thumb.jpg']).sort())
+  assert.deepEqual((await f.list()).deleted, [])
+  assert.deepEqual([...f.onTv()].sort(), ids(rest))
+  await f.stop()
+  const db = new DatabaseSync(join(f.state, 'control.sqlite'))
+  try {
+    // Only the fingerprints stay, so the photo isn't offered again.
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM photos').get().count, 4)
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM digests WHERE deleted = 1').get().count, 5)
+  } finally { db.close() }
+})
+
+test('a clock that was set back neither removes a deleted photo nor promises more than 30 days', async t => {
+  const f = await library(t)
+  const [photo] = (await f.list()).shown
+  await f.many(f.ana, 'delete', [photo])
+  f.advance(-400 * day)
+  assert.equal((await f.list()).deleted[0].daysLeft, 30)
+  await f.stop()
+  await f.start()
+  assert.equal((await f.list()).deleted.length, 1)
+  assert.equal(f.files().length, 12)
+})
+
+test('"Delete now" is for owners, only takes recently deleted photos, and leaves nothing behind', async t => {
+  const f = await library(t)
+  const [first, second, third] = (await f.list()).shown
+  const refused = await f.many(f.ana, 'remove', [first])
+  assert.deepEqual([refused.data.changed, refused.data.failed.map(({ id, state }) => [id, state])], [[], [[first.id, 'shown']]])
+  const { changed } = (await f.many(f.ana, 'delete', [first, second, third])).data
+  for (const action of ['hide', 'restore', 'delete', 'undelete', 'remove']) {
+    assert.equal((await f.many(f.kiko, action, changed)).status, 403, action)
+  }
+  // Someone restores one just before the other empties the list they were looking at.
+  const [restored] = (await f.many(f.ben, 'undelete', [changed[2]])).data.changed
+  const emptied = (await f.many(f.ana, 'remove', changed)).data
+  assert.deepEqual(ids(emptied.changed), ids([first, second]))
+  assert.deepEqual(emptied.failed, [restored])
+  assert.ok(f.files().every(name => !name.startsWith(first.id) && !name.startsWith(second.id)))
+  assert.equal(f.files().filter(name => name.startsWith(third.id)).length, 2)
+  assert.equal((await f.ask(f.ana, `/api/photos/${first.id}/full`)).status, 404)
+  assert.deepEqual((await f.many(f.ana, 'undelete', [changed[0]])).data.failed, [{ id: first.id }])
+  assert.deepEqual((await f.many(f.ana, 'remove', [changed[0]])).data.already, [{ id: first.id }])
+})
+
+test('two people at once: what is already done counts as done, what changed meanwhile is left alone and named', async t => {
+  const f = await library(t)
+  const { shown } = await f.list()
+  const [a, b, c] = shown
+  const [first, second] = await Promise.all([f.many(f.ana, 'hide', [a, b]), f.many(f.ben, 'hide', [a, b, c])])
+  const together = [first.data, second.data]
+  assert.equal(together.flatMap(reply => reply.changed).length, 3)
+  assert.equal(together.flatMap(reply => reply.already).length, 2)
+  assert.deepEqual(together.flatMap(reply => reply.failed), [])
+
+  const hidden = (await f.list()).hidden
+  const [shownAgain] = (await f.many(f.ben, 'restore', [hidden[0]])).data.changed
+  const late = (await f.many(f.ana, 'delete', hidden)).data
+  assert.equal(late.changed.length, 2)
+  assert.deepEqual(late.failed, [shownAgain])
+  assert.ok(f.onTv().includes(shownAgain.id))
+})
+
+test('the last photo on the TV asks first, and one on the TV right now goes at once', async t => {
+  const f = await library(t, { count: 2 })
+  const { shown } = await f.list()
+  const manifest = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
+  writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: manifest.setId, photos: [shown[0].id], updatedAt: f.now() }), { mode: 0o640 })
+  assert.equal((await f.list()).shown[0].onTV, true)
+  assert.equal((await f.many(f.ana, 'delete', [shown[0]])).status, 200)
+  assert.deepEqual([f.onTv(), f.copies()], [[shown[1].id], [shown[1].id]])
+  for (const action of ['hide', 'delete']) {
+    const reply = await f.many(f.ana, action, [shown[1]])
+    assert.deepEqual([reply.status, reply.data], [409, { error: 'nothing-to-show' }])
+    assert.deepEqual(f.onTv(), [shown[1].id])
+  }
+  assert.equal((await f.many(f.ana, 'hide', [shown[1]], { allowEmpty: true })).status, 200)
+  assert.deepEqual([f.onTv(), f.copies()], [[], []])
+})
+
+test('a list that makes no sense is refused whole', async t => {
+  const f = await library(t)
+  const [photo] = (await f.list()).shown
+  for (const photos of [undefined, [], {}, 'all', [null], [{ id: photo.id }], [{ id: 'x', version: 1 }], [{ id: photo.id, version: 0 }],
+    [photo, photo], Array.from({ length: 5001 }, (_, index) => ({ id: photoId(index), version: 1 }))]) {
+    const reply = await f.ask(f.ana, '/api/photos/many/delete', { photos })
+    assert.deepEqual([reply.status, reply.data], [400, { error: 'invalid-photo-list' }])
+  }
+  assert.equal((await f.list()).shown.length, 6)
+})
+
+test('1,000 photos in one request: hide, undo, delete, restore and albums, and the page can still talk meanwhile', { timeout: 300_000 }, async t => {
+  const f = await library(t, { count: 1000 })
+  const { shown } = await f.list()
+  assert.equal(shown.length, 1000)
+  const hidden = await f.many(f.ana, 'hide', shown, { allowEmpty: true })
+  assert.equal(hidden.data.changed.length, 1000)
+  assert.deepEqual([f.onTv(), f.copies()], [[], []])
+  const undone = await f.many(f.ana, 'restore', hidden.data.changed)
+  assert.equal(undone.data.changed.length, 1000)
+  assert.ok(f.onTv().length > 0, 'the TV starts with the photos that are ready')
+  assert.equal((await f.list()).shown.length, 1000)
+  // A photo hidden while the rest is still on its way never gets there.
+  const [first] = (await f.list()).shown
+  assert.equal((await f.many(f.ben, 'hide', [first])).data.changed.length, 1)
+  assert.ok(!f.onTv().includes(first.id))
+  await until(() => f.onTv().length === 999, 'every photo is back on the TV')
+  assert.deepEqual(f.copies(), [...f.onTv()].sort())
+
+  const current = (await f.list()).shown
+  const added = await f.ask(f.ana, `/api/albums/${albumId(1)}/photos`, { add: ids(current) })
+  assert.equal(added.data.albums.find(album => album.id === albumId(1)).photos, 1000)
+  const deleted = (await f.many(f.ana, 'delete', current, { allowEmpty: true })).data.changed
+  assert.equal((await f.list()).deleted.length, 999)
+  assert.equal((await f.many(f.ana, 'undelete', deleted)).data.changed.length, 999)
+  assert.equal((await f.list()).albums.find(album => album.id === albumId(1)).photos, 1000)
+})
+
+test('an album answer says which photos it changed, so an undo touches only those', async t => {
+  const f = await library(t)
+  const path = `/api/albums/${albumId(0)}/photos`
+  const { shown } = await f.list()
+  const without = shown.filter(photo => !photo.albums.includes(albumId(0)))
+  assert.ok(without.length && without.length < shown.length)
+  assert.deepEqual((await f.ask(f.ana, path, { add: ids(shown) })).data.changed, ids(without))
+  assert.deepEqual((await f.ask(f.ana, path, { remove: ids(without) })).data.changed, ids(without))
+  assert.deepEqual((await f.list()).shown.map(photo => photo.albums), shown.map(photo => photo.albums))
+})
+
+test('owners see who added a photo and which came from the photo library; members do not', async t => {
+  const f = await library(t)
+  const seen = new Map((await f.list()).shown.map(photo => [photo.id, photo]))
+  const names = { [f.ana.id]: 'Ana', [f.ben.id]: 'Ben', [f.kiko.id]: 'Kiko' }
+  for (const { id, actor, source } of f.photos) {
+    assert.equal(seen.get(id).addedBy, names[actor])
+    assert.equal(seen.get(id).fromLibrary, source === 'immich' ? true : undefined)
+  }
+  for (const photo of (await f.list(f.kiko)).shown) {
+    assert.deepEqual(Object.keys(photo).sort(), ['added', 'id', 'inRotation', 'onTV', 'state', 'version'])
+  }
+})
+
+test('turning a photo changes it on the TV too, always from the picture as it was added', async t => {
+  const asked = []
+  const turned = quarters => plainJpeg(5000 + quarters)
+  const settings = {
+    async convertPhoto(input) {
+      const bytes = Buffer.alloc(4096)
+      const { bytesRead } = await input.read(bytes, 0, bytes.length, 0)
+      const quarters = { 1: 0, 6: 1, 3: 2, 8: 3 }[bytes.readUInt16BE(2 + 28)]
+      asked.push([quarters, Buffer.concat([bytes.subarray(0, 2), bytes.subarray(2 + 36, bytesRead)])])
+      return { ok: true, photo: turned(quarters), thumbnail: turned(quarters) }
+    }
+  }
+  const f = await library(t, { settings })
+  const [photo] = (await f.list()).shown
+  const original = plainJpeg(f.photos.findIndex(({ id }) => id === photo.id))
+  const turn = (someone, version, to) => f.ask(someone, `/api/photos/${photo.id}/turn`, { version, to })
+  const picture = async () => (await f.ask(f.kiko, `/api/photos/${photo.id}/full`)).bytes
+  const onTv = () => f.onTv().map(file => readFileSync(join(f.publishedDir, 'photos', file + '.jpg')))
+  assert.equal((await turn(f.kiko, photo.version, 'right')).status, 403)
+  assert.equal((await turn(f.ana, photo.version, 'up')).status, 400)
+
+  const right = await turn(f.ana, photo.version, 'right')
+  assert.deepEqual([right.status, right.data], [200, { id: photo.id, state: 'shown', version: photo.version + 1 }])
+  assert.deepEqual(await picture(), turned(1))
+  assert.ok(onTv().some(bytes => bytes.equals(turned(1))))
+  assert.ok(!f.onTv().includes(photo.id), 'under a new name, so the TV loads it')
+  assert.equal((await f.list()).shown.find(({ id }) => id === photo.id).inRotation, true)
+  const stale = await turn(f.ben, photo.version, 'right')
+  assert.deepEqual([stale.status, stale.data.current], [409, right.data])
+  assert.equal((await turn(f.ben, right.data.version, 'right')).status, 200)
+  assert.deepEqual(asked, [[1, original], [2, original]])
+  assert.equal(f.files().length, 14, 'the first turn is gone')
+
+  // It stays turned after a restart, and while deleted nobody else can reach it.
+  await f.stop()
+  await f.start()
+  assert.deepEqual(await picture(), turned(2))
+  const file = f.files().map(name => name.slice(0, 32)).find(id => !f.photos.some(photo => photo.id === id))
+  const now = (await f.list()).shown.find(({ id }) => id === photo.id)
+  const [deleted] = (await f.many(f.ana, 'delete', [now])).data.changed
+  assert.ok(!f.copies().includes(file))
+  for (const id of [photo.id, file]) assert.equal((await f.ask(f.kiko, `/api/photos/${id}/full`)).status, 404)
+  assert.equal((await turn(f.ana, deleted.version, 'left')).status, 409)
+  const [back] = (await f.many(f.ana, 'undelete', [deleted])).data.changed
+  assert.deepEqual(await picture(), turned(2))
+
+  // Turned files that got lost: the photo shows as it was added, not as missing.
+  rmSync(join(f.state, 'photos', file + '.jpg'))
+  await until(() => f.onTv().includes(photo.id), 'the original plays')
+  assert.deepEqual(await picture(), original)
+  assert.equal((await turn(f.ana, back.version, 'left')).status, 200)
+  assert.deepEqual(await picture(), turned(1))
+  const last = await turn(f.ana, back.version + 1, 'left')
+  assert.equal(asked.length, 3, 'all the way back needs no new file')
+  assert.deepEqual(await picture(), original)
+  assert.equal(f.files().length, 12)
+  await f.many(f.ana, 'remove', (await f.many(f.ana, 'delete', [last.data])).data.changed)
+  assert.equal(f.files().length, 10)
+})
+
+test('a turn that fails leaves the photo and its files as they were', async t => {
+  const f = await library(t, { settings: { convertPhoto: () => ({ ok: false, reason: 'damaged' }) } })
+  const [photo] = (await f.list()).shown
+  assert.equal((await f.ask(f.ana, `/api/photos/${photo.id}/turn`, { version: photo.version, to: 'left' })).status, 422)
+  assert.deepEqual((await f.list()).shown[0].version, photo.version)
+  assert.equal(f.files().length, 12)
+})
+
+test('a power cut around a delete never leaves the photo on the TV, and never loses a file that is still wanted', async t => {
+  const f = await library(t)
+  const { shown } = await f.list()
+  await f.stop()
+  let armed = false
+  const cuts = []
+  const settings = {
+    photoCheckpoint(stage) {
+      if (!armed) return
+      const root = join(f.root, 'cut-' + cuts.length)
+      for (const folder of ['state', 'published']) cpSync(join(f.root, folder), join(root, folder), { recursive: true, filter: path => !path.endsWith('.sock') })
+      cuts.push({ stage, root })
+    }
+  }
+  await f.start(settings)
+  armed = true
+  const { changed } = (await f.many(f.ana, 'delete', shown.slice(0, 2))).data
+  const deletes = cuts.length
+  await f.many(f.ana, 'remove', changed)
+  armed = false
+  assert.ok(deletes >= 5 && cuts.length > deletes)
+  for (const [index, { stage, root }] of cuts.entries()) {
+    const config = { ...f.config, state: join(root, 'state'), publishedDir: join(root, 'published') }
+    const playing = parseManifest(readFileSync(join(config.publishedDir, 'manifest.json'))).photos
+    const control = await startControl(config)
+    try {
+      const list = (await ask(control, f.ana, '/api/photos')).data
+      const wanted = [...list.shown, ...list.deleted]
+      assert.ok(wanted.every(photo => !photo.fileMissing), `${index} ${stage}`)
+      if (index < deletes) assert.equal(wanted.length, 6)
+      // The TV plays on while the server is down, so a deleted photo was gone from there first.
+      assert.ok(list.deleted.every(({ id }) => !playing.includes(id)), `${index} ${stage}`)
+      assert.deepEqual([...parseManifest(readFileSync(join(config.publishedDir, 'manifest.json'))).photos].sort(), ids(list.shown))
+      assert.equal(readdirSync(join(config.state, 'photos')).length, wanted.length * 2)
+    } finally { await control.close() }
+  }
+})
+
+// Which colour each corner of a picture has, read from the pixels themselves.
+function corners(made, jpeg) {
+  const from = join(made.root, 'corners.jpg')
+  const to = join(made.root, 'corners.bmp')
+  writeFileSync(from, jpeg)
+  execFileSync('sips', ['-s', 'format', 'bmp', from, '--out', to], { stdio: 'ignore' })
+  const bmp = readFileSync(to)
+  const start = bmp.readUInt32LE(10)
+  const width = bmp.readInt32LE(18)
+  const height = bmp.readInt32LE(22)
+  const bytes = bmp.readUInt16LE(28) / 8
+  const row = Math.ceil(width * bytes / 4) * 4
+  const colour = (x, y) => {
+    const at = start + (height > 0 ? height - 1 - y : y) * row + x * bytes
+    const [blue, green, red] = bmp.subarray(at, at + 3).map(value => value > 128 ? 1 : 0)
+    return { '1,0,0': 'red', '0,1,0': 'green', '0,0,1': 'blue', '1,1,1': 'white' }[[red, green, blue]]
+  }
+  const tall = Math.abs(height)
+  return { size: [width, tall], corners: [[8, 8], [width - 9, 8], [8, tall - 9], [width - 9, tall - 9]].map(([x, y]) => colour(x, y)) }
+}
+
+test('the real converter turns a photo the way the button says, and back to exactly the first picture', {
+  skip: process.platform !== 'darwin' && !process.env.HAFATV_PHOTO_CONVERT
+}, async t => {
+  const converterPath = process.env.HAFATV_PHOTO_CONVERT ?? realpathSync('MacPairing/.build/debug/hafa-photo-convert')
+  // 128 across, 64 down: red and green on top, blue and white below.
+  const [width, height] = [128, 64]
+  const bmp = Buffer.alloc(54 + width * height * 3)
+  bmp.write('BM')
+  for (const [at, value] of [[2, bmp.length], [10, 54], [14, 40], [18, width], [22, height]]) bmp.writeUInt32LE(value, at)
+  bmp.writeUInt16LE(1, 26)
+  bmp.writeUInt16LE(24, 28)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [left, top] = [x < width / 2, y < height / 2]
+      const [red, green, blue] = top ? (left ? [255, 0, 0] : [0, 255, 0]) : (left ? [0, 0, 255] : [255, 255, 255])
+      bmp.set([blue, green, red], 54 + ((height - 1 - y) * width + x) * 3)
+    }
+  }
+  const f = await library(t, { count: 1, converterPath })
+  const source = join(f.root, 'source.bmp')
+  const picture = join(f.root, 'source.jpg')
+  writeFileSync(source, bmp)
+  execFileSync('sips', ['-s', 'format', 'jpeg', source, '--out', picture], { stdio: 'ignore' })
+  const sent = await f.ask(f.ana, '/api/photos/upload/' + 'ab'.repeat(16), readFileSync(picture))
+  assert.equal(sent.status, 200, JSON.stringify(sent.data))
+  const { id } = sent.data.photo
+  const now = async () => {
+    const list = await f.list()
+    const photo = list.shown.find(photo => photo.id === id)
+    const full = await f.ask(f.ana, `/api/photos/${id}/full`)
+    const thumb = await f.ask(f.ana, `/api/photos/${id}/thumb`)
+    assert.deepEqual([full.status, thumb.status], [200, 200])
+    assert.deepEqual(corners(f, thumb.bytes).corners, corners(f, full.bytes).corners)
+    return { photo, bytes: full.bytes, ...corners(f, full.bytes) }
+  }
+  const first = await now()
+  assert.deepEqual([first.size, first.corners], [[128, 64], ['red', 'green', 'blue', 'white']])
+  const turn = async (version, to) => assert.equal((await f.ask(f.ana, `/api/photos/${id}/turn`, { version, to })).status, 200)
+
+  await turn(first.photo.version, 'right')
+  const right = await now()
+  assert.deepEqual([right.size, right.corners], [[64, 128], ['blue', 'red', 'white', 'green']])
+  await turn(right.photo.version, 'right')
+  const over = await now()
+  assert.deepEqual([over.size, over.corners], [[128, 64], ['white', 'blue', 'green', 'red']])
+  await turn(over.photo.version, 'right')
+  const left = await now()
+  assert.deepEqual([left.size, left.corners], [[64, 128], ['green', 'white', 'red', 'blue']])
+  await turn(left.photo.version, 'right')
+  assert.ok((await now()).bytes.equals(first.bytes))
+})

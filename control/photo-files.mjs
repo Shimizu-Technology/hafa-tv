@@ -70,7 +70,8 @@ export function discardFile(path) {
   }
 }
 
-export function atomicPhotoFile(dir, name, bytes, { permissions, uid, gid }, renamed = () => {}) {
+// With `sync: false` the caller syncs the folder itself, once after many files.
+export function atomicPhotoFile(dir, name, bytes, { permissions, uid, gid, sync = true }, renamed = () => {}) {
   const temporary = join(dir, '.' + name + '.' + randomBytes(8).toString('hex') + '.tmp')
   const fd = openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
   try {
@@ -82,7 +83,7 @@ export function atomicPhotoFile(dir, name, bytes, { permissions, uid, gid }, ren
     } finally { closeSync(fd) }
     renameSync(temporary, join(dir, name))
     renamed()
-    syncDirectory(dir)
+    if (sync) syncDirectory(dir)
   } finally {
     discardFile(temporary)
   }
@@ -120,6 +121,13 @@ export function preparedJpeg(bytes) {
   return true
 }
 
+// The same picture with a note for the converter: turn it this many quarters to the right.
+export function withQuarterTurns(jpeg, quarters) {
+  const orientation = [1, 6, 3, 8][quarters]
+  const exif = Buffer.from('ffe10022' + '457869660000' + '4d4d002a00000008' + '0001' + '011200030000000100000000' + '00000000', 'hex')
+  exif.writeUInt16BE(orientation, 28)
+  return Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)])
+}
 
 export async function anonymousInput(dir) {
   const path = join(dir, 'input-' + randomBytes(16).toString('hex'))

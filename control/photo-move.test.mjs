@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { parseManifest } from '../published-manifest.mjs'
-import { makeFolders, oldLibrary, person } from './photo-library.fixture.mjs'
+import { configuration, makeFolders, oldLibrary, person } from './photo-library.fixture.mjs'
 import { movePhotos } from './photo-tables.mjs'
 import { startControl } from './server.mjs'
 
@@ -17,10 +17,7 @@ function folders(t) {
   return made
 }
 const databasePath = state => join(state, 'control.sqlite')
-const configuration = ({ state, publishedDir, statusDir }) => ({
-  state, publishedDir, statusDir, sharedGid: statSync(publishedDir).gid, statusUid: process.geteuid(),
-  private: true, name: 'localhost', port: 1
-})
+const privately = made => ({ ...configuration(made), private: true })
 
 function rows(path) {
   const db = path instanceof DatabaseSync ? path : new DatabaseSync(path)
@@ -56,7 +53,7 @@ test('an old library of 1,000 photos keeps every photo, state, album, fingerprin
   assert.ok(before.get('album_photos').length > 500)
 
   const moves = []
-  const start = () => startControl(configuration(made), { photoCheckpoint: stage => moves.push(stage) })
+  const start = () => startControl(privately(made), { photoCheckpoint: stage => moves.push(stage) })
   await (await start()).close()
   assert.deepEqual(moves.filter(stage => stages.includes(stage)), stages)
   const after = rows(path)
@@ -123,12 +120,12 @@ test('a move that fails leaves the old library untouched, and the next start fin
   const path = databasePath(made.state)
   const before = rows(path)
   for (const stage of stages) {
-    await assert.rejects(startControl(configuration(made), {
+    await assert.rejects(startControl(privately(made), {
       photoCheckpoint(reached) { if (reached === stage) throw Error('disk full') }
     }), /disk full/)
     assert.deepEqual(rows(path), before, stage)
   }
-  await (await startControl(configuration(made))).close()
+  await (await startControl(privately(made))).close()
   assertKept(before, rows(path))
 })
 

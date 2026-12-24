@@ -406,7 +406,8 @@ export async function startControl(config, {
     }
     Object.assign(store, {
       listPhotos, visiblePhoto: photos.visiblePhoto,
-      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
+      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, changePhotos: photos.changePhotos,
+      removePhotos: photos.removePhotos, turnPhoto: photos.turnPhoto, confirmPhotoResult: photos.confirmPhotoResult,
       uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
       listAlbums: () => { requirePublished(); return albums.list() },
       createAlbum: name => { requirePublished(); return albums.create(name) },
@@ -462,7 +463,11 @@ export async function startControl(config, {
       server = controlHTTP({
         tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
         store, transaction, now, report, beforeReply, sockets, routes, photoReady,
-        readUpload: uploads.read, reviewPicture: review.picture, tv
+        readUpload: uploads.read, reviewPicture: review.picture, tv,
+        async turnedPhoto(id, version, to, signal) {
+          const { quarters, original } = photos.planTurn(id, version, to)
+          return { quarters, ...(quarters && await uploads.turn(original, quarters, signal)) }
+        }
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')

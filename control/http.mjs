@@ -5,10 +5,11 @@ import { createServer } from 'node:https'
 import { METHODS } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
-import { PHOTO_ID } from '../published-manifest.mjs'
+import { MAX_PHOTOS, PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
+import { rolesThatMay } from './photo-rights.mjs'
 import { createTvClient } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
@@ -23,10 +24,10 @@ const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
 const choiceBody = { kind: 'json', size: 4096 }
-const albumPhotosBody = { kind: 'json', size: 8192 }
+const manyPhotosBody = { kind: 'json', size: 1024 + 80 * MAX_PHOTOS }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'first', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -65,9 +66,14 @@ const photoImage = thumbnail => ({
   type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess, photoState: true
 })
 const photoChange = action => ({
-  ...write(owner, ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
+  ...write(rolesThatMay('edit'), ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
   param: PHOTO_ID, photoState: true,
   visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
+})
+const manyPhotos = action => ({
+  ...write(rolesThatMay('edit'), ({ data, identity, store }) =>
+    store.changePhotos(action, data.photos, identity.id, { allowEmpty: data.allowEmpty })),
+  body: manyPhotosBody, photoState: true
 })
 const reviewAccess = ({ id, store }) => store.visibleReview(id)
 const reviewImage = size => ({
@@ -137,6 +143,21 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/photos/:id/turn': {
+    ...write(rolesThatMay('edit'), ({ id, data, identity, prepared, store }) =>
+      store.turnPhoto(id, data.version, prepared, identity.id)),
+    param: PHOTO_ID, photoState: true,
+    first: ({ id, data, turnedPhoto }, signal) => turnedPhoto(id, data.version, data.to, signal),
+    visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
+  },
+  '/api/photos/many/hide': { ...manyPhotos('hide'), allowWhileUpdating: true },
+  '/api/photos/many/restore': manyPhotos('restore'),
+  '/api/photos/many/delete': { ...manyPhotos('delete'), allowWhileUpdating: true },
+  '/api/photos/many/undelete': manyPhotos('undelete'),
+  '/api/photos/many/remove': {
+    ...write(rolesThatMay('removeForGood'), ({ data, identity, store }) => store.removePhotos(data.photos, identity.id)),
+    body: manyPhotosBody, photoState: true
+  },
   '/api/albums': { ...read(owner, ({ store }) => store.listAlbums()), photoState: true },
   '/api/albums/create': {
     ...write(owner, ({ data, store }) => store.createAlbum(data.name)),
@@ -159,7 +180,7 @@ export const controlRoutes = new Map(Object.entries({
       add: data.add, remove: data.remove, allowEmpty: data.allowEmpty, choiceVersion: data.choiceVersion
     })),
     param: ALBUM_ID,
-    body: albumPhotosBody,
+    body: manyPhotosBody,
     photoState: true
   },
   '/api/tv-choice': {
@@ -295,6 +316,7 @@ function validateRoutes(routes) {
         !validRouteType(route.type) ||
         ('visible' in route && typeof route.visible !== 'function') ||
         ('prepare' in route && (typeof route.prepare !== 'function' || route.method !== 'GET' || !route.visible || route.public === true)) ||
+        ('first' in route && (typeof route.first !== 'function' || route.method === 'GET' || !route.visible || route.public === true)) ||
         ('act' in route && (typeof route.act !== 'function' || route.public === true)) ||
         ('tvAction' in route && (route.tvAction !== true || route.method === 'GET' || route.public === true)) ||
         (route.public !== true && route.type !== json && !route.visible) ||
@@ -565,6 +587,7 @@ export function controlHTTP({
   tls, getOrigin, allowedPeer, store, transaction, now, report, beforeReply,
   routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
   reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
+  turnedPhoto = () => { throw new ControlError(503, 'converter-unavailable') },
   tv = createTvClient(),
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
 }) {
@@ -607,7 +630,7 @@ export function controlHTTP({
     return state
   }
 
-  function mutate(req, route, session, data, id, uploadSender) {
+  function mutate(req, route, session, data, id, uploadSender, prepared) {
     const options = route.allowPendingPublish
       ? { onPublishError: value => ({ ...value, result: { ...value.result, published: false } }) }
       : undefined
@@ -637,7 +660,7 @@ export function controlHTTP({
         limits.take(bucket)
         if (route.tvAction) limits.take(`tv:${identity.id}`)
       }
-      const context = { identity, session, data, store, id }
+      const context = { identity, session, data, store, id, ...(route.first && { prepared }) }
       checkVisibility(route, context)
       const result = runHandler(route.handler, context)
       if (identity.state === 'active' && store.identity(session.hash).state === 'active') store.touch(identity.id)
@@ -686,7 +709,12 @@ export function controlHTTP({
           // Taking a photo off the TV never waits for an earlier change to get there.
           if (!route.allowWhileUpdating) photoReady()
         }
-        const mutation = mutate(req, route, session, data, id, uploadSender)
+        if (route.first) {
+          checkVisibility(route, { identity: sender, session, store, data, id })
+          prepared = await budget.wait(route.first({ id, data, turnedPhoto }, budget.signal))
+          if (photoRoute && !route.allowWhileUpdating) photoReady()
+        }
+        const mutation = mutate(req, route, session, data, id, uploadSender, prepared)
         result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
         if (route.act) {
           const recheck = () => {
