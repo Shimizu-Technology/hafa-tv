@@ -117,19 +117,20 @@ function watchPage() {
 }
 
 // One screen: its own cookies, its own relay, its own size.
-export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false }) {
+export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false, theme = 'dark' }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: phone ? 2 : 1,
     hasTouch: phone,
     isMobile: phone,
+    colorScheme: theme,
     ignoreHTTPSErrors: true,
     proxy: { server: relay.url },
   })
   context.setDefaultTimeout(20_000)
   await context.addInitScript(watchPage)
   const screen = {
-    name, relay, context, width, height, phone, webkit, page: null, errors: [], answers: {}, steeredAt: 0,
+    name, relay, context, width, height, phone, webkit, theme, page: null, errors: [], answers: {}, steeredAt: 0,
     async open(address = url) {
       const page = await context.newPage()
       page.on('pageerror', error => screen.errors.push(String(error.message ?? error)))

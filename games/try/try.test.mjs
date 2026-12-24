@@ -15,6 +15,7 @@ import { makePerson, stepOf } from './bots.mjs'
 import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { thumbOnPad } from './party.mjs'
+import { reshape } from './photos.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
 import { TROUBLES } from './trouble.mjs'
@@ -405,4 +406,13 @@ test('joining branches stops at a collision and names both, and a decided one mu
     for (const key of Object.keys(names)) if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key]
     rmSync(cwd, { recursive: true, force: true })
   }
+})
+
+test('made-up photos come in all shapes, with the drawing whole', () => {
+  const square = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><g/></svg>'
+  const boxes = [0, 1, 2, 3].map(n => /viewBox="([^"]+)"/.exec(reshape(square, n))[1].split(' ').map(Number))
+  assert.deepEqual(boxes.map(([, , w, h]) => Math.sign(w - h)), [1, -1, 0, 1])
+  for (const [x, y, w, h] of boxes) assert.ok(x <= 0 && y <= 0 && x + w >= 256 && y + h >= 256)
+  const wide = '<svg viewBox="0 0 320 200"></svg>'
+  assert.equal(reshape(wide, 0), wide)
 })

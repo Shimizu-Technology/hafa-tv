@@ -17,6 +17,19 @@ async function samplesOf(folder) {
   return existsSync(data) ? JSON.parse(readFileSync(data, 'utf8')) : null
 }
 
+// Photos come in all shapes: wide, tall, square and very wide. The drawings are square, so some get a wider or a
+// taller sheet around them.
+const SHAPES = [[4, 3], [3, 4], [1, 1], [21, 9]]
+export function reshape(svg, n) {
+  const [w, h] = SHAPES[n % SHAPES.length]
+  const box = /viewBox="0 0 (\d+) (\d+)"/.exec(svg)
+  if (!box || box[1] !== box[2]) return svg
+  const side = Number(box[1])
+  const [wide, tall] = w > h ? [Math.round(side * w / h), side] : [side, Math.round(side * h / w)]
+  const [x, y] = [-(wide - side) / 2, -(tall - side) / 2]
+  return svg.replace(/<svg[^>]*>/, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${wide} ${tall}" width="${wide * 4}" height="${tall * 4}"><rect x="${x}" y="${y}" width="${wide}" height="${tall}" fill="#9fc3cf"/>`)
+}
+
 export async function withPhotos(dirs) {
   let root = null
   for (const dir of dirs.filter(existsSync)) {
@@ -29,6 +42,10 @@ export async function withPhotos(dirs) {
       const to = join(root, name)
       mkdirSync(to)
       cpSync(from, to, { recursive: true, filter: path => !path.endsWith('.test.mjs') })
+      photos.forEach(({ id }, n) => {
+        const drawing = ['scenes', 'cards'].map(folder => join(to, folder, `${id}.svg`)).find(existsSync)
+        if (drawing) writeFileSync(drawing, reshape(readFileSync(drawing, 'utf8'), n))
+      })
       writeFileSync(join(to, 'game.json'), JSON.stringify({ ...game, needs: game.needs.filter(need => need !== 'photos') }))
       const real = JSON.stringify(pathToFileURL(join(from, 'rules.mjs')).href)
       writeFileSync(join(to, 'rules.mjs'), `import { start as begin } from ${real}\nexport * from ${real}\n` +

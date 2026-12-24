@@ -10,6 +10,8 @@ You get `out/film.mp4` (the TV beside the phones), `out/pictures/` (each kind of
 
 No secret may be in anything a page was sent. The files every page gets (scripts, styles, drawings) are looked at once, by themselves: they fail when they have a whole phrase like "coconut crab", a coded secret or all the answers. A single ordinary word like "map" in a script proves nothing, so it's only listed, as `wordsInFiles` in `numbers.json`. Look at that list yourself.
 
+Every other phone is in light mode and the rest in dark, so a picture of all screens shows both.
+
 What the room says around a game (the list of games, who is playing) gives away neither a field nor a single word. One word of a longer secret isn't a failure either, because the question may have it too: those are listed as `piecesSent`.
 
 A game that needs family photos gets its own drawn sample pictures instead, from `sample-photos.test.mjs` or `data/sample.json` in its folder.

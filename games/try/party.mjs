@@ -100,6 +100,7 @@ export async function openParty(options, closers, say = () => {}) {
     relay.set({ delayMs: options.slow, jitterMs: options.slow / 2, dropEveryMs: options.drops * 1_000 })
     const phone = await openScreen(webkit ? browsers.webkit : browsers.chromium, {
       name, relay, url: `${server.phoneUrl}#${code}`, width, height, webkit,
+      theme: i % 2 === 0 ? 'light' : 'dark', // Every film has both, side by side.
     })
     closers.push(() => phone.context.close())
     phone.person = makePerson(options.types[i] ?? CAST[i], random)
@@ -493,6 +494,7 @@ export async function openParty(options, closers, say = () => {}) {
         ...(screen.person ? { id: screen.id, type: screen.person.typeName } : {}),
         size: `${screen.width}x${screen.height}`,
         browser: screen.webkit ? 'WebKit' : 'Chromium',
+        ...(screen.phone ? { theme: screen.theme } : {}),
         bytesSent: screen.relay.chunks.reduce((sum, { bytes }) => sum + bytes.length, 0),
         answers: screen.answers,
         ...(screen.phone ? { fingerToChangeMs: spread(logs[i]?.taps ?? []) } : {}),
