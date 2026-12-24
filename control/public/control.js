@@ -1,4 +1,5 @@
 import { albumsScreen } from './albums.js'
+import { reviewScreen } from './review.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
 
@@ -670,6 +671,7 @@ function openAddToAlbum(view, photo, opener) {
       closeModal(content)
       notify('Albums updated.')
       await refreshPhotos(view, 'change')
+      void view.reviewPanel?.refresh('change')
     }
 
     function askEmptyStep(stepIndex, current, stale = false) {
@@ -762,7 +764,10 @@ function openAddToAlbum(view, photo, opener) {
 
 function photos() {
   const heading = node('h1', 'Photos')
-  const refreshButton = button('Refresh', () => void refreshPhotos(view, 'manual'))
+  const refreshButton = button('Refresh', () => {
+    void refreshPhotos(view, 'manual')
+    if (view.reviewPanel) void view.reviewPanel.refresh(view.filter === 'immich' || view.filter === 'skipped' ? 'manual' : 'background')
+  })
   const loading = node('p', 'Loading photos…')
   loading.role = 'status'
   const recovery = node('div', '', 'photo-recovery stack')
@@ -778,12 +783,13 @@ function photos() {
   const filter = readDraft(key + 'filter')
   const view = {
     heading, refreshButton, loading, recovery, feedback, tabs, grid, count, collection, full, key,
-    filter: viewer.role === 'owner' && ['unassigned', 'hidden', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
+    filter: viewer.role === 'owner' && ['unassigned', 'hidden', 'immich', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
     position: Number(readDraft(key + 'scroll')) || 0, sequence: 0, epoch: 0,
     tiles: new Map(), changes: new Map(), pending: new Map(), albumPending: new Set(),
     trackedUploads: new Map(),
     review: { id: null, ready: false, timer: null, image: null },
-    waitingShown: null, ownWaitingAction: null
+    waitingShown: null, ownWaitingAction: null,
+    reviewPanel: null
   }
   view.uploads = uploadPanel({
     node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
@@ -813,13 +819,33 @@ function photos() {
       else photoMessage(view, 'This photo is no longer available.')
     }
   })
+  if (viewer.role === 'owner') {
+    view.reviewPanel = reviewScreen({
+      node, box, panel, button, api, notify, viewer,
+      showingAlbums: () => showingAlbumsText(view.data),
+      addToAlbum: (itemPhoto, opener) => openAddToAlbum(view, itemPhoto, opener),
+      openTab: tabName => filterPhotos(view, tabName),
+      onWaitingCount: () => {
+        if (view === photosView && view.data) renderPhotos(view)
+      },
+      onPhotoMutated: () => {
+        if (view === photosView) void refreshPhotos(view, 'change')
+      },
+      onAccessLost: () => reloadPhotoAccess()
+    })
+    collection.append(view.reviewPanel.skippedWrapper)
+  }
   photosView = view
   collection.hidden = full.hidden = true
-  const header = node('div', '', 'heading')
+  const header = node('div', '', 'heading photo-header')
   const actions = node('div', '', 'actions')
   actions.append(refreshButton, view.uploads.add)
   header.append(heading, actions)
-  main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
+  if (view.reviewPanel) {
+    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
+  } else {
+    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
+  }
   enterScreen(heading)
   void refreshPhotos(view)
   poll = setInterval(() => {
@@ -1081,6 +1107,7 @@ function confirmPhotoDelete(view, photo, opener) {
   discardDialogDraft = undefined
   dialog.replaceChildren(content)
   dialog.showModal()
+  notifyDialogChange()
   cancel.focus()
 }
 
@@ -1287,6 +1314,7 @@ function renderPhotos(view, navigate = false) {
     const tabs = [['shown', 'Shown']]
     if (Array.isArray(view.data.albums)) tabs.push(['unassigned', 'Not in an album'])
     tabs.push(['hidden', 'Hidden'])
+    if (view.reviewPanel) tabs.push(['immich', 'From Immich'])
     if (waiting && skipped) tabs.push(['waiting', 'Waiting'], ['skipped', 'Skipped'])
     for (const [key, label] of tabs) {
       const tab = button(label, () => filterPhotos(view, key))
@@ -1295,15 +1323,34 @@ function renderPhotos(view, navigate = false) {
       view.tabs.append(tab)
     }
   }
+  const immichCount = view.reviewPanel?.waitingCount() ?? null
+  let activeTab = null
   for (const tab of view.tabs.children) {
     if (tab.dataset.filter === 'waiting') tab.textContent = 'Waiting (' + waiting.length + ')'
-    tab.setAttribute('aria-pressed', String(tab.dataset.filter === view.filter))
+    if (tab.dataset.filter === 'immich') {
+      tab.textContent = immichCount !== null && immichCount > 0 ? 'From Immich (' + immichCount + ')' : 'From Immich'
+    }
+    const active = tab.dataset.filter === view.filter
+    tab.setAttribute('aria-pressed', String(active))
+    if (active) activeTab = tab
+  }
+  if (activeTab && !view.tabs.hidden && view.lastScrolledFilter !== view.filter) {
+    view.lastScrolledFilter = view.filter
+    activeTab.scrollIntoView?.({ inline: 'center', block: 'nearest' })
   }
   view.uploads.show(!photo)
 
+  const inImmich = !photo && view.filter === 'immich' && Boolean(view.reviewPanel)
   const returning = !view.full.hidden && !photo
-  view.collection.hidden = !!photo
+  view.collection.hidden = !!photo || inImmich
   view.full.hidden = !photo
+  view.reviewPanel?.setMode(inImmich ? 'immich' : (!photo && view.filter === 'skipped' ? 'skipped' : 'hidden'))
+  if (inImmich) {
+    view.full.replaceChildren()
+    view.fullAlbums = null
+    delete view.full.dataset.photo
+    return
+  }
   if (photo) {
     const number = view.tiles.get(photo.id)?.number ?? view.data[photo.state].indexOf(photo) + 1
     const description = describePhoto(photo, number)
@@ -1464,7 +1511,8 @@ function renderPhotos(view, navigate = false) {
     }
     renderPhotoActions(view, controls, item, description, false)
   }
-  if (!view.tiles.size && !view.empty) {
+  const hideEmptyForImmichSkipped = view.filter === 'skipped' && Boolean(view.reviewPanel?.hasSkippedItems())
+  if (!view.tiles.size && !view.empty && !hideEmptyForImmichSkipped) {
     const text = {
       hidden: 'No hidden photos.', shown: 'No photos are shown yet.',
       unassigned: 'Every shown photo is in an album.',
@@ -1472,7 +1520,7 @@ function renderPhotos(view, navigate = false) {
     }[view.filter]
     view.empty = panel(node('p', text))
     view.grid.append(view.empty)
-  } else if (view.tiles.size && view.empty) {
+  } else if ((view.tiles.size || hideEmptyForImmichSkipped) && view.empty) {
     view.empty.remove()
     view.empty = null
   }
@@ -1486,7 +1534,10 @@ function renderPhotos(view, navigate = false) {
 
 function reloadPhotoAccess() {
   main.replaceChildren(node('p', 'Checking access…'))
-  if (dialog.open) dialog.close()
+  if (dialog.open) {
+    dialog.close()
+    notifyDialogChange()
+  }
   return load()
 }
 
@@ -1500,13 +1551,22 @@ async function refreshPhotos(view, mode = 'background') {
     if (!current()) return
     if (!data.hidden && viewer.role === 'owner') {
       viewer.role = 'member'
+      if (view.reviewPanel) {
+        view.reviewPanel.stop()
+        view.reviewPanel.wrapper.remove()
+        view.reviewPanel.skippedWrapper.remove()
+        view.reviewPanel = null
+      }
       view.uploads.render()
       renderNav()
       clearOwnerDrafts()
       view.filter = 'shown'
       saveDraft(view.key + 'filter', null)
       view.tabs.replaceChildren()
-      if (dialog.open) dialog.close()
+      if (dialog.open) {
+        dialog.close()
+        notifyDialogChange()
+      }
       view.epoch++
       view.changes.clear()
       photoMessage(view, '')
@@ -1525,6 +1585,7 @@ async function refreshPhotos(view, mode = 'background') {
     view.loading.hidden = true
     renderPhotos(view)
     syncTrackedUploads(view)
+    view.reviewPanel?.render()
     return data
   } catch (error) {
     if (!current()) return
@@ -1696,6 +1757,7 @@ function showDialog(opener, title, description, label, action, { field, explicit
   discardDialogDraft = discard
   dialog.replaceChildren(form)
   dialog.showModal()
+  notifyDialogChange()
   if (explicit) focusHeading(heading)
   else if (field) field.input.focus()
   else back.focus()
@@ -1739,6 +1801,10 @@ function focusNearestControl(root, key, fallback) {
   return false
 }
 
+function notifyDialogChange() {
+  photosView?.reviewPanel?.onDialogChange?.()
+}
+
 function setDialogBusy(busy, content) {
   if (!content || dialog.firstChild === content) dialogBusy = busy
 }
@@ -1749,7 +1815,10 @@ function openModal(opener, content, { focus, discard } = {}) {
   dialogBusy = false
   discardDialogDraft = discard
   dialog.replaceChildren(content)
-  if (!dialog.open) dialog.showModal()
+  if (!dialog.open) {
+    dialog.showModal()
+    notifyDialogChange()
+  }
   focus?.()
 }
 
@@ -1760,6 +1829,7 @@ function closeModal(content) {
 function closeDialog() {
   dialogBusy = false
   dialog.close()
+  notifyDialogChange()
   if (dialogOpener?.isConnected && !dialogOpener.disabled && isVisible(dialogOpener)) {
     dialogOpener.focus({ preventScroll: true })
     return
@@ -1801,6 +1871,7 @@ dialog.addEventListener('cancel', event => {
   event.preventDefault()
   dismissDialog()
 })
+dialog.addEventListener('close', notifyDialogChange)
 
 function editName(opener, device, approval) {
   const draft = ownerDraft((approval ? 'confirm:' : 'rename:') + device.id)
@@ -1963,11 +2034,15 @@ async function load(message) {
   clearTimeout(poll)
   clearReviewReady(photosView)
   photosView?.uploads.stop()
+  photosView?.reviewPanel?.stop()
   tvView?.stop()
   albumsView?.stop()
   devicesView = photosView = tvView = albumsView = null
   nav.hidden = true
-  if (dialog.open) dialog.close()
+  if (dialog.open) {
+    dialog.close()
+    notifyDialogChange()
+  }
   main.setAttribute('aria-busy', 'true')
   try {
     const session = await api('/api/session')
@@ -2001,7 +2076,10 @@ async function load(message) {
               albumsView = null
               renderNav()
               clearOwnerDrafts(role === 'owner' ? viewer.id : null)
-              if (dialog.open) dialog.close()
+              if (dialog.open) {
+                dialog.close()
+                notifyDialogChange()
+              }
               if (role !== 'owner') showAlbumsMemberOnly()
             },
             onAccessLost: () => load()
@@ -2048,6 +2126,7 @@ window.addEventListener('hashchange', () => {
   }
 })
 window.addEventListener('visibilitychange', () => {
+  photosView?.reviewPanel?.onVisibilityChange()
   if (photosView && document.visibilityState === 'visible') {
     void refreshPhotos(photosView)
     void photosView.uploads.resume()
@@ -2060,7 +2139,10 @@ window.addEventListener('visibilitychange', () => {
   }
 })
 window.addEventListener('online', () => {
-  if (photosView) void photosView.uploads.resume()
+  if (photosView) {
+    void photosView.uploads.resume()
+    photosView.reviewPanel?.onOnline()
+  }
   if (tvView) void tvView.refresh()
   if (albumsView) void albumsView.refresh()
 })
@@ -2069,6 +2151,7 @@ window.addEventListener('pagehide', () => {
     savePhotoPosition(photosView)
     clearReviewReady(photosView)
     photosView.uploads.stop()
+    photosView.reviewPanel?.stop()
     main.replaceChildren()
   }
   if (tvView) {
@@ -2084,7 +2167,10 @@ window.addEventListener('pagehide', () => {
   devicesView = photosView = tvView = albumsView = null
   main.hidden = true
   nav.hidden = true
-  if (dialog.open) dialog.close()
+  if (dialog.open) {
+    dialog.close()
+    notifyDialogChange()
+  }
 })
 window.addEventListener('pageshow', event => {
   main.hidden = false
