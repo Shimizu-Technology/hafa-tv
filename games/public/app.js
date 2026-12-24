@@ -205,11 +205,12 @@
     }
 
     const packs = (view && view.packs) || []
+    const serverPackForChosen = setup.packs && typeof setup.packs === 'object' ? setup.packs[chosen] : null
     let options = []
     if (Array.isArray(setup.options)) {
       options = setup.options.filter(row => row && Array.isArray(row.values) && row.values.length > 1).slice(0, 3)
     } else {
-      options = buildV1PhoneOptions(chosen, packs, localPackId)
+      options = buildV1PhoneOptions(chosen, packs, localPackId || serverPackForChosen)
     }
 
     let chosenGame = games.find(g => g.id === chosen) || games[0] || {
@@ -2016,10 +2017,8 @@
 
     const payload = { type: 'start-game', game: targetGame.id, stage: capturedStage }
     if (OLDER_GAMES.includes(targetGame.id)) {
-      const packs = view.packs || []
-      const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
-      const chosenPack = packOverride || (targetGame.id === 'match' && state.localPackId) || (kidsPack && kidsPack.id)
-      if (chosenPack) payload.packId = chosenPack
+      const explicitPack = packOverride || (targetGame.id === 'match' ? state.localPackId : null)
+      if (explicitPack) payload.packId = explicitPack
     }
 
     const res = await sendDo(payload)

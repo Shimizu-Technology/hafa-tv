@@ -13,6 +13,7 @@ import {
   startMatchGame,
   submitMatchAnswer,
 } from './match.mjs'
+import { packRow, timeRow } from './settings.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 
 const packOf = state => state.packs.get(state.game.packId)
@@ -26,9 +27,19 @@ export const matchGame = Object.freeze({
   title: 'Picture Match-Up',
   group: 'little',
   min: MATCH_MIN_PLAYERS,
+  options: packs => [
+    packRow(packs, 'Pictures'),
+    {
+      key: 'length',
+      label: 'Questions',
+      value: 'normal',
+      values: [{ value: 'short', label: '5' }, { value: 'normal', label: '8' }, { value: 'long', label: '12' }],
+    },
+    timeRow,
+  ],
 
-  start(state, options, now, random, events) {
-    const game = startMatchGame(state.packs.get(options.pack), state.players, now, random, options)
+  start(state, { pack, length, time }, now, random, events) {
+    const game = startMatchGame(state.packs.get(pack), state.players, now, random, { matchLength: length, time })
     return newStage(state, game.stage, events, { game })
   },
   deadline: matchNextDeadline,

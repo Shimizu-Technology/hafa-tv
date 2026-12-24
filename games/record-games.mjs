@@ -34,16 +34,26 @@ function makePack(id, kind) {
 const PACKS = [makePack('pics', 'kids'), makePack('words', 'words')]
 
 function setUp(room, plan, now) {
-  const length = plan.kind === 'match' ? 'matchLength' : 'drawLength'
-  const settings = { game: plan.kind, pack: plan.pack, [length]: plan.length, time: plan.time }
-  for (const [key, value] of Object.entries(settings)) {
-    const result = room.dispatch({ type: 'set-up', key, value }, now)
-    if (!result.ok) throw new Error(`set-up refused: ${result.code}`)
+  const { kind: game, pack, length, time } = plan
+  const commands = [
+    { type: 'choose', game },
+    ...Object.entries({ pack, length, time }).map(([key, value]) => ({ type: 'set-up', game, key, value })),
+  ]
+  for (const command of commands) {
+    const result = room.dispatch(command, now)
+    if (!result.ok) throw new Error(`${command.type} refused: ${result.code}`)
   }
 }
 
+// As the control socket answered when the games were recorded: without the room's id, and naming the
+// drawer on the answer screen too.
 function controlRoom(room) {
-  return buildControlState({ settings: room.getState().settings, packs: PACKS, room }).room
+  const { games, settings, packs, players, game } = room.getState()
+  const { room: answer } = buildControlState({ games, settings, packs, room })
+  if (!answer) return answer
+  const { id, ...rest } = answer
+  const drawerId = game?.kind === 'draw' ? game.turn.drawerId : null
+  return { ...rest, turnPlayerId: players.some(player => player.id === drawerId) ? drawerId : null }
 }
 
 // The settings part of a view is left out: it isn't part of either game.
