@@ -7,7 +7,8 @@
 //   await page.shot(path)                             a picture
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -31,10 +32,17 @@ export async function openBrowser(t) {
     '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] })
   const gone = new Promise(resolve => child.once('exit', resolve))
+  let quit = () => child.kill('SIGKILL')
+  // Killed, Chrome leaves helpers that go on writing in the profile for a moment. So it is asked to quit.
+  // This must never throw: node skips every later `after` then, and a server left open keeps the test
+  // file running for ever.
   t.after(async () => {
-    child.kill('SIGKILL')
+    quit()
+    const late = setTimeout(() => child.kill('SIGKILL'), 5_000)
     await gone
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    clearTimeout(late)
+    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      .catch(error => t.diagnostic(`left behind: ${error.message}`))
   })
   const address = await new Promise((resolve, reject) => {
     let text = ''
@@ -62,6 +70,11 @@ export async function openBrowser(t) {
     waiting.set(++last, { resolve, reject })
     socket.send(JSON.stringify({ id: last, method, params, sessionId }))
   })
+
+  quit = () => {
+    if (socket.readyState === WebSocket.OPEN) send('Browser.close').catch(() => {})
+    else child.kill('SIGKILL')
+  }
 
   async function page({ width, height, url, mobile = false }) {
     const { browserContextId } = await send('Target.createBrowserContext')
