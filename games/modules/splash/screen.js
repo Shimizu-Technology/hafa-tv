@@ -231,9 +231,9 @@
   var BAR_HIGH = 56
   var still = root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-  var ctx, view, g, floor, paints, sprites, spritesKey, avatars, pictures, tokens
+  var ctx, view, g, floor, paints, sprites, names, spritesKey, avatars, pictures, tokens
   var stage, cover, bar, clockEl, shoutEl, shares, shown, barKey
-  var clock, startedAt, effects, coverKind, timers, demo
+  var clock, startedAt, secondAt, second, effects, hops, coverKind, timers, demo
 
   function mount(to, tools) {
     ctx = tools
@@ -280,7 +280,9 @@
     clearFloor()
     clock = null
     startedAt = 0
+    secondAt = 0
     effects = []
+    hops = [] // When each crab last bumped into someone or took something.
     shares = []
     shown = []
     barKey = null
@@ -318,13 +320,15 @@
       if (player) avatars[player.id] = player.avatar
       var avatar = avatarOf(i)
       if (avatar && !pictures[avatar]) loadFace(avatar)
-      key.push(view.crabs[i].slot + avatar + (faceOf(avatar) ? 1 : 0))
+      key.push(view.crabs[i].slot + avatar + (faceOf(avatar) ? 1 : 0) + nameOf(i))
     }
     if (key.join() === spritesKey) return
     spritesKey = key.join()
     sprites = []
+    names = []
     for (i = 0; i < view.crabs.length; i++) {
       sprites.push([spriteOf(i, 1, SPRITE), spriteOf(i, -1, SPRITE)])
+      names.push(wordsOf(shorten(nameOf(i)), 24, 220, 40))
     }
     barKey = null
   }
@@ -521,22 +525,27 @@
   // Every bucket fills at the same speed, so the one with the most floor is the last to stop.
   function showBuckets() {
     var i
-    var fresh = openCover('buckets')
-    var most = Math.max.apply(null, view.shares.concat(1))
-    if (fresh) {
+    var here = []
+    var most = 0
+    for (i = 0; i < view.crabs.length; i++) {
+      if (!nameOf(i)) continue // They left, so there's nobody to fill a bucket for.
+      here.push(i)
+      most = Math.max(most, view.shares[i])
+    }
+    if (openCover('buckets')) {
       var row = ctx.el('div', 'splash-buckets')
-      for (i = 0; i < view.crabs.length; i++) row.appendChild(bucket(i, most))
+      for (i = 0; i < here.length; i++) row.appendChild(bucket(here[i], Math.max(1, most)))
       cover.appendChild(row)
     }
     if (view.step !== 'count') return
     var all = cover.querySelectorAll('.splash-bucket')
-    for (i = 0; i < all.length; i++) {
-      var first = view.shares[i] === most && most > 0
-      all[i].className = first ? 'splash-bucket is-first' : 'splash-bucket'
-      var points = view.points[view.crabs[i].id]
-      all[i].querySelector('.splash-points').textContent = points === undefined ? '' : '+' + points
+    for (var n = 0; n < all.length; n++) {
+      i = Number(all[n].getAttribute('data-crab'))
       var player = playerOf(i)
-      if (player && view.round > 1) all[i].querySelector('.splash-total').textContent = player.score + ' in all'
+      all[n].className = view.shares[i] === most && most > 0 ? 'splash-bucket is-first' : 'splash-bucket'
+      if (!player) continue
+      all[n].querySelector('.splash-points').textContent = '+' + view.points[player.id]
+      if (view.round > 1) all[n].querySelector('.splash-total').textContent = player.score + ' in all'
     }
     ctx.sound('win')
   }
@@ -544,6 +553,7 @@
   function bucket(i, most) {
     var share = view.shares[i]
     var box = ctx.el('div', 'splash-bucket')
+    box.setAttribute('data-crab', i)
     var number = ctx.el('div', 'splash-share', view.step === 'count' || still ? share + '%' : '0%')
     var pail = ctx.el('div', 'splash-pail')
     var paint = newCanvas(160, 460)
@@ -609,12 +619,13 @@
     var events = numbers[5]
     for (i = 0; i < events.length; i += 2) {
       var at = events[i + 1] * CRAB_FIELDS
+      hops[events[i + 1]] = performance.now()
       effects.push({ kind: events[i], slot: view.crabs[events[i + 1]].slot, x: numbers[1][at], y: numbers[1][at + 1], at: performance.now() })
       ctx.sound(['bump', 'good', 'good', 'splat'][events[i]])
     }
   }
 
-  // The big words in the middle: 3, 2, 1, and the last seconds.
+  // The big words in the middle.
   function tellTime(next) {
     if (clock && clock[0] === next[0] && clock[1] === next[1]) return
     var before = clock
@@ -634,12 +645,39 @@
       shout('Paint!', 'is-word is-short')
       ctx.sound('go')
     } else if (seconds === RUSH_SECONDS && before) {
-      shout('Last 10 seconds!', 'is-word is-short')
+      shout('Last 10 seconds!', 'is-word is-short is-high')
       ctx.sound('gold')
     } else if (seconds <= 5) {
-      shout(String(seconds), 'is-last')
+      shout('')
+      secondAt = performance.now()
+      second = wordsOf(String(seconds), 380, 400, 400)
       ctx.sound('tick')
     } else if (rush) ctx.sound('tick')
+  }
+
+  // The last five are on the floor, under the crabs, so they hide nobody.
+  function drawSecond(now) {
+    if (clock[0] !== 1 || clock[1] > 5) return
+    var size = (still ? 1 : 1 + 0.25 * Math.pow(1 - Math.min(1, (now - secondAt) / 300), 3)) * second.width
+    g.globalAlpha = 0.6
+    g.drawImage(second, 480 - size / 2, 270 - size / 2, size, size)
+    g.globalAlpha = 1
+  }
+
+  // White words with a dark edge, on a canvas of their own: a TV is slow at writing.
+  function wordsOf(text, high, width, height) {
+    var canvas = newCanvas(width, height)
+    var c = canvas.getContext('2d')
+    c.font = '900 ' + high + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
+    c.textAlign = 'center'
+    c.textBaseline = 'middle'
+    c.lineJoin = 'round'
+    c.lineWidth = high < 50 ? 7 : 14
+    c.strokeStyle = INK
+    c.strokeText(text, width / 2, height / 2)
+    c.fillStyle = '#ffffff'
+    c.fillText(text, width / 2, height / 2)
+    return canvas
   }
 
   function shout(text, kind) {
@@ -654,14 +692,15 @@
     var now = performance.now()
     tellTime(from[0])
     g.drawImage(floor.canvas, 0, 0)
+    drawSecond(now)
     drawEffects(now)
     drawTokens(to[3], now)
     var order = []
     var i
     for (i = 0; i < view.crabs.length; i++) order.push(i)
     order.sort(function (a, b) { return to[1][a * CRAB_FIELDS + 1] - to[1][b * CRAB_FIELDS + 1] })
-    var names = clock[0] === 0 || now - startedAt < NAMES_MS
-    for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now, names)
+    var named = clock[0] === 0 || now - startedAt < NAMES_MS
+    for (i = 0; i < order.length; i++) drawPlayer(order[i], from[1], to[1], mix, now, named)
     if (clock[0] === 1 && clock[1] <= RUSH_SECONDS) {
       g.strokeStyle = 'rgba(255,209,59,' + (still ? 0.9 : 0.6 + 0.4 * Math.sin(now / 1000 * Math.PI * 4)).toFixed(2) + ')'
       g.lineWidth = 16
@@ -670,7 +709,7 @@
     drawBar()
   }
 
-  function drawPlayer(i, from, to, mix, now, names) {
+  function drawPlayer(i, from, to, mix, now, named) {
     var at = i * CRAB_FIELDS
     var x = from[at] + (to[at] - from[at]) * mix
     var y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
@@ -687,12 +726,17 @@
     if (state & 4) g.globalAlpha = 0.4
     var sprite = sprites[i][moving && !still && Math.floor(now / (state & 2 ? 60 : 110)) % 2 ? 1 : 0]
     var hop = waiting && to[at + 2] >= 0 && !still ? Math.abs(Math.sin(now / 90)) * 7 : 0
-    g.drawImage(sprite, x - SPRITE / 2, y - SPRITE / 2 - hop)
+    // Wide and low for a moment, like jelly.
+    var since = hops[i] ? (now - hops[i]) / 350 : 1
+    var squash = since < 1 && !still ? Math.sin(since * Math.PI * 3) * (1 - since) * 0.28 : 0
+    var wide = SPRITE * (1 + squash)
+    var high = SPRITE * (1 - squash)
+    g.drawImage(sprite, x - wide / 2, y + SPRITE / 2 - high - hop, wide, high)
     g.globalAlpha = 1
     if (state & 1) g.drawImage(tokens[0], x + 18, y - 58, 34, 34)
     if (state & 2) g.drawImage(tokens[1], x - 52, y - 58, 34, 34)
     if (to[at + 2] >= 0 && clock[0] < 2) drawArrow(x, y, to[at + 2] * Math.PI / 18)
-    if (names && !(state & 4)) drawName(nameOf(i), x, y > 470 ? y - 66 : y + 62)
+    if (named && !(state & 4)) g.drawImage(names[i], x - 110, y > 470 ? y - 86 : y + 42)
   }
 
   // Which way this crab's thumb points, so everybody finds their own before it starts.
@@ -714,19 +758,8 @@
     g.restore()
   }
 
-  function drawName(name, x, y) {
-    if (name.length > 12) name = name.slice(0, 11) + '…'
-    g.font = '800 24px "Helvetica Neue", Helvetica, Arial, sans-serif'
-    g.textAlign = 'center'
-    g.textBaseline = 'middle'
-    var half = g.measureText(name).width / 2 + 6
-    x = Math.max(half, Math.min(960 - half, x))
-    g.lineJoin = 'round'
-    g.lineWidth = 7
-    g.strokeStyle = INK
-    g.strokeText(name, x, y)
-    g.fillStyle = '#ffffff'
-    g.fillText(name, x, y)
+  function shorten(name) {
+    return name.length > 12 ? name.slice(0, 11) + '…' : name
   }
 
   function drawTokens(list, now) {

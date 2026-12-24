@@ -121,7 +121,7 @@ test('a crab is never still, speeds up with the thumb, and turns round at the ed
   place(a, 930, 100)
   round.run(60)
   assert.ok(a.x < 930 && a.faceX < 0)
-  round.run(120, () => go(1, 1))
+  round.run(120, id => (id === 'a' ? go(1, 1) : null))
   assert.deepEqual([a.x, a.y].map(Math.round), [938, 518], 'a thumb holds it in the corner')
   assert.equal(cellAt(round.world, 959, 539), 1, 'and the corner can be painted')
 })

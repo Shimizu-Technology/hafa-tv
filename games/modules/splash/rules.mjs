@@ -120,17 +120,18 @@ export const tv = state => ({
   pill: pill(state),
 })
 
-export function phone(state, { player }) {
+export function phone(state, { seats, player }) {
   const me = state.crabs.findIndex(({ id }) => id === player.id)
   if (me === -1) return null
   const counted = state.step === 'count'
+  const most = Math.max(...state.shares.filter((_, i) => state.crabs[i].id === null || seats.some(({ id }) => id === state.crabs[i].id)))
   return {
     step: state.step,
     slot: state.crabs[me].slot,
     double: isDouble(state),
     share: counted ? state.shares[me] : null,
     points: counted ? pointsOf(state)[player.id] : null,
-    first: counted && state.shares[me] > 0 && state.shares[me] === Math.max(...state.shares),
+    first: counted && state.shares[me] > 0 && state.shares[me] === most,
     best: counted && state.alone && state.rounds > 1 ? state.best : null,
     pill: pill(state),
   }
@@ -157,7 +158,7 @@ const SHARES_EVERY = 10
 // Pixels a step. A crab is never still, so paint also comes from someone who hasn't found their thumb yet.
 const SPEEDS = { gentle: { walk: 1.6, run: 4.2 }, normal: { walk: 2, run: 5.8 } }
 const QUICK = 1.45
-const RUSH = 1.2
+const RUSH = 1.35
 const TURNING = 0.35
 const EDGE = 22
 const BODY = 25
@@ -312,8 +313,8 @@ function dropTokens(world, random) {
   const { crabs, tokens } = world
   if (world.step < world.nextToken || playLeft(world) < STEPS) return
   const rush = inRush(world)
-  world.nextToken = world.step + Math.round(tokenEvery(crabs.length) * (rush ? 0.6 : 1))
-  if (tokens.length >= tokensAtOnce(crabs.length) + (rush ? 1 : 0)) return
+  world.nextToken = world.step + Math.round(tokenEvery(crabs.length) * (rush ? 0.4 : 1))
+  if (tokens.length >= tokensAtOnce(crabs.length) + (rush ? 2 : 0)) return
   const chance = random()
   const kind = chance < (rush ? 0.6 : 0.34) ? KINDS.splat : chance < (rush ? 0.8 : 0.7) ? KINDS.wide : KINDS.quick
   // A few free places. Most of the time the one that's far from the leader and near whoever has the least.

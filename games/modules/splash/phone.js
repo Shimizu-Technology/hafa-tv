@@ -74,7 +74,7 @@ function follow(pad, trail) {
     loop ??= requestAnimationFrame(paint)
   }
   const onMove = ev => {
-    if (!pad.classList.contains('is-held')) return
+    if (!held() || view.step === 'fill' || view.step === 'count') return
     drops.push({ x: ev.clientX - box.left, y: ev.clientY - box.top, at: performance.now(), size: DROP })
     if (drops.length > 80) drops.shift()
     loop ??= requestAnimationFrame(paint)
