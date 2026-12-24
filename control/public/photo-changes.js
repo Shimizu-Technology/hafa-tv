@@ -109,6 +109,7 @@ export function photoChanges({
   function runFrom(content, { control, label = control, busyLabel, cancel, others = [], error }, step) {
     if (busy) return
     const before = label.textContent
+    const way = cancel.textContent
     void run(control, error, async () => {
       label.textContent = busyLabel
       cancel.textContent = 'Close'
@@ -119,8 +120,9 @@ export function photoChanges({
         if (isCurrent()) await onAccessLost()
       } finally {
         label.textContent = before
-        cancel.textContent = 'Cancel'
+        cancel.textContent = way
         for (const other of others) other.disabled = other.dataset.full !== undefined
+        repaintAlbums?.()
       }
     })
   }
@@ -341,6 +343,7 @@ export function photoChanges({
       onClick: () => void tryAlbum(album, changed, !removing, null, { undoing: true })
     } : null)
     await reload()
+    if (undoing) repaintAlbums?.()
   }
 
   async function tryAlbum(album, photos, removing, opener, options) {
@@ -361,36 +364,54 @@ export function photoChanges({
     }
   }
 
-  function pickAlbum(photos, removing, opener) {
+  // With `stay` it's a list of ticks for one photo: it stays open, for a photo that goes into more than one.
+  let repaintAlbums = null
+  function pickAlbum(photos, removing, opener, { stay = false } = {}) {
     if (busy || !photos.length) return
     const one = photos.length === 1 // For one photo it also shows where it is, and takes it out again.
     const heading = node('h2', one ? 'Albums for this photo' : removing ? 'Remove ' + photosText(photos.length) + ' from…' : 'Add ' + photosText(photos.length) + ' to…')
     heading.id = 'dialog-title'
     const error = status()
     const list = node('div', '', 'album-tick-list')
-    const cancel = button('Cancel', () => closeModal(content))
+    const cancel = button(stay ? 'Done' : 'Cancel', () => closeModal(content))
     const controls = []
-    const act = (control, label, step, leaving = removing) => runFrom(content, {
-      control, label, busyLabel: leaving ? 'Removing…' : 'Adding…', cancel, others: controls.filter(other => other !== control), error
-    }, step)
-    for (const album of now().albums) {
-      const inside = photos.filter(photo => photo.albums?.includes(album.id)).length
-      if (removing && !inside) continue
-      const meta = node('span', '', 'album-tick-meta')
-      const leaves = one ? inside === 1 : removing
-      const control = button('', () => act(control, meta, close => albumStep(album, photos, leaves, opener, { close }), leaves), 'album-tick')
-      control.dataset.control = 'pick-album:' + album.id
-      const full = !leaves && inside === photos.length
-      if (full) control.dataset.full = ''
-      control.disabled = full
-      if (one) control.setAttribute('aria-pressed', String(leaves))
-      meta.textContent = one ? (leaves ? 'In this album' : '') : removing ? photosText(inside) : full ? 'Already there' : inside ? inside + ' already there' : ''
-      control.append(node('span', album.name, 'album-tick-name'), meta)
-      controls.push(control)
-      list.append(control)
+    const closing = close => stay ? undefined : close
+    let tapped = null
+    const act = (control, label, step, leaving = removing) => {
+      tapped = control.dataset.control
+      runFrom(content, {
+        control, label, busyLabel: leaving ? 'Removing…' : 'Adding…', cancel, others: controls.filter(other => other !== control), error
+      }, step)
     }
+    function fill() {
+      const active = document.activeElement
+      const key = active === document.body ? tapped : active?.dataset?.control
+      photos = photos.map(photo => find(photo.id) ?? photo)
+      controls.length = 0
+      list.replaceChildren()
+      for (const album of now().albums) {
+        const inside = photos.filter(photo => photo.albums?.includes(album.id)).length
+        if (removing && !inside) continue
+        const meta = node('span', '', 'album-tick-meta')
+        const leaves = one ? inside === 1 : removing
+        const control = button('', () => act(control, meta, close => albumStep(album, photos, leaves, opener, { close: closing(close) }), leaves), 'album-tick')
+        control.dataset.control = 'pick-album:' + album.id
+        const full = !leaves && inside === photos.length
+        if (full) control.dataset.full = ''
+        control.disabled = full
+        if (one) control.setAttribute('aria-pressed', String(leaves))
+        meta.textContent = one ? (leaves ? 'In this album' : '') : removing ? photosText(inside) : full ? 'Already there' : inside ? inside + ' already there' : ''
+        control.append(node('span', album.name, 'album-tick-name'), meta)
+        controls.push(control)
+        list.append(control)
+        if (key === control.dataset.control) control.focus({ preventScroll: true })
+      }
+      list.hidden = !list.childElementCount
+    }
+    fill()
+    let add = null
     const parts = [heading]
-    if (list.childElementCount) parts.push(list)
+    if (stay || !list.hidden) parts.push(list)
     if (!removing) {
       const name = node('input')
       name.maxLength = 40
@@ -400,7 +421,7 @@ export function photoChanges({
       // Somebody who tries again after a lost answer gets the same album, not "already exists".
       let made = null
       let asked = null
-      const add = button('Create and add', () => create())
+      add = button('Create and add', () => create())
       const create = () => {
         if (!name.value.trim()) return name.focus()
         act(add, add, async close => {
@@ -414,7 +435,11 @@ export function photoChanges({
               if (!isCurrent()) return
               made = reply.albums.find(({ id }) => id === reply.created)
             }
-            await albumStep(made, photos, false, opener, { close })
+            await albumStep(made, photos, false, opener, { close: closing(close) })
+            if (stay) {
+              name.value = ''
+              asked = null
+            }
           } catch (failure) {
             if (failure.message === 'not-found') asked = null // Somebody removed it. The next try makes a new one.
             throw failure
@@ -434,6 +459,11 @@ export function photoChanges({
     const actions = node('div', '', 'actions')
     actions.append(cancel)
     const content = box(...parts, error, actions)
+    repaintAlbums = stay ? () => {
+      if (!content.isConnected) return
+      fill()
+      controls.push(add)
+    } : null
     openModal(opener, content, { focus: () => cancel.focus() })
   }
 
@@ -463,6 +493,7 @@ export function photoChanges({
   function menu(photo, opener, ...more) {
     const heading = node('h2', photoState(photo))
     heading.id = 'dialog-title'
+    heading.tabIndex = -1
     const info = node('div', '', 'photo-menu-info')
     info.append(heading, node('p', photoOrigin(photo) + '.', 'details'))
     const top = node('div', '', 'photo-menu-top')
@@ -502,7 +533,7 @@ export function photoChanges({
     else if (state === 'deleted' && mayRemoveForGood()) item('remove', 'delete', 'Delete for good', (current, tapped) => start('remove', [current], opener, tapped), 'danger')
     const content = node('div', '', 'photo-menu')
     content.append(top, list, ...more)
-    openModal(opener, content, { focus: () => list.firstChild?.focus({ preventScroll: true }) })
+    openModal(opener, content, { focus: () => heading.focus({ preventScroll: true }) })
   }
 
   return { start, pickAlbum, menu, turn: (photo, to) => void turn(photo, to), leavesNothingPlaying, isBusy: () => busy }

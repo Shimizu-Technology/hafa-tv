@@ -1706,28 +1706,28 @@ test('receipt checks distinguish confirmed missing from unreachable before and a
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
 
   // Receipt check that cannot reach the server keeps the lost-connection message.
-  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(screen.button('Check receipt', uploadRows(screen)[0]))
+  assert.ok(screen.button('Check if it arrived', uploadRows(screen)[0]))
   assert.ok(screen.button('Try again', uploadRows(screen)[0]))
 
   // Receipt check that confirms it was not received says so while the file is held.
   failChecks = false
-  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
   assert.ok(screen.button('Try again', uploadRows(screen)[0]))
-  assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check receipt'), false)
+  assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check if it arrived'), false)
 
   // Send the second photo, lose connection, and fail its receipt check so one row is missing and one is unknown.
   sendingList(screen)
-  screen.button('Continue uploads').fire('click')
+  screen.button('Continue sending').fire('click')
   await setImmediate()
   screen.uploads[1].fail('error')
   await setImmediate()
   failChecks = true
-  screen.button('Check receipt', uploadRows(screen)[1]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[1]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
 
@@ -1747,12 +1747,12 @@ test('receipt checks distinguish confirmed missing from unreachable before and a
   assert.match(uploadRows(reloaded.screen)[0].textContent, /This photo didn’t arrive\. Choose it again\./)
   assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[0]))
   assert.match(uploadRows(reloaded.screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]))
+  assert.ok(reloaded.screen.button('Check if it arrived', uploadRows(reloaded.screen)[1]))
   assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[1]))
 
-  // Once the server is reachable after reload, Check receipt updates row 1 to confirmed-missing wording.
+  // Once the server is reachable after reload, Check if it arrived updates row 1 to confirmed-missing wording.
   failChecks = false
-  reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]).fire('click')
+  reloaded.screen.button('Check if it arrived', uploadRows(reloaded.screen)[1]).fire('click')
   await setImmediate()
   assert.match(uploadRows(reloaded.screen)[1].textContent, /This photo didn’t arrive\. Choose it again\./)
 })
@@ -1924,7 +1924,7 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   assert.equal(saved.length, 1)
   assert.match(uploadRows(screen)[0].textContent, /Added/)
 
-  // Case 2: Stall -> Check receipt says missing -> first upload then arrives -> Retry still saves only one photo.
+  // Case 2: Stall -> Check if it arrived says missing -> first upload then arrives -> Retry still saves only one photo.
   pickFiles(screen, [synthFile('late-arrival.jpg', 2000)])
   await setImmediate()
   assert.equal(screen.uploads.length, 2)
@@ -1935,7 +1935,7 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   await setImmediate()
   assert.equal(screen.uploads[1].aborted, true)
 
-  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
 
@@ -2123,7 +2123,7 @@ test('one unreachable receipt check stops the rest', async () => {
   assert.equal(uploadRows(screen).filter(row => /Connection lost/.test(row.textContent)).length, 3)
 })
 
-test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue uploads', async () => {
+test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue sending', async () => {
   const f = gallery([])
   const { screen } = f
   await setImmediate()
@@ -2170,15 +2170,15 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
     await setImmediate()
     assert.equal(screen.uploads.at(-1).path, photo2Path)
   }
-  // One more 429 exhausts the 2-minute window and pauses behind Continue uploads.
+  // One more 429 exhausts the 2-minute window and pauses behind Continue sending.
   screen.uploads.at(-1).respond(429, { error: 'uploads-busy' })
   await setImmediate()
   sendingList(screen)
-  const continueBtn = screen.button('Continue uploads')
+  const continueBtn = screen.button('Continue sending')
   assert.equal(continueBtn.hidden, false)
-  assert.match(uploadRows(screen)[2].textContent, /Next in line/)
+  assert.match(uploadRows(screen)[2].textContent, /Not sent yet/)
 
-  // One tap on Continue uploads resumes Photo 2 and then sends Photo 3 automatically.
+  // One tap on Continue sending resumes Photo 2 and then sends Photo 3 automatically.
   continueBtn.fire('click')
   await setImmediate()
   assert.equal(screen.uploads.at(-1).path, photo2Path)
@@ -2240,7 +2240,7 @@ test('adding photos during a paused batch keeps unsent photos and adds the new o
   screen.uploads[1].fail('error')
   await setImmediate()
   sendingList(screen)
-  assert.equal(screen.button('Continue uploads').hidden, false)
+  assert.equal(screen.button('Try all again').hidden, false)
 
   pickFiles(screen, [synthFile('d.jpg'), synthFile('e.jpg')])
   await setImmediate()
@@ -3521,14 +3521,25 @@ test('Photos says what the TV plays, filters by album, shows a photo’s albums,
   inSheet(screen, 'pick-album:' + a1).fire('click')
   await setImmediate()
   assert.deepEqual(screen.calls.findLast(c => c.path === '/api/albums/' + a1 + '/photos').data.add, [pUnassigned.id])
-  assert.equal(screen.dialog.open, false)
+  await settled()
+  assert.equal(screen.dialog.open, true, 'the sheet stays for a photo that goes into more than one album')
   assert.equal(screen.location.hash, '#photo=' + pUnassigned.id, 'the photo stays open')
-  screen.buttonByKey('album:' + pUnassigned.id).fire('click')
   assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'true')
   assert.match(inSheet(screen, 'pick-album:' + a1).textContent, /In this album/)
   inSheet(screen, 'pick-album:' + a1).fire('click')
   await setImmediate()
   assert.deepEqual(screen.calls.findLast(c => c.path === '/api/albums/' + a1 + '/photos').data.remove, [pUnassigned.id])
+  await settled()
+  assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'false')
+  assert.equal(screen.button('Create and add', screen.dialog).disabled, false)
+  // Undo in the toast changes what the sheet says too.
+  screen.button('Undo', screen.notice).fire('click')
+  await settled()
+  assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'true')
+  inSheet(screen, 'pick-album:' + a1).fire('click')
+  await settled()
+  screen.button('Done', screen.dialog).fire('click')
+  assert.equal(screen.dialog.open, false)
   closePhoto(screen)
 
   // Bringing back a photo that no chosen album has says so, with the way to change that.
@@ -5211,7 +5222,7 @@ test('rework 1 (#6): lost reply reconciles saved state across rename, TV choice,
   assert.equal(offlinePick.screen.buttonByKey('pick-save').disabled, true)
   assert.match(offlinePick.screen.main.textContent, /Tap photos to include/)
 
-  // 5. Add to album dialog lost reply where server DID commit -> the sheet says so, and trying again closes it.
+  // 5. Add to album dialog lost reply where server DID commit -> the sheet says so, and trying again finds it done.
   let loseAdd = true
   const af = albumsHarness({
     path: '/photos',
@@ -5237,7 +5248,8 @@ test('rework 1 (#6): lost reply reconciles saved state across rename, TV choice,
   await settled()
   inSheet(af.screen, 'pick-album:' + a1).fire('click')
   await settled()
-  assert.equal(af.screen.dialog.open, false)
+  assert.doesNotMatch(af.screen.dialog.textContent, /This may not have gone through/)
+  assert.equal(inSheet(af.screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'true')
   assert.equal(af.getPhotos().find(p => p.id === p2.id).albums.length, 1)
 })
 
@@ -14023,23 +14035,27 @@ test('after a cut connection one tap sends everything again, and a list somebody
   screen.uploads[0].fail('error')
   await setImmediate()
   assert.equal(screen.uploads.length, 1, 'the rest waits')
-  assert.equal(sendingStrip(screen).textContent, '4 photos need a look')
+  assert.equal(sendingStrip(screen).textContent, 'Sending stopped · 4 to go')
+  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'ready', 'ready', 'ready'])
+  assert.match(uploadRows(screen)[1].textContent, /Not sent yet/)
   sendingList(screen)
-  screen.button('Continue uploads').fire('click')
-  await setImmediate()
+  screen.button('Try all again').fire('click')
+  await settled()
+  assert.notEqual(screen.uploads[1].path, screen.uploads[0].path, 'one photo that keeps failing never holds up the rest')
   screen.uploads[1].fail('error')
-  await setImmediate()
+  await settled()
+  assert.equal(screen.uploads.length, 2, 'still cut: nothing else is tried')
   arrived.add(screen.uploads[0].path.split('/').at(-1)) // The first one was there after all.
   screen.button('Try all again').fire('click')
   await settled()
-  assert.equal(screen.uploads.length, 3)
-  assert.equal(screen.uploads[2].path, screen.uploads[1].path)
-  screen.uploads[2].respond(200, { photo: photo(32) })
+  screen.uploads[2].respond(200, { photo: photo(33) })
   await settled()
-  screen.uploads[3].respond(200, { photo: photo(33) })
+  screen.uploads[3].respond(415, { error: 'unsupported-photo' })
   await settled()
-  screen.uploads[4].respond(415, { error: 'unsupported-photo' })
+  assert.equal(screen.uploads[4].path, screen.uploads[1].path, 'sent again under its own number')
+  screen.uploads[4].respond(200, { photo: photo(32) })
   await settled()
+  assert.equal(screen.uploads.length, 5)
   assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['done', 'done', 'done', 'problem'])
   assert.equal(sendingStrip(screen).textContent, '1 photo needs a look')
   screen.button('Clear the list').fire('click')
