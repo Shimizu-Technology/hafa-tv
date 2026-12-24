@@ -1,0 +1,179 @@
+/* Reviewer-only gallery chrome (never served by the game server). */
+
+.gal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(8, 19, 28, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  margin-bottom: 14px;
+}
+
+.gal-bar-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #9ff3dc;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-right: 12px;
+}
+
+.gal-seg {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  padding: 3px;
+}
+
+.gal-seg button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #e4eef5;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.gal-seg button[aria-pressed="true"] {
+  background: #ffffff;
+  color: #1a2332;
+}
+
+.gal-swatch-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -5px;
+}
+
+.gal-swatch-item {
+  width: 23%;
+  margin: 5px 1%;
+  padding: 8px 6px;
+  border-radius: 14px;
+  background: rgba(8, 19, 28, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.k-card-light .gal-swatch-item,
+.k-tv-card-light .gal-swatch-item {
+  background: #ffffff;
+  border-color: rgba(26, 35, 50, 0.14);
+}
+
+.gal-swatch-name {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.gal-swatch-pat {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.78;
+}
+
+.k-tv .gal-bar {
+  padding: 14px 20px;
+  margin-bottom: 22px;
+}
+
+.k-tv .gal-bar-title {
+  font-size: 24px;
+}
+
+.k-tv .gal-seg button {
+  font-size: 24px;
+  padding: 8px 18px;
+}
+
+.k-tv .gal-swatch-name {
+  font-size: 24px;
+}
+
+.k-tv .gal-swatch-pat {
+  font-size: 24px;
+}
+
+.k-tv .gal-sprite-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -8px;
+}
+
+.k-tv .gal-sprite-cell {
+  width: 15%;
+  margin: 8px 0.8%;
+  padding: 12px 8px;
+  border-radius: 16px;
+  background: rgba(8, 19, 28, 0.55);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.k-tv .gal-sprite-cell img {
+  width: 96px;
+  height: 96px;
+  display: block;
+  margin-bottom: 8px;
+}
+
+.k-tv .gal-sprite-name {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.gal-section-note {
+  margin: 0 0 8px 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #9ff3dc;
+}
+
+.k-tv .gal-section-note {
+  font-size: 24px;
+  margin-bottom: 14px;
+}
+
+.gal-side-strip {
+  display: flex;
+  width: 100%;
+  height: 44px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 2px solid #ffffff;
+}
+
+.gal-side-strip > div {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 900;
+  font-size: 15px;
+}
+
+.k-tv .gal-side-strip {
+  height: 64px;
+}
+
+.k-tv .gal-side-strip > div {
+  font-size: 26px;
+}

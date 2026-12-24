@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hafa TV Look · TV Screen Gallery (Review Only)</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../screen-kit.css">
+  <link rel="stylesheet" href="gallery.css">
+</head>
+<body class="k-tv" id="tv-root">
+  <main class="k-tv-stage">
+    <div class="gal-bar">
+      <span class="gal-bar-title">TV Screen Kit · 5% Safe Margins · 24 px Min · Review Only</span>
+      <div class="gal-seg">
+        <button type="button" id="tv-demo" aria-pressed="true">Demo</button>
+        <button type="button" id="tv-worst" aria-pressed="false">Worst case</button>
+        <button type="button" id="tv-motion" aria-pressed="false">Reduced motion</button>
+      </div>
+    </div>
+
+    <div class="k-tv-row">
+      <div class="k-tv-col">
+        <section class="k-tv-card">
+          <p class="k-t-label">Type sizes (all &gt;= 24 px)</p>
+          <h1 class="k-t-display">Crab Sumo</h1>
+          <h2 class="k-t-title">Push them off the sand</h2>
+          <h3 class="k-t-heading">Round 3 of 5</h3>
+          <p class="k-t-body">Readable from 3 m at 1280x720 and 1920x1080.</p>
+          <p class="k-t-caption">Phones need to be on the home Wi-Fi.</p>
+        </section>
+
+        <section class="k-tv-card">
+          <p class="k-t-label">Buttons, thumb cue &amp; timeline slider</p>
+          <div class="k-btn-row">
+            <button type="button" class="k-btn k-btn-primary k-is-focused">Start game</button>
+            <button type="button" class="k-btn k-btn-secondary">Options</button>
+            <button type="button" class="k-btn k-btn-danger">End game</button>
+          </div>
+          <div class="k-tv-row" style="margin-top: 18px; align-items: center;">
+            <div class="k-pad" style="margin-right: 24px;">
+              <div class="k-pad-ring"></div>
+              <div class="k-pad-nub" style="--k-pad-x: 18px; --k-pad-y: -12px;"></div>
+            </div>
+            <div class="k-slider-wrap">
+              <div class="k-slider-head">
+                <span class="k-t-heading">Guess the Year</span>
+                <span class="k-slider-value">2016</span>
+              </div>
+              <div class="k-slider-track">
+                <div class="k-slider-fill" style="--k-progress: 0.72;"></div>
+                <div class="k-slider-marker" style="left: 72%;"></div>
+              </div>
+              <div class="k-slider-ticks">
+                <span>1990</span>
+                <span>2008</span>
+                <span>2026</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="k-tv-card">
+          <p class="k-t-label">Countdown 3-2-1 &amp; timer bars</p>
+          <div class="k-tv-row" style="align-items: center;">
+            <div class="k-countdown" style="margin-right: 28px;">
+              <span class="k-countdown-label">Ready</span>
+              <span class="k-countdown-num">3</span>
+            </div>
+            <div style="flex: 1 1 0; min-width: 0;">
+              <div class="k-timer" style="margin-bottom: 18px;">
+                <div class="k-timer-meta"><span>Normal</span><span>44 s</span></div>
+                <div class="k-timer-track"><div class="k-timer-fill" style="--k-progress: 0.74;"></div></div>
+              </div>
+              <div class="k-timer" style="margin-bottom: 18px;">
+                <div class="k-timer-meta"><span>Low warning</span><span>8 s</span></div>
+                <div class="k-timer-track"><div class="k-timer-fill k-is-low" style="--k-progress: 0.22;"></div></div>
+              </div>
+              <div class="k-timer">
+                <div class="k-timer-meta"><span>Urgent</span><span>2 s</span></div>
+                <div class="k-timer-track"><div class="k-timer-fill k-is-urgent" style="--k-progress: 0.08;"></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="k-tv-col">
+        <section class="k-winner k-player-3" style="margin-bottom: 24px;">
+          <span class="k-winner-badge">Winner</span>
+          <div class="k-winner-ring">
+            <img class="k-winner-avatar" src="../../art/avatar-10.svg" alt="Giraffe">
+          </div>
+          <h2 class="k-winner-name" id="tv-winner-name">Tala</h2>
+          <p class="k-winner-reason" id="tv-winner-reason">Last crab standing on the tiny sandbar</p>
+          <div class="k-winner-score" id="tv-winner-score">3 wins</div>
+        </section>
+
+        <section class="k-tv-card">
+          <p class="k-t-label">Score rows</p>
+          <div class="k-scores" id="tv-scores"></div>
+        </section>
+
+        <section class="k-tv-card">
+          <p class="k-t-label">Message strips</p>
+          <div class="k-strip"><span class="k-strip-icon">i</span><span class="k-strip-body" id="tv-strip-info">Tilt or slide to steer around the reef.</span></div>
+          <div class="k-strip k-strip-good"><span class="k-strip-icon">&#10003;</span><span class="k-strip-body">Canoe full! Bonus wave unlocked.</span></div>
+          <div class="k-strip k-strip-warn"><span class="k-strip-icon">!</span><span class="k-strip-body">Island shrinking! Hold the center.</span></div>
+          <div class="k-strip k-strip-danger"><span class="k-strip-icon">&times;</span><span class="k-strip-body">TV stream paused. Waiting 10 s...</span></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="k-tv-card">
+      <p class="k-t-label">8 Player colours, patterns &amp; animals (on dark blue)</p>
+      <div class="gal-side-strip" id="tv-side-strip" style="margin-bottom: 18px;"></div>
+      <div id="tv-chips"></div>
+    </section>
+
+    <section class="k-tv-card-light">
+      <p class="k-t-label">8 Player colours &amp; patterns (on white card)</p>
+      <div class="gal-swatch-grid" id="tv-swatches-light"></div>
+    </section>
+
+    <section class="k-tv-card">
+      <p class="k-t-label">12 Games choosing wall</p>
+      <div class="k-game-grid" id="tv-games"></div>
+    </section>
+
+    <section class="k-tv-card">
+      <p class="k-t-label">24 Shared live-game sprites</p>
+      <div class="gal-sprite-grid" id="tv-sprites"></div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var PLAYERS = [
+        { slot: 1, name: 'Coral', pattern: 'dots', avatar: 'avatar-01', ink: '#FFFFFF' },
+        { slot: 2, name: 'Sky', pattern: 'waves', avatar: 'avatar-12', ink: '#1A2332' },
+        { slot: 3, name: 'Marigold', pattern: 'stripes', avatar: 'avatar-10', ink: '#1A2332' },
+        { slot: 4, name: 'Orchid', pattern: 'diamonds', avatar: 'avatar-07', ink: '#FFFFFF' },
+        { slot: 5, name: 'Lagoon', pattern: 'chevrons', avatar: 'avatar-06', ink: '#FFFFFF' },
+        { slot: 6, name: 'Hibiscus', pattern: 'rings', avatar: 'avatar-05', ink: '#1A2332' },
+        { slot: 7, name: 'Palm', pattern: 'grid', avatar: 'avatar-09', ink: '#1A2332' },
+        { slot: 8, name: 'Sunset', pattern: 'bars', avatar: 'avatar-11', ink: '#FFFFFF' }
+      ];
+      var GAMES = [
+        ['match', 'Picture Match-Up'], ['draw', 'Draw and Guess'], ['splash', 'Color Splash'],
+        ['canoe', 'Canoe Race'], ['coconut', 'Coconut Catch'], ['sumo', 'Crab Sumo'],
+        ['photo', 'Photo Reveal'], ['year', 'Guess the Year'], ['fake', 'Fake Answer'],
+        ['imposter', 'Imposter'], ['charades', 'Charades'], ['likely', "Who's Most Likely To"]
+      ];
+      var SPRITES = [
+        'crab-idle', 'crab-dash', 'crab-dizzy', 'canoe', 'basket', 'coconut',
+        'coconut-golden', 'grumpy-crab', 'seagull', 'reef-mid', 'reef-end', 'reef-patch',
+        'wave', 'buoy', 'finish-line', 'island-large', 'island-medium', 'island-small',
+        'splat-a', 'splat-b', 'splat-c', 'token-brush', 'token-speed', 'palm-shadow'
+      ];
+      var DEMO = [
+        { slot: 3, avatar: 'avatar-10', name: 'Tala', meta: 'Crown', pts: '1,480', delta: '+240', first: true, done: true },
+        { slot: 1, avatar: 'avatar-01', name: 'Sam', meta: 'Done', pts: '1,310', delta: '+180', done: true },
+        { slot: 2, avatar: 'avatar-12', name: 'Kai', meta: 'Done', pts: '1,190', done: true },
+        { slot: 7, avatar: 'avatar-09', name: 'Jude', meta: 'Away', pts: '640', away: true }
+      ];
+      var WORST = [
+        { slot: 3, avatar: 'avatar-10', name: 'Aleksandra Wiśniewska-Kowalczyk', meta: 'Crown · Longest name', pts: '99,990', delta: '+4,500', first: true, done: true },
+        { slot: 1, avatar: 'avatar-01', name: 'Jo', meta: 'Short name', pts: '1', delta: '+1', done: true },
+        { slot: 2, avatar: 'avatar-12', name: 'Nguyễn Thị Phương Thảo', meta: 'Diacritics', pts: '12,840', done: true },
+        { slot: 8, avatar: 'avatar-11', name: 'SupercalifragilisticPlayerName', meta: 'Away', pts: '0', away: true }
+      ];
+
+      var strip = document.getElementById('tv-side-strip');
+      var chips = document.getElementById('tv-chips');
+      var light = document.getElementById('tv-swatches-light');
+      var i, p, el;
+      for (i = 0; i < PLAYERS.length; i++) {
+        p = PLAYERS[i];
+        el = document.createElement('div');
+        el.className = 'k-player-' + p.slot + ' k-pattern-' + p.slot;
+        el.style.color = p.ink;
+        el.textContent = String(p.slot);
+        strip.appendChild(el);
+
+        el = document.createElement('div');
+        el.className = 'k-player-chip k-player-' + p.slot;
+        el.innerHTML = '<span class="k-swatch k-pattern-' + p.slot + '" style="margin-right:10px;">' + p.slot + '</span>' +
+          '<img class="k-player-avatar" src="../../art/' + p.avatar + '.svg" alt="">' +
+          '<span class="k-player-name">' + p.name + ' · ' + p.pattern + '</span>';
+        chips.appendChild(el);
+
+        el = document.createElement('div');
+        el.className = 'gal-swatch-item';
+        el.innerHTML = '<span class="k-swatch k-player-' + p.slot + ' k-pattern-' + p.slot + '">' + p.slot + '</span>' +
+          '<span class="gal-swatch-name">' + p.name + '</span>' +
+          '<span class="gal-swatch-pat">' + p.pattern + '</span>';
+        light.appendChild(el);
+      }
+
+      var gamesEl = document.getElementById('tv-games');
+      for (i = 0; i < GAMES.length; i++) {
+        el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'k-game-tile' + (i === 2 ? ' k-is-focused' : '');
+        el.innerHTML = '<img class="k-game-icon" src="../icons/' + GAMES[i][0] + '.svg" alt="">' +
+          '<span class="k-game-title">' + GAMES[i][1] + '</span>';
+        gamesEl.appendChild(el);
+      }
+
+      var spritesEl = document.getElementById('tv-sprites');
+      for (i = 0; i < SPRITES.length; i++) {
+        el = document.createElement('div');
+        el.className = 'gal-sprite-cell';
+        el.innerHTML = '<img src="../sprites/' + SPRITES[i] + '.svg" alt="">' +
+          '<span class="gal-sprite-name">' + SPRITES[i] + '</span>';
+        spritesEl.appendChild(el);
+      }
+
+      var scoresEl = document.getElementById('tv-scores');
+      function renderScores(rows) {
+        scoresEl.innerHTML = '';
+        for (var j = 0; j < rows.length; j++) {
+          var r = rows[j];
+          var row = document.createElement('div');
+          row.className = 'k-score-row k-player-' + r.slot +
+            (r.first ? ' k-is-first' : '') + (r.away ? ' k-is-away' : '');
+          row.innerHTML =
+            '<span class="k-score-rank">#' + (j + 1) + '</span>' +
+            '<span class="k-swatch k-pattern-' + r.slot + '">' + r.slot + '</span>' +
+            '<img class="k-score-avatar" src="../../art/' + r.avatar + '.svg" alt="">' +
+            '<div class="k-score-info"><div class="k-score-name"></div><div class="k-score-meta"></div></div>' +
+            (r.delta ? '<span class="k-score-delta">' + r.delta + '</span>' : '') +
+            (r.done ? '<span class="k-score-tick">&#10003;</span>' : '') +
+            '<span class="k-score-points">' + r.pts + '</span>';
+          row.querySelector('.k-score-name').textContent = r.name;
+          row.querySelector('.k-score-meta').textContent = r.meta;
+          scoresEl.appendChild(row);
+        }
+      }
+
+      var worst = location.search.indexOf('data=worst') !== -1;
+      var reduced = location.search.indexOf('motion=reduce') !== -1;
+      function apply() {
+        document.getElementById('tv-demo').setAttribute('aria-pressed', String(!worst));
+        document.getElementById('tv-worst').setAttribute('aria-pressed', String(worst));
+        document.getElementById('tv-motion').setAttribute('aria-pressed', String(reduced));
+        var root = document.getElementById('tv-root');
+        if (reduced) { root.classList.add('k-reduced-motion'); } else { root.classList.remove('k-reduced-motion'); }
+        renderScores(worst ? WORST : DEMO);
+        document.getElementById('tv-winner-name').textContent = worst ? 'Aleksandra Wiśniewska-Kowalczyk' : 'Tala';
+        document.getElementById('tv-winner-reason').textContent = worst
+          ? 'Held the shrinking sandbar for 44 straight seconds against 7 crabs'
+          : 'Last crab standing on the tiny sandbar';
+        document.getElementById('tv-winner-score').textContent = worst ? '99,990 pts' : '3 wins';
+      }
+
+      document.getElementById('tv-demo').addEventListener('click', function () { worst = false; apply(); });
+      document.getElementById('tv-worst').addEventListener('click', function () { worst = true; apply(); });
+      document.getElementById('tv-motion').addEventListener('click', function () { reduced = !reduced; apply(); });
+      apply();
+    })();
+  </script>
+</body>
+</html>
