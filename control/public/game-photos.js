@@ -145,14 +145,17 @@ export function gamePhotosPanel({
     openModal(opener, content, { focus: () => (left ? add : close).focus() })
   }
 
-  // With a photo: that one. Without: the next one that isn't in the games yet, until there are none.
+  // With a photo: that one, and if the games can't use it now, only to take it out. Without: the next
+  // one that isn't in the games yet, until there are none.
   function openForm(opener, only = null) {
     const several = !only
     const editing = Boolean(only?.game)
+    const fixed = editing && !gameCanBeUsed(only)
     let photo = null
     let version = 0
     let kind = null
     let busy = false
+    let sending = null // What was typed when Save was tapped. It stays as it is until the reply.
     let added = 0
 
     const title = dialogTitle('')
@@ -164,6 +167,7 @@ export function gamePhotosPanel({
     kinds.setAttribute('aria-label', 'Person, place or event')
     const kindButtons = GAME_KIND_CHOICES.map(([value, label]) => {
       const control = button(label, () => {
+        if (busy) return
         choose(value)
         say('')
       })
@@ -175,7 +179,10 @@ export function gamePhotosPanel({
     const name = node('input')
     name.autocomplete = 'off'
     name.enterKeyHint = 'done'
-    name.addEventListener('input', () => say(''))
+    name.addEventListener('input', () => {
+      if (busy) name.value = sending.name
+      else say('')
+    })
     name.maxLength = GAME_NAME_LIMIT * 2 // Letters are counted when saving. Some take two places here.
     const nameLabel = node('label')
     nameLabel.append(nameWords, name)
@@ -189,6 +196,7 @@ export function gamePhotosPanel({
     const yearLabel = node('label')
     yearLabel.append(node('span', 'What year was it?'), year)
     const unsure = button('Not sure', () => {
+      if (busy) return
       year.value = ''
       drawYear()
     })
@@ -211,17 +219,21 @@ export function gamePhotosPanel({
       skipped.add(photo.id)
       advance()
     })
-    const actions = actionRow(save)
+    const actions = fixed ? actionRow() : actionRow(save)
     if (several) actions.append(skip)
     actions.append(back)
     if (editing) actions.append(button('Take out of games', () => void remove(), 'danger'))
     const form = node('form')
-    form.append(title, progress, frame, kinds, nameLabel, chips, yearRow, yearHint, message, actions)
+    if (fixed) form.append(title, frame, node('p', gameMarkText(only.game)), node('p', gameStateText(only), 'details'), message, actions)
+    else form.append(title, progress, frame, kinds, nameLabel, chips, yearRow, yearHint, message, actions)
     form.addEventListener('submit', event => {
       event.preventDefault()
       void submit()
     })
-    year.addEventListener('input', drawYear)
+    year.addEventListener('input', () => {
+      if (busy) year.value = sending.year
+      drawYear()
+    })
 
     function say(text) {
       message.textContent = text
@@ -247,6 +259,7 @@ export function gamePhotosPanel({
       for (const { game } of marked()) if (game.kind === kind) uses.set(game.name, (uses.get(game.name) ?? 0) + 1)
       const names = [...uses].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, GAME_NAME_CHIPS)
       chips.replaceChildren(...names.map(([used]) => button(used, () => {
+        if (busy) return
         name.value = used
         say('')
       })))
@@ -266,7 +279,7 @@ export function gamePhotosPanel({
 
     function show(value) {
       photo = value
-      title.textContent = photo.game ? 'Edit for games' : 'Use in games'
+      title.textContent = fixed ? 'Photo for games' : photo.game ? 'Edit for games' : 'Use in games'
       frame.replaceChildren(picture(photo, 'full'))
       say('')
       drawSave()
@@ -286,6 +299,7 @@ export function gamePhotosPanel({
 
     function working(value) {
       busy = value
+      sending = { name: name.value, year: year.value }
       setDialogBusy(value, form)
       drawSave()
     }
@@ -350,7 +364,7 @@ export function gamePhotosPanel({
     }
 
     if (several ? advance() : (show(only), true)) {
-      openModal(opener, form, { focus: () => (several || kind ? name : kindButtons[0]).focus() })
+      openModal(opener, form, { focus: () => (fixed ? back : several || kind ? name : kindButtons[0]).focus() })
     }
   }
 

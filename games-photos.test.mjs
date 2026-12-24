@@ -55,7 +55,7 @@ test('the list is refused whole when anything in it is wrong, and the largest li
     { ...good, photos: [first, first] },
     ...[
       { id: 'x' }, { id: '../../../../etc/passwd' }, { id: id(1).toUpperCase().replace('1', 'A') }, { kind: 'pet' }, { kind: undefined },
-      { name: '' }, { name: ' Spaces ' }, { name: 'x'.repeat(31) }, { name: 'a\u202eb' }, { year: undefined }, { year: '1998' }, { year: 1799 },
+      { name: '' }, { name: null }, { name: ' Spaces ' }, { name: 'x'.repeat(31) }, { name: 'a\u202eb' }, { year: undefined }, { year: '1998' }, { year: 1799 },
       { year: 1998.5 }, { sizes: first.sizes.slice(1) }, { sizes: [...first.sizes].reverse() }, { sizes: sizes({ width: 1281 }) },
       { sizes: sizes({ width: 100 }) }, { sizes: first.sizes.with(3, size) }, { sizes: sizes({ height: 0 }) }, { sizes: sizes({ bytes: 0 }) },
       { sizes: sizes({ bytes: 5e6 }) }, { sizes: sizes({ sha256: 'x' }) }, { sizes: null }
@@ -178,6 +178,24 @@ test('a list the control server stopped renewing runs out, and one from the futu
   assert.equal(await reader.photo(id(1), 0), null)
   time = start - 1
   assert.deepEqual(await reader.list(), [])
+})
+
+test('a picture that was being read when its photo left the list, or the list ran out, is not given', async t => {
+  const start = Date.now()
+  for (const change of ['taken out', 'other picture', 'ran out', 'nothing']) {
+    const f = folder(t, people, { until: start + GAME_LIST_LIFE_MS })
+    let time = start
+    const reader = f.reader({ now: () => time, read: async (dirs, name, ...rest) => {
+      const bytes = await readSharedFile(dirs, name, ...rest)
+      if (name !== GAME_LIST_FILENAME) {
+        if (change === 'taken out') writeGamePhotos(f.dir, people.slice(1), { until: start + GAME_LIST_LIFE_MS })
+        if (change === 'other picture') writeGamePhotos(f.dir, [people[1], people[0]], { until: start + GAME_LIST_LIFE_MS })
+        if (change === 'ran out') time += GAME_LIST_LIFE_MS
+      }
+      return bytes
+    } })
+    assert.equal(Boolean(await reader.photo(id(1), 4)), change === 'nothing', change)
+  }
 })
 
 test('a removed photo is noticed within ten seconds, and new facts are told too', { timeout: 30_000 }, async t => {

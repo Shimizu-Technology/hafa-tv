@@ -505,6 +505,25 @@ test('a corrected name that can’t be written takes the wrong one away, and isn
   assert.deepEqual(await gamesSee(h), ['Right name'])
 })
 
+test('when a full disk stops the list from being renewed, photos are ready until it runs out', async t => {
+  const h = await harness(t)
+  const [photo] = h.photos
+  await h.mark(photo, 'Captain Test')
+  const broken = breakDisk(t, h.config.gamePhotosDir)
+  broken.writes = true
+  h.advance(GAME_LIST_LIFE_MS - 1_000)
+  assert.equal((await h.reader.list()).length, 1)
+  assert.equal((await h.game(photo)).state, 'ready')
+  h.advance(1_000)
+  assert.deepEqual(await h.reader.list(), [])
+  assert.notEqual((await h.game(photo)).state, 'ready')
+  await until(async () => (await h.game(photo)).state === 'stuck', 'the owner sees it')
+  broken.writes = false
+  h.advance(6_000)
+  await h.ready(photo)
+  assert.deepEqual(await gamesSee(h), ['Captain Test'])
+})
+
 test('a photo whose own file is lost leaves the games, also on a full disk', async t => {
   const h = await harness(t, ['shown', 'shown'])
   await h.mark(h.photos[0], 'Lost')

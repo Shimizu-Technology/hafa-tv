@@ -75,7 +75,7 @@ function parseList(raw) {
   for (const photo of raw.photos) {
     const sizes = parseSizes(photo?.sizes)
     if (!sizes || !isPhotoId(photo.id) || seen.has(photo.id) || !GAME_KINDS.includes(photo.kind) ||
-        normalizeGameName(photo.name) !== photo.name || (photo.year !== null && !isGameYear(photo.year))) return null
+        typeof photo.name !== 'string' || normalizeGameName(photo.name) !== photo.name || (photo.year !== null && !isGameYear(photo.year))) return null
     const { id, kind, name, year } = photo
     seen.add(id)
     photos.push(Object.freeze({ id, kind, name, year, sizes }))
@@ -147,11 +147,13 @@ export function createGamePhotosReader({
 
   async function photo(id, step) {
     if (!isPhotoId(id) || !integer(step, 0, GAME_PHOTO_WIDTHS.length - 1)) return null
-    const size = (await entries()).find(entry => entry.id === id)?.sizes[step]
+    const find = async () => (await entries()).find(entry => entry.id === id)?.sizes[step]
+    const size = await find()
     if (!size) return null
     const bytes = await limitPicture(() => read([dir], gamePhotoFile(id, step), { ownerUid, groupGid, maxBytes: size.bytes }))
-    return bytes?.length === size.bytes &&
-      createHash('sha256').update(bytes).digest('hex') === size.sha256 ? bytes : null
+    if (bytes?.length !== size.bytes || createHash('sha256').update(bytes).digest('hex') !== size.sha256) return null
+    // Reading can take a few seconds. The photo may have been hidden meanwhile, or the list run out.
+    return (await find())?.sha256 === size.sha256 ? bytes : null
   }
 
   function watch(changed) {

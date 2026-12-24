@@ -9631,6 +9631,48 @@ test('a hidden photo can only be taken out of the games', async () => {
   assert.match(p.main.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
   assert.ok(p.button('Take out of games', p.main))
   assert.equal(p.main.querySelectorAll('button').some(item => item.textContent === 'Edit'), false)
+
+  // The same from the overview: nothing to fill in that couldn't be saved.
+  p.button('Back to photos', p.main).click()
+  p.button('Photos for games', p.main).click()
+  p.dialog.querySelectorAll('button').find(item => item.className === 'game-photo-row').click()
+  assert.match(p.dialog.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
+  assert.deepEqual(inputs(p), [])
+  assert.deepEqual(p.dialog.querySelectorAll('button').map(item => item.textContent), ['Cancel', 'Take out of games'])
+  p.button('Take out of games', p.dialog).click()
+  await settled()
+  assert.equal(f.getPhotos()[0].game, null)
+  assert.equal(p.dialog.open, false)
+})
+
+test('answers stay as they were sent while a photo is being saved', async () => {
+  const reply = Promise.withResolvers()
+  const f = gamesHarness([
+    gamePhoto(1), gamePhoto(2), gamePhoto(3, { game: { kind: 'person', name: 'Captain Test', year: 1960, version: 1, state: 'ready' } })
+  ], { onGames: ({ apply }) => reply.promise.then(apply) })
+  const p = f.screen
+  await settled()
+  p.button('Photos for games', p.main).click()
+  p.button('Go through 2 photos', p.dialog).click()
+  p.button('Person', p.dialog).click()
+  const [name, year] = inputs(p)
+  name.value = 'Aunt Example'
+  year.value = '1999'
+  p.dialog.querySelector('form').fire('submit')
+  for (const [input, sent] of [[name, 'Aunt Example'], [year, '1999']]) {
+    input.value += '7'
+    input.fire('input')
+    assert.equal(input.value, sent)
+  }
+  for (const label of ['Captain Test', 'Not sure', 'Place']) p.button(label, p.dialog).click()
+  assert.deepEqual([name.value, year.value], ['Aunt Example', '1999'])
+  assert.equal(p.button('Person', p.dialog).getAttribute('aria-pressed'), 'true')
+  reply.resolve()
+  await settled()
+  assert.match(p.dialog.textContent, /1 added\. Last one\./)
+  name.value = 'Coach'
+  name.fire('input')
+  assert.equal(name.value, 'Coach')
 })
 
 test('members, and a Hafa TV without a folder for games, see nothing about games', async () => {

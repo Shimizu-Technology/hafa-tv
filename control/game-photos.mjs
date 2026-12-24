@@ -87,6 +87,12 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
 
   const listed = () => new Set(list?.photos.map(photo => JSON.stringify(photo)))
 
+  // The same, but nothing once the list ran out, because the reader refuses it then.
+  function inGamesNow() {
+    const left = list ? list.until - now() : 0
+    return left > 0 && left <= GAME_LIST_LIFE_MS ? listed() : new Set()
+  }
+
   // Does the list hold a photo, name or year that it may not? Only a broken disk leaves it that way.
   function behind() {
     if (!list) return false
@@ -257,7 +263,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     }
   }
 
-  function view(row, inGames = listed()) {
+  function view(row, inGames = inGamesNow()) {
     if (!row) return null
     const { photo, id, kind, name, year, version } = row
     const ready = made.has(id) && inGames.has(JSON.stringify({ id, kind, name, year, sizes: made.get(id) }))
@@ -296,7 +302,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       await working
     },
     marks() {
-      const inGames = listed()
+      const inGames = inGamesNow()
       return new Map(rows.all().map(row => [row.photo, view(row, inGames)]))
     },
     behind: () => enabled && behind(),
