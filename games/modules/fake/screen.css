@@ -238,6 +238,25 @@
   height: 15vw;
 }
 
+/* Many who wrote the same, or many who fell for it: all of them still fit in one row. */
+.game-fake .is-crowded .fake-face {
+  width: 7.6vw;
+}
+
+.game-fake .is-crowded .fake-face img {
+  width: 7vw;
+  height: 7vw;
+}
+
+.game-fake .is-crowded .fake-face.is-writer {
+  width: 9.6vw;
+}
+
+.game-fake .is-crowded .fake-face.is-writer img {
+  width: 9vw;
+  height: 9vw;
+}
+
 .game-fake .is-real .fake-face img {
   width: 6.4vw;
   height: 6.4vw;

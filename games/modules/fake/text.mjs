@@ -67,16 +67,32 @@ function distance(a, b) {
 }
 
 const mistakesAllowed = ({ length }) => (length < 5 ? 0 : length < 8 ? 1 : 2)
+function nearly(mine, real) {
+  const allowed = mistakesAllowed(real)
+  return allowed > 0 && Math.abs(mine.length - real.length) <= allowed && distance(mine, real) <= allowed
+}
+
+const numbersIn = all => all.flatMap(word => word.match(/\d+/gu) ?? [])
+const withoutNumbers = all => all.map(word => word.replace(/\d+/gu, '')).filter(Boolean)
 
 export function tooClose(text, answers) {
   const typed = parts(text)
   return answers.some(answer => {
     if (same(text, answer)) return true
-    const [mine, real] = [typed.join(''), joined(answer)]
-    const allowed = /\d/u.test(real) ? 0 : mistakesAllowed(real)
-    if (allowed > 0 && Math.abs(mine.length - real.length) <= allowed && distance(mine, real) <= allowed) return true
-    // "A big robber crab" gives "robber crab" away. One word alone isn't enough: "chicken" isn't "chicken feet".
     const needed = parts(answer)
-    return needed.length > 1 && (mine.includes(real) || needed.every(word => typed.some(other => sameWord(word, other))))
+    const numbers = numbersIn(needed)
+    const isThere = word => typed.some(other => sameWord(word, other))
+    if (numbers.length === 0) {
+      if (nearly(typed.join(''), needed.join(''))) return true
+    } else {
+      // A number is right or wrong: 1945 isn't nearly 1944. With the right one, half of the words are enough:
+      // "an 11-year-old kid" gives "an 11-year-old boy" away.
+      if (!numbers.every(number => numbersIn(typed).includes(number))) return false
+      const rest = withoutNumbers(needed)
+      if (nearly(withoutNumbers(typed).join(''), rest.join(''))) return true
+      if (rest.length > 0 && rest.filter(isThere).length * 2 >= rest.length) return true
+    }
+    // "A big robber crab" gives "robber crab" away. One word alone isn't enough: "chicken" isn't "chicken feet".
+    return needed.length > 1 && (typed.join('').includes(needed.join('')) || needed.every(isThere))
   })
 }

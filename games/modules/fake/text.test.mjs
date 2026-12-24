@@ -29,3 +29,16 @@ test('nearly right is too close, and merely similar is not', () => {
   ]) assert.equal(close(text, answer), false, text)
   assert.equal(close('gum', 'Chewing gum', 'Gum'), true)
 })
+
+test('a number is right or wrong, and the words beside it may have mistakes', () => {
+  const boy = ['an 11-year-old boy', 'a child', 'a boy', 'a kid']
+  for (const text of ['11 year old kid', 'an 11-year-old', 'eleven year old boy', 'an 11-yaer-old boy', '11yearold boy', '11 year olds']) {
+    assert.equal(tooClose(text, boy), true, text)
+  }
+  for (const text of ['a 12-year-old boy', '11 penguins', 'an old sailor', '111-year-old boy', 'eleven']) assert.equal(tooClose(text, boy), false, text)
+  assert.equal(tooClose('five duks', ['five ducks']), true)
+  assert.equal(tooClose('six ducks', ['five ducks']), false)
+  for (const [text, isClose] of [['7', true], ['$7', true], ['7 dollars', true], ['17', false], ['seven million', false], ['eight', false]]) {
+    assert.equal(tooClose(text, ['seven', '7', '$7', 'seven dollars']), isClose, text)
+  }
+})

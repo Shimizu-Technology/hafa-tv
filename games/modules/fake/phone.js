@@ -101,16 +101,27 @@ function drawWrite(view) {
   left.setAttribute('aria-hidden', 'true')
   const send = ctx.el('button', 'btn btn-primary fake-send', 'Send')
   send.type = 'submit'
+  // One idea for each question, and it never takes the place of what somebody typed.
+  let asking = false
+  let hadIdea = false
   const give = button('Give me one', 'btn btn-secondary fake-give', async () => {
     ctx.buzz()
-    give.disabled = true
+    asking = true
+    count()
     say(line, 'Looking for one…')
     const answer = await idea({})
-    give.disabled = false
-    if (!answer.ok) return say(line, 'That didn’t work. Try again.', true)
-    input.value = answer.reply.idea
+    asking = false
+    if (answer.ok) {
+      hadIdea = true
+      give.textContent = 'Show it again'
+    }
+    const isFree = typed(input) === ''
+    if (answer.ok && isFree && !form.hidden) input.value = answer.reply.idea
     count()
-    say(line, 'Change it, or send it like this.')
+    if (form.hidden || sending) return
+    if (!answer.ok) say(line, 'That didn’t work. Try again.', true)
+    else if (isFree) say(line, 'That’s your one idea for this question. Change it, or send it like this.')
+    else say(line, `Your one idea for this question: “${answer.reply.idea}”. What you typed is still here.`)
   })
   add(form, add(ctx.el('div', 'fake-box'), input, left), add(ctx.el('div', 'fake-buttons'), give, send))
 
@@ -131,6 +142,7 @@ function drawWrite(view) {
     left.textContent = n > 15 ? String(30 - n) : ''
     left.classList.toggle('is-bad', n > 30)
     send.disabled = sending || n === 0 || n > 30
+    give.disabled = asking || (hadIdea && n > 0)
   }
   input.addEventListener('input', () => { count(); say(line, '') })
 
@@ -179,7 +191,10 @@ function drawWrite(view) {
     }
     waiting.update(next, isDone)
     clearTimeout(timer)
-    timer = setTimeout(() => { if (!form.hidden && typed(input) !== '') submit() }, Math.max(0, endsAt - Date.now() - LAST_CHANCE_MS))
+    // Somebody who opens "Change it" later than that has an answer in already, and gets to type.
+    const left = endsAt - Date.now() - LAST_CHANCE_MS
+    if (left <= 0 && next.mine !== null) return
+    timer = setTimeout(() => { if (!form.hidden && typed(input) !== '') submit() }, Math.max(0, left))
   })
 }
 
@@ -188,16 +203,23 @@ function drawPick(view) {
   const pick = ctx.act('pick')
   const line = note()
   const waiting = waitingRow()
-  const slips = view.ready.map((text, n) => button(text, 'fake-card', async () => {
+  const slips = view.ready.map((text, n) => button('', 'fake-card', async () => {
     ctx.buzz()
     mark(n)
+    say(line, '')
     const answer = await pick({ n })
     if (!answer.ok && answer.code !== 'stale-stage') {
       mark(-1)
       say(line, 'That didn’t work. Try again.', true)
     }
   }))
+  const tags = slips.map((slip, n) => {
+    const tag = ctx.el('span', 'fake-tag')
+    add(slip, ctx.el('span', 'fake-text', view.ready[n]), tag)
+    return tag
+  })
   const mark = n => slips.forEach((slip, i) => {
+    tags[i].textContent = i === n ? '✓' : ''
     slip.classList.toggle('is-picked', i === n)
     slip.setAttribute('aria-pressed', String(i === n))
   })
@@ -214,6 +236,8 @@ function drawPick(view) {
 
 // ---- Choose
 
+const GONE = 'That answer was taken away. Pick another one!'
+
 function drawChoose(view) {
   const choose = ctx.act('choose')
   const hide = ctx.act('hide')
@@ -222,6 +246,7 @@ function drawChoose(view) {
   let hiding = false
   let tapped = null
   let cards = view.cards
+  let choice = view.choice
 
   const slips = view.cards.map((_, n) => {
     const text = ctx.el('span', 'fake-text')
@@ -233,14 +258,16 @@ function drawChoose(view) {
       if (hiding) {
         if (!await ctx.ask(`Take “${words}” away?`, 'Take it away', 'It goes off every screen. Votes for it can be cast again.')) return
         hiding = false
-        await hide({ card: n })
+        const done = await hide({ card: n })
+        if (!done.ok && done.code !== 'stale-stage' && !cards[n].hidden) say(line, 'That didn’t work. Try again.', true)
         return again()
       }
       tapped = n
+      say(line, '')
       again()
       const answer = await choose({ card: n })
       if (tapped === n) tapped = null
-      if (!answer.ok && answer.code !== 'stale-stage') say(line, 'That didn’t work. Try again.', true)
+      if (!answer.ok && answer.code !== 'stale-stage') say(line, cards[n].hidden ? GONE : 'That didn’t work. Try again.', true)
       again()
     })
     return { slip: add(slip, text, tag), text, tag }
@@ -252,7 +279,13 @@ function drawChoose(view) {
 
   const again = screen(view, next => {
     cards = next.cards
-    const choice = tapped ?? next.choice
+    // The crown can move on to somebody else while this is open.
+    if (!next.you.isHost) hiding = false
+    if (tapped === null && next.choice === null && choice !== null && cards[choice].hidden) {
+      ctx.buzz(60)
+      say(line, GONE, true)
+    }
+    choice = tapped ?? next.choice
     lastSeconds(title, hiding ? 'Tap the one to take away' : 'Which one is real?')
     root.classList.toggle('is-hiding', hiding)
     slips.forEach(({ slip, text, tag }, n) => {
@@ -282,18 +315,19 @@ function big(view, { art, title, more, points, look = '' }) {
 }
 
 function drawShow(view) {
-  const { beat, text, fell, by = [], ours, mine, gain, counts } = view.step
+  const { beat, text, fell, gone = 0, by = [], ours, mine, gain, counts } = view.step
+  const all = fell.length + gone // The ones who have left still count.
   const me = view.you.id
   const fooled = fell.includes(me)
   const face = id => { const player = find(view, id); return player && ctx.art(player.avatar) }
   let news
   if (beat === 'fell') {
-    news = mine ? { art: face(me), title: `${people(fell.length)} chose yours!`, more: 'Keep a straight face…', look: 'is-good' }
+    news = mine ? { art: face(me), title: `${people(all)} chose yours!`, more: 'Keep a straight face…', look: 'is-good' }
       : fooled ? { title: 'You chose this one…', more: text }
       : { art: face(me), title: 'Look at the TV!' }
   } else if (beat === 'writer') {
     const writer = by.map(id => find(view, id)).filter(Boolean)
-    news = mine && fell.length > 0 ? { art: face(me), title: `You fooled ${people(fell.length)}!`, points: times(view, fell.length), look: 'is-good' }
+    news = mine && all > 0 ? { art: face(me), title: `You fooled ${people(all)}!`, points: times(view, all), look: 'is-good' }
       : mine ? { art: face(me), title: 'Nobody fell for yours', more: 'Next time!' }
       : fooled ? { art: writer[0] && face(writer[0].id), title: ours ? 'We fooled you!' : writer[0] ? `${writer.map(ctx.name).join(' and ')} fooled you!` : 'It was a fake!', more: text, look: 'is-bad' }
       : { art: face(me), title: 'Look at the TV!' }

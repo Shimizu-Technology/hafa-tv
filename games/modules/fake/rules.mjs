@@ -99,6 +99,7 @@ function write(before, seats, now, random) {
 
 const question = state => state.questions[state.q]
 const isLast = state => state.q === state.questions.length - 1
+const isNextLast = state => state.q === state.questions.length - 2
 
 // The decoys the fewest people have seen come first: whoever was offered one knows that it isn't real.
 function leastSeen(state) {
@@ -153,12 +154,13 @@ function show(state, now) {
 }
 
 // The points come with the real answer, so a made-up one that was hidden before then earns nothing.
-function nextStep(state, now) {
+// Then the prompt is a new one, so a late "take it away" can't change what has been paid.
+function nextStep(state, seats, now) {
   const step = state.step + 1
   if (step === state.steps.length) return board(state, now)
   const next = { ...state, step, dueAt: now + state.steps[step].ms }
   if (state.steps[step].beat !== 'real') return { state: next }
-  const gains = state.counts ? count(state) : {}
+  const gains = state.counts ? count(state, seats) : {}
   const tally = { ...state.tally }
   const points = {}
   for (const [id, { fooled, found, points: earned }] of Object.entries(gains)) {
@@ -166,12 +168,13 @@ function nextStep(state, now) {
     tally[id] = { fooled: had.fooled + fooled, found: had.found + found, points: had.points + earned }
     points[id] = earned
   }
-  return { state: { ...next, gains: points, tally }, points }
+  return { window: true, state: { ...next, gains: points, tally }, points }
 }
 
-function count(state) {
+// Nobody who has left: they'd come back into the tally and could win it.
+function count(state, seats) {
   const times = isLast(state) ? 2 : 1
-  return Object.fromEntries(state.who.map(id => {
+  return Object.fromEntries(here(state.who, seats).map(id => {
     const found = Object.hasOwn(state.votes, id) && state.cards[state.votes[id]].real ? 1 : 0
     const fooled = state.cards.reduce((sum, card, n) => (
       card.by.includes(id) && !card.hidden ? sum + fellFor(state, n).length : sum), 0)
@@ -189,7 +192,7 @@ export const deadline = state => state.dueAt
 export function advance(state, { seats, now, random }) {
   if (state.phase === 'write') return choose(state, now, random)
   if (state.phase === 'choose') return show(state, now)
-  if (state.phase === 'show') return nextStep(state, now)
+  if (state.phase === 'show') return nextStep(state, seats, now)
   return write(state, seats, now, random)
 }
 
@@ -241,8 +244,9 @@ function hide(state, n, seats, now, random) {
     if (cards.filter(other => !other.hidden).length < 2) return show(next, now)
     return goOn(next, seats, now, random)
   }
-  // Now only an answer that has been shown can go. Its steps go with it.
+  // Now only an answer that has been shown can go, with its steps, and none once the points are given.
   const at = state.steps[state.step]
+  if (at.beat === 'real') return { refuse: 'not-now' }
   const wasShown = state.steps.slice(0, state.step + 1).some(step => step.card === n)
   if (card.real || !wasShown) return { refuse: 'bad-choice' }
   const next = { ...state, cards, steps: state.steps.filter(step => step.card !== n) }
@@ -253,11 +257,15 @@ function hide(state, n, seats, now, random) {
 
 // ---- Who comes and goes
 
+// A vote counts when its voter was there as the showing began. After that it stays, also without them.
+
 export function seat(state, { seats, player, change, now, random }) {
   if (change === 'joined' || change === 'back') return { state }
   if (change === 'left' || change === 'removed') {
     const { [player.id]: gone, ...tally } = state.tally
-    return goOn({ ...state, tally }, seats, now, random)
+    if (state.phase !== 'choose') return goOn({ ...state, tally }, seats, now, random)
+    const { [player.id]: vote, ...votes } = state.votes
+    return goOn({ ...state, tally, votes }, seats, now, random)
   }
   return goOn(state, seats, now, random)
 }
@@ -284,7 +292,9 @@ function common(state) {
 function shownStep(state, seats) {
   const { card: n, beat } = state.steps[state.step]
   const { text, by, real } = state.cards[n]
-  const view = { n: state.step, beat, fell: here(fellFor(state, n), seats) }
+  const all = fellFor(state, n)
+  const fell = here(all, seats)
+  const view = { n: state.step, beat, fell, gone: all.length - fell.length } // gone: how many have left since.
   if (beat === 'drum') return { beat, fell: [] }
   if (beat === 'fell') return { ...view, text }
   if (beat === 'writer') return { ...view, text, by: here(by, seats), ours: by.length === 0 }
@@ -307,7 +317,7 @@ export function tv(state, { seats }) {
     }
   }
   if (state.phase === 'show') return { ...view, step: shownStep(state, seats) }
-  return { ...view, gains: hereOnly(state.gains, seats), nextDouble: state.q + 2 === state.questions.length }
+  return { ...view, gains: hereOnly(state.gains, seats), nextDouble: isNextLast(state) }
 }
 
 export function phone(state, { seats, player }) {
@@ -341,7 +351,7 @@ export function phone(state, { seats, player }) {
       ...(player.crown && beat !== 'drum' && beat !== 'real' ? { canHide: n } : {}),
     }
   }
-  return { ...view, gain: state.gains[id] ?? 0 }
+  return { ...view, gain: state.gains[id] ?? 0, nextDouble: isNextLast(state) }
 }
 
 // ---- The end

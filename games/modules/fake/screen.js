@@ -76,13 +76,18 @@
     return row
   }
 
-  function names(view, ids) {
+  // `gone` is how many of them have left. They still count, and nobody says who they were.
+  function names(view, ids, gone) {
     var list = []
     for (var i = 0; i < ids.length; i++) if (find(view, ids[i])) list.push(ctx.name(find(view, ids[i])))
+    if (gone) list.push(gone > 1 ? gone + ' people who left' : list.length ? 'somebody who left' : 'Somebody who left')
     return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]
   }
 
   function people(n) { return n === 1 ? '1 person' : n + ' people' }
+
+  // The biggest faces that fit beside each other, in vw: 90 on a safe screen, 76.5 with the code to join on it.
+  function isCrowded(writers, fooled) { return writers * 16.8 + fooled * 10.4 > 76 }
 
   var draw = {
     write: function (view) {
@@ -115,14 +120,14 @@
 
     show: function (view) {
       var step = view.step
-      var fell = step.fell.length
+      var fell = step.fell.length + (step.gone || 0)
       var middle = ctx.el('div', 'fake-middle')
       if (step.beat === 'drum') middle.className += ' is-drum'
       var below = ctx.el('div', step.beat === 'real' ? 'fake-below is-real' : 'fake-below')
       middle.appendChild(sentence(view, step.text, step.beat === 'writer' ? 'FAKE' : step.beat === 'real' ? 'REAL' : '', fell === 0 || step.beat === 'real'))
       if (step.beat === 'fell') {
-        below.appendChild(ctx.el('p', 'fake-line is-big', fell === 1 ? names(view, step.fell) + ' believes it…'
-          : (fell > 3 ? people(fell) : names(view, step.fell)) + ' believe it…'))
+        below.appendChild(ctx.el('p', 'fake-line is-big', (fell > 3 ? people(fell) : names(view, step.fell, step.gone)) +
+          (fell === 1 ? ' believes it…' : ' believe it…')))
         below.appendChild(faces(view, step.fell))
       } else if (step.beat === 'writer') {
         if (fell === 0) below.className += ' is-quiet'
@@ -137,20 +142,21 @@
             row.childNodes[w].insertBefore(ctx.el('span', 'fake-gain', '+' + fell * (view.double ? 2 : 1)), row.childNodes[w].firstChild)
           }
         }
-        for (var i = 0; i < fell && !step.ours; i++) row.appendChild(face(view, step.fell[i], 'is-fooled', i + 2))
+        if (isCrowded(step.ours ? 1 : step.by.length, step.fell.length)) row.className += ' is-crowded'
+        for (var i = 0; i < step.fell.length && !step.ours; i++) row.appendChild(face(view, step.fell[i], 'is-fooled', i + 2))
         if (step.ours) {
           var us = ctx.el('div', 'fake-face is-writer')
           us.appendChild(ctx.art('icon.svg'))
           row.appendChild(us)
-          for (var j = 0; j < fell; j++) row.appendChild(face(view, step.fell[j], 'is-fooled', j + 2))
+          for (var j = 0; j < step.fell.length; j++) row.appendChild(face(view, step.fell[j], 'is-fooled', j + 2))
         }
         below.appendChild(row)
       } else if (step.beat === 'drum') {
         below.appendChild(ctx.el('p', 'fake-line is-drum', 'And the real answer is…'))
       } else {
         below.appendChild(ctx.el('p', 'fake-line is-big', !step.counts ? 'No points this time'
-          : fell === 0 ? 'Nobody found it!' : fell > 3 ? people(fell) + ' found it!' : names(view, step.fell) + ' found it!'))
-        if (fell > 0) below.appendChild(faces(view, step.fell))
+          : fell === 0 ? 'Nobody found it!' : (fell > 3 ? people(fell) : names(view, step.fell, step.gone)) + ' found it!'))
+        if (step.fell.length > 0) below.appendChild(faces(view, step.fell))
       }
       root.appendChild(middle)
       root.appendChild(below)

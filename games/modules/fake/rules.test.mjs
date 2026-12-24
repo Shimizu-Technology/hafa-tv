@@ -11,6 +11,7 @@ async function table({ players = 3, little = [], ...more } = {}) {
   const t = {
     ...room,
     act: (n, action, fields) => room.act(`p${n}`, action, fields),
+    late: (n, action, fields, stage) => room.act(`p${n}`, action, fields, stage),
     write: (n, text = FAKES[n - 1]) => t.act(n, 'write', { text }),
     choose: (n, card) => t.act(n, 'choose', { card }),
     phone: n => room.phone(`p${n}`),
@@ -144,6 +145,8 @@ test('"Give me one" gives a decoy that nobody else was shown, and the same one a
   assert.equal(new Set(ideas).size, 4)
   t.write(1, ideas[0])
   assert.equal(t.act(1, 'idea').reply.idea, ideas[0])
+  t.write(3) // Something else in between, so the room doesn't take it for the same tap again.
+  assert.equal(t.act(3, 'idea').reply.idea, ideas[2])
   assert.equal(t.phone(1).mine, ideas[0].toUpperCase())
   assert.equal(JSON.stringify([t.tv(), t.phone(2)]).includes(ideas[0].toUpperCase()), false)
 })
@@ -321,6 +324,112 @@ test('someone who leaves is not waited for, and their card stays without a name'
   assert.deepEqual([t.tv().step.text, t.tv().step.by, t.tv().step.ours], ['FRIED BOOT', [], false])
   t.until('board')
   assert.equal(JSON.stringify(t.tv()).includes('p4'), false)
+})
+
+// Everyone writes, and then: who chooses whose card. 0 is the real answer.
+function vote(t, votes) {
+  writeAll(t, t.players().length)
+  for (const [n, whose] of votes) assert.ok(t.choose(n, whose === 0 ? t.real() : t.cardOf(whose)).ok)
+}
+
+test('somebody who leaves while people choose takes their vote with them', async () => {
+  const t = await table({ players: 5 })
+  vote(t, [[4, 1], [5, 1]])
+  t.leave('p4')
+  assert.deepEqual(t.tv().done, ['p5'])
+  for (const n of [1, 2, 3]) t.choose(n, t.real())
+  t.beat('fell')
+  assert.deepEqual([t.tv().step.fell, t.tv().step.gone], [['p5'], 0])
+  t.beat('real')
+  assert.deepEqual(t.tv().step.gains, { p1: 3, p2: 2, p3: 2 })
+  assert.deepEqual(t.scores(), { p1: 3, p2: 2, p3: 2, p5: 0 })
+})
+
+test('a card that only somebody who has left believed is one that nobody believed', async () => {
+  const t = await table({ players: 4 })
+  vote(t, [[4, 1], [1, 0], [2, 0]])
+  t.leave('p4')
+  t.choose(3, t.real())
+  const card = t.cardOf(1)
+  assert.deepEqual(t.game().steps.filter(step => step.card === card).map(({ beat }) => beat), ['writer'])
+})
+
+test('a vote still counts when its voter leaves during the showing, on every screen and in the points', async () => {
+  const t = await table({ players: 5 })
+  vote(t, [[4, 1], [5, 1], [1, 0], [2, 0], [3, 0]])
+  t.beat('fell')
+  assert.deepEqual([t.tv().step.fell, t.tv().step.gone], [['p4', 'p5'], 0])
+  t.leave('p4')
+  for (const view of [t.tv(), t.phone(1), t.phone(5)]) assert.deepEqual([view.step.fell, view.step.gone], [['p5'], 1])
+  t.beat('writer')
+  assert.deepEqual([t.tv().step.fell, t.tv().step.gone], [['p5'], 1])
+  t.leave('p5')
+  assert.deepEqual([t.tv().step.fell, t.tv().step.gone], [[], 2])
+  assert.equal(JSON.stringify([t.tv(), t.phone(1)]).includes('"p4"'), false)
+  t.beat('real')
+  assert.equal(t.phone(1).step.gain, 4)
+  assert.deepEqual(t.scores(), { p1: 4, p2: 2, p3: 2 })
+})
+
+test('nobody who has left can win, whenever they leave', async () => {
+  // p4 fools two people and finds the real answer. p3 only finds it.
+  const best = [[1, 4], [2, 4], [4, 0], [3, 0]]
+  for (const when of ['choose', 'show', 'real', 'board']) {
+    const t = await table({ players: 4, options: { questions: 'three' } })
+    writeAll(t, 4)
+    for (const [n, whose] of best.slice(0, 3)) t.choose(n, whose === 0 ? t.real() : t.cardOf(whose))
+    if (when === 'choose') t.leave('p4')
+    t.choose(3, t.real())
+    if (when === 'real') t.beat('real')
+    if (when === 'board') t.until('board')
+    if (when !== 'choose') t.leave('p4')
+    t.until('board')
+    assert.equal(Object.hasOwn(t.game().tally, 'p4'), false, when)
+    t.until('over')
+    const { moment, standings } = t.room.getState().lastResult
+    assert.equal(moment.text, 'Fell for nothing: 1 real answer!', when)
+    assert.deepEqual([moment.ids, standings[0].id], [['p3'], 'p3'], when)
+  }
+})
+
+test('nothing can be taken away once the real answer is up, and a question about it closes', async () => {
+  const t = await table({ players: 4 })
+  vote(t, [[2, 1], [3, 1], [4, 1], [1, 0]])
+  t.beat('writer')
+  while (t.game().steps[t.game().step].card !== t.cardOf(1)) t.due()
+  const card = t.cardOf(1)
+  t.beat('drum')
+  const open = t.room.getState().stageNumber // The page closes a question when this number changes.
+  t.due()
+  assert.equal(t.tv().step.beat, 'real')
+  assert.ok(t.room.getState().stageNumber > open)
+  refused(t.act(1, 'hide', { card }), 'not-now')
+  assert.equal(t.late(1, 'hide', { card }, open).code, 'stale-stage')
+  assert.equal(t.game().cards[card].hidden, false)
+  assert.equal(t.scores().p1, 5)
+})
+
+test('a tap from the screen before counts for nothing, at every change', async () => {
+  const t = await table()
+  const stage = () => t.room.getState().stageNumber
+  const isStale = (before, ...tap) => assert.equal(t.late(1, ...tap, before).code, 'stale-stage', tap[0])
+  let before = stage()
+  writeAll(t)
+  assert.equal(t.tv().phase, 'choose')
+  isStale(before, 'write', { text: 'too late' })
+  before = stage()
+  for (const n of [1, 2, 3]) t.choose(n, t.real())
+  assert.equal(t.tv().phase, 'show')
+  isStale(before, 'choose', { card: t.cardOf(2) })
+  t.beat('real')
+  before = stage()
+  t.due()
+  assert.equal(t.tv().phase, 'board')
+  isStale(before, 'hide', { card: t.cardOf(2) })
+  before = stage()
+  t.due()
+  assert.equal(t.tv().phase, 'write')
+  isStale(before, 'write', { text: 'too early' })
 })
 
 test('someone who is away is not waited for, and comes back to the same thing', async () => {
