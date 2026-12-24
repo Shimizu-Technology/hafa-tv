@@ -823,6 +823,7 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under it
   assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play Picture Match-Up/)
   const lobbyButtonGap = await p1.evalJs(`(() => {
+    document.querySelector('.name-editor-slot').scrollIntoView({ block: 'end' })
     const start = document.querySelector('.start-dock').getBoundingClientRect()
     const name = document.querySelector('.name-editor-slot').getBoundingClientRect()
     return name.top - start.bottom
