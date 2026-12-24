@@ -4,29 +4,29 @@
 
 import { LITTLE_POINTS, POINTS } from './rules.mjs'
 
-// Realistic chance of recognizing the photo and tapping at each blur step (0 = blurriest .. 4 = clearest),
+// Realistic chance of recognizing the photo and tapping at each blur step (0 = blurriest .. 3 = clearest blur),
 // by bot personality. People wait until they feel sure enough to lock in their one pick.
 const TAP_CHANCE = {
-  good:    [0.06, 0.28, 0.55, 0.82, 0.98],
-  normal:  [0.03, 0.14, 0.36, 0.68, 0.94],
-  slow:    [0.00, 0.04, 0.16, 0.42, 0.85],
-  wanders: [0.02, 0.12, 0.30, 0.58, 0.88],
-  little:  [0.04, 0.18, 0.40, 0.72, 0.94],
+  good:    [0.08, 0.34, 0.72, 0.98],
+  normal:  [0.04, 0.20, 0.56, 0.94],
+  slow:    [0.00, 0.06, 0.28, 0.86],
+  wanders: [0.02, 0.16, 0.44, 0.88],
+  little:  [0.05, 0.24, 0.58, 0.94],
 }
 
-// Accuracy when a player taps at step 0..4 (blind-ish at step 0, nearly certain by step 3-4).
+// Accuracy when a player taps at step 0..3 (blind-ish at step 0, nearly certain by step 3).
 const RIGHT_AT_STEP = {
-  good:    [0.45, 0.82, 0.94, 0.98, 0.99],
-  normal:  [0.32, 0.64, 0.84, 0.94, 0.98],
-  slow:    [0.28, 0.55, 0.76, 0.90, 0.96],
-  wanders: [0.30, 0.60, 0.80, 0.92, 0.96],
-  little:  [0.55, 0.74, 0.88, 0.95, 0.98],
+  good:    [0.45, 0.84, 0.95, 0.99],
+  normal:  [0.32, 0.66, 0.88, 0.98],
+  slow:    [0.28, 0.58, 0.82, 0.96],
+  wanders: [0.30, 0.62, 0.84, 0.96],
+  little:  [0.55, 0.76, 0.90, 0.98],
 }
 
 export default {
-  // Seconds (95% band at normal setting = 8 photos).
-  // 3-8 players land 100% inside 165-240 s; 1-2 players finish slightly earlier when everyone taps early.
-  length: players => (players === 1 ? [125, 240] : players === 2 ? [145, 240] : [165, 240]),
+  // Seconds (95% band at normal setting = 8 photos):
+  // 2:00-4:00 (120-240 s) for 1-2 players; 2:45-4:00 (165-240 s) for 3-8 players.
+  length: players => (players <= 2 ? [120, 240] : [165, 240]),
 
   look: view => (view.phase === 'blur' ? `blur-${view.photoStep}` : view.phase),
 
@@ -39,7 +39,7 @@ export default {
     const round = state.roundData
     if (!round) return null
     const rightIndex = view.choices.findIndex(
-      label => label.trim().toLowerCase() === round.name.trim().toLowerCase(),
+      label => label.normalize('NFC').trim().toLowerCase() === round.name.normalize('NFC').trim().toLowerCase(),
     )
     const accuracy = (RIGHT_AT_STEP[me.typeName] ?? RIGHT_AT_STEP.normal)[step] ?? 0.85
     if (rightIndex !== -1 && me.chance(accuracy)) {

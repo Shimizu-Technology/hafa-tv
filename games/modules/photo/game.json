@@ -39,5 +39,5 @@
     "cards/w6k3t9.svg",
     "cards/z2l8r4.svg"
   ],
-  "server": ["data/photos.json"]
+  "server": []
 }

@@ -4,9 +4,10 @@
 (function () {
   'use strict'
 
-  /* Pixelation widths simulating 5 progressive sizes (16..1280) when ctx.photo() is not yet supplied. */
-  var BLUR_SIZES = [12, 22, 42, 92, 256]
-  var DISPLAY_SIZE = 512
+  /* Pixelation widths simulating 4 blurred steps (0..3) + sharp reveal (4) when ctx.photo() is absent. */
+  var BLUR_SIZES = [14, 28, 56, 112, 512]
+  var CANVAS_W = 640
+  var CANVAS_H = 480
 
   var root = null
   var ctx = null
@@ -16,6 +17,9 @@
   var loadedId = null
   var loadedImg = null
   var lastPhotoKey = null
+  var displayedPhotoId = null
+  var lastLiveNode = null
+  var loadSeq = 0
 
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild)
@@ -32,26 +36,64 @@
     return 'Step ' + String(step + 1)
   }
 
-  function paintBlurred(canvas, img, step) {
-    if (!canvas || !img || !img.complete || img.naturalWidth === 0) return
-    var size = BLUR_SIZES[step] || BLUR_SIZES[BLUR_SIZES.length - 1]
+  /* Draws the whole photo (never cropped) with a cheap soft blurred-edge mat for portrait or landscape. */
+  function paintContained(canvas, img, step) {
+    if (!canvas || !img || !img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) return
     var displayCtx = canvas.getContext('2d')
     if (!displayCtx) return
-    displayCtx.clearRect(0, 0, canvas.width, canvas.height)
-    if (size >= 256) {
+
+    var w = canvas.width
+    var h = canvas.height
+    var iw = img.naturalWidth
+    var ih = img.naturalHeight
+    var scale = Math.min(w / iw, h / ih)
+    var drawW = Math.round(iw * scale)
+    var drawH = Math.round(ih * scale)
+    var dx = Math.round((w - drawW) / 2)
+    var dy = Math.round((h - drawH) / 2)
+
+    displayCtx.clearRect(0, 0, w, h)
+
+    /* Cheap soft edge fill using a tiny 12x9 offscreen stretch so portrait/landscape mats stay warm. */
+    var bg = document.createElement('canvas')
+    bg.width = 12
+    bg.height = 9
+    var bgCtx = bg.getContext('2d')
+    if (bgCtx) {
+      bgCtx.imageSmoothingEnabled = true
+      bgCtx.drawImage(img, 0, 0, 12, 9)
+      displayCtx.save()
+      displayCtx.globalAlpha = 0.35
       displayCtx.imageSmoothingEnabled = true
-      displayCtx.drawImage(img, 0, 0, canvas.width, canvas.height)
+      displayCtx.drawImage(bg, 0, 0, 12, 9, 0, 0, w, h)
+      displayCtx.restore()
+    }
+
+    var target = BLUR_SIZES[step] || BLUR_SIZES[BLUR_SIZES.length - 1]
+    if (target >= 512) {
+      displayCtx.imageSmoothingEnabled = true
+      displayCtx.drawImage(img, dx, dy, drawW, drawH)
       return
     }
+
+    var tinyW = Math.max(8, Math.round(target * (iw >= ih ? 1 : iw / ih)))
+    var tinyH = Math.max(8, Math.round(target * (ih >= iw ? 1 : ih / iw)))
     var tiny = document.createElement('canvas')
-    tiny.width = size
-    tiny.height = size
+    tiny.width = tinyW
+    tiny.height = tinyH
     var tinyCtx = tiny.getContext('2d')
     if (!tinyCtx) return
     tinyCtx.imageSmoothingEnabled = true
-    tinyCtx.drawImage(img, 0, 0, size, size)
+    tinyCtx.drawImage(img, 0, 0, tinyW, tinyH)
     displayCtx.imageSmoothingEnabled = true
-    displayCtx.drawImage(tiny, 0, 0, size, size, 0, 0, canvas.width, canvas.height)
+    displayCtx.drawImage(tiny, 0, 0, tinyW, tinyH, dx, dy, drawW, drawH)
+  }
+
+  function swapLiveNode(frameEl, node, photoId) {
+    clear(frameEl)
+    frameEl.appendChild(node)
+    displayedPhotoId = photoId
+    lastLiveNode = node
   }
 
   function updatePhotoFrame(frameEl, photoId, photoStep) {
@@ -60,31 +102,56 @@
     if (key === lastPhotoKey) return
     lastPhotoKey = key
 
-    /* Live photo path (supplied by p7.22): TV asks for photo(id, step) for step 0..4. */
+    var isNewPhoto = displayedPhotoId !== photoId
+    if (isNewPhoto) {
+      /* Never leave a previous round's photo on screen for a new round. */
+      clear(frameEl)
+      displayedPhotoId = null
+      lastLiveNode = null
+    } else if (!frameEl.firstChild && lastLiveNode) {
+      /* Keep the prior step visible across the blur->reveal frame rebuild until step 4 loads. */
+      frameEl.appendChild(lastLiveNode)
+    }
+
+    var seq = ++loadSeq
+
+    /* Live photo path (supplied by p7.22): TV asks for photo(id, step) with steps 0..3 (blur) or 4 (reveal). */
     if (ctx && typeof ctx.photo === 'function') {
       var media = ctx.photo(photoId, photoStep)
-      clear(frameEl)
       if (typeof media === 'string') {
-        var img = document.createElement('img')
-        img.className = 'photo-tv-img'
-        img.alt = 'Mystery photo'
-        img.src = media
-        frameEl.appendChild(img)
+        var nextImg = document.createElement('img')
+        nextImg.className = 'photo-tv-img'
+        nextImg.alt = 'Mystery photo'
+        nextImg.onload = function () {
+          if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+          swapLiveNode(frameEl, nextImg, photoId)
+        }
+        nextImg.src = media
+        if (nextImg.complete && nextImg.naturalWidth > 0) {
+          swapLiveNode(frameEl, nextImg, photoId)
+        }
       } else if (media && media.nodeType === 1) {
         media.className = media.className ? media.className + ' photo-tv-img' : 'photo-tv-img'
-        frameEl.appendChild(media)
+        if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth === 0)) {
+          media.onload = function () {
+            if (seq !== loadSeq || !refs || refs.photoFrame !== frameEl) return
+            swapLiveNode(frameEl, media, photoId)
+          }
+        } else {
+          swapLiveNode(frameEl, media, photoId)
+        }
       }
       return
     }
 
-    /* Drawn test picture fallback: stretch tiny offscreen canvas so blur clears step by step. */
+    /* Drawn test picture fallback: preserve full image aspect ratio (never cropped) with zero blank flash. */
     var canvas = frameEl.querySelector('canvas')
     if (!canvas) {
       clear(frameEl)
       canvas = document.createElement('canvas')
       canvas.className = 'photo-tv-canvas'
-      canvas.width = DISPLAY_SIZE
-      canvas.height = DISPLAY_SIZE
+      canvas.width = CANVAS_W
+      canvas.height = CANVAS_H
       canvas.setAttribute('aria-label', 'Mystery photo')
       frameEl.appendChild(canvas)
     }
@@ -94,12 +161,17 @@
       loadedImg = ctx.art('cards/' + photoId + '.svg', '')
       loadedImg.onload = function () {
         if (loadedId === photoId && refs && refs.photoFrame) {
-          paintBlurred(refs.photoFrame.querySelector('canvas'), loadedImg, refs.currentStep)
+          var targetCanvas = refs.photoFrame.querySelector('canvas')
+          if (targetCanvas) {
+            paintContained(targetCanvas, loadedImg, refs.currentStep)
+            displayedPhotoId = photoId
+          }
         }
       }
     }
     if (loadedImg.complete && loadedImg.naturalWidth > 0) {
-      paintBlurred(canvas, loadedImg, photoStep)
+      paintContained(canvas, loadedImg, photoStep)
+      displayedPhotoId = photoId
     }
   }
 
@@ -112,7 +184,7 @@
     stage.appendChild(ctx.el('p', 'photo-tv-eyebrow', 'Photo Reveal'))
     stage.appendChild(ctx.el('h1', 'photo-tv-intro-title', 'Who is it? Tap when you know!'))
 
-    var ladder = view.pointsLadder || [6, 5, 4, 3, 2]
+    var ladder = view.pointsLadder || [5, 4, 3, 2]
     var row = ctx.el('div', 'photo-tv-intro-steps')
     for (var i = 0; i < ladder.length; i++) {
       var chip = ctx.el('div', i === 0 ? 'photo-tv-intro-chip is-top' : 'photo-tv-intro-chip')
@@ -125,28 +197,31 @@
     root.appendChild(stage)
     refs = { kind: 'intro' }
     lastPhotoKey = null
+    displayedPhotoId = null
+    lastLiveNode = null
   }
 
   function drawBlur(view) {
     clear(root)
     var wrap = ctx.el('div', 'photo-tv-play')
     var main = ctx.el('div', 'photo-tv-main')
+    var prompt = view.prompt || 'Who is it?'
 
     var frameWrap = ctx.el('div', 'photo-tv-polaroid')
     var photoFrame = ctx.el('div', 'photo-tv-frame')
     frameWrap.appendChild(photoFrame)
-    var caption = ctx.el('p', 'photo-tv-caption', 'Who is it? Tap when you know!')
+    var caption = ctx.el('p', 'photo-tv-caption', prompt + ' Tap when you know!')
     frameWrap.appendChild(caption)
 
     var side = ctx.el('div', 'photo-tv-side')
     var nowBox = ctx.el('div', 'photo-tv-now-box')
-    nowBox.appendChild(ctx.el('span', 'photo-tv-now-label', 'Worth right now'))
+    nowBox.appendChild(ctx.el('span', 'photo-tv-now-label', 'Up to'))
     var nowVal = ctx.el('span', 'photo-tv-now-value', '+' + String(view.pointsNow) + ' pts')
     nowBox.appendChild(nowVal)
     side.appendChild(nowBox)
 
     var ladderEl = ctx.el('div', 'photo-tv-ladder')
-    var ladder = view.pointsLadder || [6, 5, 4, 3, 2]
+    var ladder = view.pointsLadder || [5, 4, 3, 2]
     var rungEls = []
     for (var i = 0; i < ladder.length; i++) {
       var rung = ctx.el('div', 'photo-tv-rung')
@@ -239,14 +314,16 @@
 
   function refreshBlur(view) {
     if (!refs || refs.kind !== 'blur') return
+    var totalSteps = view.stepCount || 4
     var step = view.photoStep || 0
-    var lastStep = step >= (view.stepCount || 5) - 1
+    var lastStep = step >= totalSteps - 1
+    var prompt = view.prompt || 'Who is it?'
     refs.currentStep = step
     updatePhotoFrame(refs.photoFrame, view.photoId, step)
 
     refs.caption.textContent = lastStep
-      ? 'Last chance \u2014 tap now!'
-      : (view.replaced && step === 0 ? 'Fresh photo \u2014 tap when you know!' : 'Who is it? Tap when you know!')
+      ? prompt + ' Last chance!'
+      : (view.replaced && step === 0 ? 'Fresh photo \u2014 ' + prompt : prompt + ' Tap when you know!')
     refs.nowVal.textContent = '+' + String(view.pointsNow) + ' pts'
     refs.nowBox.className = lastStep ? 'photo-tv-now-box is-last' : 'photo-tv-now-box'
 
@@ -291,6 +368,9 @@
       loadedId = null
       loadedImg = null
       lastPhotoKey = null
+      displayedPhotoId = null
+      lastLiveNode = null
+      loadSeq = 0
     },
     update: update,
     unmount: function () {
@@ -300,6 +380,9 @@
       loadedId = null
       loadedImg = null
       lastPhotoKey = null
+      displayedPhotoId = null
+      lastLiveNode = null
+      loadSeq++
     }
   })
 }())

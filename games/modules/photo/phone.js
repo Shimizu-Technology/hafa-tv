@@ -3,7 +3,11 @@
 
 const SHAPES = ['circle', 'diamond', 'triangle', 'square']
 const SHAPE_NAMES = ['Circle', 'Diamond', 'Triangle', 'Square']
-const STEP_LABELS = ['Step 1 of 5', 'Step 2 of 5', 'Step 3 of 5', 'Step 4 of 5', 'Step 5 of 5']
+const REVEAL_EYEBROW = {
+  person: 'It was',
+  place: 'This place was',
+  event: 'This event was',
+}
 
 let root = null
 let ctx = null
@@ -21,7 +25,7 @@ function drawIntro(view) {
   const card = ctx.el('section', 'photo-hero')
   const icon = ctx.art('icon.svg', 'Photo Reveal')
   icon.className = 'photo-hero-icon'
-  const ladder = view.pointsLadder || [6, 5, 4, 3, 2]
+  const ladder = view.pointsLadder || [5, 4, 3, 2]
   const topPts = ladder[0]
   const lowPts = ladder[ladder.length - 1]
   card.append(
@@ -38,13 +42,15 @@ function drawIntro(view) {
 function drawBlur(view) {
   const isLittle = view.choices.length === 2
   const wrap = ctx.el('div', isLittle ? 'photo-play is-little' : 'photo-play')
+  const totalSteps = view.stepCount || 4
+  const prompt = view.prompt || 'Who is it?'
 
   // Fixed-height top HUD: clarity step pips + live points badge (zero layout shift).
   const hud = ctx.el('div', 'photo-hud')
   const pips = ctx.el('div', 'photo-pips')
   pips.setAttribute('role', 'img')
   const pipEls = []
-  for (let i = 0; i < (view.stepCount || 5); i++) {
+  for (let i = 0; i < totalSteps; i++) {
     const pip = ctx.el('span', 'photo-pip')
     pips.append(pip)
     pipEls.push(pip)
@@ -53,13 +59,13 @@ function drawBlur(view) {
   pointsPill.setAttribute('aria-live', 'polite')
   hud.append(pips, pointsPill)
 
-  const status = ctx.el('p', 'photo-status', 'Watch the TV — tap when you know!')
+  const status = ctx.el('p', 'photo-status', `${prompt} Tap when you know!`)
   status.setAttribute('role', 'status')
   status.setAttribute('aria-live', 'polite')
 
   const list = ctx.el('div', isLittle ? 'photo-choices is-two' : 'photo-choices')
   list.setAttribute('role', 'group')
-  list.setAttribute('aria-label', 'Photo choices')
+  list.setAttribute('aria-label', prompt)
 
   const sendPick = ctx.act('pick') // Captures stageNumber at draw time.
   const buttons = []
@@ -159,7 +165,7 @@ function drawReveal(view) {
 
   const answerCard = ctx.el('section', 'photo-answer-card')
   answerCard.append(
-    ctx.el('p', 'photo-answer-eyebrow', 'It was'),
+    ctx.el('p', 'photo-answer-eyebrow', REVEAL_EYEBROW[view.kind] || 'It was'),
     ctx.el('h1', 'photo-answer-name', view.name),
   )
 
@@ -198,9 +204,11 @@ function draw(view) {
 function refresh(view) {
   if (!refs || refs.kind !== 'blur' || view.phase !== 'blur') return
 
+  const totalSteps = view.stepCount || 4
   const step = view.photoStep || 0
-  const lastStep = step >= (view.stepCount || 5) - 1
-  refs.pips.setAttribute('aria-label', STEP_LABELS[step] || `Step ${step + 1}`)
+  const lastStep = step >= totalSteps - 1
+  const prompt = view.prompt || 'Who is it?'
+  refs.pips.setAttribute('aria-label', `Step ${step + 1} of ${totalSteps}`)
   refs.pipEls.forEach((pip, i) => {
     pip.classList.toggle('is-lit', i <= step)
     pip.classList.toggle('is-now', i === step)
@@ -224,11 +232,11 @@ function refresh(view) {
       ? `Locked in · Waiting for ${waiting} ${waiting === 1 ? 'player' : 'players'}…`
       : 'Locked in! Revealing…'
   } else if (lastStep) {
-    refs.status.textContent = 'Last chance — tap now!'
+    refs.status.textContent = `${prompt} Last chance!`
   } else if (view.replaced && step === 0) {
-    refs.status.textContent = 'Fresh photo — tap when you know!'
+    refs.status.textContent = `Fresh photo — ${prompt}`
   } else {
-    refs.status.textContent = 'Watch the TV — tap when you know!'
+    refs.status.textContent = `${prompt} Tap when you know!`
   }
 }
 

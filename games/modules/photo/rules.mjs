@@ -1,26 +1,27 @@
 // Pure rules for Photo Reveal (`photo`).
 //
 // Core invariants:
-// - The photo list shape is [{ id, kind: 'person'|'place'|'event', name, year|null }] with random ids.
-//   The rules never see image bytes; the TV asks for photo(id, step) with step 0..4 only as far as the
-//   current round has reached.
+// - Photo list contract (shared with Guess the Year):
+//   - `start({ seats, options, photos, now, random })` reads ONLY `photos`, an array of
+//     `{ id, kind: 'person'|'place'|'event', name, year|null }` with random opaque `id`s (never `data.photos`).
+//   - `checkPhotos(list, now)` returns `{ ok: true, reason: null }` or `{ ok: false, reason }`.
+//   - With no usable list, `start` ends kindly instead of throwing.
 // - Secrecy before reveal:
-//   - Neither `name`, `year`, `kind`, `rightIndex`, nor whether an answer was right leaves the server
-//     before `phase === 'reveal'`.
-//   - During `phase === 'blur'`, `tv()` receives ONLY the opaque `photoId` and current `photoStep`
-//     (0..4), never `name` or any choice text.
-//   - During `phase === 'blur'`, `phone()` receives ONLY the shuffled `choices` (4 strings for regular
-//     players, 2 for Little players) with nothing marking the right one, and NEVER receives `photoId`.
-//   - Points are awarded ONLY upon entering `phase === 'reveal'`, never on `act()`, so live scores on
-//     screen can never give away whether an answer was right.
-// - Usability:
-//   - Distractors always come from other distinct answers of the same `kind` (person with person,
-//     place with place, event with event). Any kind with fewer than 4 distinct names is skipped.
+//   - Four guessing steps (`photoStep` 0..3). The sharp image (`photoStep` 4) is requested ONLY at reveal.
+//   - Before `phase === 'reveal'`, neither `name`, `year`, `rightIndex`, nor right/wrong leaves the server.
+//   - During `blur`, `tv()` receives ONLY opaque `photoId`, `photoStep` (0..3), and kind-specific prompt
+//     wording (`Who is it?`, `Where is it?`, `What's the event?`); never any answer or choice text.
+//   - During `blur`, `phone()` receives ONLY uniformly shuffled `choices` (4 for regular, 2 for Little)
+//     and never `photoId`. Points are awarded ONLY on entering `reveal`.
+// - Anti-gaming selection:
+//   - Pick the answer evenly among names of a kind that still have unused photos (ignoring earlier answers
+//     and ignoring how many photos each name has). Pick wrong choices from that same active group first.
+//   - Prefer kinds with >= 4 active names (exact 25% blind odds); allow at most 1 grace round per kind
+//     at 3 active names and cap rounds when few names exist so memory tricks never beat waiting until sure.
 // - Live photo removal:
-//   - `photos(state, { photos, seats, now, random })` (and optional `photos` on `advance`) immediately
-//     removes hidden/deleted photos from the pool. If the active round's photo is removed during `blur`,
-//     that round is dropped without points and replaced by another usable photo; if removed during
-//     `reveal`, the game moves straight on so the removed photo leaves the TV at once.
+//   - `photos(state, { photos, seats, now, random })` (and optional `photos` on `advance`) drops the
+//     active `blur` round without points and replaces it if the current photo is removed OR if a shown
+//     wrong-choice name is completely removed from the pool; during `reveal` it advances immediately.
 
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 
@@ -32,20 +33,25 @@ export const PHOTO_COUNTS = Object.freeze({
 export const DEFAULT_PHOTOS = 8
 export const KINDS = Object.freeze(['person', 'place', 'event'])
 export const MIN_KIND_ANSWERS = 4
-export const STEP_COUNT = 5
+export const MAX_PHOTO_NAME_LETTERS = 80
+export const GUESS_STEPS = 4 // Blur steps 0..3 while guessing; step 4 (sharp) only at reveal.
+export const REVEAL_STEP = 4
 export const INTRO_MS = 5_000
-// 4.5 s per clarity step (22.5 s total) + 6 s reveal keeps 3-8 player games 99-100% inside the
-// 2:45-4:00 target band (max 233 s) while giving families an extra beat to enjoy the sharp photo.
-export const STEP_MS = 4_500
+export const STEP_MS = 5_500 // 4 steps * 5.5 s = 22 s guessing window.
 export const REVEAL_MS = 6_000
 
-// Points per clarity step (0 = blurriest .. 4 = clearest).
-// 6 down to 2 (instead of 5 down to 1) ensures even a cautious player waiting all the way to step 4
-// (100% accuracy -> 2.00 pts/round) beats a blind step-0 button-masher (25% * 6 = 1.50 pts/round).
-// Little players get 2 choices and at most 3 points (3, 3, 3, 2, 2), so patient play (2.00) also beats
-// blind step-0 guessing (50% * 3 = 1.50).
-export const POINTS = Object.freeze([6, 5, 4, 3, 2])
-export const LITTLE_POINTS = Object.freeze([3, 3, 3, 2, 2])
+// Points per guessing step (0 = blurriest .. 3 = clearest blur).
+// Waiting until step 3 (100% -> 2.00 pts) beats blind/trick step-0 tapping (25% * 5 = 1.25 pts;
+// even on 4-people-1-photo-each capped to 2 rounds, 29.2% * 5 = 1.46 pts < 2.00).
+// Little players get 2 choices and at most 3 points (50% * 3 = 1.50 blind < 2.00 waiting until sure).
+export const POINTS = Object.freeze([5, 4, 3, 2])
+export const LITTLE_POINTS = Object.freeze([3, 3, 2, 2])
+
+export const KIND_PROMPTS = Object.freeze({
+  person: 'Who is it?',
+  place: 'Where is it?',
+  event: 'What’s the event?',
+})
 
 export const actions = Object.freeze({
   pick: Object.freeze({
@@ -56,8 +62,18 @@ export const actions = Object.freeze({
   }),
 })
 
+function cleanPhotoName(raw) {
+  if (typeof raw !== 'string') return ''
+  const normalized = raw.normalize('NFC').trim().replace(/\s+/g, ' ')
+  if (!normalized) return ''
+  const chars = [...normalized]
+  return chars.length <= MAX_PHOTO_NAME_LETTERS
+    ? normalized
+    : chars.slice(0, MAX_PHOTO_NAME_LETTERS).join('').trim()
+}
+
 function nameKey(name) {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ')
+  return cleanPhotoName(name).toLowerCase()
 }
 
 export function normalizePhotos(raw) {
@@ -68,7 +84,7 @@ export function normalizePhotos(raw) {
     if (!item || typeof item !== 'object') continue
     const id = typeof item.id === 'string' ? item.id.trim() : ''
     const kind = typeof item.kind === 'string' ? item.kind : ''
-    const name = typeof item.name === 'string' ? item.name.trim().replace(/\s+/g, ' ') : ''
+    const name = cleanPhotoName(item.name)
     if (!id || !KINDS.includes(kind) || !name || seen.has(id)) continue
     seen.add(id)
     // Intentionally omit `year` from internal state so it can never appear in any byte sent out.
@@ -77,44 +93,111 @@ export function normalizePhotos(raw) {
   return out
 }
 
-function distinctNamesByKind(pool) {
-  const map = { person: new Map(), place: new Map(), event: new Map() }
-  for (const photo of pool) {
-    const key = nameKey(photo.name)
-    if (!map[photo.kind].has(key)) map[photo.kind].set(key, photo.name)
+function kindStats(pool, usedIds) {
+  const usedIdSet = new Set(usedIds)
+  const result = {}
+  for (const kind of KINDS) {
+    const allNames = new Map() // key -> display name
+    const unusedByName = new Map() // key -> photo[]
+    for (const photo of pool) {
+      if (photo.kind !== kind) continue
+      const key = nameKey(photo.name)
+      if (!allNames.has(key)) allNames.set(key, photo.name)
+      if (!usedIdSet.has(photo.id)) {
+        const bucket = unusedByName.get(key)
+        if (bucket) bucket.push(photo)
+        else unusedByName.set(key, [photo])
+      }
+    }
+    result[kind] = { allNames, unusedByName }
   }
-  return map
+  return result
 }
 
 export function usablePhotos(raw) {
   const pool = normalizePhotos(raw)
-  const byKind = distinctNamesByKind(pool)
-  return pool.filter(photo => byKind[photo.kind].size >= MIN_KIND_ANSWERS)
+  const stats = kindStats(pool, [])
+  return pool.filter(photo => stats[photo.kind].allNames.size >= MIN_KIND_ANSWERS)
 }
 
-function drawNextPhoto(pool, usedIds, usedNames, random) {
-  const usedIdSet = new Set(usedIds)
-  const usedNameSet = new Set(usedNames)
-  const byKind = distinctNamesByKind(pool)
-  const candidates = pool.filter(photo => !usedIdSet.has(photo.id) && byKind[photo.kind].size >= MIN_KIND_ANSWERS)
-  if (candidates.length === 0) return null
-  const freshNames = candidates.filter(photo => !usedNameSet.has(nameKey(photo.name)))
-  const pickFrom = freshNames.length > 0 ? freshNames : candidates
-  const chosen = shuffle(pickFrom, random)[0]
-  const otherNames = [...byKind[chosen.kind].entries()]
-    .filter(([key]) => key !== nameKey(chosen.name))
-    .map(([, label]) => label)
-  const decoys = shuffle(otherNames, random).slice(0, 3)
-  const choices = shuffle([chosen.name, ...decoys], random)
-  const littleDecoy = shuffle(decoys, random)[0]
+export function checkPhotos(list, _now) {
+  if (!Array.isArray(list) || list.length === 0) {
+    return { ok: false, reason: 'no-photos' }
+  }
+  if (usablePhotos(list).length === 0) {
+    return { ok: false, reason: 'too-few-answers' }
+  }
+  return { ok: true, reason: null }
+}
+
+// Upper bound on remaining playable rounds without repeating photos or letting low-name elimination
+// push blind odds near waiting-until-sure.
+function playableRoundsLeft(pool, usedIds, lowKindUsed) {
+  const stats = kindStats(pool, usedIds)
+  const usedLow = new Set(lowKindUsed)
+  let total = 0
+  for (const kind of KINDS) {
+    const { allNames, unusedByName } = stats[kind]
+    if (allNames.size < MIN_KIND_ANSWERS) continue
+    const activeCount = unusedByName.size
+    if (activeCount < 3) continue
+    if (activeCount === 3) {
+      if (!usedLow.has(kind)) total += 1
+      continue
+    }
+    let unusedCount = 0
+    for (const bucket of unusedByName.values()) unusedCount += bucket.length
+    total += Math.max(0, unusedCount - 3) + (usedLow.has(kind) ? 0 : 1)
+  }
+  return total
+}
+
+function drawNextPhoto(pool, usedIds, lowKindUsed, random) {
+  const stats = kindStats(pool, usedIds)
+  const usedLow = new Set(lowKindUsed)
+
+  const tier1 = KINDS.filter(kind =>
+    stats[kind].allNames.size >= MIN_KIND_ANSWERS && stats[kind].unusedByName.size >= MIN_KIND_ANSWERS)
+  const tier2 = KINDS.filter(kind =>
+    stats[kind].allNames.size >= MIN_KIND_ANSWERS &&
+    stats[kind].unusedByName.size === 3 &&
+    !usedLow.has(kind))
+
+  const eligibleKinds = tier1.length > 0 ? tier1 : tier2
+  if (eligibleKinds.length === 0) return null
+
+  const kind = shuffle(eligibleKinds, random)[0]
+  const usedLowRound = tier1.length === 0
+  const { allNames, unusedByName } = stats[kind]
+  const activeKeys = [...unusedByName.keys()]
+
+  // Pick the answer evenly among names that still have unused photos, ignoring earlier answers
+  // and ignoring how many photos each name has.
+  const answerKey = shuffle(activeKeys, random)[0]
+  const answerPhotos = unusedByName.get(answerKey)
+  const chosen = shuffle(answerPhotos, random)[0]
+
+  // Pick wrong names from the active group first, falling back to other names of the same kind
+  // only when fewer than 3 other active names remain (the 1 grace round at 3 active names).
+  const activeWrongKeys = shuffle(activeKeys.filter(key => key !== answerKey), random)
+  const inactiveWrongKeys = shuffle([...allNames.keys()].filter(key => key !== answerKey && !unusedByName.has(key)), random)
+  const wrongKeys = [...activeWrongKeys, ...inactiveWrongKeys].slice(0, 3)
+
+  const decoyNames = wrongKeys.map(key => allNames.get(key))
+  const choices = shuffle([chosen.name, ...decoyNames], random)
+
+  // Little player's 1 wrong name always comes from the round's 3 wrong choices (preferring active names).
+  const activeDecoys = activeWrongKeys.slice(0, 3).map(key => allNames.get(key))
+  const littlePool = activeDecoys.length > 0 ? activeDecoys : decoyNames
+  const littleDecoy = shuffle(littlePool, random)[0]
   const littleChoices = shuffle([chosen.name, littleDecoy], random)
-  return { photo: chosen, choices, littleChoices }
-}
 
-function remainingUsableCount(pool, usedIds) {
-  const usedIdSet = new Set(usedIds)
-  const byKind = distinctNamesByKind(pool)
-  return pool.filter(photo => !usedIdSet.has(photo.id) && byKind[photo.kind].size >= MIN_KIND_ANSWERS).length
+  return {
+    photo: chosen,
+    choices,
+    littleChoices,
+    nextLowKindUsed: usedLowRound ? [...lowKindUsed, kind] : lowKindUsed,
+  }
 }
 
 function participantsForRound(seats) {
@@ -134,10 +217,11 @@ function finishGame(state, endedEarly = null) {
 }
 
 function startRound(state, seats, now, random, { roundNumber = state.round + 1, replaced = false } = {}) {
-  const drawn = drawNextPhoto(state.pool, state.usedIds, state.usedNames, random)
+  const drawn = drawNextPhoto(state.pool, state.usedIds, state.lowKindUsed, random)
   if (!drawn) return finishGame(state, state.doneRounds === 0 ? 'no-photos' : 'out-of-photos')
 
-  const remainingAfter = remainingUsableCount(state.pool, [...state.usedIds, drawn.photo.id])
+  const nextUsedIds = [...state.usedIds, drawn.photo.id]
+  const remainingAfter = playableRoundsLeft(state.pool, nextUsedIds, drawn.nextLowKindUsed)
   const total = Math.min(state.targetRounds, state.doneRounds + 1 + remainingAfter)
   const who = participantsForRound(seats)
   const little = littleOnes(seats).filter(id => who.includes(id))
@@ -148,8 +232,8 @@ function startRound(state, seats, now, random, { roundNumber = state.round + 1, 
       phase: 'blur',
       round: roundNumber,
       total,
-      usedIds: [...state.usedIds, drawn.photo.id],
-      usedNames: [...state.usedNames, nameKey(drawn.photo.name)],
+      usedIds: nextUsedIds,
+      lowKindUsed: drawn.nextLowKindUsed,
       dueAt: now + STEP_MS,
       roundData: {
         photoId: drawn.photo.id,
@@ -174,12 +258,19 @@ function startRound(state, seats, now, random, { roundNumber = state.round + 1, 
 function enterReveal(state, seats, now, { skipped = false } = {}) {
   const round = state.roundData
   const seatOrder = new Map(seats.map((seat, index) => [seat.id, index]))
+  const presentIds = new Set(seats.map(seat => seat.id))
   const points = {}
   const winners = []
-  const nextStats = { ...state.stats }
+  const nextStats = {}
+
+  // Keep stats only for seats still in the room so leavers never shape the closing line.
+  for (const [id, stat] of Object.entries(state.stats)) {
+    if (presentIds.has(id)) nextStats[id] = stat
+  }
 
   if (!skipped) {
     for (const id of round.who) {
+      if (!presentIds.has(id)) continue
       const ans = round.answers[id]
       if (!ans || !ans.right) continue
       const isLittle = round.little.includes(id)
@@ -209,7 +300,7 @@ function enterReveal(state, seats, now, { skipped = false } = {}) {
       dueAt: now + REVEAL_MS,
       roundData: {
         ...round,
-        clarity: STEP_COUNT - 1,
+        clarity: REVEAL_STEP,
         skipped,
         winners,
         roundPoints: points,
@@ -227,7 +318,7 @@ function reconcilePhotos(state, rawPhotos, seats, now, random) {
   const updated = { ...state, pool: nextPool }
 
   if (state.phase === 'intro') {
-    const available = remainingUsableCount(nextPool, state.usedIds)
+    const available = playableRoundsLeft(nextPool, state.usedIds, state.lowKindUsed)
     if (available === 0) return finishGame(updated, 'no-photos')
     return {
       state: {
@@ -237,9 +328,22 @@ function reconcilePhotos(state, rawPhotos, seats, now, random) {
     }
   }
 
-  const currentId = state.roundData?.photoId
-  if (!currentId || allowedIds.has(currentId)) {
-    const remaining = remainingUsableCount(nextPool, state.usedIds)
+  const round = state.roundData
+  const currentId = round?.photoId
+  const currentMissing = Boolean(currentId && !allowedIds.has(currentId))
+
+  // During blur, if a hidden photo was the ONLY photo with a name currently shown as a choice button,
+  // also drop and replace the round so a hidden name does not linger on phones.
+  let choiceNameGone = false
+  if (state.phase === 'blur' && round && !currentMissing) {
+    const survivingKindNames = new Set(
+      nextPool.filter(p => p.kind === round.kind).map(p => nameKey(p.name)),
+    )
+    choiceNameGone = round.choices.some(label => !survivingKindNames.has(nameKey(label)))
+  }
+
+  if (!currentMissing && !choiceNameGone) {
+    const remaining = playableRoundsLeft(nextPool, state.usedIds, state.lowKindUsed)
     const inProgress = state.phase === 'blur' ? 1 : 0
     return {
       state: {
@@ -249,26 +353,41 @@ function reconcilePhotos(state, rawPhotos, seats, now, random) {
     }
   }
 
-  // The active photo was hidden or deleted.
   if (state.phase === 'blur') {
     // Drop this round without points and immediately replace it with another usable photo.
     return startRound(updated, seats, now, random, { roundNumber: state.round, replaced: true })
   }
 
-  // Removed during reveal: leave the photo immediately so it stops showing on the TV.
+  // Active photo removed during reveal: leave the photo immediately so it stops showing on the TV.
   if (state.doneRounds >= state.targetRounds) return finishGame(updated)
   return startRound(updated, seats, now, random)
 }
 
-export function start({ seats, options = {}, data = {}, photos: livePhotos, now, random }) {
-  const source = Array.isArray(livePhotos) ? livePhotos : data.photos
-  const pool = normalizePhotos(source)
-  const usable = usablePhotos(pool)
-  if (usable.length === 0) {
-    throw new Error('photo: needs at least 4 distinct answers of the same kind')
-  }
+export function start({ seats: _seats, options = {}, photos: livePhotos, now, random: _random }) {
+  const check = checkPhotos(livePhotos, now)
   const targetRounds = PHOTO_COUNTS[options.photos] ?? DEFAULT_PHOTOS
-  const total = Math.min(targetRounds, usable.length)
+  if (!check.ok) {
+    return {
+      state: {
+        phase: 'over',
+        targetRounds,
+        total: 0,
+        round: 0,
+        doneRounds: 0,
+        pool: [],
+        usedIds: [],
+        lowKindUsed: [],
+        stats: {},
+        endedEarly: check.reason,
+        dueAt: null,
+        roundData: null,
+      },
+    }
+  }
+
+  const pool = normalizePhotos(livePhotos)
+  const playable = playableRoundsLeft(pool, [], [])
+  const total = Math.min(targetRounds, playable)
   return {
     state: {
       phase: 'intro',
@@ -278,7 +397,7 @@ export function start({ seats, options = {}, data = {}, photos: livePhotos, now,
       doneRounds: 0,
       pool,
       usedIds: [],
-      usedNames: [],
+      lowKindUsed: [],
       stats: {},
       endedEarly: null,
       dueAt: now + INTRO_MS,
@@ -307,8 +426,8 @@ export function advance(state, { seats, now, random, photos: livePhotos }) {
 
   if (cur.phase === 'blur') {
     const round = cur.roundData
-    if (round.clarity + 1 < STEP_COUNT) {
-      // Advance sharpness step without bumping stageNumber so in-flight phone taps stay valid.
+    if (round.clarity + 1 < GUESS_STEPS) {
+      // Advance sharpness step (0..3) without bumping stageNumber so in-flight phone taps stay valid.
       return {
         state: {
           ...cur,
@@ -409,16 +528,20 @@ export function tv(state, { seats }) {
   }
 
   const pill = `Photo ${state.round} of ${state.total}`
+  const prompt = KIND_PROMPTS[round.kind] ?? KIND_PROMPTS.person
+
   if (state.phase === 'blur') {
-    // Strictly NO name, kind, year, or choice text sent to the TV before reveal.
+    // Strictly NO name, year, or choice text sent to the TV before reveal.
+    // photoStep is strictly 0..3 while guessing; step 4 (sharp) goes out only on reveal.
     return {
       pill,
       phase: 'blur',
       round: state.round,
       total: state.total,
+      prompt,
       photoId: round.photoId,
       photoStep: round.clarity,
-      stepCount: STEP_COUNT,
+      stepCount: GUESS_STEPS,
       pointsNow: POINTS[round.clarity],
       pointsLadder: POINTS,
       replaced: round.replaced,
@@ -434,9 +557,10 @@ export function tv(state, { seats }) {
     phase: 'reveal',
     round: state.round,
     total: state.total,
+    prompt,
     photoId: round.photoId,
-    photoStep: STEP_COUNT - 1,
-    stepCount: STEP_COUNT,
+    photoStep: REVEAL_STEP,
+    stepCount: GUESS_STEPS,
     name: round.name,
     kind: round.kind,
     skipped: round.skipped,
@@ -469,21 +593,23 @@ export function phone(state, { seats, player }) {
   if (!round.who.includes(player.id)) return null
 
   const pill = `Photo ${state.round} of ${state.total}`
+  const prompt = KIND_PROMPTS[round.kind] ?? KIND_PROMPTS.person
   const isLittle = round.little.includes(player.id)
   const choices = isLittle ? round.littleChoices : round.choices
   const ladder = isLittle ? LITTLE_POINTS : POINTS
   const mine = round.answers[player.id] ?? null
 
   if (state.phase === 'blur') {
-    // Strictly NO photoId, name, kind, year, rightIndex, or right/wrong flag before reveal.
+    // Strictly NO photoId, answer name outside choices, year, rightIndex, or right/wrong flag before reveal.
     const activeCount = round.who.filter(id => seats.some(s => s.id === id && !s.away)).length
     return {
       pill,
       phase: 'blur',
       round: state.round,
       total: state.total,
+      prompt,
       photoStep: round.clarity,
-      stepCount: STEP_COUNT,
+      stepCount: GUESS_STEPS,
       pointsNow: ladder[round.clarity],
       pointsLadder: ladder,
       choices,
@@ -503,6 +629,7 @@ export function phone(state, { seats, player }) {
     phase: 'reveal',
     round: state.round,
     total: state.total,
+    prompt,
     name: round.name,
     kind: round.kind,
     skipped: round.skipped,
@@ -520,8 +647,8 @@ export function phone(state, { seats, player }) {
 export function finished(state) {
   if (state.phase !== 'over') return null
   const entries = Object.entries(state.stats)
-  if (state.endedEarly === 'no-photos' && entries.length === 0) {
-    return { moment: { text: 'No more photos left to play' } }
+  if ((state.endedEarly === 'no-photos' || state.endedEarly === 'too-few-answers') && entries.length === 0) {
+    return { moment: { text: 'Not enough photos to play yet' } }
   }
   if (entries.length === 0) {
     return { moment: { text: 'Tough photos this round!' } }
