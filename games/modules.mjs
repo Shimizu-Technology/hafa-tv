@@ -3,6 +3,7 @@
 // - loadModules(folders?) -> { modules, rejected }
 //     modules:  [{ manifest, rules, data, files: { phone, tv } }]   files: Map of web path -> { type, bytes }
 //     rejected: [{ id, code, reason }]   a bad game is left out and the others start
+// - loadModule(dir, id) -> one module, or throws with the reason
 //
 // The folder belongs to root once installed and the games in it are reviewed. These checks are there to
 // keep a game simple and to catch a broken one before anybody plays it, not to cage it.
@@ -14,7 +15,10 @@ import { Script } from 'node:vm'
 import { validateSvg } from './content.mjs'
 import { LIVE_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
 
-export const MODULES_DIR = join(dirname(fileURLToPath(import.meta.url)), 'modules')
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+export const MODULES_DIR = join(MODULE_DIR, 'modules')
+// Samples are for tests and for reading. The real server never looks there.
+export const SAMPLES_DIR = fileURLToPath(new URL('./samples', import.meta.url))
 export const RESERVED_IDS = Object.freeze(['match', 'draw', 'lobby', 'results'])
 export const GROUPS = Object.freeze(['little', 'everyone', 'grown'])
 export const NEEDS = Object.freeze(['photos', 'words'])
@@ -77,8 +81,8 @@ export function validateManifest(manifest, folder) {
     `${name} may only list ${endings.join(', ')} files`)
   }
   check(typeof icon === 'string' && FILE_RE.test(icon) && ending(icon) === 'svg', 'icon must be an svg file')
-  check(manifest.phone.includes('phone.js'), 'phone must list phone.js')
-  check(manifest.tv.includes('screen.js'), 'tv must list screen.js')
+  check(manifest.phone.includes('phone.js') && manifest.phone.includes('phone.css'), 'phone must list phone.js and phone.css')
+  check(manifest.tv.includes('screen.js') && manifest.tv.includes('screen.css'), 'tv must list screen.js and screen.css')
   check(!manifest.server.includes('rules.mjs') && !manifest.server.includes('game.json'), 'game.json and rules.mjs are never listed')
 }
 
@@ -107,7 +111,7 @@ function parseJson(bytes, file) {
   }
 }
 
-async function loadModule(dir, folder) {
+export async function loadModule(dir, folder) {
   must(lstatSync(dir).isDirectory(), 'link', 'a game must be a real folder')
   const found = listFiles(dir)
   const names = found.map(({ file }) => file)

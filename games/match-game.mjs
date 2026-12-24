@@ -24,6 +24,7 @@ function reveal(state, now, events) {
 export const matchGame = Object.freeze({
   id: 'match',
   title: 'Picture Match-Up',
+  group: 'little',
   min: MATCH_MIN_PLAYERS,
 
   start(state, options, now, random, events) {

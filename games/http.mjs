@@ -4,7 +4,8 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createRoomHub } from './stream.mjs'
 
 export const COOKIE_NAME = '__Host-hafagame'
@@ -99,6 +100,14 @@ export function addModuleFiles(assets, modules, list) {
   return assets
 }
 
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+
+// The code that shows a new game's panel is the same file on phones and on the TV.
+export const PANEL_HOST = Object.freeze({
+  type: 'text/javascript; charset=utf-8',
+  bytes: readFileSync(join(MODULE_DIR, 'panel-host.js')),
+})
+
 export function loadGuestAssets({ publicDir, art, modules = [] }) {
   const assets = new Map()
   const files = [
@@ -116,6 +125,7 @@ export function loadGuestAssets({ publicDir, art, modules = [] }) {
       assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
     }
   }
+  assets.set('/panel-host.js', PANEL_HOST)
   return addModuleFiles(assets, modules, 'phone')
 }
 

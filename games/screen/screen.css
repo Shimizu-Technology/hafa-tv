@@ -1476,3 +1476,43 @@ body {
     transform: none !important;
   }
 }
+
+/* A new game's own panel goes in here. Its own styles are in games/modules/<id>/screen.css. */
+.panel-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-right: 13.5vw;
+}
+
+.panel-layout.is-full {
+  padding-right: 0;
+}
+
+.panel-slot,
+.game-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.results-moment {
+  display: flex;
+  align-items: center;
+  margin-bottom: 1.4vh;
+}
+
+.results-moment-avatar {
+  width: 5vw;
+  height: 5vw;
+  margin-right: 1vw;
+}
+
+.results-moment-text {
+  margin: 0;
+  font-size: 2vw;
+  font-weight: 700;
+  color: #ffd13b;
+}

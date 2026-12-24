@@ -21,8 +21,8 @@ const game = (id, changes = {}) => ({
   options: [{ key: 'length', label: 'Length', value: 'short', values: [{ value: 'short', label: 'Short' }, { value: 'long', label: 'Long' }] }],
   needs: [],
   kind: 'turns',
-  phone: ['phone.js'],
-  tv: ['screen.js'],
+  phone: ['phone.js', 'phone.css'],
+  tv: ['screen.js', 'screen.css'],
   server: ['data/words.json'],
   ...changes,
 })
@@ -31,6 +31,8 @@ const filesOf = (id, changes) => ({
   'rules.mjs': RULES,
   'phone.js': 'export default {}\n',
   'screen.js': 'HafaGames.add("x", {})\n',
+  'phone.css': '',
+  'screen.css': '',
   'icon.svg': SVG,
   'data/words.json': '["reef"]',
 })
@@ -52,8 +54,8 @@ test('a game is loaded with its rules, its data and only its own files to serve'
   assert.deepEqual(rejected, [])
   assert.deepEqual(reef.data, { words: ['reef'] })
   assert.equal(typeof reef.rules.start, 'function')
-  assert.deepEqual([...reef.files.phone.keys()], ['/games/reef/icon.svg', '/games/reef/phone.js'])
-  assert.deepEqual([...reef.files.tv.keys()], ['/games/reef/icon.svg', '/games/reef/screen.js'])
+  assert.deepEqual([...reef.files.phone.keys()], ['/games/reef/icon.svg', '/games/reef/phone.js', '/games/reef/phone.css'])
+  assert.deepEqual([...reef.files.tv.keys()], ['/games/reef/icon.svg', '/games/reef/screen.js', '/games/reef/screen.css'])
   assert.equal(reef.files.tv.get('/games/reef/screen.js').type, 'text/javascript; charset=utf-8')
 })
 
@@ -80,9 +82,9 @@ test('a bad game is left out with its reason, and the others start', async t => 
     'html-title': [{}, { title: '<b>Try</b>' }, 'bad-manifest'],
     'five-values': [{}, { options: options('a', 'b', 'c', 'd', 'e') }, 'bad-manifest'],
     'no-default': [{}, { options: options('b', 'c') }, 'bad-manifest'],
-    'serves-rules': [{}, { phone: ['phone.js', 'rules.mjs'] }, 'bad-manifest'],
-    'serves-data': [{}, { phone: ['phone.js', 'data/words.json'] }, 'bad-manifest'],
-    'climbs': [{}, { phone: ['phone.js', '../reef/icon.svg'] }, 'bad-manifest'],
+    'serves-rules': [{}, { phone: ['phone.js', 'phone.css', 'rules.mjs'] }, 'bad-manifest'],
+    'serves-data': [{}, { phone: ['phone.js', 'phone.css', 'data/words.json'] }, 'bad-manifest'],
+    'climbs': [{}, { phone: ['phone.js', 'phone.css', '../reef/icon.svg'] }, 'bad-manifest'],
   }
   const games = Object.fromEntries(Object.entries(bad).map(([id, [files, changes]]) => [id, { ...filesOf(id, changes), ...files }]))
   const { modules, rejected } = await loadModules([folder(t, { reef: filesOf('reef'), ...games })])
