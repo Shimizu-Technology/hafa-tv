@@ -12,17 +12,23 @@ export async function listenAdmin(path, command, report) {
     socket.setTimeout(5_000, () => socket.destroy())
     let bytes = Buffer.alloc(0)
     socket.on('data', chunk => {
-      if (bytes.length + chunk.length > 1024) socket.destroy()
+      if (bytes.length + chunk.length > 8192) socket.destroy()
       else bytes = Buffer.concat([bytes, chunk])
     })
-    socket.on('end', () => {
+    socket.on('end', async () => {
+      socket.setTimeout(0)
       let result
       try {
         let input
-        try { input = JSON.parse(bytes.toString('utf8')) } catch {
+        try {
+          const text = bytes.toString('utf8')
+          bytes.fill(0)
+          input = JSON.parse(text)
+        } catch {
+          bytes.fill(0)
           throw new ControlError(400, 'invalid-command')
         }
-        result = { data: command(input) }
+        result = { data: await command(input) }
       } catch (error) {
         if (!(error instanceof ControlError)) report('controlCommandFailed')
         result = { error: error instanceof ControlError ? error.message : 'try-again' }
@@ -47,7 +53,8 @@ export async function listenAdmin(path, command, report) {
 
 export async function adminCommand(path, args) {
   const socket = createConnection(path)
-  socket.setTimeout(5_000, () => socket.destroy(Error('command-timeout')))
+  const timeoutMs = args[0] === 'import' ? 0 : args[0] === 'immich-key' ? 15_000 : 5_000
+  if (timeoutMs) socket.setTimeout(timeoutMs, () => socket.destroy(Error('command-timeout')))
   try {
     await once(socket, 'connect')
     socket.end(JSON.stringify(args))

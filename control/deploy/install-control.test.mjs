@@ -1,0 +1,987 @@
+import test, { after, describe } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
+import { FakeMac, sharedGid } from './fake-mac.fixture.mjs'
+
+const script = fileURLToPath(new URL('./install-control.sh', import.meta.url))
+const installed = ['account', 'folders', 'code', 'private']
+const staged = [...installed, 'stage']
+const live = [...staged, 'switch', 'network']
+const base = { concurrency: 4, timeout: 900_000 }
+
+async function works(mac, step, options) {
+  const result = await mac.run(step, options)
+  assert.equal(result.code, 0, `${step}:\n${result.text}`)
+  assert.deepEqual(mac.problems, [])
+  return result
+}
+
+// The step has to fail, and for the reason the test is about.
+async function fails(mac, step, reason) {
+  const result = await mac.run(step)
+  assert.notEqual(result.code, 0, `${step} should have failed:\n${result.text}`)
+  assert.match(result.text, reason)
+  assert.deepEqual(mac.problems, [])
+  return result
+}
+
+const old = { tv: 'old', shown: [] }
+function check(mac, { tv, control, shown }, note = '') {
+  mac.settle()
+  assert.ok(mac.listening(), 'the TV service listens ' + note)
+  assert.equal(mac.jobs['com.shimizu.hafa-tv-home'].program.split(' ')[0], tv, 'TV version ' + note)
+  assert.deepEqual(mac.showing().sort(), shown.map(name => 'photo ' + name), 'photos on the TV ' + note)
+  if (control) assert.equal(mac.jobs['com.shimizu.hafa-control'].version, control, 'control version ' + note)
+  assert.deepEqual(readdirSync(mac.photos), [], 'old photo folder ' + note)
+  assert.ok(existsSync(mac.archive), 'archive ' + note)
+  assert.ok(!existsSync(join(mac.install, 'unfinished')), 'nothing unfinished ' + note)
+  assert.deepEqual(mac.problems, [], note)
+}
+
+describe('the installer, end to end', base, () => {
+  test('every step runs twice, and a dry run changes nothing', async t => {
+    const mac = await FakeMac.create(t)
+    for (const step of [...installed, 'verify', 'stage', 'switch', 'network', 'update', 'rollback']) {
+      if (step === 'network') mac.certificate()
+      if (step === 'update') mac.release('two')
+      const before = mac.picture()
+      const plan = await works(mac, step, { dry: true })
+      assert.match(plan.text, /Dry run of '\S+'. Nothing was changed/)
+      if (step !== 'verify') assert.match(plan.text, /^\+ /m)
+      assert.equal(mac.picture(), before, step + ' --dry-run')
+      assert.equal(plan.changes, 0)
+      const ran = await works(mac, step)
+      const after = mac.picture()
+      await works(mac, step)
+      assert.equal(mac.picture(), after, step + ' twice')
+      if (step === 'switch') {
+        assert.match(ran.text, /press Home on the remote and check that Hafa TV opens with photos/)
+        check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+      }
+      if (step === 'update') {
+        assert.match(ran.text, /press Home on the remote and check that Hafa TV opens with photos/)
+        check(mac, { tv: 'two', control: 'two', shown: ['a', 'b', 'c'] })
+      }
+      if (step === 'rollback') {
+        assert.match(ran.text, /press Home on the remote and check that Hafa TV opens with photos/)
+        check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+      }
+    }
+  })
+
+  test('installs what later parts add, leaves tests out, and passes the real settings', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    assert.deepEqual(readdirSync(join(mac.code, 'control')).sort(), ['cli.mjs', 'later-part.mjs', 'public', 'server.mjs'])
+    assert.deepEqual(readdirSync(join(mac.code, 'control/public')).sort(), ['index.html', 'later.js'])
+    assert.deepEqual(readdirSync(join(mac.code, 'games'), { recursive: true }).sort(), ['look', 'look/icons', 'look/icons/match.svg'])
+    assert.ok(!readdirSync(mac.code).some(name => /test|fixture/.test(name)))
+    const env = () => mac.jobs['com.shimizu.hafa-control'].env
+    const shared = join(mac.root, 'Library/Application Support/HafaTVShared')
+    assert.deepEqual(env(), {
+      Label: 'com.shimizu.hafa-control', UserName: '_hafacontrol', PATH: '/usr/bin:/bin', StandardOutPath: '/dev/null',
+      StandardErrorPath: mac.path('private/var/log/hafa-control.log'),
+      HAFA_CONTROL_STATE: mac.path('Library/Application Support/HafaControl'), HAFA_CONTROL_NAME: 'control.example.test',
+      HAFA_CONTROL_PORT: '8755', HAFA_CONTROL_INTERFACE: 'en0', HAFA_CONTROL_TLS: shared + '/control-tls',
+      HAFA_CONTROL_TLS_UID: '501', HAFA_CONTROL_TLS_GID: '361', HAFA_CONTROL_PUBLISHED: shared + '/published',
+      HAFA_CONTROL_SHARED_GID: '361', HAFA_CONTROL_STATUS: shared + '/status', HAFA_CONTROL_STATUS_UID: '501',
+      HAFA_CONTROL_CONVERTER: join(mac.code, 'hafa-photo-convert')
+    })
+    mac.configure({
+      HAFA_CONTROL_IMMICH: 'http://127.0.0.1:2000', HAFA_CONTROL_IMMICH_FROM: '2000-01-02', CONTROL_AWAY_HOST: 'away.example.test'
+    })
+    await works(mac, 'private')
+    assert.equal(env().HAFA_CONTROL_AWAY_NAME, 'away.example.test')
+    assert.equal(env().HAFA_CONTROL_NAME, 'control.example.test')
+    assert.equal(env().HAFA_CONTROL_IMMICH, 'http://127.0.0.1:2000')
+    assert.equal(env().HAFA_CONTROL_IMMICH_FROM, '2000-01-02')
+    // Node runs as the control account, before launchd is asked to start the job.
+    const names = mac.calls.map(call => call.name + ' ' + call.user + ' ' + call.args.join(' '))
+    const node = names.findIndex(name => /^node _hafacontrol .*node:sqlite/.test(name))
+    assert.ok(node >= 0 && node < names.findIndex(name => name.includes('bootstrap')))
+  })
+})
+
+describe('settings and accounts', base, () => {
+  test('refuses to run without sudo, or with an unknown step or option', () => {
+    const run = (args, env = {}) => spawnSync('/bin/bash', [script, ...args], { env, encoding: 'utf8' })
+    if (process.getuid() !== 0) assert.match(run(['account']).stderr, /Run this with sudo/)
+    assert.match(run(['account'], { HAFA_TEST_ROOT: '/usr' }).stderr, /no fake commands|is for tests/)
+  })
+
+  test('refuses bad settings before changing anything', async t => {
+    const mac = await FakeMac.create(t)
+    const before = mac.records
+    for (const [changes, reason] of [
+      [{ CONTROL_HOST: undefined }, /CONTROL_HOST is missing or wrong/],
+      [{ CONTROL_HOST: 'a|b.test' }, /CONTROL_HOST is missing or wrong/],
+      [{ CONTROL_AWAY_HOST: 'a|b.test' }, /CONTROL_AWAY_HOST is missing or wrong/],
+      [{ CONTROL_AWAY_HOST: 'control.example.test' }, /are the same name/],
+      [{ CONTROL_UID: 'auto' }, /CONTROL_UID is missing or wrong/],
+      [{ SHARED_GID: '501' }, /SHARED_GID is missing or wrong/],
+      [{ SHOWN_DIR: '/Users/../Library' }, /can't contain '\.\.'/],
+      [{ HIDDEN_DIR: 'relative' }, /HIDDEN_DIR is missing or wrong/],
+      [{ SHARED_ROOT_DIR: '/Library' }, /unknown setting: SHARED_ROOT_DIR/],
+      [{ HAFA_CONTROL_IMMICH: 'http://127.0.0.1:2000' }, /HAFA_CONTROL_IMMICH_FROM is missing/]
+    ]) {
+      mac.configure(changes)
+      await fails(mac, 'account', reason)
+    }
+    mac.configure()
+    const config = join(mac.install, 'config')
+    chmodSync(config, 0o644)
+    await fails(mac, 'account', /mode 0600/)
+    unlinkSync(config)
+    await fails(mac, 'account', /config is missing/)
+    assert.deepEqual(mac.records, before)
+    assert.equal(mac.changes, 0)
+  })
+
+  test('adds both members, although one already belongs through its primary group', async t => {
+    const mac = await FakeMac.create(t)
+    await works(mac, 'account')
+    assert.equal(mac.records['/Groups/_hafashare'].GroupMembership, 'agent _hafacontrol')
+    assert.deepEqual(mac.records['/Users/_hafacontrol'], {
+      UniqueID: '360', PrimaryGroupID: '361', Password: '*', UserShell: '/usr/bin/false',
+      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV control'
+    })
+    // Stopped halfway: the record exists with some of its values.
+    delete mac.records['/Users/_hafacontrol'].IsHidden
+    delete mac.records['/Groups/_hafashare'].GroupMembership
+    await works(mac, 'account')
+    assert.equal(mac.records['/Users/_hafacontrol'].IsHidden, '1')
+    mac.records['/Groups/_hafashare'].GroupMembership += ' guest'
+    await fails(mac, 'account', /should hold exactly/)
+  })
+
+  test('refuses a taken ID and an account with other settings', async t => {
+    const mac = await FakeMac.create(t)
+    mac.records['/Users/_other'] = { UniqueID: '360' }
+    await fails(mac, 'account', /UniqueID 360 already belongs to _other/)
+    delete mac.records['/Users/_other']
+    mac.records['/Groups/_other'] = { PrimaryGroupID: '361' }
+    await fails(mac, 'account', /PrimaryGroupID 361 already belongs to _other/)
+    delete mac.records['/Groups/_other']
+    mac.records['/Users/_hafacontrol'] = { UniqueID: '360', UserShell: '/bin/zsh' }
+    await fails(mac, 'account', /already has UserShell '\/bin\/zsh'/)
+    assert.equal(mac.changes, 0)
+  })
+})
+
+describe('folders, access and releases', base, () => {
+  test('refuses a link where a folder should be, and folders others can change', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup('account')
+    const library = mac.path('Library/Application Support')
+    symlinkSync(mac.state, mac.shared)
+    mac.sweep()
+    await fails(mac, 'folders', /HafaTVShared is a link/)
+    unlinkSync(mac.shared)
+    chmodSync(library, 0o775)
+    await fails(mac, 'folders', /Only root may own or change .*Application Support/)
+    chmodSync(library, 0o755)
+    await works(mac, 'folders')
+    renameSync(mac.shared + '/published', mac.shared + '/moved')
+    symlinkSync(mac.state, mac.shared + '/published')
+    mac.sweep()
+    await fails(mac, 'folders', /published is a link/)
+  })
+
+  test('installs only from a release that root alone can change', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup('account', 'folders')
+    const file = join(mac.source, 'control/public/index.html')
+    chmodSync(file, 0o664)
+    await fails(mac, 'code', /Only root may own or change the files/)
+    chmodSync(file, 0o644)
+    mac.owners.set(mac.key(mac.source), { uid: 501, gid: 20 })
+    await fails(mac, 'code', /Only root may own or change/)
+    mac.owners.set(mac.key(mac.source), { uid: 0, gid: 0 })
+    unlinkSync(join(mac.source, 'bin/hafa-photo-convert'))
+    await fails(mac, 'code', /hafa-photo-convert is missing/)
+    mac.release('one')
+    unlinkSync(join(mac.source, 'control/later-part.mjs'))
+    await fails(mac, 'code', /later-part/)
+    assert.ok(!existsSync(mac.code), 'nothing was installed')
+  })
+
+  test('verify notices access that is too wide or too narrow', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    const state = mac.path('Library/Application Support/HafaControl')
+    for (const [path, wrong, reason] of [
+      [mac.state, 0o755, /_hafacontrol must not have access/],
+      [mac.lib, 0o755, /_hafacontrol must not have access/],
+      [state, 0o755, /HafaControl is '360 361 755 Directory'/],
+      [mac.shared + '/status', 0o770, /status is '501 361 770/],
+      [mac.path('private/var/log/hafa-control.log'), 0o644, /hafa-control\.log is wrong/],
+      [join(mac.code, 'control/cli.mjs'), 0o666, /Only root may own or change the files/]
+    ]) {
+      const right = lstatSync(path).mode & 0o777
+      chmodSync(path, wrong)
+      await fails(mac, 'verify', reason)
+      chmodSync(path, right)
+    }
+    mac.records['/Groups/_hafashare'].GroupMembership = '_hafacontrol'
+    await fails(mac, 'verify', /should hold exactly/)
+  })
+
+  test('refuses access rules that allow access, while allowing Apple deny delete rules', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup('account')
+    const library = mac.path('Library/Application Support')
+    mac.acls.set(mac.key(library), ['0: group:everyone deny delete'])
+    const releaseFile = join(mac.source, 'control/public/index.html')
+    mac.acls.set(mac.key(releaseFile), ['0: group:everyone deny delete'])
+    await works(mac, 'folders')
+    await works(mac, 'code')
+    mac.acls.set(mac.key(library), ['0: group:everyone deny delete', '1: user:agent allow add_file'])
+    await fails(mac, 'folders', /access rule that allows access/)
+    mac.acls.set(mac.key(library), ['0: group:everyone deny delete'])
+    mac.acls.set(mac.key(releaseFile), ['0: group:staff allow write'])
+    await fails(mac, 'code', /access rule that allows access/)
+    mac.acls.delete(mac.key(releaseFile))
+    await works(mac, 'private')
+    const installedFile = join(mac.code, 'control/cli.mjs')
+    mac.acls.set(mac.key(installedFile), ['0: user:agent allow write'])
+    await fails(mac, 'verify', /access rule that allows access/)
+  })
+
+  test('checks the folder above CODE before repairing a half-replaced install', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    renameSync(mac.code, mac.code + '.previous')
+    const parent = mac.path('usr/local/lib')
+    chmodSync(parent, 0o775)
+    for (const step of ['switch', 'update', 'rollback']) {
+      await fails(mac, step, /Only root may own or change .*usr\/local\/lib/)
+      assert.equal(mac.changes, 0, step + ' changed nothing')
+      assert.ok(!existsSync(mac.code) && existsSync(mac.code + '.previous'), step + ' did not mend')
+    }
+  })
+})
+
+describe('staging', base, () => {
+  test('stops when anything is missing or fails, and publishes nothing it should not', async t => {
+    const mac = await FakeMac.create(t)
+    await fails(mac, 'stage', /no PrimaryGroupID|has no/)
+    await mac.setup(...installed)
+    const list = join(mac.install, 'expected-hidden')
+    unlinkSync(list)
+    await fails(mac, 'stage', /expected-hidden is missing/)
+    mac.write(list, '\n\n', 0o600)
+    await fails(mac, 'stage', /expected-hidden must list the photos/)
+    mac.write(list, 'x.jpg\ny.jpg\n', 0o600)
+
+    const photo = join(mac.hiddenPhotos, 'x.jpg'), away = join(mac.state, 'x.jpg')
+    renameSync(photo, away)
+    await fails(mac, 'stage', /Missing from the hidden folder: x\.jpg/)
+    assert.deepEqual(mac.library.size && [...mac.library.values()], ['hidden'], 'no photo is shown')
+    // The person running this knows the photo is gone for good.
+    mac.write(join(mac.install, 'accepted-missing-hidden'), 'x.jpg\n', 0o600)
+    renameSync(away, join(mac.photos, 'x.jpg'))
+    await fails(mac, 'stage', /x\.jpg accepted-missing-hidden-name/)
+    unlinkSync(join(mac.install, 'accepted-missing-hidden'))
+    renameSync(join(mac.photos, 'x.jpg'), photo)
+
+    mac.write(join(mac.photos, 'd.jpg'), 'damaged', 0o600)
+    mac.sweep()
+    await fails(mac, 'stage', /d\.jpg damaged/)
+    unlinkSync(join(mac.photos, 'd.jpg'))
+    assert.ok(!existsSync(join(mac.install, 'staged')))
+    await fails(mac, 'switch', /Run 'stage' first/)
+    assert.ok(mac.listening())
+    assert.match((await works(mac, 'stage')).text, /Published photos: 3/)
+    assert.ok(!existsSync(mac.path('Library/Application Support/HafaControl-staging')))
+
+    // The published set is still right, so only the import's own report can tell.
+    mac.write(join(mac.hiddenPhotos, 'z.jpg'), 'damaged', 0o600)
+    mac.sweep()
+    await fails(mac, 'stage', /z\.jpg damaged[^]*The import isn't complete/)
+  })
+
+  test('stages a library of more than 150 photos', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    for (let i = 0; i < 160; i++) mac.write(join(mac.photos, `more-${i}.jpg`), `photo more ${i}`, 0o600)
+    mac.sweep()
+    assert.match((await works(mac, 'stage')).text, /Published photos: 163/)
+  })
+
+  test('imports nothing when a photo is added during the copy', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    const answer = mac.answer
+    mac.answer = function (fields) {
+      if (fields[2] === 'tar' && fields.includes('-cf')) this.write(join(this.photos, 'late.jpg'), 'photo late', 0o600)
+      return answer.call(this, fields)
+    }
+    await fails(mac, 'stage', /photos changed while they were being copied/)
+    assert.equal(mac.library.size, 0)
+    mac.answer = answer
+    assert.match((await works(mac, 'stage')).text, /Published photos: 4/)
+  })
+
+  test('refuses a published set that is wrong or has photos from an earlier try', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    const manifest = join(mac.shared, 'published/manifest.json')
+    const publish = mac.publish
+    mac.publish = function () { publish.call(this); chmodSync(manifest, 0o644) }
+    await fails(mac, 'stage', /published set has a wrong owner or mode/)
+    mac.publish = publish
+    unlinkSync(join(mac.photos, 'c.jpg'))
+    await fails(mac, 'stage', /has 3 photos\. It should have 2/)
+  })
+
+  test('refuses a link instead of a photo folder, and a folder the TV service does not read', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    renameSync(mac.photos, mac.photos + '-real')
+    symlinkSync(mac.photos + '-real', mac.photos)
+    mac.sweep()
+    await fails(mac, 'stage', /photos should be a folder/)
+    unlinkSync(mac.photos)
+    renameSync(mac.photos + '-real', mac.photos)
+    mac.configure({ SHOWN_DIR: '/Users/agent/.local/share/hafa-tv-home/other' })
+    mac.write(join(mac.state, 'other/z.jpg'), 'photo z')
+    mac.sweep()
+    await fails(mac, 'stage', /isn't the photosDir/)
+  })
+
+  test('refuses unsafe expected-hidden and accepted-missing-hidden lists', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...installed)
+    const expected = join(mac.install, 'expected-hidden')
+    const accepted = join(mac.install, 'accepted-missing-hidden')
+    // A symlink, folder, or writable file for expected-hidden is refused.
+    unlinkSync(expected)
+    symlinkSync(join(mac.install, 'config'), expected)
+    mac.sweep()
+    await fails(mac, 'stage', /Only root may own or change .*expected-hidden/)
+    unlinkSync(expected)
+    mac.write(join(expected, 'file'), 'x.jpg\n')
+    mac.sweep()
+    await fails(mac, 'stage', /expected-hidden must be a plain file/)
+    rmSync(expected, { recursive: true })
+    mac.write(expected, 'x.jpg\ny.jpg\n', 0o664)
+    mac.sweep()
+    await fails(mac, 'stage', /Only root may own or change .*expected-hidden/)
+    chmodSync(expected, 0o644)
+    // The same for accepted-missing-hidden, including a broken symlink.
+    symlinkSync(join(mac.install, 'no-such-file'), accepted)
+    mac.sweep()
+    await fails(mac, 'stage', /Only root may own or change .*accepted-missing-hidden/)
+    unlinkSync(accepted)
+    mac.write(join(accepted, 'file'), 'x.jpg\n')
+    mac.sweep()
+    await fails(mac, 'stage', /accepted-missing-hidden must be a plain file/)
+    rmSync(accepted, { recursive: true })
+    mac.write(accepted, '', 0o600)
+    mac.sweep()
+    mac.owners.set(mac.key(accepted), { uid: 501, gid: 20 })
+    await fails(mac, 'stage', /Only root may own or change .*accepted-missing-hidden/)
+    unlinkSync(accepted)
+    await works(mac, 'stage')
+  })
+})
+
+describe('switching', base, () => {
+  test('stops nothing while someone may be watching, or when a check fails', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    for (const [app, reason] of [['native', /Someone may be watching/], ['otherInput', /Someone may be watching/],
+      ['jellyfin', /Someone may be watching/], ['web', /Someone may be watching/], ['unknown', /can't say whether/]]) {
+      mac.app = app
+      mac.settle()
+      await fails(mac, 'switch', reason)
+    }
+    mac.app = 'off'
+    mac.settle()
+    mac.write(join(mac.photos, 'new.jpg'), 'photo new', 0o600)
+    await fails(mac, 'switch', /photos changed since 'stage'/)
+    unlinkSync(join(mac.photos, 'new.jpg'))
+    unlinkSync(join(mac.source, 'home.html'))
+    await fails(mac, 'switch', /Fatal: bad version/)
+    assert.ok(!mac.calls.some(call => call.args[0] === 'bootout'))
+    assert.deepEqual(mac.showing(), ['photo a', 'photo b', 'photo c'])
+    assert.ok(!existsSync(mac.archive))
+    mac.release('one')
+    const switched = await works(mac, 'switch')
+    assert.match(switched.text, /Stopping the TV service\.[^]*sudo \S+ switch[^]*sudo \S+ rollback[^]*sudo launchctl bootstrap system .*com\.shimizu\.hafa-tv-home\.plist/)
+    check(mac, { tv: 'one', shown: ['a', 'b', 'c'] })
+  })
+
+  test('waits for a slow stop, and says how to start the service that never stops', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    mac.stopSeconds = 1000
+    const { text } = await fails(mac, 'switch', /still running after 45 seconds/)
+    assert.match(text, /THE TV SERVICE IS NOT RUNNING NORMALLY/)
+    assert.ok(!existsSync(mac.archive))
+    assert.ok(mac.follow(text))
+    assert.ok(mac.listening())
+    mac.stopSeconds = 40
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', shown: ['a', 'b', 'c'] })
+  })
+
+  test('a photo hidden while the service stops never comes back', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    mac.whileStopping = () => {
+      if (!existsSync(join(mac.photos, 'a.jpg'))) return
+      renameSync(join(mac.photos, 'a.jpg'), join(mac.hiddenPhotos, 'a.jpg'))
+    }
+    const { text } = await fails(mac, 'switch', /photos changed while the TV service was stopping/)
+    mac.isHidden = photo => photo === 'photo a' || FakeMac.prototype.isHidden.call(mac, photo)
+    assert.match(text, /sudo launchctl bootstrap system .*com\.shimizu\.hafa-tv-home\.plist/)
+    await works(mac, 'rollback')
+    check(mac, old)
+    await fails(mac, 'switch', /Run 'stage' first/)
+    await fails(mac, 'stage', /a\.jpg already-shown/)
+    assert.deepEqual(mac.problems, [])
+  })
+
+  test('catches photos that changed at the rename or before an unfinished switch reruns', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    // A photo appears right before the rename to photos-archive.
+    const answer = mac.answer
+    mac.answer = function (fields) {
+      if (fields[0] === 'before' && fields[2] === 'mv' && fields[4] === this.photos && fields[5] === this.archive) {
+        this.write(join(this.photos, 'late.jpg'), 'photo late', 0o600)
+        this.answer = answer
+      }
+      return answer.call(this, fields)
+    }
+    await fails(mac, 'switch', /archived photos don't match 'stage'\. Run 'rollback', then see/)
+    assert.deepEqual(mac.showing(), [], 'nothing from the stale import is shown')
+    assert.ok(existsSync(mac.archive))
+    await works(mac, 'rollback')
+    check(mac, old)
+    assert.match((await works(mac, 'stage')).text, /Published photos: 4/)
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', shown: ['a', 'b', 'c', 'late'] })
+
+    // On a rerun of an unfinished first switch, a changed archive also stops before swapping.
+    const mac2 = await FakeMac.create(t)
+    await mac2.setup(...staged)
+    renameSync(mac2.photos, mac2.archive)
+    mac2.write(join(mac2.archive, 'extra.jpg'), 'photo extra', 0o600)
+    mac2.write(join(mac2.install, 'unfinished'), '', 0o600)
+    // Empty photos folder left by the interrupted switch.
+    mac2.write(join(mac2.photos, '.keep'), '', 0o600)
+    unlinkSync(join(mac2.photos, '.keep'))
+    chmodSync(mac2.photos, 0o700)
+    mac2.sweep()
+    await fails(mac2, 'switch', /archived photos don't match 'stage'\. Run 'rollback', then see/)
+    assert.ok(!mac2.calls.some(call => call.args[0] === 'bootout'))
+    await works(mac2, 'rollback')
+    check(mac2, old)
+    assert.match((await works(mac2, 'stage')).text, /Published photos: 4/)
+    await works(mac2, 'switch')
+    check(mac2, { tv: 'one', shown: ['a', 'b', 'c', 'extra'] })
+  })
+})
+
+describe('after any failed command, the printed command brings the TV service back', base, () => {
+  let printed = 0
+  for (const [how, first] of [['fail', 1], ['fail', 2], ['SIGTERM', 1], ['SIGTERM', 2]]) test(`${how}, from ${first}`, async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    const saved = mac.save()
+    t.after(saved.remove)
+    for (let stopAt = first; ; stopAt += 2) {
+      const { code, text, changes } = await mac.run('switch', { stopAt, how })
+      if (changes < stopAt) break
+      const note = `${how} at change ${stopAt}:\n${text}`
+      mac.settle()
+      if (code !== 0 && !mac.listening()) {
+        printed++
+        assert.match(text, /THE TV SERVICE IS NOT RUNNING NORMALLY/, note)
+        assert.ok(mac.follow(text), note)
+      }
+      assert.ok(mac.listening(), note)
+      if (how === 'fail' && code !== 0) assert.match(text, /Stopped: /, note)
+      assert.deepEqual(mac.problems, [], note)
+      saved.restore()
+    }
+  })
+  after(() => assert.ok(printed >= 8, `only ${printed} failures left the service stopped`))
+})
+
+describe('going back', base, () => {
+  test('works when the new version crashes, was stopped, or says nothing useful', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    assert.match((await works(mac, 'rollback')).text, /nothing to go back to/)
+    assert.equal(mac.showing().length, 3)
+    mac.release('one', { tv: 'crashes' })
+    // The old service is killed, so a status that says "listening" is left behind.
+    const { text } = await fails(mac, 'switch', /hasn't said it's listening after 90 seconds/)
+    assert.match(text, /THE TV SERVICE IS NOT RUNNING NORMALLY[^]*sudo \S+ rollback[^]*sudo launchctl kickstart -k/)
+    await works(mac, 'rollback')
+    check(mac, old)
+
+    mac.release('one')
+    await works(mac, 'switch')
+    mac.hide('photo a')
+    check(mac, { tv: 'one', shown: ['b', 'c'] })
+    mac.app = 'native'
+    mac.settle()
+    await fails(mac, 'rollback', /Someone may be watching/)
+    check(mac, { tv: 'one', shown: ['b', 'c'] })
+    mac.app = 'unknown'
+    mac.settle()
+    const rolled = await works(mac, 'rollback')
+    assert.match(rolled.text, /press Home on the remote and check that Hafa TV opens with no photos/)
+    check(mac, old)
+    mac.app = undefined
+    mac.settle()
+    await works(mac, 'switch')
+    mac.stopNow('com.shimizu.hafa-tv-home')
+    await works(mac, 'rollback')
+    check(mac, old)
+  })
+
+  test('works after a crash loop starts later, with someone\'s photos back in the old folder', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.hide('photo a')
+    mac.write(join(mac.lib, 'hafa-tv-home'), readFileSync(join(mac.lib, 'hafa-tv-home'), 'utf8').replace('works', 'crashes'), 0o700)
+    mac.write(join(mac.lib, 'config.json'), 'not JSON', 0o600)
+    mac.write(join(mac.photos, 'a.jpg'), 'photo a', 0o600)
+    mac.reboot()
+    mac.settle(40)
+    await works(mac, 'rollback')
+    check(mac, old)
+    assert.equal(readdirSync(mac.state).filter(name => name.startsWith('photos-archive')).length, 2)
+  })
+
+  test('undoes a broken update of either service', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const one = { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] }
+    mac.release('two', { tv: 'crashes' })
+    await fails(mac, 'update', /hasn't said it's listening/)
+    assert.equal(mac.jobs['com.shimizu.hafa-control'].version, 'one', 'the control server waits for the TV service')
+    // Trying again must not make the broken version the one to go back to.
+    await fails(mac, 'update', /hasn't said it's listening/)
+    await works(mac, 'rollback')
+    check(mac, one)
+    mac.release('two', { control: 'crashes' })
+    await fails(mac, 'update', /control server doesn't answer\. See why: sudo tail/)
+    await works(mac, 'rollback')
+    check(mac, one)
+    assert.equal(mac.jobs['com.shimizu.hafa-control'].mode, 'network')
+    mac.app = 'native'
+    mac.settle()
+    await fails(mac, 'update', /Someone may be watching/)
+  })
+
+  test('a second update with the same release changes nothing and keeps the backup', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.release('two')
+    await works(mac, 'update')
+    const second = await works(mac, 'update')
+    assert.match(second.text, /already run this release/)
+    assert.equal(second.changes, 0)
+    await works(mac, 'rollback')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+    // Changing a single file on either side, or a converter that can't run, still runs the update.
+    await works(mac, 'update')
+    mac.write(join(mac.source, 'control/public/index.html'), 'two-b')
+    mac.sweep()
+    const third = await works(mac, 'update')
+    assert.doesNotMatch(third.text, /already run this release/)
+    assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), 'two-b')
+    mac.write(join(mac.source, 'games/look/icons/match.svg'), 'another picture')
+    mac.sweep()
+    await works(mac, 'update')
+    assert.equal(readFileSync(join(mac.code, 'games/look/icons/match.svg'), 'utf8'), 'another picture')
+    chmodSync(join(mac.code, 'hafa-photo-convert'), 0o644)
+    const fourth = await works(mac, 'update')
+    assert.doesNotMatch(fourth.text, /already run this release/)
+  })
+
+  test('a leftover status does not pass for a running TV service', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.stopNow('com.shimizu.hafa-tv-home')
+    await fails(mac, 'switch', /isn't listening\. Run 'rollback'/)
+    await fails(mac, 'update', /one isn't answering\. Run 'rollback'/)
+    await works(mac, 'rollback')
+    assert.ok(mac.listening())
+  })
+
+  test('the network step needs a certificate and a switched TV service', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    await fails(mac, 'network', /still shows its old photo folder/)
+    await fails(mac, 'update', /Run 'switch' before the first update/)
+    await works(mac, 'switch')
+    await fails(mac, 'code', /'update' replaces them in the right order/)
+    await fails(mac, 'network', /no control certificate yet/)
+    assert.ok(mac.controlRuns())
+    mac.curl = () => ({ code: 35 })
+    mac.certificate()
+    await fails(mac, 'network', /control server doesn't answer/)
+  })
+
+  test('runbook: get the old version back with its old photos, then stage and switch later', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+    await works(mac, 'rollback')
+    check(mac, old)
+    rmdirSync(mac.photos)
+    renameSync(mac.archive, mac.photos)
+    assert.ok(mac.follow('  sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home'))
+    assert.ok(mac.listening(), 'the TV service listens')
+    assert.equal(mac.jobs['com.shimizu.hafa-tv-home'].program.split(' ')[0], 'old')
+    assert.deepEqual(mac.showing().sort(), ['photo a', 'photo b', 'photo c'])
+    assert.ok(!existsSync(mac.archive))
+    assert.deepEqual(mac.problems, [])
+    await works(mac, 'stage')
+    await works(mac, 'switch')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+  })
+})
+
+describe('only the control page', base, () => {
+  const tvJob = 'com.shimizu.hafa-tv-home', controlJob = 'com.shimizu.hafa-control'
+  const page = (tv, control) => ({ tv, control, shown: ['a', 'b', 'c'] })
+  const marker = mac => join(mac.install, 'unfinished-page')
+  const pagePrevious = mac => mac.code + '.page-previous'
+
+  // Remembers the running TV service and everything it owns, to show later that nobody touched it.
+  function watchTV(mac) {
+    const job = mac.jobs[tvJob]
+    const files = () => mac.picture().split('\n').filter(line => line.startsWith('/Users/agent') || line.startsWith('/Library/LaunchDaemons/' + tvJob))
+    const before = files()
+    assert.ok(before.length > 10)
+    return note => {
+      assert.equal(mac.jobs[tvJob], job, 'the TV service never restarted ' + note)
+      assert.ok(mac.listening(), 'the TV service listens ' + note)
+      assert.deepEqual(files(), before, "the TV service's files " + note)
+    }
+  }
+  const pageRuns = (mac, version, note = '') => {
+    assert.ok(mac.controlRuns(), 'the page runs ' + note)
+    assert.equal(mac.jobs[controlJob].version, version, 'page version ' + note)
+    assert.equal(mac.jobs[controlJob].mode, 'network', 'mode ' + note)
+    assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), version, 'page files ' + note)
+    assert.ok(!existsSync(marker(mac)), 'nothing unfinished ' + note)
+    assert.deepEqual(mac.problems, [], note)
+  }
+
+  test('updates and goes back while somebody watches, twice, and a dry run changes nothing', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
+    assert.equal(mac.changes, 0)
+    mac.pageRelease('two')
+    mac.app = 'native'
+    mac.settle()
+    const same = watchTV(mac)
+    for (const [step, version, said] of [['update-page', 'two', /new control page answers. The TV service kept running/], ['rollback-page', 'one', /OK/]]) {
+      const before = mac.picture()
+      const plan = await works(mac, step, { dry: true })
+      assert.match(plan.text, /^\+ launchctl bootout system\/com\.shimizu\.hafa-control$/m)
+      assert.doesNotMatch(plan.text, /^\+.*hafa-tv-home/m)
+      assert.equal(plan.changes, 0)
+      assert.equal(mac.picture(), before, step + ' --dry-run')
+      assert.match((await works(mac, step)).text, said)
+      assert.ok(!mac.calls.some(call => call.name === 'launchctl' && call.args[0] !== 'print' && call.args.join().includes(tvJob)))
+      pageRuns(mac, version)
+      same('after ' + step)
+      const after = mac.picture()
+      await works(mac, step)
+      assert.equal(mac.changes, 0, step + ' twice')
+      assert.equal(mac.picture(), after, step + ' twice')
+    }
+  })
+
+  test('refuses when the TV side changed, says what, and changes nothing', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const same = watchTV(mac)
+    const set = (name, text, mode) => { mac.write(join(mac.source, name), text, mode); mac.sweep() }
+    for (const [change, reason] of [
+      [() => set('bin/hafa-tv-home', 'another program', 0o755), /^ {2}the TV program \(hafa-tv-home\)$/m],
+      [() => set('home.html', 'another'), /^ {2}home\.html$/m],
+      [() => set('photos.mjs', "import './home.cjs'\nexport const photos = 2"), /^ {2}photos\.mjs$/m],
+      [() => set('new part.mjs', ''), /^ {2}new part\.mjs$/m],
+      [() => unlinkSync(join(mac.source, 'published-manifest.mjs')), /^ {2}published-manifest\.mjs$/m],
+      [() => set('MacPairing/deploy/' + tvJob + '.plist', 'another job'), /another job file for the TV service \(com\.shimizu\.hafa-tv-home\.plist\)/]
+    ]) {
+      mac.pageRelease('two')
+      change()
+      const { text } = await fails(mac, 'update-page', reason)
+      assert.match(text, /Nothing was changed/)
+      assert.equal((text.match(/^ {2}\S.*$/gm) ?? []).length, /another job/.test(text) ? 0 : 1, 'names only what changed:\n' + text)
+      assert.equal(mac.changes, 0)
+      pageRuns(mac, 'one')
+      same()
+    }
+    // Everything at once is all named, and 'update' does take it.
+    mac.release('two')
+    const { text } = await fails(mac, 'update-page', /the TV program[^]*home\.html/)
+    assert.match(text, /Use 'update'/)
+    await works(mac, 'update')
+    check(mac, page('two', 'two'))
+  })
+
+  test('refuses when the settings the TV service gets are not the ones it has, or cannot be read', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.pageRelease('two')
+    const config = join(mac.lib, 'config.json'), text = readFileSync(config, 'utf8')
+    mac.write(config, JSON.stringify({ ...JSON.parse(text), statusDir: '/elsewhere' }), 0o600)
+    await fails(mac, 'update-page', /^ {2}the statusDir setting in config\.json$/m)
+    mac.write(config, 'not JSON', 0o600)
+    await fails(mac, 'update-page', /Stopped/)
+    assert.equal(mac.changes, 0)
+    mac.write(config, text, 0o600)
+    // The TV service's pages can't be listed: that is never "no change".
+    renameSync(join(mac.lib, 'assets'), join(mac.lib, 'gone'))
+    await fails(mac, 'update-page', /Can't compare this release/)
+    assert.equal(mac.changes, 0)
+    renameSync(join(mac.lib, 'gone'), join(mac.lib, 'assets'))
+    await works(mac, 'update-page')
+    pageRuns(mac, 'two')
+  })
+
+  test('a new page that does not start is taken out again by itself', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const same = watchTV(mac)
+    mac.pageRelease('two', { control: 'crashes' })
+    const { text } = await fails(mac, 'update-page', /control server doesn't answer/)
+    assert.match(text, /TV service wasn't touched[^]*page from before is running again/)
+    assert.doesNotMatch(text, /TV SERVICE IS NOT RUNNING|CONTROL PAGE IS NOT RUNNING/)
+    pageRuns(mac, 'one')
+    same()
+    assert.ok(!existsSync(pagePrevious(mac)))
+    mac.pageRelease('three')
+    await works(mac, 'update-page')
+    pageRuns(mac, 'three')
+    await works(mac, 'rollback-page')
+    pageRuns(mac, 'one')
+    same()
+  })
+
+  test('says what to run when even the old page does not come back', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    const same = watchTV(mac)
+    mac.pageRelease('two')
+    const curl = mac.curl
+    mac.curl = () => ({ code: 7 })
+    const { text } = await fails(mac, 'update-page', /CONTROL PAGE IS NOT RUNNING[^]*sudo \S+ rollback-page/)
+    assert.doesNotMatch(text, /running again/)
+    await fails(mac, 'update', /didn't finish\. Run 'rollback-page' first/)
+    mac.curl = curl
+    await works(mac, 'rollback-page')
+    pageRuns(mac, 'one')
+    same()
+  })
+
+  test('keeps both ways back apart: rollback undoes the update, rollback-page only the page', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.release('two')
+    await works(mac, 'update')
+    mac.pageRelease('three')
+    await works(mac, 'update-page')
+    check(mac, page('two', 'three'))
+    await works(mac, 'rollback')
+    check(mac, page('one', 'one'))
+    // The page called two never ran with this TV service, so it can't come back alone.
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
+    check(mac, page('one', 'one'))
+    // An installer from before this step doesn't know the folder and leaves it behind.
+    mac.write(join(pagePrevious(mac), 'home.html'), 'two')
+    mac.sweep()
+    await fails(mac, 'rollback-page', /belongs to another version of the TV service/)
+    assert.equal(mac.changes, 0)
+    mac.release('four')
+    await works(mac, 'update')
+    mac.pageRelease('five')
+    await works(mac, 'update-page')
+    await works(mac, 'rollback-page')
+    check(mac, page('four', 'four'))
+    mac.release('five')
+    await fails(mac, 'update-page', /home\.html/)
+    await works(mac, 'update')
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/)
+    check(mac, page('five', 'five'))
+    mac.pageRelease('six')
+    await works(mac, 'update-page')
+    mac.release('seven')
+    await works(mac, 'update')
+    assert.match((await works(mac, 'rollback-page')).text, /none to undo/, 'an update ends the way back of the page before it')
+    check(mac, page('seven', 'seven'))
+  })
+
+  test('waits for its turn: not before the first switch, nor after a step that was cut off', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...staged)
+    await fails(mac, 'update-page', /Run 'switch' before the first update/)
+    await mac.setup('switch', 'network')
+    mac.release('two', { control: 'crashes' })
+    await fails(mac, 'update', /control server doesn't answer/)
+    for (const step of ['update-page', 'rollback-page']) {
+      await fails(mac, step, /didn't finish/)
+      assert.equal(mac.changes, 0)
+    }
+    await works(mac, 'rollback')
+    check(mac, page('one', 'one'))
+  })
+
+  for (const how of ['fail', 'SIGTERM']) test(`any ${how} leaves a whole page running and the TV service alone`, async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.pageRelease('two')
+    const saved = mac.save()
+    t.after(saved.remove)
+    let stopAt = 1, back = 0
+    for (; ; stopAt++) {
+      const same = watchTV(mac)
+      const { code, text, changes } = await mac.run('update-page', { stopAt, how })
+      if (changes < stopAt) break
+      const note = `(${how} at change ${stopAt})\n${text}`
+      if (code !== 0) back++
+      pageRuns(mac, code === 0 ? 'two' : 'one', note)
+      same(note)
+      saved.restore()
+    }
+    assert.ok(back > 8 && stopAt < 60, `${back} of ${stopAt}`)
+  })
+
+  // The same as for the steps below: stopped dead at every change, then a restart of the Mac.
+  for (const step of ['update-page', 'rollback-page']) test(`killed at any point of ${step}`, async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.release('two')
+    await mac.setup('update')
+    mac.pageRelease('three')
+    if (step === 'rollback-page') await mac.setup('update-page')
+    const start = mac.save()
+    t.after(start.remove)
+    let stopAt = 1, gaps = 0
+    for (; ; stopAt++) {
+      const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+      if (code === 0) break
+      const note = `(killed at change ${stopAt} of ${step})`
+      mac.reboot()
+      // Between the two renames there's no page. Otherwise it's one whole version or the other.
+      if (existsSync(mac.code)) {
+        const version = readFileSync(join(mac.code, 'control/public/index.html'), 'utf8')
+        assert.ok(['two', 'three'].includes(version), note)
+        assert.equal(mac.jobs[controlJob].version, version, note)
+      } else gaps++
+      const killed = mac.save()
+      for (const [steps, tv, control] of [[[step], 'two', step === 'update-page' ? 'three' : 'two'],
+        [['update-page', 'rollback-page'], 'two', 'two'], [['rollback-page'], 'two', 'two'], [['rollback'], 'one', 'one']]) {
+        for (const next of steps) await works(mac, next)
+        check(mac, page(tv, control), `after ${steps.join(' and ')} ${note}`)
+        assert.ok(!existsSync(marker(mac)), note)
+        killed.restore()
+      }
+      killed.remove()
+      start.restore()
+    }
+    assert.ok(stopAt > 6 && gaps >= 1 && gaps <= 2, `${stopAt} points, ${gaps} without a page`)
+  })
+})
+
+// Stops the installer dead at every change it makes, sometimes halfway through a
+// copy or a delete, and restarts the Mac. Then the step runs again and is rolled
+// back, and separately it's rolled back straight away.
+const photos = { a: ['a', 'b', 'c'], b: ['b', 'c'] }
+for (const { step, setup, done, back, untouched } of [
+  { step: 'switch', setup: mac => mac.setup(...staged), done: { tv: 'one', control: 'one', shown: photos.a }, back: old },
+  { step: 'update', done: { tv: 'two', control: 'two', shown: photos.b }, back: { tv: 'one', control: 'one', shown: photos.b }, untouched: old,
+    setup: async mac => { await mac.setup(...live); mac.hide('photo a'); mac.release('two') } },
+  { step: 'rollback', done: { tv: 'one', control: 'one', shown: photos.b }, back: { tv: 'one', control: 'one', shown: photos.b },
+    setup: async mac => { await mac.setup(...live); mac.hide('photo a'); mac.release('two'); await mac.setup('update') } }
+]) {
+  describe(`killed at any point of ${step}`, base, () => {
+    let next = 1, last = Infinity
+    for (const worker of [1, 2, 3, 4]) test('worker ' + worker, async t => {
+      const mac = await FakeMac.create(t)
+      await setup(mac)
+      const start = mac.save()
+      t.after(start.remove)
+      for (let stopAt; (stopAt = next++) <= last;) {
+        const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+        if (code === 0) { last = Math.min(last, stopAt); break }
+        assert.equal(code, 'SIGKILL')
+        const note = `(killed at change ${stopAt} of ${step})`
+        mac.reboot()
+        assert.deepEqual(mac.problems, [], note)
+        const begun = existsSync(join(mac.install, 'unfinished')) || !existsSync(mac.lib + '.previous')
+        const killed = mac.save()
+        await works(mac, step)
+        check(mac, done, 'after a second run ' + note)
+        await works(mac, 'rollback')
+        check(mac, back, 'after a second run and a rollback ' + note)
+        killed.restore()
+        killed.remove()
+        await works(mac, 'rollback')
+        if (step === 'switch' && !existsSync(mac.archive)) assert.equal(mac.showing().length, 3, 'nothing had been replaced ' + note)
+        // Before it begins replacing anything, going back means undoing the step before.
+        else check(mac, begun || !untouched ? back : untouched, 'after a rollback ' + note)
+        start.restore()
+      }
+    })
+    after(() => assert.ok(last > 10 && last < 100, `${last} points`))
+  })
+}
+
+// A plain one-colour PNG. The converter goes by contents, not by name.
+function picture(color) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc32(body), body.length + 4)
+    return out
+  }
+  const size = Buffer.from([0, 0, 0, 64, 0, 0, 0, 64, 8, 2, 0, 0, 0])
+  const rows = Buffer.concat(Array(64).fill(Buffer.from([0, ...Array(64).fill(color).flat()])))
+  return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', size), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
+
+// Runs 'stage' against a real control server and converter. Set HAFATV_CONTROL_RELEASE to a checkout.
+test('stages into the real control server', {
+  skip: !(process.env.HAFATV_CONTROL_RELEASE && process.env.HAFATV_PHOTO_CONVERT), timeout: 120_000
+}, async t => {
+  const gid = process.getgroups().find(id => id >= 200 && id < 500 && id !== sharedGid)
+  assert.ok(gid, 'needs a group with an ID between 200 and 499')
+  const mac = await FakeMac.create(t, { realControl: process.env.HAFATV_CONTROL_RELEASE, gid })
+  for (const [i, name] of ['a', 'b', 'c'].entries()) mac.write(join(mac.photos, name + '.jpg'), picture([80 * i, 40, 200]), 0o600)
+  for (const [i, name] of ['x', 'y'].entries()) mac.write(join(mac.hiddenPhotos, name + '.jpg'), picture([250, 90 * i, 10]), 0o600)
+  await mac.setup(...installed)
+  for (const folder of ['control', 'control/public']) {
+    const wanted = readdirSync(join(process.env.HAFATV_CONTROL_RELEASE, folder)).filter(name => /\.(mjs|js|html|css)$/.test(name) && !/\.(test|fixture)\./.test(name))
+    const have = readdirSync(join(mac.code, folder))
+    assert.deepEqual(wanted.filter(name => !have.includes(name)), [], 'everything in ' + folder)
+  }
+  const { text } = await works(mac, 'stage')
+  t.diagnostic(text.trim().replaceAll('\n', ' | '))
+  assert.match(text, /shown: 3 in the folder, 3 added/)
+  assert.match((await works(mac, 'stage')).text, /shown: 3 in the folder, 0 added, 3 already known/)
+  renameSync(join(mac.hiddenPhotos, 'x.jpg'), join(mac.state, 'x.jpg'))
+  await fails(mac, 'stage', /Missing from the hidden folder: x\.jpg/)
+  assert.match(mac.log, /controlReady/)
+  assert.doesNotMatch(mac.log, /controlCommandFailed|controlRollbackFailed|Reconciling/)
+})

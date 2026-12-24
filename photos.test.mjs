@@ -363,7 +363,7 @@ test('greeting follows the Guam hour and the page accepts only a sane photo coun
     'Buenas noches', 'Buenas noches', 'Buenas noches', 'Buenas noches'
   ])
   const root = value => ({ getAttribute: () => value })
-  assert.deepEqual(['3', '150', '0', '151', '2.5', 'x', null].map(v => move.photoCount(root(v))), [3, 150, 0, 0, 0, 0, 0])
+  assert.deepEqual(['3', '5000', '0', '5001', '2.5', 'x', null].map(v => move.photoCount(root(v))), [3, 5000, 0, 0, 0, 0, 0])
   assert.equal(move.photoCount(null), 0)
 })
 
@@ -381,7 +381,7 @@ function page(count, { key = KEY, reduced = false, hidden = false, decode, rando
   const document = {
     createElement(tag) {
       return { tag, children: [], style: {}, appendChild(child) { this.children.push(child); child.parentNode = this },
-        getContext() { return { drawImage: (...args) => { this.crop = args } } } }
+        getContext() { const context = { drawImage: (...args) => { this.crop = args; this.blur = context.filter } }; return context } }
     },
     hidden, body: { className: '' },
     querySelectorAll: () => Array.from({ length: 7 }, () => ({ setAttribute() {}, focus() {}, offsetTop: 0 })),
@@ -399,6 +399,7 @@ function page(count, { key = KEY, reduced = false, hidden = false, decode, rando
   } }
   runInNewContext(js, {
     window, document, Image, Math: Object.assign(Object.create(Math), { random }),
+    performance: { now: () => now }, // Real time passing on a busy machine would bring the next photo early.
     setTimeout(fn, ms) { timers.set(++id, { fn, at: now + ms }); return id },
     clearTimeout(id) { timers.delete(id) }, setInterval() {}
   })
@@ -563,10 +564,27 @@ test('a failed or slow photo is skipped, with one load in flight and a 15 second
   assert.equal(p.shown(), p.images[2])
 })
 
+test('a large library plays every photo once before any repeats', () => {
+  const p = page(0, { key: null, random: Math.random })
+  p.window.hafaBackdrop.key(KEY, 1200)
+  const played = []
+  while (played.length < 2400) {
+    const image = p.images.at(-1)
+    played.push(image.src)
+    image.onload()
+    p.advance(8000)
+    assert.ok(p.shown())
+    assert.ok(p.layers.length <= 2)
+  }
+  const all = Array.from({ length: 1200 }, (_, i) => at(i)).sort()
+  assert.deepEqual(played.slice(0, 1200).sort(), all)
+  assert.deepEqual(played.slice(1200).sort(), all)
+})
+
 test('a late count requires the active key and renewing the same key never restarts the rotation', () => {
   const p = page(0, { key: null })
   p.window.hafaBackdrop.key(KEY, 0)
-  p.window.hafaBackdrop.key(KEY, MAX_PHOTOS + 1)
+  p.window.hafaBackdrop.key(KEY, move.MAX_PHOTOS + 1)
   p.window.hafaBackdrop.key('invalid', 3)
   assert.equal(p.images.length, 0)
   p.window.hafaBackdrop.key(KEY, 3)
@@ -646,7 +664,10 @@ test('portrait contains the whole image over a dim cover crop, then wide returns
   assert.equal(canvas.crop[0], original)
   assert.deepEqual(canvas.crop.slice(1), [0, 546.875, 900, 506.25, 0, 0, 480, 270])
   assert.match(html, /\.portrait img\{object-fit:contain/)
-  assert.match(html, /canvas\{opacity:\.6;[^}]*filter:blur/)
+  // Blurred while it is drawn, never by CSS: snow moving over a CSS blur makes the TV redo it on every frame.
+  assert.equal(canvas.blur, 'blur(12px)')
+  assert.match(html, /canvas\{opacity:\.6;/)
+  assert.doesNotMatch(html, /blur\(/)
   Object.assign(p.images[1], { naturalWidth: 1600, naturalHeight: 900 }).onload()
   p.advance(8000)
   assert.equal(p.shown(), p.images[1])

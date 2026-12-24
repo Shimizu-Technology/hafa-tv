@@ -11,8 +11,9 @@
   function greet(hour) {
     return hour >= 4 && hour < 12 ? 'Buenas dias' : hour >= 12 && hour < 18 ? 'Buenas tatdes' : 'Buenas noches'
   }
-  // Shared with the host through the CommonJS export below.
-  var MAX_PHOTOS = 150
+  // Shared with the host through the CommonJS export below. The page keeps two photos at a time,
+  // so this only bounds the list: 5,000 photos take about 11 hours at 8 seconds each.
+  var MAX_PHOTOS = 5000
   function validCount(n) { return n >= 1 && n <= MAX_PHOTOS && n % 1 === 0 }
   // Shuffle indexes only. The page needs at most two full-size images.
   function shuffled(count) {
@@ -26,6 +27,40 @@
     }
     return order
   }
+  // The home screen's theme. 'auto' follows the date in Guam: Christmas from December 1 to 26.
+  var THEMES = ['auto', 'christmas', 'none']
+  function themeOn(theme, now) {
+    if (theme !== 'auto') return theme
+    var day = new Date(now + 10 * 3600000)
+    return day.getUTCMonth() === 11 && day.getUTCDate() <= 26 ? 'christmas' : 'none'
+  }
+  // A string of lights along the top edge and a little slow snow. All of it is fixed markup.
+  function christmas() {
+    var colors = ['#ff5a4f', '#ffd45e', '#58d68d', '#8fd3ff']
+    var wire = 'M0 3', bulbs = ['', ''], html = ''
+    for (var i = 0; i < 10; i++) wire += 'q80 34 160 0'
+    for (var j = 0; j < 30; j++) {
+      var t = (j % 3 + 1) / 4, x = Math.floor(j / 3) * 160 + t * 160, y = 3 + 68 * t * (1 - t)
+      bulbs[j % 2] += '<g transform="translate(' + x + ' ' + y + ')"><circle cy="10" r="13" fill="' + colors[j % 4] + '" opacity=".22"/>' +
+        '<path d="M-3 0h6v4h-6z" fill="#1d3b30"/><path d="M0 19C-7 13-6 4 0 4S7 13 0 19z" fill="' + colors[j % 4] + '"/></g>'
+    }
+    html += '<svg class="lights" viewBox="0 0 1600 80"><path d="' + wire + '" fill="none" stroke="#1d3b30" stroke-width="2.5"/></svg>'
+    html += '<svg class="lights glow" viewBox="0 0 1600 80">' + bulbs[0] + '</svg>'
+    html += '<svg class="lights glow late" viewBox="0 0 1600 80">' + bulbs[1] + '</svg>'
+    for (var k = 0; k < 20; k++) {
+      var crystal = k % 4 === 0, seconds = 17 + k * 7 % 13
+      var size = crystal ? 1.5 + k % 3 * 0.35 : 0.5 + k % 5 * 0.14
+      html += '<div class="flake' + (crystal ? '' : ' dot') + '" style="left:' + (k * 37 % 100 + 0.5) + '%;width:' + size.toFixed(2) + 'vw;height:' + size.toFixed(2) +
+        'vw;opacity:' + (0.5 + k % 4 * 0.1).toFixed(1) + ';animation-duration:' + seconds + 's;animation-delay:-' + k * 11 % seconds + 's">' +
+        (crystal ? '<svg viewBox="-12 -12 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round">' + arms() + '</svg>' : '') + '</div>'
+    }
+    return html
+  }
+  function arms() {
+    var out = ''
+    for (var a = 0; a < 360; a += 60) out += '<path d="M0 0V-10M-3-8.5 0-5.5 3-8.5" transform="rotate(' + a + ')"/>'
+    return out
+  }
   function photoCount(root) {
     var n = Number(root && root.getAttribute && root.getAttribute('data-photos'))
     return validCount(n) ? n : 0
@@ -35,12 +70,28 @@
     move.greet = greet
     move.photoCount = photoCount
     move.MAX_PHOTOS = MAX_PHOTOS
+    move.THEMES = THEMES
+    move.themeOn = themeOn
+    move.christmas = christmas
     return
   }
   // Keep the decoded image itself. A second CSS URL fetch could repeat a
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
   var LEASE_CHECK = 250
+  var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
+  function codePointLength(text) {
+    var count = 0
+    for (var i = 0; i < text.length; i++) {
+      var code = text.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        var low = text.charCodeAt(i + 1)
+        if (low >= 0xdc00 && low <= 0xdfff) i++
+      }
+      count++
+    }
+    return count
+  }
   // Copy the center crop into a small canvas once. A portrait and its
   // soft background then share the same request, decode and fade.
   function layer(image) { return image.portrait || image }
@@ -54,6 +105,9 @@
     var context = canvas.getContext && canvas.getContext('2d')
     if (context) {
       var width = image.naturalWidth, height = width * canvas.height / canvas.width
+      // Blurred here, once. A CSS filter would be worked out again on every
+      // frame while the theme's snow moves over it.
+      context.filter = 'blur(12px)'
       context.drawImage(image, 0, (image.naturalHeight - height) / 2, width, height, 0, 0, canvas.width, canvas.height)
       portrait.appendChild(canvas)
     }
@@ -83,6 +137,7 @@
     var root = document.querySelector && document.querySelector('main')
     var host = document.getElementById('backdrop')
     if (!host || typeof Image === 'undefined') return
+    var messageEl = document.getElementById('message')
     var publishedMode = !!(root && root.getAttribute && root.getAttribute('data-published-photos') === 'true')
     var rotate = PHOTO_TIMING.rotate
     if (window.hafaPhotoTiming && typeof window.hafaPhotoTiming.rotate === 'number' &&
@@ -90,8 +145,12 @@
       rotate = window.hafaPhotoTiming.rotate
     }
     var count = publishedMode ? 0 : photoCount(root), key = null, lease = null, lastMono = 0, lastWall = 0, order, index = 0, stopped = false
-    var front = null, next = null, retiring = null, ready = false
+    var front = null, next = null, retiring = null, ready = false, shownAt = null
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
+    var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
+    function endedBody() {
+      return /(^| )ended( |$)/.test(document.body && document.body.className || '')
+    }
     function discard(image) {
       if (!image) return
       image.onload = image.onerror = null
@@ -109,12 +168,19 @@
       discard(front)
       discard(next)
       discard(retiring)
-      front = next = retiring = rotation = key = lease = leaseTimer = null
+      front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = false
     }
+    function clearMessage() {
+      clearTimeout(msgTimer)
+      msgTimer = null
+      msgLease = null
+      msgLastMono = msgLastWall = 0
+      if (messageEl) messageEl.textContent = ''
+    }
     function clear() { reset() }
-    function stop() { stopped = true; reset() }
+    function stop() { stopped = true; reset(); clearMessage() }
     function checkLease() {
       if (!lease) return true
       var nowMono = monotonic(), nowWall = Date.now()
@@ -126,8 +192,27 @@
       lastWall = nowWall
       return true
     }
+    function checkMessageLease() {
+      if (!msgLease) return true
+      if (endedBody()) {
+        stop()
+        return false
+      }
+      if (stopped || document.hidden) {
+        clearMessage()
+        return false
+      }
+      var nowMono = monotonic(), nowWall = Date.now()
+      if (!leaseValid(msgLease, nowMono, nowWall, msgLastMono, msgLastWall)) {
+        clearMessage()
+        return false
+      }
+      msgLastMono = nowMono
+      msgLastWall = nowWall
+      return true
+    }
     function alive() {
-      if (/(^| )ended( |$)/.test(document.body && document.body.className || '')) {
+      if (endedBody()) {
         stop()
         return false
       }
@@ -152,6 +237,29 @@
         // timer notices an expired lease soon after waking, without any event.
       }, Math.min(LEASE_CHECK, Math.max(1, remaining)))
     }
+    function armMessageLease() {
+      clearTimeout(msgTimer)
+      msgTimer = null
+      if (stopped || !msgLease) return
+      if (!checkMessageLease()) return
+      var remaining = Math.min(msgLease.monoUntil - msgLastMono, msgLease.wallUntil - msgLastWall)
+      if (remaining <= 0) { clearMessage(); return }
+      msgTimer = setTimeout(function () {
+        msgTimer = null
+        if (msgLease && checkMessageLease()) armMessageLease()
+      }, Math.min(LEASE_CHECK, Math.max(1, remaining)))
+    }
+    function scheduleRotation(expectedKey) {
+      clearTimeout(rotation)
+      rotation = null
+      if (!front || count <= 1 || shownAt === null) return
+      var delay = Math.max(0, shownAt + rotate - monotonic())
+      rotation = setTimeout(function () {
+        rotation = null
+        if (key !== expectedKey || !alive()) return
+        show(expectedKey)
+      }, delay)
+    }
     function show(expectedKey) {
       if (!visible() || !ready || rotation !== null) return
       if ((expectedKey && key !== expectedKey) || !next || next._key !== key) return
@@ -162,14 +270,11 @@
       front = next
       next = null
       ready = false
+      shownAt = monotonic()
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
       if (count === 1) return
-      rotation = setTimeout(function () {
-        rotation = null
-        if (key !== shownKey || !alive()) return
-        show(shownKey)
-      }, rotate)
+      scheduleRotation(shownKey)
       if (!retiring) return preload()
       layer(retiring).style.transitionDuration = fade + 'ms'
       layer(retiring).className = retiring.portrait ? 'portrait' : ''
@@ -236,12 +341,14 @@
     }
     function onSuspend() {
       if (publishedMode || lease) clear()
+      if (publishedMode || msgLease) clearMessage()
     }
     function onResume() {
       if (document.hidden) {
         onSuspend()
         return
       }
+      checkMessageLease()
       if (alive()) { show(); preload() }
     }
     if (document.addEventListener) {
@@ -329,6 +436,37 @@
         count = 0
         clear()
       },
+      speed: function (seconds) {
+        if (stopped || endedBody()) return
+        if (typeof seconds !== 'number' || !isFinite(seconds) || seconds < 5 || seconds > 60 || seconds % 1 !== 0) return
+        var nextRotate = seconds * 1000
+        if (nextRotate === rotate) return
+        rotate = nextRotate
+        if (front && count > 1 && rotation !== null && shownAt !== null && alive()) {
+          scheduleRotation(key)
+        }
+      },
+      message: function (text, leaseSpec) {
+        if (stopped || endedBody()) { stop(); return }
+        if (typeof text !== 'string' || !text.length || FORBIDDEN_MESSAGE_CHARS.test(text) || codePointLength(text) > 120) {
+          clearMessage()
+          return
+        }
+        var nowMono = monotonic(), nowWall = Date.now()
+        if (document.hidden || !leaseValid(leaseSpec, nowMono, nowWall)) {
+          clearMessage()
+          return
+        }
+        msgLease = leaseSpec
+        msgLastMono = nowMono
+        msgLastWall = nowWall
+        if (messageEl && messageEl.textContent !== text) messageEl.textContent = text
+        armMessageLease()
+      },
+      clearMessage: function () {
+        if (stopped) return
+        clearMessage()
+      },
       end: stop
     }
   }
@@ -394,17 +532,34 @@
     'September', 'October', 'November', 'December']
   var dateLine = document.getElementById('date')
   var greeting = document.getElementById('greeting')
+  var themeEl = document.getElementById('theme')
+  var theme = null, drawn = 'none' // No theme until this session says so.
+  function decorate() {
+    var next = theme === null ? 'none' : themeOn(theme, Date.now())
+    if (!themeEl || next === drawn) return
+    drawn = next
+    themeEl.innerHTML = next === 'christmas' ? christmas() : ''
+  }
   function tick() {
+    decorate()
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
     document.getElementById('clock').textContent = (h % 12 || 12) + ':' +
       ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
     if (dateLine) dateLine.textContent = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
-    if (greeting) greeting.textContent = greet(h)
+    if (greeting) greeting.textContent = drawn === 'christmas' ? 'Merry Christmas' : greet(h)
   }
   tick()
   setInterval(tick, 15000)
   backdrop()
+  if (window.hafaBackdrop) {
+    window.hafaBackdrop.theme = function (value) {
+      if (THEMES.indexOf(value) < 0) value = 'auto'
+      if (value === theme) return
+      theme = value
+      tick()
+    }
+  }
   if (shortcut) {
     document.getElementById('check').textContent = 'Shared TV · Sign out after watching'
     return

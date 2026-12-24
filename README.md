@@ -313,7 +313,9 @@ account and group names):
   Keep the entire directory private, including backups. Copy prepared JPEGs
   from the existing photo collection into `photosDir` before starting. Use
   mode 0600 and keep the generated names (16 lowercase hexadecimal digits
-  followed by `.jpg`). The mini serves up to 150 photos, each at most 4 MiB.
+  followed by `.jpg`). The mini serves up to 150 photos from this folder, each at
+  most 4 MiB. A set published by the control server can hold 5,000, and the TV
+  plays every one before it repeats any.
 - Run `MacPairing/deploy/install-mini.sh` as `agent`. It builds the release
   product, installs the binary and a fixed asset list, validates the config and
   prints the administrator commands. It never invokes sudo. Check again with
@@ -328,6 +330,14 @@ and `sharedGroup`), the host never opens or reads `photosDir` (you may keep
 and reads `manifest.json` from `publishedDir` before every heartbeat and every
 photo request, with a 2-second manifest read time limit so a stalled read never
 disables the launcher.
+
+The host picks each published photo itself, so every photo is shown once before
+any repeats, across apps, Home presses and restarts. The last 50 photos of a
+round (half the set if it is small) wait at the start of the next one. It keeps
+the IDs shown this round in `PhotoOrder.json` in `stateDir` (mode 0600, at most
+256 KiB), written every 30 seconds at most and when the host stops. Deleting the
+file only starts a new round. If it is missing, damaged or can't be written,
+photos keep playing and the round lasts until the host restarts.
 
 Shared directories (`publishedDir`, `publishedDir/photos` and `statusDir`) use
 mode 0750 and shared files use mode 0640 under the configured `sharedGroup`
@@ -434,8 +444,9 @@ read, it tries the default state directory. The keeper opens its own log.
 Both require an owner-only log directory and 0600 regular files. Unsafe logs
 are refused. If a log is missing, check the directory, ownership and modes.
 
-Status treats stale TV observations as offline and keeps showing
-`reconnecting` during a long discovery attempt. Pause defaults to 15 minutes
+Status treats stale TV observations as offline, keeps showing
+`reconnecting` during a long discovery attempt, and shows `storageBlocked`
+while turn state cannot be saved. Pause defaults to 15 minutes
 and accepts 1–1440.
 The end time survives a restart. Pause affects automatic launches only.
 
@@ -451,8 +462,9 @@ serving. A third consecutive failure reconnects the whole session. A lost
 coordinator, rejected pairing or failed TLS identity check ends it immediately.
 Reconnect delays stop increasing at six seconds. Bonjour can find a moved TV
 by its stable identity. A stuck Home gets at most
-three attempts with increasing delays. Leave Home for another input and return
-to retry. A changed TV certificate or rejected credential stops control and
+three sent attempts with increasing delays (15 seconds, then 60 seconds); a
+refused check waits 5 seconds without spending an attempt. Leave Home for
+another input and return to retry. A changed TV certificate or rejected credential stops control and
 logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file
 aside securely and pair again. Record Home and the apps again if their binding
 changed. Never override the pin. The mini's exclusive process lock releases
@@ -466,9 +478,11 @@ and a signed activation pulse replace the comparison step. A generic web
 runtime without a URL cannot activate the page. Only the selected TV's address can enroll over
 HTTPS. Use a trusted household network. Signed heartbeats keep the live page
 available while idle. Nine seconds of silence ends it. Native choices still
-need a baseline and readback. Jellyfin navigation starts immediately. The
-daemon checks for a new completed TV request for the client index and a fresh
-compatible current-app reading. Neither proves playback. Only warnings for this
+need a baseline and readback. A Jellyfin choice first checks the current app
+through the daemon's turn gate to confirm Hafa TV is still on screen, and
+releases the navigation reply only within 3 seconds of asking and 1 second of
+that reading. The daemon checks for a new completed TV request for the client
+index and a fresh compatible current-app reading. Neither proves playback. Only warnings for this
 same TV are cleared automatically, with an unconfirmed log and no replay.
 
 ### Troubleshooting

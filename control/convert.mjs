@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { constants, lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { anonymousInput } from './photo-files.mjs'
 import { isJpeg } from '../photos.mjs'
 
 export const MAX_INPUT_BYTES = 40 * 1024 * 1024
@@ -333,7 +334,7 @@ function cleanupStaleWorkDirs(workDir) {
   }
 }
 
-async function copySafeInput(sourcePath, destPath, maxInputBytes, job) {
+async function copySafeInput(sourcePath, destPath, maxInputBytes, job, allocate) {
   if (typeof sourcePath !== 'string' || !sourcePath || sourcePath.includes('\0')) {
     return { ok: false, reason: 'cannot_read' }
   }
@@ -355,7 +356,7 @@ async function copySafeInput(sourcePath, destPath, maxInputBytes, job) {
     if (job.cancelled) return { ok: false, reason: 'closed' }
 
     try {
-      dst = await open(destPath, writeFlags, 0o600)
+      dst = await (allocate?.() ?? open(destPath, writeFlags, 0o600))
       await dst.chmod(0o600)
     } catch {
       return { ok: false, reason: 'cannot_write' }
@@ -385,6 +386,11 @@ async function copySafeInput(sourcePath, destPath, maxInputBytes, job) {
       }
     }
     if (total === 0) return { ok: false, reason: 'damaged' }
+    if (allocate) {
+      const input = dst
+      dst = undefined
+      return { ok: true, input }
+    }
     return { ok: true }
   } finally {
     await dst?.close().catch(() => {})
@@ -435,7 +441,7 @@ function hardKill(child) {
   }
 }
 
-function runTool(toolPath, args, timeoutMs, job) {
+function runTool(toolPath, args, timeoutMs, job, input) {
   return new Promise(resolve => {
     if (job.cancelled) {
       resolve({ ok: false, reason: 'closed' })
@@ -459,7 +465,7 @@ function runTool(toolPath, args, timeoutMs, job) {
       child = spawn(toolPath, args, {
         env: {},
         shell: false,
-        stdio: ['ignore', 'ignore', 'ignore'],
+        stdio: input ? [input.fd, 'ignore', 'ignore', 'pipe'] : ['ignore', 'ignore', 'ignore'],
         detached: true
       })
     } catch {
@@ -519,6 +525,7 @@ export function createConverter({
   maxInputBytes = MAX_INPUT_BYTES,
   maxPhotoBytes = MAX_PHOTO_BYTES,
   maxPhotoDimension = MAX_PHOTO_DIMENSION,
+  useAnonymousInput = false,
   maxThumbDimension = MAX_THUMB_DIMENSION
 }) {
   if (typeof toolPath !== 'string' || !toolPath) {
@@ -543,7 +550,7 @@ export function createConverter({
   const queue = []
 
   async function executeJob(inputPath, job) {
-    let jobDir
+    let jobDir, stagedInput
     try {
       if (job.cancelled) return { ok: false, reason: 'closed' }
 
@@ -571,10 +578,15 @@ export function createConverter({
       const jobPhoto = join(jobDir, `photo-${tag}.jpg`)
       const jobThumb = join(jobDir, `thumb-${tag}.jpg`)
 
-      const staged = await copySafeInput(inputPath, jobInput, maxInputBytes, job)
-      if (!staged.ok) return staged
-
-      const run = await runTool(toolPath, [jobInput, jobPhoto, jobThumb], timeoutMs, job)
+      const received = typeof inputPath !== 'string' && useAnonymousInput ? inputPath : null
+      if (!received) {
+        const staged = await copySafeInput(inputPath, jobInput, maxInputBytes, job,
+          useAnonymousInput ? () => anonymousInput(jobDir) : undefined)
+        if (!staged.ok) return staged
+        stagedInput = staged.input
+      }
+      const input = received ?? stagedInput
+      const run = await runTool(toolPath, [input ? '--input-fd' : jobInput, jobPhoto, jobThumb], timeoutMs, job, input)
       if (!run.ok) return run
 
       if (job.cancelled) return { ok: false, reason: 'closed' }
@@ -608,6 +620,7 @@ export function createConverter({
     } catch {
       return { ok: false, reason: job.cancelled ? 'closed' : 'converter_failed' }
     } finally {
+      await stagedInput?.close().catch(() => {})
       if (jobDir) {
         await rm(jobDir, { recursive: true, force: true }).catch(() => {})
       }
@@ -619,6 +632,7 @@ export function createConverter({
     running = true
     const item = queue.shift()
     const job = { cancelled: false, child: null, done: null }
+    item.job = job
     activeJob = job
     job.done = (async () => {
       let result
@@ -633,19 +647,36 @@ export function createConverter({
       running = false
       activeJob = null
       drain()
-      item.resolve(result)
+      item.finish(result)
     })()
   }
 
-  function convert(inputPath) {
-    if (closed) {
+  function cancelJob(job) {
+    job.cancelled = true
+    if (job.child) hardKill(job.child)
+  }
+
+  function convert(inputPath, { signal } = {}) {
+    if (closed || signal?.aborted) {
       return Promise.resolve({ ok: false, reason: 'closed' })
     }
     if (running && queue.length >= maxQueue) {
       return Promise.resolve({ ok: false, reason: 'queue_full' })
     }
     return new Promise(resolve => {
-      queue.push({ inputPath, resolve })
+      const item = { inputPath, finish(result) {
+        signal?.removeEventListener('abort', cancel)
+        resolve(result)
+      } }
+      function cancel() {
+        if (item.job) cancelJob(item.job)
+        else {
+          queue.splice(queue.indexOf(item), 1)
+          item.finish({ ok: false, reason: 'closed' })
+        }
+      }
+      signal?.addEventListener('abort', cancel, { once: true })
+      queue.push(item)
       drain()
     })
   }
@@ -655,17 +686,14 @@ export function createConverter({
     closed = true
     while (queue.length > 0) {
       const waiting = queue.shift()
-      waiting.resolve({ ok: false, reason: 'closed' })
+      waiting.finish({ ok: false, reason: 'closed' })
     }
     const job = activeJob
     if (!job) {
       closePromise = Promise.resolve()
       return closePromise
     }
-    job.cancelled = true
-    if (job.child) {
-      hardKill(job.child)
-    }
+    cancelJob(job)
     closePromise = job.done.then(() => {})
     return closePromise
   }

@@ -34,6 +34,46 @@ private func scratch() throws -> URL {
     #expect(throws: PairingFailure.self) { try dir.data("Data.json") }
 }
 
+@Test func replaceUnsafeReplacesBadTurnEntryWithoutFollowingLinksWhileKeepingStrictRead() throws {
+    let url = try scratch()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let dir = try PrivateDirectory(url.path)
+    let turnURL = url.appendingPathComponent("Turn.json")
+    let fresh = Data(#"{"version":1}"#.utf8)
+
+    // 1. Symlink: strict read fails, default save fails, replaceUnsafe replaces entry without touching target.
+    let outside = try scratch()
+    defer { try? FileManager.default.removeItem(at: outside) }
+    let target = outside.appendingPathComponent("target.txt")
+    try Data("untouched".utf8).write(to: target)
+    try FileManager.default.createSymbolicLink(atPath: turnURL.path, withDestinationPath: target.path)
+    #expect(throws: PairingFailure.self) { try dir.data("Turn.json", limit: 65536) }
+    #expect(throws: PairingFailure.self) { try dir.save(data: fresh, to: "Turn.json") }
+    try dir.save(data: fresh, to: "Turn.json", replaceUnsafe: true)
+    #expect(try dir.data("Turn.json", limit: 65536) == fresh)
+    #expect(try Data(contentsOf: target) == Data("untouched".utf8))
+
+    // 2. Second hard link: strict read fails, replaceUnsafe replaces entry without touching the other link.
+    let alias = url.appendingPathComponent("Turn.alias")
+    try FileManager.default.linkItem(at: turnURL, to: alias)
+    #expect(throws: PairingFailure.self) { try dir.data("Turn.json", limit: 65536) }
+    #expect(throws: PairingFailure.self) { try dir.save(data: fresh, to: "Turn.json") }
+    let replaced = Data(#"{"version":1,"turn":null}"#.utf8)
+    try dir.save(data: replaced, to: "Turn.json", replaceUnsafe: true)
+    #expect(try dir.data("Turn.json", limit: 65536) == replaced)
+    #expect(try Data(contentsOf: alias) == fresh)
+    try FileManager.default.removeItem(at: alias)
+
+    // 3. Wrong mode (0640): strict read fails, replaceUnsafe atomically installs a clean 0600 file.
+    #expect(chmod(turnURL.path, 0o640) == 0)
+    #expect(throws: PairingFailure.self) { try dir.data("Turn.json", limit: 65536) }
+    #expect(throws: PairingFailure.self) { try dir.save(data: fresh, to: "Turn.json") }
+    try dir.save(data: fresh, to: "Turn.json", replaceUnsafe: true)
+    #expect(try dir.data("Turn.json", limit: 65536) == fresh)
+    var info = stat()
+    #expect(lstat(turnURL.path, &info) == 0 && (info.st_mode & 0o777) == 0o600 && info.st_nlink == 1)
+}
+
 @Test func credentialSurvivesReopenButNeverChangesIdentity() throws {
     let url = try scratch()
     defer { try? FileManager.default.removeItem(at: url) }
@@ -96,10 +136,14 @@ private func scratch() throws -> URL {
 
 private actor PollFixture: VizioTransport {
     nonisolated let leafSHA256 = Data(repeating: 1, count: 32)
+    private var busy = false
     private var replies: [Result<String, PairingFailure>]
     private(set) var closes = 0
     init(_ replies: [Result<String, PairingFailure>]) { self.replies = replies }
     func exchange(_ request: VizioRequest) throws -> Data {
+        guard !busy else { throw PairingFailure.busy }
+        busy = true
+        defer { busy = false }
         guard !replies.isEmpty else { throw PairingFailure.unconfirmed }
         return Data(try replies.removeFirst().get().utf8)
     }

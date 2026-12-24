@@ -1,0 +1,981 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { request } from 'node:https'
+import { createServer as createNetServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { after, before, test } from 'node:test'
+import { hash, token } from './devices.mjs'
+import { readGameIcons } from './game-icons.mjs'
+import { createFakeGameServer, fakeGames, largestState, player, sendJson } from './games.fixture.mjs'
+import {
+  createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES,
+  parseGameRefusal, parseGameState
+} from './games.mjs'
+import { startControl, StartupError } from './server.mjs'
+import { TV_APPS } from './tv.mjs'
+
+let root, tlsDirectory
+let fixtureIndex = 0
+
+before(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'ht-games-')))
+  tlsDirectory = join(root, 'tls')
+  mkdirSync(tlsDirectory, { mode: 0o750 })
+  const config = join(tlsDirectory, 'openssl.cnf')
+  writeFileSync(config, '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\n')
+  execFileSync('openssl', ['req', '-config', config, '-new', '-newkey', 'rsa:2048', '-nodes',
+    '-x509', '-days', '1', '-out', join(tlsDirectory, 'cert.pem'), '-keyout', join(tlsDirectory, 'key.pem')],
+  { stdio: 'ignore' })
+  const identity = join(tlsDirectory, 'identity.pem')
+  writeFileSync(identity, Buffer.concat(['cert.pem', 'key.pem'].map(name => readFileSync(join(tlsDirectory, name)))))
+  chmodSync(identity, 0o640)
+})
+
+after(() => { if (root) rmSync(root, { recursive: true, force: true }) })
+
+function gamesConfiguration(overrides = {}) {
+  const index = ++fixtureIndex
+  const publishedDir = join(root, 'pub-' + index)
+  const statusDir = join(root, 'st-' + index)
+  const gamesDir = join(root, 'gm-' + index)
+  for (const dir of [publishedDir, statusDir, gamesDir]) {
+    mkdirSync(dir)
+    chmodSync(dir, 0o750)
+  }
+  return {
+    state: join(root, 'db-' + index),
+    name: 'localhost',
+    port: 0,
+    interface: process.platform === 'darwin' ? 'lo0' : 'lo',
+    tlsDirectory,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    publishedDir,
+    statusDir,
+    sharedGid: process.getegid(),
+    statusUid: process.geteuid(),
+    gamesHost: 'games.example.test',
+    gamesDir,
+    gamesUid: process.geteuid(),
+    gamesGid: process.getegid(),
+    ...overrides
+  }
+}
+
+function actor() {
+  return { id: randomUUID(), browser: '__Host-hafa=' + token() }
+}
+
+function client(control) {
+  const origin = new URL(control.origin)
+  function http(path, { method = 'GET', cookie, body, headers = {} } = {}) {
+    const bytes = body === undefined ? undefined : JSON.stringify(body)
+    const req = request({
+      host: '127.0.0.1',
+      port: control.port,
+      path,
+      method,
+      rejectUnauthorized: false,
+      headers: Object.fromEntries(Object.entries({
+        Host: origin.host,
+        ...(cookie && { Cookie: cookie }),
+        ...(method === 'POST' && { Origin: origin.origin, 'Content-Type': 'application/json' }),
+        ...(bytes !== undefined && { 'Content-Length': Buffer.byteLength(bytes) }),
+        ...headers
+      }).filter(([, value]) => value !== undefined))
+    })
+    return new Promise((resolve, reject) => {
+      req.on('error', reject)
+      req.on('response', async response => {
+        try {
+          const parts = []
+          for await (const part of response) parts.push(part)
+          const text = Buffer.concat(parts).toString()
+          resolve({
+            status: response.statusCode,
+            headers: response.headers,
+            text,
+            data: text && response.headers['content-type'] === 'application/json' ? JSON.parse(text) : null
+          })
+        } catch (error) { reject(error) }
+      })
+      req.end(bytes)
+    })
+  }
+  const post = (path, body, cookie, headers) => http(path, { method: 'POST', cookie, body, headers })
+  return { http, post }
+}
+
+async function seed(config, { owner, secondOwner, member, member2, now, rights = 'games' } = {}) {
+  const initial = await startControl({ ...config, private: true }, { now })
+  await initial.close()
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'))
+  try {
+    const time = now ? now() : Date.now()
+    for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member'], [member2, 'member']]) {
+      if (!device) continue
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen, rights) VALUES (?, 'Test device', ?, ?, 'active', ?, ?, ?)")
+        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time, device.rights ?? rights)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+// Extended fake TV service supporting `game` action, `reading.on === 'game'`, and `state.game`.
+async function createExtendedFakeTvSocket(statusDir, { initialState } = {}) {
+  const sockPath = join(statusDir, 'tv.sock')
+  const state = structuredClone(initialState ?? {
+    reading: { on: 'hafaTV', app: null, age: 50 },
+    live: true,
+    busy: false,
+    actions: ['return', 'game', ...TV_APPS],
+    pause: null,
+    last: null,
+    game: 'ready'
+  })
+  const calls = []
+  const tickets = new Map()
+  const expiredTickets = new Map()
+  let sends = 0
+  const sockets = new Set()
+
+  const server = createNetServer(socket => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    socket.on('error', () => socket.destroy())
+    let buf = Buffer.alloc(0)
+    socket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk])
+      if (buf.length > 1024) { socket.destroy(); return }
+      const nl = buf.indexOf(0x0a)
+      if (nl === -1) return
+      let msg
+      try { msg = JSON.parse(buf.subarray(0, nl).toString('utf8')) } catch { socket.destroy(); return }
+      calls.push(msg)
+
+      if (msg.command === 'state') {
+        socket.end(JSON.stringify({ state }) + '\n')
+        return
+      }
+      if (msg.command === 'ask') {
+        if (!state.actions.includes(msg.what)) { socket.end(JSON.stringify({ refused: 'notListed' }) + '\n'); return }
+        if (state.busy) { socket.end(JSON.stringify({ refused: 'busy' }) + '\n'); return }
+        if (['off', 'otherInput', 'unreachable', 'needsPairing'].includes(state.reading.on)) {
+          socket.end(JSON.stringify({ refused: state.reading.on }) + '\n')
+          return
+        }
+        if (msg.what === 'game') {
+          if (state.game === 'down') { socket.end(JSON.stringify({ refused: 'gamesDown' }) + '\n'); return }
+          if (state.reading.on === 'game' || state.game === 'on') { socket.end(JSON.stringify({ refused: 'alreadyOpen' }) + '\n'); return }
+          if (!(state.reading.on === 'hafaTV' && state.live)) { socket.end(JSON.stringify({ refused: 'notLive' }) + '\n'); return }
+        }
+        const id = randomBytes(16).toString('hex')
+        const ticket = {
+          id,
+          what: msg.what,
+          question: !(state.reading.on === 'hafaTV' && state.live),
+          on: state.reading.on,
+          app: state.reading.app,
+          left: 15_000
+        }
+        tickets.set(id, ticket)
+        socket.end(JSON.stringify({ ticket }) + '\n')
+        return
+      }
+      if (msg.command === 'go') {
+        if (state.last && state.last.id === msg.ticket) {
+          socket.end(JSON.stringify({ result: state.last }) + '\n')
+          return
+        }
+        if (state.busy) {
+          socket.end(JSON.stringify({ result: { id: msg.ticket, what: null, outcome: 'busy', pauseEnded: false, age: 0 } }) + '\n')
+          return
+        }
+        const ticket = tickets.get(msg.ticket)
+        if (ticket) {
+          tickets.delete(msg.ticket)
+          for (const [otherId, other] of tickets) expiredTickets.set(otherId, other)
+          tickets.clear()
+          sends += 1
+          const pauseEnded = (ticket.what === 'return' || ticket.what === 'game') && state.pause !== null
+          if (pauseEnded) state.pause = null
+          const outcome = ticket.what === 'return' && state.reading.on === 'hafaTV' && state.live
+            ? 'alreadyLive'
+            : 'working'
+          const result = { id: ticket.id, what: ticket.what, outcome, pauseEnded, age: 0 }
+          state.last = result
+          if (outcome === 'working') state.busy = true
+          socket.end(JSON.stringify({ result }) + '\n')
+          return
+        }
+        const expired = expiredTickets.get(msg.ticket)
+        if (expired) {
+          socket.end(JSON.stringify({ result: { id: msg.ticket, what: expired.what, outcome: 'expired', pauseEnded: false, age: 0 } }) + '\n')
+          return
+        }
+        socket.end(JSON.stringify({ result: { id: msg.ticket, what: null, outcome: 'mayHaveSent', pauseEnded: false, age: 0 } }) + '\n')
+        return
+      }
+      socket.destroy()
+    })
+  })
+  server.listen(sockPath)
+  await once(server, 'listening')
+  chmodSync(sockPath, 0o660)
+
+  return {
+    sockPath,
+    state,
+    calls,
+    get sends() { return sends },
+    completeLast(outcome, { on, app, live, game } = {}) {
+      if (!state.last) return
+      state.busy = false
+      state.last = { ...state.last, outcome, age: 10 }
+      if (on !== undefined) state.reading = { on, app: app ?? null, age: 10 }
+      if (live !== undefined) state.live = live
+      if (game !== undefined) state.game = game
+    },
+    close() {
+      for (const s of sockets) s.destroy()
+      return new Promise(resolve => server.close(resolve))
+    }
+  }
+}
+
+function playingState() {
+  const games = fakeGames({ chosen: 'draw' })
+  games.openRoom([player(1), player(2)])
+  games.handle('start', { game: 'draw', room: games.room.id, stage: games.room.stage })
+  return games.state()
+}
+
+test('a game state must have exactly the agreed keys, and nothing secret can ride along', () => {
+  const good = playingState()
+  assert.deepEqual(parseGameState(good), good)
+  assert.deepEqual(parseGameState(fakeGames().state()).room, null)
+
+  const wrong = {
+    'an extra key': state => { state.code = 'BCFG' },
+    'a missing key': state => { delete state.options },
+    'a room code': state => { state.room.code = 'BCFG' },
+    'an answer': state => { state.room.answer = 'dog' },
+    'a drawing': state => { state.room.drawing = [] },
+    'no room id': state => { delete state.room.id },
+    'an odd room id': state => { state.room.id = '../x' },
+    'a player token': state => { state.room.players[0].token = 'abc' },
+    'points below zero': state => { state.room.players[0].score = -1 },
+    'points in words': state => { state.room.players[0].score = '5' },
+    'no points field': state => { delete state.room.players[0].score },
+    'place zero': state => { state.room.players[0].place = 0 },
+    'half a place': state => { state.room.players[0].place = 1.5 },
+    'a place in words': state => { state.room.players[0].place = 'first' },
+    'an unknown avatar': state => { state.room.players[0].avatar = 'avatar-13' },
+    'the same player twice': state => { state.room.players[1].id = 'p1' },
+    'nine players': state => { state.room.players = Array.from({ length: 9 }, (_, n) => player(n + 1, { avatar: 'avatar-01' })) },
+    'an unknown group': state => { state.games[0].group = 'babies' },
+    'a grey card with no reason': state => { Object.assign(state.games[0], { ok: false, why: null }) },
+    'a reason on a ready card': state => { state.games[0].why = 'photos' },
+    'an unknown reason': state => { Object.assign(state.games[0], { ok: false, why: 'mood' }) },
+    'the same game twice': state => { state.games[1].id = state.games[0].id },
+    'a game with an odd id': state => { state.games[0].id = '__proto__' },
+    'a chosen game nobody listed': state => { state.chosen = 'chess' },
+    'a value nobody listed': state => { state.options[0].value = 'huge' },
+    'four settings': state => { state.options = Array.from({ length: 4 }, (_, n) => ({ ...state.options[0], key: 'k' + n })) },
+    'a game being played with no name': state => { state.room.game = null }
+  }
+  for (const [what, change] of Object.entries(wrong)) {
+    const state = structuredClone(good)
+    change(state)
+    assert.throws(() => parseGameState(state), /^Error: invalid-/, what)
+  }
+  for (const v of [1, 3, 0]) assert.throws(() => parseGameState({ ...good, v }), { message: 'games-outdated' })
+  // A version this page doesn't speak may hold anything at all.
+  assert.throws(() => parseGameState({ v: 3, everything: 'new' }), { message: 'games-outdated' })
+  for (const v of ['2', null, 2.5]) assert.throws(() => parseGameState({ ...good, v }), /invalid-game-state/)
+})
+
+test('results come in the order of their places, also when points say otherwise, and a server without places still works', () => {
+  const state = playingState()
+  Object.assign(state.room, { status: 'results', turnPlayerId: null, canSkip: false })
+  const names = value => parseGameState(value).room.players.map(({ id, place }) => [id, place])
+  state.room.players = [
+    player(3, { score: 10, place: 1 }), player(1, { score: 90, place: 2 }), player(5, { place: 2 }),
+    player(2, { score: 400, place: 4 }), player(4, { score: 500 })
+  ]
+  assert.deepEqual(names(state), [['p3', 1], ['p1', 2], ['p5', 2], ['p2', 4], ['p4', null]])
+
+  // Nobody has a place, but the game still chose the order.
+  for (const item of state.room.players) item.place = null
+  assert.deepEqual(names(state).map(([id]) => id), ['p3', 'p1', 'p5', 'p2', 'p4'])
+
+  // An older game server sends no places at all: the most points first, as before.
+  for (const item of state.room.players) delete item.place
+  assert.deepEqual(names(state), [['p4', null], ['p2', null], ['p1', null], ['p3', null], ['p5', null]])
+  state.room.status = 'playing'
+  assert.deepEqual(names(state).map(([id]) => id), ['p3', 'p1', 'p5', 'p2', 'p4'])
+})
+
+test('a game without points sends no scores, and its order stays', () => {
+  const state = playingState()
+  state.room.players = [2, 1, 3].map(n => player(n, { score: null }))
+  assert.deepEqual(parseGameState(state).room.players, state.room.players)
+  Object.assign(state.room, { status: 'results', turnPlayerId: null, canSkip: false })
+  assert.deepEqual(parseGameState(state).room.players, state.room.players)
+})
+
+test('markup and control letters in a name or title are shown as plain text or left out', () => {
+  const state = playingState()
+  state.room.players[0].name = '<img src=x onerror=alert(1)>'
+  state.room.players[1].name = 'A\u202eb\u0000c\u2066\nd'
+  state.games[0].title = '<b>Coco</b>\u202e\u0007'
+  state.options[0].label = 'Cards\u2028'
+  const parsed = parseGameState(state)
+  assert.equal(parsed.room.players[0].name, '<img src=x onerror=alert(1)>')
+  assert.equal(parsed.room.players[1].name, 'Abcd')
+  assert.equal(parsed.games[0].title, '<b>Coco</b>')
+  assert.equal(parsed.options[0].label, 'Cards')
+
+  // A name can't take the page away: too long is cut, and half a letter is mended.
+  state.room.players[0].name = '𞤀'.repeat(500)
+  state.room.players[1].name = 'x\ud800'
+  const cut = parseGameState(state).room.players
+  assert.equal(cut[0].name, '𞤀'.repeat(64))
+  assert.ok(cut[1].name.isWellFormed())
+  // A title that's nothing but control letters is no title.
+  state.games[0].title = '\u202e'
+  assert.throws(() => parseGameState(state), /invalid-game/)
+})
+
+test("nobody's turn when the player whose turn it was has left", () => {
+  const state = playingState()
+  assert.equal(parseGameState(state).room.turnPlayerId, 'p1')
+  state.room.players.shift()
+  assert.equal(parseGameState(state).room.turnPlayerId, null)
+})
+
+test('the largest possible state is under 7 KiB and gets through', async t => {
+  const config = gamesConfiguration()
+  const state = largestState()
+  const size = Buffer.byteLength(JSON.stringify(state))
+  assert.ok(size < 7 * 1024, 'largest state is ' + size + ' bytes')
+  assert.ok(size > 3 * 1024, 'largest state is only ' + size + ' bytes, so it proves little')
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  srv.setHandler((_entry, res) => { sendJson(res, 200, state); return true })
+  const games = createGamesClient(config)
+  t.after(() => games.close())
+  assert.deepEqual((await games.readState()).state, state)
+})
+
+test('a refusal is one word, and a word this page does not know still means nothing changed', () => {
+  for (const word of GAME_REFUSALS) assert.deepEqual(parseGameRefusal({ error: word }), { error: word })
+  assert.deepEqual(parseGameRefusal({ error: 'too-loud' }), { error: 'not-now' })
+  for (const bad of [{ error: 'needs-players', needed: 2 }, { error: '<b>' }, { error: 7 }, {}, null, []]) {
+    assert.throws(() => parseGameRefusal(bad))
+  }
+})
+
+test('startup config requires both games host and socket directory or neither', async t => {
+  const base = gamesConfiguration()
+  // Neither configured -> starts cleanly, /api/session omits games, /api/games reports configured: false.
+  const withoutGames = { ...base, gamesHost: undefined, gamesDir: undefined, gamesUid: undefined, gamesGid: undefined }
+  const owner = actor()
+  await seed(withoutGames, { owner })
+  const control = await startControl(withoutGames)
+  t.after(() => control.close())
+  const f = client(control)
+  const sess = await f.http('/api/session', { cookie: owner.browser })
+  assert.equal(sess.status, 200)
+  assert.equal(sess.data.games, undefined)
+  const gm = await f.http('/api/games', { cookie: owner.browser })
+  assert.deepEqual(gm.data, { configured: false, available: false, state: null, guestUrl: null })
+  assert.equal((await f.post('/api/games/choose', { game: 'draw' }, owner.browser)).status, 503)
+
+  // Partial or invalid games settings refuse to start.
+  for (const bad of [
+    { gamesDir: undefined, gamesUid: undefined, gamesGid: undefined },
+    { gamesHost: undefined },
+    { gamesUid: undefined },
+    { gamesHost: 'bad host!' },
+    { gamesHost: 'away.example.test', awayName: 'away.example.test' }, // Phones join at home only.
+    { gamesDir: 'relative/path' },
+    { gamesUid: -1 },
+    { gamesGid: -1 }
+  ]) {
+    await assert.rejects(
+      async () => {
+        const started = await startControl(gamesConfiguration(bad))
+        await started.close()
+      },
+      err => err instanceof StartupError
+    )
+  }
+})
+
+test('games.mjs checks the socket\'s owner, mode and links, shares one read a second, and drops a read an action overtook', async t => {
+  const config = gamesConfiguration()
+  let time = 10_000
+  const srv = await createFakeGameServer(config.gamesDir, { now: () => time })
+  t.after(() => srv.close())
+
+  // Wrong owner UID -> refuses without connecting.
+  const wrongUid = createGamesClient({ ...config, gamesUid: process.geteuid() + 1 }, { now: () => time })
+  t.after(() => wrongUid.close())
+  assert.equal((await wrongUid.readState()).available, false)
+  await assert.rejects(() => wrongUid.send('choose', { game: 'draw' }), { status: 503, message: 'games-unavailable' })
+  assert.equal(srv.calls.length, 0)
+
+  // Wrong GID -> refuses without connecting.
+  const wrongGid = createGamesClient({ ...config, gamesGid: process.getegid() + 1 }, { now: () => time })
+  t.after(() => wrongGid.close())
+  assert.equal((await wrongGid.readState()).available, false)
+  assert.equal(srv.calls.length, 0)
+
+  // Wrong socket mode (0666) -> refuses without connecting.
+  chmodSync(srv.sockPath, 0o666)
+  const good = createGamesClient(config, { now: () => time, pollMs: 1000 })
+  t.after(() => good.close())
+  assert.equal((await good.readState()).available, false)
+  assert.equal(srv.calls.length, 0)
+  chmodSync(srv.sockPath, 0o660)
+
+  // Symlinked gamesDir -> refuses without connecting.
+  const symDir = join(root, 'sym-games-' + (++fixtureIndex))
+  symlinkSync(config.gamesDir, symDir)
+  const symDirClient = createGamesClient({ ...config, gamesDir: symDir }, { now: () => time })
+  t.after(() => symDirClient.close())
+  assert.equal((await symDirClient.readState()).available, false)
+  assert.equal(srv.calls.length, 0)
+
+  // Symlinked control.sock inside a valid 0750 dir -> refuses without connecting.
+  const altDir = join(root, 'alt-games-' + (++fixtureIndex))
+  mkdirSync(altDir)
+  chmodSync(altDir, 0o750)
+  symlinkSync(srv.sockPath, join(altDir, 'control.sock'))
+  const symSockClient = createGamesClient({ ...config, gamesDir: altDir }, { now: () => time })
+  t.after(() => symSockClient.close())
+  assert.equal((await symSockClient.readState()).available, false)
+  assert.equal(srv.calls.length, 0)
+
+  // Concurrent reads share ONE socket call within 1 s.
+  const [a, b, c] = await Promise.all([good.readState(), good.readState(), good.readState()])
+  assert.equal(srv.calls.length, 1)
+  assert.equal(a.available, true)
+  assert.equal(b.available, true)
+  assert.equal(c.guestUrl, 'https://games.example.test:8756/')
+
+  time += 500
+  const cached = await good.readState()
+  assert.equal(srv.calls.length, 1)
+  assert.equal(cached.stateAge, 500)
+
+  // Slow state poll started before POST /set MUST NOT overwrite the newer setting!
+  time += 600
+  let releaseOldPoll = null
+  srv.setHandler((entry, res) => {
+    if (entry.path !== '/state' || releaseOldPoll) return false
+    const old = srv.games.state()
+    releaseOldPoll = () => sendJson(res, 200, old)
+    return true
+  })
+  const slowPoll = good.readState()
+  for (let i = 0; i < 40 && !releaseOldPoll; i++) await delay(5)
+  assert.ok(releaseOldPoll)
+
+  const updated = await good.send('choose', { game: 'draw' })
+  assert.equal(updated.chosen, 'draw')
+  releaseOldPoll()
+  await slowPoll
+  const afterChoose = await good.readState()
+  assert.equal(afterChoose.state.chosen, 'draw')
+
+  // Two phones choose at once, and the older answer comes last. Nobody sees the older choice come back.
+  let releaseFirst = null
+  srv.setHandler((entry, res) => {
+    if (entry.path !== '/choose' || releaseFirst) return false
+    const { body } = srv.games.handle('choose', entry.body)
+    releaseFirst = () => sendJson(res, 200, body)
+    return true
+  })
+  const first = good.send('choose', { game: 'sumo' })
+  for (let i = 0; i < 40 && !releaseFirst; i++) await delay(5)
+  await good.send('choose', { game: 'canoe' })
+  releaseFirst()
+  assert.equal((await first).chosen, 'sumo')
+  assert.equal((await good.readState()).state.chosen, 'canoe')
+  // An action on its own still saves the next look a question.
+  await good.send('choose', { game: 'match' })
+  const asked = srv.calls.length
+  assert.equal((await good.readState()).state.chosen, 'match')
+  assert.equal(srv.calls.length, asked)
+})
+
+test('a folder that belongs to someone else is refused even when the socket in it is right', async t => {
+  const config = gamesConfiguration()
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  let strange = {}
+  const games = createGamesClient(config, {
+    lstat: path => Object.assign(lstatSync(path), path === config.gamesDir && strange)
+  })
+  t.after(() => games.close())
+  for (strange of [{ uid: process.geteuid() + 1 }, { gid: process.getegid() + 1 }]) {
+    assert.equal((await games.readState()).available, false)
+    await assert.rejects(() => games.send('end', { room: 'room-1' }), { message: 'games-unavailable' })
+  }
+  assert.equal(srv.calls.length, 0)
+  strange = {}
+  assert.equal((await games.readState()).available, true)
+})
+
+test('the last good answer is shown for 5 seconds and no longer', async t => {
+  const config = gamesConfiguration()
+  let time = 10_000
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  const reports = []
+  const games = createGamesClient(config, { now: () => time, commandTimeoutMs: 50, report: word => reports.push(word) })
+  t.after(() => games.close())
+  assert.equal((await games.readState()).available, true)
+
+  srv.setHandler((_entry, res) => { res.destroy(); return true })
+  time += 5_000
+  const old = await games.readState()
+  assert.deepEqual([old.available, old.stateAge], [true, 5_000])
+  time += 1
+  assert.deepEqual(await games.readState(), {
+    configured: true, available: false, outdated: false, state: null, guestUrl: 'https://games.example.test:8756/'
+  })
+  assert.deepEqual(reports, ['controlGamesUnavailable'])
+})
+
+test('a game server that speaks another version asks for an update and shows nothing old', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  const control = await startControl(config, { gamesOptions: { pollMs: 1 } })
+  t.after(() => control.close())
+  const f = client(control)
+  assert.equal((await f.http('/api/games', { cookie: owner.browser })).data.available, true)
+
+  for (const v of [1, 3]) {
+    srv.games.v = v
+    await delay(5)
+    const { data } = await f.http('/api/games', { cookie: owner.browser })
+    assert.deepEqual([data.configured, data.available, data.outdated, data.state], [true, false, true, null])
+    const write = await f.post('/api/games/choose', { game: 'draw' }, owner.browser)
+    assert.deepEqual([write.status, write.data], [503, { error: 'games-outdated' }])
+  }
+  srv.games.v = 2
+  await delay(5)
+  const { data } = await f.http('/api/games', { cookie: owner.browser })
+  assert.deepEqual([data.available, data.outdated], [true, undefined])
+})
+
+test('a member with “Start games” does all of it, one without does none of it, and bad requests never reach the game server', async t => {
+  const config = gamesConfiguration()
+  const [owner, member] = [actor(), actor()]
+  const other = { ...actor(), rights: 'photos uploads tv' }
+  await seed(config, { owner, member, member2: other })
+  let time = 0
+  const srv = await createFakeGameServer(config.gamesDir, { now: () => time })
+  t.after(() => srv.close())
+  const room = srv.games.openRoom([player(1, { name: '<b>Kid</b>' }), player(2)]).id
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const post = async (command, body, who = owner, headers) => {
+    const { status, data } = await f.post('/api/games/' + command, body, who.browser, headers)
+    return status === 200 ? data : [status, data?.error]
+  }
+
+  for (const who of [owner, member]) {
+    assert.equal((await f.http('/api/session', { cookie: who.browser })).data.games, true)
+  }
+  const seen = (await f.http('/api/games', { cookie: member.browser })).data
+  assert.equal(seen.guestUrl, 'https://games.example.test:8756/')
+  assert.equal(seen.state.room.players[0].name, '<b>Kid</b>')
+
+  // Refused before anything is sent on.
+  const before = srv.calls.length
+  assert.equal((await f.http('/api/games', { cookie: other.browser })).status, 403)
+  for (const [command, body] of [
+    ['choose', { game: 'draw' }], ['set', { game: 'match', key: 'time', value: 'relaxed' }], ['start', { game: 'match', room, stage: 1 }],
+    ['skip', { room, stage: 1 }], ['remove', { room, playerId: 'p2' }], ['end', { room }]
+  ]) assert.deepEqual(await post(command, body, other), [403, 'access-denied'], command)
+  assert.equal((await post('choose', { game: 'draw' }, owner, { 'Sec-Fetch-Site': 'cross-site' }))[0], 403)
+  assert.equal((await post('end', { room }, owner, { Origin: 'https://evil.test' }))[0], 403)
+  for (const [command, body] of [
+    ['choose', {}], ['choose', { game: '__proto__' }], ['choose', { game: 'draw', extra: 1 }], ['choose', { game: ['draw'] }],
+    ['set', { key: 'time', value: 'relaxed' }], ['set', { game: 'match', key: '__proto__', value: 'x' }],
+    ['set', { game: 'match', key: 'time', value: 'a b' }], ['set', { game: 'match', key: 'time', value: 1 }],
+    ['start', { game: 'match', room, stage: -1 }], ['start', { room, stage: 1 }], ['start', { stage: 1 }],
+    ['skip', { stage: 1 }], ['skip', { room, stage: '1' }], ['skip', { room: '', stage: 1 }],
+    ['remove', { room, playerId: '__proto__' }], ['remove', { playerId: 'p1', stage: 1 }], ['remove', { room, playerId: 'p1', stage: 1 }],
+    ['end', { stage: 1 }], ['end', { room, stage: 1 }], ['end', { room: '../x' }]
+  ]) assert.deepEqual(await post(command, body), [400, 'invalid-request'], command + ' ' + JSON.stringify(body))
+  assert.equal(srv.calls.length, before)
+
+  // A setting names its game, so a slow tap can't change the game someone else just picked.
+  const draw = await post('choose', { game: 'draw' }, member)
+  assert.equal(draw.chosen, 'draw')
+  const late = await post('set', { game: 'match', key: 'time', value: 'relaxed' }, member)
+  assert.deepEqual([late.chosen, late.options], ['draw', draw.options])
+  assert.deepEqual(await post('set', { game: 'draw', key: 'pack', value: 'kids' }, member), [409, 'unknown-setting'])
+  assert.equal((await post('set', { game: 'draw', key: 'length', value: 'twice' }, member)).options[0].value, 'twice')
+  assert.deepEqual((await post('choose', { game: 'match' })).options.map(row => row.value), ['normal', 'relaxed'])
+  assert.deepEqual(await post('choose', { game: 'chess' }), [409, 'unknown-setting'])
+  await post('choose', { game: 'draw' })
+
+  assert.deepEqual(await post('start', { game: 'match', room, stage: 1 }, member), [409, 'game-changed'])
+  const started = await post('start', { game: 'draw', room, stage: 1 }, member)
+  assert.deepEqual([started.room.status, started.room.stage, started.room.turnPlayerId], ['playing', 2, 'p1'])
+
+  // The game moves on by itself while the owner reads. Skip was about the old turn; Remove and End were not.
+  time += 9_000
+  assert.deepEqual(await post('skip', { room, stage: 2 }), [409, 'stage-changed'])
+  assert.equal(srv.games.room.stage, 4)
+  const removed = await post('remove', { room, playerId: 'p2' }, member)
+  assert.deepEqual(removed.room.players.map(item => item.id), ['p1'])
+  assert.deepEqual(await post('remove', { room, playerId: 'p2' }), [409, 'unknown-player'])
+  assert.equal((await post('skip', { room, stage: srv.games.room.stage }, member)).room.status, 'playing')
+  time += 9_000
+  assert.equal((await post('end', { room }, member)).room, null)
+  assert.deepEqual(await post('end', { room }), [409, 'no-room'])
+
+  // The next room counts its stages and players from the start again, so only its id tells it apart.
+  const next = srv.games.openRoom([player(1, { name: 'Somebody else' })]).id
+  for (const [command, body] of [
+    ['remove', { room, playerId: 'p1' }], ['end', { room }], ['skip', { room, stage: 1 }], ['start', { game: 'draw', room, stage: 1 }]
+  ]) assert.deepEqual(await post(command, body), [409, 'stage-changed'], command)
+  assert.deepEqual([srv.games.room.id, srv.games.room.players.length], [next, 1])
+
+  await control.close()
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  const actions = db.prepare("SELECT DISTINCT action FROM events WHERE action LIKE 'games-%' ORDER BY action").all()
+  assert.deepEqual(actions.map(row => row.action), ['choose', 'end', 'remove', 'set', 'skip', 'start'].map(word => 'games-' + word))
+})
+
+test('device removed mid-request (before socket connect and before reply) is refused', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  const owner2 = actor()
+  const member = actor()
+  await seed(config, { owner, secondOwner: owner2, member })
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+
+  let hookBeforeConnect = null
+  let hookBeforeReply = null
+  const control = await startControl(config, {
+    gamesOptions: {
+      beforeConnect: async path => {
+        if (hookBeforeConnect) {
+          const fn = hookBeforeConnect
+          hookBeforeConnect = null
+          await fn(path)
+        }
+      }
+    },
+    beforeReply: async url => {
+      if (hookBeforeReply) {
+        const fn = hookBeforeReply
+        hookBeforeReply = null
+        await fn(url)
+      }
+    }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  // 1. Removed right before socket connect -> 403 and NEVER touches game server socket!
+  const callsBefore = srv.calls.length
+  hookBeforeConnect = async path => {
+    assert.equal(path, '/choose')
+    const r = await f.post('/api/devices/remove', { id: member.id }, owner.browser)
+    assert.equal(r.status, 200)
+  }
+  const deniedBeforeConnect = await f.post('/api/games/choose', { game: 'draw' }, member.browser)
+  assert.deepEqual([deniedBeforeConnect.status, deniedBeforeConnect.data], [403, { error: 'access-denied' }])
+  assert.equal(srv.calls.length, callsBefore)
+
+  // 2. Removed after socket call but before HTTP reply -> 403, reply withheld!
+  hookBeforeReply = async url => {
+    if (url === '/api/games/choose') {
+      const r = await f.post('/api/devices/remove', { id: owner2.id }, owner.browser)
+      assert.equal(r.status, 200)
+    }
+  }
+  const deniedBeforeReply = await f.post('/api/games/choose', { game: 'draw' }, owner2.browser)
+  assert.deepEqual([deniedBeforeReply.status, deniedBeforeReply.data], [403, { error: 'access-denied' }])
+})
+
+test('misbehaving game server: hang, 9 KiB body (content-length & chunked), extra keys, invalid JSON return 503', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  const control = await startControl(config, {
+    gamesOptions: { commandTimeoutMs: 80, pollMs: 1000 }
+  })
+  t.after(() => control.close())
+  const f = client(control)
+
+  // 1. Server hangs -> GET /api/games returns available: false, POST returns 503 games-unavailable (1 call, no retry).
+  srv.setHandler(() => true)
+  const hungGet = await f.http('/api/games', { cookie: owner.browser })
+  assert.equal(hungGet.status, 200)
+  assert.equal(hungGet.data.configured, true)
+  assert.equal(hungGet.data.available, false)
+
+  const chooseCallsBefore = srv.calls.filter(c => c.path === '/choose').length
+  const hungPost = await f.post('/api/games/choose', { game: 'draw' }, owner.browser)
+  assert.deepEqual([hungPost.status, hungPost.data], [503, { error: 'games-unavailable' }])
+  assert.equal(srv.calls.filter(c => c.path === '/choose').length, chooseCallsBefore + 1)
+
+  // 2. Exact 8192-byte JSON succeeds; 8193-byte and 9 KiB (both Content-Length and chunked) are rejected with 503.
+  const baseJson = JSON.stringify(fakeGames().state())
+  const exact8k = baseJson + ' '.repeat(MAX_RESPONSE_BYTES - Buffer.byteLength(baseJson, 'utf8'))
+  assert.equal(Buffer.byteLength(exact8k, 'utf8'), MAX_RESPONSE_BYTES)
+  srv.setHandler((_entry, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(exact8k, 'utf8') })
+    res.end(exact8k)
+    return true
+  })
+  const ok8k = await f.post('/api/games/choose', { game: 'match' }, owner.browser)
+  assert.equal(ok8k.status, 200)
+
+  const over9k = baseJson + ' '.repeat(9216 - Buffer.byteLength(baseJson, 'utf8'))
+  srv.setHandler((_entry, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(over9k, 'utf8') })
+    res.end(over9k)
+    return true
+  })
+  assert.deepEqual(
+    (await f.post('/api/games/choose', { game: 'match' }, owner.browser)).status,
+    503
+  )
+
+  // Chunked 9 KiB without Content-Length header.
+  srv.setHandler((_entry, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' })
+    res.write(over9k.slice(0, 5000))
+    res.end(over9k.slice(5000))
+    return true
+  })
+  assert.deepEqual(
+    (await f.post('/api/games/choose', { game: 'match' }, owner.browser)).status,
+    503
+  )
+
+  // 3. Extra keys (room code leaked), invalid JSON, wrong content-type -> 503.
+  srv.setHandler((_entry, res) => { sendJson(res, 200, { ...fakeGames().state(), code: 'BCFG' }); return true })
+  assert.equal((await f.post('/api/games/choose', { game: 'match' }, owner.browser)).status, 503)
+
+  srv.setHandler((_entry, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end('not-json')
+    return true
+  })
+  assert.equal((await f.post('/api/games/choose', { game: 'match' }, owner.browser)).status, 503)
+})
+
+test('two devices starting a game on the TV at once produce one send', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  const member = actor()
+  await seed(config, { owner, member })
+  const tvSock = await createExtendedFakeTvSocket(config.statusDir)
+  t.after(() => tvSock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  const [askA, askB] = await Promise.all([
+    f.post('/api/tv/game', {}, owner.browser),
+    f.post('/api/tv/game', {}, member.browser)
+  ])
+  assert.equal(askA.status, 200)
+  assert.equal(askB.status, 200)
+
+  const goA = await f.post('/api/games/tv/go', { ticket: askA.data.ticket.id }, owner.browser)
+  assert.equal(goA.status, 200)
+  assert.equal(goA.data.result.outcome, 'working')
+  assert.equal(tvSock.sends, 1)
+
+  const goB = await f.post('/api/games/tv/go', { ticket: askB.data.ticket.id }, member.browser)
+  assert.equal(goB.status, 200)
+  assert.equal(goB.data.result.outcome, 'busy')
+  assert.equal(tvSock.sends, 1)
+
+  tvSock.completeLast('opened', { on: 'game', live: false, game: 'on' })
+  const goBLate = await f.post('/api/games/tv/go', { ticket: askB.data.ticket.id }, member.browser)
+  assert.equal(goBLate.status, 200)
+  assert.equal(goBLate.data.result.outcome, 'expired')
+  assert.equal(tvSock.sends, 1)
+})
+
+test('“Start games” alone sees the TV, brings it back from an app and opens a game, and sends nothing else', async t => {
+  const config = gamesConfiguration()
+  const [starter, both] = [actor(), { ...actor(), rights: 'tv games' }]
+  await seed(config, { member: starter, member2: both })
+  const tvSock = await createExtendedFakeTvSocket(config.statusDir, { initialState: {
+    reading: { on: 'app', app: 'Netflix', age: 50 }, live: false, busy: false, actions: ['return', 'game', ...TV_APPS], pause: null, last: null, game: 'ready'
+  } })
+  t.after(() => tvSock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const post = (path, body = {}, who = starter) => f.post(path, body, who.browser)
+
+  const seen = await f.http('/api/games/tv', { cookie: starter.browser })
+  assert.deepEqual([seen.status, seen.data.state.reading.app], [200, 'Netflix'])
+  for (const [path, body] of [['/api/tv/open', { app: 'YouTube' }], ['/api/tv/return'], ['/api/tv/go', { ticket: '0'.repeat(32) }], ['/api/tv/pause', { minutes: 15 }]]) {
+    assert.equal((await post(path, body)).status, 403, path)
+  }
+
+  const back = (await post('/api/games/tv/return')).data.ticket
+  assert.deepEqual([back.what, back.question], ['return', true])
+  assert.equal((await post('/api/games/tv/go', { ticket: back.id }, both)).status, 404, "somebody else's ticket")
+  assert.equal(tvSock.sends, 0)
+  assert.equal((await post('/api/games/tv/go', { ticket: back.id })).data.result.outcome, 'working')
+  tvSock.completeLast('throughHome', { on: 'hafaTV', live: true })
+  const game = (await post('/api/tv/game')).data.ticket
+  assert.equal((await post('/api/games/tv/go', { ticket: game.id })).data.result.outcome, 'working')
+  assert.equal(tvSock.sends, 2)
+  tvSock.completeLast('opened', { on: 'hafaTV', live: true })
+
+  // An app's ticket goes only where the switch for the TV is asked for.
+  const app = (await post('/api/tv/open', { app: 'YouTube' }, both)).data.ticket
+  const wrong = await post('/api/games/tv/go', { ticket: app.id }, both)
+  assert.deepEqual([wrong.status, wrong.data], [404, { error: 'invalid-ticket' }])
+  assert.equal(tvSock.sends, 2)
+  assert.equal((await post('/api/tv/go', { ticket: app.id }, both)).status, 200)
+  assert.equal(tvSock.sends, 3)
+})
+
+test('repeating a change with its number, or its TV ticket with another one, does it once', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const tvSock = await createExtendedFakeTvSocket(config.statusDir)
+  t.after(() => tvSock.close())
+  const gamesSock = await createFakeGameServer(config.gamesDir)
+  t.after(() => gamesSock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const number = () => randomBytes(16).toString('hex')
+  const send = (path, body, change) => f.post(path, body, owner.browser, { 'Hafa-Change': change })
+
+  // Asking again with the same number gives the same ticket, so there's only one that can be sent.
+  const asking = number()
+  const [first, second] = await Promise.all([send('/api/tv/game', {}, asking), send('/api/tv/game', {}, asking)])
+  const ticket = first.data.ticket.id
+  assert.equal(second.data.ticket.id, ticket)
+  const going = number()
+  const replies = [
+    ...await Promise.all([send('/api/tv/go', { ticket }, going), send('/api/tv/go', { ticket }, going)]),
+    await send('/api/tv/go', { ticket }, number())
+  ]
+  for (const { status, data } of replies) assert.deepEqual([status, data.result.id, data.result.outcome], [200, ticket, 'working'])
+  assert.equal(tvSock.sends, 1)
+
+  // The game server did it and its answer got lost. The repeat gets that answer, and the game server hears nothing more.
+  const room = gamesSock.games.openRoom([player(1), player(2)])
+  const removes = () => gamesSock.calls.filter(call => call.path === '/remove').length
+  gamesSock.setHandler((entry, res) => {
+    if (entry.path !== '/remove') return false
+    gamesSock.games.handle('remove', entry.body)
+    res.destroy()
+    return true
+  })
+  const removing = number()
+  for (let i = 0; i < 2; i++) {
+    const reply = await send('/api/games/remove', { room: room.id, playerId: 'p2' }, removing)
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'games-unavailable' }])
+  }
+  assert.equal(removes(), 1)
+  assert.deepEqual(room.players.map(item => item.id), ['p1'])
+})
+
+test('games.mjs enforces max 4 concurrent connections and reserves a slot for state reads', async t => {
+  const config = gamesConfiguration()
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  const held = []
+  srv.setHandler((entry, res) => {
+    if (entry.path !== '/choose') return false
+    held.push(() => sendJson(res, 200, srv.games.state()))
+    return true
+  })
+  const clientCap = createGamesClient(config, { commandTimeoutMs: 1000, maxConnections: 4 })
+  t.after(() => clientCap.close())
+
+  // 3 concurrent writes take the 3 action slots; 4th is refused while 1 slot stays reserved for GET /state.
+  const p1 = clientCap.send('choose', { game: 'draw' })
+  const p2 = clientCap.send('choose', { game: 'sumo' })
+  const p3 = clientCap.send('choose', { game: 'year' })
+  for (let i = 0; i < 40 && held.length < 3; i++) await delay(5)
+  assert.equal(held.length, 3)
+
+  await assert.rejects(() => clientCap.send('choose', { game: 'photo' }), { status: 503, message: 'games-unavailable' })
+  const st = await clientCap.readState()
+  assert.equal(st.available, true)
+
+  for (const release of held) release()
+  await Promise.all([p1, p2, p3])
+})
+
+test("the games' pictures are served as they are in the repo, and only plain drawings are", async t => {
+  const control = await startControl(gamesConfiguration())
+  t.after(() => control.close())
+  const f = client(control)
+  const icons = readGameIcons()
+  assert.deepEqual([...icons.keys()], fakeGames().list.map(game => game.id).sort())
+  for (const [id, bytes] of icons) {
+    const reply = await f.http(`/game-icons/${id}.svg`)
+    assert.deepEqual([reply.status, reply.headers['content-type'], reply.text],
+      [200, 'image/svg+xml; charset=utf-8', bytes.toString()])
+  }
+  for (const path of ['/game-icons/', '/game-icons/chess.svg', '/game-icons/../control.js', '/game-icons/%2e%2e/control.js']) {
+    assert.equal((await f.http(path)).status, 404, path)
+  }
+
+  const dir = join(root, 'icons-' + (++fixtureIndex))
+  mkdirSync(dir)
+  const drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><g fill="#fff"><path d="M0 0"/></g></svg>\n'
+  const files = {
+    'good.svg': drawing,
+    'script.svg': drawing.replace('<path d="M0 0"/>', '<script>alert(1)</script>'),
+    'handler.svg': drawing.replace('<path', '<path onload="alert(1)"'),
+    'root-handler.svg': drawing.replace('viewBox', 'onload="alert(1)" viewBox'),
+    'link.svg': drawing.replace('<path', '<path href="https://example.test/"'),
+    'root-link.svg': drawing.replace('viewBox', 'href="https://example.test/" viewBox'),
+    'root-xlink.svg': drawing.replace('viewBox', 'xlink:href="https://example.test/" viewBox'),
+    'outside.svg': drawing.replace('#fff', 'url(https://example.test/)'),
+    'style.svg': drawing.replace('fill=', 'style='),
+    'text.svg': drawing.replace('<path', 'words<path'),
+    'doctype.svg': '<!DOCTYPE svg [<!ENTITY a "b">]>' + drawing,
+    'large.svg': drawing.replace('M0 0', 'M0 0'.repeat(20_000)),
+    'UPPER.svg': drawing,
+    'page.html': drawing
+  }
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text)
+  symlinkSync(join(dir, 'good.svg'), join(dir, 'linked.svg'))
+  mkdirSync(join(dir, 'folder.svg'))
+  assert.deepEqual([...readGameIcons(dir).keys()], ['good'])
+  assert.equal(readGameIcons(join(dir, 'missing')).size, 0)
+})

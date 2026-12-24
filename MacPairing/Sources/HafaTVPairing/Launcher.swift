@@ -85,10 +85,32 @@ public enum LauncherDispatch: Equatable, Sendable {
 package final class LaunchWindow: @unchecked Sendable {
     private let lock = NSLock()
     private let deadline: ContinuousClock.Instant
+    private let now: @Sendable () -> ContinuousClock.Instant
     private var claimed = false
+    private var claimedAt: ContinuousClock.Instant?
     private var cancelled = false
 
-    package init(deadline: ContinuousClock.Instant) { self.deadline = deadline }
+    package init(deadline: ContinuousClock.Instant) {
+        self.deadline = deadline
+        self.now = { ContinuousClock.now }
+    }
+
+    init(
+        readingArrivedAt: ContinuousClock.Instant,
+        turnDeadline: ContinuousClock.Instant,
+        now: @escaping @Sendable () -> ContinuousClock.Instant
+    ) {
+        self.deadline = min(readingArrivedAt + TurnLimits.readingFreshness, turnDeadline)
+        self.now = now
+    }
+
+    package var wasClaimed: Bool {
+        lock.withLock { claimed }
+    }
+
+    package var claimTimestamp: ContinuousClock.Instant? {
+        lock.withLock { claimedAt }
+    }
 
     package func cancelBeforeSend() -> Bool {
         lock.withLock {
@@ -99,8 +121,10 @@ package final class LaunchWindow: @unchecked Sendable {
 
     func claim() -> Bool {
         lock.withLock {
-            guard !cancelled, !claimed, !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+            let current = now()
+            guard !cancelled, !claimed, !Task.isCancelled, current < deadline else { return false }
             claimed = true
+            claimedAt = current
             return true
         }
     }

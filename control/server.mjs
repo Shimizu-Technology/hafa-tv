@@ -1,14 +1,26 @@
 import { X509Certificate, createPrivateKey } from 'node:crypto'
 import { once } from 'node:events'
-import { constants, openSync, fstatSync, lstatSync, readFileSync, closeSync, mkdirSync, unlinkSync } from 'node:fs'
+import { constants, openSync, fstatSync, lstatSync, readdirSync, readFileSync, closeSync, mkdirSync, unlinkSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join, isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createSecureContext } from 'node:tls'
+import { albumStore } from './albums.mjs'
+import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
 import { ControlError, deviceStore } from './devices.mjs'
-import { controlHTTP } from './http.mjs'
+import { buildGuestUrl, createGamesClient } from './games.mjs'
+import { controlHTTP, rateLimits } from './http.mjs'
+import { createImmichClient, ImmichError, parseAddress, parseKey, parseStartDate } from './immich.mjs'
+import { atomicPhotoFile, discardFile, syncDirectory } from './photo-files.mjs'
 import { listenAdmin } from './socket.mjs'
+import { importPhotos, photoStore } from './photos.mjs'
+import { can } from './public/rights.js'
+import { readDecidedLists, reviewStore } from './review.mjs'
+import { settingsStore } from './settings.mjs'
+import { createTvClient } from './tv.mjs'
+import { photoUploads } from './uploads.mjs'
 
 const mode = stat => stat.mode & 0o7777
 const uid = () => process.geteuid()
@@ -44,6 +56,63 @@ function verifyState(state) {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
+  }
+}
+
+function validateImmichConfig(config) {
+  if (config.immichFrom !== undefined) {
+    try { parseStartDate(config.immichFrom) } catch {
+      throw new StartupError('invalid-immich-start')
+    }
+  }
+  if (config.immichAddress !== undefined) {
+    try { parseAddress(config.immichAddress) } catch {
+      throw new StartupError('invalid-immich-address')
+    }
+    if (config.immichFrom === undefined) throw new StartupError('invalid-immich-start')
+    return { address: config.immichAddress, start: config.immichFrom }
+  }
+  return null
+}
+
+function validateGamesConfig(config) {
+  const any = config.gamesHost !== undefined || config.gamesDir !== undefined ||
+    config.gamesUid !== undefined || config.gamesGid !== undefined
+  if (!any) return null
+  // Phones join at this name, so it can't be the one for away from home.
+  if (!buildGuestUrl(config.gamesHost) || config.gamesHost === config.awayName) throw new StartupError('invalid-games-host')
+  if (typeof config.gamesDir !== 'string' || !isAbsolute(config.gamesDir)) {
+    throw new StartupError('invalid-games-directory')
+  }
+  if (!Number.isInteger(config.gamesUid) || config.gamesUid < 0) {
+    throw new StartupError('invalid-games-uid')
+  }
+  if (config.gamesGid !== undefined && (!Number.isInteger(config.gamesGid) || config.gamesGid < 0)) {
+    throw new StartupError('invalid-games-gid')
+  }
+  return {
+    gamesHost: config.gamesHost,
+    gamesDir: config.gamesDir,
+    gamesUid: config.gamesUid,
+    ...(config.gamesGid !== undefined && { gamesGid: config.gamesGid })
+  }
+}
+
+// An unusable key file is never used, but it must not stop photos and TV control from working.
+function readImmichKey(state, report) {
+  let fd
+  try {
+    fd = openSync(join(state, 'immich-key'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.uid !== uid() || mode(stat) !== 0o600 || stat.nlink !== 1 || stat.size > 4096) {
+      throw Error('invalid-immich-key-file')
+    }
+    return parseKey(readFileSync(fd, 'utf8').replace(/\r?\n$/, ''))
+  } catch (error) {
+    if (error.code !== 'ENOENT') report('controlImmichKeyIgnored')
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -102,6 +171,17 @@ function authority(name, port) {
   return origin
 }
 
+// The home address must work whatever is wrong with the second one, so this never stops the start.
+function usableAwayName(config, home, report) {
+  if (config.awayName === undefined) return null
+  try {
+    authority(config.awayName, config.port)
+    if (config.awayName !== config.name && !inTailscaleRange(home.address)) return config.awayName
+  } catch { /* Reported below. */ }
+  report('controlAwayIgnored')
+  return null
+}
+
 function closeServer(server, sockets) {
   if (!server?.listening) return Promise.resolve()
   return new Promise(resolve => {
@@ -111,43 +191,180 @@ function closeServer(server, sockets) {
 }
 
 export async function startControl(config, {
-  now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes
+  now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
+  convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, gamesOptions,
+  awayAddress = tailscaleAddress, createGames = createGamesClient
 } = {}) {
   const path = socketPath(config.state)
+  const immichConfig = validateImmichConfig(config)
+  const gamesConfig = validateGamesConfig(config)
   const initial = config.private ? null : address(config.interface)
   let origin = authority(config.name, config.port)
   const getOrigin = () => origin
   const inviteLink = raw => new URL(`/join#${raw}`, origin).href
   const previousMask = process.umask(0o077)
   const sockets = new Set()
-  let db, server, admin, timer, store, closing
+  let db, server, admin, timer, photoTimer, store, photos, review, tv, games, away, closing, reconciling, importing, keyChanging, uploads, warming
+  const stopped = new AbortController()
 
   async function close() {
     if (closing) return closing
     closing = (async () => {
+      stopped.abort()
       clearInterval(timer)
-      await Promise.all([closeServer(server, sockets), admin?.close()])
+      clearInterval(photoTimer)
+      await Promise.all([
+        closeServer(server, sockets), away?.close(), admin?.close(), review?.close(), uploads?.close(), tv?.close(), games?.close()
+      ])
+      await Promise.allSettled([importing, keyChanging, reconciling, warming])
       db?.close()
     })()
     return closing
   }
 
-  function transaction(job) {
+  function reconcile() {
+    if (reconciling) return reconciling
+    report('controlPhotosReconciling')
+    reconciling = (async () => {
+      for (let interval = 100; !stopped.signal.aborted; interval = Math.min(interval * 2, 5_000)) {
+        try { await delay(interval, undefined, { signal: stopped.signal }) } catch { break }
+        try {
+          photos.finish({ recovering: true })
+          return
+        } catch { /* Retry from committed rows. */ }
+      }
+      throw new ControlError(503, 'photo-checking')
+    })().finally(() => { reconciling = null })
+    // A refresh or a disconnected writer may leave no caller waiting on this.
+    void reconciling.catch(() => {})
+    return reconciling
+  }
+
+  function photoReady() {
+    if (reconciling) throw new ControlError(503, 'photo-checking')
+  }
+
+  function reconciled() {
+    return reconciling ?? Promise.resolve()
+  }
+
+  function reviewTransaction(job) {
+    if (reconciling) throw new ControlError(503, 'photo-checking')
+    if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
+    return transaction(job)
+  }
+
+  function transaction(job, { waitForPublish = true, onPublishError } = {}) {
     db.exec('BEGIN IMMEDIATE')
+    photos.begin()
+    let result
     try {
-      const result = job()
+      result = job()
+      photos.beforeCommit()
       db.exec('COMMIT')
-      return result
     } catch (error) {
-      db.exec('ROLLBACK')
+      try { db.exec('ROLLBACK') } catch (rollback) {
+        if (!/no transaction is active/.test(rollback.message)) {
+          report('controlRollbackFailed')
+          void close().then(onAddressChange)
+          throw new ControlError(503, 'photo-checking')
+        }
+      }
+      photos.rolledBack()
+      if (photos.renamed) {
+        const recovery = reconcile()
+        if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
+        return recovery.then(() => { throw new ControlError(503, 'photo-checking') })
+      }
+      if (photos.changed && !(error instanceof ControlError)) {
+        throw new ControlError(503, 'photo-change-failed')
+      }
       throw error
+    }
+    try {
+      photos.committed()
+      return result
+    } catch {
+      const recovery = reconcile()
+      if (onPublishError) return onPublishError(result)
+      if (!waitForPublish) throw new ControlError(503, 'photo-publish-failed')
+      return recovery.then(() => result)
     }
   }
 
   function command(input) {
-    if (!store) throw new ControlError(503, 'try-again')
+    if (!store || stopped.signal.aborted) throw new ControlError(503, 'try-again')
     const [command, argument] = Array.isArray(input) ? input : []
-    if (command === 'devices' && input.length === 1) return store.devices()
+    if (command === 'devices' && input.length === 1) {
+      return config.awayName === undefined ? store.devices() : store.devicesByAddress()
+    }
+    if (command === 'import') {
+      if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
+      if (importing) throw new ControlError(409, 'import-in-progress')
+      importing = importPhotos(input.slice(1), uploads.convert, (...prepared) => {
+        if (reconciling) throw new ControlError(503, 'photo-checking')
+        if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
+        // Report the failed publish to the operator while the server reconciles.
+        return transaction(() => photos.importPhoto(...prepared), { waitForPublish: false })
+      }).finally(() => { importing = null })
+      return importing
+    }
+    if (command === 'immich-decided') {
+      if (reconciling) throw new ControlError(503, 'photo-checking')
+      const lists = readDecidedLists(input.slice(1))
+      return transaction(() => review.decided(lists))
+    }
+    if (command === 'immich-key') {
+      if (keyChanging) throw new ControlError(409, 'immich-key-in-progress')
+      if (input.length === 2 && input[1] === 'remove') {
+        keyChanging = (async () => {
+          discardFile(join(config.state, 'immich-key'))
+          syncDirectory(config.state)
+          await review.setClient(null)
+          return { configured: false }
+        })().finally(() => { keyChanging = null })
+        return keyChanging
+      }
+      if (input.length === 3 && input[1] === 'set' && typeof input[2] === 'string') {
+        if (!immichConfig) throw new ControlError(409, 'immich-not-configured')
+        let validKey
+        try { validKey = parseKey(input[2]) } catch {
+          throw new ControlError(400, 'invalid-immich-key')
+        }
+        keyChanging = (async () => {
+          const candidate = createImmichClient({ ...immichConfig, key: validKey, limits: immichLimits })
+          let info
+          try {
+            info = await candidate.checkKey({ signal: stopped.signal })
+          } catch (err) {
+            await candidate.close()
+            if (stopped.signal.aborted) throw new ControlError(503, 'try-again')
+            if (err instanceof ImmichError) {
+              const status = (err.code === 'key-refused' || err.code === 'key-permissions') ? 403 : 503
+              throw new ControlError(status, err.code)
+            }
+            throw new ControlError(503, 'unreachable')
+          }
+          if (stopped.signal.aborted) {
+            await candidate.close()
+            throw new ControlError(503, 'try-again')
+          }
+          try {
+            atomicPhotoFile(config.state, 'immich-key', Buffer.from(validKey, 'utf8'), {
+              permissions: 0o600, uid: uid()
+            })
+          } catch {
+            await candidate.close()
+            throw new ControlError(500, 'cannot-write-immich-key')
+          }
+          await review.setClient(candidate)
+          return { configured: true, version: info.version, permissions: info.permissions }
+        })().finally(() => { keyChanging = null })
+        return keyChanging
+      }
+      throw new ControlError(400, 'invalid-command')
+    }
     return transaction(() => {
       if (command === 'confirm' && input.length === 2 && typeof argument === 'string' && /^\d{4}$/.test(argument)) {
         return store.hostConfirm(argument)
@@ -163,10 +380,110 @@ export async function startControl(config, {
 
   try {
     checkStartup('invalid-state-directory', () => verifyState(config.state))
+    const initialKey = readImmichKey(config.state, report)
     db = new DatabaseSync(join(config.state, 'control.sqlite'))
-    db.exec('PRAGMA foreign_keys = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    db.exec('PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE')
+    for (const name of readdirSync(config.state)) {
+      if (/^\.immich-key\.[0-9a-f]{16}\.tmp$/.test(name)) discardFile(join(config.state, name))
+    }
     store = deviceStore(db, now)
+    let settings
+    photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
+      readSettings: time => settings.forManifest(time), maxPhotos
+    }))
+    settings = settingsStore(db, config, now, {
+      markChanged: () => photos.markChanged(),
+      isPublished: (active, time) => !reconciling && photos.isSettingsPublished(active, time)
+    })
+    const albums = albumStore(db, now, photos)
+    tv = createTvClient(config, { now, report, ...tvOptions })
+    games = createGames(gamesConfig ?? {}, { now, report, ...gamesOptions })
+    const logEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
+    const loggedStep = (action, check) => (data, identity) => {
+      const prepared = check(data, identity.id)
+      logEvent.run(identity.id, action, now())
+      return prepared
+    }
+    uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
+      convertPhoto, availableBytes, checkpoint: uploadCheckpoint
+    }))
+    review = reviewStore(db, {
+      clock: reviewClock ?? now,
+      convert: uploads.convert ?? null,
+      workDir: uploads.work,
+      hasFreeSpace: uploads.hasFreeSpace,
+      mayApprove: id => typeof id === 'string' && store.mayNow(id, 'photos'),
+      transaction: reviewTransaction,
+      reconciled,
+      addPhoto: photos.addPhoto,
+      photoStatus: photos.photoStatus,
+      client: null,
+      background: Boolean(initial),
+      report,
+      checkpoint: reviewCheckpoint ?? null
+    })
+    const requirePublished = () => {
+      if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
+    }
+    function listPhotos(identity) {
+      const result = photos.listPhotos(identity)
+      if (!can(identity, 'photos')) return result
+      const playable = new Set(result.shown.filter(photo => !photo.fileMissing).map(photo => photo.id))
+      const { choice, albums: albumList } = albums.list(playable)
+      const states = albums.photoStates(playable)
+      const withAlbums = items => items.map(photo => {
+        const state = states.get(photo.id)
+        return { ...photo, albums: state?.albums ?? [], plays: state?.plays ?? false }
+      })
+      return {
+        ...result,
+        shown: withAlbums(result.shown),
+        hidden: withAlbums(result.hidden),
+        choice,
+        albums: albumList
+      }
+    }
+    Object.assign(store, {
+      listPhotos, visiblePhoto: photos.visiblePhoto,
+      photoBytes: photos.photoBytes, changePhoto: photos.changePhoto, confirmPhotoResult: photos.confirmPhotoResult,
+      uploadPhoto: photos.uploadPhoto, uploadReceipt: photos.uploadReceipt,
+      listAlbums: () => { requirePublished(); return albums.list() },
+      createAlbum: name => { requirePublished(); return albums.create(name) },
+      renameAlbum: (id, version, name) => { requirePublished(); return albums.rename(id, version, name) },
+      removeAlbum: (id, version, options) => { requirePublished(); return albums.remove(id, version, options) },
+      changeAlbumPhotos: (id, options) => { requirePublished(); return albums.changePhotos(id, options) },
+      chooseTv: (version, mode, ids, options) => { requirePublished(); return albums.choose(version, mode, ids, options) },
+      reviewOverview: review.overview,
+      listReviewSkipped: review.listSkipped,
+      approveReview: review.approve,
+      skipReview: review.skip,
+      backReview: review.back,
+      checkReview: review.checkNow,
+      visibleReview: review.visible,
+      readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme,
+      setMessage: settings.setMessage, clearMessage: settings.clearMessage,
+      prepareTvOpen: loggedStep('tv-open', tv.prepareOpen),
+      prepareTvReturn: loggedStep('tv-return', tv.prepareReturn),
+      prepareTvGame: loggedStep('tv-game', tv.prepareGame),
+      prepareTvGo: loggedStep('tv-go', tv.prepareGo),
+      prepareTvPause: loggedStep('tv-pause', tv.preparePause),
+      prepareTvResume: loggedStep('tv-resume', tv.prepareResume),
+      prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),
+      prepareGames: (command, data, identity) =>
+        loggedStep('games-' + command, value => games.prepare(command, value))(data, identity)
+    })
     db.exec('COMMIT')
+    try {
+      photos.finish({ starting: true })
+    } catch (error) {
+      if (!photos.renamed) throw new StartupError('photo-publish-failed')
+      await reconcile()
+    }
+    photoTimer = setInterval(() => {
+      if (reconciling || !photos.needsMaintenance()) return
+      photos.begin()
+      try { photos.finish() } catch { void reconcile() }
+    }, 1_000)
     // The exclusive database lock outlives the socket. A leftover socket can
     // only belong to a stopped instance once this process holds the lock.
     try {
@@ -179,13 +496,45 @@ export async function startControl(config, {
     admin = await listenAdmin(path, command, report)
     if (initial) {
       let pem = readTLS(config)
+      const shared = {
+        store, transaction, now, report, beforeReply, routes, photoReady, limits: rateLimits(now),
+        readUpload: uploads.read, reviewPicture: review.picture, tv, games
+      }
+      const awayName = usableAwayName(config, initial, report)
       server = controlHTTP({
-        tls: validateTLS(pem, config.name), getOrigin, allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
-        store, transaction, now, report, beforeReply, sockets, routes
+        ...shared, tls: validateTLS(pem, config.name), getOrigin, sockets,
+        allowedPeer: peer => peerInSubnet(initial.address, initial.netmask, peer),
+        otherAddress: awayName ? { place: 'away', origin: () => away?.listener()?.origin ?? null } : null
       })
       server.listen({ host: initial.address, port: config.port })
       await once(server, 'listening')
       origin = authority(config.name, server.address().port)
+      if (awayName) {
+        away = followAddress({
+          find: awayAddress, report,
+          async open(host, broken) {
+            let awayOrigin
+            const awaySockets = new Set()
+            const listener = controlHTTP({
+              ...shared, tls: validateTLS(pem, awayName), getOrigin: () => awayOrigin, sockets: awaySockets,
+              allowedPeer: inTailscaleRange, place: 'away', otherAddress: { place: 'home', origin: () => origin }
+            })
+            listener.listen({ host, port: config.port })
+            await once(listener, 'listening')
+            listener.on('error', broken)
+            awayOrigin = authority(awayName, listener.address().port)
+            return {
+              origin: awayOrigin,
+              close: () => closeServer(listener, awaySockets),
+              // A certificate without this name closes the address. It's tried again with the next one.
+              useCertificate() {
+                try { listener.setSecureContext(validateTLS(pem, awayName)) } catch { broken() }
+              }
+            }
+          }
+        })
+        await away.check()
+      }
       let warned = false
       timer = setInterval(() => {
         let current
@@ -201,6 +550,7 @@ export async function startControl(config, {
           if (!next.equals(pem)) {
             server.setSecureContext(validateTLS(next, config.name))
             pem = next
+            away?.listener()?.useCertificate()
             report('controlTLSReloaded')
           }
           warned = false
@@ -208,9 +558,18 @@ export async function startControl(config, {
           if (!warned) report('controlTLSRetained')
           warned = true
         }
+        void away?.check()
       }, 1_000)
     }
-    return { close, origin: origin.origin, port: server?.address().port ?? null, socket: path }
+    if (immichConfig && initialKey) {
+      review.setClient(createImmichClient({ ...immichConfig, key: initialKey, limits: immichLimits }))
+    }
+    warming = photos.warmUp(stopped.signal, warmUpStep)
+    void warming.catch(() => {})
+    return {
+      close, origin: origin.origin, port: server?.address().port ?? null, socket: path,
+      awayOrigin: () => away?.listener()?.origin.origin ?? null
+    }
   } catch (error) {
     await close()
     throw error
