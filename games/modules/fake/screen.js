@@ -39,7 +39,8 @@
   // The question with its gap: empty, or with an answer in it.
   function sentence(view, answer, stamp, isNew) {
     var parts = view.question.split('___')
-    var box = ctx.el('h1', 'fake-question')
+    // Smaller while the answers are shown: a long one would push the faces off the screen.
+    var box = ctx.el('h1', view.step ? 'fake-question is-shown' : 'fake-question')
     box.appendChild(document.createTextNode(parts[0]))
     var gap = ctx.el('span', answer ? 'fake-slip' + size(answer) : 'fake-gap', answer || '')
     if (!answer) {

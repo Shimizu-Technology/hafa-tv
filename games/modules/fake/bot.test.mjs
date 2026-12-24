@@ -37,10 +37,12 @@ export default {
     const none = ['real', 'by', 'ours', 'gain', 'gains', 'decoys', 'accept'].map(field => ({ field }))
     if (state.phase === 'choose') return none
     if (state.phase !== 'write') return []
-    // An answer that shares a word with its question can't be looked for.
-    const { answer, question } = state.questions[state.q]
-    const isInQuestion = answer.toLowerCase().split(' ').some(word => question.toLowerCase().includes(word))
-    return isInQuestion ? none : [...none, { text: answer, knows: [] }]
+    // An answer that shares a word with its question or with a ready-made fake can't be looked for:
+    // "throwing them off cliffs" beside "knitting them hats".
+    const { answer, question, decoys } = state.questions[state.q]
+    const open = [question, ...decoys].join(' ').toLowerCase()
+    const isOpen = answer.toLowerCase().split(' ').some(word => open.includes(word))
+    return isOpen ? none : [...none, { text: answer, knows: [] }]
   },
 
   points(state) {

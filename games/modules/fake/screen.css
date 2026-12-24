@@ -45,6 +45,16 @@
   color: #ffffff;
 }
 
+/* Room for the stamp, which hangs below the last line. */
+.game-fake .fake-middle .fake-question {
+  padding-bottom: 0.35em;
+}
+
+.game-fake .fake-question.is-shown {
+  font-size: 3vw;
+  line-height: 1.7;
+}
+
 .game-fake .fake-top .fake-question {
   font-size: 2.5vw;
   line-height: 1.45;
@@ -220,12 +230,12 @@
 }
 
 .game-fake .fake-face.is-writer {
-  width: 18vw;
+  width: 16vw;
 }
 
 .game-fake .fake-face.is-writer img {
-  width: 17vw;
-  height: 17vw;
+  width: 15vw;
+  height: 15vw;
 }
 
 .game-fake .is-real .fake-face img {
