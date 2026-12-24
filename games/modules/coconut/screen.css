@@ -1,0 +1,326 @@
+.game-coconut .coconut-top {
+  display: flex;
+  align-items: center;
+  height: 6.6vh;
+  margin-bottom: 1vh;
+}
+
+.game-coconut .coconut-words {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 4.6vh;
+  line-height: 6.6vh;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-coconut .coconut-clock {
+  width: 9vw;
+  margin-left: 1.4vw;
+  text-align: center;
+  font-size: 6.4vh;
+  line-height: 6.6vh;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-coconut .coconut-clock.is-rain {
+  color: #ffd13b;
+}
+
+/* Two names for one beat, so every second starts it again. */
+.game-coconut .coconut-clock.beat-0 {
+  animation: coconut-beat-a 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-coconut .coconut-clock.beat-1 {
+  animation: coconut-beat-b 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@keyframes coconut-beat-a {
+  0% { transform: scale(1.5); }
+  100% { transform: scale(1); }
+}
+
+@keyframes coconut-beat-b {
+  0% { transform: scale(1.5); }
+  100% { transform: scale(1); }
+}
+
+.game-coconut .coconut-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-coconut .coconut-shout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-weight: 900;
+  text-align: center;
+  text-shadow: 0.35vh 0.35vh 0 #1a2332, -0.35vh 0.35vh 0 #1a2332, 0.35vh -0.35vh 0 #1a2332, -0.35vh -0.35vh 0 #1a2332,
+    0.5vh 0 0 #1a2332, -0.5vh 0 0 #1a2332, 0 0.5vh 0 #1a2332, 0 -0.5vh 0 #1a2332;
+}
+
+.game-coconut .coconut-shout.is-count {
+  font-size: 28vh;
+  animation: coconut-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-coconut .coconut-shout.is-word {
+  font-size: 16vh;
+  animation: coconut-pop 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-coconut .coconut-shout.is-short {
+  animation: coconut-pop-away 1.2s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+/* In the leaves, so nothing that falls is hidden for long. */
+.game-coconut .coconut-shout.is-high {
+  align-items: flex-start;
+  padding-top: 2vh;
+  font-size: 9vh;
+}
+
+@keyframes coconut-pop {
+  0% { opacity: 0; transform: scale(1.5); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes coconut-pop-away {
+  0% { opacity: 0; transform: scale(1.5); }
+  25% { opacity: 1; transform: scale(1); }
+  75% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.96); }
+}
+
+.game-coconut .coconut-cover {
+  position: absolute;
+  top: -7.6vh;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  animation: coconut-in 0.25s ease-out both;
+}
+
+.game-coconut .coconut-cover.is-again {
+  animation: none;
+}
+
+.game-coconut.is-ready .coconut-stage > div:first-child,
+.game-coconut.is-tally .coconut-stage > div:first-child,
+.game-coconut.is-count .coconut-stage > div:first-child,
+.game-coconut.is-titles .coconut-stage > div:first-child {
+  opacity: 0;
+}
+
+@keyframes coconut-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.game-coconut .coconut-goal {
+  font-size: 5vw;
+  line-height: 1.15;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-coconut .coconut-demo {
+  width: 112.5vh;
+  height: 40vh;
+  margin: 1vh 0;
+}
+
+.game-coconut .coconut-people {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  width: 100%;
+}
+
+.game-coconut .coconut-people.is-piles {
+  flex: 1 1 0%;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.game-coconut .coconut-who {
+  flex: 0 1 12vw;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  text-align: center;
+}
+
+.game-coconut .coconut-portrait {
+  flex: 0 0 auto;
+  width: 10.4vw;
+  height: 7.6vw;
+}
+
+.game-coconut .coconut-name {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 0.3vw;
+  font-size: 1.7vw;
+  line-height: 1.3;
+  font-weight: 800;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.game-coconut .coconut-count {
+  font-size: 3.6vw;
+  line-height: 1.25;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-coconut .coconut-pile {
+  flex: 0 1 auto;
+  width: 7.6vw;
+  height: 16vw;
+  min-height: 0;
+  margin-bottom: -1.6vw;
+}
+
+.game-coconut .coconut-total {
+  height: 3.6vh;
+  font-size: 1.5vw;
+  line-height: 3.6vh;
+  font-weight: 700;
+}
+
+.game-coconut .coconut-who.is-first .coconut-count {
+  color: #ffd13b;
+}
+
+.game-coconut .coconut-who.is-first .coconut-portrait {
+  animation: coconut-hop 0.5s cubic-bezier(0.23, 1, 0.32, 1) 4;
+}
+
+@keyframes coconut-hop {
+  0%, 100% { transform: translateY(0); }
+  45% { transform: translateY(-2vh); }
+}
+
+.game-coconut .coconut-boat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.game-coconut .coconut-boat-picture {
+  width: 80vw;
+  height: 10vw;
+}
+
+.game-coconut .coconut-load {
+  margin-top: 1vh;
+  font-size: 4.6vw;
+  line-height: 1.15;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-coconut .coconut-end {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.game-coconut .coconut-stars {
+  width: 29vh;
+  height: 9vh;
+}
+
+.game-coconut .coconut-end .coconut-goal {
+  font-size: 3.6vw;
+}
+
+.game-coconut .coconut-titles {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.game-coconut .coconut-title {
+  display: flex;
+  align-items: center;
+  width: 44%;
+  margin: 0.7vh 0.8%;
+  padding: 0.8vh 1vw;
+  border-radius: 1.4vw;
+  background: #153348;
+  animation: coconut-card-in 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-coconut .coconut-title-picture {
+  flex: 0 0 auto;
+  width: 8.2vw;
+  height: 6vw;
+  margin-right: 1vw;
+}
+
+.game-coconut .coconut-title-text {
+  flex: 1 1 0%;
+  min-width: 0;
+  text-align: left;
+}
+
+.game-coconut .coconut-title .coconut-name {
+  padding: 0;
+  font-size: 1.5vw;
+}
+
+.game-coconut .coconut-title-name {
+  color: #ffd13b;
+  font-size: 2.3vw;
+  line-height: 1.15;
+  font-weight: 900;
+}
+
+.game-coconut .coconut-title-note {
+  font-size: 1.5vw;
+  line-height: 1.3;
+}
+
+@keyframes coconut-card-in {
+  0% { opacity: 0; transform: translateY(1.6vh) scale(0.97); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-coconut .coconut-shout,
+  .game-coconut .coconut-clock,
+  .game-coconut .coconut-cover,
+  .game-coconut .coconut-title,
+  .game-coconut .coconut-who.is-first .coconut-portrait {
+    animation: none;
+  }
+}

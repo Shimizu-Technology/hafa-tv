@@ -1,0 +1,135 @@
+.game-coconut .coconut-pad {
+  flex: 1 1 300px;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 16px 0;
+  border-radius: 28px;
+  background: var(--coconut-deep);
+  color: #fff;
+  text-align: center;
+}
+
+.game-coconut .coconut-pad > * {
+  pointer-events: none;
+}
+
+.game-coconut .coconut-say {
+  position: relative;
+  z-index: 1;
+  min-height: 34px;
+  margin: 0;
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: 800;
+}
+
+/* The sand the basket slides on. */
+.game-coconut .coconut-track {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 26%;
+  min-height: 64px;
+  border-top: 6px solid var(--coconut-light);
+  background: #f7e3b8;
+}
+
+.game-coconut .coconut-me {
+  position: absolute;
+  bottom: calc(max(64px, 26%) - 46px);
+  left: calc(50% - 82px);
+  width: 164px;
+  height: 120px;
+  will-change: transform;
+}
+
+.game-coconut .coconut-card {
+  position: relative;
+  z-index: 1;
+  margin-top: 6px;
+  animation: coconut-card 0.25s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-coconut .coconut-card[hidden] {
+  display: none;
+}
+
+.game-coconut .coconut-big {
+  margin: 0;
+  font-size: 88px;
+  line-height: 1;
+  font-weight: 900;
+}
+
+.game-coconut .coconut-card.is-title .coconut-big {
+  color: var(--coconut-light);
+  font-size: 46px;
+}
+
+.game-coconut .coconut-note {
+  margin: 8px 0 0;
+  font-size: 21px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+@keyframes coconut-card {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* A short phone, or one on its side: everything a little smaller, and the thumb still has all of it. */
+@media (max-height: 620px) {
+  .game-coconut .coconut-pad {
+    padding-top: 10px;
+  }
+
+  .game-coconut .coconut-say {
+    font-size: 22px;
+    line-height: 28px;
+    min-height: 28px;
+  }
+
+  .game-coconut .coconut-me {
+    left: calc(50% - 60px);
+    width: 120px;
+    height: 88px;
+    bottom: calc(max(64px, 26%) - 34px);
+  }
+
+  .game-coconut .coconut-big {
+    font-size: 56px;
+  }
+
+  .game-coconut .coconut-card.is-title .coconut-big {
+    font-size: 34px;
+  }
+
+  .game-coconut .coconut-note {
+    margin-top: 4px;
+    font-size: 17px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 621px) {
+  .game-coconut .coconut-me {
+    left: calc(50% - 130px);
+    width: 260px;
+    height: 190px;
+    bottom: calc(max(64px, 26%) - 74px);
+  }
+
+  .game-coconut .coconut-say {
+    font-size: 34px;
+    line-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-coconut .coconut-card {
+    animation: none;
+  }
+}
