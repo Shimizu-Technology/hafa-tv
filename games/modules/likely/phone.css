@@ -145,7 +145,7 @@
   color: var(--ink-dark);
   border: 3px solid transparent;
   overflow: hidden;
-  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), opacity 160ms ease-out, border-color 140ms ease-out;
+  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), opacity 320ms ease-out, border-color 320ms ease-out, box-shadow 320ms ease-out;
 }
 
 .game-likely .lk-grid.is-dense {

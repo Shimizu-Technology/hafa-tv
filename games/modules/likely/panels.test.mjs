@@ -166,7 +166,7 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   await phone.until(says('Play Picture Match-Up'))
 
   // With only 2 players, Who's Most Likely To is disabled ("needs 3").
-  const bots = [server.addBotPlayer({ name: 'Sam' })]
+  const bots = [server.addBotPlayer({ name: 'GRANDMA MARY' })]
   const press = async text => {
     await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `button "${text}"`)
   }
@@ -179,13 +179,13 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   assert.equal(canStartWith2, false, 'should require at least 3 players')
 
   // Add 3rd player -> now starts!
-  bots.push(server.addBotPlayer({ name: 'Maya' }))
+  bots.push(server.addBotPlayer({ name: 'Mommy' }))
   await press("Who's Most Likely To")
-  await tv.until(says('Point your phone!'))
+  await tv.until(says('Tap who!'))
   assert.equal(await tv.run(`document.getElementById('round-pill').textContent`), 'Get Ready')
 
   server.advanceTime(5_000)
-  await tv.until(says('Get ready to vote'))
+  await tv.until(says('Read it out loud, then vote!'))
   server.advanceTime(4_000)
   await phone.until(`document.querySelectorAll('.game-likely .lk-card').length === 3`)
 
@@ -236,19 +236,42 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   await tv.until(says('No votes this round!'))
   await phone.until(says('Everyone stayed quiet!'))
 
-  // Finish Q3..Q8 via quick votes to reach results
+  // Finish Q3..Q8 via quick votes to reach results.
+  // On Q3, force a 2-2 tie between two-line "GRANDMA MARY" and one-line "Mommy" and verify pillars align!
   server.advanceTime(4_000) // EMPTY_SHOW_MS
   for (let r = 3; r <= 8; r++) {
     await tv.until(says(`Question ${r} of 8`))
     server.advanceTime(4_000)
     await phone.until(`document.querySelectorAll('.game-likely .lk-card:not(:disabled)').length === 4`)
-    await phone.run(`document.querySelectorAll('.game-likely .lk-card')[0].click()`)
-    await late.run(`document.querySelectorAll('.game-likely .lk-card')[0].click()`)
-    act(bots[0], 'vote', { pick: 0 })
-    act(bots[1], 'vote', { pick: 0 })
+    if (r === 3) {
+      await phone.run(`document.querySelectorAll('.game-likely .lk-card')[1].click()`)
+      await late.run(`document.querySelectorAll('.game-likely .lk-card')[1].click()`)
+      act(bots[0], 'vote', { pick: 2 })
+      act(bots[1], 'vote', { pick: 2 })
+    } else {
+      await phone.run(`document.querySelectorAll('.game-likely .lk-card')[0].click()`)
+      await late.run(`document.querySelectorAll('.game-likely .lk-card')[0].click()`)
+      act(bots[0], 'vote', { pick: 0 })
+      act(bots[1], 'vote', { pick: 0 })
+    }
     await tv.until(`document.querySelector('.game-likely .lk-arena-wrap.is-tally') !== null`)
     server.advanceTime(4_000)
     await tv.until(`document.querySelector('.game-likely .lk-award-badge') !== null`)
+    if (r === 3) {
+      const tieCheck = await tv.run(`(() => {
+        const cols = [...document.querySelectorAll('.game-likely .lk-col')]
+        const a = cols.find(c => c.textContent.includes('GRANDMA MARY'))
+        const b = cols.find(c => c.textContent.includes('Mommy'))
+        const pa = a.querySelector('.lk-pillar').getBoundingClientRect()
+        const pb = b.querySelector('.lk-pillar').getBoundingClientRect()
+        return {
+          topDiff: Math.abs(pa.top - pb.top),
+          bottomDiff: Math.abs(pa.bottom - pb.bottom),
+        }
+      })()`)
+      assert.ok(tieCheck.topDiff <= 1, `tied pillars uneven at top: ${tieCheck.topDiff}px`)
+      assert.ok(tieCheck.bottomDiff <= 1, `tied pillars uneven at bottom: ${tieCheck.bottomDiff}px`)
+    }
     server.advanceTime(9_000)
   }
 
@@ -257,5 +280,5 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   await phone.until(says('The family has spoken!'))
   // Play again works cleanly
   await press('Play again')
-  await tv.until(says('Point your phone!'))
+  await tv.until(says('Tap who!'))
 })

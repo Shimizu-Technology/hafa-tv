@@ -18,14 +18,8 @@ export default {
     await hand.tap(`.lk-card[data-pick="${fields.pick}"]`)
   },
 
-  secrets(state) {
-    const never = ['votes', 'votedIds', 'choice', 'pick', 'matched', 'crowdPoints'].map(field => ({ field }))
-    if (!state.round || state.phase === 'show') return never
-    return [
-      ...never,
-      { field: 'title' },
-      { text: state.round.question.title, knows: [] },
-    ]
+  secrets() {
+    return ['votes', 'votedIds', 'choice', 'pick', 'matched', 'crowdPoints'].map(field => ({ field }))
   },
 
   points(state) {

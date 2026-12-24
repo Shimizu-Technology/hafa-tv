@@ -447,7 +447,7 @@ test('leaving or removing the round winner during show recomputes winners from r
   assert.deepEqual(t.tv().panel.winners, ['p2'])
   assert.equal(t.tv().panel.counts.some(c => c.id === 'p4'), false)
 
-  // And if ALL votes were for the removed winner, hadVotes stays true so TV does not say "No votes this round!"
+  // And if ALL votes were for the removed winner, hadVotes stays true and reveal trims to 4 s (EMPTY_SHOW_MS)!
   const u = playing({ players: 4, questions: 'q5' })
   u.advanceToVote()
   for (let p = 1; p <= 4; p++) u.vote(p, 3)
@@ -455,6 +455,10 @@ test('leaving or removing the round winner during show recomputes winners from r
   assert.ok(u.run({ type: 'leave', tokenHash: 't4' }).ok)
   assert.deepEqual(u.tv().panel.winners, [])
   assert.equal(u.tv().panel.hadVotes, true)
+  assert.equal(u.tv().panel.durationMs, rules.EMPTY_SHOW_MS)
+  u.wait(rules.EMPTY_SHOW_MS)
+  assert.equal(u.tv().panel.phase, 'prompt')
+  assert.equal(u.tv().panel.round, 2)
 })
 
 test('finished() and too-few-players early ending return titles for questions played so far', () => {

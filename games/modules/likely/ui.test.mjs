@@ -393,3 +393,107 @@ test('screen.js & phone.js: "Votes stay secret" only for 5+ players, no zeros/di
   phonePanel.unmount()
   screenPanel.unmount()
 })
+
+test('phone.js & screen.js: "Tap who!", "Read it out loud, then vote!", 2 s picked fade, "They left, pick again", and many-winner cues', async () => {
+  const { FakeElement, makeCtx } = createFakeDom()
+  const screenPanel = loadScreenPanel()
+  const pRoot = new FakeElement('div', 'game-likely')
+  const tRoot = new FakeElement('div', 'game-likely')
+  phonePanel.mount(pRoot, makeCtx())
+  screenPanel.mount(tRoot, makeCtx())
+
+  // 1. "Tap who!" on intro and "Read it out loud, then vote!" on TV prompt.
+  const intro = { stageNumber: 1, phase: 'intro', total: 8, players: PLAYERS_5, you: PLAYERS_5[0] }
+  phonePanel.update(intro)
+  screenPanel.update(intro)
+  assert.ok(pRoot.textContent.includes('Tap who!'))
+  assert.ok(tRoot.textContent.includes('Tap who!'))
+  assert.equal(tRoot.textContent.includes('Point your phone!'), false)
+
+  screenPanel.update({
+    stageNumber: 2,
+    phase: 'prompt',
+    round: 1,
+    total: 8,
+    question: "Who's most likely to build the biggest sandcastle?",
+    candidates: PLAYERS_5.map(p => p.id),
+    players: PLAYERS_5,
+  })
+  assert.ok(tRoot.textContent.includes('Read it out loud, then vote!'))
+
+  // 2. Chosen card fades after ~2 s so shoulder-surfers cannot see who you picked.
+  const vote1 = {
+    stageNumber: 3,
+    phase: 'vote',
+    round: 1,
+    total: 8,
+    question: "Who's most likely to build the biggest sandcastle?",
+    candidates: ['p1', 'p2', 'p3', 'p4'],
+    voted: false,
+    votedCount: 0,
+    voterCount: 4,
+    timeLeftMs: 14_000,
+    players: PLAYERS_4,
+    you: PLAYERS_4[0],
+  }
+  phonePanel.update(vote1)
+  const cards = pRoot.findAll(n => n.classList.contains('lk-card'))
+  cards[1].click()
+  await Promise.resolve()
+  assert.equal(cards[1].classList.contains('is-picked'), true)
+  phonePanel.update({ ...vote1, voted: true, votedCount: 1 })
+  assert.equal(cards[1].classList.contains('is-picked'), true)
+
+  await new Promise(resolve => setTimeout(resolve, 2_080))
+  assert.equal(cards[1].classList.contains('is-picked'), false, 'picked card must fade after 2 s')
+  assert.equal(cards[1].classList.contains('is-dimmed'), true)
+  // Another server update while still voted keeps it faded.
+  phonePanel.update({ ...vote1, voted: true, votedCount: 2 })
+  assert.equal(cards[1].classList.contains('is-picked'), false)
+
+  // 3. Chosen player leaves during voting -> cards unlock with "They left, pick again".
+  phonePanel.update({
+    stageNumber: 4,
+    phase: 'vote',
+    round: 1,
+    total: 8,
+    question: "Who's most likely to build the biggest sandcastle?",
+    candidates: ['p1', null, 'p3', 'p4'],
+    voted: false,
+    votedCount: 1,
+    voterCount: 3,
+    timeLeftMs: 10_000,
+    players: [PLAYERS_4[0], PLAYERS_4[2], PLAYERS_4[3]],
+    you: PLAYERS_4[0],
+  })
+  assert.ok(pRoot.textContent.includes('They left, pick again'))
+
+  // 4. 8-way tie uses compact "8-way tie!" TV banner and includes a "More below ↓" cue on phone reveal.
+  const players8 = Array.from({ length: 8 }, (_, i) => ({
+    id: `p${i + 1}`,
+    avatar: `avatar-0${i + 1}`,
+    name: i === 0 ? 'GRANDMA MARY' : `Player ${i + 1}`,
+  }))
+  const tieShow = {
+    stageNumber: 5,
+    phase: 'show',
+    round: 1,
+    total: 8,
+    question: "Who's most likely to build the biggest sandcastle?",
+    title: 'Sandcastle Boss',
+    counts: players8.map(p => ({ id: p.id, count: 1 })),
+    winners: players8.map(p => p.id),
+    hadVotes: true,
+    players: players8,
+    you: players8[0],
+  }
+  screenPanel.update(tieShow)
+  phonePanel.update(tieShow)
+  assert.ok(tRoot.textContent.includes('8-way tie!'))
+  const showCue = pRoot.findAll(n => n.classList.contains('lk-scroll-cue'))
+  assert.equal(showCue.length, 1)
+  assert.equal(showCue[0].textContent, 'More below ↓')
+
+  phonePanel.unmount()
+  screenPanel.unmount()
+})

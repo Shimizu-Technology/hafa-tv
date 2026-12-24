@@ -341,11 +341,12 @@ export function advance(state, { seats, now }) {
   }
 
   if (synced.phase === 'tally') {
+    const hasWinners = (synced.round?.winners?.length ?? 0) > 0
     return {
       state: {
         ...synced,
         phase: 'show',
-        dueAt: now + SHOW_MS,
+        dueAt: now + (hasWinners ? SHOW_MS : EMPTY_SHOW_MS),
       },
       window: true,
     }
@@ -424,8 +425,12 @@ export function seat(state, { seats, player, change, now }) {
           maxVotes,
           totalVotes,
         )
+        const dueAt = next.phase === 'show' && winners.length === 0
+          ? Math.min(next.dueAt, now + EMPTY_SHOW_MS)
+          : next.dueAt
         next = {
           ...next,
+          dueAt,
           wins: updatedWins,
           round: {
             ...next.round,
@@ -536,7 +541,7 @@ export function tv(state, { seats }) {
     counts: state.round.counts,
     winners: state.round.winners,
     hadVotes: state.round.hadVotes,
-    durationMs: state.round.hadVotes ? SHOW_MS : EMPTY_SHOW_MS,
+    durationMs: state.round.winners.length > 0 ? SHOW_MS : EMPTY_SHOW_MS,
   }
 }
 
@@ -603,7 +608,7 @@ export function phone(state, { seats, player }) {
     counts: state.round.counts,
     winners: state.round.winners,
     hadVotes: state.round.hadVotes,
-    durationMs: state.round.hadVotes ? SHOW_MS : EMPTY_SHOW_MS,
+    durationMs: state.round.winners.length > 0 ? SHOW_MS : EMPTY_SHOW_MS,
   }
 }
 

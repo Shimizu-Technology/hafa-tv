@@ -288,7 +288,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding: 5vh 1vw 0.5vh 1vw;
+  padding: 6.5vh 1vw 0.5vh 1vw;
 }
 
 .game-likely .lk-col {
@@ -446,6 +446,10 @@
 .game-likely .lk-col-name {
   margin-top: 1vh;
   font-size: 1.45vw;
+  line-height: 1.2;
+  min-height: 2.4em;
+  max-height: 2.45em;
+  overflow: hidden;
   font-weight: 800;
   color: #ffffff;
   text-align: center;

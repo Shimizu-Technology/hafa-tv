@@ -3,18 +3,24 @@
 
 const PREFIX_RE = /^who['’]s most likely to\s+/i
 const HURRY_MS = 5_000
+const FADE_MS = 2_000
 
 let root = null
 let ctx = null
 let drawnStage = null
 let state = null
 let hurryTimer = null
+let fadeTimer = null
 let scrollCleanup = null
 
 function clearTimers() {
   if (hurryTimer !== null) {
     clearTimeout(hurryTimer)
     hurryTimer = null
+  }
+  if (fadeTimer !== null) {
+    clearTimeout(fadeTimer)
+    fadeTimer = null
   }
   if (scrollCleanup) {
     scrollCleanup()
@@ -67,7 +73,7 @@ function drawIntro(view) {
   card.append(
     icon,
     ctx.el('p', 'lk-eyebrow', "Who's most likely to…"),
-    ctx.el('h1', 'lk-hero-title', 'Point your phone!'),
+    ctx.el('h1', 'lk-hero-title', 'Tap who!'),
     sub,
     ctx.el('p', 'lk-status', 'Get ready — question 1 starts in a moment.'),
   )
@@ -160,10 +166,16 @@ function drawVote(view) {
     btn.addEventListener('click', () => {
       if (!state || state.pending || state.locked) return
       state.pending = true
+      state.choiceLeft = false
+      state.faded = false
       state.pickedIndex = pickIndex
       if (hurryTimer !== null) {
         clearTimeout(hurryTimer)
         hurryTimer = null
+      }
+      if (fadeTimer !== null) {
+        clearTimeout(fadeTimer)
+        fadeTimer = null
       }
       ctx.buzz(18)
 
@@ -184,10 +196,16 @@ function drawVote(view) {
         if (answer.ok) {
           state.locked = true
           state.pending = false
+          scheduleFade()
           return
         }
         state.pending = false
         state.pickedIndex = null
+        state.faded = false
+        if (fadeTimer !== null) {
+          clearTimeout(fadeTimer)
+          fadeTimer = null
+        }
         for (const item of buttons) {
           item.btn.classList.remove('is-picked', 'is-dimmed')
           item.btn.setAttribute('aria-pressed', 'false')
@@ -304,17 +322,51 @@ function drawShow(view) {
   bodyWrap.append(lead, detail)
 
   wrap.append(ctx.el('p', 'lk-show-q', body), bodyWrap)
-  root.append(wrap)
+  const cue = ctx.el('div', 'lk-scroll-cue', 'More below ↓')
+  cue.setAttribute('aria-hidden', 'true')
+  cue.hidden = true
+  root.append(wrap, cue)
+  watchScrollCue(cue)
+}
+
+function fadePickedCard() {
+  if (!state || state.phase !== 'vote' || !state.locked) return
+  state.faded = true
+  for (const item of state.buttons) {
+    item.btn.classList.remove('is-picked')
+    item.btn.classList.add('is-dimmed')
+    item.btn.setAttribute('aria-pressed', 'false')
+  }
+}
+
+function scheduleFade() {
+  if (fadeTimer !== null || (state && state.faded)) return
+  fadeTimer = setTimeout(() => {
+    fadeTimer = null
+    fadePickedCard()
+  }, FADE_MS)
 }
 
 function draw(view) {
+  const prev = state
+  const choiceLeft = Boolean(
+    prev &&
+    prev.phase === 'vote' &&
+    view.phase === 'vote' &&
+    prev.round === view.round &&
+    (prev.locked || prev.pending) &&
+    !view.voted,
+  )
   clearTimers()
   state = {
     stage: view.stageNumber,
     phase: view.phase,
+    round: view.round ?? null,
     winnersKey: Array.isArray(view.winners) ? view.winners.join(',') : '',
     pending: false,
     locked: Boolean(view.voted),
+    faded: false,
+    choiceLeft,
     pickedIndex: null,
     status: null,
     introSub: null,
@@ -374,15 +426,18 @@ function refresh(view) {
     }
     for (const item of state.buttons) {
       item.btn.disabled = true
-      if (state.pickedIndex !== null) {
+      if (state.pickedIndex !== null && !state.faded) {
         const picked = item.pickIndex === state.pickedIndex
         item.btn.classList.toggle('is-picked', picked)
         item.btn.classList.toggle('is-dimmed', !picked)
         item.btn.setAttribute('aria-pressed', picked ? 'true' : 'false')
       } else {
+        item.btn.classList.remove('is-picked')
         item.btn.classList.add('is-dimmed')
+        item.btn.setAttribute('aria-pressed', 'false')
       }
     }
+    if (state.pickedIndex !== null && !state.faded) scheduleFade()
     state.status.classList.remove('is-urgent')
     state.status.classList.add('is-locked')
     state.status.textContent = `Vote locked in! (${view.votedCount} of ${view.voterCount} voted)`
@@ -394,9 +449,15 @@ function refresh(view) {
   const urgent = typeof view.timeLeftMs === 'number' && view.timeLeftMs <= HURRY_MS
   state.status.classList.toggle('is-urgent', urgent)
   state.status.classList.remove('is-locked')
-  state.status.textContent = urgent
-    ? 'Hurry — tap someone now!'
-    : `Tap who fits best · ${view.votedCount} of ${view.voterCount} voted`
+  if (urgent) {
+    state.status.textContent = state.choiceLeft
+      ? 'They left — hurry, pick again!'
+      : 'Hurry — tap someone now!'
+  } else {
+    state.status.textContent = state.choiceLeft
+      ? 'They left, pick again'
+      : `Tap who fits best · ${view.votedCount} of ${view.voterCount} voted`
+  }
   scheduleHurry(view.timeLeftMs)
 }
 

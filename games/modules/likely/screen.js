@@ -93,7 +93,7 @@
     var sub = ctx.el('p', 'lk-intro-sub', introSubtitle(view))
     stage.appendChild(icon)
     stage.appendChild(ctx.el('p', 'lk-eyebrow', "Who's most likely to\u2026"))
-    stage.appendChild(ctx.el('h1', 'lk-intro-title', 'Point your phone!'))
+    stage.appendChild(ctx.el('h1', 'lk-intro-title', 'Tap who!'))
     stage.appendChild(sub)
     root.appendChild(stage)
     refs = { introSub: sub }
@@ -106,7 +106,7 @@
     card.appendChild(ctx.el('p', 'lk-eyebrow', parts.lead))
     card.appendChild(ctx.el('h1', 'lk-prompt-text', parts.body))
     stage.appendChild(card)
-    stage.appendChild(ctx.el('p', 'lk-prompt-foot', 'Get ready to vote on your phone!'))
+    stage.appendChild(ctx.el('p', 'lk-prompt-foot', 'Read it out loud, then vote!'))
     root.appendChild(stage)
   }
 
@@ -226,9 +226,14 @@
         if (counts[t].count > topVotes) topVotes = counts[t].count
       }
       var whoText = formatNames(view.players, winners)
-      var subText = winners.length > 1
-        ? 'Tie! ' + whoText + ' \u00b7 ' + voteWord(topVotes) + ' each'
-        : whoText + ' \u00b7 ' + voteWord(topVotes)
+      var subText
+      if (winners.length >= 4) {
+        subText = String(winners.length) + '-way tie! \u00b7 ' + voteWord(topVotes) + ' each'
+      } else if (winners.length > 1) {
+        subText = 'Tie! ' + whoText + ' \u00b7 ' + voteWord(topVotes) + ' each'
+      } else {
+        subText = whoText + ' \u00b7 ' + voteWord(topVotes)
+      }
       awardRow.appendChild(ctx.el('span', 'lk-award-who', subText))
       top.appendChild(awardRow)
     }
@@ -268,7 +273,7 @@
       var riser = ctx.el('div', 'lk-riser')
 
       var figure = ctx.el('div', 'lk-figure')
-      var scale = item.count === 0 ? 1.0 : (1.06 + ratio * 0.36)
+      var scale = item.count === 0 ? 1.0 : (many ? (1.04 + ratio * 0.24) : (1.06 + ratio * 0.34))
       var figureInner = ctx.el('div', 'lk-figure-inner')
       figureInner.style.transform = 'scale(' + scale.toFixed(2) + ')'
 
@@ -291,7 +296,7 @@
       }
 
       var pillar = ctx.el('div', 'lk-pillar')
-      var hVh = item.count === 0 ? 3.2 : (8 + ratio * 19)
+      var hVh = item.count === 0 ? 3.2 : (many ? (7 + ratio * 15) : (8 + ratio * 18))
       pillar.style.height = hVh.toFixed(1) + 'vh'
       riser.appendChild(pillar)
 

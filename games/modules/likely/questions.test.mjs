@@ -30,6 +30,7 @@ test('QUESTIONS comes from loadWords(), has unique ids/titles, and drops the fiv
     'without the milk',
     'take food home from every party',
     'opening a bag of chips quietly',
+    'two different shoes',
   ]
   for (const phrase of removedPhrases) {
     assert.equal(
