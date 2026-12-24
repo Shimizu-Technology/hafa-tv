@@ -223,6 +223,14 @@ test('without a panel the list is emptied and nobody asks for a fresh start, unt
   s.player.round(2) // What was missed is over.
   s.player.attach(panel)
   assert.equal(s.behind.length, 1)
+
+  s.player.detach()
+  s.player.scene(scene(2, 0))
+  flood(2, 2)
+  s.player.scene(scene(2, 5_000)) // A crowded moment has everything a panel needs.
+  s.player.attach(panel)
+  s.paint()
+  assert.deepEqual([s.behind.length, s.order.at(-1)], [1, 5_000])
 })
 
 test('the label beside the round is right after any key wakes the sound', async () => {
