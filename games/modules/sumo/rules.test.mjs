@@ -462,10 +462,38 @@ test('too few people left: the game says how things stood, and nothing that isn\
   endRound(t, ['p2'], [0, 1])
   t.leave('p1')
   assert.deepEqual(t.view().moment, { text: 'Bumped 1 crab off the island!', ids: ['p2'] })
-  const state = { step: 'wait', totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false }
+  const state = { step: 'wait', result: null, totals: { p1: 3, p2: 3 }, before: {}, wins: {}, bumps: {}, extra: false }
   const seats = [{ id: 'p1' }, { id: 'p2' }]
   assert.deepEqual(finished(state, { seats, early: true }), { moment: { text: 'Level when the game stopped!' } })
   assert.equal(finished(state, { seats, early: false }), null)
+})
+
+test('a skipped round was not played: no line at the end speaks of it', async () => {
+  const early = await table({ players: 2 })
+  early.waitForDeadline()
+  early.skip()
+  assert.deepEqual([early.tv().step, early.tv().pill], ['play', 'Round 2 of 5'])
+  early.leave('p1')
+  assert.deepEqual([early.view().endReason, early.view().moment ?? null], ['too-few-players', null])
+
+  const three = async (...rounds) => {
+    const t = await table({ players: 3, options: { rounds: 'three' } })
+    t.waitForDeadline()
+    for (const round of rounds) {
+      if (round) {
+        endRound(t, ...round)
+        t.waitForDeadline()
+      } else t.skip()
+    }
+    return t
+  }
+  const behind = [[['p1']], [['p2'], [0, 1]]]
+  assert.equal((await three(...behind, [['p3']])).view().moment.text, 'Bumped 1 crab off the island!')
+  assert.equal((await three(...behind, null)).view().moment.text, 'Bumped 1 crab off the island!', 'p2 came from behind, but in round 2')
+  const extra = await three([['p1']], [['p2']], null)
+  assert.equal(extra.tv().pill, 'Extra round')
+  extra.skip()
+  assert.deepEqual(extra.view().moment, { text: 'Nobody could bump them off!', ids: ['p1', 'p2'] })
 })
 
 test('a latecomer plays at once while the TV explains, and otherwise from the next round', async () => {
@@ -586,6 +614,16 @@ test('everyone acting at once fits in a frame: dashes, hits, falls and waves in 
 })
 
 // Chance alone makes a big difference in few rounds, so the strict line is for SUMO_GAMES=2000.
+test('a TV that starts in the busiest moment: the whole scene with its numbers is small', async () => {
+  const t = await table({ players: 8, options: { island: 'big' } })
+  t.waitForDeadline()
+  let most = 0
+  playLiveRound(t, (id, tick) => ({ x: tick % 60 < 30 ? 1 : -1, y: tick % 40 < 20 ? 1 : -1, down: tick % 4 === 0 }), {
+    onStep(tick, round) { most = Math.max(most, Buffer.byteLength(round.scene().json)) },
+  })
+  assert.ok(most > 100 && most < 2_048, `${most} bytes`)
+})
+
 test('equal crabs are equal: nobody wins too often, and no start is better', () => {
   const rounds = GAMES < 400 ? 160 : 12_000
   for (const players of GAMES < 400 ? [2, 8] : [2, 3, 5, 8]) {

@@ -86,15 +86,17 @@ function next(state, seats) {
 }
 
 // One line that says why the winner won. `before` is how things stood before the last round.
-// `early`: the game was cut short, so nothing about a last or an extra round.
-function momentOf({ totals, before, wins, bumps, extra }, seats, early = false) {
+// `early`: the game was cut short, so nothing about a last or an extra round. Neither when that one was skipped:
+// a round has a `result` only once it was played.
+function momentOf({ totals, before, wins, bumps, extra, result }, seats, early = false) {
+  const played = !early && result !== null
   const most = mostOf(seats, totals)
   if (most === 0) return null
   const winners = seats.map(({ id }) => id).filter(id => totals[id] === most)
   if (winners.length > 1) return { text: early ? 'Level when the game stopped!' : 'Nobody could bump them off!' }
   const [id] = winners
-  if (extra && !early) return { text: 'Won the extra round!' }
-  if (!early && (before[id] ?? 0) < mostOf(seats, before)) return { text: 'Came from behind in the last round!' }
+  if (extra && played) return { text: 'Won the extra round!' }
+  if (played && (before[id] ?? 0) < mostOf(seats, before)) return { text: 'Came from behind in the last round!' }
   if (wins[id] > 1) return { text: `Last crab on the island ${wins[id]} times!` }
   if (bumps[id] > 0) return { text: `Bumped ${bumps[id]} ${bumps[id] === 1 ? 'crab' : 'crabs'} off the island!` }
   return { text: 'Stayed on the island longest!' }
