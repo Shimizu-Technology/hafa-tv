@@ -9460,7 +9460,7 @@ test('the way to the second address shows only when there is one, and the hint o
   const kept = new Map()
   const photos = page('/', respond('home'), kept)
   await settle()
-  assert.match(photos.main.textContent, /Hafa TV works away from home too/)
+  assert.match(photos.main.textContent, /Use this away from home.*from anywhere/)
   photos.button('Not now', photos.main).click()
   assert.doesNotMatch(photos.main.textContent, /away from home/)
   const later = page('/', respond('home'), kept)
@@ -9518,6 +9518,11 @@ test('arriving with a link signs in, clears the link and says what to bookmark; 
   assert.equal(app.location.pathname + app.location.hash, '/')
   assert.match(app.main.textContent, /You’re signed in here too.*Bookmark this page/)
   assert.equal(app.calls.filter(call => call.path === '/api/cross').length, 1)
+
+  const known = page('/across#synthetic', respond)
+  await settle()
+  assert.equal(known.location.pathname, '/')
+  assert.doesNotMatch(known.main.textContent, /signed in here too/, 'it was signed in here already')
 
   const finished = page('/across#synthetic', path => path === '/api/cross' ? { error: 'link-finished', status: 404 } : { state: 'signed-out', place: 'away' })
   await settle()

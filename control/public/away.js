@@ -23,8 +23,9 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
   }
   const hintDone = 'away-hint-done'
   let justArrived = false
+  let crossed = false
 
-  function crossButton(label = words[place()].action, className) {
+  function crossButton(label = words[place()].action) {
     const control = button(label, event => {
       const here = words[place()]
       const opener = event.currentTarget
@@ -34,7 +35,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
         location.assign(link)
         return 'Opening…'
       })
-    }, className)
+    })
     control.dataset.control = 'cross'
     return control
   }
@@ -61,7 +62,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
       if (!place()) return []
       if (justArrived) return [card('You’re signed in here too', words[place()].arrived)]
       if (place() === 'away' || recall(hintDone)) return []
-      return [card('Hafa TV works away from home too', words.home.about, crossButton(undefined, 'primary'))]
+      return [card(words.home.action, 'With Tailscale on, this device can open Hafa TV from anywhere.', crossButton(words.home.open))]
     },
     // Under Devices, for good.
     panels() {
@@ -75,6 +76,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
       try {
         // First a cookie, then the link. If the second answer gets lost, trying again finds this device signed in.
         await api('/api/join-cookie', {})
+        crossed = true
         await api('/api/cross', { secret })
       } catch (error) {
         if (!wanted()) return false
@@ -88,7 +90,7 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
         if (error.message !== 'already-approved') throw error
       }
       if (!wanted()) return false
-      justArrived = true
+      justArrived = crossed // Someone who was signed in here before knows this page.
       history.replaceState(null, '', '/')
       return true
     }
