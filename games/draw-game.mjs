@@ -20,6 +20,7 @@ import {
   submitDrawGuess,
 } from './draw.mjs'
 import { MAX_DRAWING_LINES, MAX_DRAWING_POINTS } from './drawing.mjs'
+import { packRow, timeRow } from './settings.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 
 const packOf = state => state.packs.get(state.game.packId)
@@ -47,9 +48,19 @@ export const drawGame = Object.freeze({
   title: 'Draw and Guess',
   group: 'everyone',
   min: DRAW_MIN_PLAYERS,
+  options: packs => [
+    packRow(packs, 'What to draw'),
+    {
+      key: 'length',
+      label: 'Turns',
+      value: 'once',
+      values: [{ value: 'once', label: 'One each' }, { value: 'twice', label: 'Two each' }],
+    },
+    timeRow,
+  ],
 
-  start(state, options, now, random, events) {
-    const game = startDrawGame(state.packs.get(options.pack), state.players, now, random, options)
+  start(state, { pack, length, time }, now, random, events) {
+    const game = startDrawGame(state.packs.get(pack), state.players, now, random, { drawLength: length, time })
     return newStage(state, game.stage, events, { game })
   },
   deadline: drawNextDeadline,
@@ -100,7 +111,7 @@ export const drawGame = Object.freeze({
 
   canSkip: state => drawing(state.game),
   skip: (state, now, random, by, events) => reveal(state, now, events, 'host-skipped'),
-  turnPlayerId: game => game.turn.drawerId,
+  turnPlayerId: game => (turnIsOn(game) ? game.turn.drawerId : null),
 
   commands: {
     answer(state, player, command, now, events) {
