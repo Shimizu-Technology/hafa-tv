@@ -42,9 +42,8 @@ nav, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 nav { max-width: 100%; }
 nav a { border-radius: 9px; padding: 10px; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; font-weight: 650; text-decoration: none; color: var(--muted); white-space: nowrap; }
 @media (max-width: 560px) {
-  nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; gap: 4px; }
-  nav::-webkit-scrollbar { display: none; }
-  nav a { flex: none; scroll-snap-align: start; padding-inline: 10px; }
+  nav { gap: 4px; }
+  nav a { padding-inline: min(10px, 2.8vw); } /* An owner’s four fit in one row on the smallest phone. */
 }
 /* Five links fit a phone only when they're smaller. Without Games they stay as they were. */
 @media (max-width: 420px) {
@@ -84,7 +83,7 @@ button:disabled { cursor: wait; opacity: .67; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 :is(h1, h2, h3, h4, h5, h6)[tabindex="-1"]:focus { outline: none; }
 .inline-error { color: var(--danger); }
-.code { display: inline-block; padding: 14px 20px; font-size: 2.15rem; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .16em; color: var(--accent); background: var(--wash); border-radius: 12px; width: fit-content; }
+.code { display: inline-block; max-width: 100%; padding: 14px min(20px, 5vw); font-size: min(2.15rem, 18vw); overflow-wrap: anywhere; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .16em; color: var(--accent); background: var(--wash); border-radius: 12px; width: fit-content; }
 .rows { padding: 0; margin: 0; list-style: none; }
 .rows li { border-top: 1px solid var(--line); padding: 14px 0; }
 .rows li:last-child { padding-bottom: 0; }
@@ -137,7 +136,7 @@ button:disabled { cursor: wait; opacity: .67; }
 }
 .invite-share-details { min-width: 0; }
 .heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+dialog { width: min(calc(100% - 32px), 460px); max-width: none; max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
 dialog::backdrop { background: #1020189c; }
 .trying {
   position: fixed; z-index: 2; inset-inline: 12px; top: calc(10px + env(safe-area-inset-top));
@@ -156,16 +155,18 @@ dialog::backdrop { background: #1020189c; }
 .access-switches { display: grid; }
 .access-switch {
   scroll-margin: 70px 0 96px;
-  display: grid; grid-template-columns: minmax(0, 1fr) auto 50px; align-items: center; gap: 4px 10px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px;
   width: 100%; padding: 14px 0; text-align: left;
   border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent;
 }
 .access-switch:last-child { padding-bottom: 2px; }
-.access-switch-text { display: grid; gap: 3px; min-width: 0; }
+/* Narrower than this, or with larger letters, the switch goes below the text. */
+.access-switch-text { flex: 1 1 11rem; display: grid; gap: 3px; min-width: 0; }
+.access-switch-side { display: flex; align-items: center; gap: 10px; }
 .access-switch-details { font-size: .9rem; font-weight: 400; line-height: 1.4; color: var(--muted); }
 .access-switch-state { min-width: 3.2em; font-size: .9rem; font-weight: 600; text-align: right; color: var(--muted); }
 .access-switch-track {
-  position: relative; width: 50px; height: 30px; border: 2px solid var(--muted); border-radius: 999px;
+  position: relative; flex: none; width: 50px; height: 30px; border: 2px solid var(--muted); border-radius: 999px;
   background: var(--surface); transition: background .15s, border-color .15s;
 }
 .access-switch-track::after {
@@ -176,12 +177,6 @@ dialog::backdrop { background: #1020189c; }
 .access-switch[aria-checked="true"] .access-switch-track::after { background: var(--on-accent); transform: translateX(20px); }
 .access-switch[aria-checked="mixed"] .access-switch-track { background: var(--wash); border-color: var(--accent); }
 .access-switch[aria-checked="mixed"] .access-switch-track::after { background: var(--accent); transform: translateX(10px); }
-@media (max-width: 21.9em) { /* Also a wider screen with large letters. */
-  .access-switch { grid-template-columns: minmax(0, 1fr) 50px; }
-  .access-switch-text { grid-row: span 2; }
-  .access-switch-state { min-width: 0; text-align: center; align-self: start; order: 1; }
-  .access-switch-track { align-self: end; }
-}
 .person { max-width: 640px; gap: 16px; }
 .person > button { justify-self: start; }
 .person-heading { display: grid; gap: 6px; }

@@ -442,7 +442,7 @@ export async function startControl(config, {
       backReview: review.back,
       checkReview: review.checkNow,
       visibleReview: review.visible,
-      readSettings: settings.readSettings, setSpeed: settings.setSpeed,
+      readSettings: settings.readSettings, setSpeed: settings.setSpeed, setTheme: settings.setTheme,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
       prepareTvOpen: loggedStep('tv-open', tv.prepareOpen),
       prepareTvReturn: loggedStep('tv-return', tv.prepareReturn),

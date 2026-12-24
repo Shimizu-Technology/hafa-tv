@@ -3,7 +3,7 @@ import { constants, closeSync, fstatSync, lstatSync, readFileSync, readSync, ope
 import { basename, isAbsolute, join } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
-  DEFAULT_SECONDS, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
+  DEFAULT_SECONDS, DEFAULT_THEME, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
   PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from '../published-manifest.mjs'
 import { createAlbumTables } from './albums.mjs'
@@ -193,18 +193,19 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let renamed = false
   let changed = false
   const written = []
-  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null }
+  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null, theme: DEFAULT_THEME }
   const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
   const sameSet = (photos, settings) => !!manifest &&
     manifest.photos.length === photos.length &&
     photos.every((id, index) => manifest.photos[index] === id) &&
     manifest.seconds === settings.seconds &&
+    manifest.theme === settings.theme &&
     sameMessage(manifest.message, settings.message)
 
   function isSettingsPublished(settings, time = now()) {
     if (!publishedDir || !manifest) return false
     const live = manifest.message && manifest.message.until > time ? manifest.message : null
-    return manifest.seconds === settings.seconds && sameMessage(live, settings.message)
+    return manifest.seconds === settings.seconds && manifest.theme === settings.theme && sameMessage(live, settings.message)
   }
 
   function publish(photos, settings = currentSettings()) {
@@ -213,6 +214,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       revision,
       photos,
       seconds: settings.seconds,
+      theme: settings.theme,
       ...(settings.message ? { message: settings.message } : {})
     })
     atomicPhotoFile(publishedDir, MANIFEST_FILENAME, bytes, shared, () => {

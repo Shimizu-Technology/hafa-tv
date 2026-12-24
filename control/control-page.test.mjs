@@ -841,6 +841,52 @@ test('a change that fails after its question was closed is still said', async ()
   assert.equal(p.notice.textContent, 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi. This may not have gone through.')
 })
 
+test('Devices is up to date as soon as you come back to it', async () => {
+  let devices = [owner, tablet]
+  const p = page('/devices', path => path === '/api/session' ? owner : overview({ devices }))
+  await settled()
+  const asked = p.calls.length
+  p.document.visibilityState = 'hidden'
+  p.event('visibilitychange')
+  devices = [owner]
+  await p.pass(9000)
+  assert.equal(p.calls.length, asked, 'it rests while nobody looks')
+  assert.ok(p.buttonByKey('person:tablet'))
+  p.document.visibilityState = 'visible'
+  p.event('visibilitychange')
+  await settled()
+  assert.equal(p.buttonByKey('person:tablet'), undefined)
+  devices = [owner, tablet]
+  p.event('online')
+  await settled()
+  assert.ok(p.buttonByKey('person:tablet'))
+})
+
+test('New album can be cancelled while it is on its way, and says how it ended', async () => {
+  for (const [answer, words] of [
+    [w => w.resolve({ choice: { mode: 'all', version: 1 }, albums: [{ id: albumId(1), name: 'Beach', version: 1, onTv: false, photos: 0, leaves: 0 }] }), 'Album created.'],
+    [w => w.reject(TypeError('Load failed')), 'Couldn’t confirm whether this album was created. Check the list and try again.'],
+    [w => w.resolve({ status: 429, error: 'slow-down' }), 'Wait a minute and try again.']
+  ]) {
+    const write = Promise.withResolvers()
+    const f = albumsHarness({ onRequest: path => path === '/api/albums/create' ? write.promise : undefined })
+    await setImmediate()
+    f.screen.button('New album').fire('click')
+    f.screen.dialog.querySelector('input').value = 'Beach'
+    f.screen.dialog.querySelector('form').fire('submit')
+    await setImmediate()
+    const cancel = f.screen.button('Cancel', f.screen.dialog)
+    assert.ok(!cancel.disabled)
+    if (words === 'Album created.') f.screen.dialog.fire('cancel') // Escape
+    else cancel.fire('click')
+    assert.equal(f.screen.dialog.open, false)
+    answer(write)
+    await settled()
+    assert.equal(f.screen.dialog.open, false)
+    assert.equal(f.screen.notice.textContent, words)
+  }
+})
+
 test('a page that could not open goes on by itself when Hafa TV is back', async () => {
   let down = true
   const p = page('/devices', path => {
@@ -1295,6 +1341,53 @@ test('the first photo load shows a retry and a later failed refresh keeps the la
   assert.ok(screen.main.querySelector('img'))
   assert.doesNotMatch(screen.main.textContent, /Couldn’t load photos/)
   assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+})
+
+test('a phone without a connection says so on Photos', async () => {
+  const navigator = {}
+  let down = false
+  const p = page('/', path => {
+    if (down) throw TypeError('Load failed')
+    if (path === '/api/session') return owner
+    if (path === '/api/review') return { immich: 'ok', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: [] }
+    if (path === '/api/review/skipped') return { items: [], next: null }
+    return { shown: [photo(1)], hidden: [], waiting: [], skipped: [] }
+  }, new Map(), { navigator })
+  await settled()
+  const top = () => p.main.querySelectorAll('p').find(line => line.className?.includes('review-offline'))
+  for (const [onLine, words] of [[false, 'This device isn’t connected. Check its Wi-Fi.'], [true, 'Can’t reach Hafa TV. Trying again…']]) {
+    navigator.onLine = onLine
+    down = true
+    await p.pass(16_000)
+    await settled()
+    assert.equal(feedback(p).textContent, words)
+    p.main.querySelectorAll('button').find(tab => tab.textContent.startsWith('From Immich')).fire('click')
+    await p.pass(16_000)
+    await settled()
+    assert.equal(top().textContent, words)
+    assert.equal(top().hidden, false)
+  }
+  down = false
+  await p.pass(16_000)
+  await settled()
+  assert.equal(feedback(p).textContent, '')
+  assert.equal(top().hidden, true)
+})
+
+test('a hide without an answer keeps its line until the list has loaded', async () => {
+  const f = gallery([photo(1), photo(2)])
+  await setImmediate()
+  toggle(f.screen, photo(1)).fire('click')
+  f.listError({ status: 503, error: 'try-again' })
+  f.writes.get(photoPath(photo(1), 'hide')).reject(TypeError('Load failed'))
+  await settled()
+  await f.screen.pass(30_000)
+  assert.equal(feedback(f.screen).textContent, 'The change couldn’t be confirmed. Checking the list…')
+  f.listError(null)
+  await f.screen.pass(3000)
+  assert.equal(feedback(f.screen).textContent, 'The change couldn’t be confirmed. The list is up to date.')
+  await f.screen.pass(6000)
+  assert.equal(feedback(f.screen).textContent, '')
 })
 
 test('Undo stays on a hidden photo until the list is opened again', async () => {
@@ -2653,6 +2746,44 @@ test('a speed save that fails after the speed panel is gone is no problem', asyn
   lost.reject(new TypeError('Load failed'))
   await setImmediate()
   assert.equal(f.screen.button('Post').disabled, false)
+})
+
+test('an older message going up leaves the hint about an empty box alone', async () => {
+  const f = tvPage({}, {
+    onPost(path, data, state) {
+      f.setState({ message: { text: data.text, until: state.serverTime + 3_600_000 }, messageVersion: 2, published: false })
+      return f.getState()
+    }
+  })
+  await setImmediate()
+  f.screen.advance(600)
+  type(f, 'Dinner at 6')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  f.screen.advance(600)
+  f.screen.main.querySelector('form').fire('submit')
+  assert.match(f.screen.main.textContent, /Type a message before posting\./)
+  f.setState({ published: true })
+  f.screen.tick(1000)
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Message is on the TV\./)
+  assert.match(f.screen.main.textContent, /Type a message before posting\./)
+})
+
+test('the speed line changes once the connection is back', async () => {
+  const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
+  await setImmediate()
+  f.screen.advance(600)
+  f.screen.button('15s').fire('click')
+  f.screen.advance(600)
+  f.screen.button('Save speed').fire('click')
+  await settled()
+  const line = text => f.screen.main.querySelectorAll('p').find(item => item.textContent === text)
+  assert.ok(line('Can’t reach Hafa TV. Check that you’re on home Wi-Fi. This may not have been saved. Check what’s shown here, then try again.'))
+  f.screen.tick(3000)
+  await setImmediate()
+  const back = line('Hafa TV is back. Check what’s shown here first, then try again.')
+  assert.equal(back?.classes.has('inline-error'), false)
 })
 
 test('TV sends one post however many times Post is tapped', async () => {
@@ -11194,6 +11325,45 @@ test('what earlier members could do on the TV shows as partly, and Undo brings i
   assert.equal(f.p.buttonByKey('person-undo').hidden, true)
 })
 
+test('the way back to partly stays while the TV switch is turned on and off', async () => {
+  const f = peoplePage()
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  const back = f.p.buttonByKey('person-undo')
+  const tap = async right => { f.right(right).fire('click'); await answered() }
+  await tap('tv')
+  assert.deepEqual([back.hidden, back.textContent], [false, 'Undo'])
+  await tap('tv')
+  assert.equal(f.state('tv'), 'false')
+  assert.deepEqual([back.hidden, back.textContent], [false, 'Back to “Partly”'])
+  await tap('tv')
+  assert.deepEqual([f.state('tv'), back.hidden], ['true', false])
+  await tap('games') // It says what was saved last, and that isn't about the TV.
+  assert.equal(back.hidden, true)
+  await tap('tv')
+  assert.deepEqual([f.state('tv'), back.hidden], ['false', false])
+  back.fire('click')
+  await answered()
+  assert.deepEqual([f.state('tv'), back.hidden], ['mixed', true])
+  assert.equal(f.said(), 'Saved. This is how it was before.')
+})
+
+test('the way back to partly is gone once somebody else changed what they can do', async () => {
+  const f = peoplePage()
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  f.right('tv').fire('click')
+  await answered()
+  f.set('tablet', { rights: [] })
+  await f.p.pass(3000)
+  await answered()
+  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+  f.right('tv').fire('click')
+  await answered()
+  assert.equal(f.state('tv'), 'true')
+  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+})
+
 test('a switch whose answer got lost says whether it was saved once the server answers again', async () => {
   for (const arrives of [true, false]) {
     let cut = true
@@ -11467,6 +11637,23 @@ test('turning on photo editing on an open Photos page keeps the photos and the p
   assert.equal(p.notice.textContent, 'An owner changed what you can do here. You can’t edit photos and albums any more.')
 })
 
+test('a line about what this device can do goes once the device is removed', async () => {
+  let me = { ...owner, state: 'active' }
+  const p = page('/devices', path => path === '/api/session' ? me : me.state === 'removed' ? { error: 'access-denied', access: null }
+    : path === '/api/photos' ? { shown: [] } : overview())
+  await answered()
+  me = { ...me, role: 'member', rights: [] }
+  p.setAccess('member')
+  await p.pass(3000)
+  await answered()
+  assert.match(p.notice.textContent, /^You’re a member now\./)
+  me = { state: 'removed' }
+  await p.pass(3000)
+  await answered()
+  assert.equal(p.main.querySelector('h1').textContent, 'Device removed')
+  assert.equal(p.notice.textContent, '')
+})
+
 test('somebody who stops being an owner loses the drafts of Devices but not of Albums', async () => {
   const storage = new Map([['hafa-control:owner:owner:invite-name', 'Sam'], ['hafa-control:albums:owner:name', 'Summer'],
     ['hafa-control:owner:somebody:invite-name', 'Not mine']])
@@ -11505,4 +11692,50 @@ test('an approved phone that opens an invite is told how to become an owner', as
     assert.equal(p.notice.textContent, wanted)
     assert.equal(p.calls.some(call => call.path.startsWith('/api/join')), false, 'the invite is still good for somebody else')
   }
+})
+
+test('TV theme: one tap saves, another device\'s change is said, and it goes away with the TV switch', async () => {
+  let conflict = false
+  const f = tvPage({ theme: 'auto', themeVersion: 1 }, {
+    onPost(path, data) {
+      if (path !== '/api/settings/theme') return undefined
+      if (conflict) {
+        conflict = false
+        f.setState({ theme: 'auto', themeVersion: 3 })
+        return { status: 409, error: 'settings-changed', current: f.getState() }
+      }
+      f.setState({ theme: data.theme, themeVersion: f.getState().themeVersion + 1 })
+      return f.getState()
+    }
+  })
+  await setImmediate()
+  const pressed = () => ['By date', 'Christmas', 'None'].filter(name => f.screen.button(name).attributes.get('aria-pressed') === 'true')
+  assert.deepEqual(f.screen.main.querySelectorAll('h2').map(h => h.textContent),
+    ['On the TV', 'Home screen message', 'Theme', 'Slideshow speed'])
+  assert.deepEqual(pressed(), ['By date'])
+  assert.match(f.screen.main.textContent, /Christmas is up from December 1 to 26/)
+
+  f.screen.advance(600)
+  f.screen.button('Christmas').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'christmas', version: 1 })
+  assert.deepEqual(pressed(), ['Christmas'])
+  assert.match(f.screen.main.textContent, /Theme saved\./)
+
+  conflict = true
+  f.screen.advance(600)
+  f.screen.button('None').fire('click')
+  await setImmediate()
+  assert.deepEqual(pressed(), ['By date'])
+  assert.match(f.screen.main.textContent, /Someone else just changed the theme/)
+  f.screen.advance(600)
+  f.screen.button('None').fire('click')
+  await setImmediate()
+  assert.deepEqual(f.screen.calls.at(-1).data, { theme: 'none', version: 3 })
+  assert.deepEqual(pressed(), ['None'])
+
+  f.setState({ theme: undefined, themeVersion: undefined })
+  f.screen.tick(3000)
+  await setImmediate()
+  assert.equal(f.screen.main.querySelectorAll('h2').some(h => h.textContent === 'Theme'), false)
 })
