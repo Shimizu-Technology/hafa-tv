@@ -434,6 +434,19 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   const p2b = addPlayer('Mina', 'avatar-03')
   await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start' && !document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start button recovers from Starting…', 6_000)
 
+  // 6b. How-to -> too few players leave -> returns to lobby with new stage and NOTHING stays stuck!
+  games.hub.dispatch({ type: 'choose', game: 'draw' })
+  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
+  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
+  await waitUntil(() => roomState().status === 'playing' && roomState().game.kind === 'draw' && roomState().game.stage === 'how-to')
+  await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'how-to'`)
+  // p2b leaves during Draw and Guess how-to (min 2) -> server returns everyone to lobby
+  games.hub.dispatch({ type: 'leave', tokenHash: p2b.tokenHash })
+  await waitUntil(() => roomState().status === 'lobby')
+  await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'lobby'`)
+  const p2c = addPlayer('Nadia', 'avatar-04')
+  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start' && !document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start works cleanly after returning from how-to to lobby')
+
   // 7. Real remote OK starts Coconut Catch -> enters real how-to -> OK sends Continue coconut -> playing -> finish ->
   //    Finding 3: Another game -> choose Draw -> Back -> Play again starts Coconut Catch (NOT Draw)!
   games.hub.dispatch({ type: 'choose', game: 'coconut' })
@@ -465,7 +478,7 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await waitUntil(() => roomState().status === 'playing')
   assert.equal(roomState().game.kind, 'coconut', 'Play again from Coconut Catch Results must restart coconut, not draw')
   assert.notEqual(roomState().game.stage, 'how-to', 'Play again of the game that just ended skips how-to')
-  assert.ok(p1.id && p2b.id)
+  assert.ok(p1.id && p2c.id)
 })
 
 test('real fixture server TV layout & invariants (720p & 1080p): QR size + full address, reason below title, chooser crown, stable colour on leave, no result crown, no blinking scores, focus stability, >=24px & 5% safe zone', { timeout: 120_000 }, async t => {

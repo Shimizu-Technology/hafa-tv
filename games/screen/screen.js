@@ -2382,8 +2382,9 @@
         okBtn.addEventListener('click', function () {
           triggerContinueActivate(okBtn._boundStage)
         })
+        var hintEl = el('span', 'howto-hint', 'Crown phone or OK goes on')
         actions.appendChild(okBtn)
-        actions.appendChild(el('span', 'howto-hint', 'Crown phone or OK goes on'))
+        actions.appendChild(hintEl)
         textCol.appendChild(actions)
         card.appendChild(textCol)
         layout.appendChild(card)
@@ -2395,7 +2396,8 @@
           timerFill: timerFill,
           titleEl: titleEl,
           goalEl: goalEl,
-          okBtn: okBtn
+          okBtn: okBtn,
+          hintEl: hintEl
         }
         focusKey = 'howto:ok'
       }
@@ -2404,11 +2406,15 @@
       mountedHowTo.titleEl.textContent = title
       mountedHowTo.goalEl.textContent = goal
       mountedHowTo.okBtn._boundStage = view.stageNumber
-      var waiting = Boolean(pendingContinue && pendingContinue.stage === view.stageNumber)
-      mountedHowTo.okBtn.disabled = waiting
-      mountedHowTo.okBtn.textContent = waiting ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play'
+      var phoneLocked = Boolean(view.waiting)
+      var startingNow = Boolean(pendingContinue && pendingContinue.stage === view.stageNumber)
+      mountedHowTo.okBtn.disabled = phoneLocked || startingNow
+      mountedHowTo.okBtn.textContent = phoneLocked ? 'Waiting\u2026' : (startingNow ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play')
+      if (mountedHowTo.hintEl) {
+        mountedHowTo.hintEl.textContent = phoneLocked ? 'Waiting for a phone to come back\u2026' : 'Crown phone or OK goes on'
+      }
       activeTimerFill = mountedHowTo.timerFill
-      setTimerSync(leftMs, dur)
+      setTimerSync(phoneLocked ? 0 : leftMs, dur)
 
       focusRows = []
       if (soundBtn && !soundBtn.hidden) focusRows.push([{ key: 'action:sound', el: soundBtn }])
@@ -3070,6 +3076,13 @@
       if (prevScreen !== screen) {
         screenEnteredAt = nowMono()
         lastCountdownDigit = null
+        pendingChoose = null
+        pendingOption = null
+        statusNotice = ''
+        if (statusNoticeTimer) {
+          clearTimeout(statusNoticeTimer)
+          statusNoticeTimer = null
+        }
         clearPendingStart(false)
         clearPendingPlayAgain(false)
         clearPendingContinue(false)
