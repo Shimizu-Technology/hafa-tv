@@ -48,7 +48,7 @@ Joins the newest head of every open branch of the party games, in the order at t
 node games/try/simulate.mjs sample-secret --games 2000
 ```
 
-Two thousand games for every number of players, on a clock that jumps. It checks that every game ends, is never stuck, takes as long as it should, gives the right points and tells nobody a secret, and shows how often each seat and each type of person wins (1 is what luck would give). The last kind of game is an evening: three games in the same room, with people leaving, coming late and the game ended early. A problem comes with the number that plays that one game again. `try.test.mjs` plays 40 of each game in every test run.
+Two thousand games for every number of players, on a clock that jumps. It checks that every game ends, is never stuck, takes as long as it should, gives the right points and tells nobody a secret, and shows how often each seat and each type of person wins (1 is what luck would give). The last kind of game is an evening: three games in the same room, with people leaving, coming late and the game ended early. A problem comes with the number that plays that one game again. `each.test.mjs` plays 40 of each game in every test run with the fewest players, 5 and 8, and 10 with the other numbers.
 
 ## Trouble
 

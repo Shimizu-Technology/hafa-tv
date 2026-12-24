@@ -381,7 +381,7 @@ async function main() {
   for (const name of ['secrets', ...(game.module?.manifest.points === false ? [] : ['points'])]) {
     if (!game.bot[name]) console.log(`Not checked: the bot has no ${name}().`)
   }
-  const counts = values.players ? [Number(values.players)] : Array.from({ length: 9 - game.min }, (_, i) => game.min + i)
+  const counts = values.players ? values.players.split(',').map(Number) : Array.from({ length: 9 - game.min }, (_, i) => game.min + i)
   const set = Object.fromEntries(values.set.map(pair => pair.split('=')))
   const all = []
   const show = object => Object.entries(object).map(([key, n]) => `${key} ${n}`).join('  ')

@@ -1,5 +1,5 @@
-// Forty seeded games for every number of players, for every game there is, in seconds and without a browser.
-// And the harness itself: a check that never fails proves nothing, so each is shown something broken.
+// The harness itself. A check that never fails proves nothing, so each is shown something broken. The games are
+// played in each.test.mjs.
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -26,17 +26,6 @@ const ids = ['match', 'draw', ...modules.map(({ manifest }) => manifest.id)]
 
 const play = (game, games = 40, players = [game.min, 5]) =>
   players.flatMap(n => simulate(game, { players: n, games }).problems.map(({ text }) => text)).join('; ')
-
-for (const id of ids) {
-  test(`${id}: 40 games for every number of players`, async () => {
-    const game = await loadGame(id)
-    for (let players = game.min; players <= 8; players++) {
-      const { ended, problems } = simulate(game, { players, games: 40 })
-      assert.deepEqual(problems, [], `${players} players`)
-      assert.equal(ended, 40)
-    }
-  })
-}
 
 test('the same seed plays the same game', async () => {
   const game = await loadGame('sample-secret')

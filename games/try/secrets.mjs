@@ -14,13 +14,22 @@
 
 const letters = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-const word = text => new RegExp(`(?<![\\p{L}\\p{N}])${escape(text.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u')
+// Every word is looked for after every tap of thousands of games, so what's worked out from one is kept.
+const keep = make => {
+  const kept = new Map()
+  return key => {
+    if (!kept.has(key)) kept.set(key, make(key))
+    return kept.get(key)
+  }
+}
+const word = keep(text => new RegExp(`(?<![\\p{L}\\p{N}])${escape(text.toLowerCase())}(?![\\p{L}\\p{N}])`, 'u'))
+const fieldForm = keep(field => new RegExp(`\\\\?"${escape(field)}\\\\?"\\s*:`))
 
 export const keyOf = ({ text, field }) => (field === undefined ? `text:${text}` : `field:${field}`)
 
 // Whole, also with something else or nothing between its words ("coconut-crab.svg", "coconutCrab"), or packed up as
 // base64. Only what a game does by accident: nobody hides an answer on purpose.
-function wholeForms(text) {
+const wholeForms = keep(text => {
   const forms = [{ how: 'whole', test: word(text) }]
   const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
   if (words.length > 1) {
@@ -30,22 +39,22 @@ function wholeForms(text) {
   if (base64.length >= 8) forms.push({ how: 'as base64', exact: base64 })
   else if (base64.length >= 6) forms.push({ how: 'as base64', exact: base64, alone: new RegExp(`(?<![\\w+/])${escape(base64)}(?![\\w+/])`) })
   return forms
-}
+})
 
 // "coconut%20crab", as it stands in an address.
-const plain = text => text.replace(/(?:%[\da-f]{2})+/gi, part => {
+const plain = text => !text.includes('%') ? text : text.replace(/(?:%[\da-f]{2})+/gi, part => {
   try { return decodeURIComponent(part) } catch { return part }
 })
 
 // One word of several, or half of one long word.
-function pieceForms(text) {
+const pieceForms = keep(text => {
   const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(part => part.length >= 4)
   if (words.length > 1) return words.map(part => ({ how: `the piece "${part}"`, test: word(part) }))
   const [only] = words
   if (!only || only.length < 8) return []
   const half = Math.ceil(only.length / 2)
   return [only.slice(0, half), only.slice(half)].map(part => ({ how: `the piece "${part}"`, test: word(part) }))
-}
+})
 
 const fits = (text, lower) => ({ test, exact, alone }) => (alone ? alone.test(text) : exact ? text.includes(exact) : test.test(lower))
 const look = (forms, text, lower) => forms.find(fits(text, lower))?.how ?? null
@@ -106,13 +115,13 @@ export const readBytes = text => text.split('\n').map(line => {
 // were: "a robot" isn't given away by "a robot learning to hula", which has its own turn to be looked for.
 export function findSecret(secret, sent, others = []) {
   if (secret.field !== undefined) {
-    const field = new RegExp(`\\\\?"${escape(secret.field)}\\\\?"\\s*:`)
-    return sent.some(({ own }) => field.test(own)) ? `the field "${secret.field}"` : null
+    return sent.some(({ own }) => fieldForm(secret.field).test(own)) ? `the field "${secret.field}"` : null
   }
   const whole = wholeForms(secret.text)
   const pieces = secret.wholeOnly ? [] : pieceForms(secret.text)
   const bare = letters(secret.text)
-  const longer = [...others].filter(other => other.toLowerCase() !== secret.text.toLowerCase() && word(secret.text).test(other.toLowerCase()))
+  const mine = secret.text.toLowerCase()
+  const longer = [...others].filter(other => other.length > mine.length && other.toLowerCase() !== mine && word(secret.text).test(other.toLowerCase()))
   for (const { own: said, rest: around } of sent) {
     const rest = plain(around)
     const own = longer.reduce((text, other) => text.replace(new RegExp(escape(other), 'giu'), ''), plain(said))
