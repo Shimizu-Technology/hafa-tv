@@ -51,8 +51,10 @@ export async function startFixtureServer({
   let restartTimer = null
   let closed = false
 
+  let lastRoom = null
   function makeRoomAndMeta() {
-    const room = createRoom({ now: nowMs(), random, packs, avatars, modules })
+    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used })
+    lastRoom = room
     const code = room.getState().code
     const address = `${guestUrl}/`
     return {
@@ -66,6 +68,7 @@ export async function startFixtureServer({
     random,
     autoTimer: !manualClock,
     sseHeaders: GAME_SECURITY_HEADERS,
+    report: event => console.error(event),
     onRoomClosed: () => {
       if (closed || restartDelayMs === null || restartDelayMs < 0) return
       if (restartTimer) clearTimeout(restartTimer)

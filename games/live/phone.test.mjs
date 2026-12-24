@@ -25,6 +25,7 @@ function hand({ answer = 10 } = {}) {
         next.run()
       }
     },
+    waiting: () => timers.length,
     settle: async () => { for (let i = 0; i < 5; i++) await null },
     async passSlowly(ms) { for (let i = 0; i < ms; i += 5) await h.pass(5) },
   }
@@ -125,6 +126,90 @@ test('quick presses are counted, and a new round or tab starts the count again w
   h.target = { connection: 'b', round: 2 }
   await h.passSlowly(250)
   assert.deepEqual([h.sent.at(-1).connection, h.sent.at(-1).button, h.sent.at(-1).y], ['b', 0, 100])
+})
+
+test('nothing goes on after the round: no timer is left, and an idle phone says nothing about a new stage', async () => {
+  const h = hand()
+  h.thumb.steer(1, 0)
+  h.thumb.press(true)
+  await h.passSlowly(100)
+  h.target = null // The results are up. Then the panel goes, with the thumb still down.
+  h.thumb.press(false)
+  h.thumb.lift()
+  await h.passSlowly(500)
+  assert.equal(h.waiting(), 0, 'a timer runs on')
+
+  const idle = hand()
+  for (let round = 2; round < 7; round++) {
+    idle.target = { connection: 'a', round }
+    idle.thumb.refresh()
+    await idle.passSlowly(300)
+  }
+  assert.equal(idle.sent.length, 0)
+})
+
+test('an input the server refuses is not sent again', async () => {
+  const h = hand()
+  h.reply = { ok: false, status: 409 }
+  h.thumb.lift()
+  h.thumb.press(true)
+  h.thumb.press(false)
+  await h.passSlowly(100)
+  const { length } = h.sent
+  assert.ok(length > 0)
+  await h.passSlowly(2_000)
+  assert.equal(h.sent.length, length)
+})
+
+// Just enough of a page for the pad, without a browser.
+function fakePage(t) {
+  const node = () => Object.assign(new EventTarget(), {
+    classes: new Set(), style: {}, append() {}, remove() {}, setAttribute() {}, setPointerCapture() {}, contains: () => false,
+    classList: { add() {}, remove() {}, toggle(name, on) { this.on = { ...this.on, [name]: on } }, on: {} },
+    getBoundingClientRect() { return { left: 0, top: 0, width: this.width ?? 300, height: 300 } },
+  })
+  globalThis.window = new EventTarget()
+  globalThis.document = Object.assign(new EventTarget(), { hidden: false, createElement: node })
+  t.after(() => { delete globalThis.window; delete globalThis.document })
+  const fire = (to, type, more = {}) => to.dispatchEvent(Object.assign(new Event(type), { pointerId: 1, pointerType: 'touch', isPrimary: true, clientX: 100, clientY: 100, ...more }))
+  return { node, fire }
+}
+
+test('a phone that locks lets go of the pad and of the button, even when it tells the page nothing else', async t => {
+  const { node, fire } = fakePage(t)
+  const [surface, button] = [node(), node()]
+  const sent = []
+  const input = globalThis.HafaInput.createInput({
+    now: () => performance.now(), aim: () => ({ connection: 'a', round: 1 }), post: async body => { sent.push(body); return { ok: true, status: 200 } },
+  })
+  t.after(() => input.stop())
+  input.pad(surface, { button })
+  fire(surface, 'pointerdown')
+  fire(surface, 'pointermove', { clientX: 200 })
+  fire(button, 'pointerdown', { pointerId: 2, isPrimary: false })
+  await delay(120)
+  assert.deepEqual([sent.at(-1).x, sent.at(-1).button], [100, 1])
+  document.hidden = true
+  fire(document, 'visibilitychange')
+  await delay(120)
+  assert.deepEqual([sent.at(-1).x, sent.at(-1).button, button.classList.on['is-down']], [null, 2, false])
+  const { length } = sent
+  await delay(500)
+  assert.equal(sent.length, length)
+})
+
+test('a slide pad that has no size yet sends nothing wrong', async t => {
+  const { node, fire } = fakePage(t)
+  const surface = Object.assign(node(), { width: 0 })
+  const steered = []
+  const input = globalThis.HafaInput.createInput({
+    now: () => performance.now(), aim: () => ({ connection: 'a', round: 1 }), post: async body => { steered.push(body); return { ok: true, status: 200 } },
+  })
+  t.after(() => input.stop())
+  input.pad(surface, { slide: true })
+  fire(surface, 'pointerdown', { clientX: 0 })
+  await delay(80)
+  assert.ok(steered.every(({ x }) => x === null || Number.isInteger(x)), JSON.stringify(steered))
 })
 
 test('the pad in a real page: a clear centre, a second finger, a turned phone, a lost touch end, a call', { timeout: 60_000 }, async t => {

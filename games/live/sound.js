@@ -176,17 +176,28 @@
 
   api.play = sound.play
   api.show = label.show
+  var later = null
+  // Starting takes a moment.
+  function writeSoon() {
+    clearTimeout(later)
+    later = setTimeout(label.write, 300)
+  }
+  function wake() {
+    if (sound.state() !== 'asleep') return
+    sound.start()
+    writeSoon()
+  }
   api.press = function () {
     if (label.el.hidden) return
     sound.press()
     label.write()
-    setTimeout(label.write, 300) // Starting takes a moment.
+    writeSoon()
   }
   label.el.addEventListener('click', function () {
     api.press()
     label.el.blur()
   })
   // Any key or click is the browser's sign that somebody is there.
-  document.addEventListener('keydown', function () { if (sound.state() === 'asleep') sound.start() }, true)
-  document.addEventListener('pointerdown', function () { if (sound.state() === 'asleep') sound.start() }, true)
+  document.addEventListener('keydown', wake, true)
+  document.addEventListener('pointerdown', wake, true)
 }(typeof window !== 'undefined' ? window : this))
