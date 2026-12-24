@@ -9655,3 +9655,19 @@ test('losing owner access while saving closes the dialog', async () => {
   await settled()
   assert.equal(p.dialog.open, false)
 })
+
+test('the page says so when the games couldn’t be updated, and stops once they are', async () => {
+  let gamesBehind = true
+  const f = albumsHarness({
+    path: '/', photos: [gamePhoto(1)],
+    onRequest: (path, _data, state) => path === '/api/photos' ? { ...state.photosPayload(), ...(gamesBehind && { gamesBehind }) } : undefined
+  })
+  const p = f.screen
+  await settled()
+  const warning = p.main.querySelectorAll('p').find(line => /The games couldn’t be updated/.test(line.textContent))
+  assert.equal(warning.hidden, false)
+  gamesBehind = false
+  p.tick(3000)
+  await settled()
+  assert.equal(warning.hidden, true)
+})
