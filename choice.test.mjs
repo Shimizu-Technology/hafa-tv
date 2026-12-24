@@ -214,3 +214,72 @@ test('browser signs key-only arrow activity and the handler reports a single hel
   op.tick(200)
   assert.equal(op.stops(),1)
 })
+
+test('signals validation rejects reserved names, active choices, and invalid entries at creation', () => {
+  for (const bad of ['focus', 'pulse', 'move', 'Jellyfin', '', null, 42]) {
+    assert.throws(() => choiceTrial(origin, () => 0, ['Jellyfin'], false, [bad]))
+  }
+  assert.throws(() => choiceTrial(origin, () => 0, [], true, ['Vizio Home']))
+  assert.throws(() => choiceTrial(origin, () => 0, [], true, 'End game'))
+  // A disabled app name not in enabled is not in choices, and custom names like 'End game' / 'Games' succeed.
+  assert.ok(choiceTrial(origin, () => 0, [], true, ['End game']))
+  assert.ok(choiceTrial(origin, () => 0, ['Jellyfin'], true, ['Games']))
+})
+
+test('signals work like move when active and are refused before active, with bad signature, replayed, unknown, or after stop', () => {
+  let t = 0
+  const trial = choiceTrial(origin, () => t, ['Jellyfin'], false, ['End game', 'Games'])
+  const viewer = page(trial)
+  const stranger = page(choiceTrial(origin))
+
+  // Refused in waiting state (before focus).
+  assert.equal(viewer.send('End game'), undefined)
+
+  // Focus moves to comparing; signal still refused before active.
+  assert.equal(viewer.send('focus'), 'comparing')
+  assert.equal(viewer.send('End game'), undefined)
+  assert.equal(viewer.send('Games'), undefined)
+
+  // Confirm moves to active.
+  assert.equal(trial.confirm(viewer.match), true)
+
+  // Unknown signal is refused.
+  assert.equal(viewer.send('Other'), undefined)
+
+  // Bad signature or non-null publicKey on signal is refused without rotating challenge.
+  const validSignal = viewer.packet('End game')
+  assert.equal(trial.submit(['End game', null, stranger.packet('focus')[2]]), null)
+  assert.equal(trial.submit(['End game', stranger.packet('focus')[1], validSignal[2]]), null)
+  // Valid signal succeeds, stays active, rotates challenge, and refreshes input idle window.
+  t = 8000
+  const firstReply = trial.submit(validSignal)
+  assert.equal(firstReply?.state, 'active')
+  assert.ok(typeof firstReply.challenge === 'string' && firstReply.challenge.length > 0)
+
+  // Replaying the same signed signal packet is refused.
+  assert.equal(trial.submit(validSignal), null)
+
+  // Session stays active and accepts further signals and pulses past the 5-minute idle limit because signals refresh input.
+  const nextViewer = (() => {
+    const k = keys()
+    let t2 = 0
+    const tr = choiceTrial(origin, () => t2, [], false, ['End game'])
+    const v = page(tr, k)
+    assert.equal(v.send('focus'), 'comparing')
+    assert.equal(tr.confirm(v.match), true)
+    for (let step = 8000; step <= 320000; step += 8000) {
+      t2 = step
+      assert.equal(v.send('End game'), 'active')
+    }
+    assert.equal(v.send('pulse'), 'active')
+    tr.stop()
+    assert.equal(v.send('End game'), undefined)
+    return true
+  })()
+  assert.equal(nextViewer, true)
+
+  // After stop(), signals are refused.
+  trial.stop()
+  assert.equal(trial.live(), false)
+  assert.equal(trial.submit(validSignal), null)
+})
