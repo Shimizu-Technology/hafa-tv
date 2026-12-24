@@ -489,7 +489,8 @@ Meanwhile the page says "Reconnecting…" and keeps the photos it already has. A
 photo hidden just before can therefore stay up to three minutes after the
 connection was lost, instead of eight seconds. After three minutes the page
 drops its photos and asks for Home.
- A changed TV certificate or rejected credential stops control and
+
+A changed TV certificate or rejected credential stops control and
 logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file
 aside securely and pair again. Record Home and the apps again if their binding
 changed. Never override the pin. The mini's exclusive process lock releases
