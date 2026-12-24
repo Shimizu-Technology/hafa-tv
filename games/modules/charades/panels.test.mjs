@@ -605,3 +605,92 @@ test('review #3: Little actor and 5/8-player pick fit with zero clipping at ever
     }
   }
 })
+
+test('TV results: no note or name is cut with 2, 5, and 8 players (12-letter names) at 1280x720 and 1920x1080', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) {
+    t.skip('no Chrome here')
+    return
+  }
+
+  const NAMES_12 = [
+    'AlexandriaXX',
+    'Bartholomew1',
+    'Christopher2',
+    'Evangelina34',
+    'Maximilian56',
+    'Gwendolyn789',
+    'Sebastian012',
+    'Josephine345',
+  ]
+
+  for (const count of [2, 5, 8]) {
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(count * 31), restartDelayMs: null })
+    try {
+      const bots = []
+      for (let i = 0; i < count; i++) bots.push(server.addBotPlayer({ name: NAMES_12[i] }))
+      startCharades(server)
+
+      // Score varied points so Results renders Star player, Best actor, Best guesser, and N guessed / N acted.
+      const actTurn = (actorIdx, picks) => {
+        fastForward(server, 5_000)
+        for (const guesserIdx of picks) {
+          const stage1 = server.getRoom().getState().stageNumber
+          assert.ok(server.botDispatch(bots[actorIdx], { type: 'act', stage: stage1, action: 'got-it', fields: {} }).ok)
+          if (count > 2) {
+            const stage2 = server.getRoom().getState().stageNumber
+            const guesser = guesserIdx === 'everyone' ? 'everyone' : bots[guesserIdx].playerId
+            assert.ok(server.botDispatch(bots[actorIdx], { type: 'act', stage: stage2, action: 'pick', fields: { guesser } }).ok)
+          } else {
+            fastForward(server, 3_100)
+          }
+        }
+        const st = server.getRoom().getState()
+        if (st.status === 'playing') {
+          assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: st.stageNumber }).ok)
+        }
+      }
+
+      if (count === 2) {
+        actTurn(0, [1, 1])
+        actTurn(1, [0])
+      } else {
+        // p1 acts 3 (p2 guesses 2, p3 guesses 1), p2 acts 2 (p1 guesses 1, everyone guesses 1), p3 acts 1 (p4 guesses 1)
+        actTurn(0, [1, 1, 2])
+        actTurn(1, [0, 'everyone'])
+        actTurn(2, [3])
+      }
+      while (server.getRoom().getState().status === 'playing') {
+        assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
+      }
+      assert.equal(server.getRoom().getState().status, 'results')
+
+      for (const [w, h] of [[1280, 720], [1920, 1080]]) {
+        const tv = await browser.page({ width: w, height: h, url: `${server.screenUrl}/` })
+        await tv.until(says('guessed together!'))
+        const audit = await tv.run(`(() => {
+          const rows = [...document.querySelectorAll('.standing-row')];
+          const cut = [];
+          for (const el of document.querySelectorAll('.standing-name, .standing-note, .standing-score')) {
+            if (el.scrollWidth > el.clientWidth + 1) {
+              cut.push({ cls: el.className, text: el.textContent, scroll: el.scrollWidth, client: el.clientWidth });
+            }
+          }
+          const notes = [...document.querySelectorAll('.standing-note')].map(el => el.textContent);
+          return {
+            rows: rows.length,
+            hOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+            cut,
+            notes,
+          };
+        })()`)
+        assert.equal(audit.rows, count, `${count}p ${w}x${h}: expected ${count} standing rows`)
+        assert.equal(audit.hOverflow, false, `${count}p ${w}x${h}: horizontal overflow on TV results`)
+        assert.deepEqual(audit.cut, [], `${count}p ${w}x${h}: cut text on TV results: ${JSON.stringify(audit.cut)}`)
+        assert.ok(audit.notes.length >= 2, `${count}p ${w}x${h}: expected standing notes to render`)
+      }
+    } finally {
+      await server.close()
+    }
+  }
+})

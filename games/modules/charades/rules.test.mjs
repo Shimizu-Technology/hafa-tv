@@ -534,9 +534,9 @@ test('end screen shows family total first, best actor and best guesser, and shar
   assert.deepEqual(
     tv.standings.map(s => [s.id, s.place, s.score, s.note]),
     [
-      ['p2', 1, 4, 'Best actor (2) & guesser (2)'],
-      ['p1', 2, 2, 'Best actor (2)'],
-      ['p3', 2, 2, 'Best guesser (2)'],
+      ['p2', 1, 4, 'Star player'],
+      ['p1', 2, 2, 'Best actor'],
+      ['p3', 2, 2, 'Best guesser'],
     ],
   )
   for (const s of tv.standings) {
@@ -832,7 +832,7 @@ test('early end (too-few-players) reports the game so far for remaining seats on
   assert.equal(leftTv.standings[0].id, 'p2')
   assert.equal(leftTv.standings[0].place, 1)
   assert.equal(leftTv.standings[0].score, 2)
-  assert.equal(leftTv.standings[0].note, 'Best guesser (2)')
+  assert.equal(leftTv.standings[0].note, 'Best guesser')
 
   // 2) 30 s away after scoring: both seats remain, both get places & notes.
   const away = setup({ players: 2, options: { turns: 'once' } })
@@ -851,8 +851,8 @@ test('early end (too-few-players) reports the game so far for remaining seats on
   assert.deepEqual(
     awayTv.standings.map(s => [s.id, s.place, s.score, s.note]),
     [
-      ['p1', 1, 1, 'Best actor (1)'],
-      ['p2', 1, 1, 'Best guesser (1)'],
+      ['p1', 1, 1, 'Best actor'],
+      ['p2', 1, 1, 'Best guesser'],
     ],
   )
 

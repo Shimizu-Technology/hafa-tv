@@ -966,10 +966,11 @@ export function finished(state, { seats, early = false } = {}) {
     const bestActor = maxActed > 0 && acted === maxActed
     const bestGuesser = maxGuessed > 0 && guessed === maxGuessed
     let note = null
-    if (bestActor && bestGuesser) note = `Best actor (${acted}) & guesser (${guessed})`
-    else if (bestActor) note = `Best actor (${acted})`
-    else if (bestGuesser) note = `Best guesser (${guessed})`
-    else if (acted > 0 || guessed > 0) note = `${acted} acted, ${guessed} guessed`
+    if (bestActor && bestGuesser) note = 'Star player'
+    else if (bestActor) note = 'Best actor'
+    else if (bestGuesser) note = 'Best guesser'
+    else if (guessed > 0 && guessed >= acted) note = `${guessed} guessed`
+    else if (acted > 0) note = `${acted} acted`
     standings.push(note === null ? { id, place } : { id, place, note })
   }
 
