@@ -6,7 +6,7 @@
 
 const HOLD_MS = 350 // shorter than this is a tap, and nobody has read anything
 const PEEK_MS = 4_000 // for a screen reader or a switch, which press without holding
-const NAME_SIZES = [17, 15, 13, 12, 11]
+const NAME_SIZES = [17, 15, 13, 12, 11, 10]
 
 let root, ctx, view, drawnStage, parts, pictures, loading, card
 
