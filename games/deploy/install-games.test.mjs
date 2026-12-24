@@ -589,7 +589,8 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     for (const id of readdirSync(join(mac.source, 'games/modules'))) {
       if (!id.includes('.')) rmSync(join(mac.source, 'games/modules', id), { recursive: true })
     }
-    for (const name of ['riddles', 'boat-part.mjs']) rmSync(join(mac.source, 'games', name), { recursive: true })
+    // What only a game reads goes with the games.
+    for (const name of ['words', 'riddles', 'boat-part.mjs']) rmSync(join(mac.source, 'games', name), { recursive: true, force: true })
     mac.edit('games/modules.mjs', text => text + "export const LOOK = readFileSync(join(MODULE_DIR, 'look', 'tokens.css'))\n")
     await does(mac, 'code', 'start', 'verify')
     assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/modules')), [])
