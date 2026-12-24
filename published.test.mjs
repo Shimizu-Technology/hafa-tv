@@ -2697,7 +2697,9 @@ test('a missing, damaged, unsafe, stalled or unwritable order file never stops p
     wrongIds: path => writeFileSync(path, JSON.stringify({ v: 1, shown: ['../x'], resting: [] }), { mode: 0o600 }),
     huge: path => writeFileSync(path, ' '.repeat(300 * 1024) + good, { mode: 0o600 }),
     readable: path => { writeFileSync(path, good); chmodSync(path, 0o644) },
-    symlink: path => { writeFileSync(path + '.real', good, { mode: 0o600 }); symlinkSync(path + '.real', path) }
+    symlink: path => { writeFileSync(path + '.real', good, { mode: 0o600 }); symlinkSync(path + '.real', path) },
+    hardLink: path => { writeFileSync(path + '.real', good, { mode: 0o600 }); linkSync(path + '.real', path) },
+    otherVersion: path => writeFileSync(path, good.replace('"v":1', '"v":2'), { mode: 0o600 })
   }
   for (const [name, prepare] of Object.entries(cases)) {
     const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
@@ -2853,4 +2855,51 @@ test('overlapping, failed and stuck saves never damage the order file or hold up
   const began = performance.now()
   await stuck.flush()
   assert.ok(performance.now() - began >= 990)
+})
+
+test('the order file is used only when the account owns it and its real directory', async t => {
+  const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+  writeFileSync(path, JSON.stringify({ v: 1, shown: [ID1, ID2], resting: [] }), { mode: 0o600 })
+  // With the saved round only ID3 is left. Without it any of the three can come first.
+  const firsts = async options => {
+    const order = createPhotoOrder({ dir, random: () => 0, ...options })
+    await order.flush(30000)
+    return order.next([ID1, ID2, ID3])
+  }
+  assert.equal(await firsts(), ID3)
+
+  const foreign = kind => ({ ...fsPromises, async open(...args) {
+    const handle = await fsPromises.open(...args)
+    const stat = await handle.stat()
+    if (kind === (stat.isDirectory() ? 'directory' : 'file')) {
+      stat.uid++
+      handle.stat = async () => stat
+    }
+    return handle
+  } })
+  assert.equal(await firsts({ fs: foreign('directory') }), ID1)
+  assert.equal(await firsts({ fs: foreign('file') }), ID1)
+
+  const link = join(tempDir(t), 'state')
+  symlinkSync(dir, link)
+  assert.equal(await firsts({ dir: link }), ID1)
+})
+
+test('photos shown before a slow read of the order file count, as the most recent', async t => {
+  const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+  const ids = idsOf(4)
+  writeFileSync(path, JSON.stringify({ v: 1, shown: ids.slice(0, 3), resting: [] }), { mode: 0o600 })
+  let answer
+  const order = createPhotoOrder({ dir, random: () => 0, fs: { ...fsPromises, async realpath(value) {
+    if (!answer) await new Promise(resolve => { answer = resolve })
+    return fsPromises.realpath(value)
+  } } })
+  assert.equal(order.next(ids), ids[0], 'photos do not wait')
+  order.shown(ids[0])
+  order.shown(ids[3])
+  answer()
+  await order.flush(30000)
+  assert.deepEqual(JSON.parse(readFileSync(path)).shown, [ids[1], ids[2], ids[0], ids[3]])
+  // The two shown last rest at the start of the next round.
+  assert.equal(order.next(ids), ids[1])
 })
