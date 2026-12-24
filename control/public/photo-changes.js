@@ -61,7 +61,7 @@ export function photoDownload(node, photo) {
 // `now()` gives the page's current photos and album choice, `applied` puts an answer on the page,
 // `say` shows a line at the bottom with an optional button.
 export function photoChanges({
-  node, button, box, api, changeNumber, untilBack, now, isCurrent, mayRemoveForGood, openModal, closeModal, setDialogBusy,
+  node, button, status, box, api, run, notify, problem, changeNumber, now, isCurrent, mayRemoveForGood, openModal, closeModal,
   confirmEmptyTv, applied, say, reload, onAccessLost, onBusy, changeOne, askDeleteOne, addOneToAlbum
 }) {
   let busy = false
@@ -74,17 +74,30 @@ export function photoChanges({
     return playingNow.length > 0 && playingNow.every(({ id }) => leaving.has(id))
   }
 
-  function problemText(error) {
-    if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + ' This may not have gone through. Try again.'
-    return {
-      'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
-      'slow-down': 'Wait a minute and try again.',
-      'converter-unavailable': 'Photos can’t be turned right now.',
-      'invalid-album-name': 'Enter a name with 1 to 40 characters.',
-      'album-name-taken': 'An album with that name already exists.',
-      'too-many-albums': 'You can have up to 50 albums. Remove one before creating another.',
-      'not-found': 'That’s no longer there.'
-    }[error.message] ?? 'That didn’t work. Try again.'
+  const problemText = error => error.reason ? error.reason + ' This may not have gone through. Try again.'
+    : problem[error.message] ?? problem['try-again']
+
+  // Tapping again after no answer came asks for the same change, so the answer still says what it
+  // changed, for Undo. Once a newer list is here, that shows what happened, and it's a new change.
+  let lost = null
+  async function change(path, data) {
+    const content = path + JSON.stringify(data)
+    const { list } = now()
+    if (lost?.content !== content || lost.list !== list) lost = { content, list, number: changeNumber() }
+    try {
+      const reply = await api(path, data, lost.number)
+      lost = null
+      return reply
+    } catch (error) {
+      if (error.status !== undefined) lost = null
+      throw error
+    }
+  }
+
+  // Without a question on the screen the problem is said at the bottom, also when the page has changed meanwhile.
+  function tellProblem(error) {
+    if (isCurrent()) say(problemText(error))
+    else if (error.reason) notify(problemText(error))
   }
 
   function setBusy(text) {
@@ -92,36 +105,33 @@ export function photoChanges({
     onBusy(text)
   }
 
+  // Runs a change from an open question. Closing it meanwhile is fine: the change goes on, and `run` still says a problem.
+  function runFrom(content, { control, label = control, busyLabel, cancel, others = [], error }, step) {
+    if (busy) return
+    const before = label.textContent
+    void run(control, error, async () => {
+      label.textContent = busyLabel
+      cancel.textContent = 'Close'
+      for (const other of others) other.disabled = true
+      try { await step(() => closeModal(content)) } catch (failure) {
+        if (failure.message !== 'access-denied') throw failure
+        closeModal(content) // The page has already said what changed.
+        if (isCurrent()) await onAccessLost()
+      } finally {
+        label.textContent = before
+        cancel.textContent = 'Cancel'
+        for (const other of others) other.disabled = other.dataset.full !== undefined
+      }
+    })
+  }
+
   // Every question looks the same: what happens, a way back, and the button that does it.
   function ask(opener, { title, lines, label, busyLabel, danger = true, act }) {
     const heading = node('h2', title)
     heading.id = 'dialog-title'
-    const error = node('p', '', 'inline-error')
-    error.role = 'status'
-    error.hidden = true
+    const error = status()
     const cancel = button('Cancel', () => closeModal(content))
-    const confirm = button(label, async () => {
-      if (busy) return
-      setDialogBusy(true, content)
-      cancel.disabled = confirm.disabled = true
-      confirm.textContent = busyLabel
-      error.hidden = true
-      try { await act(() => closeModal(content)) } catch (problem) {
-        if (!isCurrent()) return
-        if (problem.message === 'access-denied') {
-          closeModal(content) // The page has already said what changed.
-          return onAccessLost()
-        }
-        error.textContent = problemText(problem)
-        error.hidden = false
-        error.classList.toggle('inline-error', true)
-        if (problem.status === undefined) untilBack(error)
-      } finally {
-        setDialogBusy(false, content)
-        cancel.disabled = confirm.disabled = false
-        confirm.textContent = label
-      }
-    }, danger ? 'danger' : 'primary')
+    const confirm = button(label, () => runFrom(content, { control: confirm, busyLabel, cancel, error }, act), danger ? 'danger' : 'primary')
     const actions = node('div', '', 'actions')
     actions.append(cancel, confirm)
     const content = box(heading, ...lines.filter(Boolean).map(line => node('p', line)), error, actions)
@@ -200,7 +210,7 @@ export function photoChanges({
     setBusy(words.busy + ' ' + photosText(photos.length) + '…')
     let reply
     try {
-      reply = await api('/api/photos/many/' + action, {
+      reply = await change('/api/photos/many/' + action, {
         photos: photos.map(({ id, version }) => ({ id, version })), ...(allowEmpty && { allowEmpty: true })
       })
     } finally { setBusy(null) }
@@ -225,10 +235,10 @@ export function photoChanges({
   async function changeMany(action, photos, opener, options = {}) {
     if (busy || !photos.length) return
     try { await send(action, photos, opener, options) } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()
       if (error.message === 'nothing-to-show') return askEmptyTv(opener, close => send(action, photos, opener, { ...options, allowEmpty: true, close }))
-      say(problemText(error))
+      tellProblem(error)
     }
   }
 
@@ -276,7 +286,7 @@ export function photoChanges({
     setBusy((removing ? 'Removing ' : 'Adding ') + photosText(ids.length) + '…')
     let reply
     try {
-      reply = await api('/api/albums/' + album.id + '/photos', {
+      reply = await change('/api/albums/' + album.id + '/photos', {
         add: removing ? [] : ids, remove: removing ? ids : [], ...(allowEmpty && { allowEmpty, choiceVersion })
       })
     } finally { setBusy(null) }
@@ -299,9 +309,9 @@ export function photoChanges({
   async function tryAlbum(album, photos, removing, opener, options) {
     if (busy) return
     try { await albumStep(album, photos, removing, opener, options) } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()
-      say(problemText(error))
+      tellProblem(error)
     }
   }
 
@@ -318,47 +328,24 @@ export function photoChanges({
     if (busy || !photos.length) return
     const heading = node('h2', removing ? 'Remove ' + photosText(photos.length) + ' from…' : 'Add ' + photosText(photos.length) + ' to…')
     heading.id = 'dialog-title'
-    const error = node('p', '', 'inline-error')
-    error.role = 'status'
-    error.hidden = true
+    const error = status()
     const list = node('div', '', 'album-tick-list')
-    const cancel = button('Cancel', () => close())
-    const controls = [cancel]
-    const close = () => closeModal(content)
-    async function act(control, step) {
-      if (busy) return
-      const text = control.lastChild ? control.lastChild : control
-      const before = text.textContent
-      setDialogBusy(true, content)
-      for (const item of controls) item.disabled = true
-      text.textContent = removing ? 'Removing…' : 'Adding…'
-      error.hidden = true
-      try { await step() } catch (problem) {
-        if (!isCurrent()) return
-        if (problem.message === 'access-denied') {
-          closeModal(content) // The page has already said what changed.
-          return onAccessLost()
-        }
-        error.textContent = problemText(problem)
-        error.hidden = false
-        error.classList.toggle('inline-error', true)
-        if (problem.status === undefined) untilBack(error)
-      } finally {
-        setDialogBusy(false, content)
-        for (const item of controls) item.disabled = item.dataset.full !== undefined
-        text.textContent = before
-      }
-    }
+    const cancel = button('Cancel', () => closeModal(content))
+    const controls = []
+    const act = (control, label, step) => runFrom(content, {
+      control, label, busyLabel: removing ? 'Removing…' : 'Adding…', cancel, others: controls.filter(other => other !== control), error
+    }, step)
     for (const album of now().albums) {
       const inside = photos.filter(photo => photo.albums?.includes(album.id)).length
       if (removing && !inside) continue
-      const control = button('', () => void act(control, () => albumStep(album, photos, removing, opener, { close })), 'album-tick')
+      const meta = node('span', '', 'album-tick-meta')
+      const control = button('', () => act(control, meta, close => albumStep(album, photos, removing, opener, { close })), 'album-tick')
       control.dataset.control = 'pick-album:' + album.id
       const full = !removing && inside === photos.length
       if (full) control.dataset.full = ''
       control.disabled = full
-      control.append(node('span', album.name, 'album-tick-name'),
-        node('span', removing ? photosText(inside) : full ? 'Already there' : inside ? inside + ' already there' : '', 'album-tick-meta'))
+      meta.textContent = removing ? photosText(inside) : full ? 'Already there' : inside ? inside + ' already there' : ''
+      control.append(node('span', album.name, 'album-tick-name'), meta)
       controls.push(control)
       list.append(control)
     }
@@ -373,25 +360,31 @@ export function photoChanges({
       // Somebody who tries again after a lost answer gets the same album, not "already exists".
       let made = null
       let asked = null
-      const add = button('Create and add', () => void create())
+      const add = button('Create and add', () => create())
       const create = () => {
         if (!name.value.trim()) return name.focus()
-        return act(add, async () => {
-          if (made?.name !== name.value.trim()) {
-            if (asked?.name !== name.value) {
-              asked = { name: name.value, number: changeNumber(), before: new Set(now().albums.map(({ id }) => id)) }
-            }
-            const reply = await api('/api/albums/create', { name: name.value }, asked.number)
-            if (!isCurrent()) return
-            made = reply.albums.find(({ id }) => !asked.before.has(id))
+        act(add, add, async close => {
+          if (asked?.name !== name.value) {
+            made = null
+            asked = { name: name.value, number: changeNumber() }
           }
-          await albumStep(made, photos, false, opener, { close })
+          try {
+            if (!made) {
+              const reply = await api('/api/albums/create', { name: asked.name }, asked.number)
+              if (!isCurrent()) return
+              made = reply.albums.find(({ id }) => id === reply.created)
+            }
+            await albumStep(made, photos, false, opener, { close })
+          } catch (failure) {
+            if (failure.message === 'not-found') asked = null // Somebody removed it. The next try makes a new one.
+            throw failure
+          }
         })
       }
       name.addEventListener('keydown', event => {
         if (event.key !== 'Enter') return
         event.preventDefault()
-        void create()
+        create()
       })
       controls.push(add)
       const row = node('div', '', 'photo-new-album')
@@ -409,17 +402,19 @@ export function photoChanges({
     setBusy('')
     say('Turning the photo…')
     try {
-      const result = await api('/api/photos/' + photo.id + '/turn', { version: photo.version, to })
+      const result = await change('/api/photos/' + photo.id + '/turn', { version: photo.version, to })
       if (!isCurrent()) return
       applied([result], false)
       await reload()
       if (isCurrent()) say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
     } catch (error) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()
       if (error.current) applied([error.current], false)
-      say(error.status === 409 ? 'Someone else changed this photo just now. Try again.' : problemText(error))
-      if (error.status === 409) await reload()
+      if (error.status === 409) {
+        say('Someone else changed this photo just now. Try again.')
+        await reload()
+      } else tellProblem(error)
     } finally { setBusy(null) }
   }
 

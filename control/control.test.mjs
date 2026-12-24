@@ -3284,6 +3284,19 @@ test('adding a recently deleted photo again brings that photo back, and a hidden
   assert.deepEqual(published(f.configs).photos, [])
   const list = await listPhotos(f, f.owner)
   assert.deepEqual([list.shown.length, list.hidden.length, list.deleted.length], [0, 1, 0])
+
+  // Its files got lost meanwhile: the new ones take their place.
+  const shown = (await change(f, f.owner, still, 'restore')).data
+  assert.equal((await change(f, f.owner, shown, 'delete')).status, 200)
+  const files = join(f.configs.state, 'photos')
+  rmSync(join(files, photo.id + '.jpg'))
+  writeFileSync(join(files, photo.id + '.thumb.jpg'), 'damaged')
+  assert.equal((await send(f, f.owner, source)).data.photo.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+  for (const kind of ['full', 'thumb']) {
+    assert.equal((await f.http(`/api/photos/${photo.id}/${kind}`, { cookie: f.owner.browser })).status, 200, kind)
+  }
+  assert.equal((await listPhotos(f, f.owner)).shown[0].fileMissing, undefined)
 })
 
 test('the upload pool admits one upload per device and three total; conversion serializes concurrent repeats', async t => {

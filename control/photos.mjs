@@ -165,7 +165,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         event.run(actor, source, id, time)
       }
       for (const hash of new Set(digests)) remember.run(hash, id, Number(id === null), Number(!importing))
-      if (uploading && existing && deleted(existing)) return bringBack(id, state, actor)
+      if (uploading && existing && deleted(existing)) {
+        if (!validFiles(id)) { // The new ones are of the same photo.
+          atomicPhotoFile(assets, fullName(id), photo, privateFile)
+          atomicPhotoFile(assets, thumbName(id), thumbnail, privateFile)
+        }
+        return bringBack(id, state, actor)
+      }
 
       if (!existing && (importing || state === 'shown')) changed = true
       keep = !existing

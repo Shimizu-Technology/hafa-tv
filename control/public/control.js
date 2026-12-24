@@ -59,6 +59,11 @@ const problem = {
   'slow-down': 'Wait a minute and try again.',
   'access-denied': 'Access changed. Reload the page to continue.',
   'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
+  'converter-unavailable': 'Photos can’t be turned right now.',
+  'invalid-album-name': 'Enter a name with 1 to 40 characters.',
+  'album-name-taken': 'An album with that name already exists.',
+  'too-many-albums': 'You can have up to 50 albums. Remove one before creating another.',
+  'not-found': 'That’s no longer there.',
   // No answer came. Every page shows these two through error.reason.
   offline: 'This device isn’t connected. Check its Wi-Fi.',
   unreachable: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.',
@@ -1073,8 +1078,8 @@ function mountPhotoTools(view, tools) {
   tools.hidden = true
 
   view.many = photoChanges({
-    node, button, box, api, changeNumber, untilBack, openModal, closeModal, setDialogBusy, mayRemoveForGood,
-    now: () => ({ photos: allPhotos(view.data), albums: view.data?.albums, showing: showingAlbumsText(view.data) }),
+    node, button, status, box, api, run, notify, problem, changeNumber, openModal, closeModal, mayRemoveForGood,
+    now: () => ({ list: view.data, photos: allPhotos(view.data), albums: view.data?.albums, showing: showingAlbumsText(view.data) }),
     isCurrent: () => view === photosView && mayEditPhotos(),
     confirmEmptyTv: confirmEmptyTvAction,
     applied: (results, settle, albums) => applyPhotoChanges(view, results, settle, albums),
@@ -1534,7 +1539,10 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       view.changes.set(photo.id, result.version)
     }
   } catch (error) {
-    if (view !== photosView || !can(viewer, 'photos')) return
+    if (view !== photosView || !can(viewer, 'photos')) {
+      if (error.reason) notify(error.reason + ' This may not have gone through.')
+      return
+    }
     closeOrigin()
     if (error.message === 'access-denied') {
       await reloadPhotoAccess()

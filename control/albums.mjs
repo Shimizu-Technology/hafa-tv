@@ -174,8 +174,9 @@ export function albumStore(db, now, photos) {
     const { name, key } = requireAlbumName(rawName)
     if (selectByKey.get(key)) throw conflict('album-name-taken')
     if (countAlbums.get().count >= maxAlbums) throw conflict('too-many-albums')
-    insertAlbum.run(randomBytes(16).toString('hex'), name, key, now())
-    return list()
+    const id = randomBytes(16).toString('hex')
+    insertAlbum.run(id, name, key, now())
+    return { ...list(), created: id }
   }
 
   function rename(id, version, rawName) {

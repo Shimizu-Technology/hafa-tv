@@ -9820,18 +9820,28 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     return ['changed', answer()]
   }
   const numbers = []
+  const answered = new Map() // Like the server: the same number gets the same answer.
+  const line = { losesAnswers: false, losesLists: false }
   const screen = page('/', (path, data, number) => {
     if (data) numbers.push([path, number])
     if (path === '/api/session') return role
     if (path === '/api/review') return { immich: 'not-set-up', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: [] }
     if (path === '/api/photos') {
+      if (line.losesLists) throw new TypeError('offline')
       if (!can(role, 'photos')) return { shown: listOf('shown') }
       return Object.fromEntries([...['shown', 'hidden', 'waiting', 'skipped', 'deleted'].map(state => [state, listOf(state)]),
         ['albums', albumList()], ['choice', { mode, version: 4 }]])
     }
-    const answer = answers.shift()
-    const special = typeof answer === 'function' ? answer(path, data) : answer
-    if (special) return special
+    if (!answered.has(number)) {
+      const answer = answers.shift()
+      const reply = (typeof answer === 'function' ? answer(path, data) : answer) ?? changes(path, data)
+      if (reply.error) return reply
+      answered.set(number, reply)
+    }
+    if (line.losesAnswers) throw new TypeError('offline')
+    return answered.get(number)
+  }, new Map(), env)
+  function changes(path, data) {
     const many = /^\/api\/photos\/many\/(\w+)$/.exec(path)
     if (many) {
       const reply = { changed: [], already: [], failed: [] }
@@ -9840,7 +9850,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     }
     if (path === '/api/albums/create') {
       albums.push({ id: albums.length.toString(16).padStart(32, 'c'), name: data.name })
-      return { albums: albumList(), choice: { mode, version: 4 } }
+      return { albums: albumList(), choice: { mode, version: 4 }, created: albums.at(-1).id }
     }
     const album = /^\/api\/albums\/(\w+)\/photos$/.exec(path)?.[1]
     if (album) {
@@ -9861,10 +9871,10 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     }
     const [list, value] = move(action, { id, version: data.version })
     return list === 'changed' ? value : { status: 409, error: 'photo-changed', current: value }
-  }, new Map(), env)
+  }
   const settle = async () => { for (let i = 0; i < 8; i++) await setImmediate() }
   return {
-    screen, library, answers, settle,
+    screen, library, answers, line, settle,
     changes: () => screen.calls.filter(call => call.data),
     sentNumbers: path => numbers.filter(([sent]) => sent === path).map(([, number]) => number),
     async tap(control) { assert.ok(control, 'nothing to tap'); assert.ok(!control.disabled, 'disabled'); control.fire('click'); await settle() },
@@ -10087,27 +10097,81 @@ test('many photos go into an album, a new one too, and out again, each with Undo
   assert.equal(feedback(f.screen).firstChild.textContent, '1 photo removed from Beach.')
 })
 
-test('a new album whose answer got lost is not made twice, and the photos still go in', async () => {
-  const f = photoTools(several(2), { env: { repeats: true } })
+// The page asks four times before it says that no answer came.
+const giveUp = async f => {
+  for (const ms of [600, 2500, 7000]) await f.screen.pass(ms)
+  await f.settle()
+}
+
+test('a new album whose answer got lost is not made twice, and the photos go into it and no other', async () => {
+  const albums = []
+  const f = photoTools(several(2), { albums, env: { repeats: true } })
   await f.settle()
   const [a] = [...f.library.values()]
   await f.select(a)
   await f.tap(f.key('selected:add-to-album'))
   f.screen.dialog.querySelector('input').value = 'Summer'
-  for (let i = 0; i < 3; i++) f.answers.push(() => { throw new TypeError('offline') })
+  f.line.losesAnswers = true
+  albums.push({ id: 'b'.repeat(32), name: 'Aunt’s, made by somebody else just now' })
   await f.tap(f.ask('Create and add'))
-  await f.screen.pass(600)
-  await f.screen.pass(2500)
-  await f.settle()
-  assert.match(f.screen.dialog.textContent, /may not have gone through/)
+  await giveUp(f)
+  assert.match(f.screen.dialog.textContent, /may not have gone through|Hafa TV is back/)
   await f.screen.pass(3000)
-  assert.match(f.screen.dialog.textContent, /Hafa TV is back\. Try again\./)
+  assert.match(f.screen.dialog.textContent, /Hafa TV is back\. Check what’s shown here first, then try again\./)
+  f.line.losesAnswers = false
   await f.tap(f.ask('Create and add'))
   const numbers = f.sentNumbers('/api/albums/create')
-  assert.equal(numbers.length, 4)
+  assert.equal(numbers.length, 5)
   assert.equal(new Set(numbers).size, 1, 'the server knows it is the same album')
   assert.equal(feedback(f.screen).firstChild.textContent, '1 photo added to Summer.')
-  assert.equal(a.albums.length, 1)
+  assert.deepEqual(a.albums, [albums.find(({ name }) => name === 'Summer').id])
+})
+
+test('tapping again after a lost answer still offers Undo for what the first try changed', async () => {
+  const beach = { id: 'a'.repeat(32), name: 'Beach' }
+  for (const fresh of [false, true]) {
+    const f = photoTools(several(2), { albums: [beach], env: { repeats: true } })
+    await f.settle()
+    const [a, b] = [...f.library.values()]
+    await f.select(a, b)
+    await f.tap(f.key('selected:add-to-album'))
+    f.line.losesAnswers = f.line.losesLists = true
+    await f.tap(f.key('pick-album:' + beach.id))
+    await giveUp(f)
+    assert.deepEqual([a.albums, b.albums], [[beach.id], [beach.id]])
+    if (fresh) {
+      f.line.losesLists = false
+      await f.screen.pass(3000)
+      await f.settle()
+    }
+    f.line.losesAnswers = f.line.losesLists = false
+    await f.tap(f.key('pick-album:' + beach.id))
+    const numbers = f.sentNumbers('/api/albums/' + beach.id + '/photos')
+    assert.equal(new Set(numbers).size, fresh ? 2 : 1, 'a newer list makes it a new change')
+    if (fresh) assert.equal(feedback(f.screen).textContent, '2 were already there.')
+    else {
+      assert.equal(feedback(f.screen).firstChild.textContent, '2 photos added to Beach.')
+      assert.ok(f.screen.button('Undo', feedback(f.screen)))
+    }
+  }
+})
+
+test('a question can be closed while its change is on the way, and the page still says how it ended', async () => {
+  for (const works of [true, false]) {
+    const f = photoTools(several(3), { env: { repeats: true } })
+    await f.settle()
+    const [a] = [...f.library.values()]
+    await f.select(a)
+    await f.tap(f.key('selected:delete'))
+    f.line.losesAnswers = true
+    await f.tap(f.ask('Delete'))
+    await f.tap(f.ask('Close'))
+    assert.equal(f.screen.dialog.open, false)
+    if (works) f.line.losesAnswers = false
+    await giveUp(f)
+    if (works) assert.equal(feedback(f.screen).firstChild.textContent, '1 photo moved to Recently deleted.')
+    else assert.match(f.screen.notice.textContent, /This may not have gone through\./)
+  }
 })
 
 test('a member who may edit photos has all of it but Delete now and Empty, and an open page follows a change', async () => {
