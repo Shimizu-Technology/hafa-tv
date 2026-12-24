@@ -442,7 +442,7 @@ find_files() {
 }
 
 all_covered() { # Nothing the server may want later, in the middle of a game, is left behind.
-  local file name names all
+  local file name all
   all=$(cd "$RELEASE" && find games ! -type d -print)
   while IFS= read -r file; do
     [[ " ${FILES[*]} " == *" $file "* ]] || left_out "$file" ||
@@ -451,11 +451,11 @@ all_covered() { # Nothing the server may want later, in the middle of a game, is
   # A module that names something beside itself (MODULE_DIR) has to read it when it loads.
   for file in "${FILES[@]}"; do
     case "$file" in *.mjs) ;; *) continue ;; esac
-    names=$(sed -nE "s/.*MODULE_DIR, '([^']+)'.*/\1/p" "$RELEASE/$file")
-    for name in $names; do
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
       name=$(dirname "$file")/$name
       [[ " ${FILES[*]} ${FOLDERS[*]-} " == *" $name"[\ /]* ]] || die "$file names $name, but nothing there is read when the game server loads."
-    done
+    done <<< "$(sed -nE "s/.*MODULE_DIR, '([^']+)'.*/\1/p" "$RELEASE/$file")"
   done
 }
 

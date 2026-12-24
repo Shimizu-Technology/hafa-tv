@@ -624,6 +624,8 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     }
     await refused(() => mac.edit('games/modules.mjs', text => text + "export const icon = id => readFileSync(join(MODULE_DIR, 'look', id))\n"),
       /games\/modules\.mjs names games\/look, but nothing there is read/)
+    await refused(() => mac.edit('games/modules.mjs', text => text + "export const other = () => readFileSync(join(MODULE_DIR, 'two *'))\n"),
+      /games\/modules\.mjs names games\/two \*, but nothing there is read/)
     assert.equal(mac.playing(), 'one')
   })
 
