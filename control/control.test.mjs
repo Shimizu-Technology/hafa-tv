@@ -918,6 +918,21 @@ test('a TV command that may have been sent is never sent again by a repeat', asy
   assert.equal(sent, 2, 'another tap is another command')
 })
 
+test('a change without a result can be repeated', async t => {
+  const change = { method: 'POST', body: { kind: 'json', size: 100 }, handler: () => null }
+  const f = await standalone(t, {
+    routes: new Map([['/saved', syntheticRoute(change)], ['/sent', syntheticRoute({ ...change, act: async () => null })]])
+  })
+  const cookie = '__Host-hafa=' + token()
+  for (const path of ['/saved', '/sent']) {
+    const headers = { 'Hafa-Change': changeNumber() }
+    for (let i = 0; i < 2; i++) {
+      const reply = await f.http(path, { method: 'POST', cookie, body: {}, headers })
+      assert.deepEqual([reply.status, reply.data], [200, null], path)
+    }
+  }
+})
+
 test('an answer that was pushed out and given again gets its full time', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let time = Date.now()
@@ -1031,6 +1046,49 @@ test('a phone that left connections behind can still open new ones', async t => 
   assert.equal(f.sockets.size, 32)
   assert.equal((await f.http('/')).status, 200)
   assert.ok(f.sockets.size <= 32)
+})
+
+test('making room never cuts off a photo on its way or a request that has started', async t => {
+  const photo = Buffer.alloc(30_000_000, 1)
+  const f = await standalone(t, {
+    routes: new Map([
+      ['/photo', syntheticRoute({ method: 'GET', type: 'image/jpeg', visible: () => true, handler: () => photo })],
+      ['/empty', syntheticRoute({ method: 'GET', handler: () => null })]
+    ])
+  })
+  const cookie = '__Host-hafa=' + token()
+  const request = path => `GET ${path} HTTP/1.1\r\nHost: ${new URL(f.origin).host}\r\nCookie: ${cookie}\r\n\r\n`
+  const connect = async () => {
+    const socket = connectTLS({ host: '127.0.0.1', port: f.port, rejectUnauthorized: false })
+    socket.on('error', () => {})
+    t.after(() => socket.destroy())
+    await once(socket, 'secureConnect')
+    return socket
+  }
+  const slow = await connect()
+  slow.write(request('/photo'))
+  await once(slow, 'readable') // From here on this phone takes nothing more for a while.
+  const started = await connect()
+  started.write(request('/empty'))
+  await once(started, 'data')
+  const next = request('/empty')
+  started.write(next.slice(0, 20))
+  const agent = new Agent({ keepAlive: true, maxFreeSockets: 40 })
+  t.after(() => agent.destroy())
+  await Promise.all(Array.from({ length: 30 }, () => f.http('/empty', { cookie, agent })))
+  assert.equal(f.sockets.size, 32)
+
+  for (let i = 0; i < 3; i++) await connect()
+  const answer = once(started, 'data', { signal: AbortSignal.timeout(2000) })
+  started.write(next.slice(20))
+  assert.match(String((await answer)[0]), /^HTTP\/1\.1 200/)
+  let received = 0
+  slow.on('data', bytes => {
+    received += bytes.length
+    if (received > photo.length) slow.destroy()
+  })
+  await once(slow, 'close', { signal: AbortSignal.timeout(10_000) })
+  assert.ok(received > photo.length, `the whole photo arrives, not ${received} bytes`)
 })
 
 test('handshake, header and request deadlines and malformed requests release sockets', { timeout: 20_000 }, async t => {

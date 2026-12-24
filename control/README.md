@@ -48,7 +48,9 @@ If startup fails a file check, the CLI prints which check failed, such as `inval
 A phone can lose its connection without noticing. So the page gives every change
 its own number, in the `Hafa-Change` header, and sends the change again with the
 same number when no answer comes. The server does it once and remembers the
-answer for five minutes, for the same device, address and content.
+answer for up to five minutes, for the same device, address and content. The
+answer is gone sooner when too many are kept or the server restarts, and then the
+same number does the change again.
 
 A new change gets this by using `api(path, data)` in the page and `write(...)` in
 the server's route table. If a second tap must not make a second thing, keep the
