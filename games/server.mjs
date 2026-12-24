@@ -35,7 +35,7 @@ import {
   loadPartyAssets,
 } from './party.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
-import { createRoom } from './room.mjs'
+import { createRoom, defaultSettings, validateSettingChange } from './room.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
@@ -79,6 +79,7 @@ export function configFromEnv(env = process.env) {
     tlsUid: env.HAFA_GAMES_TLS_UID,
     tlsGid: env.HAFA_GAMES_TLS_GID,
     socketPath: env.HAFA_GAMES_SOCKET,
+    controlDir: env.HAFA_GAMES_CONTROL,
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
     partyHost: PARTY_BIND_HOST,
@@ -107,6 +108,7 @@ export async function startGames(config, {
   headerTimeout,
   bodyTimeout,
   socketIdle,
+  controlOptions,
 } = {}) {
   if (!config || typeof config !== 'object') {
     throw new StartupError('invalid-games-config')
@@ -115,6 +117,7 @@ export async function startGames(config, {
     throw new StartupError('HAFA_GAMES_SCREEN must be "party" or "tv"')
   }
   const isTv = config.screen === 'tv'
+  const hasControlDir = config.controlDir !== undefined && config.controlDir !== null
 
   const guestPort = config.guestPort ?? GUEST_DEFAULT_PORT
   const partyPort = config.partyPort ?? PARTY_DEFAULT_PORT
@@ -122,9 +125,17 @@ export async function startGames(config, {
   const screenPort = config.screenPort ?? TV_SCREEN_DEFAULT_PORT
 
   if (!isTv) {
+    if (hasControlDir) {
+      throw new StartupError('control-socket-in-party-mode')
+    }
     assertLoopbackBind(partyHost)
-  } else if (typeof config.socketPath !== 'string' || !isAbsolute(config.socketPath)) {
-    throw new StartupError('invalid-games-socket')
+  } else {
+    if (typeof config.socketPath !== 'string' || !isAbsolute(config.socketPath)) {
+      throw new StartupError('invalid-games-socket')
+    }
+    if (hasControlDir && (typeof config.controlDir !== 'string' || !isAbsolute(config.controlDir))) {
+      throw new StartupError('invalid-control-directory')
+    }
   }
 
   let origin = authority(config.name, guestPort, 'invalid-games-address')
@@ -150,6 +161,7 @@ export async function startGames(config, {
   }
 
   const tvScreenModule = isTv ? await import('./screen.mjs') : null
+  const controlLinkModule = isTv && hasControlDir ? await import('./control-link.mjs') : null
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art }))
   const resolvedPartyAssets = !isTv
@@ -166,11 +178,13 @@ export async function startGames(config, {
   let partyServer = null
   let screenServer = null
   let tvLink = null
+  let controlLink = null
   let watchTimer = null
   let restartTimer = null
   let closing = null
   let closed = false
 
+  let settings = defaultSettings(content.packsById)
   let lastCode = null
   function makeNewRoom(currentOrigin) {
     let room
@@ -180,6 +194,7 @@ export async function startGames(config, {
         random,
         packs: content.packs,
         avatars: content.avatars,
+        settings: { ...settings },
       })
       if (room.getState().code !== lastCode) break
     }
@@ -204,6 +219,9 @@ export async function startGames(config, {
     autoTimer,
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     sseHeaders: GAME_SECURITY_HEADERS,
+    onSettingsChanged: next => {
+      settings = { ...next }
+    },
     onRoomClosed: reason => {
       report('gamesRoomClosed')
       if (closed || closing) return
@@ -242,6 +260,7 @@ export async function startGames(config, {
         closeServer(guestServer, guestSockets),
         closeServer(partyServer, partySockets),
         closeServer(screenServer, screenSockets),
+        controlLink?.close(),
       ])
     })()
     return closing
@@ -296,6 +315,7 @@ export async function startGames(config, {
         getOrigin: () => screenOrigin,
         allowedPeer: peerGuard,
         assets: resolvedTvAssets,
+        packs: content.packs,
         sockets: screenSockets,
         createRoomForAttempt: () => makeNewRoom(origin),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
@@ -306,6 +326,31 @@ export async function startGames(config, {
         ...(bodyTimeout !== undefined ? { bodyTimeout } : {}),
         ...(socketIdle !== undefined ? { socketIdle } : {}),
       })
+
+      if (hasControlDir) {
+        controlLink = await controlLinkModule.startControlLink({
+          controlDir: config.controlDir,
+          hub,
+          packs: content.packs,
+          getSettings: () => ({ ...settings }),
+          setSetting: (key, value) => {
+            const check = validateSettingChange(content.packsById, key, value)
+            if (!check.ok) {
+              return { ok: false, status: 409, code: 'unknown-setting' }
+            }
+            if (hub.getRoom()) {
+              const result = hub.dispatch({ type: 'set-up', key, value })
+              if (result.ok || result.code !== 'room-closed') {
+                return result
+              }
+            }
+            settings = { ...settings, [key]: value }
+            return { ok: true, status: 200, reply: { settings: { ...settings } } }
+          },
+          report,
+          ...(controlOptions ?? {}),
+        })
+      }
 
       guestServer.listen({ host: initial.address, port: guestPort })
       screenServer.listen({ host: initial.address, port: screenPort })
@@ -347,6 +392,8 @@ export async function startGames(config, {
       screenOrigin: screenOrigin.origin,
       screenController: screenServer.controller,
       tvLink,
+      controlSocket: controlLink?.socketPath ?? null,
+      getSettings: () => ({ ...settings }),
     }
   } catch (error) {
     await close()

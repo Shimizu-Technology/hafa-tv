@@ -3,13 +3,14 @@
 // Stages & timing:
 // - Needs at least 2 connected players to start, and at least 2 connected at the start of every turn;
 //   otherwise goes to `results` with "Draw and Guess needs 2 players."
-// - Everyone connected at start draws once in joining order. Latecomers are appended while total turns < 8.
+// - Everyone connected at start draws once (max 8 turns) or twice (max 16 turns) in joining order.
+//   Latecomers are scheduled while total turns remain below the cap.
 // - Answers never repeat within a game.
 // - Stages per turn:
 //   1. `ready` (5 s): TV shows "Drawing next" + drawer avatar; drawer sees prompt; others see "Watch the TV".
-//   2. `draw-watch` (5 s): drawer can draw/clear; TV shows live drawing + 60 s bar; guesses are REFUSED.
-//   3. `draw-guess` (55 s, +750 ms server grace deadline): guessers receive 4 choices and can guess;
-//      drawer cannot guess; speed bonus clamped to 0..55 s; kids' pack fades wrong choices (repeats free).
+//   2. `draw-watch` (5 s): drawer can draw/clear; TV shows live drawing + turn bar; guesses are REFUSED.
+//   3. `draw-guess` (55 s normal / 90 s relaxed, +750 ms server grace deadline): guessers receive 4 choices and can guess;
+//      drawer cannot guess; speed bonus clamped to 0..displayDurationMs; kids' pack fades wrong choices (repeats free).
 //      Ends early once every non-away eligible guesser is finished AND at least 1 eligible guesser is connected.
 //   4. `reveal` (6 s): drawing stays visible on TV until next turn starts; points committed to scores;
 //      drawer gets 10 points if at least one guesser got it right (except on host-skipped or nothing-drawn).
@@ -21,9 +22,10 @@
 // - Three consecutive turns with no line drawn and no guess tapped go to `results` ('idle-rounds').
 //
 // Exports:
-// - DRAW_MIN_PLAYERS, DRAW_MAX_TURNS, DRAW_READY_MS, DRAW_WATCH_MS, DRAW_GUESS_MS,
-//   DRAW_TOTAL_MS, DRAW_NO_DRAW_SKIP_MS, DRAW_REVEAL_MS, DRAW_TOO_FEW_MESSAGE
-// - startDrawGame(pack, players, now, random)
+// - DRAW_MIN_PLAYERS, DRAW_MAX_TURNS, DRAW_TWICE_MAX_TURNS, DRAW_READY_MS, DRAW_WATCH_MS,
+//   DRAW_GUESS_MS, DRAW_GUESS_RELAXED_MS, DRAW_TOTAL_MS, DRAW_NO_DRAW_SKIP_MS, DRAW_REVEAL_MS,
+//   DRAW_TOO_FEW_MESSAGE
+// - startDrawGame(pack, players, now, random, options?)
 // - addLatecomerToDrawQueue(game, playerId)
 // - removePlayerFromDrawQueue(game, playerId)
 // - advanceDrawToWatch(game, stageNumber, now)
@@ -61,9 +63,11 @@ import {
 
 export const DRAW_MIN_PLAYERS = 2
 export const DRAW_MAX_TURNS = 8
+export const DRAW_TWICE_MAX_TURNS = 16
 export const DRAW_READY_MS = 5_000
 export const DRAW_WATCH_MS = 5_000
 export const DRAW_GUESS_MS = 55_000
+export const DRAW_GUESS_RELAXED_MS = 90_000
 export const DRAW_TOTAL_MS = DRAW_WATCH_MS + DRAW_GUESS_MS
 export const DRAW_NO_DRAW_SKIP_MS = 20_000
 export const DRAW_REVEAL_MS = 6_000
@@ -83,7 +87,7 @@ function pickNextDrawer(turnQueue, players) {
   return { drawerId: null, remainingQueue: [] }
 }
 
-function makeTurnState(pack, answerKey, drawerId, players, now, random) {
+function makeTurnState(pack, answerKey, drawerId, players, now, random, guessDurationMs = DRAW_GUESS_MS) {
   const { choices, answerIndex } = pickQuestionChoices(pack, answerKey, random)
   const answerEntry = pack.byKey.get(answerKey)
   const eligibleGuesserIds = players.filter(p => p.id !== drawerId).map(p => p.id)
@@ -116,18 +120,22 @@ function makeTurnState(pack, answerKey, drawerId, players, now, random) {
     startedAt: now,
     drawStartedAt: null,
     noDrawAt: null,
-    displayDurationMs: DRAW_GUESS_MS,
+    displayDurationMs: guessDurationMs,
     displayEndsAt: null,
     deadlineAt: null,
     endsAt: now + DRAW_READY_MS,
   }
 }
 
-export function startDrawGame(pack, players, now, random) {
+export function startDrawGame(pack, players, now, random, options = {}) {
+  const roundsPerPlayer = options?.drawLength === 'twice' ? 2 : 1
+  const maxTurns = roundsPerPlayer === 2 ? DRAW_TWICE_MAX_TURNS : DRAW_MAX_TURNS
+  const guessDurationMs = options?.time === 'relaxed' ? DRAW_GUESS_RELAXED_MS : DRAW_GUESS_MS
   const connectedSorted = players
     .filter(p => p.connected)
     .sort((a, b) => a.joinedOrder - b.joinedOrder)
-  const initialQueue = connectedSorted.map(p => p.id).slice(0, DRAW_MAX_TURNS)
+  const baseOrder = connectedSorted.map(p => p.id)
+  const initialQueue = (roundsPerPlayer === 2 ? [...baseOrder, ...baseOrder] : baseOrder).slice(0, maxTurns)
   const promptPool = shuffle(pack.entries, random).map(e => e.key)
 
   const { drawerId, remainingQueue } = pickNextDrawer(initialQueue, players)
@@ -135,13 +143,16 @@ export function startDrawGame(pack, players, now, random) {
     return null
   }
   const [answerKey, ...remainingPrompts] = promptPool
-  const turn = makeTurnState(pack, answerKey, drawerId, players, now, random)
+  const turn = makeTurnState(pack, answerKey, drawerId, players, now, random, guessDurationMs)
 
   return {
     kind: 'draw',
     packId: pack.id,
     packKind: pack.kind,
     stage: 'ready',
+    roundsPerPlayer,
+    maxTurns,
+    guessDurationMs,
     turnNumber: 1,
     turnsCompleted: 0,
     turnQueue: remainingQueue,
@@ -154,13 +165,51 @@ export function startDrawGame(pack, players, now, random) {
 
 export function addLatecomerToDrawQueue(game, playerId) {
   if (!game || game.kind !== 'draw') return game
+  const roundsPerPlayer = game.roundsPerPlayer ?? 1
+  const maxTurns = game.maxTurns ?? DRAW_MAX_TURNS
   const totalPlanned = drawTotalTurns(game)
-  if (totalPlanned >= DRAW_MAX_TURNS) return game
-  if (game.drawnPlayerIds.includes(playerId) || game.turnQueue.includes(playerId)) return game
-  if (game.turn && game.turn.drawerId === playerId) return game
+  if (totalPlanned >= maxTurns) return game
+
+  let existingCount = 0
+  for (const id of game.drawnPlayerIds) {
+    if (id === playerId) existingCount++
+  }
+  for (const id of game.turnQueue) {
+    if (id === playerId) existingCount++
+  }
+  if (existingCount >= roundsPerPlayer) return game
+
+  const toAdd = Math.min(roundsPerPlayer - existingCount, maxTurns - totalPlanned)
+  if (toAdd <= 0) return game
+
+  if (toAdd === 1) {
+    return {
+      ...game,
+      turnQueue: [...game.turnQueue, playerId],
+    }
+  }
+
+  // Two turns to add: place the first at the end of the first round (before any
+  // player repeats) and the second at the end of the queue.
+  const seen = new Set(game.drawnPlayerIds)
+  let roundBreak = -1
+  for (let i = 0; i < game.turnQueue.length; i++) {
+    if (seen.has(game.turnQueue[i])) {
+      roundBreak = i
+      break
+    }
+    seen.add(game.turnQueue[i])
+  }
+  const nextQueue = [...game.turnQueue]
+  if (roundBreak !== -1) {
+    nextQueue.splice(roundBreak, 0, playerId)
+  } else {
+    nextQueue.push(playerId)
+  }
+  nextQueue.push(playerId)
   return {
     ...game,
-    turnQueue: [...game.turnQueue, playerId],
+    turnQueue: nextQueue,
   }
 }
 
@@ -190,7 +239,7 @@ export function advanceDrawToWatch(game, stageNumber, now) {
 }
 
 export function advanceDrawToGuess(game, now) {
-  const displayEndsAt = now + DRAW_GUESS_MS
+  const displayEndsAt = now + game.turn.displayDurationMs
   const deadlineAt = displayEndsAt + ANSWER_GRACE_MS
   return {
     ...game,
@@ -494,7 +543,15 @@ export function finishDrawReveal(game, pack, players, now, random) {
 
   const [answerKey, ...remainingPrompts] = game.remainingPrompts
   // Drops the previous turn's drawing as the next turn starts.
-  const nextTurn = makeTurnState(pack, answerKey, drawerId, players, now, random)
+  const nextTurn = makeTurnState(
+    pack,
+    answerKey,
+    drawerId,
+    players,
+    now,
+    random,
+    game.guessDurationMs ?? DRAW_GUESS_MS,
+  )
 
   return {
     done: false,
@@ -550,25 +607,27 @@ export function projectDrawForTv(game, pack, players, now) {
   }
 
   if (game.stage === 'draw-watch') {
-    const drawEndsAt = turn.drawStartedAt + DRAW_TOTAL_MS
+    const drawTotalMs = DRAW_WATCH_MS + turn.displayDurationMs
+    const drawEndsAt = turn.drawStartedAt + drawTotalMs
     return {
       ...base,
       timeLeftMs: Math.max(0, turn.endsAt - now),
       durationMs: DRAW_WATCH_MS,
       drawTimeLeftMs: Math.max(0, drawEndsAt - now),
-      drawDurationMs: DRAW_TOTAL_MS,
+      drawDurationMs: drawTotalMs,
       drawing: drawingSnapshot(turn.drawing),
     }
   }
 
   if (game.stage === 'draw-guess') {
-    const drawEndsAt = turn.drawStartedAt + DRAW_TOTAL_MS
+    const drawTotalMs = DRAW_WATCH_MS + turn.displayDurationMs
+    const drawEndsAt = turn.drawStartedAt + drawTotalMs
     return {
       ...base,
       timeLeftMs: Math.max(0, turn.displayEndsAt - now),
-      durationMs: DRAW_GUESS_MS,
+      durationMs: turn.displayDurationMs,
       drawTimeLeftMs: Math.max(0, drawEndsAt - now),
-      drawDurationMs: DRAW_TOTAL_MS,
+      drawDurationMs: drawTotalMs,
       drawing: drawingSnapshot(turn.drawing),
       playerProgress: players
         .filter(p => p.id !== turn.drawerId)
@@ -634,7 +693,8 @@ export function projectDrawForPhone(game, pack, player, players, hostId, now) {
     }
 
     if (game.stage === 'draw-watch' || game.stage === 'draw-guess') {
-      const drawEndsAt = turn.drawStartedAt + DRAW_TOTAL_MS
+      const drawTotalMs = DRAW_WATCH_MS + turn.displayDurationMs
+      const drawEndsAt = turn.drawStartedAt + drawTotalMs
       const timeLeftMs = game.stage === 'draw-watch'
         ? Math.max(0, turn.endsAt - now)
         : Math.max(0, turn.displayEndsAt - now)
@@ -642,9 +702,9 @@ export function projectDrawForPhone(game, pack, player, players, hostId, now) {
         ...base,
         role: 'drawer',
         timeLeftMs,
-        durationMs: game.stage === 'draw-watch' ? DRAW_WATCH_MS : DRAW_GUESS_MS,
+        durationMs: game.stage === 'draw-watch' ? DRAW_WATCH_MS : turn.displayDurationMs,
         drawTimeLeftMs: Math.max(0, drawEndsAt - now),
-        drawDurationMs: DRAW_TOTAL_MS,
+        drawDurationMs: drawTotalMs,
         prompt,
         canvas: drawerCanvasStatus(turn.drawing),
       }
@@ -678,7 +738,7 @@ export function projectDrawForPhone(game, pack, player, players, hostId, now) {
       : game.stage === 'draw-watch'
         ? DRAW_WATCH_MS
         : game.stage === 'draw-guess'
-          ? DRAW_GUESS_MS
+          ? turn.displayDurationMs
           : DRAW_REVEAL_MS
 
     if (game.stage === 'reveal') {
@@ -737,7 +797,7 @@ export function projectDrawForPhone(game, pack, player, players, hostId, now) {
       role: resp.finished ? 'finished' : 'guesser',
       drawer: drawerSummary,
       timeLeftMs: Math.max(0, turn.displayEndsAt - now),
-      durationMs: DRAW_GUESS_MS,
+      durationMs: turn.displayDurationMs,
       choices: formatChoicesForPhone(turn.choices, pack.kind),
       finished: resp.finished,
       fadedChoices: [...resp.fadedChoices],

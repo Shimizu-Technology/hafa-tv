@@ -332,3 +332,58 @@ test('reconnecting joined phone renews its cookie on /api/stream and /api/sessio
   assert.ok(String(sess2.headers['set-cookie'] || '').startsWith(`${sess.cookie};`))
   assert.match(String(sess2.headers['set-cookie'] || ''), /Max-Age=14400/)
 })
+
+test('phone sending any operator command or set-up key is refused (400) and changes nothing', async () => {
+  const f = makeFixture()
+  const code = f.room.getState().code
+
+  const sess = await f.call('/api/session', { method: 'POST' })
+  assert.equal(sess.status, 200)
+  assert.equal((await f.call('/api/join', { method: 'POST', cookie: sess.cookie, body: { code, avatar: 'avatar-01' } })).status, 200)
+  const streamRes = await f.call('/api/stream', { cookie: sess.cookie })
+  assert.equal(streamRes.status, 200)
+  const conn = JSON.parse(streamRes.text.split('event: connection\ndata: ')[1].split('\n')[0]).connection
+  const initialSettings = { ...f.room.getState().settings }
+  const initialStage = f.room.getState().stageNumber
+
+  // Every operator command is refused with 400 on /api/do.
+  const operatorPayloads = [
+    { connection: conn, type: 'set-up', key: 'game', value: 'draw' },
+    { connection: conn, type: 'set-up', key: 'matchLength', value: 'short' },
+    { connection: conn, type: 'set-up', key: 'drawLength', value: 'twice' },
+    { connection: conn, type: 'set-up', key: 'time', value: 'relaxed' },
+    { connection: conn, type: 'set-up', key: 'pack', value: 'kids' },
+    { connection: conn, type: 'operator-start', stage: initialStage },
+    { connection: conn, type: 'operator-skip', stage: initialStage },
+    { connection: conn, type: 'operator-remove', targetPlayerId: 'p1', stage: initialStage },
+  ]
+  for (const body of operatorPayloads) {
+    const res = await f.call('/api/do', { method: 'POST', cookie: sess.cookie, body })
+    assert.equal(res.status, 400, `Expected 400 for ${body.type}`)
+    assert.equal(res.data.error, 'invalid-command')
+  }
+
+  // Smuggling any set-up key on valid commands is refused with 400.
+  for (const smuggled of [
+    { connection: conn, type: 'set-name', name: 'A', game: 'draw' },
+    { connection: conn, type: 'set-name', name: 'A', pack: 'kids' },
+    { connection: conn, type: 'set-name', name: 'A', matchLength: 'short' },
+    { connection: conn, type: 'set-name', name: 'A', drawLength: 'twice' },
+    { connection: conn, type: 'set-name', name: 'A', time: 'relaxed' },
+    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, matchLength: 'short' },
+    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, drawLength: 'twice' },
+    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, time: 'relaxed' },
+    { connection: conn, type: 'start-game', game: 'match', packId: 'kids', stage: initialStage, pack: 'kids' },
+  ]) {
+    f.advance(250)
+    const res = await f.call('/api/do', { method: 'POST', cookie: sess.cookie, body: smuggled })
+    assert.equal(res.status, 400)
+    assert.equal(res.data.error, 'unexpected-field')
+  }
+
+  // Nothing changed in room state or settings.
+  assert.deepEqual(f.room.getState().settings, initialSettings)
+  assert.equal(f.room.getState().stageNumber, initialStage)
+  assert.equal(f.room.getState().status, 'lobby')
+  assert.equal(f.room.getState().players.length, 1)
+})

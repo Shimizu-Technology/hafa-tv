@@ -1,13 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import { loadContent } from './content.mjs'
 import { createRoom, AWAY_MS } from './room.mjs'
 import {
   DRAW_GUESS_MS,
+  DRAW_GUESS_RELAXED_MS,
   DRAW_NO_DRAW_SKIP_MS,
   DRAW_READY_MS,
   DRAW_REVEAL_MS,
   DRAW_TOO_FEW_MESSAGE,
+  DRAW_TWICE_MAX_TURNS,
   DRAW_WATCH_MS,
 } from './draw.mjs'
 import { ANSWER_GRACE_MS } from './scoring.mjs'
@@ -508,5 +511,190 @@ test('Draw and Guess: kids pack tries + free faded repeats, 3 consecutive idle t
     assert.equal(room.getState().game.turn.skipReason, 'drawer-removed')
     assert.equal(room.view({ role: 'tv' }, now + 200).drawing.pointCount, 0)
     assert.equal(room.dispatch({ type: 'join', code, tokenHash: 'tok-2', avatar: 'avatar-02' }, now + 300).code, 'player-removed')
+  }
+})
+
+function playOutDrawGame(room, startNow, onTurnStart = null) {
+  let now = startNow
+  const drawers = []
+  const prompts = new Set()
+  let guard = 0
+  while (room.getState().status === 'playing' && guard++ < 120) {
+    const st = room.getState()
+    if (st.game.stage === 'ready') {
+      const drawerId = st.game.turn.drawerId
+      const promptKey = st.game.turn.promptKey
+      assert.equal(prompts.has(promptKey), false, `Repeated draw prompt ${promptKey}`)
+      prompts.add(promptKey)
+      drawers.push(drawerId)
+      if (onTurnStart) {
+        now = onTurnStart({ room, turnNumber: st.game.turnNumber, drawerId, now }) ?? now
+      }
+      if (room.getState().status !== 'playing') break
+      if (room.getState().game.stage === 'ready') {
+        now += DRAW_READY_MS
+        room.tick(now)
+      }
+      continue
+    }
+    if (st.game.stage === 'draw-watch') {
+      const drawer = st.players.find(p => p.id === st.game.turn.drawerId)
+      if (drawer) {
+        now += 100
+        room.dispatch({
+          type: 'draw-batch',
+          tokenHash: drawer.tokenHash,
+          stage: st.stageNumber,
+          seq: 1,
+          ops: [{ op: 'start', color: 0, points: [[10, 10], [20, 10]] }],
+        }, now)
+      }
+      now += DRAW_WATCH_MS
+      room.tick(now)
+      continue
+    }
+    if (st.game.stage === 'draw-guess') {
+      const ans = st.game.turn.answerIndex
+      for (const p of st.players) {
+        if (p.id === st.game.turn.drawerId) continue
+        if (!Object.hasOwn(st.game.turn.responses, p.id)) continue
+        now += 50
+        room.dispatch({ type: 'answer', tokenHash: p.tokenHash, stage: st.stageNumber, choice: ans }, now)
+        if (room.getState().game?.stage !== 'draw-guess') break
+      }
+      if (room.getState().status === 'playing' && room.getState().game.stage === 'draw-guess') {
+        now = room.getState().game.turn.deadlineAt
+        room.tick(now)
+      }
+      continue
+    }
+    if (st.game.stage === 'reveal') {
+      now += DRAW_REVEAL_MS
+      room.tick(now)
+    }
+  }
+  assert.equal(room.getState().status, 'results')
+  return { drawers, prompts, now }
+}
+
+test('Draw and Guess twice: 2, 7, and 8 players, leaver, and latecomer never exceed 16 turns; relaxed time is 90 s', () => {
+  const realContent = loadContent()
+
+  // 1. 2, 7, and 8 players each draw twice (4, 14, 16 turns).
+  for (const count of [2, 7, 8]) {
+    const room = createRoom({
+      now: 0,
+      random: mulberry32(count * 13),
+      packs: realContent.packs,
+      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'normal' },
+    })
+    const code = room.getState().code
+    for (let i = 1; i <= count; i++) {
+      room.dispatch({ type: 'join', code, tokenHash: `tok-${i}`, avatar: `avatar-${String(i).padStart(2, '0')}` }, i)
+    }
+    const started = room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 100)
+    assert.equal(started.ok, true)
+    const { drawers } = playOutDrawGame(room, 100)
+    assert.equal(drawers.length, count * 2)
+    assert.ok(drawers.length <= DRAW_TWICE_MAX_TURNS)
+    for (let i = 1; i <= count; i++) {
+      const id = `p${i}`
+      assert.equal(drawers.filter(d => d === id).length, 2, `${count} players: ${id} should draw twice`)
+    }
+  }
+
+  // 2. 7 players + latecomer (8th) -> 16 turns (never over 16), latecomer draws twice.
+  {
+    const room = createRoom({
+      now: 0,
+      random: mulberry32(77),
+      packs: realContent.packs,
+      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'normal' },
+    })
+    const code = room.getState().code
+    for (let i = 1; i <= 7; i++) {
+      room.dispatch({ type: 'join', code, tokenHash: `tok-${i}`, avatar: `avatar-${String(i).padStart(2, '0')}` }, i)
+    }
+    assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 100).ok, true)
+    let joinedLate = false
+    const { drawers } = playOutDrawGame(room, 100, ({ room: r, turnNumber, now }) => {
+      if (turnNumber === 2 && !joinedLate) {
+        joinedLate = true
+        assert.equal(r.dispatch({ type: 'join', code, tokenHash: 'tok-late', avatar: 'avatar-08' }, now + 10).ok, true)
+        return now + 10
+      }
+      return now
+    })
+    assert.equal(drawers.length, 16)
+    assert.equal(drawers.filter(d => d === 'p8').length, 2)
+  }
+
+  // 3. 8 players: one leaves after drawing once, a latecomer takes their seat -> never over 16 turns!
+  {
+    const room = createRoom({
+      now: 0,
+      random: mulberry32(88),
+      packs: realContent.packs,
+      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'normal' },
+    })
+    const code = room.getState().code
+    for (let i = 1; i <= 8; i++) {
+      room.dispatch({ type: 'join', code, tokenHash: `tok-${i}`, avatar: `avatar-${String(i).padStart(2, '0')}` }, i)
+    }
+    assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 100).ok, true)
+    let swapped = false
+    const { drawers } = playOutDrawGame(room, 100, ({ room: r, turnNumber, now }) => {
+      if (turnNumber === 2 && !swapped) {
+        swapped = true
+        // p1 already drew turn 1 and leaves -> loses round 2 turn (total drops 16 -> 15).
+        assert.equal(r.dispatch({ type: 'leave', tokenHash: 'tok-1' }, now + 10).ok, true)
+        // Latecomer p9 joins -> capped at 1 turn so total stays 16, never 17!
+        assert.equal(r.dispatch({ type: 'join', code, tokenHash: 'tok-9', avatar: 'avatar-09' }, now + 20).ok, true)
+        return now + 20
+      }
+      return now
+    })
+    assert.equal(drawers.length, 16)
+    assert.equal(drawers.filter(d => d === 'p1').length, 1)
+    assert.equal(drawers.filter(d => d === 'p9').length, 1)
+  }
+
+  // 4. 2 players + leaver + latecomer with relaxed 90 s draw-guess timer.
+  {
+    const room = createRoom({
+      now: 0,
+      random: mulberry32(99),
+      packs: realContent.packs,
+      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'twice', time: 'relaxed' },
+    })
+    const code = room.getState().code
+    room.dispatch({ type: 'join', code, tokenHash: 'tok-1', avatar: 'avatar-01' }, 0)
+    room.dispatch({ type: 'join', code, tokenHash: 'tok-2', avatar: 'avatar-02' }, 0)
+    assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 0).ok, true)
+
+    let now = DRAW_READY_MS
+    room.tick(now)
+    assert.equal(room.view({ role: 'tv' }, now).drawDurationMs, DRAW_WATCH_MS + DRAW_GUESS_RELAXED_MS)
+    room.dispatch({
+      type: 'draw-batch',
+      tokenHash: 'tok-1',
+      stage: room.getState().stageNumber,
+      seq: 1,
+      ops: [{ op: 'start', color: 0, points: [[10, 10], [20, 10]] }],
+    }, now + 100)
+    now += DRAW_WATCH_MS
+    room.tick(now)
+    const tvGuess = room.view({ role: 'tv' }, now)
+    const phoneGuess = room.view({ role: 'player', tokenHash: 'tok-2' }, now)
+    assert.equal(tvGuess.durationMs, DRAW_GUESS_RELAXED_MS)
+    assert.equal(tvGuess.drawDurationMs, DRAW_WATCH_MS + DRAW_GUESS_RELAXED_MS)
+    assert.equal(phoneGuess.durationMs, DRAW_GUESS_RELAXED_MS)
+    assert.equal(phoneGuess.timeLeftMs, 90_000)
+
+    // Still open at 80 s into draw-guess (well past normal 55 s), closes at 90 s + grace.
+    room.tick(now + 80_000)
+    assert.equal(room.getState().game.stage, 'draw-guess')
+    room.tick(now + DRAW_GUESS_RELAXED_MS + ANSWER_GRACE_MS)
+    assert.equal(room.getState().game.stage, 'reveal')
   }
 })

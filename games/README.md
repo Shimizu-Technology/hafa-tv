@@ -20,8 +20,10 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 
 1. Set `HAFA_GAMES_SCREEN=tv`, `HAFA_GAMES_SOCKET=<absolute-path-to-games.sock>`, and the same `HAFA_GAMES_NAME`, `HAFA_GAMES_INTERFACE`, `HAFA_GAMES_TLS`, `HAFA_GAMES_TLS_UID`, and `HAFA_GAMES_TLS_GID` variables.
 2. Both the TLS folder (`0750`) / `identity.pem` (`0640`) and the game socket folder (`0750`) / `games.sock` (`0660`) are checked against `HAFA_GAMES_TLS_UID` and `HAFA_GAMES_TLS_GID` (same owner and group).
-3. Both ports (`8756` for guests, `8757` for the TV screen) bind the named interface's LAN IPv4 address. Port `8757` answers only while a daemon attempt is open and only to the TV address named in `open`; the room is created at `matched`.
-4. The game server reconnects to `HAFA_GAMES_SOCKET` every 2 s if the TV service is starting or restarting.
+3. Optional control socket: set `HAFA_GAMES_CONTROL=<absolute-path-to-folder>` (TV mode only; refused in party mode). The folder must be owned by this service account, mode `0750`, have no ACL entries, and not be a symlink. The server removes only its own stale `control.sock` and creates the socket with mode `0660` before accepting connections.
+4. Both ports (`8756` for guests, `8757` for the TV screen) bind the named interface's LAN IPv4 address. Port `8757` answers only while a daemon attempt is open and only to the TV address named in `open`; the room is created at `matched`.
+5. The game server reconnects to `HAFA_GAMES_SOCKET` every 2 s if the TV service is starting or restarting.
+6. Game settings (`game`, `pack`, `matchLength`, `drawLength`, `time`) live in server memory across rooms and reset to defaults on restart.
 
 ## Tests
 

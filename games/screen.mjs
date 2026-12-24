@@ -1,10 +1,11 @@
 // Signed TV game screen HTTPS server (port 8757) and attempt coordinator.
 //
 // Answers only while a daemon attempt is open and only to the TV IPv4 address
-// named in `open`. Uses `choiceTrial` (unattended, no app choices, `End game`
-// signal) to prove the page is the TV, creates the room only at `matched`,
-// issues a 128-bit `/stream/<key>` key bound to the active session, and sends
-// `finish` only for signed End game or the 15-minute room idle timeout.
+// named in `open`. Uses `choiceTrial` (unattended, no app choices, `End game`,
+// `Start game`, and fixed `Set <key> <value>` signals) to prove the page is
+// the TV, creates the room only at `matched`, issues a 128-bit `/stream/<key>`
+// key bound to the active session, and sends `finish` only for signed End game,
+// control socket End, or the 15-minute room idle timeout.
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -19,6 +20,7 @@ import {
   attachServerGuards,
   readJsonBody,
 } from './http.mjs'
+import { SETTING_KEYS, SETTING_VALUES } from './room.mjs'
 
 export const TV_SCREEN_DEFAULT_PORT = 8757
 export const MAX_SCREEN_BODY_BYTES = 512
@@ -27,6 +29,24 @@ export const SIGN_IN_WINDOW_MS = 10_000
 export const COMPARISON_WINDOW_MS = 15_000
 export const SILENCE_LIMIT_MS = 9_000
 export const END_GAME_SIGNAL = 'End game'
+export const START_GAME_SIGNAL = 'Start game'
+
+export function buildScreenSignals(packs = []) {
+  const settingSignals = new Map()
+  const packIds = packs instanceof Map
+    ? [...packs.keys()]
+    : Array.isArray(packs)
+      ? packs.map(p => (typeof p === 'string' ? p : p?.id)).filter(id => typeof id === 'string' && id !== '')
+      : []
+  for (const key of SETTING_KEYS) {
+    const values = key === 'pack' ? packIds : SETTING_VALUES[key]
+    for (const value of values) {
+      settingSignals.set(`Set ${key} ${value}`, { key, value })
+    }
+  }
+  const signals = [END_GAME_SIGNAL, START_GAME_SIGNAL, ...settingSignals.keys()]
+  return { signals, settingSignals }
+}
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
@@ -73,6 +93,7 @@ export function createTvScreenController({
   getOrigin,
   allowedPeer = () => true,
   assets = new Map(),
+  packs = [],
   createRoomForAttempt,
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -82,6 +103,7 @@ export function createTvScreenController({
   onDropSockets = () => {},
   report = () => {},
 } = {}) {
+  const { signals: screenSignals, settingSignals } = buildScreenSignals(packs)
   let attempt = null
   let timer = null
   let destroyed = false
@@ -339,7 +361,7 @@ export function createTvScreenController({
       }
       attempt.began = true
       attempt.beganAt = now()
-      attempt.trial = choiceTrial(origin.origin, now, [], true, [END_GAME_SIGNAL])
+      attempt.trial = choiceTrial(origin.origin, now, [], true, screenSignals)
       const start = attempt.trial.begin()
       if (!start) {
         return deny(req, res)
@@ -398,6 +420,15 @@ export function createTvScreenController({
         hub.dispatch({ type: 'remote-key', key: 'move' })
       } else if (eventName === END_GAME_SIGNAL && !attempt.finishing) {
         hub.dispatch({ type: 'remote-key', key: 'end-game' })
+      } else if (eventName === START_GAME_SIGNAL && !attempt.finishing) {
+        hub.tick()
+        const activeRoom = hub.getRoom?.()
+        if (activeRoom) {
+          hub.dispatch({ type: 'operator-start', stage: activeRoom.getState().stageNumber })
+        }
+      } else if (settingSignals.has(eventName) && !attempt.finishing) {
+        const { key, value } = settingSignals.get(eventName)
+        hub.dispatch({ type: 'set-up', key, value })
       } else if (eventName === 'pulse' && !attempt.finishing) {
         hub.tick()
       }
@@ -443,6 +474,7 @@ export function createTvScreenController({
   }
 
   return Object.assign(handle, {
+    signals: Object.freeze([...screenSignals]),
     handleDaemonMessage,
     handleDaemonDisconnect,
     handleRoomClosed,

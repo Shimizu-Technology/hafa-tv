@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars? }) -> room object:
+//   createRoom({ now, random, packs, avatars?, settings? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
@@ -16,10 +16,20 @@
 //     - nextDeadline()                 -> timestamp (ms) of next scheduled transition, or null
 //
 //   Pure functions (also exported for stateless callers):
-//     createRoomState({ now, random, packs, avatars? }) -> state
-//     stepRoom(state, command, now, random)             -> { ok, status, ..., state, events }
-//     nextDeadline(state)                               -> number | null
-//     viewFor(state, viewer, now)                       -> plain JSON-safe view object
+//     createRoomState({ now, random, packs, avatars?, settings? }) -> state
+//     stepRoom(state, command, now, random)                        -> { ok, status, ..., state, events }
+//     nextDeadline(state)                                          -> number | null
+//     viewFor(state, viewer, now)                                  -> plain JSON-safe view object
+//     defaultSettings(packs)                                       -> default settings object
+//     validateSettingChange(packs, key, value)                     -> { ok } | { ok: false, code }
+//     validateSettings(packs, rawSettings)                         -> { ok, settings } | { ok: false, code, message }
+//
+// Settings (only these keys and values exist):
+//   - game:        'match' (default) | 'draw'
+//   - pack:        kids' pack id (default) | any loaded pack id (Picture Match-Up only)
+//   - matchLength: 'normal' (8, default) | 'short' (5) | 'long' (12)
+//   - drawLength:  'once' (default, <= 8 turns) | 'twice' (<= 16 turns)
+//   - time:        'normal' (default) | 'relaxed' (45 s kids / 30 s words / 90 s draw guess)
 //
 // Commands (strictly validated; unknown/client-smuggled fields like points/time return 400):
 //   - { type: 'tick' }
@@ -37,6 +47,11 @@
 //   - { type: 'leave', tokenHash }
 //   - { type: 'remote-key', key }      ('end-game' closes room; others reset 15-min idle timer)
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
+//   Operator commands (no tokenHash; created only by signed TV screen or control socket):
+//   - { type: 'set-up', key, value }
+//   - { type: 'operator-start', stage }
+//   - { type: 'operator-skip', stage }
+//   - { type: 'operator-remove', targetPlayerId, stage }
 //
 // Events emitted in result.events (never contain unrevealed answers or player choices):
 //   - { type: 'player-joined', playerId, avatar, isHost, lateJoiner }
@@ -48,6 +63,7 @@
 //   - { type: 'player-left', playerId }
 //   - { type: 'player-removed', playerId }
 //   - { type: 'host-changed', hostId, reason }
+//   - { type: 'set-up-changed' }
 //   - { type: 'stage-changed', status, game, stage, stageNumber }
 //   - { type: 'player-answered', playerId, stageNumber, finished }
 //   - { type: 'draw-batch', stageNumber, seq, ops, pointCount, lineCount, full }  (TV only)
@@ -58,6 +74,8 @@
 //
 // Views (viewFor(state, viewer, now)):
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
+//   - TV view includes `setup: { settings, packs, needed }` in every non-closed state.
+//   - Joined player view includes `setup: { game, packKind, needed }` in every non-closed state.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
@@ -65,8 +83,10 @@
 //
 // Rules settled explicitly:
 //   - Away (10 s) and host handover (30 s) are both measured from `disconnectedAt` (stream close).
-//   - Drawing commands (`draw-batch`, `draw-clear`, `skip-drawing`) in `draw-guess` also accept
-//     the same turn's `draw-watch` stage number so strokes crossing the 5 s mark are not dropped.
+//   - Drawing commands (`draw-batch`, `draw-clear`, `skip-drawing`, `operator-skip`) in `draw-guess`
+//     also accept the same turn's `draw-watch` stage number so actions crossing the 5 s mark are not dropped.
+//   - `start-game` from the crown uses `matchLength`, `drawLength`, and `time` from `settings`, and updates
+//     `settings.game` and `settings.pack` to match.
 //   - Not included in this rules layer: hiding a single name, freeing away seats after 5 min.
 
 import {
@@ -114,6 +134,104 @@ export const AWAY_MS = 10_000
 export const HOST_HANDOVER_MS = 30_000
 export const ROOM_IDLE_MS = 15 * 60 * 1000
 
+export const SETTING_KEYS = Object.freeze(['game', 'pack', 'matchLength', 'drawLength', 'time'])
+export const SETTING_VALUES = Object.freeze({
+  game: Object.freeze(['match', 'draw']),
+  matchLength: Object.freeze(['normal', 'short', 'long']),
+  drawLength: Object.freeze(['once', 'twice']),
+  time: Object.freeze(['normal', 'relaxed']),
+})
+
+const SETTING_KEY_SET = new Set(SETTING_KEYS)
+const SETTING_VALUE_SETS = new Map([
+  ['game', new Set(SETTING_VALUES.game)],
+  ['matchLength', new Set(SETTING_VALUES.matchLength)],
+  ['drawLength', new Set(SETTING_VALUES.drawLength)],
+  ['time', new Set(SETTING_VALUES.time)],
+])
+
+function toPacksMap(packs) {
+  if (packs instanceof Map) return packs
+  if (Array.isArray(packs)) {
+    const map = new Map()
+    for (const pack of packs) {
+      if (pack && typeof pack.id === 'string') map.set(pack.id, pack)
+    }
+    return map
+  }
+  return new Map()
+}
+
+export function defaultKidsPack(packs) {
+  const map = toPacksMap(packs)
+  for (const pack of map.values()) {
+    if (pack.kind === 'kids') return pack
+  }
+  return map.values().next().value ?? null
+}
+
+export function defaultSettings(packs) {
+  const kids = defaultKidsPack(packs)
+  if (!kids) {
+    throw new Error('At least one pack is required for default settings')
+  }
+  return {
+    game: 'match',
+    pack: kids.id,
+    matchLength: 'normal',
+    drawLength: 'once',
+    time: 'normal',
+  }
+}
+
+export function validateSettingChange(packs, key, value) {
+  if (typeof key !== 'string' || typeof value !== 'string') {
+    return { ok: false, code: 'unknown-setting' }
+  }
+  if (!SETTING_KEY_SET.has(key)) {
+    return { ok: false, code: 'unknown-setting' }
+  }
+  if (key === 'pack') {
+    const map = toPacksMap(packs)
+    return map.has(value) ? { ok: true } : { ok: false, code: 'unknown-setting' }
+  }
+  const allowed = SETTING_VALUE_SETS.get(key)
+  return allowed && allowed.has(value) ? { ok: true } : { ok: false, code: 'unknown-setting' }
+}
+
+export function validateSettings(packs, rawSettings) {
+  const map = toPacksMap(packs)
+  const base = defaultSettings(map)
+  if (rawSettings === undefined) {
+    return { ok: true, settings: base }
+  }
+  if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) {
+    return { ok: false, code: 'invalid-settings', message: 'Settings must be an object' }
+  }
+  const next = { ...base }
+  for (const key of Object.keys(rawSettings)) {
+    const value = rawSettings[key]
+    const check = validateSettingChange(map, key, value)
+    if (!check.ok) {
+      return { ok: false, code: 'unknown-setting', message: `Invalid setting "${key}"` }
+    }
+    next[key] = value
+  }
+  return { ok: true, settings: next }
+}
+
+export function effectivePackForSetup(packs, settings) {
+  const map = toPacksMap(packs)
+  if (settings.game === 'match') {
+    return map.get(settings.pack) ?? defaultKidsPack(map)
+  }
+  return defaultKidsPack(map) ?? map.get(settings.pack)
+}
+
+export function neededPlayersForGame(game) {
+  return game === 'draw' ? DRAW_MIN_PLAYERS : MATCH_MIN_PLAYERS
+}
+
 const COMMAND_KEYS = {
   'tick': new Set(['type']),
   'room-info': new Set(['type', 'code']),
@@ -130,6 +248,10 @@ const COMMAND_KEYS = {
   'leave': new Set(['type', 'tokenHash']),
   'remote-key': new Set(['type', 'key']),
   'close': new Set(['type', 'reason']),
+  'set-up': new Set(['type', 'key', 'value']),
+  'operator-start': new Set(['type', 'stage']),
+  'operator-skip': new Set(['type', 'stage']),
+  'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
 
 function assertNow(now, minNow = -Infinity) {
@@ -238,20 +360,22 @@ function currentResultsStandings(state) {
 }
 
 function checkUnexpectedField(command) {
+  if (typeof command.type !== 'string' || !Object.hasOwn(COMMAND_KEYS, command.type)) {
+    return { unknownType: true }
+  }
   const allowed = COMMAND_KEYS[command.type]
-  if (!allowed) return { unknownType: true }
   for (const key of Object.keys(command)) {
     if (!allowed.has(key)) return { unexpectedField: key }
   }
   return null
 }
 
-function checkStage(state, stage, allowDrawWatch = false) {
+function checkStage(state, stage, allowDrawWatch = false, mismatchCode = 'stale-stage') {
   if (!Number.isInteger(stage)) {
     return {
       ok: false,
       status: 409,
-      code: 'stale-stage',
+      code: mismatchCode,
       details: { expectedStage: state.stageNumber, stage: currentStageName(state) },
     }
   }
@@ -268,7 +392,7 @@ function checkStage(state, stage, allowDrawWatch = false) {
   return {
     ok: false,
     status: 409,
-    code: 'stale-stage',
+    code: mismatchCode,
     details: { expectedStage: state.stageNumber, stage: currentStageName(state) },
   }
 }
@@ -541,7 +665,7 @@ function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, events) 
   return cur
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings: rawSettings }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -550,6 +674,10 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
   const avatarsResult = validateAvatars(avatars)
   if (!avatarsResult.ok) {
     throw new Error(`Invalid avatars: ${avatarsResult.message}`)
+  }
+  const settingsResult = validateSettings(packsResult.packs, rawSettings)
+  if (!settingsResult.ok) {
+    throw new Error(`Invalid settings: ${settingsResult.code} (${settingsResult.message})`)
   }
   const code = generateRoomCode(random)
   return {
@@ -562,6 +690,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     lastActivityAt: now,
     avatars: avatarsResult.avatars,
     packs: packsResult.packs,
+    settings: settingsResult.settings,
     players: [],
     removedTokenHashes: new Set(),
     nextPlayerSeq: 1,
@@ -658,6 +787,136 @@ export function stepRoom(state, command, now, random) {
     }
     const updated = { ...cur, lastActivityAt: now }
     return { ok: true, status: 200, reply: { ok: true }, state: updated, events }
+  }
+
+  if (command.type === 'set-up') {
+    if (typeof command.key !== 'string' || typeof command.value !== 'string') {
+      return { ok: false, status: 400, code: 'invalid-setting', state: cur, events }
+    }
+    const check = validateSettingChange(cur.packs, command.key, command.value)
+    if (!check.ok) {
+      return { ok: false, status: 409, code: 'unknown-setting', state: cur, events }
+    }
+    const nextSettings = { ...cur.settings, [command.key]: command.value }
+    events.push({ type: 'set-up-changed' })
+    return {
+      ok: true,
+      status: 200,
+      reply: { settings: { ...nextSettings } },
+      state: { ...cur, settings: nextSettings, lastActivityAt: now },
+      events,
+    }
+  }
+
+  if (command.type === 'operator-start') {
+    if (!Number.isInteger(command.stage)) {
+      return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
+    }
+    const stageCheck = checkStage(cur, command.stage, false, 'stage-changed')
+    if (!stageCheck.ok) {
+      return { ...stageCheck, state: cur, events }
+    }
+    if (cur.status !== 'lobby' && cur.status !== 'results') {
+      return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    }
+    const gameKind = cur.settings.game
+    const pack = effectivePackForSetup(cur.packs, cur.settings)
+    const connectedCount = cur.players.filter(p => p.connected).length
+    const needed = neededPlayersForGame(gameKind)
+    if (connectedCount < needed) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'needs-players',
+        details: { needed, connected: connectedCount },
+        state: cur,
+        events,
+      }
+    }
+    const resetPlayers = cur.players.map(p => ({ ...p, score: 0 }))
+    const game = gameKind === 'match'
+      ? startMatchGame(pack, resetPlayers, now, random, cur.settings)
+      : startDrawGame(pack, resetPlayers, now, random, cur.settings)
+    const stageNumber = cur.stageNumber + 1
+    events.push({
+      type: 'stage-changed',
+      status: 'playing',
+      game: game.kind,
+      stage: game.stage,
+      stageNumber,
+    })
+    const nextState = {
+      ...cur,
+      status: 'playing',
+      stageNumber,
+      players: resetPlayers,
+      game,
+      lastResult: null,
+      lastActivityAt: now,
+    }
+    return {
+      ok: true,
+      status: 200,
+      reply: { game: game.kind, packId: pack.id, stage: game.stage, stageNumber },
+      state: nextState,
+      events,
+    }
+  }
+
+  if (command.type === 'operator-skip') {
+    if (!Number.isInteger(command.stage)) {
+      return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
+    }
+    const stageCheck = checkStage(cur, command.stage, true, 'stage-changed')
+    if (!stageCheck.ok) {
+      return { ...stageCheck, state: cur, events }
+    }
+    if (
+      cur.status !== 'playing' ||
+      cur.game?.kind !== 'draw' ||
+      (cur.game.stage !== 'draw-watch' && cur.game.stage !== 'draw-guess')
+    ) {
+      return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    }
+    const stageNumber = cur.stageNumber + 1
+    const { game: revealedGame, players: scoredPlayers, clearedRevision } = finishDrawTurnToReveal(
+      cur.game,
+      cur.players,
+      now,
+      { reason: 'host-skipped' },
+    )
+    if (clearedRevision !== null) {
+      events.push({ type: 'draw-cleared', stageNumber: cur.stageNumber, revision: clearedRevision })
+    }
+    events.push({ type: 'turn-skipped', stageNumber, reason: 'host-skipped' })
+    events.push({ type: 'stage-changed', status: 'playing', game: 'draw', stage: 'reveal', stageNumber })
+    return {
+      ok: true,
+      status: 200,
+      reply: { skipped: true, stageNumber },
+      state: { ...cur, stageNumber, game: revealedGame, players: scoredPlayers, lastActivityAt: now },
+      events,
+    }
+  }
+
+  if (command.type === 'operator-remove') {
+    if (!Number.isInteger(command.stage)) {
+      return { ok: false, status: 400, code: 'invalid-stage', state: cur, events }
+    }
+    const stageCheck = checkStage(cur, command.stage, false, 'stage-changed')
+    if (!stageCheck.ok) {
+      return { ...stageCheck, state: cur, events }
+    }
+    if (typeof command.targetPlayerId !== 'string' || command.targetPlayerId === '') {
+      return { ok: false, status: 400, code: 'invalid-target', state: cur, events }
+    }
+    const target = cur.players.find(p => p.id === command.targetPlayerId)
+    if (!target) {
+      return { ok: false, status: 409, code: 'unknown-player', state: cur, events }
+    }
+    events.push({ type: 'player-removed', playerId: target.id })
+    const nextState = handlePlayerDeparture(cur, target, true, now, events)
+    return { ok: true, status: 200, reply: { removedPlayerId: target.id }, state: nextState, events }
   }
 
   if (command.type === 'room-info') {
@@ -1019,8 +1278,16 @@ export function stepRoom(state, command, now, random) {
 
     const resetPlayers = cur.players.map(p => ({ ...p, score: 0 }))
     const game = command.game === 'match'
-      ? startMatchGame(pack, resetPlayers, now, random)
-      : startDrawGame(pack, resetPlayers, now, random)
+      ? startMatchGame(pack, resetPlayers, now, random, cur.settings)
+      : startDrawGame(pack, resetPlayers, now, random, cur.settings)
+
+    const settingsChanged = cur.settings.game !== command.game || cur.settings.pack !== pack.id
+    const nextSettings = settingsChanged
+      ? { ...cur.settings, game: command.game, pack: pack.id }
+      : cur.settings
+    if (settingsChanged) {
+      events.push({ type: 'set-up-changed' })
+    }
 
     const stageNumber = cur.stageNumber + 1
     events.push({
@@ -1035,6 +1302,7 @@ export function stepRoom(state, command, now, random) {
       ...cur,
       status: 'playing',
       stageNumber,
+      settings: nextSettings,
       players: resetPlayers,
       game,
       lastResult: null,
@@ -1236,6 +1504,12 @@ export function viewFor(state, viewer, now = state.lastNow) {
       return { viewer: 'tv', status: 'closed', reason: state.closeReason }
     }
     const players = publicPlayers(state.players, state.hostId)
+    const packs = packSummaries(state.packs)
+    const setup = {
+      settings: { ...state.settings },
+      packs,
+      needed: neededPlayersForGame(state.settings.game),
+    }
     const base = {
       viewer: 'tv',
       status: state.status,
@@ -1243,12 +1517,13 @@ export function viewFor(state, viewer, now = state.lastNow) {
       code: state.code,
       seatsMax: MAX_SEATS,
       players,
+      setup,
     }
     if (state.status === 'lobby') {
       return {
         ...base,
         stage: 'lobby',
-        packs: packSummaries(state.packs),
+        packs,
       }
     }
     if (state.status === 'results') {
@@ -1304,11 +1579,17 @@ export function viewFor(state, viewer, now = state.lastNow) {
       connected: player.connected,
       away: player.away,
     }
+    const setupPack = effectivePackForSetup(state.packs, state.settings)
     const base = {
       viewer: 'player',
       status: state.status,
       stageNumber: state.stageNumber,
       you,
+      setup: {
+        game: state.settings.game,
+        packKind: setupPack.kind,
+        needed: neededPlayersForGame(state.settings.game),
+      },
       ...(isHost ? { players: publicPlayers(state.players, state.hostId) } : {}),
     }
 

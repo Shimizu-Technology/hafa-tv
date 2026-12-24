@@ -23,6 +23,8 @@ import {
   MAX_SCREEN_BODY_BYTES,
   SIGN_IN_WINDOW_MS,
   SILENCE_LIMIT_MS,
+  START_GAME_SIGNAL,
+  buildScreenSignals,
   createScreenServer,
   createTvScreenController,
 } from './screen.mjs'
@@ -69,7 +71,7 @@ function makeSigner(originStr = ORIGIN.origin) {
   }
 }
 
-function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1' } = {}) {
+function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs } = {}) {
   let time = 10_000
   const random = mulberry32(42)
   const sentToDaemon = []
@@ -92,8 +94,9 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     getOrigin: () => ORIGIN,
     allowedPeer,
     assets: makeAssets(),
+    packs,
     createRoomForAttempt: () => {
-      const room = createRoom({ now: time, random, packs: content.packs, avatars: content.avatars })
+      const room = createRoom({ now: time, random, packs, avatars: content.avatars })
       const code = room.getState().code
       return {
         room,
@@ -1861,4 +1864,89 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
     assert.deepEqual(audit.outOfBounds, [], `${name}: outside 5% safe zone: ${JSON.stringify(audit.outOfBounds)}`)
     assert.equal(audit.overflow, false, `${name}: screen-root overflow`)
   }
+})
+
+test('TV signed set-up signals and Start game: allowed signals update settings/start; unlisted signals 404; exact retry never double-starts', async () => {
+  const h = makeHarness()
+  const { id, challenge: ch0, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
+  let challenge = ch0
+
+  // Verify signal list built from settings table and loaded packs.
+  const { signals } = buildScreenSignals(content.packs)
+  assert.ok(signals.includes(END_GAME_SIGNAL))
+  assert.ok(signals.includes(START_GAME_SIGNAL))
+  assert.ok(signals.includes('Set game match'))
+  assert.ok(signals.includes('Set game draw'))
+  assert.ok(signals.includes('Set pack kids'))
+  assert.ok(signals.includes('Set matchLength short'))
+  assert.ok(signals.includes('Set matchLength normal'))
+  assert.ok(signals.includes('Set matchLength long'))
+  assert.ok(signals.includes('Set drawLength once'))
+  assert.ok(signals.includes('Set drawLength twice'))
+  assert.ok(signals.includes('Set time normal'))
+  assert.ok(signals.includes('Set time relaxed'))
+
+  // Unlisted signals are refused with 404 without rotating challenge or changing settings.
+  for (const unlisted of [
+    'Set game chess',
+    'Set pack unknown',
+    'Set __proto__ bad',
+    'Set matchLength huge',
+    'Skip turn',
+    'Remove player',
+  ]) {
+    const res = await h.call('/event', {
+      method: 'POST',
+      body: signer.signPacket(id, challenge, unlisted),
+    })
+    assert.equal(res.status, 404, `Unlisted signal "${unlisted}" should be 404`)
+  }
+
+  // Valid signed Set signals update room settings immediately.
+  for (const sig of ['Set matchLength short', 'Set time relaxed', 'Set game match']) {
+    const res = await h.call('/event', {
+      method: 'POST',
+      body: signer.signPacket(id, challenge, sig),
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.data.state, 'active')
+    challenge = res.data.challenge
+  }
+  assert.equal(h.hub.getRoom().getState().settings.matchLength, 'short')
+  assert.equal(h.hub.getRoom().getState().settings.time, 'relaxed')
+
+  // Start game with 0 players: session stays active, room refuses silently and stays in lobby.
+  const startEmpty = await h.call('/event', {
+    method: 'POST',
+    body: signer.signPacket(id, challenge, START_GAME_SIGNAL),
+  })
+  assert.equal(startEmpty.status, 200)
+  assert.equal(h.hub.getRoom().getState().status, 'lobby')
+  challenge = startEmpty.data.challenge
+
+  // Join a player and send signed Start game -> starts 5-question relaxed Match-Up.
+  const code = h.hub.getRoom().getState().code
+  assert.equal(h.hub.join(hashToken('p1'), code, 'avatar-01').ok, true)
+  const startPacket = signer.signPacket(id, challenge, START_GAME_SIGNAL)
+  const startRaw = JSON.stringify(startPacket)
+  const startOk = await h.call('/event', { method: 'POST', rawBody: startRaw })
+  assert.equal(startOk.status, 200)
+  assert.equal(h.hub.getRoom().getState().status, 'playing')
+  assert.equal(h.hub.getRoom().getState().game.totalQuestions, 5)
+  const stageAfterStart = h.hub.getRoom().getState().stageNumber
+
+  // Exact-byte retry returns cached answer and does not double-start.
+  const startRetry = await h.call('/event', { method: 'POST', rawBody: startRaw })
+  assert.equal(startRetry.status, 200)
+  assert.deepEqual(startRetry.data, startOk.data)
+  assert.equal(h.hub.getRoom().getState().stageNumber, stageAfterStart)
+
+  // A fresh Start game while already playing is refused by room without changing stage.
+  challenge = startOk.data.challenge
+  const startMid = await h.call('/event', {
+    method: 'POST',
+    body: signer.signPacket(id, challenge, START_GAME_SIGNAL),
+  })
+  assert.equal(startMid.status, 200)
+  assert.equal(h.hub.getRoom().getState().stageNumber, stageAfterStart)
 })

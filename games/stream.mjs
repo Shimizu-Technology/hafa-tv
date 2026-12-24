@@ -52,6 +52,7 @@ export function createRoomHub({
   random,
   nextConnectionId = defaultConnectionId,
   onRoomClosed = () => {},
+  onSettingsChanged = () => {},
   report = () => {},
   autoTimer = true,
   allAwayCloseMs = ALL_AWAY_CLOSE_MS,
@@ -219,6 +220,10 @@ export function createRoomHub({
   function publish(result, time, { skipPlayerTokenHash = null } = {}) {
     const state = result.state
     const events = result.events ?? []
+
+    if (state?.settings && events.some(ev => ev.type === 'set-up-changed')) {
+      onSettingsChanged({ ...state.settings })
+    }
 
     // 1. Forward drawing events only to the screen (never phones).
     if (screenStream) {

@@ -558,3 +558,165 @@ test('late joiner in Match-Up cannot answer current question, plays next; result
   assert.equal(room.getState().status, 'closed')
   assert.equal(room.getState().closeReason, 'tv-end-game')
 })
+
+test('set-up, operator commands, views setup shape, mid-game changes, late stage refusals, and __proto__ guards', () => {
+  const room = makeRoom(42)
+  const code = room.getState().code
+
+  // Default TV view setup shape and existing fields preserved.
+  const tvLobby0 = room.view({ role: 'tv' }, 0)
+  assert.deepEqual(tvLobby0.setup, {
+    settings: {
+      game: 'match',
+      pack: 'test-kids',
+      matchLength: 'normal',
+      drawLength: 'once',
+      time: 'normal',
+    },
+    packs: [
+      { id: 'test-kids', title: 'Test Pictures', kind: 'kids' },
+      { id: 'test-words', title: 'Test Words', kind: 'words' },
+    ],
+    needed: 1,
+  })
+  assert.equal(tvLobby0.packs.length, 2)
+
+  // operator-start with 0 connected players -> needs-players (1).
+  const noPlayers = room.dispatch({ type: 'operator-start', stage: 1 }, 5)
+  assert.equal(noPlayers.ok, false)
+  assert.equal(noPlayers.status, 409)
+  assert.equal(noPlayers.code, 'needs-players')
+  assert.equal(noPlayers.details.needed, 1)
+
+  // Unknown key/value/pack and __proto__ / prototype keys are refused and never pollute Object.prototype.
+  for (const bad of [
+    { key: 'unknown', value: 'x' },
+    { key: 'game', value: 'chess' },
+    { key: 'pack', value: 'missing-pack' },
+    { key: 'pack', value: '__proto__' },
+    { key: 'matchLength', value: 'huge' },
+    { key: 'drawLength', value: 'thrice' },
+    { key: 'time', value: 'fast' },
+    { key: '__proto__', value: 'polluted' },
+    { key: 'constructor', value: 'polluted' },
+    { key: 'toString', value: 'polluted' },
+  ]) {
+    const r = room.dispatch({ type: 'set-up', ...bad }, 10)
+    assert.equal(r.ok, false)
+    assert.equal(r.status, 409)
+    assert.equal(r.code, 'unknown-setting')
+  }
+  assert.equal(({}).polluted, undefined)
+  // Prototype command type names are refused cleanly without throwing.
+  for (const protoType of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    const r = room.dispatch({ type: protoType }, 10)
+    assert.equal(r.ok, false)
+    assert.equal(r.status, 400)
+    assert.equal(r.code, 'unknown-command')
+  }
+
+  // Join 1 player; player view gains ONLY { game, packKind, needed } in setup.
+  room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 20)
+  const p1View = room.view({ role: 'player', tokenHash: 't1' }, 20)
+  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'needed', 'packKind'])
+  assert.deepEqual(p1View.setup, { game: 'match', packKind: 'kids', needed: 1 })
+  assert.equal(p1View.canStartMatch, true)
+
+  // Switch game to draw -> needed becomes 2, operator-start refuses with needs-players (2).
+  const setDraw = room.dispatch({ type: 'set-up', key: 'game', value: 'draw' }, 30)
+  assert.equal(setDraw.ok, true)
+  assert.ok(setDraw.events.some(e => e.type === 'set-up-changed'))
+  assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 30).setup.needed, 2)
+  const needTwo = room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 35)
+  assert.equal(needTwo.ok, false)
+  assert.equal(needTwo.code, 'needs-players')
+  assert.equal(needTwo.details.needed, 2)
+
+  // Pack is Picture Match-Up only: even if pack is words, draw uses kids pack and packKind is kids.
+  assert.equal(room.dispatch({ type: 'set-up', key: 'pack', value: 'test-words' }, 40).ok, true)
+  assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 40).setup.packKind, 'kids')
+  assert.equal(room.dispatch({ type: 'set-up', key: 'game', value: 'match' }, 45).ok, true)
+  assert.equal(room.view({ role: 'player', tokenHash: 't1' }, 45).setup.packKind, 'words')
+
+  // Join 2nd player, set matchLength short, start via operator-start.
+  room.dispatch({ type: 'join', code, tokenHash: 't2', avatar: 'avatar-02' }, 50)
+  assert.equal(room.dispatch({ type: 'set-up', key: 'matchLength', value: 'short' }, 55).ok, true)
+  const lobbyStage = room.getState().stageNumber
+  const started = room.dispatch({ type: 'operator-start', stage: lobbyStage }, 60)
+  assert.equal(started.ok, true)
+  assert.equal(room.getState().game.kind, 'match')
+  assert.equal(room.getState().game.packId, 'test-words')
+  assert.equal(room.getState().game.totalQuestions, 5)
+
+  // Late operator-start with old stage is refused as stage-changed; current stage during playing is not-now.
+  assert.equal(room.dispatch({ type: 'operator-start', stage: lobbyStage }, 65).code, 'stage-changed')
+  assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, 65).code, 'not-now')
+
+  // Mid-game set-up change counts only from next game.
+  assert.equal(room.dispatch({ type: 'set-up', key: 'matchLength', value: 'long' }, 70).ok, true)
+  assert.equal(room.dispatch({ type: 'set-up', key: 'time', value: 'relaxed' }, 75).ok, true)
+  assert.equal(room.getState().game.totalQuestions, 5)
+  assert.equal(room.getState().game.question.displayDurationMs, 20_000)
+
+  // operator-skip during Picture Match-Up is not-now; late operator-remove is stage-changed.
+  assert.equal(room.dispatch({ type: 'operator-skip', stage: room.getState().stageNumber }, 80).code, 'not-now')
+  assert.equal(room.dispatch({ type: 'operator-remove', targetPlayerId: 'p2', stage: lobbyStage }, 80).code, 'stage-changed')
+  assert.equal(room.dispatch({ type: 'operator-remove', targetPlayerId: 'p99', stage: room.getState().stageNumber }, 80).code, 'unknown-player')
+
+  // Finish the 5-question game, then crown player starts a new game with start-game:
+  // it uses the relaxed/long settings and updates settings.game & settings.pack to match!
+  let now = 80
+  for (let i = 0; i < 5; i++) {
+    if (room.getState().game?.stage === 'get-ready') {
+      now += MATCH_GET_READY_MS
+      room.tick(now)
+    }
+    const st = room.getState()
+    const ans = st.game.question.answerIndex
+    room.dispatch({ type: 'answer', tokenHash: 't1', stage: st.stageNumber, choice: ans }, now + 50)
+    room.dispatch({ type: 'answer', tokenHash: 't2', stage: st.stageNumber, choice: ans }, now + 100)
+    now += 100 + MATCH_REVEAL_MS
+    room.tick(now)
+  }
+  assert.equal(room.getState().status, 'results')
+
+  const phoneStart = room.dispatch({
+    type: 'start-game',
+    tokenHash: 't1',
+    game: 'draw',
+    packId: 'test-kids',
+    stage: room.getState().stageNumber,
+  }, now + 10)
+  assert.equal(phoneStart.ok, true)
+  assert.ok(phoneStart.events.some(e => e.type === 'set-up-changed'))
+  assert.equal(room.getState().settings.game, 'draw')
+  assert.equal(room.getState().settings.pack, 'test-kids')
+  assert.equal(room.getState().game.guessDurationMs, 90_000)
+
+  // operator-skip in draw-watch -> skips turn 1; late skip on turn 2 is refused and leaves turn 2 untouched.
+  now += 10 + DRAW_READY_MS
+  room.tick(now)
+  const watchStage1 = room.getState().stageNumber
+  assert.equal(room.getState().game.stage, 'draw-watch')
+  assert.equal(room.getState().game.turn.drawerId, 'p1')
+  const skip1 = room.dispatch({ type: 'operator-skip', stage: watchStage1 }, now + 100)
+  assert.equal(skip1.ok, true)
+  assert.equal(room.getState().game.stage, 'reveal')
+
+  // Advance to turn 2 draw-watch (p2 drawing).
+  now += 100 + 6_000 + DRAW_READY_MS
+  room.tick(now)
+  assert.equal(room.getState().game.stage, 'draw-watch')
+  assert.equal(room.getState().game.turn.drawerId, 'p2')
+  const lateSkip = room.dispatch({ type: 'operator-skip', stage: watchStage1 }, now + 100)
+  assert.equal(lateSkip.ok, false)
+  assert.equal(lateSkip.code, 'stage-changed')
+  assert.equal(room.getState().game.stage, 'draw-watch')
+  assert.equal(room.getState().game.turn.drawerId, 'p2')
+
+  // operator-remove can remove the host and transfers the crown cleanly.
+  const rmHost = room.dispatch({ type: 'operator-remove', targetPlayerId: 'p1', stage: room.getState().stageNumber }, now + 200)
+  assert.equal(rmHost.ok, true)
+  assert.equal(room.getState().hostId, 'p2')
+  assert.equal(room.getState().players.length, 1)
+})

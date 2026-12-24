@@ -1,11 +1,11 @@
 // Pure rules for Picture Match-Up.
 //
 // Stages & timing:
-// - 8 questions per game; answers never repeat within a game.
+// - 5 (short), 8 (normal, default), or 12 (long) questions per game; answers never repeat within a game.
 // - Each question has 4 fair choices (respecting symmetric `avoid`) in random positions, same for everyone.
 // - Stages:
 //   1. `get-ready` (3 s): TV shows 3-2-1 and preloads the next picture; phones show countdown only.
-//   2. `question` (30 s kids / 20 s words, +750 ms server grace deadline):
+//   2. `question` (normal: 30 s kids / 20 s words; relaxed: 45 s kids / 30 s words; +750 ms server grace deadline):
 //      - Kids' pack: wrong choice fades (repeated tap on faded choice costs nothing); right answer awards 10/6/3/1.
 //      - Word packs: 1 try only; right answer awards 10 + ceil(5 * clampedTimeLeft / fullTime); no answer reveal until `reveal`.
 //      - Ends early once every non-away eligible player is finished, provided at least 1 eligible player is connected.
@@ -15,9 +15,10 @@
 // - Late joiners (joined after `get-ready` began) cannot answer the current question and play from the next question.
 //
 // Exports:
-// - MATCH_MIN_PLAYERS, MATCH_QUESTIONS, MATCH_GET_READY_MS, MATCH_QUESTION_KIDS_MS,
-//   MATCH_QUESTION_WORDS_MS, MATCH_REVEAL_MS
-// - startMatchGame(pack, players, now, random)
+// - MATCH_MIN_PLAYERS, MATCH_QUESTIONS, MATCH_LENGTH_COUNTS, MATCH_GET_READY_MS,
+//   MATCH_QUESTION_KIDS_MS, MATCH_QUESTION_WORDS_MS, MATCH_QUESTION_KIDS_RELAXED_MS,
+//   MATCH_QUESTION_WORDS_RELAXED_MS, MATCH_REVEAL_MS
+// - startMatchGame(pack, players, now, random, options?)
 // - submitMatchAnswer(game, pack, playerId, choice, now)
 // - shouldEndMatchQuestionEarly(game, players)
 // - advanceMatchToQuestion(game, now)
@@ -42,12 +43,26 @@ import {
 
 export const MATCH_MIN_PLAYERS = 1
 export const MATCH_QUESTIONS = 8
+export const MATCH_LENGTH_COUNTS = Object.freeze({
+  short: 5,
+  normal: 8,
+  long: 12,
+})
 export const MATCH_GET_READY_MS = 3_000
 export const MATCH_QUESTION_KIDS_MS = 30_000
 export const MATCH_QUESTION_WORDS_MS = 20_000
+export const MATCH_QUESTION_KIDS_RELAXED_MS = 45_000
+export const MATCH_QUESTION_WORDS_RELAXED_MS = 30_000
 export const MATCH_REVEAL_MS = 4_000
 
-function makeQuestionState(pack, answerKey, players, now, random) {
+function matchQuestionDurationMs(packKind, time) {
+  if (time === 'relaxed') {
+    return packKind === 'kids' ? MATCH_QUESTION_KIDS_RELAXED_MS : MATCH_QUESTION_WORDS_RELAXED_MS
+  }
+  return packKind === 'kids' ? MATCH_QUESTION_KIDS_MS : MATCH_QUESTION_WORDS_MS
+}
+
+function makeQuestionState(pack, answerKey, players, now, random, displayDurationMs) {
   const { choices, answerIndex } = pickQuestionChoices(pack, answerKey, random)
   const answerEntry = pack.byKey.get(answerKey)
   const eligiblePlayerIds = players.map(p => p.id)
@@ -72,25 +87,31 @@ function makeQuestionState(pack, answerKey, players, now, random) {
     roundPoints: {},
     startedAt: now,
     endsAt: now + MATCH_GET_READY_MS,
-    displayDurationMs: pack.kind === 'kids' ? MATCH_QUESTION_KIDS_MS : MATCH_QUESTION_WORDS_MS,
+    displayDurationMs,
     displayEndsAt: null,
     deadlineAt: null,
   }
 }
 
-export function startMatchGame(pack, players, now, random) {
+export function startMatchGame(pack, players, now, random, options = {}) {
+  const matchLength = options?.matchLength ?? 'normal'
+  const totalQuestions = Object.hasOwn(MATCH_LENGTH_COUNTS, matchLength)
+    ? MATCH_LENGTH_COUNTS[matchLength]
+    : MATCH_QUESTIONS
+  const questionDurationMs = matchQuestionDurationMs(pack.kind, options?.time ?? 'normal')
   const questionKeys = shuffle(pack.entries, random)
-    .slice(0, MATCH_QUESTIONS)
+    .slice(0, totalQuestions)
     .map(entry => entry.key)
 
-  const question = makeQuestionState(pack, questionKeys[0], players, now, random)
+  const question = makeQuestionState(pack, questionKeys[0], players, now, random, questionDurationMs)
   return {
     kind: 'match',
     packId: pack.id,
     packKind: pack.kind,
     stage: 'get-ready',
     questionIndex: 0,
-    totalQuestions: MATCH_QUESTIONS,
+    totalQuestions: questionKeys.length,
+    questionDurationMs,
     questionKeys,
     consecutiveIdleRounds: 0,
     question,
@@ -291,7 +312,14 @@ export function finishMatchReveal(game, pack, players, now, random) {
   if (nextIndex >= game.totalQuestions) {
     return { done: true, endReason: 'completed', endMessage: null, game: null }
   }
-  const nextQuestion = makeQuestionState(pack, game.questionKeys[nextIndex], players, now, random)
+  const nextQuestion = makeQuestionState(
+    pack,
+    game.questionKeys[nextIndex],
+    players,
+    now,
+    random,
+    game.questionDurationMs,
+  )
   return {
     done: false,
     game: {
