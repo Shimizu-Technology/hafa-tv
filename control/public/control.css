@@ -668,9 +668,11 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 }
 .games-players-panel { padding-block: 18px; }
 .games-players li { padding-block: 10px; }
-.games-player-row { flex-wrap: nowrap; }
-.games-player-info { min-width: 0; display: grid; gap: 2px; }
-.games-player-right { flex: none; gap: 8px; }
+/* The score and Remove go under the name only when a word there would be broken. */
+.games-player-row > .games-player-info { flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; display: grid; gap: 2px; }
+.games-player-info .details { overflow-wrap: break-word; }
+.games-player-name { overflow-wrap: anywhere; }
+.games-player-right { flex: none; gap: 8px; margin-left: auto; }
 .games-score { font-weight: 750; font-variant-numeric: tabular-nums; color: var(--accent); }
 .games-owner { margin-top: 14px; }
 .games-owner button { flex: 1 1 8rem; min-height: 48px; }
@@ -719,6 +721,9 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 .games-value[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 .games-bar { display: grid; gap: 4px; padding-block: 10px; background: var(--bg); }
+.games-start-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.games-settings-button { flex: none; min-height: 44px; border: 0; padding-inline: 8px; margin-right: -8px; background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.games-options { scroll-margin-top: 12px; }
 .games-start-title { font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .games-start { width: 100%; min-height: 52px; margin-top: 4px; border-radius: 12px; font-size: 1.05rem; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .games-start[aria-disabled="true"], .games-owner [aria-disabled="true"], .games-remove[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
@@ -727,6 +732,7 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
   .games-setup { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(270px, 1fr); gap: 14px 32px; align-items: start; }
   .games-setup-note { grid-column: 1 / -1; }
   .games-side { display: grid; gap: 14px; position: sticky; top: 56px; }
+  .games-settings-button, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }
   .games-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .games-guest-wrap, .games-turn, .games-players-panel { width: 100%; max-width: 680px; }
 }

@@ -9504,6 +9504,16 @@ test('focus on a setting stays on that setting when the TV changes the game, or 
   assert.equal(f.screen.document.activeElement, f.get('games-choose:splash'))
 })
 
+test('Change settings goes to the settings under the pictures', async () => {
+  const f = await openGames()
+  await f.tap(f.get('games-settings'))
+  assert.deepEqual(f.screen.main.querySelectorAll('section').find(item => item.classes.has('games-options')).scrolledTo, { block: 'start' })
+  assert.equal(f.screen.document.activeElement, f.get('games-set:length:short'))
+  f.games.game('splash').options = []
+  await f.tap(f.get('games-choose:splash'))
+  assert.equal(f.get('games-settings').hidden, true)
+})
+
 test('a game server of another version asks for an update', async () => {
   const f = await openGames({
     on: path => path === '/api/games'

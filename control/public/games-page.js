@@ -623,8 +623,15 @@ export function gamesScreen({
     if (!room) void beginStartOnTv(opener)
     else if (room.status !== 'playing') void act('start', { game: chosen, room: room.id, stage: room.stage })
   }, 'primary games-start', { getMeaning: startMeaning, pinned: true })
+  // On a phone the settings are a long way down, under all the pictures.
+  const settingsButton = guardedButton('Change settings', 'games-settings', () => {
+    optionsPanel.scrollIntoView({ block: 'start' })
+    optionRows.values().next().value?.values().next().value.focus({ preventScroll: true })
+  }, 'games-settings-button', { pinned: true })
+  const startLine = node('div', '', 'games-start-line')
+  startLine.append(startTitle, settingsButton)
   const startBar = node('div', '', 'games-bar')
-  startBar.append(startTitle, startHint, startButton)
+  startBar.append(startLine, startHint, startButton)
 
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
@@ -920,6 +927,7 @@ export function gamesScreen({
     if (startBar.hidden) return
     const { text, hint = '', off = false } = startState(state)
     setTextIfChanged(startTitle, gameTitle(state, state.chosen))
+    settingsButton.hidden = optionsPanel.hidden
     setTextIfChanged(startButton, text)
     setTextIfChanged(startHint, hint)
     startHint.hidden = !hint

@@ -139,7 +139,29 @@ games aren't set up yet.
 
 The games control directory must use mode `0750` and `control.sock` must use
 mode `0660`, both owned by `HAFA_CONTROL_GAMES_UID` (and `HAFA_CONTROL_GAMES_GID`
-when set), with no symlinks. Owners and members can view `/games`, change game
-settings, start a game on the TV when the TV service lists `game` in `actions`,
-and start or replay a room. Skipping a drawing turn, removing a player, and
-ending a game are owner only.
+when set), with no symlinks.
+
+The page and the game server speak version 2 of that socket. `GET /state` and
+every write answer `{ v: 2, room, chosen, options, games }`. For any other
+version the page says "Update Hafa TV to use games." and nothing else, so update
+the game server and the control server together.
+
+| Request | Body | Who |
+|---|---|---|
+| `GET /api/games` | | owners and members |
+| `POST /api/games/choose` | `{ game }` | owners and members |
+| `POST /api/games/set` | `{ game, key, value }` | owners and members |
+| `POST /api/games/start` | `{ game, room, stage }` | owners and members |
+| `POST /api/games/skip` | `{ room, stage }` | owners |
+| `POST /api/games/remove` | `{ room, playerId }` | owners |
+| `POST /api/games/end` | `{ room }` | owners |
+
+`room` is the room's own id, so a slow tap can't reach the next game. End and
+Remove carry no stage because a game moves on by itself while someone reads the
+question. A refused write changes nothing and answers 409 with one word.
+
+The page offers every game the server lists, in three groups. **Start on the
+TV** needs the TV service to list `game` in `actions`. The pictures are in
+`games/look/icons/<game id>.svg`, the only copy in the repo. The server reads
+them once at startup, serves them at `/game-icons/`, and leaves out anything
+that isn't a plain drawing. A game without a picture shows its first letter.

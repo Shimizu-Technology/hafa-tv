@@ -373,17 +373,18 @@ copy_modules() { # ACCOUNT FROM TO. Every module a service could load, without t
 check_release() { # Root installs only from a folder that root alone can change.
   local file
   root_tree "$RELEASE"
-  for file in bin/hafa-tv-home bin/hafa-photo-convert control/cli.mjs control/public home.cjs; do
+  for file in bin/hafa-tv-home bin/hafa-photo-convert control/cli.mjs control/public games/look/icons home.cjs; do
     [ -e "$RELEASE/$file" ] || die "$RELEASE/$file is missing. See 'Prepare a release' in the runbook."
   done
 }
 
 build_code() {
   run rm -rf "$CODE.new"
-  run mkdir "$CODE.new" "$CODE.new/control"
+  run mkdir "$CODE.new" "$CODE.new/control" "$CODE.new/games" "$CODE.new/games/look"
   copy_modules root "$RELEASE" "$CODE.new"
   copy_modules root "$RELEASE/control" "$CODE.new/control"
   run cp -R "$RELEASE/control/public" "$CODE.new/control/"
+  run cp -R "$RELEASE/games/look/icons" "$CODE.new/games/look/"
   run cp "$RELEASE/bin/hafa-photo-convert" "$RELEASE/control/deploy/$CONTROL_JOB.plist.tmpl" "$CODE.new/"
   run chown -R 0:0 "$CODE.new"
   run chmod -R u=rwX,go=rX "$CODE.new"
@@ -728,7 +729,9 @@ same_release() { # Each listing is its own assignment, so one that fails counts 
     want=$(sig root "$RELEASE/control" "${m[@]}") &&
     have=$(sig root "$CODE/control" -maxdepth 1) && [ "$have" = "$want" ] &&
     want=$(sig root "$RELEASE/control/public") &&
-    have=$(sig root "$CODE/control/public") && [ "$have" = "$want" ]
+    have=$(sig root "$CODE/control/public") && [ "$have" = "$want" ] &&
+    want=$(sig root "$RELEASE/games/look/icons") &&
+    have=$(sig root "$CODE/games/look/icons") && [ "$have" = "$want" ]
 }
 
 step_update() {

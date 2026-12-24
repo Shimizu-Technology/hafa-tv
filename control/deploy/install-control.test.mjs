@@ -78,6 +78,7 @@ describe('the installer, end to end', base, () => {
     await mac.setup(...installed)
     assert.deepEqual(readdirSync(join(mac.code, 'control')).sort(), ['cli.mjs', 'later-part.mjs', 'public', 'server.mjs'])
     assert.deepEqual(readdirSync(join(mac.code, 'control/public')).sort(), ['index.html', 'later.js'])
+    assert.deepEqual(readdirSync(join(mac.code, 'games'), { recursive: true }).sort(), ['look', 'look/icons', 'look/icons/match.svg'])
     assert.ok(!readdirSync(mac.code).some(name => /test|fixture/.test(name)))
     const env = () => mac.jobs['com.shimizu.hafa-control'].env
     const shared = join(mac.root, 'Library/Application Support/HafaTVShared')
@@ -594,6 +595,10 @@ describe('going back', base, () => {
     const third = await works(mac, 'update')
     assert.doesNotMatch(third.text, /already run this release/)
     assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), 'two-b')
+    mac.write(join(mac.source, 'games/look/icons/match.svg'), 'another picture')
+    mac.sweep()
+    await works(mac, 'update')
+    assert.equal(readFileSync(join(mac.code, 'games/look/icons/match.svg'), 'utf8'), 'another picture')
     chmodSync(join(mac.code, 'hafa-photo-convert'), 0o644)
     const fourth = await works(mac, 'update')
     assert.doesNotMatch(fourth.text, /already run this release/)
