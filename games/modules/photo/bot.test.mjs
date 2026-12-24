@@ -25,8 +25,8 @@ const RIGHT_AT_STEP = {
 
 export default {
   // Seconds (95% band at normal setting = 8 photos):
-  // 2:00-4:00 (120-240 s) for 1-2 players; 2:45-4:00 (165-240 s) for 3-8 players.
-  length: players => (players <= 2 ? [120, 240] : [165, 240]),
+  // 2:00-4:00 (120-240 s) for 1-2 players; 2:15-4:00 (135-240 s) for 3-8 players.
+  length: players => (players <= 2 ? [120, 240] : [135, 240]),
 
   look: view => (view.phase === 'blur' ? `blur-${view.photoStep}` : view.phase),
 
