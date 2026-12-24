@@ -37,15 +37,20 @@
   var PANEL_AGAIN_MS = 2000
 
   var PLAYER_COLORS = [
-    { slot: 1, id: 'coral', hex: '#C72646', light: '#FF8096' },
-    { slot: 2, id: 'sky', hex: '#1294F0', light: '#7CCBFF' },
-    { slot: 3, id: 'marigold', hex: '#B58E00', light: '#FFD13B' },
-    { slot: 4, id: 'orchid', hex: '#7149F5', light: '#BBA3FF' },
-    { slot: 5, id: 'lagoon', hex: '#007C70', light: '#6BEAD6' },
-    { slot: 6, id: 'hibiscus', hex: '#F0489A', light: '#FF99CB' },
-    { slot: 7, id: 'mint', hex: '#1FA65E', light: '#7CE8A8' },
-    { slot: 8, id: 'amber', hex: '#D96B00', light: '#FFB56B' }
+    { slot: 0, id: 'coral', hex: '#C72646', light: '#FF8096' },
+    { slot: 1, id: 'sky', hex: '#1294F0', light: '#7CCBFF' },
+    { slot: 2, id: 'marigold', hex: '#B58E00', light: '#FFD13B' },
+    { slot: 3, id: 'orchid', hex: '#7149F5', light: '#BBA3FF' },
+    { slot: 4, id: 'lagoon', hex: '#007C70', light: '#6BEAD6' },
+    { slot: 5, id: 'hibiscus', hex: '#F0489A', light: '#FF99CB' },
+    { slot: 6, id: 'mint', hex: '#1FA65E', light: '#7CE8A8' },
+    { slot: 7, id: 'amber', hex: '#D96B00', light: '#FFB56B' }
   ]
+
+  function playerColorOf(player) {
+    var slot = player && typeof player.colorSlot === 'number' ? player.colorSlot : 0
+    return PLAYER_COLORS[slot] || PLAYER_COLORS[0]
+  }
 
   var REMOTE_PICK_GUARD_MS = 2500
 
@@ -91,7 +96,8 @@
     likely: "Who's Most Likely To"
   }
 
-  // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads.
+  // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads, and a live
+  // game's has scene, frame and draw as well (live/tv.js).
   var gamePanels = {}
   root.HafaGames = {
     add: function (id, panel) { gamePanels[id] = panel }
@@ -423,85 +429,6 @@
       reason = view.endMessage
     }
     return { title: title, reason: reason, winners: winners }
-  }
-
-  function createTvSound(opts) {
-    var options = opts || {}
-    var enabled = options.initialEnabled !== undefined ? Boolean(options.initialEnabled) : true
-    var ctx = null
-    var AudioCtor = options.AudioContext || (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)) || null
-
-    function ensureContext() {
-      if (!enabled || !AudioCtor) return null
-      try {
-        if (!ctx) ctx = new AudioCtor()
-        if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-          var p = ctx.resume()
-          if (p && typeof p.catch === 'function') p.catch(function () {})
-        }
-        return ctx
-      } catch (_) {
-        return null
-      }
-    }
-
-    function tone(ac, freq, startOffset, duration, gainPeak, type) {
-      try {
-        var osc = ac.createOscillator()
-        var gain = ac.createGain()
-        osc.type = type || 'sine'
-        osc.frequency.value = freq
-        var t0 = ac.currentTime + startOffset
-        gain.gain.setValueAtTime(0.0001, t0)
-        gain.gain.exponentialRampToValueAtTime(gainPeak || 0.1, t0 + 0.012)
-        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration)
-        osc.connect(gain)
-        gain.connect(ac.destination)
-        osc.start(t0)
-        osc.stop(t0 + duration + 0.02)
-      } catch (_) {}
-    }
-
-    function play(kind) {
-      if (!enabled) return false
-      var ac = ensureContext()
-      if (!ac) return false
-      if (kind === 'move') {
-        tone(ac, 520, 0, 0.032, 0.055, 'triangle')
-      } else if (kind === 'pick') {
-        tone(ac, 523.25, 0, 0.06, 0.09, 'sine')
-        tone(ac, 659.25, 0.05, 0.09, 0.1, 'sine')
-      } else if (kind === 'start') {
-        tone(ac, 523.25, 0, 0.075, 0.1, 'sine')
-        tone(ac, 659.25, 0.06, 0.075, 0.1, 'sine')
-        tone(ac, 783.99, 0.12, 0.13, 0.11, 'sine')
-      } else if (kind === 'tick') {
-        tone(ac, 440, 0, 0.06, 0.08, 'sine')
-      } else if (kind === 'reveal') {
-        tone(ac, 587.33, 0, 0.08, 0.09, 'sine')
-        tone(ac, 880, 0.07, 0.14, 0.1, 'sine')
-      } else if (kind === 'win') {
-        tone(ac, 523.25, 0, 0.09, 0.1, 'sine')
-        tone(ac, 659.25, 0.07, 0.09, 0.1, 'sine')
-        tone(ac, 783.99, 0.14, 0.1, 0.1, 'sine')
-        tone(ac, 1046.5, 0.21, 0.22, 0.11, 'sine')
-      } else if (kind === 'blocked') {
-        tone(ac, 220, 0, 0.06, 0.08, 'triangle')
-        tone(ac, 185, 0.07, 0.08, 0.07, 'triangle')
-      }
-      return true
-    }
-
-    return {
-      isEnabled: function () { return enabled },
-      setEnabled: function (val) { enabled = Boolean(val); return enabled },
-      toggle: function () {
-        enabled = !enabled
-        if (enabled) play('pick')
-        return enabled
-      },
-      play: play
-    }
   }
 
   function screenForView(view) {
@@ -865,7 +792,6 @@
     var cornerQrCanvas = elements.cornerQrCanvas
     var cornerQrCode = elements.cornerQrCode
     var endGameBtn = elements.endGameBtn || null
-    var soundBtn = elements.soundBtn || (typeof document !== 'undefined' && document.getElementById ? document.getElementById('sound-toggle-btn') : null)
     var options = opts || {}
     var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting\u2026'
     var connectingSub = options.connectingSub !== undefined ? options.connectingSub : 'Getting the game room ready'
@@ -873,8 +799,12 @@
     var closedSub = options.closedSub !== undefined ? options.closedSub : 'Starting a new room in a moment\u2026'
     var onClosedRender = typeof options.onClosedRender === 'function' ? options.onClosedRender : null
     var onSignal = typeof options.onSignal === 'function' ? options.onSignal : null
-    var sound = options.sound || createTvSound()
+    var onLiveBehind = typeof options.onLiveBehind === 'function' ? options.onLiveBehind : null
     var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
+
+    function playSound(name) {
+      if (root.HafaSound && root.HafaSound.play) root.HafaSound.play(name)
+    }
 
     var roomInfo = null
     var currentView = null
@@ -916,36 +846,6 @@
     var statusNotice = ''
     var statusNoticeTimer = null
     var focusRows = [] // Array of arrays of { key, el }
-    var playerColorById = {} // playerId -> slot 1..8 (never renumbered when someone leaves)
-    var lastColorRoomCode = ''
-
-    function resolvePlayerColor(player, activeIds) {
-      if (!player) return PLAYER_COLORS[0]
-      if (typeof player.colorSlot === 'number' && player.colorSlot >= 1 && player.colorSlot <= 8) {
-        if (player.id) playerColorById[player.id] = player.colorSlot
-        return PLAYER_COLORS[player.colorSlot - 1]
-      }
-      if (player.id && playerColorById[player.id]) {
-        return PLAYER_COLORS[playerColorById[player.id] - 1]
-      }
-      var usedSlots = {}
-      if (activeIds) {
-        for (var aid in activeIds) {
-          if (Object.prototype.hasOwnProperty.call(activeIds, aid) && playerColorById[aid]) {
-            usedSlots[playerColorById[aid]] = true
-          }
-        }
-      }
-      var picked = 1
-      for (var s = 1; s <= 8; s++) {
-        if (!usedSlots[s]) {
-          picked = s
-          break
-        }
-      }
-      if (player.id) playerColorById[player.id] = picked
-      return PLAYER_COLORS[picked - 1]
-    }
 
     function clearPendingStart(resync) {
       if (pendingStartTimer) {
@@ -1056,25 +956,6 @@
       }
     }
 
-    function syncSoundButton() {
-      if (!soundBtn) return
-      var on = sound.isEnabled()
-      soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false')
-      soundBtn.setAttribute('aria-label', on ? 'TV sound on' : 'TV sound off')
-      var cls = 'sound-toggle-btn' + (on ? '' : ' is-muted') + (focusKey === 'action:sound' ? ' is-focused' : '')
-      soundBtn.className = cls
-      var lbl = soundBtn.querySelector('.sound-toggle-label')
-      if (lbl) lbl.textContent = on ? 'Sound on' : 'Sound off'
-    }
-
-    if (soundBtn) {
-      syncSoundButton()
-      soundBtn.addEventListener('click', function () {
-        sound.toggle()
-        syncSoundButton()
-      })
-    }
-
     function flashNotice(text) {
       statusNotice = text || ''
       if (statusNoticeTimer) {
@@ -1180,7 +1061,6 @@
     }
 
     function applyFocusVisuals(moveDomFocus) {
-      syncSoundButton()
       var foundEl = null
       for (var r = 0; r < focusRows.length; r++) {
         var row = focusRows[r]
@@ -1271,10 +1151,41 @@
           statusNotice = ''
           updateLobbyActionBar()
         }
-        sound.play('move')
+        playSound('tick')
         return true
       }
       return true
+    }
+
+    // A live round is painted between the views, so what goes wrong there is thrown at the next view.
+    var liveError = null
+    var live = root.HafaLive ? root.HafaLive.createPlayer({
+      raf: function (run) { return root.requestAnimationFrame(run) },
+      cancel: function (id) { root.cancelAnimationFrame(id) },
+      now: nowMono,
+      broke: function (error) {
+        liveError = error
+        render()
+      },
+      behind: function () { if (onLiveBehind) onLiveBehind() }
+    }) : null
+
+    function livePanel(panel) {
+      return {
+        mount: function (to, ctx) {
+          liveError = null
+          panel.mount(to, ctx)
+          live.attach(panel)
+        },
+        update: function (view) {
+          if (liveError) throw liveError
+          panel.update(view)
+        },
+        unmount: function () {
+          live.detach()
+          panel.unmount()
+        }
+      }
     }
 
     var loadingPanels = {}
@@ -1297,7 +1208,7 @@
           }
           function loaded() {
             if (--waiting > 0 || failed) return
-            if (gamePanels[id]) resolve(gamePanels[id])
+            if (gamePanels[id]) resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
             else fail('screen.js did not add ' + id)
           }
           css.rel = 'stylesheet'
@@ -1329,6 +1240,11 @@
             return img
           },
           name: playerDisplayName,
+          canvas: root.HafaLive && root.HafaLive.addCanvas,
+          sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
+          stats: live && live.stats,
+          reducedMotion: Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches),
+          // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
             var done = (marks && marks.done) || []
             var points = (marks && marks.points) || {}
@@ -1527,11 +1443,19 @@
 
       for (var i = 0; i < players.length; i++) {
         var p = players[i]
+        var pColor = playerColorOf(p)
         var prog = progressMap[p.id]
         var cls = 'strip-player'
         if (prog && prog.done) cls += ' is-done'
         if (p.away) cls += ' is-away'
         var card = el('div', cls)
+        card.setAttribute('data-player-id', p.id)
+        card.setAttribute('data-color-slot', String(pColor.slot))
+
+        var stripColor = el('span', 'strip-color')
+        stripColor.setAttribute('aria-hidden', 'true')
+        stripColor.style.backgroundColor = pColor.hex
+        card.appendChild(stripColor)
 
         if (p.isHost) {
           var crown = el('span', 'strip-crown')
@@ -1602,7 +1526,7 @@
           activeCountdownEl.textContent = txt
           if (currentScreen === 'match-countdown' && secs !== lastCountdownDigit) {
             lastCountdownDigit = secs
-            sound.play('tick')
+            playSound('tick')
           }
         }
       }
@@ -1717,7 +1641,7 @@
         // First OK picks the game (never claims chosen until server confirms!)
         remotePickGuard = null
         pendingChoose = { id: game.id, sentAt: nowMono() }
-        sound.play('pick')
+        playSound('pop')
         emitSignal(signalForChoose(setup, game.id), {
           kind: 'choose',
           game: game.id,
@@ -1731,7 +1655,7 @@
       // If another player just switched to this game, the first OK confirms rather than instant-starting.
       if (remotePickGuard && remotePickGuard.id === game.id) {
         remotePickGuard = null
-        sound.play('pick')
+        playSound('pop')
         updateLobbyActionBar()
         flashNotice('Chosen \u00b7 Press OK again to start')
         return
@@ -1753,7 +1677,7 @@
       // Never start a different game than the one shown when OK was pressed.
       if (expectedGameId && (!game || game.id !== expectedGameId)) return
       if (!game || !game.ok) {
-        sound.play('blocked')
+        playSound('oops')
         flashNotice(whyNotFullText(game, setup.connected))
         return
       }
@@ -1763,7 +1687,7 @@
         clearPendingStart(true)
       }, PENDING_SIGNAL_TIMEOUT_MS)
       lastStartAt = nowMono()
-      sound.play('start')
+      playSound('go')
       emitSignal(signalForStart(setup, game.id), {
         kind: 'start',
         game: game.id,
@@ -1790,7 +1714,7 @@
       }
       if (!playedGame) playedGame = setup.chosenGame
       if (!playedGame || !playedGame.ok) {
-        sound.play('blocked')
+        playSound('oops')
         flashNotice(whyNotFullText(playedGame, setup.connected))
         return
       }
@@ -1805,7 +1729,7 @@
       pendingPlayAgainTimer = setTimeout(function () {
         clearPendingPlayAgain(true)
       }, PENDING_SIGNAL_TIMEOUT_MS)
-      sound.play('start')
+      playSound('go')
       emitSignal(signalForChoose(setup, playedGame.id), {
         kind: 'choose',
         game: playedGame.id,
@@ -1823,7 +1747,7 @@
       // Protection 2: a slow tap can't change a different game's option.
       if (setup.chosen !== gameId) return
       pendingOption = { game: gameId, key: key, value: value, sentAt: nowMono() }
-      sound.play('pick')
+      playSound('pop')
       emitSignal(signalForOption(setup, gameId, key, value), {
         kind: 'set',
         game: gameId,
@@ -1844,7 +1768,7 @@
       var firstOpt = setup.options[0]
       var firstVal = firstOpt ? firstOpt.value : null
       focusKey = firstOpt && firstVal ? ('opt:' + firstOpt.key + ':' + firstVal) : 'settings:done'
-      sound.play('pick')
+      playSound('pop')
       syncMountedWall()
       applyFocusVisuals(true)
     }
@@ -1853,7 +1777,7 @@
       if (!settingsOpen) return false
       settingsOpen = false
       focusKey = settingsReturnKey || 'action:settings'
-      sound.play('move')
+      playSound('tick')
       syncMountedWall()
       ensureValidFocus('action:settings', true)
       return true
@@ -2045,7 +1969,7 @@
 
       for (var i = 0; i < players.length; i++) {
         var p = players[i]
-        var pColor = resolvePlayerColor(p, keepIds)
+        var pColor = playerColorOf(p)
         var entry = shell.playerNodes[p.id]
         if (!entry) {
           var card = el('div', 'tv-roster-chip')
@@ -2071,6 +1995,7 @@
         }
         var cls = 'tv-roster-chip' + (p.isHost ? ' is-host' : '') + (p.away ? ' is-away' : '')
         if (entry.card.className !== cls) entry.card.className = cls
+        entry.card.setAttribute('data-player-id', p.id)
         entry.card.setAttribute('data-color-slot', String(pColor.slot))
         entry.colorBar.style.backgroundColor = pColor.hex
         entry.crown.hidden = !p.isHost
@@ -2187,9 +2112,6 @@
 
       // Update every game tile IN PLACE (preserving DOM identity & focus!)
       var wallFocusRows = []
-      if (soundBtn && !soundBtn.hidden) {
-        wallFocusRows.push([{ key: 'action:sound', el: soundBtn }])
-      }
       for (var ug = 0; ug < groups.length; ug++) {
         var rItems = []
         for (var ut = 0; ut < groups[ug].games.length; ut++) {
@@ -2329,7 +2251,7 @@
       pendingContinueTimer = setTimeout(function () {
         clearPendingContinue(true)
       }, PENDING_SIGNAL_TIMEOUT_MS)
-      sound.play('pick')
+      playSound('pop')
       var setup = normalizeTvSetup(currentView)
       var sig = (currentView.howTo && currentView.howTo.signal) || signalForContinue(setup, currentView.game)
       emitSignal(sig, {
@@ -2411,14 +2333,12 @@
       mountedHowTo.okBtn.disabled = phoneLocked || startingNow
       mountedHowTo.okBtn.textContent = phoneLocked ? 'Waiting\u2026' : (startingNow ? 'Starting\u2026' : 'OK \u00b7 Let\u2019s play')
       if (mountedHowTo.hintEl) {
-        mountedHowTo.hintEl.textContent = phoneLocked ? 'Waiting for a phone to come back\u2026' : 'Crown phone or OK goes on'
+        mountedHowTo.hintEl.textContent = phoneLocked ? 'Waiting for everyone to come back' : 'Crown phone or OK goes on'
       }
       activeTimerFill = mountedHowTo.timerFill
       setTimerSync(phoneLocked ? 0 : leftMs, dur)
 
-      focusRows = []
-      if (soundBtn && !soundBtn.hidden) focusRows.push([{ key: 'action:sound', el: soundBtn }])
-      focusRows.push([{ key: 'howto:ok', el: mountedHowTo.okBtn }])
+      focusRows = [[{ key: 'howto:ok', el: mountedHowTo.okBtn }]]
       ensureValidFocus('howto:ok', false)
     }
 
@@ -2554,7 +2474,14 @@
 
       var drawer = findPlayerById(view, view.drawerId)
       if (drawer) {
+        var drawerColor = playerColorOf(drawer)
         var chip = el('div', 'drawer-chip')
+        chip.setAttribute('data-player-id', drawer.id)
+        chip.setAttribute('data-color-slot', String(drawerColor.slot))
+        var drawerBar = el('span', 'draw-player-color')
+        drawerBar.setAttribute('aria-hidden', 'true')
+        drawerBar.style.backgroundColor = drawerColor.hex
+        chip.appendChild(drawerBar)
         chip.appendChild(makeArtImg(drawer.avatar, 'drawer-chip-avatar', avatarLabel(drawer.avatar)))
         var meta = el('div', 'drawer-chip-meta')
         meta.appendChild(el('div', 'drawer-chip-role', 'Drawing'))
@@ -2584,11 +2511,18 @@
       for (var i = 0; i < players.length; i++) {
         var p = players[i]
         if (p.id === view.drawerId && view.stage !== 'reveal') continue
+        var pColor = playerColorOf(p)
         var prog = progressMap[p.id]
         var cls = 'draw-player-row'
         if (prog && prog.done) cls += ' is-done'
         if (p.away) cls += ' is-away'
         var row = el('div', cls)
+        row.setAttribute('data-player-id', p.id)
+        row.setAttribute('data-color-slot', String(pColor.slot))
+        var colorBar = el('span', 'draw-player-color')
+        colorBar.setAttribute('aria-hidden', 'true')
+        colorBar.style.backgroundColor = pColor.hex
+        row.appendChild(colorBar)
         row.appendChild(makeArtImg(p.avatar, 'draw-player-avatar', avatarLabel(p.avatar)))
 
         var txt = el('div', 'draw-player-text')
@@ -2669,7 +2603,7 @@
         mountedResults = null
         var setup = normalizeTvSetup(currentView)
         focusKey = 'game:' + setup.chosen
-        sound.play('pick')
+        playSound('pop')
         render()
         applyFocusVisuals(true)
       })
@@ -2788,16 +2722,10 @@
         if (shell.emptyNode && shell.emptyNode.parentNode) {
           shell.emptyNode.parentNode.removeChild(shell.emptyNode)
         }
-        var activeIds = {}
-        var viewPlayers = (view && view.players) || []
-        for (var vp = 0; vp < viewPlayers.length; vp++) {
-          if (viewPlayers[vp] && viewPlayers[vp].id) activeIds[viewPlayers[vp].id] = true
-        }
         var keepStandingIds = {}
         for (var sIdx = 0; sIdx < standings.length; sIdx++) {
           if (standings[sIdx] && standings[sIdx].id) {
             keepStandingIds[standings[sIdx].id] = true
-            activeIds[standings[sIdx].id] = true
           }
         }
         for (var oldS in shell.standingNodes) {
@@ -2809,7 +2737,7 @@
         }
         for (var i = 0; i < standings.length; i++) {
           var entry = standings[i]
-          var entryColor = resolvePlayerColor(entry, activeIds)
+          var entryColor = playerColorOf(entry)
           var ref = shell.standingNodes[entry.id]
           if (!ref) {
             var row = el('div', 'standing-row')
@@ -2839,6 +2767,7 @@
           if (hasPoints && entry.place === 1) cls += ' is-first'
           if (twoCol) cls += ' is-compact'
           if (ref.row.className !== cls) ref.row.className = cls
+          ref.row.setAttribute('data-player-id', entry.id)
           ref.row.setAttribute('data-color-slot', String(entryColor.slot))
           ref.colorBar.style.backgroundColor = entryColor.hex
 
@@ -2930,7 +2859,6 @@
       shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
 
       focusRows = []
-      if (soundBtn && !soundBtn.hidden) focusRows.push([{ key: 'action:sound', el: soundBtn }])
       if (showActions) {
         focusRows.push([
           { key: 'results:again', el: shell.againBtn },
@@ -2966,7 +2894,7 @@
         resultsChoosing = false
         mountedLobby = null
         focusKey = 'results:another'
-        sound.play('move')
+        playSound('tick')
         render()
         applyFocusVisuals(true)
         return true
@@ -2979,8 +2907,7 @@
       var k = e.key
       var c = e.keyCode
       if (k === 'AudioVolumeMute' || c === 173 || k === 'm' || k === 'M') {
-        sound.toggle()
-        syncSoundButton()
+        if (!e.repeat && root.HafaSound) root.HafaSound.press()
         return true
       }
       var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to'
@@ -2993,11 +2920,6 @@
       if (c === 13 || k === 'Enter') {
         if (e.repeat) return true
         if (!focusKey) ensureValidFocus(null, false)
-        if (focusKey === 'action:sound') {
-          sound.toggle()
-          syncSoundButton()
-          return true
-        }
         if (currentScreen === 'how-to') {
           triggerContinueActivate(currentView && currentView.stageNumber)
           return true
@@ -3026,7 +2948,7 @@
             mountedResults = null
             var resSetup = normalizeTvSetup(currentView)
             focusKey = 'game:' + resSetup.chosen
-            sound.play('pick')
+            playSound('pop')
             render()
             applyFocusVisuals(true)
             return true
@@ -3051,7 +2973,7 @@
           resultsChoosing = false
           mountedLobby = null
           focusKey = 'results:another'
-          sound.play('move')
+          playSound('tick')
           render()
           applyFocusVisuals(true)
           return true
@@ -3066,12 +2988,6 @@
       var prevScreen = currentScreen
       currentScreen = screen
       stageEl.setAttribute('data-screen', screen)
-
-      var roomCode = (currentView && currentView.code) || (roomInfo && roomInfo.code) || ''
-      if (screen === 'closed' || screen === 'ended' || (roomCode && lastColorRoomCode && roomCode !== lastColorRoomCode)) {
-        playerColorById = {}
-      }
-      if (roomCode) lastColorRoomCode = roomCode
 
       if (prevScreen !== screen) {
         screenEnteredAt = nowMono()
@@ -3108,7 +3024,7 @@
           focusKey = canAgain ? 'results:again' : 'results:another'
           settingsOpen = false
           resultsChoosing = false
-          sound.play('win')
+          playSound('win')
         } else if (screen === 'how-to') {
           focusKey = 'howto:ok'
           settingsOpen = false
@@ -3118,7 +3034,7 @@
           settingsOpen = false
           resultsChoosing = false
           if (screen === 'match-reveal' || screen === 'draw-reveal') {
-            sound.play('reveal')
+            playSound('good')
           }
         }
       }
@@ -3136,6 +3052,14 @@
         clearDrawingModel(drawingModel, 0)
       }
 
+      if (live) live.round(screen === 'panel' ? currentView.stageNumber : null)
+      if (root.HafaSound) {
+        root.HafaSound.show(
+          screen === 'panel' ||
+          screen.indexOf('match-') === 0 ||
+          screen.indexOf('draw-') === 0
+        )
+      }
       if (panelHost) {
         if (screen !== 'panel') panelHost.hide()
         // The chosen game's files are ready before it starts.
@@ -3147,10 +3071,6 @@
       updateCornerQr(screen, currentView)
       if (endGameBtn) {
         endGameBtn.hidden = (screen === 'replaced' || screen === 'ended')
-      }
-      if (soundBtn) {
-        soundBtn.hidden = (screen === 'connecting' || screen === 'closed' || screen === 'replaced' || screen === 'ended')
-        syncSoundButton()
       }
 
       if (screen === 'ended') {
@@ -3201,6 +3121,8 @@
         currentView = data
         render()
       },
+      liveScene: function (data) { if (live) live.scene(data) },
+      liveFrame: function (data) { if (live) live.frame(data) },
       setReplaced: function (flag) {
         replaced = Boolean(flag)
         render()
@@ -3234,8 +3156,6 @@
       },
       getFocusKey: function () { return focusKey },
       isSettingsOpen: function () { return settingsOpen },
-      isSoundEnabled: function () { return sound.isEnabled() },
-      toggleSound: function () { var on = sound.toggle(); syncSoundButton(); return on },
       render: render,
       getScreen: function () { return currentScreen },
       getView: function () { return currentView }
@@ -3269,7 +3189,7 @@
     signalForStart: signalForStart,
     signalForContinue: signalForContinue,
     resultsWinnerLine: resultsWinnerLine,
-    createTvSound: createTvSound,
+    playerColorOf: playerColorOf,
     screenForView: screenForView,
     isRoomFull: isRoomFull,
     partyInviteCopy: partyInviteCopy,
@@ -3301,7 +3221,6 @@
   var cornerQrCanvas = document.getElementById('corner-qr-canvas')
   var cornerQrCode = document.getElementById('corner-qr-code')
   var endGameBtn = document.getElementById('end-game-btn')
-  var soundBtn = document.getElementById('sound-toggle-btn')
   var endModal = document.getElementById('end-modal')
   var modalKeepBtn = document.getElementById('modal-keep-btn')
   var modalEndBtn = document.getElementById('modal-end-btn')
@@ -3366,10 +3285,10 @@
     cornerQrEl: cornerQrEl,
     cornerQrCanvas: cornerQrCanvas,
     cornerQrCode: cornerQrCode,
-    endGameBtn: endGameBtn,
-    soundBtn: soundBtn
+    endGameBtn: endGameBtn
   }, {
-    onClosedRender: closeEndModal
+    onClosedRender: closeEndModal,
+    onLiveBehind: handleStreamDrop // Also when nobody looks at this page: it opens the stream again when it's seen.
   })
 
   document.addEventListener('mousemove', showControlsTemporarily)
@@ -3384,8 +3303,8 @@
       closeEndModal()
       return
     }
-    if (endModal.hidden && (ev.key === 'm' || ev.key === 'M' || ev.key === 'AudioVolumeMute' || ev.keyCode === 173)) {
-      renderer.handleKey(ev)
+    if (endModal.hidden && !ev.repeat && (ev.key === 'm' || ev.key === 'M' || ev.key === 'AudioVolumeMute' || ev.keyCode === 173)) {
+      if (root.HafaSound) root.HafaSound.press()
     }
   })
 
@@ -3475,6 +3394,18 @@
 
     es.addEventListener('beat', function () {
       heard()
+    })
+
+    es.addEventListener('scene', function (ev) {
+      if (stream !== es) return
+      heard()
+      renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('frame', function (ev) {
+      if (stream !== es) return
+      heard()
+      renderer.liveFrame(safeParseJson(ev.data))
     })
 
     es.addEventListener('drawing', function (ev) {

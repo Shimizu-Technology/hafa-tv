@@ -1,0 +1,7 @@
+.game-dots .dots-line {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 1vh;
+  font-size: 1.8vw;
+  font-weight: 700;
+}

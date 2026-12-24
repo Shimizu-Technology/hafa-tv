@@ -45,6 +45,8 @@
 //   - { type: 'leave', tokenHash }
 //   - { type: 'remote-key', key }      ('end-game' closes room; others reset 15-min idle timer)
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
+//   Only games/live/ sends this one, when a live round's world is over or broke:
+//   - { type: 'world', stage, outcome } or { type: 'world', stage, error }
 //   Operator commands (no tokenHash; created only by signed TV screen or control socket):
 //   - { type: 'choose', game }
 //   - { type: 'set-up', game, key, value }     (counts from that game's next start)
@@ -138,6 +140,7 @@ const COMMAND_KEYS = {
   'close': new Set(['type', 'reason']),
   'choose': new Set(['type', 'game']),
   'set-up': new Set(['type', 'game', 'key', 'value']),
+  'world': new Set(['type', 'stage', 'outcome', 'error']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
   'operator-skip': new Set(['type', 'stage']),
@@ -626,6 +629,16 @@ export function stepRoom(state, command, now, random) {
   if (command.type === 'operator-continue') {
     if (!isHowTo(cur) || cur.game.kind !== command.game) return { ok: false, status: 409, code: 'not-now', state: cur, events }
     return leaveHowTo(cur, now, random, events)
+  }
+
+  if (command.type === 'world') {
+    const stageCheck = checkStage(cur, command.stage)
+    if (!stageCheck.ok) return { ...stageCheck, state: cur, events }
+    const game = playing(cur)
+    if (!game?.live) return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    if (command.error) throw command.error
+    const next = game.worldOver(cur, command.outcome, now, random, events)
+    return { ok: true, status: 200, state: { ...next, lastActivityAt: now }, events }
   }
 
   if (command.type === 'operator-start') {

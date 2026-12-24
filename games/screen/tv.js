@@ -101,7 +101,6 @@
   var cornerQrEl = document.getElementById('corner-qr')
   var cornerQrCanvas = document.getElementById('corner-qr-canvas')
   var cornerQrCode = document.getElementById('corner-qr-code')
-  var soundBtn = document.getElementById('sound-toggle-btn')
   var endModal = document.getElementById('end-modal')
   var modalKeepBtn = document.getElementById('modal-keep-btn')
   var modalEndBtn = document.getElementById('modal-end-btn')
@@ -196,15 +195,15 @@
     roundPill: roundPill,
     cornerQrEl: cornerQrEl,
     cornerQrCanvas: cornerQrCanvas,
-    cornerQrCode: cornerQrCode,
-    soundBtn: soundBtn
+    cornerQrCode: cornerQrCode
   }, {
     connectingTitle: 'Starting…',
     connectingSub: '',
     closedTitle: 'Game over',
     closedSub: 'Returning to Hafa TV…',
     onClosedRender: closeEndModal,
-    onSignal: queueTvSignal
+    onSignal: queueTvSignal,
+    onLiveBehind: handleStreamDrop
   })
 
   function closeStream() {
@@ -395,6 +394,18 @@
     es.addEventListener('beat', function () {
       if (stream !== es || ended || closing) return
       heard()
+    })
+
+    es.addEventListener('scene', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('frame', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveFrame(safeParseJson(ev.data))
     })
 
     es.addEventListener('drawing', function (ev) {
@@ -604,7 +615,9 @@
         moved = true
         if (!held && !e.repeat) {
           held = true
-          if (renderer.handleKey) renderer.handleKey(e)
+          var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
+          // During a game (when OK is not choosing/starting/continuing), OK turns the sound off and on.
+          if (!handled && root.HafaSound) root.HafaSound.press()
         }
         return
       }

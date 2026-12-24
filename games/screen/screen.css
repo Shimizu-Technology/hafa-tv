@@ -642,6 +642,15 @@ body {
   opacity: 0.38;
 }
 
+.strip-color {
+  width: 68%;
+  height: 0.55vh;
+  min-height: 5px;
+  border-radius: 999px;
+  margin-bottom: 0.5vh;
+  display: block;
+}
+
 .strip-avatar {
   width: 5.8vw;
   height: 5.8vw;
@@ -969,6 +978,16 @@ body {
 
 .draw-player-row.is-away {
   opacity: 0.4;
+}
+
+.draw-player-color {
+  width: 7px;
+  height: 3.6vh;
+  min-height: 24px;
+  flex: 0 0 7px;
+  border-radius: 999px;
+  margin-right: 0.6vw;
+  display: block;
 }
 
 .draw-player-avatar {
@@ -1562,57 +1581,6 @@ body {
 .stage.tv-mode .center-title {
   max-width: 82vw;
   line-height: 1.15;
-}
-
-/* Sound toggle button in topbar */
-.sound-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 12px;
-  padding: 5px 14px;
-  border-radius: 999px;
-  border: 2px solid rgba(159, 243, 220, 0.4);
-  background: rgba(14, 34, 48, 0.9);
-  color: #e9f7f2;
-  font: inherit;
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.1;
-  cursor: pointer;
-  transition: transform 0.14s ease-out, opacity 0.14s ease;
-}
-
-.sound-toggle-btn .sound-icon {
-  width: 24px;
-  height: 20px;
-  margin-right: 8px;
-  display: block;
-  flex-shrink: 0;
-}
-
-.sound-toggle-btn .sound-icon-off {
-  display: none;
-}
-
-.sound-toggle-btn.is-muted {
-  border-color: rgba(255, 255, 255, 0.25);
-  color: #b7c8d3;
-  background: rgba(14, 28, 38, 0.85);
-}
-
-.sound-toggle-btn.is-muted .sound-icon-on {
-  display: none;
-}
-
-.sound-toggle-btn.is-muted .sound-icon-off {
-  display: block;
-}
-
-.sound-toggle-btn:focus,
-.sound-toggle-btn.is-focused {
-  outline: none;
-  box-shadow: 0 0 0 4px #ffffff, 0 8px 20px rgba(0, 0, 0, 0.5);
-  border-color: #9ff3dc;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2572,9 +2540,14 @@ body {
   padding: 4px 14px;
 }
 
-.stage.tv-mode .sound-toggle-btn {
+.stage.tv-mode .sound-btn,
+.stage.tv-mode .sound-sign,
+.stage.tv-mode .sound-words {
   font-size: 24px;
-  padding: 5px 14px;
+}
+
+.stage.tv-mode .sound-btn {
+  padding: 4px 14px;
 }
 
 .stage.tv-mode .reconnect-banner {
@@ -2805,8 +2778,7 @@ body {
   .prompt-card,
   .strip-player,
   .tv-wall-tile,
-  .tv-cta-btn,
-  .sound-toggle-btn {
+  .tv-cta-btn {
     transition: none !important;
   }
   .prompt-card.is-reveal,
@@ -2856,4 +2828,33 @@ body {
   font-size: 2vw;
   font-weight: 700;
   color: #ffd13b;
+}
+
+/* Sound on or off, beside the round (live/sound.js). */
+.sound-btn {
+  display: flex;
+  align-items: center;
+  margin-right: 1vw;
+  padding: 0.7vh 1vw;
+  border: 0.14vw solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  background: transparent;
+  color: #ffffff;
+  font: inherit;
+  font-size: 1.35vw;
+  font-weight: 700;
+}
+
+.sound-btn.is-off .sound-sign {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.sound-sign {
+  font-size: 1.7vw;
+  line-height: 1;
+}
+
+.sound-words {
+  margin-left: 0.6vw;
 }

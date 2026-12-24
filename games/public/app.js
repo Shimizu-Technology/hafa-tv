@@ -322,7 +322,7 @@
     return roundPart + ':' + sig
   }
 
-  function postJsonWithFetch(fetchImpl, path, body, timeoutMs = REQUEST_TIMEOUT_MS) {
+  function postJsonWithFetch(fetchImpl, path, body, timeoutMs = REQUEST_TIMEOUT_MS, more = {}) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
     let timer = null
     if (controller && timeoutMs > 0) {
@@ -330,15 +330,16 @@
         try { controller.abort() } catch {}
       }, timeoutMs)
     }
-    return Promise.resolve()
-      .then(() => fetchImpl(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body || {}),
-        credentials: 'same-origin',
-        cache: 'no-store',
-        ...(controller ? { signal: controller.signal } : {}),
-      }))
+    // Asked for right here, not a moment later: the page may be closing.
+    return new Promise(done => done(fetchImpl(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+      ...more,
+    })))
       .then(res => res.json().catch(() => null).then(data => ({ ok: res.ok, status: res.status, data })))
       .catch(() => ({ ok: false, status: 0, data: null }))
       .finally(() => {
@@ -1001,6 +1002,28 @@
     return lastAct
   }
 
+  // A thumb on its way to a live round (live/phone.js). Whatever the panel left on is off when it goes.
+  const buzz = (ms = 15) => { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms) }
+  const input = root.HafaInput.createInput({
+    now: nowMono,
+    buzz,
+    aim: () => (state.connectionId && state.view && state.view.panel && !state.terminal
+      ? { connection: state.connectionId, round: state.view.stageNumber }
+      : null),
+    post: (body, more) => postJsonWithFetch(fetch, '/api/input', body, root.HafaInput.GIVE_UP_MS, more).then(res => {
+      handleCommandError(res, body.connection)
+      return res
+    }),
+  })
+  function withoutHands(panel) {
+    const own = Object.create(panel)
+    own.unmount = () => {
+      input.stop()
+      panel.unmount.call(own)
+    }
+    return own
+  }
+
   const pause = ms => new Promise(done => setTimeout(done, ms))
   let panelRefusals = 0 // In a row, with the file there.
   // Remembers over the reload that it was tried. False when it was already, or can't be remembered.
@@ -1045,7 +1068,7 @@
         if (!file.default) throw new Error('phone.js has no default export')
         panelRefusals = 0
         markReload(id, false)
-        return file.default
+        return withoutHands(file.default)
       })
       ready.catch(() => {
         panels.delete(id)
@@ -1075,9 +1098,10 @@
       },
       el,
       name: player => player.name || avatarLabel(player.avatar),
-      buzz(ms = 15) {
-        if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms)
-      },
+      buzz,
+      input,
+      // Someone who asked their phone for less movement. Leave out shakes, flashes and flying things.
+      get reducedMotion() { return Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) },
       get little() { return Boolean(state.view && state.view.little) },
     }
   }
@@ -1427,6 +1451,7 @@
     if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
 
     render()
+    input.refresh()
   }
 
   // --- Session & Join flows ---

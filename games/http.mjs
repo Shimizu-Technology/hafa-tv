@@ -20,6 +20,8 @@ export const ROOM_CHECK_GLOBAL_LIMIT = 100
 export const JOIN_PEER_LIMIT = 10
 export const JOIN_GLOBAL_LIMIT = 100
 export const COMMAND_PER_SEC_LIMIT = 5
+export const INPUT_PER_SEC_LIMIT = 25
+export const MAX_INPUT_BYTES = 256
 
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
@@ -92,16 +94,24 @@ function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true } = {
   )
 }
 
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+const liveFile = (file, type) => ({ type: `text/${type}; charset=utf-8`, bytes: readFileSync(join(MODULE_DIR, 'live', file)) })
+
+// The page's half of live games: the thumb on a phone, the picture and the sounds on the TV.
+const LIVE_FILES = Object.freeze({
+  phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')]],
+  tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')]],
+})
+
 // What a page may ask for by exact address. A game's own files are here only when game.json lists them for
 // that page, so its rules, data and tests are simply not there.
 export function addModuleFiles(assets, modules, list) {
+  for (const [route, asset] of LIVE_FILES[list]) assets.set(route, asset)
   for (const { files } of modules) {
     for (const [route, asset] of files[list]) assets.set(route, asset)
   }
   return assets
 }
-
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 
 // The code that shows a new game's panel is the same file on phones and on the TV.
 export const PANEL_HOST = Object.freeze({
@@ -332,12 +342,28 @@ const API_METHODS = new Map([
   ['/api/stream', 'GET'],
   ['/api/here', 'POST'],
   ['/api/do', 'POST'],
+  ['/api/input', 'POST'],
 ])
 
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const HERE_KEYS = new Set(['connection'])
+const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button'])
+
+const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
+
+// { connection, round, n, x, y, button }: games/live/world.mjs says what they mean.
+function readInput(data) {
+  assertOnlyKeys(data, INPUT_KEYS)
+  const { connection, x, y, ...rest } = data
+  const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
+  if (typeof connection !== 'string' || connection === '' || !thumb ||
+      !isWhole(rest.round, 1, Infinity) || !isWhole(rest.n, 1, Infinity) || !isWhole(rest.button, 0, Infinity)) {
+    throw new HttpError(400, 'invalid-input')
+  }
+  return { connection, thumb: { x, y, ...rest } }
+}
 
 export function createGuestHandler({
   hub: providedHub,
@@ -426,7 +452,7 @@ export function createGuestHandler({
       if (expect) res.writeContinue?.()
       const data = await readJsonBody(req, {
         allowEmpty: path === '/api/session',
-        maxBytes: MAX_BODY_BYTES,
+        maxBytes: path === '/api/input' ? MAX_INPUT_BYTES : MAX_BODY_BYTES,
         timeoutMs: bodyTimeout,
       })
 
@@ -459,6 +485,14 @@ export function createGuestHandler({
 
       if (!cookie.hash) {
         throw new HttpError(401, 'cookie-required')
+      }
+
+      if (path === '/api/input') {
+        secondLimits.check(`input:${cookie.hash}`, INPUT_PER_SEC_LIMIT)
+        secondLimits.take(`input:${cookie.hash}`)
+        const { connection, thumb } = readInput(data)
+        sendRoomResult(res, hub.input(cookie.hash, connection, thumb))
+        return { isStream: false }
       }
 
       if (path === '/api/room') {

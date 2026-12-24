@@ -333,3 +333,21 @@ test('a panel that breaks says so, on the phone and on the TV, and End game stil
   await phone.until(says('Game over'))
   assert.equal(server.getRoom(), null)
 })
+
+for (const [who, reduce, old] of [['someone who asked for less movement', true], ['someone who did not', false], ['a browser too old to ask', true, true]]) {
+  test(`less movement: ${who}, on the phone and on the TV`, { timeout: 90_000 }, async t => {
+    const keep = source => source.replace(/mount(: function )?\(to, tools\) \{/, start => `${start} window.kept = tools;`)
+    const table = await openRoom(t, [copySample(t, { 'phone.js': keep, 'screen.js': keep })])
+    if (!table) return
+    const { phone, tv, press } = table
+    for (const page of [phone, tv]) {
+      await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }] })
+      if (old) await page.run('void (window.matchMedia = undefined)')
+    }
+    await press('Secret Clue')
+    for (const page of [phone, tv]) {
+      await page.until('window.kept', 'the panel')
+      assert.equal(await page.run('kept.reducedMotion'), reduce && !old)
+    }
+  })
+}

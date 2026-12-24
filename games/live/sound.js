@@ -1,0 +1,203 @@
+/* Short sounds the TV makes itself (old-browser-safe style). No files and no music.
+ *
+ *   HafaSound.play('splat')    one of the names in SOUNDS. A panel has it as ctx.sound('splat')
+ *   HafaSound.press()          OK on the remote, or the button on the party page: off, and on again
+ *
+ * A browser only lets a page make sound after someone presses a key. If this one never does, or can't make
+ * sound at all, nothing else changes.
+ */
+(function (root) {
+  'use strict'
+
+  // Each part: [wave, from Hz, to Hz, starts after ms, lasts ms, loudness]. 'air' is soft noise around that pitch.
+  var SOUNDS = {
+    tick: [['sine', 520, 520, 0, 90, 0.16]],
+    go: [['triangle', 523, 523, 0, 110, 0.2], ['triangle', 784, 784, 90, 260, 0.22]],
+    pop: [['sine', 300, 760, 0, 90, 0.22]],
+    good: [['triangle', 660, 660, 0, 90, 0.18], ['triangle', 990, 990, 70, 160, 0.18]],
+    gold: [['triangle', 784, 784, 0, 90, 0.18], ['triangle', 988, 988, 70, 90, 0.18], ['triangle', 1319, 1319, 140, 260, 0.2]],
+    oops: [['triangle', 330, 196, 0, 260, 0.2]],
+    bump: [['sine', 190, 70, 0, 130, 0.4], ['air', 500, 200, 0, 60, 0.12]],
+    dash: [['air', 500, 2200, 0, 180, 0.16]],
+    splat: [['air', 1400, 260, 0, 200, 0.3], ['sine', 260, 90, 0, 150, 0.24]],
+    splash: [['air', 700, 2600, 0, 120, 0.2], ['air', 2400, 500, 100, 380, 0.24]],
+    fall: [['sine', 780, 150, 0, 420, 0.2], ['air', 1800, 500, 380, 260, 0.2]],
+    win: [['triangle', 523, 523, 0, 150, 0.2], ['triangle', 659, 659, 130, 150, 0.2], ['triangle', 784, 784, 260, 150, 0.2],
+      ['triangle', 1047, 1047, 390, 520, 0.22]]
+  }
+  var SAME_AGAIN_MS = 60
+  var MOST_AT_ONCE = 8
+  var WORDS_MS = 6000
+
+  function createSound(Context, now) {
+    var audio = null
+    var noise = null
+    var refused = !Context
+    var on = true
+    var last = {}
+    var playing = 0
+
+    function start() {
+      if (refused) return
+      try {
+        if (!audio) audio = new Context()
+        if (audio.state === 'suspended') {
+          var asked = audio.resume()
+          if (asked && asked.catch) asked.catch(function () {})
+        }
+      } catch (_) {
+        refused = true
+        audio = null
+      }
+    }
+
+    function air() {
+      if (noise) return noise
+      noise = audio.createBuffer(1, audio.sampleRate, audio.sampleRate)
+      var data = noise.getChannelData(0)
+      for (var i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1
+      return noise
+    }
+
+    function part(spec) {
+      var at = audio.currentTime + spec[3] / 1000
+      var end = at + spec[4] / 1000
+      var gain = audio.createGain()
+      gain.gain.setValueAtTime(0.0001, at)
+      gain.gain.linearRampToValueAtTime(spec[5], at + 0.008)
+      gain.gain.exponentialRampToValueAtTime(0.0001, end)
+      gain.connect(audio.destination)
+      var source
+      var pitch
+      if (spec[0] === 'air') {
+        source = audio.createBufferSource()
+        source.buffer = air()
+        var filter = audio.createBiquadFilter()
+        filter.type = 'bandpass'
+        pitch = filter.frequency
+        source.connect(filter)
+        filter.connect(gain)
+      } else {
+        source = audio.createOscillator()
+        source.type = spec[0]
+        pitch = source.frequency
+        source.connect(gain)
+      }
+      pitch.setValueAtTime(spec[1], at)
+      pitch.exponentialRampToValueAtTime(spec[2], end)
+      playing += 1
+      source.onended = function () {
+        playing -= 1
+        gain.disconnect()
+      }
+      source.start(at)
+      source.stop(end)
+    }
+
+    return {
+      start: start,
+      // 'on', 'off', 'asleep' until someone presses a key, or 'none'.
+      state: function () {
+        if (refused) return 'none'
+        if (!on) return 'off'
+        return audio && audio.state === 'running' ? 'on' : 'asleep'
+      },
+      press: function () {
+        if (!on || (audio && audio.state === 'running')) on = !on
+        if (on) start()
+      },
+      play: function (name) {
+        var parts = Object.prototype.hasOwnProperty.call(SOUNDS, name) ? SOUNDS[name] : null
+        if (!parts || !on || refused || !audio || audio.state !== 'running' || playing >= MOST_AT_ONCE) return
+        if (now() - (last[name] === undefined ? -1000 : last[name]) < SAME_AGAIN_MS) return
+        last[name] = now()
+        try {
+          for (var i = 0; i < parts.length; i++) part(parts[i])
+        } catch (_) {
+          refused = true
+        }
+      }
+    }
+  }
+
+  // The small label beside the round. The words go after a few seconds and the sign stays.
+  function createLabel(sound, doc, isTv) {
+    var button = doc.createElement('button')
+    button.type = 'button'
+    button.id = 'sound-btn'
+    button.className = 'sound-btn'
+    button.hidden = true
+    var sign = doc.createElement('span')
+    var words = doc.createElement('span')
+    sign.className = 'sound-sign'
+    sign.setAttribute('aria-hidden', 'true')
+    words.className = 'sound-words'
+    button.appendChild(sign)
+    button.appendChild(words)
+    var timer = null
+
+    function write() {
+      var state = sound.state()
+      var next = state === 'on' ? 'off' : 'on'
+      button.className = state === 'on' ? 'sound-btn' : 'sound-btn is-off'
+      sign.textContent = '♪'
+      words.textContent = isTv ? 'OK: turn sound ' + next : 'Turn sound ' + next
+      button.setAttribute('aria-label', 'Turn sound ' + next)
+      words.hidden = false
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(function () { words.hidden = true }, WORDS_MS)
+    }
+
+    return {
+      el: button,
+      write: write,
+      show: function (yes) {
+        var wanted = Boolean(yes) && sound.state() !== 'none'
+        if (button.hidden === !wanted) return
+        button.hidden = !wanted
+        if (wanted) write()
+      }
+    }
+  }
+
+  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, show: function () {} }
+  root.HafaSound = api
+  if (typeof module === 'object' && module.exports) module.exports = api
+  if (typeof document === 'undefined' || !document.getElementById) return
+
+  var stageEl = document.getElementById('stage')
+  var pill = document.getElementById('round-pill')
+  if (!stageEl || !pill) return
+  var isTv = stageEl.getAttribute('data-mode') === 'tv'
+  var sound = createSound(root.AudioContext || root.webkitAudioContext, function () { return performance.now() })
+  var label = createLabel(sound, document, isTv)
+  pill.parentNode.insertBefore(label.el, pill)
+  sound.start() // Some browsers allow it at once, as after opening the page with a key.
+
+  api.play = sound.play
+  api.show = label.show
+  var later = null
+  // Starting takes a moment.
+  function writeSoon() {
+    clearTimeout(later)
+    later = setTimeout(label.write, 300)
+  }
+  function wake() {
+    if (sound.state() !== 'asleep') return
+    sound.start()
+    writeSoon()
+  }
+  api.press = function () {
+    if (label.el.hidden) return
+    sound.press()
+    label.write()
+    writeSoon()
+  }
+  label.el.addEventListener('click', function () {
+    api.press()
+    label.el.blur()
+  })
+  // Any key or click is the browser's sign that somebody is there.
+  document.addEventListener('keydown', wake, true)
+  document.addEventListener('pointerdown', wake, true)
+}(typeof window !== 'undefined' ? window : this))
