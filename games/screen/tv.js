@@ -49,6 +49,21 @@
     return active ? ACTIVE_BEAT_MS : COMPARE_BEAT_MS
   }
 
+  function shouldSendQueuedSignal(next, curView, curScreen) {
+    if (!next || typeof next.name !== 'string' || !next.name) return false
+    if (next.screen && curScreen !== next.screen) return false
+    if (next.stage !== null && next.stage !== undefined && (!curView || curView.stageNumber !== next.stage)) {
+      return false
+    }
+    if (next.kind === 'start' && next.game) {
+      var curChosen = curView && curView.setup && (
+        curView.setup.chosen || curView.setup.game || (curView.setup.settings && curView.setup.settings.game)
+      )
+      if (curChosen && curChosen !== next.game) return false
+    }
+    return true
+  }
+
   var exported = {
     COMPARE_BEAT_MS: COMPARE_BEAT_MS,
     ACTIVE_BEAT_MS: ACTIVE_BEAT_MS,
@@ -64,7 +79,8 @@
     isLeftKey: isLeftKey,
     isRightKey: isRightKey,
     isArrowKey: isArrowKey,
-    beatIntervalMs: beatIntervalMs
+    beatIntervalMs: beatIntervalMs,
+    shouldSendQueuedSignal: shouldSendQueuedSignal
   }
 
   root.HafaTvScreen = exported
@@ -102,6 +118,7 @@
   var moved = false
   var held = false
   var pendingEndGame = false
+  var signalQueue = []
   var immediatePulse = false
   var streamKey = null
   var stream = null
@@ -138,6 +155,64 @@
     }, MODAL_AUTO_CLOSE_MS)
   }
 
+  function queueTvSignal(signalName, meta) {
+    if (ended || closing || !active || typeof signalName !== 'string' || !signalName) return
+    var item = {
+      name: signalName,
+      kind: meta && typeof meta.kind === 'string' ? meta.kind : null,
+      game: meta && typeof meta.game === 'string' ? meta.game : null,
+      key: meta && typeof meta.key === 'string' ? meta.key : null,
+      stage: meta && typeof meta.stage === 'number' ? meta.stage : null,
+      screen: meta && typeof meta.screen === 'string' ? meta.screen : null
+    }
+    if (item.kind === 'set' && item.game && item.key) {
+      for (var i = signalQueue.length - 1; i >= 0; i--) {
+        if (signalQueue[i].kind === 'set' && signalQueue[i].game === item.game && signalQueue[i].key === item.key) {
+          signalQueue.splice(i, 1)
+        }
+      }
+      signalQueue.push(item)
+    } else if (item.kind === 'choose') {
+      for (var j = signalQueue.length - 1; j >= 0; j--) {
+        if (signalQueue[j].kind === 'choose') signalQueue.splice(j, 1)
+      }
+      signalQueue.push(item)
+    } else if (item.kind === 'start' || item.kind === 'continue') {
+      for (var k = signalQueue.length - 1; k >= 0; k--) {
+        if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
+      }
+      signalQueue.push(item)
+    } else {
+      signalQueue.push(item)
+    }
+    if (!sending) {
+      flushPendingSignal()
+    }
+  }
+
+  function flushPendingSignal() {
+    if (signalQueue.length === 0 || ended || closing || !active || sending) return false
+    var curView = renderer.getView ? renderer.getView() : null
+    var curScreen = renderer.getScreen ? renderer.getScreen() : null
+    var dropped = false
+    while (signalQueue.length > 0) {
+      var next = signalQueue.shift()
+      // Never send a queued TV signal after the screen, stage, or chosen game has already changed.
+      if (!shouldSendQueuedSignal(next, curView, curScreen)) {
+        dropped = true
+        continue
+      }
+      if (pulseTimer) {
+        clearTimeout(pulseTimer)
+        pulseTimer = null
+      }
+      sendSigned(next.name)
+      return true
+    }
+    if (dropped && renderer.clearPending) renderer.clearPending()
+    return false
+  }
+
   var renderer = root.HafaGameScreen.createScreenRenderer({
     stageEl: stageEl,
     screenRoot: screenRoot,
@@ -151,7 +226,9 @@
     connectingSub: '',
     closedTitle: 'Game over',
     closedSub: 'Returning to Hafa TV…',
-    onClosedRender: closeEndModal
+    onClosedRender: closeEndModal,
+    onSignal: queueTvSignal,
+    onLiveBehind: handleStreamDrop
   })
 
   function closeStream() {
@@ -186,6 +263,7 @@
     ended = true
     closing = true
     pendingEndGame = false
+    signalQueue.length = 0
     immediatePulse = false
     pair = null
     session = null
@@ -343,6 +421,18 @@
       heard()
     })
 
+    es.addEventListener('scene', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('frame', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveFrame(safeParseJson(ev.data))
+    })
+
     es.addEventListener('drawing', function (ev) {
       if (stream !== es || ended || closing) return
       heard()
@@ -392,6 +482,9 @@
     if (pendingEndGame) {
       pendingEndGame = false
       sendSigned(END_GAME_SIGNAL)
+      return
+    }
+    if (flushPendingSignal()) {
       return
     }
     if (immediatePulse) {
@@ -503,7 +596,7 @@
       moved = true
       if (modalOpen) {
         closeEndModal()
-      } else {
+      } else if (!renderer.handleBack || !renderer.handleBack()) {
         openEndModal()
       }
       return
@@ -541,11 +634,33 @@
       return
     }
     if (active && !closing) {
-      if (isArrowKey(e) || isEnterKey(e)) {
+      if (isEnterKey(e)) {
         e.preventDefault()
         e.stopImmediatePropagation()
         moved = true
-      } else if (e.key && e.key.length === 1) {
+        if (!held && !e.repeat) {
+          held = true
+          var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
+          // During a game (when OK is not choosing/starting/continuing), OK turns the sound off and on.
+          if (!handled && root.HafaSound) root.HafaSound.press()
+        }
+        return
+      }
+      if (isArrowKey(e)) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        moved = true
+        if (renderer.handleKey) renderer.handleKey(e)
+        return
+      }
+      if (e.key === 'AudioVolumeMute' || e.keyCode === 173) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        moved = true
+        if (renderer.handleKey) renderer.handleKey(e)
+        return
+      }
+      if (e.key && e.key.length === 1) {
         moved = true
       }
     }

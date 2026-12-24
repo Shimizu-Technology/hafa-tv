@@ -18,8 +18,56 @@
   const REQUEST_TIMEOUT_MS = 5000
   const RECONNECT_DELAYS = [1000, 2000, 4000]
   const ACT_TRIES = 3
+  const DOUBLE_TAP_GUARD_MS = 450
   const OLDER_GAMES = ['match', 'draw'] // Drawn by this file. Every other game brings its own panel.
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
+  const SAFE_ICON_RE = /^\/games\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)?[a-z0-9-]+\.svg$/
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+
+  const GAME_GROUPS = Object.freeze([
+    Object.freeze({ id: 'little', label: 'Little kids' }),
+    Object.freeze({ id: 'everyone', label: 'Everyone' }),
+    Object.freeze({ id: 'grown', label: 'Teens and adults' }),
+  ])
+
+  const CANONICAL_GROUP_ORDER = Object.freeze({
+    little: Object.freeze(['coconut', 'match', 'splash']),
+    everyone: Object.freeze(['canoe', 'sumo', 'draw', 'charades', 'photo']),
+    grown: Object.freeze(['fake', 'imposter', 'likely', 'year']),
+  })
+
+  const GAME_GOALS = Object.freeze({
+    match: 'Match the picture on the TV!',
+    draw: 'Draw it fast. Guess what it is!',
+    splash: 'Paint the most floor!',
+    coconut: 'Catch coconuts. Fill the canoe!',
+    canoe: 'Steer round the reef. Ride the waves!',
+    sumo: 'Bump them off the island!',
+    photo: 'Who is it? Tap when you know!',
+    year: 'What year was this? Closest wins!',
+    fake: 'Make up an answer. Fool everyone!',
+    imposter: "One of you doesn't know the word.",
+    charades: 'Act it out. No talking!',
+    likely: "Who's most likely to\u2026 Tap a name!",
+  })
+
+  const PLAYER_COLORS = Object.freeze([
+    Object.freeze({ slot: 0, id: 'coral', hex: '#C72646', light: '#FF8096' }),
+    Object.freeze({ slot: 1, id: 'sky', hex: '#1294F0', light: '#7CCBFF' }),
+    Object.freeze({ slot: 2, id: 'marigold', hex: '#B58E00', light: '#FFD13B' }),
+    Object.freeze({ slot: 3, id: 'orchid', hex: '#7149F5', light: '#BBA3FF' }),
+    Object.freeze({ slot: 4, id: 'lagoon', hex: '#007C70', light: '#6BEAD6' }),
+    Object.freeze({ slot: 5, id: 'hibiscus', hex: '#F0489A', light: '#FF99CB' }),
+    Object.freeze({ slot: 6, id: 'mint', hex: '#1FA65E', light: '#7CE8A8' }),
+    Object.freeze({ slot: 7, id: 'amber', hex: '#D96B00', light: '#FFB56B' }),
+  ])
+
+  function playerColorOf(player) {
+    const slot = player && typeof player.colorSlot === 'number' ? player.colorSlot : 0
+    return PLAYER_COLORS[slot] || PLAYER_COLORS[0]
+  }
+
+  const RESULTS_GUARD_MS = 1500
 
   const MESSAGES = Object.freeze({
     full: 'This game is full. 8 can play.',
@@ -72,6 +120,138 @@
   function safeArtSrc(key) {
     if (typeof key !== 'string' || !SAFE_KEY_RE.test(key)) return ''
     return '/art/' + key + '.svg'
+  }
+
+  function safeIconSrc(src) {
+    if (typeof src !== 'string' || !SAFE_ICON_RE.test(src)) return ''
+    return src
+  }
+
+  function gameGoalLine(gameId) {
+    return Object.prototype.hasOwnProperty.call(GAME_GOALS, gameId) ? GAME_GOALS[gameId] : 'Play together on the TV!'
+  }
+
+  function whyNotText(game) {
+    if (!game || game.ok) return ''
+    if (game.why === 'photos') return 'Needs photos'
+    if (game.why === 'words') return 'Needs words'
+    return game.min === 1 ? 'Needs 1 player' : 'Needs ' + game.min + ' players'
+  }
+
+  // What the server says about choosing. Every phone gets the chosen game and who has the crown. The crown
+  // player's phone also gets all the games and the chosen one's options, except while a game is on.
+  function readSetup(view) {
+    const { game, title, icon, ok, why, needed, crown, games = [], options = [], little = [] } = view.setup
+    return { chosen: { id: game, title, icon, ok, why, min: needed }, crown, games, options, little }
+  }
+
+  function groupGames(games) {
+    const result = []
+    if (!Array.isArray(games) || games.length === 0) return result
+    for (const grp of GAME_GROUPS) {
+      const order = CANONICAL_GROUP_ORDER[grp.id] || []
+      const inGroup = games.filter(g => {
+        const gGroup = g.group === 'little' || g.group === 'everyone' || g.group === 'grown' ? g.group : 'everyone'
+        return gGroup === grp.id
+      })
+      if (inGroup.length === 0) continue
+      const ordered = []
+      const used = new Set()
+      for (const id of order) {
+        const match = inGroup.find(g => g.id === id && !used.has(g.id))
+        if (match) {
+          ordered.push(match)
+          used.add(match.id)
+        }
+      }
+      for (const g of inGroup) {
+        if (!used.has(g.id)) ordered.push(g)
+      }
+      result.push({ id: grp.id, label: grp.label, games: ordered })
+    }
+    return result
+  }
+
+  function resultsWinnerLine(view) {
+    const standings = (view && Array.isArray(view.standings)) ? view.standings : []
+    const hasPoints = !standings.some(entry => entry.score === null)
+    const youId = view && view.you ? view.you.id : null
+    const winners = []
+    if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
+      for (const id of view.moment.ids) {
+        const found = standings.find(s => s.id === id)
+        if (found) winners.push(found)
+      }
+    }
+    if (!hasPoints) {
+      let reason = (view && view.moment && typeof view.moment.text === 'string') ? view.moment.text : ''
+      const momentIsOther = Boolean(reason && winners.length > 0 && (!youId || !winners.some(w => w.id === youId)))
+      if (momentIsOther) {
+        const who = winners.map(w => w.name || avatarLabel(w.avatar))
+        const prefix = who.length === 1 ? who[0] : (who.length === 2 ? who[0] + ' & ' + who[1] : who.slice(0, 2).join(', ') + ' +' + (who.length - 2))
+        reason = prefix + ': ' + reason
+      }
+      return { title: 'Results', reason, winners, youWon: false }
+    }
+    if (winners.length === 0) {
+      for (const s of standings) {
+        if (s.place === 1) winners.push(s)
+      }
+    }
+    if (winners.length === 0 && standings.length > 0) winners.push(standings[0])
+    const firstScore = standings.length > 0 ? standings[0].score : null
+    const allFirst = winners.length > 0 && winners.every(w => (w.place !== undefined ? w.place === 1 : (firstScore !== null && w.score === firstScore)))
+    const youWon = Boolean(youId && allFirst && winners.some(w => w.id === youId))
+    const names = winners.map(w => w.name || avatarLabel(w.avatar))
+    const whoList = names.length === 1
+      ? names[0]
+      : (names.length === 2
+        ? (names[0] + ' & ' + names[1])
+        : (names.length > 2 ? (names.slice(0, 2).join(', ') + ' +' + (names.length - 2)) : ''))
+
+    let rawReason = ''
+    if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
+      rawReason = view.moment.text
+    } else if (winners.length > 0) {
+      const top = winners[0]
+      rawReason = top.note || (String(top.score || 0) + (top.score === 1 ? ' point' : ' points'))
+    }
+
+    let title = 'Game finished'
+    if (allFirst) {
+      if (youWon && names.length === 1) {
+        title = 'You won!'
+      } else if (youWon && names.length === 2) {
+        const other = winners.find(w => w.id !== youId)
+        title = 'You & ' + (other ? (other.name || avatarLabel(other.avatar)) : names[1]) + ' tied for 1st!'
+      } else if (names.length === 1) {
+        title = names[0] + ' won!'
+      } else if (names.length === 2) {
+        title = names[0] + ' & ' + names[1] + ' tied for 1st!'
+      } else if (names.length > 2) {
+        title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
+      }
+    } else if (whoList) {
+      title = rawReason ? (whoList + ': ' + rawReason) : whoList
+    }
+
+    // Attribute the winner's line explicitly when another player won so nobody in 4th place reads it as their own.
+    // When !allFirst, title already carries "Who: <moment>", so leave reason empty to avoid repeating it.
+    let reason = !allFirst ? '' : rawReason
+    if (reason && winners.length > 0 && !youWon) {
+      if (names.length === 1) {
+        reason = names[0] + ' won: ' + rawReason
+      } else if (names.length === 2) {
+        reason = names[0] + ' & ' + names[1] + ' tied: ' + rawReason
+      } else {
+        reason = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied: ' + rawReason
+      }
+    }
+    return { title, reason, winners, youWon }
+  }
+
+  function crownLine(crown) {
+    return crown ? (crown.name || avatarLabel(crown.avatar)) + ' is choosing' : ''
   }
 
   function normalizeCodeInput(value) {
@@ -173,7 +353,7 @@
     return roundPart + ':' + sig
   }
 
-  function postJsonWithFetch(fetchImpl, path, body, timeoutMs = REQUEST_TIMEOUT_MS) {
+  function postJsonWithFetch(fetchImpl, path, body, timeoutMs = REQUEST_TIMEOUT_MS, more = {}) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
     let timer = null
     if (controller && timeoutMs > 0) {
@@ -181,15 +361,16 @@
         try { controller.abort() } catch {}
       }, timeoutMs)
     }
-    return Promise.resolve()
-      .then(() => fetchImpl(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body || {}),
-        credentials: 'same-origin',
-        cache: 'no-store',
-        ...(controller ? { signal: controller.signal } : {}),
-      }))
+    // Asked for right here, not a moment later: the page may be closing.
+    return new Promise(done => done(fetchImpl(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+      ...more,
+    })))
       .then(res => res.json().catch(() => null).then(data => ({ ok: res.ok, status: res.status, data })))
       .catch(() => ({ ok: false, status: 0, data: null }))
       .finally(() => {
@@ -536,10 +717,23 @@
     SILENCE_TIMEOUT_MS,
     REQUEST_TIMEOUT_MS,
     RECONNECT_DELAYS,
+    GAME_GROUPS,
+    CANONICAL_GROUP_ORDER,
+    GAME_GOALS,
+    PLAYER_COLORS,
+    RESULTS_GUARD_MS,
+    playerColorOf,
     MESSAGES,
     avatarLabel,
     artLabel,
     safeArtSrc,
+    safeIconSrc,
+    gameGoalLine,
+    whyNotText,
+    readSetup,
+    groupGames,
+    resultsWinnerLine,
+    crownLine,
     normalizeCodeInput,
     reconnectDelay,
     parseConnectionEvent,
@@ -582,6 +776,17 @@
     terminal: null, // 'closed' | 'removed' | 'replaced' | 'full' | null
     connectionId: null,
     moreOpen: false,
+    settingsOpen: false,
+    playersOpen: false,
+    resultsChoosingOpen: false,
+    joinLittle: false,
+    pendingChooseGame: null,
+    pendingOption: null,
+    pendingStartStage: null,
+    pendingContinueStage: null,
+    pendingLittleIds: new Set(),
+    startFeedback: '',
+    startFeedbackError: false,
     nameOpen: false,
     nameDraft: null,
     nameError: null,
@@ -602,6 +807,8 @@
   let drawFlushTimer = null
   let wakeLock = null
   let confirmState = null // { onOk, stage }
+  let lastStartAt = -Infinity
+  let screenEnteredAt = 0
 
   let activeCanvas = null
   let activeCanvasCtx = null
@@ -611,7 +818,13 @@
   let timerSync = null
   let rafId = null
   let lastRenderedScreen = null
+  let resultsGuardTimer = null
   let mountedShell = null // { screen, dynamicSlot, nameSlot }
+  let mountedAvatarPick = null
+  let mountedCrownWall = null
+  let mountedGuestLobby = null
+  let mountedHowTo = null
+  let mountedPhoneResults = null
   let mountedNameEditor = null // persistent DOM for lobby/results name input
   let mountedChoices = null // { key, shell, scoreEl, tagEl, timerFill, buttons, footer, footerKey }
   let activeDrawerTimerFill = null
@@ -667,6 +880,34 @@
 
   function makePlayTriangleSvg() {
     return makeSvg('0 0 32 32', 'M9 6 L26 16 L9 26 Z', { fill: 'currentColor' })
+  }
+
+  function makeSettingsSvg() {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '2.2')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('aria-hidden', 'true')
+    const rows = [
+      ['M4 6 H20', '9', '6'],
+      ['M4 12 H20', '16', '12'],
+      ['M4 18 H20', '10', '18'],
+    ]
+    for (const [d, cx, cy] of rows) {
+      const path = document.createElementNS(ns, 'path')
+      path.setAttribute('d', d)
+      svg.appendChild(path)
+      const knob = document.createElementNS(ns, 'circle')
+      knob.setAttribute('cx', cx)
+      knob.setAttribute('cy', cy)
+      knob.setAttribute('r', '2.6')
+      knob.setAttribute('fill', 'currentColor')
+      svg.appendChild(knob)
+    }
+    return svg
   }
 
   function makeReplayArrowSvg() {
@@ -824,6 +1065,28 @@
     return lastAct
   }
 
+  // A thumb on its way to a live round (live/phone.js). Whatever the panel left on is off when it goes.
+  const buzz = (ms = 15) => { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms) }
+  const input = root.HafaInput.createInput({
+    now: nowMono,
+    buzz,
+    aim: () => (state.connectionId && state.view && state.view.panel && !state.terminal
+      ? { connection: state.connectionId, round: state.view.stageNumber }
+      : null),
+    post: (body, more) => postJsonWithFetch(fetch, '/api/input', body, root.HafaInput.GIVE_UP_MS, more).then(res => {
+      handleCommandError(res, body.connection)
+      return res
+    }),
+  })
+  function withoutHands(panel) {
+    const own = Object.create(panel)
+    own.unmount = () => {
+      input.stop()
+      panel.unmount.call(own)
+    }
+    return own
+  }
+
   const pause = ms => new Promise(done => setTimeout(done, ms))
   let panelRefusals = 0 // In a row, with the file there.
   // Remembers over the reload that it was tried. False when it was already, or can't be remembered.
@@ -868,7 +1131,7 @@
         if (!file.default) throw new Error('phone.js has no default export')
         panelRefusals = 0
         markReload(id, false)
-        return file.default
+        return withoutHands(file.default)
       })
       ready.catch(() => {
         panels.delete(id)
@@ -898,9 +1161,10 @@
       },
       el,
       name: player => player.name || avatarLabel(player.avatar),
-      buzz(ms = 15) {
-        if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms)
-      },
+      buzz,
+      input,
+      // Someone who asked their phone for less movement. Leave out shakes, flashes and flying things.
+      get reducedMotion() { return Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) },
       get little() { return Boolean(state.view && state.view.little) },
     }
   }
@@ -1250,6 +1514,7 @@
     if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
 
     render()
+    input.refresh()
   }
 
   // --- Session & Join flows ---
@@ -1339,7 +1604,8 @@
     if (state.joining) return
     state.joining = true
     state.banner = null
-    const res = await postJson('/api/join', { code: state.code, avatar })
+    if (mountedAvatarPick) syncAvatarPick()
+    const res = await postJson('/api/join', { code: state.code, avatar, little: Boolean(state.joinLittle) })
     state.joining = false
     if (res.ok && res.data) {
       state.roomInfo = null
@@ -1430,9 +1696,20 @@
     const bar = el('header', 'player-bar')
     const me = el('div', 'player-bar-me')
     const you = view.you || {}
+    const myColor = playerColorOf(you)
+    bar.setAttribute('data-color-slot', String(myColor.slot))
+
+    const colorPill = el('span', 'player-bar-color')
+    colorPill.setAttribute('aria-hidden', 'true')
+    colorPill.style.backgroundColor = myColor.hex
+    me.appendChild(colorPill)
+
+    const avatarRing = el('span', 'player-bar-avatar-ring')
+    avatarRing.style.borderColor = myColor.light
     const img = makeArtImg(you.avatar, avatarLabel(you.avatar))
     img.className = 'player-bar-avatar'
-    me.appendChild(img)
+    avatarRing.appendChild(img)
+    me.appendChild(avatarRing)
 
     const txt = el('div', 'player-bar-text')
     const nameRow = el('div', 'player-bar-name')
@@ -1574,109 +1851,611 @@
     return mountedShell
   }
 
-  function whyNot(game) {
-    if (game.why === 'photos') return 'Needs family photos'
-    if (game.why === 'words') return 'Needs words'
-    return game.why === 'players' ? 'Needs ' + game.min + ' players' : 'Tap to play'
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag)
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v))
+      }
+    }
+    return node
   }
 
-  function buildHostMoreGames(view) {
-    const wrap = el('div', '')
-    const toggle = el('button', 'disclosure-btn')
-    toggle.type = 'button'
-    toggle.setAttribute('aria-expanded', state.moreOpen ? 'true' : 'false')
-    toggle.appendChild(el('span', '', 'More games'))
-    toggle.appendChild(el('span', '', state.moreOpen ? '−' : '+'))
-    toggle.addEventListener('click', () => {
-      state.moreOpen = !state.moreOpen
-      render()
+  function makeFallbackGameSvg(gameId, className) {
+    const svg = svgEl('svg', { viewBox: '0 0 256 256', 'aria-hidden': 'true' })
+    if (className) svg.setAttribute('class', className)
+    const g = svgEl('g', { stroke: '#1A2332', 'stroke-width': '10', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
+    if (gameId === 'match') {
+      const g1 = svgEl('g', { transform: 'rotate(-11 96 120)' })
+      g1.appendChild(svgEl('rect', { x: '30', y: '42', width: '122', height: '148', rx: '22', fill: '#FFF6E5' }))
+      g1.appendChild(svgEl('polygon', { points: '91,78 101,102 127,104 107,121 113,146 91,132 69,146 75,121 55,104 81,102', fill: '#FFD13B', 'stroke-width': '8' }))
+      g.appendChild(g1)
+      const g2 = svgEl('g', { transform: 'rotate(9 162 138)' })
+      g2.appendChild(svgEl('rect', { x: '100', y: '60', width: '124', height: '150', rx: '22', fill: '#FFFFFF' }))
+      g2.appendChild(svgEl('polygon', { points: '162,96 172,120 198,122 178,139 184,164 162,150 140,164 146,139 126,122 152,120', fill: '#FFD13B', 'stroke-width': '8' }))
+      g.appendChild(g2)
+      g.appendChild(svgEl('circle', { cx: '204', cy: '192', r: '34', fill: '#43C667' }))
+      g.appendChild(svgEl('path', { d: 'M188 192 L199 204 L222 178', fill: 'none', stroke: '#FFFFFF', 'stroke-width': '11' }))
+    } else if (gameId === 'draw') {
+      g.setAttribute('transform', 'translate(-6 0)')
+      g.appendChild(svgEl('rect', { x: '24', y: '44', width: '174', height: '174', rx: '24', fill: '#FFFDF8' }))
+      g.appendChild(svgEl('path', { d: 'M52 178 C54 134 94 126 106 154 C118 182 146 164 146 130 C146 98 112 86 84 100', fill: 'none', stroke: '#3BA3F8', 'stroke-width': '14' }))
+      g.appendChild(svgEl('circle', { cx: '80', cy: '102', r: '10', fill: '#EF4B4C', 'stroke-width': '6' }))
+      const pen = svgEl('g', { transform: 'rotate(38 184 108)' })
+      pen.appendChild(svgEl('rect', { x: '164', y: '28', width: '40', height: '130', rx: '8', fill: '#FFD13B' }))
+      pen.appendChild(svgEl('rect', { x: '164', y: '28', width: '40', height: '26', rx: '8', fill: '#FF9BB3' }))
+      pen.appendChild(svgEl('rect', { x: '164', y: '50', width: '40', height: '14', fill: '#CBD7E3' }))
+      pen.appendChild(svgEl('polygon', { points: '164,158 204,158 184,198', fill: '#F2C58D' }))
+      pen.appendChild(svgEl('polygon', { points: '175,180 193,180 184,198', fill: '#1A2332', stroke: 'none' }))
+      pen.appendChild(svgEl('line', { x1: '184', y1: '64', x2: '184', y2: '158', 'stroke-width': '6' }))
+      g.appendChild(pen)
+    } else {
+      g.appendChild(svgEl('rect', { x: '34', y: '34', width: '188', height: '188', rx: '36', fill: '#9FF3DC' }))
+      g.appendChild(svgEl('polygon', { points: '128,68 145,108 188,112 155,140 165,182 128,160 91,182 101,140 68,112 111,108', fill: '#FFD13B' }))
+    }
+    svg.appendChild(g)
+    return svg
+  }
+
+  function makeGameIconNode(game, className = 'wall-tile-icon') {
+    const iconUrl = safeIconSrc(game.icon) // None for the two older games.
+    if (!iconUrl) return makeFallbackGameSvg(game.id, className)
+    const wrap = el('span', 'wall-icon-host')
+    const img = document.createElement('img')
+    img.className = className
+    img.src = iconUrl
+    img.alt = ''
+    img.draggable = false
+    img.addEventListener('error', () => {
+      if (img.parentNode === wrap) {
+        wrap.replaceChild(makeFallbackGameSvg(game.id, className), img)
+      }
     })
-    wrap.appendChild(toggle)
+    wrap.appendChild(img)
+    return wrap
+  }
 
-    if (!state.moreOpen) return wrap
+  function makeHowToDrawing(gameId, iconUrl) {
+    const stage = el('div', 'howto-stage howto-svg')
+    stage.setAttribute('aria-hidden', 'true')
+    stage.setAttribute('data-howto-game', gameId || '')
 
-    const panel = el('div', 'disclosure-panel')
-    const packs = view.packs || []
-    const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
-
-    panel.appendChild(el('p', 'section-label', 'Draw and Guess'))
-    for (const pack of packs) {
-      const btn = el('button', 'game-option-btn')
-      btn.type = 'button'
-      btn.disabled = !view.canStartDraw
-      const left = el('span', '')
-      left.appendChild(el('span', 'game-option-title', 'Draw and Guess · ' + pack.title))
-      left.appendChild(el('span', 'game-option-sub', view.canStartDraw ? 'Everyone takes a turn drawing' : 'Needs 2 players'))
-      btn.appendChild(left)
-      btn.appendChild(el('span', '', '▶'))
-      btn.addEventListener('click', () => {
-        sendDo({ type: 'start-game', game: 'draw', packId: pack.id, stage: view.stageNumber })
-      })
-      panel.appendChild(btn)
+    const spriteImg = (src, cls) => {
+      const img = document.createElement('img')
+      img.className = cls
+      img.src = src
+      img.alt = ''
+      img.draggable = false
+      return img
     }
 
-    const otherPacks = packs.filter(p => !kidsPack || p.id !== kidsPack.id)
-    if (otherPacks.length > 0) {
-      panel.appendChild(el('p', 'section-label', 'Picture Match-Up'))
-      for (const pack of otherPacks) {
-        const btn = el('button', 'game-option-btn')
-        btn.type = 'button'
-        btn.disabled = !view.canStartMatch
-        const left = el('span', '')
-        left.appendChild(el('span', 'game-option-title', 'Match-Up · ' + pack.title))
-        left.appendChild(el('span', 'game-option-sub', '8 questions'))
-        btn.appendChild(left)
-        btn.appendChild(el('span', '', '▶'))
-        btn.addEventListener('click', () => {
-          sendDo({ type: 'start-game', game: 'match', packId: pack.id, stage: view.stageNumber })
-        })
-        panel.appendChild(btn)
+    const mainIconNode = cls => {
+      let src = typeof iconUrl === 'string' && iconUrl ? safeIconSrc(iconUrl) : ''
+      if (!src && gameId && gameId !== 'match' && gameId !== 'draw' && SAFE_KEY_RE.test(gameId)) {
+        src = '/games/' + gameId + '/icon.svg'
+      }
+      if (!src) return makeFallbackGameSvg(gameId, cls)
+      const wrap = el('div', 'howto-main-icon-host')
+      const img = spriteImg(src, cls)
+      img.onerror = () => {
+        if (img.parentNode === wrap) wrap.replaceChild(makeFallbackGameSvg(gameId, cls), img)
+      }
+      wrap.appendChild(img)
+      return wrap
+    }
+
+    if (gameId === 'match') {
+      const pair = el('div', 'howto-scene howto-scene-match')
+      const c1 = el('div', 'howto-match-card howto-anim-bob')
+      c1.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
+      const c2 = el('div', 'howto-match-card is-accent howto-anim-bob-delay')
+      c2.appendChild(spriteImg('/art/chicken.svg', 'howto-sprite-lg'))
+      c2.appendChild(el('span', 'howto-badge-check', '\u2713'))
+      pair.append(c1, c2)
+      stage.appendChild(pair)
+    } else if (gameId === 'draw') {
+      const dScene = el('div', 'howto-scene howto-scene-draw')
+      const pad = el('div', 'howto-draw-pad')
+      pad.appendChild(makeFallbackGameSvg('draw', 'howto-hero-icon howto-anim-bob'))
+      const chip = el('div', 'howto-prompt-chip howto-anim-bob-delay')
+      chip.appendChild(spriteImg('/art/crab.svg', 'howto-sprite-sm'))
+      dScene.append(pad, chip)
+      stage.appendChild(dScene)
+    } else if (gameId === 'coconut') {
+      const coScene = el('div', 'howto-scene howto-scene-coconut')
+      const dropRow = el('div', 'howto-drop-row howto-anim-drop')
+      dropRow.append(spriteImg('/art/coconut.svg', 'howto-sprite-md'), spriteImg('/art/coconut.svg', 'howto-sprite-sm'))
+      const catchWrap = el('div', 'howto-anim-slide')
+      catchWrap.appendChild(mainIconNode('howto-hero-icon'))
+      coScene.append(dropRow, catchWrap)
+      stage.appendChild(coScene)
+    } else if (gameId === 'splash') {
+      const spScene = el('div', 'howto-scene howto-scene-splash')
+      spScene.append(
+        el('span', 'howto-splash-dot is-a howto-anim-pop'),
+        el('span', 'howto-splash-dot is-b howto-anim-pop-delay'),
+        el('span', 'howto-splash-dot is-c howto-anim-pop'),
+      )
+      const spIcon = el('div', 'howto-anim-glide')
+      spIcon.appendChild(mainIconNode('howto-hero-icon'))
+      spScene.appendChild(spIcon)
+      stage.appendChild(spScene)
+    } else if (gameId === 'imposter' || gameId === 'likely') {
+      const grScene = el('div', 'howto-scene howto-scene-group')
+      grScene.appendChild(mainIconNode('howto-hero-icon-sm howto-anim-bob'))
+      const row = el('div', 'howto-avatar-trio')
+      row.append(
+        spriteImg('/art/avatar-01.svg', 'howto-sprite-md'),
+        spriteImg('/art/avatar-05.svg', 'howto-sprite-md howto-anim-bob-delay'),
+        spriteImg('/art/avatar-08.svg', 'howto-sprite-md'),
+      )
+      grScene.appendChild(row)
+      stage.appendChild(grScene)
+    } else {
+      const defScene = el('div', 'howto-scene')
+      const defIcon = el('div', 'howto-anim-bob')
+      defIcon.appendChild(mainIconNode('howto-hero-icon'))
+      defScene.appendChild(defIcon)
+      stage.appendChild(defScene)
+    }
+    return stage
+  }
+
+  let switchSubSeq = 0
+  function makeSwitchRow({ label, sub, checked, pending, ariaLabel, onToggle }) {
+    const btn = el('button', 'little-switch' + (checked ? ' is-on' : '') + (pending ? ' is-pending' : ''))
+    btn.type = 'button'
+    btn.setAttribute('role', 'switch')
+    btn.setAttribute('aria-checked', checked ? 'true' : 'false')
+    btn.setAttribute('aria-label', ariaLabel || label)
+    btn.disabled = Boolean(pending)
+
+    const textCol = el('span', 'little-switch-text')
+    const titleEl = el('span', 'little-switch-label', label)
+    textCol.appendChild(titleEl)
+    const subEl = el('span', 'little-switch-sub', sub || '')
+    subEl.hidden = !sub
+    if (sub) {
+      switchSubSeq += 1
+      const subId = 'little-switch-sub-' + switchSubSeq
+      subEl.id = subId
+      btn.setAttribute('aria-describedby', subId)
+    }
+    textCol.appendChild(subEl)
+
+    const track = el('span', 'switch-track')
+    track.setAttribute('aria-hidden', 'true')
+    track.appendChild(el('span', 'switch-thumb'))
+
+    btn.appendChild(textCol)
+    btn.appendChild(track)
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return
+      onToggle(btn)
+    })
+    return { btn, titleEl, subEl }
+  }
+
+  // Choosing, settings and Start go to the server one after the other, so they count in the order of the taps.
+  let lastSetup = Promise.resolve()
+  function sendSetup(payload) {
+    lastSetup = lastSetup.then(() => sendDo(payload))
+    return lastSetup
+  }
+
+  function setFeedback(text, isError) {
+    state.startFeedback = text
+    state.startFeedbackError = Boolean(isError)
+    syncActiveWall()
+    if (mountedPhoneResults) syncPhoneResults(state.view)
+  }
+
+  const refusedText = (res, text) => (res.status === 429 ? MESSAGES.rateLimited : text)
+
+  // A tap only shows that it was felt. What is chosen is what the server's next view says.
+  async function requestChooseGame(gameId, stage) {
+    state.pendingChooseGame = gameId
+    setFeedback('')
+    const res = await sendSetup({ type: 'choose-game', game: gameId, stage })
+    if (state.pendingChooseGame === gameId) state.pendingChooseGame = null
+    setFeedback(res.ok ? '' : refusedText(res, 'Could not switch game. Try again.'), !res.ok)
+  }
+
+  async function requestSetOption(gameId, key, value, stage) {
+    const mine = { game: gameId, key, value }
+    state.pendingOption = mine
+    setFeedback('')
+    const res = await sendSetup({ type: 'set-option', game: gameId, key, value, stage })
+    if (state.pendingOption === mine) state.pendingOption = null
+    setFeedback(res.ok ? '' : refusedText(res, 'Could not change setting. Try again.'), !res.ok)
+  }
+
+  // Starts the game that was on the button, with the settings the server has for it. No pack goes with it:
+  // that would throw away the one chosen on another screen.
+  async function requestStart(game, stage) {
+    if (state.pendingChooseGame && state.pendingChooseGame !== game.id) return // The button is about to change.
+    if (!game.ok) return setFeedback(whyNotText(game))
+    state.pendingStartStage = stage
+    lastStartAt = nowMono()
+    setFeedback('')
+    const res = await sendSetup({ type: 'start-game', game: game.id, stage })
+    if (res.ok) return // Still "Starting…" until the next screen comes.
+    if (state.pendingStartStage === stage) state.pendingStartStage = null
+    const text = errorCode(res) === 'too-few-players' ? 'Needs more players.' : 'Could not start right now. Try again.'
+    setFeedback(refusedText(res, text), true)
+  }
+
+  async function requestToggleLittle(targetPlayerId, nextValue) {
+    if (!state.view || state.pendingLittleIds.has(targetPlayerId)) return
+    // Protection 4: keep server's aria-checked until server returns ok!
+    state.pendingLittleIds.add(targetPlayerId)
+    state.startFeedback = ''
+    state.startFeedbackError = false
+    syncActiveWall()
+    const res = await sendDo({ type: 'set-little', targetPlayerId, little: nextValue })
+    state.pendingLittleIds.delete(targetPlayerId)
+    if (!res || !res.ok) {
+      state.startFeedback = 'Could not update Little player.'
+      state.startFeedbackError = true
+    }
+    syncActiveWall()
+  }
+
+  function ensureCrownWall() {
+    if (mountedCrownWall) return mountedCrownWall
+    const wrap = el('div', 'crown-wall-shell')
+
+    const wallGroups = el('div', 'phone-wall-groups')
+    wrap.appendChild(wallGroups)
+
+    const secondary = el('div', 'secondary-stack')
+
+    // Change settings disclosure (<= 3 rows)
+    const settingsWrap = el('div', 'disclosure-group')
+    const settingsToggle = el('button', 'disclosure-btn')
+    settingsToggle.type = 'button'
+    const settingsToggleLabel = el('span', '', 'Change settings')
+    const settingsToggleIcon = el('span', '', '+')
+    settingsToggle.appendChild(settingsToggleLabel)
+    settingsToggle.appendChild(settingsToggleIcon)
+    const settingsPanel = el('div', 'disclosure-panel')
+    settingsPanel.hidden = true
+    settingsToggle.addEventListener('click', () => {
+      state.settingsOpen = !state.settingsOpen
+      syncActiveWall()
+    })
+    settingsWrap.appendChild(settingsToggle)
+    settingsWrap.appendChild(settingsPanel)
+    secondary.appendChild(settingsWrap)
+
+    // Players disclosure (Little player switch for everyone + Remove for others)
+    const playersWrap = el('div', 'disclosure-group')
+    const playersToggle = el('button', 'disclosure-btn')
+    playersToggle.type = 'button'
+    const playersToggleLabel = el('span', '', 'Players')
+    const playersToggleIcon = el('span', '', '+')
+    playersToggle.appendChild(playersToggleLabel)
+    playersToggle.appendChild(playersToggleIcon)
+    const playersPanel = el('div', 'disclosure-panel')
+    playersPanel.hidden = true
+    playersToggle.addEventListener('click', () => {
+      state.playersOpen = !state.playersOpen
+      syncActiveWall()
+    })
+    playersWrap.appendChild(playersToggle)
+    playersWrap.appendChild(playersPanel)
+    secondary.appendChild(playersWrap)
+
+    wrap.appendChild(secondary)
+
+    // Start stays in view however long the wall is. Its line keeps its height, so nothing jumps under a finger.
+    const dock = el('div', 'start-dock')
+    const statusLine = el('div', 'start-status', '')
+    statusLine.setAttribute('role', 'status')
+    const dockRow = el('div', 'start-dock-row')
+    const heroBtn = el('button', 'kids-hero-btn')
+    heroBtn.type = 'button'
+    const artWrap = el('span', 'kids-hero-art')
+    const heroLabel = el('span', 'kids-hero-label', '')
+    const playIcon = el('span', 'kids-hero-play')
+    playIcon.appendChild(makePlayTriangleSvg())
+    heroBtn.append(artWrap, heroLabel, playIcon)
+    heroBtn.addEventListener('click', () => requestStart(mountedCrownWall.game, mountedCrownWall.stage))
+
+    const settingsDockBtn = el('button', 'dock-settings-btn')
+    settingsDockBtn.type = 'button'
+    settingsDockBtn.setAttribute('aria-label', 'Change settings')
+    settingsDockBtn.setAttribute('aria-expanded', 'false')
+    settingsDockBtn.title = 'Change settings'
+    settingsDockBtn.hidden = true
+    settingsDockBtn.appendChild(makeSettingsSvg())
+    settingsDockBtn.addEventListener('click', () => {
+      const rect = settingsPanel.getBoundingClientRect()
+      const dockRect = dock.getBoundingClientRect()
+      const panelVisible = !settingsPanel.hidden && rect.height > 0 && rect.top < dockRect.top && rect.bottom > 0
+      if (state.settingsOpen && panelVisible) {
+        state.settingsOpen = false
+        syncActiveWall()
+      } else {
+        state.settingsOpen = true
+        syncActiveWall()
+        settingsWrap.scrollIntoView({ block: 'center' })
+      }
+    })
+
+    dockRow.append(heroBtn, settingsDockBtn)
+    dock.append(statusLine, dockRow)
+    wrap.appendChild(dock)
+
+    mountedCrownWall = {
+      wrap,
+      dock,
+      heroBtn,
+      settingsDockBtn,
+      artWrap,
+      heroLabel,
+      lastHeroIconKey: '',
+      statusLine,
+      wallGroups,
+      tileNodes: {},
+      lastGamesSig: '',
+      secondary,
+      settingsWrap,
+      settingsToggle,
+      settingsToggleIcon,
+      settingsPanel,
+      settingNodes: {},
+      lastOptionsSig: '',
+      playersWrap,
+      playersToggle,
+      playersToggleLabel,
+      playersToggleIcon,
+      playersPanel,
+      playerRowNodes: {},
+    }
+    return mountedCrownWall
+  }
+
+  function syncActiveWall() {
+    if (!mountedCrownWall || !state.view) return
+    const view = state.view
+    const you = view.you || {}
+    if (!you.isHost) return
+    const wall = mountedCrownWall
+    const setup = readSetup(view)
+    const chosenGame = setup.chosen
+    if (setup.games.length === 0) return // A game is on.
+
+    // What the button says is what it starts.
+    wall.stage = view.stageNumber
+    wall.game = chosenGame
+    const startingNow = state.pendingStartStage === view.stageNumber
+    wall.heroBtn.disabled = !chosenGame.ok || startingNow
+    const heroText = startingNow ? 'Starting\u2026' : ('Play ' + chosenGame.title)
+    if (wall.heroLabel.textContent !== heroText) wall.heroLabel.textContent = heroText
+    wall.heroBtn.setAttribute('aria-label', heroText)
+
+    const heroIconKey = chosenGame.id + ':' + (chosenGame.icon || '')
+    if (wall.lastHeroIconKey !== heroIconKey) {
+      wall.lastHeroIconKey = heroIconKey
+      clearNode(wall.artWrap)
+      wall.artWrap.appendChild(makeGameIconNode(chosenGame, 'kids-hero-icon'))
+    }
+
+    // Reserved status line (UI-07)
+    let statusText = ''
+    let isErr = false
+    if (state.startFeedback) {
+      statusText = state.startFeedback
+      isErr = state.startFeedbackError
+    } else if (!chosenGame.ok) {
+      statusText = whyNotText(chosenGame)
+    } else if (state.pendingChooseGame && state.pendingChooseGame !== chosenGame.id) {
+      statusText = 'Updating choice\u2026'
+    }
+    wall.statusLine.textContent = statusText
+    wall.statusLine.className = 'start-status' + (isErr ? ' is-error' : '') + (statusText ? ' has-text' : '')
+
+    // 3-Group Picture Wall — build once per game list, update IN PLACE on every view!
+    const groups = groupGames(setup.games)
+    const gamesSig = groups.map(g => g.id + ':' + g.games.map(x => x.id).join(',')).join('|')
+    if (wall.lastGamesSig !== gamesSig) {
+      wall.lastGamesSig = gamesSig
+      clearNode(wall.wallGroups)
+      wall.tileNodes = {}
+      for (const grp of groups) {
+        const sec = el('section', 'phone-wall-group')
+        sec.setAttribute('data-group', grp.id)
+        sec.appendChild(el('h2', 'phone-wall-group-label', grp.label))
+        const grid = el('div', 'phone-wall-grid')
+        for (const gm of grp.games) {
+          const tile = el('button', 'phone-wall-tile')
+          tile.type = 'button'
+          tile.setAttribute('data-game-id', gm.id)
+          const iconWrap = el('span', 'phone-wall-icon-wrap')
+          iconWrap.appendChild(makeGameIconNode(gm, 'phone-wall-icon'))
+          const badge = el('span', 'phone-wall-badge', '\u2713')
+          badge.setAttribute('aria-hidden', 'true')
+          badge.hidden = true
+          iconWrap.appendChild(badge)
+          tile.appendChild(iconWrap)
+          const titleEl = el('span', 'phone-wall-title', gm.title)
+          const reasonEl = el('span', 'phone-wall-reason', '')
+          reasonEl.hidden = true
+          tile.appendChild(titleEl)
+          tile.appendChild(reasonEl)
+
+          tile.addEventListener('click', () => {
+            requestChooseGame(gm.id, wall.stage)
+          })
+
+          grid.appendChild(tile)
+          wall.tileNodes[gm.id] = { btn: tile, badge, titleEl, reasonEl }
+        }
+        sec.appendChild(grid)
+        wall.wallGroups.appendChild(sec)
       }
     }
 
-    const newGames = ((view.setup && view.setup.games) || []).filter(game => !OLDER_GAMES.includes(game.id))
-    if (newGames.length > 0) panel.appendChild(el('p', 'section-label', 'New games'))
-    for (const game of newGames) {
-      const btn = el('button', 'game-option-btn')
-      btn.type = 'button'
-      btn.disabled = !game.ok
-      const left = el('span', '')
-      left.appendChild(el('span', 'game-option-title', game.title))
-      left.appendChild(el('span', 'game-option-sub', whyNot(game)))
-      btn.appendChild(left)
-      btn.appendChild(el('span', '', '▶'))
-      btn.addEventListener('click', () => sendDo({ type: 'start-game', game: game.id, stage: view.stageNumber }))
-      panel.appendChild(btn)
+    for (const gm of setup.games) {
+      const ref = wall.tileNodes[gm.id]
+      if (!ref) continue
+      const isChosen = chosenGame.id === gm.id
+      const isPending = state.pendingChooseGame === gm.id && !isChosen
+      const cls = 'phone-wall-tile' +
+        (isChosen ? ' is-chosen' : '') +
+        (!gm.ok ? ' is-unavailable' : '') +
+        (isPending ? ' is-pending' : '')
+      if (ref.btn.className !== cls) ref.btn.className = cls
+      ref.btn.setAttribute('aria-pressed', isChosen ? 'true' : 'false')
+      ref.btn.setAttribute('aria-disabled', gm.ok ? 'false' : 'true')
+      ref.badge.hidden = !isChosen
+      if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
+      const reason = whyNotText(gm)
+      ref.reasonEl.textContent = reason
+      ref.reasonEl.hidden = gm.ok || !reason
+      ref.btn.setAttribute('aria-label', gm.title + (isChosen ? ', chosen' : '') + (reason ? ', ' + reason : ''))
     }
 
-    const others = (view.players || []).filter(p => !view.you || p.id !== view.you.id)
-    if (others.length > 0) {
-      panel.appendChild(el('p', 'section-label', 'Players'))
-      for (const p of others) {
+    // Settings disclosure (at most 3 rows; hidden when 0 rows)
+    const hasOptions = setup.options.length > 0
+    wall.settingsWrap.hidden = !hasOptions
+    wall.settingsDockBtn.hidden = !hasOptions
+    wall.settingsDockBtn.setAttribute('aria-expanded', hasOptions && state.settingsOpen ? 'true' : 'false')
+    if (hasOptions) {
+      wall.settingsToggle.setAttribute('aria-expanded', state.settingsOpen ? 'true' : 'false')
+      wall.settingsToggleIcon.textContent = state.settingsOpen ? '\u2212' : '+'
+      wall.settingsPanel.hidden = !state.settingsOpen
+      const optSig = chosenGame.id + '|' + setup.options.map(r => r.key + ':' + r.values.map(v => v.value).join(',')).join('|')
+      if (wall.lastOptionsSig !== optSig) {
+        wall.lastOptionsSig = optSig
+        clearNode(wall.settingsPanel)
+        wall.settingNodes = {}
+        for (const row of setup.options) {
+          const card = el('div', 'setting-row-card')
+          card.appendChild(el('span', 'setting-row-label', row.label))
+          const seg = el('div', 'setting-seg')
+          wall.settingNodes[row.key] = {}
+          for (const item of row.values) {
+            const btn = el('button', 'setting-seg-btn', item.label)
+            btn.type = 'button'
+            btn.addEventListener('click', () => {
+              requestSetOption(chosenGame.id, row.key, item.value, wall.stage)
+            })
+            seg.appendChild(btn)
+            wall.settingNodes[row.key][item.value] = btn
+          }
+          card.appendChild(seg)
+          wall.settingsPanel.appendChild(card)
+        }
+      }
+      for (const row of setup.options) {
+        const mapBtns = wall.settingNodes[row.key] || {}
+        for (const item of row.values) {
+          const btn = mapBtns[item.value]
+          if (!btn) continue
+          const isOn = row.value === item.value
+          const isPending = Boolean(
+            state.pendingOption &&
+            state.pendingOption.game === chosenGame.id &&
+            state.pendingOption.key === row.key &&
+            state.pendingOption.value === item.value &&
+            !isOn,
+          )
+          btn.className = 'setting-seg-btn' + (isOn ? ' is-on' : '') + (isPending ? ' is-pending' : '')
+          btn.setAttribute('aria-pressed', isOn ? 'true' : 'false')
+        }
+      }
+    }
+
+    // Players disclosure (Little player switch for EVERY player + Remove for others) — updated IN PLACE!
+    const players = view.players || []
+    wall.playersWrap.hidden = players.length === 0
+    wall.playersToggle.setAttribute('aria-expanded', state.playersOpen ? 'true' : 'false')
+    wall.playersToggleIcon.textContent = state.playersOpen ? '\u2212' : '+'
+    wall.playersToggleLabel.textContent = 'Players (' + players.length + ') \u00b7 Little player'
+    wall.playersPanel.hidden = !state.playersOpen
+
+    const keepIds = new Set()
+    for (const p of players) {
+      keepIds.add(p.id)
+      const isMe = Boolean(you && p.id === you.id)
+      const label = p.name || avatarLabel(p.avatar)
+      const isLittle = setup.little.includes(p.id)
+      const isPendingLittle = state.pendingLittleIds.has(p.id)
+
+      let rowRef = wall.playerRowNodes[p.id]
+      if (!rowRef) {
         const row = el('div', 'manage-row')
         const left = el('div', 'manage-row-left')
-        left.appendChild(makeArtImg(p.avatar, avatarLabel(p.avatar)))
-        const label = p.name || avatarLabel(p.avatar)
-        left.appendChild(el('span', 'manage-row-name', p.away ? label + ' (Away)' : label))
-        row.appendChild(left)
+        const colorBar = el('span', 'manage-row-color')
+        colorBar.setAttribute('aria-hidden', 'true')
+        const avatarImg = makeArtImg(p.avatar, avatarLabel(p.avatar))
+        const nameEl = el('span', 'manage-row-name', '')
+        left.append(colorBar, avatarImg, nameEl)
 
-        const rmBtn = el('button', 'chip-btn', 'Remove')
-        rmBtn.type = 'button'
-        rmBtn.setAttribute('aria-label', 'Remove ' + label)
-        rmBtn.addEventListener('click', () => {
-          openConfirm('Remove ' + label + '?', 'They will be removed from this game.', 'Remove', stage => {
-            const payload = { type: 'remove-player', targetPlayerId: p.id }
-            if (typeof stage === 'number') payload.stage = stage
-            sendDo(payload)
-          })
+        const controls = el('div', 'manage-row-controls')
+        const sw = el('button', 'little-pill-switch')
+        sw.type = 'button'
+        sw.setAttribute('role', 'switch')
+        sw.appendChild(el('span', 'little-pill-label', 'Little'))
+        const tr = el('span', 'switch-track switch-track-sm')
+        tr.setAttribute('aria-hidden', 'true')
+        tr.appendChild(el('span', 'switch-thumb'))
+        sw.appendChild(tr)
+        sw.addEventListener('click', () => {
+          if (sw.disabled) return
+          const curLittle = sw.getAttribute('aria-checked') === 'true'
+          requestToggleLittle(p.id, !curLittle)
         })
-        row.appendChild(rmBtn)
-        panel.appendChild(row)
+        controls.appendChild(sw)
+
+        let rmBtn = null
+        if (!isMe) {
+          rmBtn = el('button', 'chip-btn chip-btn-compact', 'Remove')
+          rmBtn.type = 'button'
+          rmBtn.addEventListener('click', () => {
+            const curLabel = nameEl._baseName || label
+            openConfirm('Remove ' + curLabel + '?', 'They will be removed from this game.', 'Remove', stage => {
+              const payload = { type: 'remove-player', targetPlayerId: p.id }
+              if (typeof stage === 'number') payload.stage = stage
+              sendDo(payload)
+            })
+          })
+          controls.appendChild(rmBtn)
+        }
+
+        row.appendChild(left)
+        row.appendChild(controls)
+        rowRef = { row, colorBar, nameEl, sw, rmBtn }
+        wall.playerRowNodes[p.id] = rowRef
+      }
+      const pColor = playerColorOf(p)
+      rowRef.row.setAttribute('data-color-slot', String(pColor.slot))
+      rowRef.colorBar.style.backgroundColor = pColor.hex
+
+      rowRef.nameEl._baseName = label
+      const displayLabel = isMe ? (label + ' (You)') : (p.away ? label + ' (Away)' : label)
+      if (rowRef.nameEl.textContent !== displayLabel) rowRef.nameEl.textContent = displayLabel
+
+      rowRef.sw.className = 'little-pill-switch' + (isLittle ? ' is-on' : '') + (isPendingLittle ? ' is-pending' : '')
+      rowRef.sw.setAttribute('aria-checked', isLittle ? 'true' : 'false')
+      rowRef.sw.setAttribute('aria-label', 'Little player for ' + label)
+      rowRef.sw.disabled = isPendingLittle
+
+      if (rowRef.rmBtn) {
+        rowRef.rmBtn.setAttribute('aria-label', 'Remove ' + label)
+      }
+      if (rowRef.row.parentNode !== wall.playersPanel) {
+        wall.playersPanel.appendChild(rowRef.row)
       }
     }
-
-    wrap.appendChild(panel)
-    return wrap
+    for (const oldId of Object.keys(wall.playerRowNodes)) {
+      if (!keepIds.has(oldId)) {
+        wall.playerRowNodes[oldId].row.remove()
+        delete wall.playerRowNodes[oldId]
+      }
+    }
   }
 
   // --- Screen renderers ---
@@ -1684,7 +2463,7 @@
     clearNode(rootEl)
     const card = el('section', 'center-card')
     card.appendChild(makeBrandMark())
-    card.appendChild(el('h1', 'screen-title', 'Connecting…'))
+    card.appendChild(el('h1', 'screen-title', 'Connecting\u2026'))
     card.appendChild(el('p', 'screen-copy', 'Finding the game on the TV'))
     rootEl.appendChild(card)
   }
@@ -1725,87 +2504,165 @@
     rootEl.appendChild(card)
   }
 
-  function renderAvatarPick() {
-    clearNode(rootEl)
-    rootEl.appendChild(makeBrandMark())
-    const head = el('div', 'avatar-header')
-    head.appendChild(el('h1', 'screen-title', 'Pick your animal'))
-    rootEl.appendChild(head)
-
+  function syncAvatarPick() {
+    if (!mountedAvatarPick) return
+    const ui = mountedAvatarPick
     if (state.banner) {
-      const alert = el('div', state.banner.isError ? 'alert-pill is-error' : 'alert-pill', state.banner.text)
-      alert.setAttribute('role', 'alert')
-      rootEl.appendChild(alert)
+      ui.alertEl.textContent = state.banner.text
+      ui.alertEl.className = state.banner.isError ? 'alert-pill is-error' : 'alert-pill'
+      ui.alertEl.hidden = false
+    } else {
+      ui.alertEl.hidden = true
     }
 
-    const avatars = (state.roomInfo && state.roomInfo.avatars) || Object.keys(AVATAR_NAMES)
+    ui.littleSwitch.btn.className = 'little-switch' + (state.joinLittle ? ' is-on' : '')
+    ui.littleSwitch.btn.setAttribute('aria-checked', state.joinLittle ? 'true' : 'false')
+
     const taken = new Set((state.roomInfo && state.roomInfo.takenAvatars) || [])
-    const grid = el('div', 'avatar-grid')
-    grid.setAttribute('role', 'group')
-    grid.setAttribute('aria-label', 'Choose your animal')
-
-    for (const key of avatars) {
+    for (const [key, item] of Object.entries(ui.tiles)) {
       const isTaken = taken.has(key)
-      const btn = el('button', isTaken ? 'avatar-tile is-taken' : 'avatar-tile')
-      btn.type = 'button'
-      btn.disabled = isTaken
       const name = avatarLabel(key)
-      btn.setAttribute('aria-label', isTaken ? name + ', already taken' : 'Join as ' + name)
-      btn.appendChild(makeArtImg(key, ''))
-      if (isTaken) {
-        btn.appendChild(el('span', 'avatar-taken-badge', '✓'))
-      } else {
-        btn.addEventListener('click', () => joinWithAvatar(key))
-      }
-      grid.appendChild(btn)
+      item.btn.className = isTaken ? 'avatar-tile is-taken' : 'avatar-tile'
+      item.btn.disabled = isTaken || state.joining
+      item.btn.setAttribute('aria-label', isTaken ? name + ', already taken' : 'Join as ' + name)
+      item.badge.hidden = !isTaken
     }
-    rootEl.appendChild(grid)
+  }
+
+  function renderAvatarPick() {
+    const avatars = (state.roomInfo && state.roomInfo.avatars) || Object.keys(AVATAR_NAMES)
+    const sig = avatars.join(',')
+    if (!mountedAvatarPick || mountedAvatarPick.sig !== sig || !rootEl.contains(mountedAvatarPick.shell)) {
+      clearNode(rootEl)
+      const shell = el('div', 'avatar-pick-shell')
+      shell.appendChild(makeBrandMark())
+      const head = el('div', 'avatar-header')
+      head.appendChild(el('h1', 'screen-title', 'Pick your animal'))
+      shell.appendChild(head)
+
+      const alertEl = el('div', 'alert-pill')
+      alertEl.setAttribute('role', 'alert')
+      alertEl.hidden = true
+      shell.appendChild(alertEl)
+
+      const joinBody = el('div', 'avatar-join-layout')
+      const littleCard = el('div', 'little-join-card')
+      const littleSwitch = makeSwitchRow({
+        label: 'Little player',
+        sub: 'Gentle help for young kids',
+        checked: state.joinLittle,
+        pending: false,
+        ariaLabel: 'Little player',
+        onToggle: () => {
+          state.joinLittle = !state.joinLittle
+          syncAvatarPick()
+        },
+      })
+      littleCard.appendChild(littleSwitch.btn)
+      joinBody.appendChild(littleCard)
+
+      const grid = el('div', 'avatar-grid')
+      grid.setAttribute('role', 'group')
+      grid.setAttribute('aria-label', 'Choose your animal')
+      const tiles = {}
+      for (const key of avatars) {
+        const btn = el('button', 'avatar-tile')
+        btn.type = 'button'
+        btn.appendChild(makeArtImg(key, ''))
+        const badge = el('span', 'avatar-taken-badge', '\u2713')
+        badge.hidden = true
+        btn.appendChild(badge)
+        btn.addEventListener('click', () => {
+          if (btn.disabled) return
+          joinWithAvatar(key)
+        })
+        grid.appendChild(btn)
+        tiles[key] = { btn, badge }
+      }
+      joinBody.appendChild(grid)
+      shell.appendChild(joinBody)
+      rootEl.appendChild(shell)
+      mountedAvatarPick = { sig, shell, alertEl, littleSwitch, tiles }
+    }
+    syncAvatarPick()
+  }
+
+  function ensureGuestLobby() {
+    if (mountedGuestLobby) return mountedGuestLobby
+    const card = el('section', 'center-card guest-lobby-card')
+    const chosenBox = el('div', 'guest-chosen-box')
+    const iconSlot = el('div', 'guest-chosen-icon')
+    const chosenMeta = el('div', 'guest-chosen-meta')
+    chosenMeta.appendChild(el('span', 'guest-chosen-eyebrow', 'Chosen game'))
+    const chosenTitle = el('h1', 'screen-title guest-chosen-title', '')
+    const chosenStatus = el('p', 'guest-chosen-status', '')
+    chosenMeta.appendChild(chosenTitle)
+    chosenMeta.appendChild(chosenStatus)
+    chosenBox.appendChild(iconSlot)
+    chosenBox.appendChild(chosenMeta)
+    card.appendChild(chosenBox)
+
+    const whoEl = el('p', 'screen-copy guest-who-changes', '')
+    card.appendChild(whoEl)
+
+    const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
+    const animalImg = document.createElement('img')
+    animalImg.draggable = false
+    wrap.appendChild(animalImg)
+    card.appendChild(wrap)
+
+    mountedGuestLobby = { card, iconSlot, chosenTitle, chosenStatus, whoEl, animalImg, lastIconKey: '' }
+    return mountedGuestLobby
   }
 
   function renderLobby(view) {
     const shell = ensurePersistentShell('lobby')
-    clearNode(shell.dynamicSlot)
-    shell.dynamicSlot.appendChild(buildPlayerBar(view, true))
-
     const you = view.you || {}
+
+    // Persistent player bar + role container so DOM nodes are NOT rebuilt on player joins!
+    const roleMode = you.isHost ? 'crown' : 'guest'
+    if (shell.roleMode !== roleMode || !shell.barWrap || !shell.dynamicSlot.contains(shell.barWrap)) {
+      clearNode(shell.dynamicSlot)
+      shell.barWrap = el('div', 'player-bar-slot')
+      shell.bodyWrap = el('div', 'lobby-body-slot')
+      shell.dynamicSlot.appendChild(shell.barWrap)
+      shell.dynamicSlot.appendChild(shell.bodyWrap)
+      shell.roleMode = roleMode
+      shell.lastBarSig = ''
+    }
+    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.score || 0].join('|')
+    if (shell.lastBarSig !== barSig) {
+      shell.lastBarSig = barSig
+      clearNode(shell.barWrap)
+      shell.barWrap.appendChild(buildPlayerBar(view, true))
+    }
+
     if (you.isHost) {
-      // Always the pictures, whatever Picture Match-Up is set to: this button is for small children.
-      const packs = view.packs || []
-      const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
-
-      const heroBtn = el('button', 'kids-hero-btn')
-      heroBtn.type = 'button'
-      heroBtn.disabled = !view.canStartMatch || !kidsPack
-      heroBtn.setAttribute('aria-label', 'Play Picture Match-Up')
-
-      const artWrap = el('span', 'kids-hero-art')
-      artWrap.appendChild(makeArtImg('dog', ''))
-      heroBtn.appendChild(artWrap)
-
-      heroBtn.appendChild(el('span', 'kids-hero-label', 'Play Picture Match-Up'))
-
-      const playIcon = el('span', 'kids-hero-play')
-      playIcon.appendChild(makePlayTriangleSvg())
-      heroBtn.appendChild(playIcon)
-
-      heroBtn.addEventListener('click', () => {
-        const stage = state.view ? state.view.stageNumber : view.stageNumber
-        if (!kidsPack) return
-        sendDo({ type: 'start-game', game: 'match', packId: kidsPack.id, stage })
-      })
-      shell.dynamicSlot.appendChild(heroBtn)
-
-      const sec = el('div', 'secondary-stack')
-      sec.appendChild(buildHostMoreGames(view))
-      shell.dynamicSlot.appendChild(sec)
+      const wall = ensureCrownWall()
+      if (wall.wrap.parentNode !== shell.bodyWrap) {
+        clearNode(shell.bodyWrap)
+        shell.bodyWrap.appendChild(wall.wrap)
+      }
+      syncActiveWall()
     } else {
-      const card = el('section', 'center-card')
-      const wrap = el('div', 'hero-animal-wrap')
-      wrap.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
-      card.appendChild(wrap)
-      card.appendChild(el('h1', 'screen-title', view.message || MESSAGES.waitingForHost))
-      card.appendChild(el('p', 'screen-copy', 'Watch the TV when the game starts.'))
-      shell.dynamicSlot.appendChild(card)
+      const guest = ensureGuestLobby()
+      if (guest.card.parentNode !== shell.bodyWrap) {
+        clearNode(shell.bodyWrap)
+        shell.bodyWrap.appendChild(guest.card)
+      }
+      const { chosen: chosenGame, crown } = readSetup(view)
+      const iconKey = chosenGame.id + ':' + (chosenGame.icon || '')
+      if (guest.lastIconKey !== iconKey) {
+        guest.lastIconKey = iconKey
+        clearNode(guest.iconSlot)
+        guest.iconSlot.appendChild(makeGameIconNode(chosenGame, 'guest-chosen-img'))
+      }
+      guest.chosenTitle.textContent = chosenGame.title
+      const why = whyNotText(chosenGame)
+      guest.chosenStatus.textContent = why || 'Watch the TV when the game starts.'
+      guest.whoEl.textContent = crownLine(crown)
+      guest.animalImg.src = safeArtSrc(you.avatar)
+      guest.animalImg.alt = avatarLabel(you.avatar)
     }
 
     const nameEditor = syncNameEditor(view)
@@ -1815,11 +2672,78 @@
     }
   }
 
+  async function requestHowToContinue(stage) {
+    // The second half of a double tap on Start lands here.
+    if (nowMono() - lastStartAt < DOUBLE_TAP_GUARD_MS || nowMono() - screenEnteredAt < 180) return
+    if (state.pendingContinueStage === stage) return
+    state.pendingContinueStage = stage
+    syncHowTo()
+    const res = await sendDo({ type: 'continue', stage })
+    // The next screen is on its way, unless the server still waits for a phone that is away.
+    if (res.ok && res.data.stageNumber !== stage) return
+    if (state.pendingContinueStage === stage) state.pendingContinueStage = null
+    syncHowTo()
+  }
+
+  function syncHowTo() {
+    const { view } = state
+    if (!mountedHowTo || !view.you) return
+    const { okBtn, statusEl } = mountedHowTo
+    const isHost = Boolean(view.you.isHost)
+    const busy = state.pendingContinueStage === view.stageNumber
+    mountedHowTo.stage = view.stageNumber
+    okBtn.hidden = !isHost
+    okBtn.disabled = busy
+    okBtn.textContent = busy ? 'Starting\u2026' : 'Got it \u2014 let\u2019s play!'
+    if (view.waiting) {
+      const missing = (view.players || [])
+        .filter(p => p && p.connected === false && !p.away)
+        .map(p => p.name || avatarLabel(p.avatar))
+      statusEl.textContent = missing.length > 0
+        ? 'Waiting for everyone to come back. (' + missing.join(', ') + ')'
+        : 'Waiting for everyone to come back.'
+    } else statusEl.textContent = isHost ? 'Tap when everyone is ready.' : 'Watch the TV \u2014 starting soon!'
+  }
+
+  function renderHowTo(view) {
+    if (!mountedHowTo || mountedHowTo.gameId !== view.game) {
+      clearNode(rootEl)
+      const shell = el('div', 'play-shell howto-phone-shell')
+      shell.appendChild(buildTimerBar())
+      const card = el('section', 'center-card howto-phone-card')
+      const artWrap = el('div', 'howto-phone-art')
+      const iconUrl = view.icon || (view.setup && view.setup.icon) ||
+        (view.setup && Array.isArray(view.setup.games) && (view.setup.games.find(g => g.id === view.game) || {}).icon) || ''
+      artWrap.appendChild(makeHowToDrawing(view.game, iconUrl))
+      const okBtn = el('button', 'btn btn-primary howto-ok-btn')
+      okBtn.type = 'button'
+      okBtn.addEventListener('click', () => requestHowToContinue(mountedHowTo.stage))
+      const statusEl = el('p', 'screen-copy howto-phone-status')
+      card.append(
+        el('span', 'howto-phone-eyebrow', 'How to play'),
+        artWrap,
+        el('h1', 'screen-title', view.title),
+        el('p', 'howto-phone-goal', gameGoalLine(view.game)),
+        okBtn,
+        statusEl,
+      )
+      shell.appendChild(card)
+      rootEl.appendChild(shell)
+      mountedHowTo = { gameId: view.game, timerFill: activeTimerFill, okBtn, statusEl }
+    }
+    activeTimerFill = mountedHowTo.timerFill
+    syncHowTo()
+    setTimerSync(view.timeLeftMs, view.durationMs)
+  }
+
   function renderLateJoiner(view) {
     clearNode(rootEl)
     rootEl.appendChild(buildTimerBar())
     const card = el('section', 'center-card')
     const wrap = el('div', 'hero-animal-wrap')
+    const myColor = playerColorOf(view.you)
+    wrap.setAttribute('data-color-slot', String(myColor.slot))
+    wrap.style.borderColor = myColor.light
     wrap.appendChild(makeArtImg(view.you && view.you.avatar, avatarLabel(view.you && view.you.avatar)))
     card.appendChild(wrap)
     card.appendChild(el('h1', 'screen-title', view.message || MESSAGES.lateJoiner))
@@ -1839,26 +2763,6 @@
     }
     rootEl.appendChild(card)
     setTimerSync(view.timeLeftMs, view.durationMs || 5000)
-  }
-
-  // Plain on purpose: the screens for choosing a game bring the goal line and the drawing.
-  function renderHowTo(view) {
-    const key = 'how-to-' + view.stageNumber + (view.you.isHost ? '-crown' : '')
-    if (!rootEl.firstChild || rootEl.firstChild.id !== key) {
-      clearNode(rootEl)
-      const card = el('section', 'center-card')
-      card.id = key
-      card.appendChild(el('h1', 'screen-title', view.title))
-      card.appendChild(el('p', 'screen-copy', view.you.isHost ? 'Tap when everyone is ready.' : 'Starting soon on the TV.'))
-      if (view.you.isHost) {
-        const go = el('button', 'btn btn-primary', "Let's play")
-        go.type = 'button'
-        go.addEventListener('click', () => sendDo({ type: 'continue', stage: view.stageNumber }))
-        card.appendChild(go)
-      }
-      rootEl.appendChild(card)
-    }
-    timerSync = null
   }
 
   function renderMatchGetReady(view) {
@@ -2262,75 +3166,249 @@
     }
   }
 
-  function renderResults(view) {
-    const shell = ensurePersistentShell('results')
+  function ensurePhoneResults(shell) {
+    if (mountedPhoneResults && shell.dynamicSlot.contains(mountedPhoneResults.wrap)) return mountedPhoneResults
     clearNode(shell.dynamicSlot)
-    shell.dynamicSlot.appendChild(buildPlayerBar(view, true))
+    const wrap = el('div', 'phone-results-shell')
+    const barWrap = el('div', 'player-bar-slot')
+    wrap.appendChild(barWrap)
 
-    const you = view.you || {}
-    const card = el('section', 'center-card')
-    const wrap = el('div', 'hero-animal-wrap')
-    wrap.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
-    card.appendChild(wrap)
+    const card = el('section', 'center-card results-phone-card')
+    const winnerAvatars = el('div', 'results-winner-avatars-phone')
+    const winnerTitle = el('h1', 'screen-title', '')
+    const winnerReason = el('p', 'results-phone-reason', '')
+    const ownLine = el('div', 'results-own-pill', '')
+    const winnerCallout = el('div', 'results-winner-callout')
+    winnerCallout.hidden = true
+    const winnerCalloutAvatars = el('div', 'results-winner-callout-avatars')
+    const winnerCalloutText = el('p', 'results-phone-reason results-winner-callout-text', '')
+    winnerCallout.append(winnerCalloutAvatars, winnerCalloutText)
+    const endBanner = el('div', 'alert-pill', '')
+    endBanner.hidden = true
 
-    if (view.ownPlace) {
-      card.appendChild(el('div', 'hero-place', '#' + view.ownPlace))
+    card.appendChild(winnerAvatars)
+    card.appendChild(winnerTitle)
+    card.appendChild(winnerReason)
+    card.appendChild(ownLine)
+    card.appendChild(winnerCallout)
+    card.appendChild(endBanner)
+
+    const standingsList = el('div', 'mini-standings')
+    card.appendChild(standingsList)
+
+    // Guest summary: chosen next game & who can change it
+    const guestFooter = el('div', 'results-guest-footer')
+    const guestNextEl = el('p', 'screen-copy results-guest-next', '')
+    const guestWhoEl = el('p', 'screen-copy guest-who-changes', '')
+    guestFooter.appendChild(guestNextEl)
+    guestFooter.appendChild(guestWhoEl)
+    card.appendChild(guestFooter)
+
+    wrap.appendChild(card)
+
+    const wallSlot = el('div', 'results-wall-slot')
+    wallSlot.hidden = true
+    wrap.appendChild(wallSlot)
+
+    // For the crown player, always in view: Play again, and Another game, which opens the wall in its place.
+    const crownDock = el('div', 'start-dock')
+    const replayStatus = el('div', 'start-status', '')
+    replayStatus.setAttribute('role', 'status')
+    const replayBtn = el('button', 'kids-hero-btn kids-hero-btn-replay')
+    replayBtn.type = 'button'
+    const iconWrap = el('span', 'kids-hero-play')
+    iconWrap.appendChild(makeReplayArrowSvg())
+    const replayLabel = el('span', 'kids-hero-label', 'Play again')
+    replayBtn.append(iconWrap, replayLabel)
+    replayBtn.addEventListener('click', () => {
+      if (nowMono() - screenEnteredAt < RESULTS_GUARD_MS) return
+      if (!mountedPhoneResults.game) return
+      requestStart(mountedPhoneResults.game, mountedPhoneResults.stage)
+    })
+    const anotherBtn = el('button', 'btn btn-secondary results-another-btn', 'Another game')
+    anotherBtn.type = 'button'
+    anotherBtn.addEventListener('click', () => {
+      state.resultsChoosingOpen = true
+      syncPhoneResults(state.view)
+      mountedCrownWall.wallGroups.scrollIntoView({ block: 'start' }) // It opens below the screen.
+      wallSlot.querySelector('.is-chosen')?.focus({ preventScroll: true })
+    })
+    const row = el('div', 'results-dock-row')
+    row.append(replayBtn, anotherBtn)
+    crownDock.append(replayStatus, row)
+    wrap.appendChild(crownDock)
+
+    shell.dynamicSlot.appendChild(wrap)
+    mountedPhoneResults = {
+      wrap,
+      barWrap,
+      lastBarSig: '',
+      winnerAvatars,
+      winnerTitle,
+      winnerReason,
+      ownLine,
+      winnerCallout,
+      winnerCalloutAvatars,
+      winnerCalloutText,
+      endBanner,
+      standingsList,
+      crownDock,
+      replayBtn,
+      replayLabel,
+      replayStatus,
+      guestFooter,
+      guestNextEl,
+      guestWhoEl,
+      wallSlot,
     }
+    return mountedPhoneResults
+  }
+
+  function syncPhoneResults(view) {
+    if (!mountedPhoneResults || !view) return
+    const ui = mountedPhoneResults
+    const you = view.you || {}
+    const setup = readSetup(view)
+
+    const barSig = [you.avatar, you.name || '', you.isHost ? '1' : '0', you.score === null ? 'null' : String(you.score || 0), view.status].join('|')
+    if (ui.lastBarSig !== barSig) {
+      ui.lastBarSig = barSig
+      clearNode(ui.barWrap)
+      ui.barWrap.appendChild(buildPlayerBar(view, true))
+    }
+
+    const win = resultsWinnerLine(view)
+    const showSeparateWinnerCallout = Boolean(view.score !== null && !win.youWon && win.winners.length > 0 && win.reason)
+    clearNode(ui.winnerAvatars)
+    clearNode(ui.winnerCalloutAvatars)
+    if (showSeparateWinnerCallout) {
+      // Non-winner: keep your own animal/place at top and attribute the winner's highlight clearly beside their animal.
+      if (you.avatar) {
+        const ownWrap = el('div', 'hero-animal-wrap hero-animal-sm')
+        const ownColor = playerColorOf(you)
+        ownWrap.setAttribute('data-color-slot', String(ownColor.slot))
+        ownWrap.style.borderColor = ownColor.light
+        ownWrap.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
+        ui.winnerAvatars.appendChild(ownWrap)
+      }
+      ui.winnerTitle.textContent = 'Results'
+      ui.winnerTitle.hidden = false
+      ui.winnerReason.textContent = ''
+      ui.winnerReason.hidden = true
+      for (const w of win.winners.slice(0, 3)) {
+        const img = makeArtImg(w.avatar, avatarLabel(w.avatar))
+        img.className = 'results-callout-avatar'
+        ui.winnerCalloutAvatars.appendChild(img)
+      }
+      ui.winnerCalloutText.textContent = win.reason
+      ui.winnerCallout.hidden = false
+    } else {
+      for (const w of win.winners.slice(0, 3)) {
+        const wrap = el('div', 'hero-animal-wrap hero-animal-sm')
+        const wColor = playerColorOf(w)
+        wrap.setAttribute('data-color-slot', String(wColor.slot))
+        wrap.style.borderColor = wColor.light
+        wrap.appendChild(makeArtImg(w.avatar, avatarLabel(w.avatar)))
+        ui.winnerAvatars.appendChild(wrap)
+      }
+      ui.winnerTitle.textContent = win.title
+      ui.winnerTitle.hidden = false
+      ui.winnerReason.textContent = win.reason
+      ui.winnerReason.hidden = !win.reason
+      ui.winnerCalloutText.textContent = ''
+      ui.winnerCallout.hidden = true
+    }
+
     // A game without points sends null for every score. Then this player's note stands here.
     const own = (view.standings || []).find(entry => entry.id === you.id)
-    const said = view.score === null ? own && own.note : String(view.score || you.score || 0) + ' pts'
-    if (said) card.appendChild(el('div', 'hero-score', said))
-
-    if (view.moment) card.appendChild(el('p', 'screen-copy', view.moment.text))
-    if (view.endMessage) {
-      card.appendChild(el('div', 'alert-pill', view.endMessage))
-    }
-
-    const again = ((view.setup && view.setup.games) || []).find(game => game.id === view.game && !OLDER_GAMES.includes(game.id))
-    if (you.isHost) {
-      let replayGame = view.game || 'match'
-      if (replayGame === 'draw' && !view.canStartDraw) replayGame = 'match'
-
-      const replayBtn = el('button', 'kids-hero-btn kids-hero-btn-replay')
-      replayBtn.type = 'button'
-      replayBtn.disabled = again ? !again.ok : !view.canStartMatch
-      replayBtn.setAttribute('aria-label', 'Play again')
-      const iconWrap = el('span', 'kids-hero-play')
-      iconWrap.appendChild(makeReplayArrowSvg())
-      replayBtn.appendChild(iconWrap)
-      replayBtn.appendChild(el('span', 'kids-hero-label', 'Play again'))
-      replayBtn.addEventListener('click', () => {
-        const stage = state.view ? state.view.stageNumber : view.stageNumber
-        sendDo({ type: 'start-game', game: again ? again.id : replayGame, stage })
-      })
-      card.appendChild(replayBtn)
+    clearNode(ui.ownLine)
+    if (view.score === null) {
+      if (own && own.note) {
+        ui.ownLine.appendChild(el('span', 'hero-score', own.note))
+        ui.ownLine.hidden = false
+      } else {
+        ui.ownLine.hidden = true
+      }
     } else {
-      card.appendChild(el('p', 'screen-copy', MESSAGES.waitingForHost))
+      ui.ownLine.appendChild(el('span', 'results-own-prefix', 'You:'))
+      if (view.ownPlace) {
+        ui.ownLine.appendChild(el('span', 'hero-place', '#' + view.ownPlace))
+        ui.ownLine.appendChild(el('span', 'results-own-sep', '\u00b7'))
+      }
+      ui.ownLine.appendChild(el('span', 'hero-score', String(view.score || you.score || 0) + ' pts'))
+      ui.ownLine.hidden = false
     }
 
+    ui.endBanner.textContent = view.endMessage || ''
+    ui.endBanner.hidden = !view.endMessage
+
+    clearNode(ui.standingsList)
     if (Array.isArray(view.standings) && view.standings.length > 0) {
-      const list = el('div', 'mini-standings')
       for (const entry of view.standings) {
+        const entryColor = playerColorOf(entry)
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
-        if (entry.score !== null) row.appendChild(el('span', '', entry.place ? '#' + entry.place : ''))
+        row.setAttribute('data-color-slot', String(entryColor.slot))
+        const colorBar = el('span', 'mini-standing-color')
+        colorBar.setAttribute('aria-hidden', 'true')
+        colorBar.style.backgroundColor = entryColor.hex
+        row.appendChild(colorBar)
+        if (entry.score !== null) {
+          row.appendChild(el('span', 'mini-standing-place', entry.place ? '#' + entry.place : ''))
+        }
         row.appendChild(makeArtImg(entry.avatar, avatarLabel(entry.avatar)))
         const who = el('div', 'mini-standing-who')
         who.appendChild(el('div', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
         if (entry.note) who.appendChild(el('div', 'mini-standing-note', entry.note))
         row.appendChild(who)
-        if (entry.score !== null) row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
-        list.appendChild(row)
+        if (entry.score !== null) {
+          row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
+        }
+        ui.standingsList.appendChild(row)
       }
-      card.appendChild(list)
     }
 
-    shell.dynamicSlot.appendChild(card)
+    ui.crownDock.hidden = !you.isHost || state.resultsChoosingOpen // One big button at a time.
+    ui.guestFooter.hidden = Boolean(you.isHost)
 
     if (you.isHost) {
-      const sec = el('div', 'secondary-stack')
-      sec.appendChild(buildHostMoreGames(view))
-      shell.dynamicSlot.appendChild(sec)
+      const playedGame = setup.games.find(g => g.id === view.game) || null
+      const startingNow = state.pendingStartStage === view.stageNumber
+      const settling = (nowMono() - screenEnteredAt) < RESULTS_GUARD_MS
+      ui.stage = view.stageNumber
+      ui.game = playedGame
+      ui.replayBtn.disabled = !playedGame || !playedGame.ok || startingNow || settling
+      ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : 'Play again'
+      let rStatus = ''
+      let rErr = false
+      if (state.startFeedback) {
+        rStatus = state.startFeedback
+        rErr = state.startFeedbackError
+      } else if (playedGame && !playedGame.ok) {
+        rStatus = whyNotText(playedGame)
+      }
+      ui.replayStatus.textContent = rStatus
+      ui.replayStatus.className = 'start-status' + (rErr ? ' is-error' : '') + (rStatus ? ' has-text' : '')
+
+      ui.wallSlot.hidden = !state.resultsChoosingOpen
+      if (state.resultsChoosingOpen) {
+        const wall = ensureCrownWall()
+        if (wall.wrap.parentNode !== ui.wallSlot) {
+          clearNode(ui.wallSlot)
+          ui.wallSlot.appendChild(wall.wrap)
+        }
+        syncActiveWall()
+      }
+    } else {
+      ui.wallSlot.hidden = true
+      ui.guestNextEl.textContent = 'Next game: ' + setup.chosen.title
+      ui.guestWhoEl.textContent = crownLine(setup.crown)
     }
+  }
+
+  function renderResults(view) {
+    const shell = ensurePersistentShell('results')
+    ensurePhoneResults(shell)
+    syncPhoneResults(view)
 
     const nameEditor = syncNameEditor(view)
     if (nameEditor.parentNode !== shell.nameSlot) {
@@ -2394,7 +3472,6 @@
 
   function isLockedPlayScreen(screen) {
     return (
-      screen === 'how-to' ||
       screen === 'match-get-ready' ||
       screen === 'match-question' ||
       screen === 'match-reveal' ||
@@ -2411,9 +3488,40 @@
 
   function render() {
     const screen = phoneScreenForState(state)
+    if (screen !== lastRenderedScreen) {
+      const prevScreen = lastRenderedScreen
+      screenEnteredAt = nowMono()
+      if (resultsGuardTimer) {
+        clearTimeout(resultsGuardTimer)
+        resultsGuardTimer = null
+      }
+      state.pendingStartStage = null
+      state.pendingContinueStage = null
+      state.startFeedback = (prevScreen === 'how-to' && screen === 'lobby') ? 'Not enough players \u2014 back in the lobby.' : ''
+      state.startFeedbackError = false
+      if (screen !== 'results') state.resultsChoosingOpen = false
+      if (screen === 'results') {
+        resultsGuardTimer = setTimeout(() => {
+          resultsGuardTimer = null
+          if (mountedPhoneResults && state.view && lastRenderedScreen === 'results') {
+            syncPhoneResults(state.view)
+          }
+        }, RESULTS_GUARD_MS + 20)
+      }
+      window.scrollTo(0, 0)
+    }
     appEl.setAttribute('data-screen', screen)
     document.body.classList.toggle('playing-locked', isLockedPlayScreen(screen))
 
+    if (screen !== 'avatar-pick') {
+      mountedAvatarPick = null
+    }
+    if (screen !== 'how-to') {
+      mountedHowTo = null
+    }
+    if (screen !== 'results') {
+      mountedPhoneResults = null
+    }
     if (screen !== 'draw-drawer-canvas') {
       activeCanvas = null
       activeCanvasCtx = null
@@ -2426,6 +3534,8 @@
     }
     if (screen !== 'lobby' && screen !== 'results') {
       mountedShell = null
+      mountedCrownWall = null
+      mountedGuestLobby = null
     }
     if (screen !== 'panel') {
       mountedPanel = null
@@ -2446,10 +3556,10 @@
     } else if (screen === 'lobby') {
       timerSync = null
       renderLobby(state.view)
-    } else if (screen === 'late-joiner') {
-      renderLateJoiner(state.view)
     } else if (screen === 'how-to') {
       renderHowTo(state.view)
+    } else if (screen === 'late-joiner') {
+      renderLateJoiner(state.view)
     } else if (screen === 'match-get-ready') {
       renderMatchGetReady(state.view)
     } else if (screen === 'match-question') {

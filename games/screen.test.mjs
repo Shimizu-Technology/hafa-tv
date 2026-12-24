@@ -1710,6 +1710,75 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
     assert.deepEqual(audit.outOfBounds, [], `${name}: outside 5% safe zone: ${JSON.stringify(audit.outOfBounds)}`)
     assert.equal(audit.overflow, false, `${name}: screen-root overflow`)
   }
+
+  // Draw and Guess sidebar: 2, 5, and 8 players with 12-char names at BOTH 1920x1080 and 1280x720,
+  // during drawing (draw-guess) and reveal ("The answer is…"): no name wider than its box, points & badges on one line, inside 5% safe zone.
+  await evalJs(`(() => {
+    window.__r = window.HafaGameScreen.createScreenRenderer({
+      stageEl: document.getElementById('stage'),
+      screenRoot: document.getElementById('screen-root'),
+      headerContext: document.getElementById('header-context'),
+      roundPill: document.getElementById('round-pill'),
+      cornerQrEl: document.getElementById('corner-qr'),
+      cornerQrCanvas: document.getElementById('corner-qr-canvas'),
+      cornerQrCode: document.getElementById('corner-qr-code'),
+    }, { connectingTitle: 'Starting…', connectingSub: '', closedTitle: 'Game over', closedSub: 'Returning to Hafa TV…' });
+    window.__r.setRoomInfo(${JSON.stringify(roomInfo)});
+  })()`)
+  const drawPlayers = n => Array.from({ length: n }, (_, i) => ({
+    id: `p${i + 1}`,
+    avatar: `avatar-${String(i + 1).padStart(2, '0')}`,
+    name: longNames[i],
+    score: (n - i) * 10,
+    isHost: i === 0,
+    away: false,
+  }))
+  for (const [w, h] of [[1920, 1080], [1280, 720]]) {
+    await page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false })
+    for (const n of [2, 5, 8]) {
+      const plist = drawPlayers(n)
+      const roundPts = plist.map((p, i) => ({ playerId: p.id, points: i < 4 ? 10 : 0 }))
+      const drawStages = [
+        ['draw-guess', { viewer: 'tv', status: 'playing', game: 'draw', stage: 'draw-guess', code: 'BCDF', seatsMax: 8, turnNumber: 1, totalTurns: n, drawerId: 'p1', drawTimeLeftMs: 36000, drawDurationMs: 60000, players: plist, playerProgress: prog(plist) }],
+        ['reveal', { viewer: 'tv', status: 'playing', game: 'draw', stage: 'reveal', code: 'BCDF', seatsMax: 8, turnNumber: 1, totalTurns: n, drawerId: 'p1', promptKey: 'house', word: 'House', timeLeftMs: 5000, durationMs: 6000, players: plist, playerProgress: prog(plist), roundPoints: roundPts }],
+      ]
+      for (const [stageName, view] of drawStages) {
+        await evalJs(`window.__r.setView(${JSON.stringify(view)})`)
+        await delay(40)
+        const check = await evalJs(`(() => {
+          const minX = ${w} * 0.05 - 0.5, maxX = ${w} * 0.95 + 0.5
+          const minY = ${h} * 0.05 - 0.5, maxY = ${h} * 0.95 + 0.5
+          const wideNames = [], wrappedPts = [], outOfBounds = []
+          for (const el of document.querySelectorAll('.draw-player-name, .drawer-chip-name')) {
+            const box = el.closest('.draw-player-row, .drawer-chip')
+            const er = el.getBoundingClientRect()
+            const br = box.getBoundingClientRect()
+            if (el.scrollWidth > el.clientWidth + 1 || er.right > br.right + 0.5) {
+              wideNames.push({ text: el.textContent, scrollW: el.scrollWidth, clientW: el.clientWidth, erR: Math.round(er.right), brR: Math.round(br.right) })
+            }
+          }
+          for (const el of document.querySelectorAll('.draw-player-score, .draw-player-badge')) {
+            const range = document.createRange()
+            range.selectNodeContents(el)
+            const lines = range.getClientRects().length
+            if (lines !== 1) wrappedPts.push({ text: el.textContent, lines })
+          }
+          for (const el of document.querySelectorAll('.draw-player-row, .drawer-chip, .draw-answer-box')) {
+            const r = el.getBoundingClientRect()
+            if (r.left < minX || r.right > maxX || r.top < minY || r.bottom > maxY) {
+              outOfBounds.push({ cls: el.className, left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), bottom: Math.round(r.bottom) })
+            }
+          }
+          return { count: document.querySelectorAll('.draw-player-row').length, wideNames, wrappedPts, outOfBounds }
+        })()`)
+        const label = `${w}x${h} n=${n} ${stageName}`
+        assert.equal(check.count, stageName === 'reveal' ? n : n - 1, `${label}: row count`)
+        assert.deepEqual(check.wideNames, [], `${label}: name wider than its box: ${JSON.stringify(check.wideNames)}`)
+        assert.deepEqual(check.wrappedPts, [], `${label}: points/badge wrapped onto >1 line: ${JSON.stringify(check.wrappedPts)}`)
+        assert.deepEqual(check.outOfBounds, [], `${label}: outside 5% safe zone: ${JSON.stringify(check.outOfBounds)}`)
+      }
+    }
+  }
 })
 
 test('TV signed Choose, Set and Start: allowed signals update settings/start; unlisted signals 404; exact retry never double-starts', async () => {

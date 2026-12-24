@@ -1,0 +1,470 @@
+// The live path on the server, row by row of its rules. The clock is moved by hand; nothing here waits.
+
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import test from 'node:test'
+import { loadContent } from '../content.mjs'
+import { hashToken } from '../http.mjs'
+import { SAMPLES_DIR, loadModule } from '../modules.mjs'
+import { createRoom } from '../room.mjs'
+import { createRoomHub } from '../stream.mjs'
+import { mulberry32 } from '../test-helpers.mjs'
+import { playLiveRound } from './play.mjs'
+import { MAX_FRAME_BYTES, MAX_ROUND_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
+
+const content = loadContent()
+const dots = await loadModule(`${SAMPLES_DIR}/dots`, 'dots')
+
+// A stream whose reader can stop reading: what's written after that stays unsent.
+function stream() {
+  const res = new EventEmitter()
+  const req = Object.assign(new EventEmitter(), { socket: { writableLength: 0, setTimeout() {}, setNoDelay() {} }, setTimeout() {} })
+  Object.assign(res, {
+    socket: req.socket, writableLength: 0, writableEnded: false, destroyed: false, stuck: false, events: [],
+    writeHead() {}, flushHeaders() {},
+    write(chunk) {
+      const [, event, data] = chunk.match(/^event: (.*)\ndata: (.*)\n\n$/s)
+      res.events.push({ event, data: JSON.parse(data), bytes: data.length })
+      if (res.stuck) res.writableLength += chunk.length
+      return !res.stuck
+    },
+    end() { res.writableEnded = true; res.emit('close') },
+    destroy() { res.destroyed = true; res.emit('close') },
+    of: (...names) => res.events.filter(({ event }) => names.includes(event)),
+    read() { res.stuck = false; res.writableLength = 0 },
+  })
+  return { req, res }
+}
+
+function party({ players = 2, rules = {}, screen = true, onProblem, start = true } = {}) {
+  let time = 10_000
+  let connections = 0
+  const reports = []
+  const room = createRoom({
+    now: time, random: mulberry32(4), packs: content.packs, onProblem,
+    modules: [{ ...dots, rules: { ...dots.rules, ...rules } }],
+  })
+  const hub = createRoomHub({
+    room, now: () => time, random: mulberry32(5), autoTimer: false, report: code => reports.push(code),
+    nextConnectionId: () => `c${++connections}`,
+  })
+  const tokens = []
+  const openPhone = token => hub.openPlayerStream(token, ...Object.values(stream())).connectionId
+  for (let i = 0; i < players; i++) {
+    const token = hashToken(`t${i}`)
+    assert.ok(hub.join(token, room.getState().code, content.avatars[i]).ok)
+    tokens.push({ token, connection: openPhone(token), n: 0 })
+  }
+  const openTv = () => {
+    const { req, res } = stream()
+    hub.openScreenStream(req, res)
+    return res
+  }
+  const p = {
+    hub, room, reports, tokens, openTv, openPhone,
+    tv: screen ? openTv() : null,
+    state: () => room.getState(),
+    stage: () => room.getState().stageNumber,
+    // Time goes by in small pieces, as the timer does it, and phones keep saying they're there.
+    pass(ms, { here = true } = {}) {
+      for (const end = time + ms; time < end;) {
+        time = Math.min(end, time + 5)
+        if (here) for (const { token, connection } of tokens) hub.here(token, connection)
+        hub.tick()
+      }
+    },
+    slow(ms) { time += ms }, // A step that takes this long.
+    jump(ms) { time += ms; hub.tick() },
+    say(i, thumb = {}, more = {}) {
+      const who = tokens[i]
+      return hub.input(who.token, more.connection ?? who.connection, {
+        round: more.round ?? p.stage(), n: more.n ?? ++who.n, x: 100, y: 0, button: 0, ...thumb,
+      })
+    },
+    startGame: () => hub.dispatch({ type: 'start-game', tokenHash: tokens[0].token, game: 'dots', stage: p.stage() }),
+    // Where the TV was last told dot i is.
+    x: i => p.tv.of('frame', 'scene').at(-1).data.f[1][i * 3],
+  }
+  if (start) {
+    assert.ok(p.startGame().ok)
+    p.jump(3_000)
+    if (!onProblem) assert.equal(p.state().game.state.step, 'play')
+  }
+  return p
+}
+
+test('30 steps and 20 frames a second, each at most 1 KiB, numbers only, with a round and a rising step', () => {
+  const p = party({ players: 8 })
+  for (let i = 0; i < 8; i++) p.say(i, { x: i % 2 ? 90 : -90, y: 40, button: 1 })
+  p.pass(1_000)
+  assert.equal(p.tv.of('scene').length, 1)
+  const frames = p.tv.of('frame')
+  assert.ok(frames.length >= 19 && frames.length <= 20, `${frames.length} frames`)
+  assert.ok(Math.abs(frames.at(-1).data.t - 30) <= 1)
+  let last = 0
+  for (const { data, bytes } of frames) {
+    assert.ok(bytes <= MAX_FRAME_BYTES)
+    assert.equal(data.r, p.stage())
+    assert.ok(data.t > last)
+    last = data.t
+    assert.ok(data.f.flat(3).every(Number.isFinite))
+  }
+})
+
+test('an input with an old number, round, connection or tab changes nothing', () => {
+  const p = party()
+  const before = p.tokens[0].connection
+  assert.equal(p.say(0, { x: 0 }, { n: 10 }).ok, true)
+  assert.equal(p.say(0, {}, { n: 10 }).code, 'old-number')
+  assert.equal(p.say(0, {}, { n: 9 }).code, 'old-number')
+  assert.equal(p.say(0, {}, { n: 11, round: p.stage() - 1 }).code, 'old-round')
+  assert.equal(p.say(0, {}, { n: 11, round: p.stage() + 1 }).code, 'old-round')
+  assert.equal(p.say(0, {}, { n: 11, connection: p.tokens[1].connection }).code, 'replaced')
+  const at = p.x(0)
+  p.pass(200)
+  assert.equal(p.x(0), at)
+
+  // A new tab: the thumb of the old one is gone at once, the old one is refused, the new one starts from 1.
+  p.say(0, {}, { n: 12 })
+  p.tokens[0].connection = p.openPhone(p.tokens[0].token)
+  assert.equal(p.say(0, {}, { n: 13, connection: before }).code, 'replaced')
+  p.pass(200)
+  assert.equal(p.x(0), at)
+  assert.equal(p.say(0, {}, { n: 1 }).ok, true)
+  p.pass(200)
+  assert.ok(p.x(0) > at)
+})
+
+test('a page that closes lets go at once: the server sees the stream end, and the page has no way left to say it', () => {
+  const p = party()
+  const { req, res } = stream()
+  p.tokens[0].connection = p.hub.openPlayerStream(p.tokens[0].token, req, res).connectionId
+  const held = () => p.tv.of('frame', 'scene').at(-1).data.f[1][2]
+  p.say(0)
+  p.pass(100)
+  assert.equal(held(), 1)
+  res.end()
+  p.pass(100)
+  assert.equal(held(), 0)
+  assert.equal(p.say(0, { x: null, y: null }).code, 'not-connected')
+})
+
+test('someone removed, or nobody we know, is refused', () => {
+  const p = party({ players: 3 })
+  assert.ok(p.hub.dispatch({ type: 'remove-player', tokenHash: p.tokens[0].token, targetPlayerId: 'p2' }).ok)
+  assert.equal(p.say(1).code, 'player-removed')
+  assert.equal(p.hub.input('nobody', 'c1', {}).code, 'not-joined')
+})
+
+test('a held thumb whose phone goes silent lets go after half a second', () => {
+  const p = party()
+  p.say(0)
+  p.pass(480)
+  const moving = p.x(0)
+  p.pass(400)
+  const stopped = p.x(0)
+  assert.ok(moving > 200 && stopped - moving < 60, `${moving} then ${stopped}`)
+  p.pass(1_000)
+  assert.equal(p.x(0), stopped)
+})
+
+test('a press too quick for two inputs is felt once, and once only', () => {
+  const slots = createSlots()
+  const seats = [{ id: 'p1', away: false }]
+  const put = (n, button, connection = 'a') => slots.put('p1', connection, { n, x: null, y: null, button }, 0)
+  const read = () => { const { pressed, button, held } = slots.read(seats, 1).p1; return [pressed, button, held] }
+  assert.deepEqual(read(), [false, false, false])
+  put(1, 2) // Down and up again since the last input.
+  assert.deepEqual(read(), [true, false, false])
+  assert.deepEqual(read(), [false, false, false])
+  put(2, 2) // The same count again, after a lost answer.
+  assert.deepEqual(read(), [false, false, false])
+  put(3, 3)
+  assert.deepEqual(read(), [true, true, false])
+  assert.deepEqual(read(), [false, true, false])
+  put(1, 0, 'b')
+  assert.deepEqual(read(), [false, false, false])
+  put(2, 1, 'b')
+  assert.deepEqual(read(), [true, true, false])
+})
+
+test('after a stall of 2 s the world catches up 3 steps and lets the rest go', () => {
+  const p = party()
+  p.pass(100)
+  const { t } = p.tv.of('frame', 'scene').at(-1).data
+  p.jump(2_000)
+  const after = p.tv.of('frame', 'scene').at(-1).data.t
+  assert.ok(after - t >= 3 && after - t <= 4, `${after - t} steps`)
+  p.pass(1_000)
+  assert.ok(Math.abs(p.tv.of('frame', 'scene').at(-1).data.t - after - 30) <= 1)
+})
+
+test('steps that take too long are never done three at a time, and one over 500 ms ends the game', () => {
+  let takes = 40
+  let steps = 0
+  const problems = []
+  let p
+  const step = (...all) => { steps += 1; p?.slow(takes); return dots.rules.step(...all) }
+  p = party({ rules: { step }, onProblem: (id, error) => problems.push(error.message) })
+  for (let i = 0; i < 60; i++) {
+    steps = 0
+    p.jump(1)
+    assert.ok(steps <= 1, `${steps} slow steps in one go`)
+  }
+  while (steps === 0) p.jump(1)
+  steps = 0
+  p.jump(30)
+  assert.equal(steps, 0, 'the rest of the server gets a turn between two slow steps')
+  p.pass(500)
+  assert.equal(p.state().status, 'playing')
+  takes = 499
+  p.pass(100)
+  assert.equal(p.state().status, 'playing')
+  takes = 501
+  p.pass(100)
+  assert.equal(p.state().status, 'results')
+  assert.match(problems.join(), /took 501 ms/)
+})
+
+test('a thumb is never longer than 1, whatever a phone sends', () => {
+  const slots = createSlots()
+  const read = (x, y) => {
+    slots.clear()
+    slots.put('p1', 'a', { n: 1, x, y, button: 0 }, 0)
+    return slots.read([{ id: 'p1', away: false }], 1).p1
+  }
+  const corner = read(100, -100)
+  assert.ok(Math.abs(Math.hypot(corner.x, corner.y) - 1) < 1e-9 && corner.x > 0 && corner.y < 0)
+  const { x, y } = read(60, 80)
+  assert.deepEqual([x, y], [0.6, 0.8])
+  assert.deepEqual([read(-30, 0).x, read(0, 0).x], [-0.3, 0])
+})
+
+test('a TV that stops reading gets nothing more until it reads, and then only the newest', () => {
+  const p = party()
+  p.pass(200)
+  p.tv.stuck = true
+  p.say(0)
+  p.pass(500)
+  const stuckAt = p.tv.of('frame', 'scene').length
+  p.pass(1_000)
+  assert.equal(p.tv.of('frame', 'scene').length, stuckAt)
+  p.tv.read()
+  p.pass(100)
+  const next = p.tv.of('frame', 'scene').slice(stuckAt)
+  assert.equal(next[0].event, 'scene') // It missed over a second, so it gets everything.
+  assert.ok(next[0].data.t >= 50)
+  assert.ok(next.length <= 3)
+})
+
+test('a TV that misses a little gets one frame with all that changed', () => {
+  const p = party()
+  p.say(0, { x: 100 })
+  p.pass(200)
+  p.tv.stuck = true
+  p.pass(100)
+  const before = p.tv.of('frame', 'scene').at(-1).data.t
+  p.pass(200)
+  p.tv.read()
+  p.pass(40)
+  const { event, data } = p.tv.of('frame', 'scene').at(-1)
+  assert.equal(event, 'frame')
+  assert.ok(data.t - before >= 6)
+  assert.ok(data.f[2].length >= 4 * 4, 'what every step it missed painted')
+})
+
+test('a TV behind by 2 s is cut off, the round waits for it, and it starts again from the scene', () => {
+  const p = party()
+  p.say(0)
+  p.pass(100)
+  p.tv.stuck = true
+  p.pass(2_200)
+  assert.equal(p.tv.destroyed, true)
+  assert.ok(p.reports.includes('liveScreenBehind'))
+  const { t } = p.tv.of('frame', 'scene').at(-1).data
+
+  p.pass(8_000)
+  p.tv = p.openTv()
+  const [scene] = p.tv.of('scene')
+  assert.equal(p.tv.events.at(-1), scene) // After the view, so the page knows the round.
+  assert.ok(scene.data.t - t <= 65, `${scene.data.t - t} steps in ten seconds`)
+  assert.equal(scene.data.s.floor.length, 48 * 27)
+  assert.ok(scene.data.s.floor.includes('1'))
+  p.pass(100)
+  assert.ok(p.tv.of('frame').length >= 1)
+
+  // Gone for a moment only: everything again all the same, as the page may have lost any of it.
+  p.tv.destroy()
+  p.pass(20)
+  p.tv = p.openTv()
+  p.pass(100)
+  assert.deepEqual(p.tv.of('scene', 'frame').slice(0, 2).map(({ event }) => event), ['scene', 'frame'])
+})
+
+test('a round waits 10 s in all for a TV that is gone, and then goes on without it', () => {
+  const p = party({ screen: false })
+  p.pass(9_900)
+  p.tv = p.openTv()
+  assert.equal(p.tv.of('scene')[0].data.t, 0)
+  p.pass(200)
+  p.tv.destroy()
+  p.pass(5_000)
+  p.tv = p.openTv()
+  const { t } = p.tv.of('scene')[0].data
+  assert.ok(t > 140 && t < 160, `step ${t}`)
+})
+
+test('the world alone gives the points, once, and the next round starts clean', () => {
+  const long = { ...dots, manifest: { ...dots.manifest, options: [{ key: 'length', value: 'long' }, { key: 'numbers', value: 'off' }] } }
+  const p = party({ rules: { world: state => { const w = long.rules.world(state); return w && { ...w, left: 60 } } } })
+  p.say(0, { button: 1 })
+  p.pass(2_100)
+  assert.equal(p.state().status, 'results')
+  const { players } = p.state()
+  assert.ok(players[0].score > players[1].score)
+  const points = players.map(player => player.score)
+  p.pass(2_000)
+  assert.deepEqual(p.state().players.map(player => player.score), points)
+  assert.equal(p.say(0).code, 'not-live')
+  const frames = p.tv.of('frame').length
+  p.pass(500)
+  assert.equal(p.tv.of('frame').length, frames)
+
+  // The same phones play again: numbers go on rising, and a thumb from the last round doesn't count.
+  assert.ok(p.startGame().ok)
+  p.jump(3_000)
+  const last = p.tv.of('scene').at(-1).data
+  assert.equal(last.r, p.stage())
+  assert.equal(last.t, 0)
+  p.pass(300)
+  assert.equal(p.x(0), last.f[1][0])
+  const { length } = p.tv.of('frame')
+  p.say(0, { x: null, y: null, button: 1 }) // The first press of this round, though the last round had one too.
+  p.pass(100)
+  const painted = p.tv.of('frame').slice(length).flatMap(({ data }) => data.f[2])
+  assert.ok(painted.some((radius, i) => i % 4 === 2 && radius === 4), 'a splash')
+})
+
+test('Skip, End, too few players and a late outcome', () => {
+  const p = party({ players: 3 })
+  p.pass(100)
+  const old = p.stage()
+  p.hub.dispatch({ type: 'operator-skip', stage: old })
+  assert.equal(p.state().status, 'results')
+  const seen = p.tv.of('frame', 'scene').length
+  assert.equal(p.say(0, {}, { round: old }).code, 'not-live')
+  p.pass(500)
+  assert.equal(p.tv.of('frame', 'scene').length, seen)
+  assert.equal(p.hub.dispatch({ type: 'world', stage: old, outcome: { points: { p1: 99 } } }).code, 'stale-stage')
+  assert.deepEqual(p.state().players.map(player => player.score), [0, 0, 0])
+
+  const q = party()
+  q.pass(100)
+  q.hub.closeRoom('tv-end-game')
+  assert.equal(q.tv.of('state').at(-1).data.status, 'closed')
+  const { length } = q.tv.events
+  q.pass(1_000)
+  assert.equal(q.tv.of('frame', 'scene').length + q.tv.of('state', 'beat').length, q.tv.events.length)
+  assert.equal(q.tv.events.slice(length).some(({ event }) => event === 'frame'), false)
+})
+
+test('someone leaves in the very step that ends the round: the points are given once, to those who are there', () => {
+  let p
+  p = party({
+    players: 2,
+    rules: {
+      over(world) {
+        if (world.step < 30) return null
+        // The leave arrives while the outcome is on its way.
+        p.hub.dispatch({ type: 'leave', tokenHash: p.tokens[1].token })
+        return { points: { p1: 5, p2: 7 } }
+      },
+    },
+  })
+  p.pass(1_100)
+  assert.equal(p.state().status, 'results')
+  assert.deepEqual(p.state().players.map(({ id, score }) => [id, score]), [['p1', 5]])
+
+  // And when that Skip or leave ends the round itself, the outcome comes too late.
+  let q
+  q = party({
+    rules: {
+      over(world) {
+        if (world.step < 30) return null
+        q.hub.dispatch({ type: 'operator-skip', stage: q.stage() })
+        return { points: { p1: 5, p2: 7 } }
+      },
+    },
+  })
+  q.pass(1_100)
+  assert.equal(q.state().status, 'results')
+  assert.deepEqual(q.state().players.map(({ score }) => score), [0, 0])
+})
+
+test('a game of turns takes no thumbs', () => {
+  const p = party({ start: false })
+  assert.equal(p.say(0).code, 'not-live')
+  assert.ok(p.hub.dispatch({ type: 'start-game', tokenHash: p.tokens[0].token, game: 'match', packId: 'kids', stage: p.stage() }).ok)
+  assert.equal(p.say(0).code, 'not-live')
+  p.pass(500)
+  assert.equal(p.tv.of('scene', 'frame').length, 0)
+})
+
+test('a world that breaks ends the game with the scores so far, and one that never ends does too', () => {
+  const breaks = {
+    step: { step() { throw new Error('oops') } },
+    world: { world: state => { if (state.step === 'play') throw new Error('oops'); return null } },
+    scene: { scene: () => ({ big: 'x'.repeat(40_000) }) },
+    letters: { frame: () => ['x'] },
+    'not a number': { frame: () => [NaN] },
+    'no outcome': { over: () => undefined },
+  }
+  for (const [what, rules] of Object.entries(breaks)) {
+    const problems = []
+    const p = party({ rules, onProblem: (id, error) => problems.push([id, error.message]) })
+    p.pass(200)
+    assert.equal(p.state().status, 'results', what)
+    assert.equal(p.state().lastResult.endReason, 'problem', what)
+    assert.equal(problems.length, 1, what)
+    assert.equal(p.say(0).code, 'not-live')
+  }
+  const p = party({ rules: { over: () => null }, start: true })
+  const round = openRound(p.state(), 1)
+  const steps = () => { for (let i = 0; i <= MAX_ROUND_STEPS; i++) round.step({}) }
+  assert.throws(steps, /without ending/)
+  assert.equal(round.tick * STEP_MS, 150_000)
+})
+
+test('a frame over 1 KiB: the scene goes instead and the game goes on, but in a builder\'s test it stops', async () => {
+  const rules = { frame: (world, since) => [since, ...Array(600).fill(10)] }
+  const p = party({ rules })
+  p.pass(500)
+  assert.equal(p.tv.of('frame').length, 0)
+  const scenes = p.tv.of('scene')
+  assert.ok(scenes.length >= 9)
+  assert.equal(scenes.at(-1).data.f[0], scenes.at(-2).data.t, 'with what the frame would have said')
+  assert.equal(p.state().status, 'playing')
+  assert.throws(() => playLiveRound({ room: p.room }, () => null), /over 1024 bytes/)
+
+  const just = party({ rules: { frame: () => Array(510).fill(1) } })
+  just.pass(200)
+  for (const { bytes } of just.tv.of('frame')) assert.ok(bytes <= MAX_FRAME_BYTES, `${bytes} bytes in all`)
+})
+
+test('the limit of a scene counts the whole message, the numbers in it too', () => {
+  const scene = letters => openRound(party({ rules: { frame: () => Array(600).fill(10), scene: () => ({ more: 'x'.repeat(letters) }) } }).state(), 1).scene().json
+  const most = 28_000 + MAX_SCENE_BYTES - scene(28_000).length
+  assert.ok(most < MAX_SCENE_BYTES - 1_800, 'the numbers alone are 1.8 KB')
+  assert.equal(scene(most).length, MAX_SCENE_BYTES)
+  assert.throws(() => scene(most + 1), /may be 32768/)
+})
+
+test('in a builder\'s test a hand can press the button without a thumb on the pad', () => {
+  const seen = []
+  const step = (world, inputs, random) => { seen.push(inputs.p1); return dots.rules.step(world, inputs, random) }
+  for (const thumb of [{ down: true }, { x: null, y: null, down: true }]) {
+    seen.length = 0
+    playLiveRound({ room: party({ rules: { step } }).room }, (id, tick) => (tick < 4 ? thumb : null))
+    assert.deepEqual([seen[0].held, seen[0].button, seen[0].pressed, seen[0].x], [false, true, true, 0])
+  }
+})

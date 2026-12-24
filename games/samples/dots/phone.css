@@ -1,0 +1,48 @@
+.game-dots .dots-words {
+  margin: 6px 0 10px;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.game-dots .dots-pad {
+  flex: 1 1 320px;
+  min-height: 200px;
+  border-radius: 28px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.game-dots .dots-splash {
+  flex: 0 0 auto;
+  min-height: 76px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 24px;
+  background: var(--gold);
+  color: var(--ink-dark);
+  font-size: 24px;
+  font-weight: 800;
+  touch-action: none;
+}
+
+.game-dots .dots-splash.is-down {
+  transform: scale(0.96);
+  filter: brightness(1.15);
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-dots.game-panel {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .game-dots .dots-words {
+    width: 100%;
+    margin: 0 0 4px;
+  }
+
+  .game-dots .dots-splash {
+    width: 130px;
+    margin: 0 0 0 12px;
+  }
+}

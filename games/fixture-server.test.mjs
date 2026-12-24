@@ -799,7 +799,11 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   const player = n => games.hub.getRoom().getState().players[n]
   async function goOnFromHowTo() {
     for (const page of [tv, p1, p2]) await page.waitScreen('how-to')
-    await p1.evalJs(`document.querySelector('.btn-primary').click()`)
+    // A tap right after the one on Start is taken for a double tap.
+    await waitFor(async () => {
+      await p1.evalJs(`document.querySelector('.howto-ok-btn')?.click()`)
+      return games.hub.getRoom().getState().game.stage !== 'how-to'
+    }, 'the game after its how-to')
   }
 
   // 1. Open big screen and join two phones via real HTTPS scan link
@@ -816,14 +820,15 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await p1.evalJs(`document.querySelector('.avatar-tile').click()`)
   await p1.waitScreen('lobby')
 
-  // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under "More games"
+  // Item 12: Lobby hero button shows "Play Picture Match-Up", and "Add a name" sits right under it
   assert.match(await p1.evalJs(`document.querySelector('.kids-hero-btn').textContent`), /Play Picture Match-Up/)
   const lobbyButtonGap = await p1.evalJs(`(() => {
-    const more = document.querySelector('.screen-dynamic .secondary-stack').getBoundingClientRect()
+    document.querySelector('.name-editor-slot').scrollIntoView({ block: 'end' })
+    const start = document.querySelector('.start-dock').getBoundingClientRect()
     const name = document.querySelector('.name-editor-slot').getBoundingClientRect()
-    return name.top - more.bottom
+    return name.top - start.bottom
   })()`)
-  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected "Add a name" right under "More games", got gap ${lobbyButtonGap}px`)
+  assert.ok(lobbyButtonGap >= 0 && lobbyButtonGap <= 40, `Expected "Add a name" right under Start, got gap ${lobbyButtonGap}px`)
 
   // Item 4a: Phone 1 opens Name input, focuses, types, puts caret at index 2 while Phone 2 joins!
   await p1.evalJs(`(() => {
@@ -985,9 +990,11 @@ test('real HTTPS game server + headless Chrome E2E: both games, 8s cutoff, 20s l
   await waitFor(() => games.hub.getRoom().getState().players.length === 2, 'Phone 3 to have left')
 
   // 3. Game 2: Draw and Guess from results to results, including RELOAD WHILE DRAWING!
-  await p1.evalJs(`document.querySelectorAll('.disclosure-btn')[0].click()`)
-  await waitFor(() => p1.evalJs(`Boolean(document.querySelector('.game-option-btn'))`), 'the other games')
-  await p1.evalJs(`document.querySelector('.game-option-btn').click()`)
+  await p1.evalJs(`document.querySelector('.results-another-btn').click()`)
+  await waitFor(() => p1.evalJs(`Boolean(document.querySelector('.results-wall-slot [data-game-id="draw"]'))`), 'the choosing wall')
+  await p1.evalJs(`document.querySelector('.results-wall-slot [data-game-id="draw"]').click()`)
+  await waitFor(() => p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-label')?.textContent === 'Play Draw and Guess'`), 'Draw and Guess chosen')
+  await p1.evalJs(`document.querySelector('.results-wall-slot .kids-hero-btn').click()`)
   await goOnFromHowTo()
   await tv.waitScreen('draw-ready')
   await p1.waitScreen('draw-drawer-ready')

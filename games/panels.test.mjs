@@ -53,7 +53,6 @@ async function openRoom(t, moduleDirs, more = {}) {
   const press = async text => { await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `a button "${text}"`) }
   const room = () => server.getRoom().getState()
   const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })
-  await press('More games')
   return { server, phone, tv, bots, press, room, act }
 }
 
@@ -62,6 +61,7 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   if (!table) return
   const { server, phone, tv, bots, press, room, act } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(`document.activeElement !== null && document.querySelector('.secret-form input')`)
   await tv.until(says('Type a clue!'))
   assert.equal(await tv.run(`document.getElementById('round-pill').textContent`), 'Word 1 of 2')
@@ -122,13 +122,15 @@ test("a game started on the phone uses what was chosen for it, and the TV has th
   const table = await openRoom(t, [SAMPLES_DIR], { extraPacks: [makeWordsPack()] })
   if (!table) return
   const { server, phone, tv, press, room } = table
-  await phone.until(says('Match-Up · Test Words'))
+  await press('Change settings')
+  await phone.until(says('Test Words'))
   server.hub.dispatch({ type: 'choose', game: 'sample-secret' })
   await tv.until(`document.querySelector('script[src*="sample-secret/screen.js"]') !== null`)
   server.hub.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' })
+  await press('Picture Match-Up')
   await press('Play Picture Match-Up')
   await tv.until(says('Picture 1 of 8'))
-  assert.equal(room().game.packId, 'kids', 'the big button is for small children')
+  assert.equal(room().game.packId, 'test-words', 'cards chosen on another screen stay')
   assert.equal(room().settings.chosen, 'match')
 })
 
@@ -139,6 +141,7 @@ test('a phone without Wi-Fi while the panel loads gets it by itself', { timeout:
   await phone.run('window.samePage = true')
   await phone.block(['*/games/*'])
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(says('This game had a problem'))
   await phone.block([])
   await phone.until(`document.querySelector('.secret-form') && !${says('This game had a problem')}`)
@@ -150,6 +153,7 @@ test('a tap whose request or answer gets lost is sent again and counts once', { 
   if (!table) return
   const { server, phone, press, room } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(`document.querySelector('.secret-form input')`)
   // The first try never leaves the phone. The second is counted, and its answer never comes back.
   await phone.run(`window.tries = []; window.realFetch = fetch
@@ -179,6 +183,7 @@ test('a TV without Wi-Fi while the panel loads gets it by itself, its style shee
     await tv.run(`window.samePage = true; window.errors = []; addEventListener('error', event => errors.push(event.message))`)
     await tv.block([missing])
     await press('Secret Clue')
+    await press('Play Secret Clue')
     await tv.until(says('This game had a problem'), seen)
     await new Promise(resolve => setTimeout(resolve, 2_500)) // It fails a second time as well.
     await tv.block([])
@@ -195,6 +200,7 @@ test('a panel file without its default export shows the problem card, not an emp
   const table = await openRoom(t, [copySample(t, { 'phone.js': source => source.replace('export default {', 'export const panel = {') })])
   if (!table) return
   await table.press('Secret Clue')
+  await table.press('Play Secret Clue')
   await table.phone.until(says('This game had a problem'))
 })
 
@@ -205,6 +211,7 @@ test('a panel that never loads reloads the phone once, not again and again', { t
   const { phone, press } = table
   await phone.run('window.samePage = true')
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(`!window.samePage && ${says('This game had a problem')}`, 'the page to be new')
   await phone.run('window.samePage = true')
   await new Promise(resolve => setTimeout(resolve, 6_000))
@@ -249,6 +256,7 @@ test("a note in the results comes with the player's points, on the phone and on 
   if (!table) return
   const { server, phone, tv, bots, press, room, act } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(`document.querySelector('.secret-form input')`)
   while (room().status === 'playing') {
     if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
@@ -279,6 +287,7 @@ test('a game without points shows notes instead of points and places, on the pho
   if (!table) return
   const { server, phone, tv, bots, press, room, act } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await phone.until(`document.querySelector('.secret-form input')`)
   const count = selector => `document.querySelectorAll('${selector}').length`
   assert.equal(await phone.run(`document.querySelector('.play-me-score').textContent`), '')
@@ -310,6 +319,7 @@ test('a panel that breaks says so, on the phone and on the TV, and End game stil
   if (!table) return
   const { server, phone, tv, bots, press, act } = table
   await press('Secret Clue')
+  await press('Play Secret Clue')
   await tv.until(says('Type a clue!'))
   for (const bot of bots) act(bot, 'write', { text: 'word' })
   await phone.until(`document.querySelector('.secret-form input')`)
@@ -323,3 +333,22 @@ test('a panel that breaks says so, on the phone and on the TV, and End game stil
   await phone.until(says('Game over'))
   assert.equal(server.getRoom(), null)
 })
+
+for (const [who, reduce, old] of [['someone who asked for less movement', true], ['someone who did not', false], ['a browser too old to ask', true, true]]) {
+  test(`less movement: ${who}, on the phone and on the TV`, { timeout: 90_000 }, async t => {
+    const keep = source => source.replace(/mount(: function )?\(to, tools\) \{/, start => `${start} window.kept = tools;`)
+    const table = await openRoom(t, [copySample(t, { 'phone.js': keep, 'screen.js': keep })])
+    if (!table) return
+    const { phone, tv, press } = table
+    for (const page of [phone, tv]) {
+      await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }] })
+      if (old) await page.run('void (window.matchMedia = undefined)')
+    }
+    await press('Secret Clue')
+    await press('Play Secret Clue')
+    for (const page of [phone, tv]) {
+      await page.until('window.kept', 'the panel')
+      assert.equal(await page.run('kept.reducedMotion'), reduce && !old)
+    }
+  })
+}
