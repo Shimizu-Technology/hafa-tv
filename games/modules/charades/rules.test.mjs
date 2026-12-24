@@ -79,21 +79,21 @@ function stripPastReveal(view, secretWord) {
 function assertNoActiveSecretLeak(t, lastReply = null, lastEvents = []) {
   const gs = t.gameState()
   if (!gs || gs.done || !gs.turn) return
-  const active = gs.turn.current
-  if (!active) return
-  const secretWord = active.word
+  const secretEntry = gs.turn.current ?? gs.turn.pendingWord
+  if (!secretEntry) return
+  const secretWord = secretEntry.word
   const tvBytes = JSON.stringify(stripPastReveal(t.tv(), secretWord))
   assert.equal(tvBytes.includes(secretWord), false, `TV leaked active word "${secretWord}" in phase ${gs.turn.phase}`)
-  if (active.picture) {
-    assert.equal(tvBytes.includes(`"picture":"${active.picture}"`), false, `TV leaked active picture "${active.picture}"`)
+  if (secretEntry.picture) {
+    assert.equal(tvBytes.includes(`"picture":"${secretEntry.picture}"`), false, `TV leaked active picture "${secretEntry.picture}"`)
   }
   for (const p of t.room.getState().players) {
     if (p.id === gs.turn.actorId) continue
     const phoneView = stripPastReveal(t.room.view({ role: 'player', tokenHash: p.tokenHash }, t.now()), secretWord)
     const phoneBytes = JSON.stringify(phoneView)
-    assert.equal(phoneBytes.includes(secretWord), false, `Guesser ${p.id} leaked active word "${secretWord}"`)
-    if (active.picture) {
-      assert.equal(phoneBytes.includes(`"picture":"${active.picture}"`), false, `Guesser ${p.id} leaked active picture "${active.picture}"`)
+    assert.equal(phoneBytes.includes(secretWord), false, `Guesser ${p.id} leaked active word "${secretWord}" in phase ${gs.turn.phase}`)
+    if (secretEntry.picture) {
+      assert.equal(phoneBytes.includes(`"picture":"${secretEntry.picture}"`), false, `Guesser ${p.id} leaked active picture "${secretEntry.picture}"`)
     }
   }
   if (lastReply !== null) {
@@ -284,7 +284,7 @@ test('2-player game skips unnecessary pick screen on got-it and still raises sta
   assert.deepEqual(res.reply, { reply: { outcome: 'got-it', guesserId: 'p2' } })
   assert.equal(t.tv().panel.phase, 'acting')
   assert.equal(t.stage(), st1 + 1)
-  assert.deepEqual(t.scores(), { p1: 1, p2: 1 })
+  assert.equal(t.tv().panel.turnScore, 1)
   assert.equal(t.tv().panel.reveal.word, word1)
   assert.equal(t.tv().panel.reveal.guesserId, 'p2')
   const word2 = t.phone(1).panel.card.word
@@ -294,6 +294,10 @@ test('2-player game skips unnecessary pick screen on got-it and still raises sta
   // Stale tap from previous word is rejected (pass with old stage).
   assert.equal(t.act(1, 'pass', {}, st1).code, 'stale-stage')
   assert.equal(t.phone(1).panel.card.word, word2)
+
+  // After the 3 s undo window, points commit cleanly to room scores.
+  t.wait(rules.WORD_REVEAL_MS)
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1 })
 })
 
 test('pass is allowed twice per turn, starts fresh window, reveals passed word for 3 s, refuses third pass', () => {
@@ -486,6 +490,7 @@ test('too few players ends kindly: at once on leave, after 30 s when away', () =
   t.start()
   t.wait(rules.READY_MS)
   t.act(1, 'got-it')
+  t.wait(rules.WORD_REVEAL_MS) // commit 2-player point past 3 s undo window
   t.run({ type: 'leave', tokenHash: 'tok-2' })
   assert.equal(t.tv().stage, 'results')
   assert.equal(t.tv().endReason, 'too-few-players')
@@ -556,11 +561,12 @@ test('zero-word game ends cleanly with kind family message and tied standings', 
 test('8 players with longest 4-byte UTF-8 words stay well within view, reply and note byte limits', () => {
   const longWord = '🌊'.repeat(15) + 'A'.repeat(15) // 30 letters, 75 UTF-8 bytes
   const customData = {
-    words: Array.from({ length: 10 }, (_, i) => ({
-      word: `${longWord.slice(0, 28)}${i}`,
-      level: 'easy',
-      picture: 'dog',
-    })),
+    words: {
+      pictures: ['dog'],
+      easy: Array.from({ length: 10 }, (_, i) => `${longWord.slice(0, 28)}${i}`),
+      middle: [],
+      hard: [],
+    },
   }
   const t = setup({ players: 8, data: customData, little: [1, 2, 3, 4, 5, 6, 7, 8] })
   t.start()
@@ -576,6 +582,159 @@ test('8 players with longest 4-byte UTF-8 words stay well within view, reply and
   }
   assert.ok(Buffer.byteLength(JSON.stringify(res1.reply), 'utf8') <= MAX_REPLY_BYTES)
   assert.ok(Buffer.byteLength(JSON.stringify(res2.reply), 'utf8') <= MAX_REPLY_BYTES)
+})
+
+test('review #2 & #7: Oops not yet on pick restores exact word & clock; guessers never see word during pick', () => {
+  const t = setup({ players: 4 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.wait(10_000) // 35_000 ms left
+  const word1 = t.phone(1).panel.card.word
+  assert.ok(t.act(1, 'got-it').ok)
+  assert.equal(t.tv().panel.phase, 'pick')
+  assert.equal(t.tv().panel.clockLeftMs, 35_000)
+
+  // Mutation check (#7): no guesser phone ever receives pendingWord during pick.
+  for (const n of [2, 3, 4]) {
+    assert.equal(JSON.stringify(t.phone(n)).includes(word1), false, `guesser p${n} saw word during pick`)
+  }
+  assert.equal(JSON.stringify(t.tv()).includes(word1), false, 'TV saw word during pick')
+
+  // Wait 3 s in pick, then tap "Oops, not yet" (undo) -> exact same word, exact same 35 s clock!
+  t.wait(3_000)
+  const undoRes = t.act(1, 'undo')
+  assert.equal(undoRes.ok, true)
+  assert.equal(t.tv().panel.phase, 'acting')
+  assert.equal(t.tv().panel.clockLeftMs, 35_000)
+  assert.equal(t.phone(1).panel.card.word, word1)
+  assert.equal(t.tv().panel.familyTotal, 0)
+  assert.deepEqual(t.scores(), { p1: 0, p2: 0, p3: 0, p4: 0 })
+})
+
+test('review #2: 2-player 3 s Undo cancels mistaken Got it with zero points; after 3 s commits points', () => {
+  // Case A: Undo within 3 s cancels points and familyTotal cleanly.
+  const t = setup({ players: 2 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.wait(5_000)
+  const word1 = t.phone(1).panel.card.word
+  assert.ok(t.act(1, 'got-it').ok)
+  assert.ok(t.phone(1).panel.undo && t.phone(1).panel.undo.word === word1)
+  assert.equal(t.tv().panel.turnScore, 1)
+  t.wait(1_500)
+  assert.ok(t.act(1, 'undo').ok)
+  assert.equal(t.phone(1).panel.undo, null)
+  assert.equal(t.tv().panel.turnScore, 0)
+  assert.equal(t.tv().panel.familyTotal, 0)
+  assert.equal(t.tv().panel.reveal, null)
+  assert.deepEqual(t.scores(), { p1: 0, p2: 0 })
+
+  // Case B: No undo -> after 3 s, points commit to room scores and undo is refused.
+  assert.ok(t.act(1, 'got-it').ok)
+  t.wait(rules.WORD_REVEAL_MS)
+  assert.equal(t.phone(1).panel.undo, null)
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1 })
+  assert.equal(t.act(1, 'undo').code, 'not-now')
+})
+
+test('review #4 & #7: away player is deferred to end of queue once, acts if back, dropped if still away', () => {
+  // Returns before deferred turn -> gets to act!
+  const t = setup({ players: 3, options: { turns: 'once' } })
+  t.start()
+  t.run({ type: 'disconnect', tokenHash: 'tok-2' })
+  t.wait(AWAY_MS) // p2 is now away during p1's turn!
+  assert.equal(t.room.getState().players.find(p => p.id === 'p2').away, true)
+
+  // End p1's turn -> p2 is away, so p2 is deferred and p3 acts on Turn 2!
+  t.wait(rules.READY_MS + rules.TURN_MS_SHORT - AWAY_MS + rules.WORD_REVEAL_MS)
+  assert.equal(t.tv().panel.phase, 'ready')
+  assert.equal(t.tv().panel.actorId, 'p3')
+
+  // p2 comes back during p3's turn -> p2 gets their deferred turn on Turn 3!
+  t.run({ type: 'connect', tokenHash: 'tok-2' })
+  t.wait(rules.READY_MS + rules.TURN_MS_SHORT + rules.WORD_REVEAL_MS)
+  assert.equal(t.tv().panel.phase, 'ready')
+  assert.equal(t.tv().panel.actorId, 'p2')
+
+  // Stays away through end of queue -> dropped cleanly, never given turn while away!
+  const u = setup({ players: 3, options: { turns: 'once' } })
+  u.start()
+  u.run({ type: 'disconnect', tokenHash: 'tok-2' })
+  u.wait(AWAY_MS)
+  u.wait(rules.READY_MS + rules.TURN_MS_SHORT - AWAY_MS + rules.WORD_REVEAL_MS)
+  assert.equal(u.tv().panel.actorId, 'p3')
+  u.wait(rules.READY_MS + rules.TURN_MS_SHORT + rules.WORD_REVEAL_MS)
+  assert.equal(u.tv().stage, 'results')
+})
+
+test('review #6: PAUSED is always true (clock returns exact value even after > 18 s total pick pauses)', () => {
+  const t = setup({ players: 3 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.wait(5_000) // 40_000 ms left
+  // Do 4 picks of 6 s each = 24 s paused (> 18 s)
+  for (let i = 0; i < 4; i++) {
+    assert.ok(t.act(1, 'got-it').ok)
+    assert.equal(t.tv().panel.clockLeftMs, 40_000)
+    t.wait(6_000)
+    assert.ok(t.act(1, 'pick', { guesser: 'p2' }).ok)
+    assert.equal(t.tv().panel.clockLeftMs, 40_000, `clock should return exact 40_000 ms after pause ${i + 1}`)
+  }
+})
+
+test('review #6: ends turn cleanly when under 2 s left after Got it instead of dealing an unplayable word', () => {
+  // 3 players (via pick)
+  const t = setup({ players: 3 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.wait(rules.TURN_MS_SHORT - 1_500) // 1.5 s left
+  const word1 = t.phone(1).panel.card.word
+  assert.ok(t.act(1, 'got-it').ok)
+  assert.ok(t.act(1, 'pick', { guesser: 'p2' }).ok)
+  assert.equal(t.tv().panel.phase, 'turn-reveal')
+  assert.equal(t.tv().panel.reveal.word, word1)
+  assert.equal(t.tv().panel.reveal.outcome, 'got-it')
+
+  // 2 players (direct got-it)
+  const u = setup({ players: 2 })
+  u.start()
+  u.wait(rules.READY_MS)
+  u.wait(rules.TURN_MS_SHORT - 1_500)
+  const w = u.phone(1).panel.card.word
+  assert.ok(u.act(1, 'got-it').ok)
+  assert.equal(u.tv().panel.phase, 'turn-reveal')
+  assert.equal(u.tv().panel.reveal.word, w)
+  assert.deepEqual(u.scores(), { p1: 1, p2: 1 })
+})
+
+test('review #6: Little player deck puts animals first before static objects, and turn-reveal exposes nextActorId', () => {
+  const ANIMALS = new Set(['dog', 'cat', 'fish', 'turtle', 'crab', 'chicken', 'pig', 'butterfly'])
+  for (let seed = 1; seed <= 10; seed++) {
+    const t = setup({ players: 2, little: [1], seed })
+    t.start()
+    t.wait(rules.READY_MS)
+    const first8 = []
+    for (let i = 0; i < 8; i++) {
+      first8.push(t.phone(1).panel.card.picture)
+      if (i < 7) {
+        t.act(1, 'got-it')
+        t.wait(rules.WORD_REVEAL_MS)
+      }
+    }
+    for (const pic of first8) {
+      assert.ok(ANIMALS.has(pic), `expected animal in first 8 Little pictures, got "${pic}" (seed=${seed})`)
+    }
+  }
+
+  // turn-reveal exposes nextActorId on non-final turn, and null on final turn
+  const t = setup({ players: 2, options: { turns: 'once' } })
+  t.start()
+  t.wait(rules.READY_MS + rules.TURN_MS_SHORT)
+  assert.equal(t.tv().panel.phase, 'turn-reveal')
+  assert.equal(t.tv().panel.nextActorId, 'p2')
+  t.wait(rules.WORD_REVEAL_MS + rules.READY_MS + rules.TURN_MS_SHORT)
+  assert.equal(t.tv().panel.phase, 'turn-reveal')
+  assert.equal(t.tv().panel.nextActorId, null)
 })
 
 test('all guessers going away during pick auto-resolves without getting stuck', () => {
@@ -632,28 +791,6 @@ test('removed player is never left in standings or moment ids, and leaving on la
   assert.equal(u.tv().stage, 'results')
   assert.equal(u.tv().endReason, 'completed')
   assert.equal(u.tv().standings.some(s => s.id === 'p4'), false)
-})
-
-test('pick pause budget caps turn length cleanly and handles zero remaining clock on pick', () => {
-  const t = setup({ players: 3 })
-  t.start()
-  const turnStart = t.now()
-  t.wait(rules.READY_MS)
-
-  // Rapidly score 10 words, each taking 3 s in pick (30 s picking > 18 s pause cap).
-  for (let i = 0; i < 10 && t.tv().panel.phase === 'acting'; i++) {
-    t.wait(2_000)
-    if (t.tv().panel.phase !== 'acting') break
-    t.act(1, 'got-it')
-    t.wait(3_000)
-    if (t.tv().panel.phase !== 'pick') break
-    t.act(1, 'pick', { guesser: 'p2' })
-  }
-  while (t.tv().stage === 'playing' && t.tv().panel.turnNumber === 1) {
-    t.wait(t.room.nextDeadline() - t.now())
-  }
-  const turnLen = t.now() - turnStart
-  assert.ok(turnLen >= 45_000 && turnLen <= 75_000, `turnLen ${turnLen} ms outside 45-75 s`)
 })
 
 test('exhausting the 17-word Little picture pool reshuffles cleanly with no immediate back-to-back repeat', () => {

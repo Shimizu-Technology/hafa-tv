@@ -14,6 +14,7 @@
   var clockRingEl = null
   var clockLabelEl = null
   var toastEl = null
+  var stripSlotEl = null
   var shownRevealSeq = 0
 
   function nowMs() {
@@ -39,28 +40,31 @@
     }
   }
 
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild)
+  }
+
   function paintClock() {
     if (!clockValueEl || !clockSync) return
     var left = clockSync.running
       ? Math.max(0, clockSync.leftMs - (nowMs() - clockSync.at))
       : clockSync.leftMs
-    var secs = Math.ceil(left / 1000)
+    var secs = Math.max(0, Math.ceil(left / 1000))
     clockValueEl.textContent = String(secs)
-    var urgent = clockSync.running && left > 0 && left <= URGENT_MS
+    var urgent = clockSync.phase === 'acting' && clockSync.running && left > 0 && left <= URGENT_MS
     if (clockRingEl) {
       clockRingEl.className = urgent
         ? 'ch-tv-clock-ring is-urgent'
-        : (clockSync.running ? 'ch-tv-clock-ring' : 'ch-tv-clock-ring is-paused')
+        : 'ch-tv-clock-ring'
     }
-    if (clockLabelEl) {
-      clockLabelEl.textContent = clockSync.running
-        ? (urgent ? 'HURRY!' : 'seconds')
-        : 'PAUSED'
+    if (clockLabelEl && clockSync.phase === 'acting') {
+      clockLabelEl.textContent = urgent ? 'HURRY!' : 'seconds'
     }
   }
 
-  function startClock(running, ms) {
+  function startClock(phase, running, ms) {
     clockSync = {
+      phase: phase,
       running: running,
       leftMs: Math.max(0, ms || 0),
       at: nowMs()
@@ -69,10 +73,6 @@
     if (running) {
       clockTimer = setInterval(paintClock, 150)
     }
-  }
-
-  function clearNode(node) {
-    while (node.firstChild) node.removeChild(node.firstChild)
   }
 
   function buildTopRow(view, actor) {
@@ -95,6 +95,12 @@
     return row
   }
 
+  function clearStripDeltas() {
+    if (!stripSlotEl) return
+    clearNode(stripSlotEl)
+    stripSlotEl.appendChild(ctx.strip({ done: [], points: {} }))
+  }
+
   function fillRevealToast(box, view) {
     clearNode(box)
     var reveal = view.reveal
@@ -108,6 +114,20 @@
     box.className = reveal.outcome === 'pass'
       ? 'ch-tv-toast is-reveal is-pass'
       : 'ch-tv-toast is-reveal is-got'
+
+    if (reveal.outcome === 'got-it') {
+      var winner = reveal.guesserId && reveal.guesserId !== 'everyone'
+        ? findPlayer(view.players, reveal.guesserId)
+        : null
+      if (winner) {
+        var winAv = ctx.art(winner.avatar, ctx.name(winner))
+        winAv.className = 'ch-tv-winner-avatar'
+        box.appendChild(winAv)
+      } else {
+        var star = ctx.el('span', 'ch-tv-winner-avatar ch-tv-winner-star', '★')
+        box.appendChild(star)
+      }
+    }
 
     if (reveal.picture) {
       var pic = ctx.art(reveal.picture, reveal.word)
@@ -138,6 +158,7 @@
       clearNode(toastEl)
       toastEl.className = 'ch-tv-toast'
       toastEl.appendChild(ctx.el('span', 'ch-tv-toast-prompt', 'Shout out your guesses!'))
+      clearStripDeltas()
     }, Math.max(50, reveal.showMs))
   }
 
@@ -161,7 +182,7 @@
     center.appendChild(countBadge)
 
     root.appendChild(center)
-    startClock(true, view.timeLeftMs)
+    startClock('ready', true, view.timeLeftMs)
   }
 
   function renderActing(view, actor) {
@@ -169,7 +190,7 @@
 
     var center = ctx.el('div', 'ch-tv-center')
     clockRingEl = ctx.el('div', 'ch-tv-clock-ring')
-    clockValueEl = ctx.el('div', 'ch-tv-clock-num', '')
+    clockValueEl = ctx.el('div', 'ch-tv-clock-num', String(Math.max(0, Math.ceil((view.clockLeftMs || 0) / 1000))))
     clockLabelEl = ctx.el('div', 'ch-tv-clock-label', 'seconds')
     clockRingEl.appendChild(clockValueEl)
     clockRingEl.appendChild(clockLabelEl)
@@ -180,26 +201,35 @@
     center.appendChild(toastEl)
 
     root.appendChild(center)
-    startClock(true, view.clockLeftMs)
+    startClock('acting', true, view.clockLeftMs)
   }
 
   function renderPick(view, actor) {
     root.appendChild(buildTopRow(view, actor))
 
     var center = ctx.el('div', 'ch-tv-center')
-    clockRingEl = ctx.el('div', 'ch-tv-clock-ring is-paused')
-    clockValueEl = ctx.el('div', 'ch-tv-clock-num', '')
-    clockLabelEl = ctx.el('div', 'ch-tv-clock-label', 'PAUSED')
-    clockRingEl.appendChild(clockValueEl)
-    clockRingEl.appendChild(clockLabelEl)
-    center.appendChild(clockRingEl)
 
+    // Compact honest PAUSED clock pill (with real numeric digit) above a joyful celebration hero.
+    var pausePill = ctx.el('div', 'ch-tv-pause-pill')
+    pausePill.appendChild(ctx.el('span', 'ch-tv-pause-tag', 'PAUSED'))
+    clockValueEl = ctx.el('span', 'ch-tv-clock-num is-pill', String(Math.max(0, Math.ceil((view.clockLeftMs || 0) / 1000))))
+    pausePill.appendChild(clockValueEl)
+    pausePill.appendChild(ctx.el('span', 'ch-tv-pause-unit', 's'))
+    center.appendChild(pausePill)
+
+    var celeb = ctx.el('div', 'ch-tv-pick-hero')
+    if (actor) {
+      var av = ctx.art(actor.avatar, ctx.name(actor))
+      av.className = 'ch-tv-pick-avatar'
+      celeb.appendChild(av)
+    }
+    celeb.appendChild(ctx.el('h1', 'ch-tv-pick-banner', 'Got it!'))
     var actorName = actor ? ctx.name(actor) : 'Actor'
-    center.appendChild(ctx.el('h1', 'ch-tv-pick-banner', 'Got it!'))
-    center.appendChild(ctx.el('p', 'ch-tv-goal', actorName + ' is picking who guessed first…'))
+    celeb.appendChild(ctx.el('p', 'ch-tv-goal', actorName + ' is picking who guessed first…'))
+    center.appendChild(celeb)
 
     root.appendChild(center)
-    startClock(false, view.clockLeftMs)
+    startClock('pick', false, view.clockLeftMs)
   }
 
   function renderTurnReveal(view, actor) {
@@ -222,6 +252,18 @@
     var turnCount = view.turnScore || 0
     var wordLabel = turnCount === 1 ? '1 word' : (String(turnCount) + ' words')
     center.appendChild(ctx.el('p', 'ch-tv-summary', actorName + ': ' + wordLabel + '  ·  Family total: ' + String(view.familyTotal || 0)))
+
+    var nextActor = view.nextActorId ? findPlayer(view.players, view.nextActorId) : null
+    var nextRow = ctx.el('div', 'ch-tv-next-pill')
+    if (nextActor) {
+      var nextAv = ctx.art(nextActor.avatar, ctx.name(nextActor))
+      nextAv.className = 'ch-tv-next-avatar'
+      nextRow.appendChild(nextAv)
+      nextRow.appendChild(ctx.el('span', 'ch-tv-next-text', 'Next: ' + ctx.name(nextActor)))
+    } else {
+      nextRow.appendChild(ctx.el('span', 'ch-tv-next-text', 'Final results next!'))
+    }
+    center.appendChild(nextRow)
 
     root.appendChild(center)
   }
@@ -250,6 +292,7 @@
     clockRingEl = null
     clockLabelEl = null
     toastEl = null
+    stripSlotEl = null
 
     clearNode(root)
     var actor = findPlayer(view.players, view.actorId)
@@ -259,7 +302,9 @@
     else if (view.phase === 'pick') renderPick(view, actor)
     else renderTurnReveal(view, actor)
 
-    root.appendChild(ctx.strip(stripOptions(view)))
+    stripSlotEl = ctx.el('div', 'ch-tv-strip-wrap')
+    stripSlotEl.appendChild(ctx.strip(stripOptions(view)))
+    root.appendChild(stripSlotEl)
   }
 
   HafaGames.add('charades', {
@@ -274,6 +319,7 @@
       root = null
       ctx = null
       clockSync = null
+      stripSlotEl = null
     }
   })
 }())

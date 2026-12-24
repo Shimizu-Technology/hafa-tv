@@ -1,12 +1,23 @@
 /* Charades phone panel styles. Every selector starts with .game-charades. */
 
+/* Lock the panel strictly inside .panel-slot so the card/grid shrinks while bottom buttons stay visible. */
+.game-charades.game-panel {
+  flex: 1 1 0;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .game-charades .ch-layout {
-  flex: 1;
+  flex: 1 1 0;
+  height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 2px 0 6px;
+  gap: 8px;
+  padding: 2px 0 4px;
+  overflow: hidden;
 }
 
 .game-charades .ch-strip {
@@ -22,10 +33,10 @@
 .game-charades .ch-clock-pill {
   display: inline-flex;
   align-items: center;
-  min-height: 34px;
-  padding: 5px 12px;
+  min-height: 32px;
+  padding: 4px 11px;
   border-radius: 999px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 800;
   letter-spacing: 0.01em;
 }
@@ -77,20 +88,47 @@
   color: #fff3f3;
 }
 
+/* Word / picture card shrinks cleanly to whatever height remains above the fixed bottom buttons. */
 .game-charades .ch-card {
-  flex: 1;
-  min-height: 140px;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 16px 18px;
-  border-radius: 24px;
+  padding: 12px 16px;
+  border-radius: 22px;
   background: var(--card);
   color: var(--ink-dark);
   border: 4px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
   text-align: center;
+  overflow: hidden;
+}
+
+.game-charades .ch-card-btn {
+  cursor: pointer;
+  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms ease-out;
+}
+
+.game-charades .ch-card-btn:active {
+  transform: scale(0.985);
+}
+
+.game-charades .ch-card-btn.is-tucked {
+  background: linear-gradient(160deg, #163850 0%, #0f293c 100%);
+  color: #ffffff;
+  border-color: rgba(159, 243, 220, 0.55);
+}
+
+.game-charades .ch-card-btn.is-tucked .ch-card-tag {
+  color: var(--accent);
+}
+
+.game-charades .ch-card-btn.is-tucked .ch-card-num {
+  background: rgba(159, 243, 220, 0.16);
+  color: var(--accent);
 }
 
 .game-charades .ch-actor.is-urgent .ch-card {
@@ -106,20 +144,8 @@
   flex-shrink: 0;
 }
 
-.game-charades .ch-card-body {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 6px 0;
-}
-
 .game-charades .ch-card-tag {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -127,30 +153,76 @@
 }
 
 .game-charades .ch-card-num {
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: #e6f0f7;
   color: #1a2332;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 800;
 }
 
+.game-charades .ch-card-cover {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 6px;
+}
+
+.game-charades .ch-cover-icon {
+  font-size: clamp(28px, 8vw, 44px);
+  line-height: 1;
+  color: var(--gold);
+}
+
+.game-charades .ch-cover-title {
+  font-size: clamp(20px, 6vw, 28px);
+  line-height: 1.18;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-charades .ch-cover-sub {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.game-charades .ch-card-body {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 0;
+  overflow: hidden;
+}
+
 .game-charades .ch-card-art {
-  width: min(172px, 34vh);
-  height: min(172px, 34vh);
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 168px;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 4px 0;
 }
 
 .game-charades .ch-card-art.is-compact {
-  width: min(132px, 26vh);
-  height: min(132px, 26vh);
+  max-height: 120px;
 }
 
 .game-charades .ch-card-img {
-  width: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
   height: 100%;
   object-fit: contain;
   display: block;
@@ -158,27 +230,34 @@
 
 .game-charades .ch-word {
   margin: 0;
-  font-size: clamp(28px, 8.5vw, 42px);
-  line-height: 1.12;
+  font-size: clamp(24px, 7.5vw, 40px);
+  line-height: 1.1;
   font-weight: 900;
   color: var(--ink-dark);
   overflow-wrap: anywhere;
+  flex-shrink: 0;
 }
 
 .game-charades .ch-word.is-under-art {
-  margin: 0;
-  font-size: clamp(24px, 7vw, 34px);
+  font-size: clamp(20px, 6vw, 32px);
 }
 
-/* Reserved height so toast feedback never shifts the blind-tap buttons below (UI-07). */
+.game-charades .ch-hide-cue {
+  font-size: 12px;
+  font-weight: 700;
+  color: #54687e;
+  flex-shrink: 0;
+}
+
+/* Reserved height so toast/Undo never shifts the blind-tap buttons below (UI-07). */
 .game-charades .ch-toast {
-  min-height: 44px;
+  min-height: 42px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 5px 10px;
   border-radius: 14px;
   border: 2px solid transparent;
   transition: opacity 180ms cubic-bezier(0.23, 1, 0.32, 1), transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
@@ -190,7 +269,7 @@
 }
 
 .game-charades .ch-toast-idle {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink-muted);
   text-align: center;
@@ -203,13 +282,18 @@
 
 .game-charades .ch-toast.is-got {
   background: rgba(67, 198, 103, 0.2);
-  border: 2px solid var(--good);
+  border-color: var(--good);
   color: #ffffff;
+}
+
+.game-charades .ch-toast.is-undoable {
+  justify-content: space-between;
+  flex-wrap: nowrap;
 }
 
 .game-charades .ch-toast.is-pass {
   background: rgba(189, 208, 220, 0.16);
-  border: 2px solid rgba(189, 208, 220, 0.45);
+  border-color: rgba(189, 208, 220, 0.45);
   color: #eef6fa;
 }
 
@@ -217,48 +301,67 @@
   padding: 2px 8px;
   border-radius: 999px;
   background: rgba(8, 19, 28, 0.45);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
 }
 
 .game-charades .ch-toast-word {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .game-charades .ch-toast-who {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--gold);
+  white-space: nowrap;
 }
 
-/* Blind-tap action area */
+.game-charades .ch-btn-undo {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: var(--ink-dark);
+  font-size: 14px;
+  font-weight: 900;
+}
+
+.game-charades .ch-btn-undo:active {
+  transform: scale(0.96);
+}
+
+/* Fixed bottom blind-tap action area */
 .game-charades .ch-actions {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   flex-shrink: 0;
 }
 
 .game-charades .ch-btn-got {
   width: 100%;
-  min-height: 88px;
-  padding: 16px 20px;
-  border-radius: 22px;
+  min-height: 78px;
+  padding: 12px 18px;
+  border-radius: 20px;
   background: #24934a;
   border: 3px solid #72e695;
-  box-shadow: 0 6px 0 #176231;
+  box-shadow: 0 5px 0 #176231;
   color: #ffffff;
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 900;
   letter-spacing: 0.03em;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), background-color 130ms ease-out;
+  gap: 10px;
+  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), background-color 130ms ease-out, opacity 130ms ease-out;
 }
 
 .game-charades .ch-btn-got:active,
@@ -273,23 +376,23 @@
   border-color: rgba(255, 255, 255, 0.25);
   box-shadow: none;
   color: var(--ink-muted);
-  font-size: 20px;
+  font-size: 19px;
 }
 
 .game-charades .ch-btn-icon {
-  font-size: 30px;
+  font-size: 26px;
   line-height: 1;
 }
 
 .game-charades .ch-btn-pass {
   width: 100%;
-  min-height: 52px;
-  padding: 10px 16px;
-  border-radius: 16px;
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: 15px;
   background: rgba(255, 255, 255, 0.1);
   border: 2px solid rgba(255, 255, 255, 0.28);
   color: #ffffff;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 800;
   display: flex;
   align-items: center;
@@ -307,53 +410,67 @@
   opacity: 0.42;
 }
 
-.game-charades .ch-hint,
+/* 600 ms post-draw double-tap guard: visibly greyed out while active. */
+.game-charades .is-guarded {
+  opacity: 0.45 !important;
+  filter: grayscale(0.75);
+  box-shadow: none !important;
+  cursor: default;
+}
+
 .game-charades .ch-status {
   margin: 0;
-  min-height: 20px;
+  min-height: 16px;
   text-align: center;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.game-charades .ch-status:empty {
+  display: none;
 }
 
 .game-charades .ch-status.is-error {
   color: #ffb8b8;
 }
 
-/* Pick guesser grid */
+/* Pick guesser screen */
 .game-charades .ch-pick-title {
-  margin: 2px 0 4px;
+  margin: 0;
   text-align: center;
-  font-size: 24px;
+  font-size: 21px;
   font-weight: 900;
   color: #ffffff;
+  flex-shrink: 0;
 }
 
 .game-charades .ch-pick-grid {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
   align-content: center;
+  overflow: hidden;
 }
 
 .game-charades .ch-pick-grid.is-spacious .ch-guesser-btn {
-  min-height: 112px;
-  padding: 14px 12px;
+  min-height: 98px;
+  padding: 12px 10px;
 }
 
 .game-charades .ch-pick-grid.is-spacious .ch-guesser-avatar {
-  width: 58px;
-  height: 58px;
+  width: 52px;
+  height: 52px;
 }
 
 .game-charades .ch-guesser-btn {
   position: relative;
-  min-height: 82px;
-  padding: 10px 10px;
-  border-radius: 18px;
+  min-height: 74px;
+  padding: 8px 10px;
+  border-radius: 16px;
   background: var(--card);
   color: var(--ink-dark);
   border: 4px solid #3ba3f8;
@@ -361,7 +478,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
   transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), opacity 130ms ease-out;
 }
 
@@ -372,15 +491,15 @@
   border-color: var(--good);
 }
 
-.game-charades .ch-guesser-btn:disabled:not(.is-picked) {
+.game-charades .ch-guesser-btn:disabled:not(.is-picked):not(.is-guarded) {
   opacity: 0.52;
 }
 
 .game-charades .ch-slot-shape {
   position: absolute;
-  top: 6px;
-  right: 8px;
-  font-size: 14px;
+  top: 5px;
+  right: 7px;
+  font-size: 13px;
   font-weight: 900;
   line-height: 1;
 }
@@ -403,37 +522,49 @@
 .game-charades .ch-slot-8 .ch-slot-shape { color: #ad6306; }
 
 .game-charades .ch-guesser-avatar {
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   object-fit: contain;
+  flex-shrink: 0;
 }
 
+/* Single-line names so long names never wrap and blow up grid height. */
 .game-charades .ch-guesser-name {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--ink-dark);
   text-align: center;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  line-height: 1.15;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.2;
+}
+
+.game-charades .ch-pick-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .game-charades .ch-btn-everyone {
   width: 100%;
-  min-height: 60px;
-  padding: 12px 18px;
-  border-radius: 18px;
+  min-height: 54px;
+  padding: 10px 16px;
+  border-radius: 16px;
   background: var(--gold);
   border: 3px solid #fff6e5;
   color: var(--ink-dark);
-  font-size: 21px;
+  font-size: 20px;
   font-weight: 900;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   flex-shrink: 0;
-  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), opacity 130ms ease-out;
 }
 
 .game-charades .ch-btn-everyone:active,
@@ -441,31 +572,49 @@
   transform: scale(0.97);
 }
 
+.game-charades .ch-btn-oops {
+  width: 100%;
+  min-height: 42px;
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  color: #e4eef4;
+  font-size: 15px;
+  font-weight: 800;
+  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1), opacity 130ms ease-out;
+}
+
+.game-charades .ch-btn-oops:active,
+.game-charades .ch-btn-oops.is-pressed {
+  transform: scale(0.97);
+}
+
 /* Guesser waiting / watching card */
 .game-charades .ch-watch-card {
-  flex: 1;
-  min-height: 160px;
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding: 20px 18px;
-  border-radius: 24px;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 22px;
   background: var(--surface);
   border: 2px solid var(--border);
   text-align: center;
 }
 
 .game-charades .ch-watch-avatar {
-  width: 104px;
-  height: 104px;
+  width: min(96px, 24vh);
+  height: min(96px, 24vh);
   object-fit: contain;
 }
 
 .game-charades .ch-watch-title {
   margin: 0;
-  font-size: 26px;
+  font-size: 24px;
   font-weight: 900;
   color: #ffffff;
   overflow-wrap: anywhere;
@@ -473,136 +622,249 @@
 
 .game-charades .ch-watch-sub {
   margin: 0;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--accent);
 }
 
 /* Turn reveal summary */
 .game-charades .ch-reveal-heading {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   text-align: center;
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 900;
   color: var(--gold);
+  flex-shrink: 0;
 }
 
 .game-charades .ch-reveal-card {
-  flex: 0 1 320px;
-  min-height: 200px;
+  flex: 1 1 0;
+  max-height: 320px;
   margin: auto 0;
 }
 
 .game-charades .ch-reveal-word {
-  font-size: clamp(32px, 9.5vw, 48px);
+  font-size: clamp(28px, 8.5vw, 44px);
 }
 
 .game-charades .ch-turn-stat {
   margin: 0;
   text-align: center;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 800;
   color: #ffffff;
+  flex-shrink: 0;
 }
 
 .game-charades .ch-family-pill {
   margin: 0 auto;
-  padding: 6px 16px;
+  padding: 5px 14px;
   border-radius: 999px;
   background: rgba(159, 243, 220, 0.16);
   border: 2px solid rgba(159, 243, 220, 0.4);
   color: var(--accent);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
+  flex-shrink: 0;
 }
 
-/* Compact portrait phone (e.g. 320x568) with 5-7 guessers: horizontal chips so every player + Everyone fits with zero scroll */
-@media (max-height: 660px) {
+/* Raised 760 px breakpoint: compact horizontal chips for 5-7 guessers (covers 390x664, 320x568, etc.). */
+@media (max-height: 760px) {
   .game-charades .ch-pick-title {
-    font-size: 20px;
-    margin: 0;
+    font-size: 18px;
   }
   .game-charades .ch-pick-grid.is-dense {
-    gap: 7px;
+    gap: 6px;
   }
   .game-charades .ch-pick-grid.is-dense .ch-guesser-btn {
-    min-height: 54px;
-    padding: 6px 22px 6px 8px;
+    min-height: 50px;
+    padding: 5px 22px 5px 8px;
     flex-direction: row;
     justify-content: flex-start;
     gap: 8px;
-    border-radius: 14px;
+    border-radius: 13px;
     border-width: 3px;
   }
   .game-charades .ch-pick-grid.is-dense .ch-guesser-avatar {
-    width: 34px;
-    height: 34px;
-    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
   }
   .game-charades .ch-pick-grid.is-dense .ch-guesser-name {
     font-size: 14px;
     text-align: left;
   }
+  .game-charades .ch-btn-got {
+    min-height: 64px;
+    font-size: 23px;
+    padding: 10px 14px;
+  }
+  .game-charades .ch-btn-pass {
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .game-charades .ch-pick-bar {
+    flex-direction: row;
+    gap: 8px;
+  }
   .game-charades .ch-btn-everyone {
-    min-height: 50px;
-    font-size: 18px;
-    padding: 8px 14px;
+    flex: 1.5;
+    min-height: 46px;
+    font-size: 17px;
+    padding: 8px 12px;
+  }
+  .game-charades .ch-btn-oops {
+    flex: 1;
+    min-height: 46px;
+    font-size: 14px;
+    padding: 8px 10px;
   }
 }
 
-/* Landscape phone / ultra-short height: put GOT IT and Pass side-by-side so nothing clips below the fold */
-@media (max-height: 460px) {
+/* Ultra-short portrait (e.g. 320x454 with 8 players, 375x548, 360x560) */
+@media (max-height: 570px) {
   .game-charades .ch-layout {
-    gap: 6px;
+    gap: 5px;
     padding: 0;
   }
+  .game-charades .ch-role-pill,
+  .game-charades .ch-count-pill,
+  .game-charades .ch-clock-pill {
+    min-height: 28px;
+    padding: 3px 9px;
+    font-size: 12px;
+  }
   .game-charades .ch-card {
-    min-height: 76px;
-    padding: 8px 14px;
+    padding: 8px 12px;
     border-radius: 16px;
-  }
-  .game-charades .ch-card-art {
-    width: 60px;
-    height: 60px;
-  }
-  .game-charades .ch-word {
-    font-size: clamp(22px, 5.5vw, 32px);
+    border-width: 3px;
   }
   .game-charades .ch-toast {
-    min-height: 28px;
-    padding: 3px 10px;
+    min-height: 34px;
+    padding: 3px 8px;
+  }
+  .game-charades .ch-btn-got {
+    min-height: 54px;
+    font-size: 21px;
+    padding: 8px 12px;
+  }
+  .game-charades .ch-btn-pass {
+    min-height: 40px;
+    font-size: 14px;
+    padding: 6px 10px;
+  }
+  .game-charades .ch-pick-title {
+    font-size: 16px;
+  }
+  .game-charades .ch-pick-grid.is-dense .ch-guesser-btn {
+    min-height: 44px;
+    padding: 4px 20px 4px 6px;
+  }
+  .game-charades .ch-pick-grid.is-dense .ch-guesser-avatar {
+    width: 28px;
+    height: 28px;
+  }
+  .game-charades .ch-btn-everyone,
+  .game-charades .ch-btn-oops {
+    min-height: 42px;
+    font-size: 15px;
+  }
+}
+
+/* Sideways / landscape phone (e.g. 844x340, 667x331, 667x375): horizontal card + side-by-side buttons + 4-col pick */
+@media (max-height: 420px) {
+  .game-charades .ch-layout {
+    gap: 4px;
+  }
+  .game-charades .ch-card-body {
+    flex-direction: row;
+    gap: 12px;
+    padding: 2px 0;
+  }
+  .game-charades .ch-card-art {
+    flex: 0 1 72px;
+    max-height: 72px;
+    width: 72px;
+  }
+  .game-charades .ch-word,
+  .game-charades .ch-word.is-under-art {
+    font-size: clamp(19px, 4.5vw, 28px);
+  }
+  .game-charades .ch-hide-cue,
+  .game-charades .ch-cover-sub {
+    display: none;
+  }
+  .game-charades .ch-cover-icon {
+    font-size: 24px;
+  }
+  .game-charades .ch-cover-title {
+    font-size: 18px;
+  }
+  .game-charades .ch-toast {
+    min-height: 26px;
+    padding: 2px 8px;
   }
   .game-charades .ch-toast-idle {
     font-size: 12px;
   }
   .game-charades .ch-actions {
     flex-direction: row;
-    gap: 10px;
+    gap: 8px;
   }
   .game-charades .ch-btn-got {
     flex: 2;
-    min-height: 54px;
-    font-size: 21px;
-    padding: 8px 14px;
-    border-radius: 16px;
+    min-height: 44px;
+    font-size: 19px;
+    padding: 6px 12px;
+    border-radius: 14px;
+    box-shadow: 0 3px 0 #176231;
   }
   .game-charades .ch-btn-pass {
     flex: 1;
-    min-height: 54px;
-    font-size: 15px;
-    padding: 8px 10px;
-    border-radius: 16px;
+    min-height: 44px;
+    font-size: 14px;
+    padding: 6px 8px;
+    border-radius: 14px;
   }
-  .game-charades .ch-status,
-  .game-charades .ch-hint {
-    display: none;
+  .game-charades .ch-pick-title {
+    font-size: 14px;
+    line-height: 1.1;
   }
-  .game-charades .ch-pick-grid {
+  .game-charades .ch-pick-grid,
+  .game-charades .ch-pick-grid.is-spacious,
+  .game-charades .ch-pick-grid.is-dense {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .game-charades .ch-pick-grid.is-spacious .ch-guesser-btn,
+  .game-charades .ch-pick-grid.is-dense .ch-guesser-btn,
+  .game-charades .ch-guesser-btn {
+    min-height: 44px;
+    padding: 4px 18px 4px 6px;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 6px;
+    border-radius: 12px;
+    border-width: 3px;
+  }
+  .game-charades .ch-pick-grid.is-spacious .ch-guesser-avatar,
+  .game-charades .ch-pick-grid.is-dense .ch-guesser-avatar,
+  .game-charades .ch-guesser-avatar {
+    width: 28px;
+    height: 28px;
+  }
+  .game-charades .ch-guesser-name {
+    font-size: 13px;
+    text-align: left;
+  }
+  .game-charades .ch-btn-everyone,
+  .game-charades .ch-btn-oops {
+    min-height: 38px;
+    font-size: 15px;
+    padding: 5px 10px;
   }
 }
 
-@media (min-width: 640px) {
+@media (min-width: 640px) and (min-height: 500px) {
   .game-charades .ch-pick-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -610,10 +872,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .game-charades .ch-toast,
+  .game-charades .ch-card-btn,
   .game-charades .ch-btn-got,
   .game-charades .ch-btn-pass,
   .game-charades .ch-guesser-btn,
-  .game-charades .ch-btn-everyone {
+  .game-charades .ch-btn-everyone,
+  .game-charades .ch-btn-oops {
     transition: none;
   }
 }

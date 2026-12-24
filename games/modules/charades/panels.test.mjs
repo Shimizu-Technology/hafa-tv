@@ -146,11 +146,13 @@ test('over the wire: active word never reaches TV or guessers before done, and s
   assert.equal((await phones[1].act('got-it')).error, 'not-you')
   assert.equal((await phones[1].act('pass')).error, 'not-you')
 
-  // Actor taps got-it -> pick phase (still not revealed until guesser is picked).
+  // Actor taps got-it -> pick phase (still not revealed to TV or ANY guesser until settled!).
   const got = await phones[0].act('got-it')
   assert.equal(got.status, 200)
   await until(() => tv.view?.panel?.phase === 'pick', 'pick stage')
-  assert.equal(tv.bytes.includes(word1), false, 'pick leaked word before settled')
+  for (const wire of [tv, phones[1], phones[2]]) {
+    assert.equal(wire.bytes.includes(word1), false, 'pick leaked word before settled')
+  }
 
   // Actor picks p2 -> word1 now reveals on TV, while word2 stays completely secret!
   const picked = await phones[0].act('pick', { guesser: 'p2' })
@@ -222,8 +224,10 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
     await p3.run(`document.querySelectorAll('.avatar-tile')[2].click()`)
     await p3.until(says("You're in next"))
 
-    // Skip to Turn 2: Little player (p2) gets an SVG picture card!
+    // Skip to Turn 2: Little player (p2) gets a covered picture card; tapping reveals an /art/ SVG!
     server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber })
+    await p2.until(says('Tap to see your picture'))
+    await p2.run(`document.querySelector('.ch-card-btn').click()`)
     await p2.until(`document.querySelector('.ch-card-img') && document.querySelector('.ch-card-img').getAttribute('src').startsWith('/art/')`)
     await p3.until(says('is up next'))
 
@@ -272,7 +276,7 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
         count: btns.length,
       };
     })()`)
-    assert.deepEqual(narrowCheck, { hOverflow: false, clipped: false, missingAria: false, count: 8 })
+    assert.deepEqual(narrowCheck, { hOverflow: false, clipped: false, missingAria: false, count: 9 })
 
     // Landscape phone check on turn 2.
     server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber })
@@ -287,6 +291,232 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
         count: btns.length,
       };
     })()`)
-    assert.deepEqual(landCheck, { hOverflow: false, clipped: false, missingAria: false, count: 2 })
+    assert.deepEqual(landCheck, { hOverflow: false, clipped: false, missingAria: false, count: 3 })
+  }
+})
+
+test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck, undo/oops, TV clock number, 3 s clear (+1), bouncy winner & Next name', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) {
+    t.skip('no Chrome here')
+    return
+  }
+
+  // --- Part A: 3-player game for tap-to-peek, 600 ms guard, busy guard, Oops not yet, TV clock number, bouncy winner, 3 s clear (+1), Next: NAME ---
+  {
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(41), restartDelayMs: null })
+    t.after(() => server.close())
+
+    const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+    const p1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+    const p2 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+
+    await p1.until(says('Pick your animal'))
+    await p1.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+    await p1.until(says('Play Picture Match-Up'))
+    await p2.until(says('Pick your animal'))
+    await p2.run(`document.querySelectorAll('.avatar-tile')[1].click()`)
+    await p2.until(says('Waiting for the crown player'))
+    server.addBotPlayer({ name: 'Tala' })
+
+    await p1.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
+    await p1.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+    await tv.until(says('Get ready'))
+
+    // #7: TV clock in ready MUST show a digit
+    const readyClock = await tv.run(`(document.querySelector('.ch-tv-ready-num') || {}).textContent || ''`)
+    assert.match(readyClock.trim(), /^\d+$/, `ready clock missing digit: "${readyClock}"`)
+
+    // #5: Word starts hidden behind "Your turn! Tap to see your word"
+    const word1 = server.getRoom().getState().game.state.turn.current.word
+    await p1.until(says('Your turn! Tap to see your word'))
+    assert.equal(await p1.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'word must be hidden until tapped')
+
+    // Tap to see word -> word shows!
+    await p1.run(`document.querySelector('.ch-card-btn').click()`)
+    await p1.until(says(word1))
+
+    // Wait past 4 s peek duration -> auto-tucks away!
+    await new Promise(r => setTimeout(r, 4_250))
+    assert.equal(await p1.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'word should auto-tuck after a few seconds')
+    // Tap again to look again!
+    await p1.run(`document.querySelector('.ch-card-btn').click()`)
+    await p1.until(says(word1))
+
+    // Advance ready -> acting: NO 600 ms guard when ready becomes acting!
+    fastForward(server, 5_000)
+    await p1.until(says('GOT IT!'))
+    const immediatelyEnabled = await p1.run(`(() => { const b = document.querySelector('.ch-btn-got'); return !b.disabled && !b.classList.contains('is-guarded'); })()`)
+    assert.equal(immediatelyEnabled, true, 'ready -> acting should not be guarded')
+
+    // #7: TV clock in acting MUST show a number
+    const actingClock = await tv.run(`(document.querySelector('.ch-tv-clock-num') || {}).textContent || ''`)
+    assert.match(actingClock.trim(), /^\d+$/, `acting clock missing digit: "${actingClock}"`)
+
+    // #7: Busy guard — intercept fetch to count requests while in-flight and double-click immediately
+    await p1.run(`(() => {
+      window.__doCount = 0;
+      const orig = window.fetch.bind(window);
+      window.fetch = function(url, opts) {
+        if (String(url).includes('/api/do')) window.__doCount++;
+        return orig(url, opts);
+      };
+      const btn = document.querySelector('.ch-btn-got');
+      btn.click();
+      btn.disabled = false;
+      btn.click();
+    })()`)
+    await p1.until(says('Who guessed first?'))
+    assert.equal(await p1.run(`window.__doCount`), 1, 'busy guard must block second click while request in flight')
+
+    // #1: Pick screen starts with 600 ms guard on ALL pick buttons (including Everyone & Oops) and greys them!
+    const pickGuarded = await p1.run(`(() => {
+      const btns = [...document.querySelectorAll('.game-charades button')].filter(b => b.offsetParent);
+      return btns.length >= 4 && btns.every(b => b.disabled && b.classList.contains('is-guarded'));
+    })()`)
+    assert.equal(pickGuarded, true, 'all pick buttons must be guarded and greyed when pick screen draws')
+
+    // #7: TV clock in pick MUST show a number
+    const pickClock = await tv.run(`(document.querySelector('.ch-tv-clock-num') || {}).textContent || ''`)
+    assert.match(pickClock.trim(), /^\d+$/, `pick clock missing digit: "${pickClock}"`)
+
+    // Wait past 600 ms -> buttons unlock -> test #2 "Oops, not yet" restores same word!
+    await new Promise(r => setTimeout(r, 650))
+    await p1.until(`(() => { const b = document.querySelector('.ch-btn-oops'); return b && !b.disabled; })()`, 'oops unlocked')
+    await p1.run(`document.querySelector('.ch-btn-oops').click()`)
+    await p1.until(says('GOT IT!'))
+    assert.equal(server.getRoom().getState().game.state.turn.current.word, word1)
+
+    // #1: Coming back from pick starts 600 ms guard on acting buttons!
+    const actingGuardedAfterReturn = await p1.run(`(() => { const b = document.querySelector('.ch-btn-got'); return b.disabled && b.classList.contains('is-guarded'); })()`)
+    assert.equal(actingGuardedAfterReturn, true, 'acting buttons must be guarded for 600 ms on fresh draw')
+    await new Promise(r => setTimeout(r, 650))
+
+    // Tap Got it -> wait 650 ms -> pick Bear (p2)
+    await p1.run(`document.querySelector('.ch-btn-got').click()`)
+    await p1.until(says('Who guessed first?'))
+    await new Promise(r => setTimeout(r, 650))
+    await p1.run(`(() => { ${PRESS}; return press('Bear') })()`)
+
+    // #6: TV shows bouncy winner animal + word + +1 badges; guesser phone shows finished word toast
+    await tv.until(says(word1))
+    await tv.until(`Boolean(document.querySelector('.ch-tv-winner-avatar'))`, 'bouncy winner animal on TV')
+    await tv.until(`document.querySelectorAll('.strip-delta').length >= 1 || document.body.innerText.includes('+1')`, '+1 badges shown')
+    await p2.until(says(word1))
+
+    // #6 & #7: After 3 s, finished word AND +1 badges clear on TV, and finished word clears on phone!
+    await new Promise(r => setTimeout(r, 3_300))
+    assert.equal(await tv.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'finished word must clear on TV after 3 s')
+    assert.equal(await tv.run(`document.querySelectorAll('.strip-delta').length`), 0, '+1 badges must clear with the word card on TV')
+    assert.equal(await p2.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'finished word must clear on phone after 3 s')
+
+    // End turn -> #6: TV "Time's up!" screen shows "Next: Bear"
+    const left = Math.max(50, server.getRoom().nextDeadline() - server.now() + 50)
+    fastForward(server, left)
+    await tv.until(says("Time's up!"))
+    await tv.until(says('Next: Bear'))
+  }
+
+  // --- Part B: 2-player 3 s Undo button on phone ---
+  {
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(43), restartDelayMs: null })
+    t.after(() => server.close())
+
+    const p1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+    await p1.until(says('Pick your animal'))
+    await p1.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+    await p1.until(says('Play Picture Match-Up'))
+    server.addBotPlayer({ name: 'Mila' })
+
+    await p1.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
+    await p1.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+    fastForward(server, 5_000)
+    await p1.until(says('GOT IT!'))
+    await p1.run(`document.querySelector('.ch-btn-got').click()`)
+    await p1.until(says('Undo'))
+    // 600 ms guard blocks blind double tap on GOT IT, while Undo is immediately tappable!
+    const gotGuarded = await p1.run(`document.querySelector('.ch-btn-got').disabled`)
+    assert.equal(gotGuarded, true)
+    await p1.run(`document.querySelector('.ch-btn-undo').click()`)
+    await p1.until(says('This turn: 0'))
+    assert.equal(server.getRoom().getState().players[0].score, 0)
+  }
+})
+
+test('review #3: Little actor and 5/8-player pick fit with zero clipping at every tight viewport', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) {
+    t.skip('no Chrome here')
+    return
+  }
+
+  async function assertFits(page, label, { checkSingleLineNames = false } = {}) {
+    const res = await page.run(`(() => {
+      const btns = [...document.querySelectorAll('.game-charades button')].filter(b => b.offsetParent);
+      const clipped = btns.filter(b => b.getBoundingClientRect().bottom > window.innerHeight + 2 || b.getBoundingClientRect().right > window.innerWidth + 2)
+        .map(b => ({ text: b.innerText.trim().slice(0, 24), bottom: Math.round(b.getBoundingClientRect().bottom), vh: window.innerHeight }));
+      const wrappedNames = [...document.querySelectorAll('.game-charades .ch-guesser-name')].filter(el => {
+        const lh = parseFloat(getComputedStyle(el).lineHeight) || 20;
+        return el.getBoundingClientRect().height > lh * 1.45;
+      }).map(el => el.textContent);
+      return {
+        label: ${JSON.stringify(label)},
+        hOverflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+        clipped,
+        wrappedNames,
+        btnCount: btns.length,
+      };
+    })()`)
+    assert.equal(res.hOverflow, false, `${label}: horizontal overflow`)
+    assert.deepEqual(res.clipped, [], `${label}: clipped buttons ${JSON.stringify(res.clipped)}`)
+    if (checkSingleLineNames) {
+      assert.deepEqual(res.wrappedNames, [], `${label}: wrapped guesser names ${JSON.stringify(res.wrappedNames)}`)
+    }
+  }
+
+  // Little actor sizes: 320x568, 360x560, 375x548, 844x340, 667x331
+  for (const [w, h] of [[320, 568], [360, 560], [375, 548], [844, 340], [667, 331]]) {
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(w + h), restartDelayMs: null })
+    try {
+      const p = await browser.page({ width: w, height: h, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+      await p.until(says('Pick your animal'))
+      await p.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+      await p.until(says('Play Picture Match-Up'))
+      server.addBotPlayer({ name: 'Mila' })
+      const p1 = server.getRoom().getState().players[0]
+      server.hub.dispatch({ type: 'set-little', tokenHash: p1.tokenHash, targetPlayerId: p1.id, little: true })
+      await p.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
+      await p.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+      fastForward(server, 5_000)
+      await p.until(says('GOT IT!'))
+      // Reveal the Little picture so the image is rendered at full size!
+      await p.run(`document.querySelector('.ch-card-btn').click()`)
+      await p.until(`Boolean(document.querySelector('.ch-card-img') && document.querySelector('.ch-card-img').offsetParent)`)
+      await assertFits(p, `little-acting-${w}x${h}`)
+    } finally {
+      await server.close()
+    }
+  }
+
+  // Pick screen sizes: 844x340 (5p & 8p), 667x331 (5p & 8p), 320x454 (8p), 390x664 (8p with long name)
+  for (const [w, h, players] of [[844, 340, 5], [667, 331, 5], [844, 340, 8], [667, 331, 8], [320, 454, 8], [390, 664, 8]]) {
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(w * 10 + players), restartDelayMs: null })
+    try {
+      const p = await browser.page({ width: w, height: h, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+      await p.until(says('Pick your animal'))
+      await p.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
+      await p.until(says('Play Picture Match-Up'))
+      const botNames = ['Mila', 'Tala', 'Niko', 'Sora', 'Pia', 'Riku', 'AlexandriaXX']
+      for (let i = 0; i < players - 1; i++) server.addBotPlayer({ name: botNames[i] })
+      await p.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
+      await p.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+      fastForward(server, 5_000)
+      await p.until(says('GOT IT!'))
+      await p.run(`document.querySelector('.ch-btn-got').click()`)
+      await p.until(says('Who guessed first?'))
+      await assertFits(p, `pick-${players}p-${w}x${h}`, { checkSingleLineNames: true })
+    } finally {
+      await server.close()
+    }
   }
 })

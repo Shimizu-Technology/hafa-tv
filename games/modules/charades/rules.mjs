@@ -1,18 +1,20 @@
 // Pure rules for Charades (`charades`).
 //
 // Turn flow:
-//   1. `ready` (5 s): TV shows "Get ready" and the actor's animal; actor's phone shows the first
+//   1. `ready` (5 s): TV shows "Get ready" and the actor's animal; actor's phone receives the first
 //      word (plus a picture when Little); guessers wait; latecomers see "You're in next".
 //   2. `acting` (45 s or 60 s): big clock on TV; actor taps `got-it` or `pass` (up to 2 passes).
 //      Every fresh word raises the stage window so a double tap cannot skip a word.
-//   3. `pick` (up to 8 s, 3+ active players): clock pauses (up to 18 s total per turn) while the
-//      actor taps who guessed first (or "Everyone"). With 1 active guesser, `got-it` credits both
-//      immediately without an extra screen.
-//   4. `turn-reveal` (3 s): time is up; TV shows the last word for 3 s, then the next actor starts.
+//   3. `pick` (up to 8 s, 3+ active players): clock pauses honestly while the actor picks who
+//      guessed first, "Everyone", or "Oops, not yet" (`undo`) to return to the same word & clock.
+//      With 2 players (1 active guesser), `got-it` skips `pick` and holds a 3 s `undo` window
+//      before committing the point.
+//   4. `turn-reveal` (3 s): time is up (or < 2 s left after a guess); TV shows the last word and
+//      who is up next for 3 s, then the next actor starts.
 //
 // Secret invariant:
-//   No active word or picture ever appears in `tv()`, in any guesser's `phone()`, or in an action
-//   reply before that word is done (`got-it` settled, `pass`, or time up).
+//   No active or pending word/picture ever appears in `tv()`, in any guesser's `phone()`, or in
+//   an action reply before that word is done (`got-it` settled, `pass`, or time up).
 
 import { littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 
@@ -21,14 +23,20 @@ export const TURN_MS_SHORT = 45_000
 export const TURN_MS_LONG = 60_000
 export const WORD_REVEAL_MS = 3_000
 export const PICK_TIMEOUT_MS = 8_000
-export const MAX_PICK_PAUSE_MS = 18_000
+export const MIN_NEXT_WORD_MS = 2_000
 export const MAX_PASSES = 2
 export const MAX_TURNS = 16
 export const GOAL_LINE = 'Act it out. No talking!'
 
+// Animals & easy-to-act subjects come first for Little players; static objects follow.
+const LITTLE_FIRST_PICTURES = new Set([
+  'dog', 'cat', 'fish', 'turtle', 'crab', 'chicken', 'pig', 'butterfly',
+])
+
 export const actions = Object.freeze({
   'got-it': Object.freeze({ from: 'any', fields: Object.freeze({}) }),
   pass: Object.freeze({ from: 'any', fields: Object.freeze({}) }),
+  undo: Object.freeze({ from: 'any', fields: Object.freeze({}) }),
   pick: Object.freeze({
     from: 'any',
     fields: Object.freeze({
@@ -44,21 +52,6 @@ function pictureLabel(key) {
     .join(' ')
 }
 
-function normalizeEntry(raw, fallbackLevel = 'easy') {
-  if (typeof raw === 'string') {
-    const word = raw.trim()
-    return word ? { word, level: fallbackLevel, picture: null } : null
-  }
-  if (!raw || typeof raw !== 'object') return null
-  const word = typeof raw.word === 'string' ? raw.word.trim() : ''
-  if (!word) return null
-  const rawLevel = raw.level ?? raw.difficulty ?? fallbackLevel
-  const level = rawLevel === 'hard' ? 'hard' : rawLevel === 'middle' || rawLevel === 'medium' ? 'middle' : 'easy'
-  const rawPicture = raw.picture ?? raw.art ?? null
-  const picture = typeof rawPicture === 'string' && rawPicture.trim() !== '' ? rawPicture.trim() : null
-  return { word, level, picture }
-}
-
 function uniqueEntries(list) {
   const seen = new Set()
   const unique = []
@@ -72,40 +65,27 @@ function uniqueEntries(list) {
 }
 
 function normalizeWords(data) {
-  const source = data?.words ?? data
+  const source = data?.words
+  if (!source || typeof source !== 'object') {
+    throw new Error('charades requires { pictures, easy, middle, hard } in data/words.json')
+  }
   const words = []
-  const pictures = []
-
-  if (Array.isArray(source)) {
-    for (const item of source) {
-      const entry = normalizeEntry(item, 'easy')
-      if (entry) words.push(entry)
-    }
-  } else if (source && typeof source === 'object') {
-    if (Array.isArray(source.pictures)) {
-      for (const item of source.pictures) {
-        const key = typeof item === 'string' ? item.trim() : ''
-        if (key) pictures.push({ word: pictureLabel(key), level: 'easy', picture: key })
-      }
-    }
-    if (Array.isArray(source.words)) {
-      for (const item of source.words) {
-        const entry = normalizeEntry(item, 'easy')
-        if (entry) words.push(entry)
-      }
-    } else {
-      for (const [bucket, level] of [['easy', 'easy'], ['middle', 'middle'], ['medium', 'middle'], ['hard', 'hard']]) {
-        if (!Array.isArray(source[bucket])) continue
-        for (const item of source[bucket]) {
-          const entry = normalizeEntry(item, level)
-          if (entry) words.push(entry)
-        }
-      }
+  for (const level of ['easy', 'middle', 'hard']) {
+    if (!Array.isArray(source[level])) continue
+    for (const raw of source[level]) {
+      const word = typeof raw === 'string' ? raw.trim() : ''
+      if (word) words.push({ word, level, picture: null })
     }
   }
-
+  const pictures = []
+  if (Array.isArray(source.pictures)) {
+    for (const raw of source.pictures) {
+      const key = typeof raw === 'string' ? raw.trim() : ''
+      if (key) pictures.push({ word: pictureLabel(key), level: 'easy', picture: key })
+    }
+  }
   const uniqueWords = uniqueEntries(words)
-  const uniquePictures = uniqueEntries(pictures.length > 0 ? pictures : uniqueWords.filter(e => e.picture !== null))
+  const uniquePictures = uniqueEntries(pictures)
   if (uniqueWords.length === 0 && uniquePictures.length === 0) {
     throw new Error('charades requires at least one word in data/words.json')
   }
@@ -113,6 +93,12 @@ function normalizeWords(data) {
     words: uniqueWords.length > 0 ? uniqueWords : uniquePictures,
     pictures: uniquePictures,
   }
+}
+
+function shuffleLittlePool(pool, random) {
+  const first = pool.filter(entry => entry.picture && LITTLE_FIRST_PICTURES.has(entry.picture))
+  const rest = pool.filter(entry => !entry.picture || !LITTLE_FIRST_PICTURES.has(entry.picture))
+  return [...shuffle(first, random), ...shuffle(rest, random)]
 }
 
 function buildPools({ words, pictures }, wordsOption) {
@@ -134,8 +120,7 @@ function drawWord(state, isLittle, random, avoidWord = null) {
   let chosenIndex = deck.findIndex(entry => !usedSet.has(entry.word) && entry.word !== avoidWord)
 
   if (chosenIndex === -1) {
-    // Pool exhausted or remaining entries were already seen in the other pool: reshuffle cleanly.
-    const fresh = shuffle(state[poolKey], random)
+    const fresh = isLittle ? shuffleLittlePool(state[poolKey], random) : shuffle(state[poolKey], random)
     chosenIndex = fresh.findIndex(entry => entry.word !== avoidWord)
     if (chosenIndex === -1) chosenIndex = 0
     deck = fresh
@@ -155,15 +140,25 @@ function activeGuessersFor(turn, seats) {
   return turn.who.filter(id => id !== turn.actorId && present.has(id))
 }
 
+// Someone away when their turn arrives moves to the end of the queue once; dropped only if still away then.
 function popNextActor(queue, seats) {
   const byId = new Map(seats.map(seat => [seat.id, seat]))
   const rest = [...queue]
   while (rest.length > 0) {
     const next = rest.shift()
     const seat = byId.get(next.id)
-    if (seat && !seat.away) return { entry: next, remainingQueue: rest }
+    if (!seat) continue
+    if (!seat.away) return { entry: next, remainingQueue: rest }
+    if (!next.deferred) {
+      rest.push({ ...next, deferred: true })
+    }
   }
   return { entry: null, remainingQueue: [] }
+}
+
+function peekNextActorId(queue, seats) {
+  const { entry } = popNextActor(queue, seats)
+  return entry ? entry.id : null
 }
 
 function startNextTurn(state, seats, now, random) {
@@ -194,8 +189,6 @@ function startNextTurn(state, seats, now, random) {
       phase: 'ready',
       endsAt: now + READY_MS,
       clockLeftMs: null,
-      pickStartedAt: null,
-      pickPauseUsedMs: 0,
       passesLeft: MAX_PASSES,
       wordIndex: 1,
       scored: 0,
@@ -203,13 +196,22 @@ function startNextTurn(state, seats, now, random) {
       current: card,
       pendingWord: null,
       pickCandidates: [],
+      pendingUndo: null,
       lastReveal: null,
     },
   }
   return { state: nextState, window: true }
 }
 
-function applyPoints(state, actorId, guesserIds) {
+function mergePoints(a, b) {
+  if (!a || Object.keys(a).length === 0) return b || {}
+  if (!b || Object.keys(b).length === 0) return a
+  const out = { ...a }
+  for (const [id, n] of Object.entries(b)) out[id] = (out[id] ?? 0) + n
+  return out
+}
+
+function applyPoints(state, actorId, guesserIds, { countFamily = true } = {}) {
   const points = {}
   const scores = { ...state.scores }
   const actorPoints = { ...state.actorPoints }
@@ -232,19 +234,31 @@ function applyPoints(state, actorId, guesserIds) {
       scores,
       actorPoints,
       guesserPoints,
-      familyTotal: state.familyTotal + 1,
+      ...(countFamily ? { familyTotal: state.familyTotal + 1 } : {}),
     },
+  }
+}
+
+function flushPendingUndo(state) {
+  const pending = state.turn?.pendingUndo
+  if (!pending) return { state, points: {} }
+  const guessers = pending.guesserId ? [pending.guesserId] : []
+  const { points, patch } = applyPoints(state, state.turn.actorId, guessers, { countFamily: false })
+  return {
+    state: {
+      ...state,
+      ...patch,
+      turn: { ...state.turn, pendingUndo: null },
+    },
+    points,
   }
 }
 
 function settlePick(state, seats, guesserIds, guesserLabel, now, random) {
   const { turn } = state
   const { points, patch: scorePatch } = applyPoints(state, turn.actorId, guesserIds)
-  const elapsed = Math.max(0, now - (turn.pickStartedAt ?? now))
-  const remainingBudget = Math.max(0, MAX_PICK_PAUSE_MS - turn.pickPauseUsedMs)
-  const paused = Math.min(elapsed, remainingBudget)
-  const nextClockLeftMs = Math.max(0, (turn.clockLeftMs ?? 0) - (elapsed - paused))
-  const nextPickPauseUsedMs = turn.pickPauseUsedMs + paused
+  // Clock is genuinely paused during pick: returns exact remaining ms it showed.
+  const nextClockLeftMs = Math.max(0, turn.clockLeftMs ?? 0)
   const revealSeq = state.revealSeq + 1
   const doneWord = turn.pendingWord
   const lastReveal = {
@@ -256,7 +270,7 @@ function settlePick(state, seats, guesserIds, guesserLabel, now, random) {
     until: now + WORD_REVEAL_MS,
   }
 
-  if (nextClockLeftMs <= 0) {
+  if (nextClockLeftMs < MIN_NEXT_WORD_MS) {
     return {
       state: {
         ...state,
@@ -267,12 +281,11 @@ function settlePick(state, seats, guesserIds, guesserLabel, now, random) {
           phase: 'turn-reveal',
           endsAt: now + WORD_REVEAL_MS,
           clockLeftMs: 0,
-          pickStartedAt: null,
-          pickPauseUsedMs: nextPickPauseUsedMs,
           scored: turn.scored + 1,
           current: null,
           pendingWord: null,
           pickCandidates: [],
+          pendingUndo: null,
           lastReveal,
         },
       },
@@ -293,13 +306,12 @@ function settlePick(state, seats, guesserIds, guesserLabel, now, random) {
         phase: 'acting',
         endsAt: now + nextClockLeftMs,
         clockLeftMs: null,
-        pickStartedAt: null,
-        pickPauseUsedMs: nextPickPauseUsedMs,
         wordIndex: turn.wordIndex + 1,
         scored: turn.scored + 1,
         current: card,
         pendingWord: null,
         pickCandidates: [],
+        pendingUndo: null,
         lastReveal,
       },
     },
@@ -333,11 +345,11 @@ function visibleReveal(turn, now) {
   return null
 }
 
-function phaseDurationMs(state, phase) {
-  if (phase === 'ready') return READY_MS
-  if (phase === 'acting') return state.turnDurationMs
-  if (phase === 'pick') return null
-  if (phase === 'turn-reveal') return WORD_REVEAL_MS
+function phaseDurationMs(state, turn) {
+  if (turn.phase === 'ready') return READY_MS
+  if (turn.phase === 'acting') return turn.pendingUndo ? null : state.turnDurationMs
+  if (turn.phase === 'pick') return null
+  if (turn.phase === 'turn-reveal') return WORD_REVEAL_MS
   return null
 }
 
@@ -358,8 +370,8 @@ export function start({ seats, options = {}, data = {}, now, random }) {
   const timeOption = options.time === 's60' ? 's60' : 's45'
   const turnDurationMs = timeOption === 's60' ? TURN_MS_LONG : TURN_MS_SHORT
 
-  const entries = normalizeWords(data)
-  const { normalPool, littlePool } = buildPools(entries, wordsOption)
+  const normalized = normalizeWords(data)
+  const { normalPool, littlePool } = buildPools(normalized, wordsOption)
   const seatIds = seats.map(seat => seat.id)
   const initialActors = whoPlays(seats)
   const actors = initialActors.length > 0 ? initialActors : seatIds
@@ -368,7 +380,7 @@ export function start({ seats, options = {}, data = {}, now, random }) {
   const turnQueue = []
   for (let pass = 1; pass <= roundsPerPlayer; pass++) {
     for (const id of actors) {
-      if (turnQueue.length < MAX_TURNS) turnQueue.push({ id, pass })
+      if (turnQueue.length < MAX_TURNS) turnQueue.push({ id, pass, deferred: false })
     }
   }
 
@@ -390,7 +402,7 @@ export function start({ seats, options = {}, data = {}, now, random }) {
     normalPool,
     littlePool,
     normalDeck: shuffle(normalPool, random),
-    littleDeck: shuffle(littlePool, random),
+    littleDeck: shuffleLittlePool(littlePool, random),
     usedWords: [],
     turn: null,
   }
@@ -400,7 +412,11 @@ export function start({ seats, options = {}, data = {}, now, random }) {
 
 export function deadline(state) {
   if (state.done || !state.turn) return null
-  return state.turn.endsAt
+  const { turn } = state
+  if (turn.phase === 'acting' && turn.pendingUndo) {
+    return Math.min(turn.endsAt, turn.pendingUndo.until)
+  }
+  return turn.endsAt
 }
 
 export function advance(state, { seats, now, random }) {
@@ -422,28 +438,41 @@ export function advance(state, { seats, now, random }) {
   }
 
   if (turn.phase === 'acting') {
-    const revealSeq = state.revealSeq + 1
+    // Pending 2-player 3 s undo window expired before turn end: commit point without disturbing stage.
+    if (turn.pendingUndo && now < turn.endsAt) {
+      const { state: committed, points } = flushPendingUndo(state)
+      const clearReveal = committed.turn.lastReveal && now >= committed.turn.lastReveal.until
+      return {
+        state: clearReveal ? { ...committed, turn: { ...committed.turn, lastReveal: null } } : committed,
+        points,
+      }
+    }
+
+    const { state: flushed, points } = flushPendingUndo(state)
+    const revealSeq = flushed.revealSeq + 1
     const lastReveal = {
       seq: revealSeq,
-      word: turn.current.word,
-      picture: turn.actorLittle ? turn.current.picture : null,
+      word: flushed.turn.current.word,
+      picture: flushed.turn.actorLittle ? flushed.turn.current.picture : null,
       outcome: 'time-up',
       guesserId: null,
       until: now + WORD_REVEAL_MS,
     }
     return {
       state: {
-        ...state,
+        ...flushed,
         revealSeq,
         turn: {
-          ...turn,
+          ...flushed.turn,
           phase: 'turn-reveal',
           endsAt: now + WORD_REVEAL_MS,
           clockLeftMs: 0,
           current: null,
+          pendingUndo: null,
           lastReveal,
         },
       },
+      ...(Object.keys(points).length > 0 ? { points } : {}),
       window: true,
     }
   }
@@ -467,38 +496,109 @@ export function act(state, { seats, player, action, now, random }) {
   const { turn } = state
   if (player.id !== turn.actorId) return { refuse: 'not-you' }
 
+  if (action.type === 'undo') {
+    if (turn.phase === 'pick') {
+      const nextClockLeftMs = Math.max(0, turn.clockLeftMs ?? 0)
+      return {
+        state: {
+          ...state,
+          turn: {
+            ...turn,
+            phase: 'acting',
+            endsAt: now + nextClockLeftMs,
+            clockLeftMs: null,
+            current: turn.pendingWord,
+            pendingWord: null,
+            pickCandidates: [],
+            lastReveal: null,
+          },
+        },
+        window: true,
+        reply: { outcome: 'undone' },
+      }
+    }
+    if (turn.phase === 'acting' && turn.pendingUndo && now < turn.pendingUndo.until) {
+      return {
+        state: {
+          ...state,
+          familyTotal: Math.max(0, state.familyTotal - 1),
+          turn: {
+            ...turn,
+            scored: Math.max(0, turn.scored - 1),
+            pendingUndo: null,
+            lastReveal: null,
+          },
+        },
+        window: true,
+        reply: { outcome: 'undone' },
+      }
+    }
+    return { refuse: 'not-now' }
+  }
+
   if (action.type === 'got-it') {
     if (turn.phase !== 'acting') return { refuse: 'not-now' }
-    const guessers = activeGuessersFor(turn, seats)
+    const { state: base, points: flushedPoints } = flushPendingUndo(state)
+    const activeTurn = base.turn
+    const guessers = activeGuessersFor(activeTurn, seats)
     if (guessers.length <= 1) {
       const guesserId = guessers[0] ?? null
-      const { points, patch: scorePatch } = applyPoints(state, turn.actorId, guesserId ? [guesserId] : [])
-      const revealSeq = state.revealSeq + 1
-      const doneWord = turn.current
+      const revealSeq = base.revealSeq + 1
+      const doneWord = activeTurn.current
       const lastReveal = {
         seq: revealSeq,
         word: doneWord.word,
-        picture: turn.actorLittle ? doneWord.picture : null,
+        picture: activeTurn.actorLittle ? doneWord.picture : null,
         outcome: 'got-it',
         guesserId,
         until: now + WORD_REVEAL_MS,
       }
-      const { card, patch: deckPatch } = drawWord(state, turn.actorLittle, random, doneWord.word)
+      const remainingMs = Math.max(0, activeTurn.endsAt - now)
+      if (remainingMs < MIN_NEXT_WORD_MS) {
+        const { points: nowPoints, patch: scorePatch } = applyPoints(base, activeTurn.actorId, guesserId ? [guesserId] : [])
+        return {
+          state: {
+            ...base,
+            ...scorePatch,
+            revealSeq,
+            turn: {
+              ...activeTurn,
+              phase: 'turn-reveal',
+              endsAt: now + WORD_REVEAL_MS,
+              clockLeftMs: 0,
+              scored: activeTurn.scored + 1,
+              current: null,
+              pendingUndo: null,
+              lastReveal,
+            },
+          },
+          points: mergePoints(flushedPoints, nowPoints),
+          window: true,
+          reply: { outcome: 'got-it', guesserId },
+        }
+      }
+
+      const { card, patch: deckPatch } = drawWord(base, activeTurn.actorLittle, random, doneWord.word)
       return {
         state: {
-          ...state,
-          ...scorePatch,
+          ...base,
           ...deckPatch,
+          familyTotal: base.familyTotal + 1,
           revealSeq,
           turn: {
-            ...turn,
-            wordIndex: turn.wordIndex + 1,
-            scored: turn.scored + 1,
+            ...activeTurn,
+            wordIndex: activeTurn.wordIndex + 1,
+            scored: activeTurn.scored + 1,
             current: card,
+            pendingUndo: {
+              word: doneWord.word,
+              guesserId,
+              until: now + WORD_REVEAL_MS,
+            },
             lastReveal,
           },
         },
-        points,
+        ...(Object.keys(flushedPoints).length > 0 ? { points: flushedPoints } : {}),
         window: true,
         reply: { outcome: 'got-it', guesserId },
       }
@@ -506,19 +606,20 @@ export function act(state, { seats, player, action, now, random }) {
 
     return {
       state: {
-        ...state,
+        ...base,
         turn: {
-          ...turn,
+          ...activeTurn,
           phase: 'pick',
-          clockLeftMs: Math.max(0, turn.endsAt - now),
-          pickStartedAt: now,
+          clockLeftMs: Math.max(0, activeTurn.endsAt - now),
           endsAt: now + PICK_TIMEOUT_MS,
-          pendingWord: turn.current,
+          pendingWord: activeTurn.current,
           current: null,
           pickCandidates: guessers,
+          pendingUndo: null,
           lastReveal: null,
         },
       },
+      ...(Object.keys(flushedPoints).length > 0 ? { points: flushedPoints } : {}),
       window: true,
       reply: { outcome: 'pick' },
     }
@@ -546,32 +647,36 @@ export function act(state, { seats, player, action, now, random }) {
   if (action.type === 'pass') {
     if (turn.phase !== 'acting') return { refuse: 'not-now' }
     if (turn.passesLeft <= 0) return { refuse: 'not-now' }
-    const revealSeq = state.revealSeq + 1
-    const doneWord = turn.current
+    const { state: base, points: flushedPoints } = flushPendingUndo(state)
+    const activeTurn = base.turn
+    const revealSeq = base.revealSeq + 1
+    const doneWord = activeTurn.current
     const lastReveal = {
       seq: revealSeq,
       word: doneWord.word,
-      picture: turn.actorLittle ? doneWord.picture : null,
+      picture: activeTurn.actorLittle ? doneWord.picture : null,
       outcome: 'pass',
       guesserId: null,
       until: now + WORD_REVEAL_MS,
     }
-    const { card, patch: deckPatch } = drawWord(state, turn.actorLittle, random, doneWord.word)
-    const nextPasses = turn.passesLeft - 1
+    const { card, patch: deckPatch } = drawWord(base, activeTurn.actorLittle, random, doneWord.word)
+    const nextPasses = activeTurn.passesLeft - 1
     return {
       state: {
-        ...state,
+        ...base,
         ...deckPatch,
         revealSeq,
         turn: {
-          ...turn,
+          ...activeTurn,
           passesLeft: nextPasses,
-          wordIndex: turn.wordIndex + 1,
-          passed: turn.passed + 1,
+          wordIndex: activeTurn.wordIndex + 1,
+          passed: activeTurn.passed + 1,
           current: card,
+          pendingUndo: null,
           lastReveal,
         },
       },
+      ...(Object.keys(flushedPoints).length > 0 ? { points: flushedPoints } : {}),
       window: true,
       reply: { outcome: 'pass', passesLeft: nextPasses },
     }
@@ -584,17 +689,17 @@ function enqueueLatecomer(state, playerId) {
   let queue = [...state.turnQueue]
   const canAdd = () => state.turnsStarted + queue.length < MAX_TURNS
   if (state.roundsPerPlayer === 1) {
-    if (canAdd()) queue.push({ id: playerId, pass: 1 })
+    if (canAdd()) queue.push({ id: playerId, pass: 1, deferred: false })
     return queue
   }
   if (state.currentPass === 1 && canAdd()) {
     let insertAt = 0
     for (let i = 0; i < queue.length; i++) {
-      if (queue[i].pass === 1) insertAt = i + 1
+      if (queue[i].pass === 1 && !queue[i].deferred) insertAt = i + 1
     }
-    queue = [...queue.slice(0, insertAt), { id: playerId, pass: 1 }, ...queue.slice(insertAt)]
+    queue = [...queue.slice(0, insertAt), { id: playerId, pass: 1, deferred: false }, ...queue.slice(insertAt)]
   }
-  if (canAdd()) queue.push({ id: playerId, pass: 2 })
+  if (canAdd()) queue.push({ id: playerId, pass: 2, deferred: false })
   return queue
 }
 
@@ -617,35 +722,40 @@ export function seat(state, { seats, player, change, now, random }) {
   }
 
   if (change === 'left' || change === 'removed') {
-    const seatIds = state.seatIds.filter(id => id !== player.id)
-    const scores = { ...state.scores }
-    const actorPoints = { ...state.actorPoints }
-    const guesserPoints = { ...state.guesserPoints }
+    const { state: flushed, points: flushedPoints } = flushPendingUndo(state)
+    const seatIds = flushed.seatIds.filter(id => id !== player.id)
+    const scores = { ...flushed.scores }
+    const actorPoints = { ...flushed.actorPoints }
+    const guesserPoints = { ...flushed.guesserPoints }
     delete scores[player.id]
     delete actorPoints[player.id]
     delete guesserPoints[player.id]
-    const turnQueue = state.turnQueue.filter(entry => entry.id !== player.id)
-    const cleaned = { ...state, seatIds, scores, actorPoints, guesserPoints, turnQueue }
+    const turnQueue = flushed.turnQueue.filter(entry => entry.id !== player.id)
+    const cleaned = { ...flushed, seatIds, scores, actorPoints, guesserPoints, turnQueue }
 
-    if (player.id === turn.actorId) {
-      return startNextTurn(cleaned, seats, now, random)
+    if (player.id === flushed.turn.actorId) {
+      const next = startNextTurn(cleaned, seats, now, random)
+      return Object.keys(flushedPoints).length > 0 ? { ...next, points: flushedPoints } : next
     }
 
-    const who = turn.who.filter(id => id !== player.id)
-    const pickCandidates = turn.pickCandidates.filter(id => id !== player.id)
-    const nextState = { ...cleaned, turn: { ...turn, who, pickCandidates } }
-    if (turn.phase === 'pick') {
+    const who = flushed.turn.who.filter(id => id !== player.id)
+    const pickCandidates = flushed.turn.pickCandidates.filter(id => id !== player.id)
+    const nextState = { ...cleaned, turn: { ...flushed.turn, who, pickCandidates } }
+    if (flushed.turn.phase === 'pick') {
       const present = new Set(seats.filter(s => !s.away).map(s => s.id))
       if (pickCandidates.filter(id => present.has(id)).length === 0) {
-        return settlePick(nextState, seats, [], null, now, random)
+        const settled = settlePick(nextState, seats, [], null, now, random)
+        return { ...settled, points: mergePoints(flushedPoints, settled.points) }
       }
     }
-    return { state: nextState }
+    return Object.keys(flushedPoints).length > 0 ? { state: nextState, points: flushedPoints } : { state: nextState }
   }
 
   if (change === 'away') {
     if (player.id === turn.actorId && turn.phase !== 'turn-reveal') {
-      return startNextTurn(state, seats, now, random)
+      const { state: flushed, points: flushedPoints } = flushPendingUndo(state)
+      const next = startNextTurn(flushed, seats, now, random)
+      return Object.keys(flushedPoints).length > 0 ? { ...next, points: flushedPoints } : next
     }
     if (turn.phase === 'pick' && turn.pickCandidates.includes(player.id)) {
       const pickCandidates = turn.pickCandidates.filter(id => id !== player.id)
@@ -674,7 +784,7 @@ export function skip(state, { seats, now, random }) {
   return startNextTurn(state, seats, now, random)
 }
 
-export function tv(state, { now }) {
+export function tv(state, { seats, now }) {
   if (state.done || !state.turn) {
     return {
       phase: 'done',
@@ -689,9 +799,10 @@ export function tv(state, { now }) {
     pill: `Turn ${state.turnsStarted} of ${totalTurns}`,
     goal: GOAL_LINE,
     actorId: turn.actorId,
+    ...(turn.phase === 'turn-reveal' ? { nextActorId: peekNextActorId(state.turnQueue, seats) } : {}),
     turnNumber: state.turnsStarted,
     totalTurns,
-    durationMs: phaseDurationMs(state, turn.phase),
+    durationMs: phaseDurationMs(state, turn),
     clockLeftMs: clockLeft(turn, now),
     passesLeft: turn.passesLeft,
     familyTotal: state.familyTotal,
@@ -716,9 +827,10 @@ export function phone(state, { seats, player, now }) {
     phase: turn.phase,
     pill: `Turn ${state.turnsStarted} of ${totalTurns}`,
     actorId: turn.actorId,
+    ...(turn.phase === 'turn-reveal' ? { nextActorId: peekNextActorId(state.turnQueue, seats) } : {}),
     turnNumber: state.turnsStarted,
     totalTurns,
-    durationMs: phaseDurationMs(state, turn.phase),
+    durationMs: phaseDurationMs(state, turn),
     clockLeftMs: clockLeft(turn, now),
     familyTotal: state.familyTotal,
     turnScore: turn.scored,
@@ -733,6 +845,9 @@ export function phone(state, { seats, player, now }) {
   }
 
   if (turn.phase === 'ready' || turn.phase === 'acting') {
+    const undo = turn.phase === 'acting' && turn.pendingUndo && now < turn.pendingUndo.until
+      ? { word: turn.pendingUndo.word, showMs: Math.max(0, turn.pendingUndo.until - now) }
+      : null
     return {
       ...base,
       role: 'actor',
@@ -743,12 +858,13 @@ export function phone(state, { seats, player, now }) {
         picture: turn.actorLittle ? turn.current.picture : null,
         index: turn.wordIndex,
       },
+      undo,
       reveal: visibleReveal(turn, now),
     }
   }
 
   if (turn.phase === 'pick') {
-    const present = new Set(seats.filter(s => !s.away).map(s => s.id))
+    const present = new Set(seats.filter(seat => !seat.away).map(seat => seat.id))
     return {
       ...base,
       role: 'actor',
