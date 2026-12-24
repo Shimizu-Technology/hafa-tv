@@ -148,6 +148,35 @@ test('a panel that never loads reloads the phone once, not again and again', { t
   assert.equal(await phone.run('window.samePage'), true)
 })
 
+test('the pictures are on the phone before the question, and a card without its picture takes no tap', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [])
+  if (!table) return
+  const { server, phone, press, room } = table
+  const kept = `performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('.svg'))`
+  await phone.until(`fetch('/art/list.json').then(res => res.json()).then(keys => keys.every(key => ${kept}.some(entry => entry.name.endsWith('/art/' + key + '.svg'))))`, 'every picture')
+  assert.equal(await phone.run(`fetch('/art/coconut.svg').then(res => res.text()).then(() => ${kept}.at(-1).transferSize)`), 0, 'from the phone itself')
+
+  await phone.block(['*/art/*'])
+  await press('Play Picture Match-Up')
+  server.advanceTime(3_000)
+  await phone.until(`document.querySelectorAll('.choice-card').length === 4`)
+  const { answerIndex } = room().game.question
+  const answer = () => room().game.question.responses.p1
+  const before = structuredClone(answer())
+  const card = `document.querySelectorAll('.choice-card')[${answerIndex}]`
+  assert.equal(await phone.run(`${card}.querySelector('img').naturalWidth`), 0, 'the test needs a blank card')
+  await phone.run(`${card}.click()`)
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.deepEqual(answer(), before)
+
+  // The picture comes by itself, and then the card works.
+  await phone.block([])
+  await phone.until(`${card}.querySelector('img').naturalWidth > 0 && !${card}.hasAttribute('aria-disabled')`, 'the picture')
+  await phone.run(`${card}.click()`)
+  await phone.until(`${card}.classList.contains('is-selected') || ${card}.classList.contains('is-correct')`)
+  assert.equal(answer().correct, true)
+})
+
 test("a note in the results comes with the player's points, on the phone and on the TV", { timeout: 90_000 }, async t => {
   const note = 'Most likely to forget the coconut cake'
   const root = copySample(t, {

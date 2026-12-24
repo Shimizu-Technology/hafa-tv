@@ -793,6 +793,23 @@
     return res
   }
 
+  // Every picture is on the phone before a question needs it. What failed is asked for again with the next view.
+  let artAsked = false
+  async function keepArt() {
+    if (artAsked) return
+    artAsked = true
+    try {
+      const keys = await fetch('/art/list.json').then(res => res.json())
+      for (const key of keys) {
+        await new Promise((done, fail) => {
+          const img = makeArtImg(key, '')
+          img.onload = done
+          img.onerror = fail
+        })
+      }
+    } catch { artAsked = false }
+  }
+
   // --- New games: their own panel inside this page (panel-host.js) ---
   // One tap at a time, and the same tap again when the answer got lost: the server counts it once.
   let lastAct = Promise.resolve()
@@ -1225,6 +1242,7 @@
       }
     }
 
+    keepArt()
     // The chosen game's files are ready before it starts.
     const chosen = nextView.setup && nextView.setup.game
     if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
@@ -1869,8 +1887,19 @@
         const choiceLabel = choice.word || artLabel(choice.key)
         const btn = el('button', 'choice-card')
         btn.type = 'button'
+        const item = { btn, idx, choiceLabel, badge: null, blank: Boolean(choice.key) }
         if (choice.key) {
-          btn.appendChild(makeArtImg(choice.key, ''))
+          // Nobody answers with a picture they can't see. One that failed is asked for again.
+          const img = makeArtImg(choice.key, '')
+          img.addEventListener('load', () => {
+            item.blank = false
+            btn.removeAttribute('aria-disabled')
+          })
+          img.addEventListener('error', () => setTimeout(() => {
+            if (btn.isConnected) img.src = safeArtSrc(choice.key)
+          }, 1000))
+          btn.setAttribute('aria-disabled', 'true')
+          btn.appendChild(img)
         } else if (choice.word) {
           btn.appendChild(el('span', 'choice-word', choice.word))
         }
@@ -1880,11 +1909,12 @@
         btn.appendChild(badge)
 
         btn.addEventListener('click', () => {
-          if (btn.disabled || !state.view) return
+          if (btn.disabled || item.blank || !state.view) return
           sendDo({ type: 'answer', stage: state.view.stageNumber, choice: idx })
         })
         grid.appendChild(btn)
-        buttons.push({ btn, idx, choiceLabel, badge })
+        item.badge = badge
+        buttons.push(item)
       }
       shell.appendChild(grid)
 
