@@ -1394,7 +1394,8 @@ export function reviewScreen({
     } else if (source === 'skipped') {
       focusAfterSkippedRemoval(Math.max(0, removedIndex))
     } else if (source === 'banner') {
-      reviewFocusElement(view.queue.length ? skipBtn : (!emptyCheckBtn.hidden && !stateActions.hidden ? emptyCheckBtn : stateText))
+      const again = view.banner?.action && bannerWrap.querySelectorAll('[data-control]')[0]
+      reviewFocusElement(again || (view.queue.length ? skipBtn : (!emptyCheckBtn.hidden && !stateActions.hidden ? emptyCheckBtn : stateText)))
     }
   }
 
@@ -1636,6 +1637,10 @@ export function reviewScreen({
         } else {
           notify(msg)
         }
+      } else if (!match && source === 'banner' && view.banner && view.banner === expectedBanner) {
+        // Another owner's approval isn't in this device's list, so the list can't say. The version check makes a retry safe.
+        setBannerRetry('Couldn’t confirm that change. Try again.', view.banner, shouldRestoreFocus)
+        onPhotoMutated?.()
       } else {
         const msg = 'Couldn’t confirm that change. The list is up to date.'
         if (source === 'recent') {
@@ -2200,6 +2205,11 @@ export function reviewScreen({
     ])
     if (bannerWrap.dataset.sig === sig) return
     bannerWrap.dataset.sig = sig
+    // Redrawing the same banner replaces its button, so carry the focus over. Never to another photo's.
+    const oldAction = bannerWrap.querySelectorAll('[data-control]')[0]
+    const keepFocus = oldAction && oldAction === document.activeElement &&
+      view.bannerPress === view.banner.action?.onClick
+    view.bannerPress = view.banner.action?.onClick
     const parts = []
     if (view.banner.thumbSrc !== undefined) {
       const thumbWrap = node('div', '', 'review-banner-thumb')
@@ -2228,6 +2238,7 @@ export function reviewScreen({
       parts.push(control)
     }
     bannerWrap.replaceChildren(...parts)
+    if (keepFocus) reviewFocusElement(bannerWrap.querySelectorAll('[data-control]')[0])
   }
 
   function renderStatusAndState() {
