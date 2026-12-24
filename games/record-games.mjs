@@ -45,15 +45,19 @@ function setUp(room, plan, now) {
   }
 }
 
-// As the control socket answered when the games were recorded: without the room's id, and naming the
-// drawer on the answer screen too.
+// As the control socket answered when the games were recorded: without the room's id, naming the
+// drawer on the answer screen too, and everyone in the order they joined, without a place.
 function controlRoom(room) {
   const { games, settings, packs, players, game } = room.getState()
   const { room: answer } = buildControlState({ games, settings, packs, room })
   if (!answer) return answer
   const { id, ...rest } = answer
   const drawerId = game?.kind === 'draw' ? game.turn.drawerId : null
-  return { ...rest, turnPlayerId: players.some(player => player.id === drawerId) ? drawerId : null }
+  const joined = players.map(({ id: playerId }) => {
+    const { place, ...player } = rest.players.find(other => other.id === playerId)
+    return player
+  })
+  return { ...rest, turnPlayerId: players.some(player => player.id === drawerId) ? drawerId : null, players: joined }
 }
 
 // The settings part of a view is left out: it isn't part of either game.

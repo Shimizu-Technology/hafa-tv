@@ -196,7 +196,7 @@ function closeState(state, reason, events) {
   }
 }
 
-function currentResultsStandings(state) {
+export function currentResultsStandings(state) {
   if (!state.lastResult) return []
   if (state.lastResult.standings) {
     return state.lastResult.standings.map(entry => {
