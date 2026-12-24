@@ -35,7 +35,7 @@ const more = given => ({ ...given, photos, year: new Date().getFullYear() })
 export const start = given => real.start(more(given))
 export const advance = (state, given) => real.advance(state, more(given))
 `
-const SCREEN = `(function () {
+const SCREEN = `;(function () {
   var add = HafaGames.add
   HafaGames.add = function (id, panel) {
     var mount = panel.mount
@@ -46,7 +46,7 @@ const SCREEN = `(function () {
     }
     return add.apply(this, arguments)
   }
-}())
+}());
 `
 
 export async function withPhotos(dirs) {

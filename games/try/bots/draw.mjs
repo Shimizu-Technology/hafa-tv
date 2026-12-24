@@ -45,7 +45,8 @@ export default {
 
   points(state) {
     const { turn, stage, packKind } = state
-    if (stage !== 'reveal' || packKind !== 'kids') return null
+    if (packKind !== 'kids') return undefined
+    if (stage !== 'reveal') return null
     if (turn.skipReason === 'host-skipped') return {}
     const due = Object.fromEntries(Object.entries(turn.responses)
       .filter(([, { selectedChoice }]) => selectedChoice === turn.answerIndex)

@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
-import { makePerson, stepOf } from './bots.mjs'
+import { anyAction, makePerson, stepOf } from './bots.mjs'
 import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { thumbOnPad } from './party.mjs'
@@ -67,6 +67,71 @@ test('points that are given wrongly are found', async () => {
   assert.match(play(game), /points don't add up: this round should give/)
 })
 
+// Each of these gives the scores and the rules the same points, so only the bot's own count can tell.
+test('points given in the last step, or in the middle of a round, are found', async () => {
+  const last = await broken(({ advance }) => ({
+    advance(state, more) {
+      const next = advance(state, more)
+      return next.state.step === 'over' ? { ...next, points: { [more.seats[0].id]: 5 } } : next
+    },
+  }))
+  assert.match(play(last, 10), /nobody should get any now, and the scores changed by {"p\d":5}/)
+  const middle = await broken(({ act }) => ({
+    act(state, more) {
+      const next = act(state, more)
+      return next.refuse || next.window ? next : { ...next, points: { [more.player.id]: 1 } }
+    },
+  }))
+  middle.bot = { ...middle.bot, secrets: undefined }
+  assert.match(play(middle, 10), /nobody should get any now/)
+  // A bot that can't work them out says undefined, and that's no fault.
+  middle.bot.points = () => undefined
+  assert.equal(play(middle, 10), '')
+})
+
+test('what only the one who pressed gets to hear is searched too', async () => {
+  const told = await broken(({ act }) => ({
+    act(state, more) {
+      const next = act(state, more)
+      return next.reply ? { ...next, reply: { ...next.reply, hint: state.words[state.round - 1] } } : next
+    },
+  }))
+  assert.match(play(told, 10), /a phone was sent whole/)
+})
+
+test('somebody who is taken out and a crown who skips are tried', async () => {
+  const taken = await broken(({ seat }) => ({
+    seat(state, more) {
+      if (more.change === 'removed') throw new Error('broken by somebody taken out')
+      return seat(state, more)
+    },
+  }))
+  assert.match(play(taken), /broken by somebody taken out/)
+  const skips = await broken(({ skip }) => ({
+    skip(state, more) {
+      // The room asks whether it could with a random that is always 0.
+      if (more.by === 'crown' && more.random() !== 0) throw new Error('broken by the crown')
+      return skip(state, more)
+    },
+  }))
+  assert.match(play(skips), /broken by the crown/)
+})
+
+test('without a bot the crown presses what only the crown may, and nobody waits for a button that is not there', () => {
+  const person = makePerson('normal', () => 0.5)
+  assert.deepEqual(anyAction({ next: { from: 'crown', fields: {} } }, person, true), ['next', {}])
+  assert.equal(anyAction({ next: { from: 'crown', fields: {} } }, person, false), null)
+  assert.equal(anyAction({}, person, true), null)
+})
+
+test('a secret in the first picture of a live round is found', { skip: !ids.includes('dots') && 'no live games here yet' }, async () => {
+  const game = await loadGame('dots')
+  const { rules } = game.module
+  const tells = { ...rules, scene: world => ({ ...rules.scene(world), ...(world.step === 0 ? { hint: 'coconut' } : {}) }) }
+  const bot = { ...game.bot, secrets: state => (state.step === 'play' ? [{ text: 'coconut' }] : []) }
+  assert.match(play({ ...game, bot, module: { ...game.module, rules: tells } }, 2), /the TV was sent whole.* in a frame/)
+})
+
 test('a game that never ends, gets stuck or throws is found', async () => {
   assert.match(play(await broken(() => ({ finished: () => null })), 2), /never ends|stuck/)
   assert.match(play(await broken(() => ({ deadline: () => null })), 10), /stuck/)
@@ -93,13 +158,43 @@ test('what the room says itself gives nothing away, and what the game says does'
   assert.equal(says({ text: 'canoe' }, {}), null)
   assert.match(says({ text: 'canoe' }, { word: 'canoe' }), /whole/)
   assert.match(says({ text: 'canoe race' }, {}), /whole/) // A whole phrase counts everywhere.
-  const control = { v: 2, room: { status: 'playing' }, games: [{ id: 'canoe', title: 'Canoe Race' }] }
+  const control = { v: 2, chosen: 'canoe', room: { status: 'playing', players: [{ id: 'p1' }] }, games: [{ id: 'canoe', title: 'Canoe Race' }] }
   assert.equal(findSecret({ field: 'title' }, readView(control)), null)
+  assert.equal(findSecret({ text: 'canoe' }, readView(control)), null)
+  // Whatever the room doesn't say itself is the game's, wherever it stands: a game without a panel, the control
+  // page, somebody's place in the list, a frame.
+  const old = { viewer: 'tv', status: 'playing', code: 'ABCD', title: 'Draw and Guess', players: [{ id: 'p1', name: 'Crab' }] }
+  assert.equal(findSecret({ text: 'crab' }, readView(old)), null)
+  for (const leak of [{ word: 'crab' }, { players: [{ id: 'p1', word: 'crab' }] }, { drawing: { of: ['crab'] } }]) {
+    assert.match(findSecret({ text: 'crab' }, readView({ ...old, ...leak })), /whole/)
+  }
+  assert.match(findSecret({ field: 'answerIndex' }, readView({ ...old, answerIndex: 2 })), /answerIndex/)
+  for (const leak of [{ knower: 'p2' }, { room: { status: 'playing', knower: 'p2' } }, { room: { players: [{ id: 'p1', knower: true }] } }]) {
+    assert.match(findSecret({ field: 'knower' }, readView({ ...control, ...leak })), /knower/)
+  }
+  assert.match(findSecret({ text: 'crab' }, readView({ s: { code: 'x', word: 'crab' } })), /whole/)
   // The same as bytes, with the lines around them. A chunk's length is no word, and a broken message still counts.
   const wire = (message, length) => `${length}\r\nevent: state\ndata: ${message}\n\n\r\n`
   assert.equal(findSecret({ text: 'dad' }, readBytes(wire(JSON.stringify(view({})), 'dad'))), null)
   assert.match(findSecret({ text: 'dad' }, readBytes(wire(JSON.stringify(view({ word: 'dad' })), 'dad'))), /whole/)
   assert.match(findSecret({ text: 'dad' }, readBytes('data: {"word":"dad", cut off')), /whole/)
+})
+
+// What a game does by accident: an address, no spaces, capitals, letters in a list.
+test('a secret is found the way a game might really send it', () => {
+  const found = (text, panel) => findSecret({ text }, readView({ viewer: 'tv', status: 'playing', panel }))
+  for (const src of ['/x/coconut%20crab.svg', '/x/coconut-crab.svg', '/x/CoconutCrab', '/x/coconut_crab']) assert.equal(found('coconut crab', { src }), 'whole', src)
+  assert.equal(found('piña', { src: 'pi%C3%B1a' }), 'whole')
+  assert.equal(found('mango', { word: 'MANGO' }), 'whole')
+  assert.equal(found('mango', { word: Buffer.from('mango').toString('base64') }), 'as base64')
+  assert.equal(found('mango', { letters: [...'MANGO'] }), 'spelled out letter by letter')
+  assert.equal(found('crab', { letters: [...'crab'].map(letter => ({ letter })) }), 'spelled out letter by letter')
+  assert.equal(found('crab', { a: 'cr', b: 'ab' }), null) // Ordinary parts of ordinary words.
+  assert.equal(found('mango', { letters: [...'man'] }), null)
+  const answers = ['mango', 'shark', 'whale', 'tiger', 'zebra']
+  const script = have => findInFile(answers, '/games/mine/phone.js', Buffer.from(`const WORDS = ${JSON.stringify(have)}`)).found
+  assert.deepEqual(script(answers.slice(0, 4)), answers.slice(0, 4))
+  assert.deepEqual(script(answers.slice(0, 2)), [])
 })
 
 // Points in the same step as the next word are for the word before it.

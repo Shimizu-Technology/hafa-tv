@@ -51,6 +51,7 @@ function withNotes(module, given) {
     rules[name] = (...args) => {
       const result = module.rules[name](...args)
       if (name !== 'skip' && result?.points) given.push(result.points)
+      if (result?.state) given.last = result.state // The room has none any more once the game is over.
       return result
     }
   }
@@ -93,20 +94,22 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     return secrets
   }
 
+  function scanFor(secrets, who, view) {
+    if (secrets.length === 0) return
+    const sent = readView(view)
+    for (const secret of secrets) {
+      if (mayKnow(secret, who === 'control' ? 'tv' : who)) continue
+      const found = findSecret(secret, sent, texts)
+      if (found) problems.add(`${/^p\d/.test(who) ? 'a phone' : `the ${who}`} was sent ${found} before the reveal`)
+    }
+  }
+
   // After every change: who needs a moment to think, and was anything sent that shouldn't have been?
   function lookAround() {
     const { status, stageNumber } = state()
     if (status !== 'playing') return
     const secrets = secretsNow()
-    const scan = (who, view) => {
-      if (secrets.length === 0) return
-      const sent = readView(view)
-      for (const secret of secrets) {
-        if (mayKnow(secret, who === 'control' ? 'tv' : who)) continue
-        const found = findSecret(secret, sent, texts)
-        if (found) problems.add(`${/^p\d/.test(who) ? 'a phone' : `the ${who}`} was sent ${found} before the reveal`)
-      }
-    }
+    const scan = (who, view) => scanFor(secrets, who, view)
     scan('tv', room.view({ role: 'tv' }, now))
     if (secrets.length > 0) scan('control', buildControlState({ games: state().games, settings: state().settings, packs: state().packs, room }))
     for (const [token, one] of people) {
@@ -126,8 +129,12 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     const before = state()
     const wasSecret = secretsNow()
     given.length = 0
+    given.last = null
     const result = dispatch(command)
     const after = state()
+    // What only the one who pressed gets to hear.
+    const asker = command.tokenHash && after.players.find(({ tokenHash }) => tokenHash === command.tokenHash)
+    if (asker && result.reply && command.type !== 'join') scanFor(secretsNow(), asker.id, result.reply)
     if (after === before) return result
     const starting = before.status !== 'playing'
     if (!starting) {
@@ -145,9 +152,12 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
         for (const points of given) for (const [who, n] of Object.entries(points)) sum[who] = (sum[who] ?? 0) + n
         if (text(sum) !== text(change)) problems.add(`points don't add up: the rules gave ${text(sum)} and the scores changed by ${text(change)}`)
       }
-      if (after.status === 'playing' && after.stageNumber !== before.stageNumber) {
-        const due = bot.points?.(inner()) ?? null
+      // Whenever a round is shown, points change or the game is over, also when that is all in one step.
+      const gone = after.status !== 'playing'
+      if (bot.points && (gone ? module && given.last : true) && (Object.keys(change).length > 0 || after.stageNumber !== before.stageNumber)) {
+        const due = bot.points(gone ? given.last : inner(), before.game?.state ?? before.game)
         if (due && text(due) !== text(change)) problems.add(`points don't add up: this round should give ${text(due)} and gave ${text(change)}`)
+        if (due === null && text(change) !== '{}') problems.add(`points don't add up: nobody should get any now, and the scores changed by ${text(change)}`)
       }
       // Somebody's answer got points while the secrets stayed the same. The clock, or somebody who leaves, may
       // settle an older word.
@@ -166,6 +176,11 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     const { tokenHash, connected } = all[Math.floor(random() * all.length)]
     if (chance(0.5)) return step({ type: connected ? 'disconnect' : 'connect', tokenHash })
     if (chance(0.3) && all.length > 1) return step({ type: 'leave', tokenHash })
+    if (chance(0.2) && all.length > 1) return step({ type: 'operator-remove', targetPlayerId: all[Math.floor(random() * all.length)].id })
+    if (chance(0.4)) {
+      const crown = all.find(({ id: who }) => who === state().hostId)
+      if (crown) return step({ type: module ? 'skip' : 'skip-drawing', tokenHash: crown.tokenHash, stage: state().stageNumber })
+    }
     if (chance(0.5) && all.length < 8) return join('normal'), lookAround()
     return step({ type: 'operator-skip', stage: state().stageNumber })
   }
@@ -184,6 +199,7 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
         if (found) problems.add(`the TV was sent ${found} in a frame before the reveal`)
       }
     }
+    scan(round.scene().json)
     while (outcome === null) {
       if (round.tick % 2 === 0) {
         for (const one of people.values()) {
@@ -227,7 +243,7 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     if (bot.found && !bot.choose) return
     const choice = bot.found
       ? bot.choose({ view: view.panel ?? view, state: inner(), id: one.id, me: one.person, seats: state().players })
-      : anyAction(module?.rules.actions ?? { answer: { from: 'any', fields: { choice: { min: 0, max: 3 } } } }, one.person)
+      : anyAction(module?.rules.actions ?? { answer: { from: 'any', fields: { choice: { min: 0, max: 3 } } } }, one.person, one.id === state().hostId)
     if (!choice) return
     const [action, fields] = choice
     const command = bot.commands?.[action]?.(fields) ?? { type: 'act', action, fields }
@@ -362,6 +378,9 @@ async function main() {
   })
   const game = await loadGame(positionals[0])
   if (!game.bot.found) console.log('There is no bot for this game, so people tap anything. See games/try/README.md.')
+  for (const name of ['secrets', ...(game.module?.manifest.points === false ? [] : ['points'])]) {
+    if (!game.bot[name]) console.log(`Not checked: the bot has no ${name}().`)
+  }
   const counts = values.players ? [Number(values.players)] : Array.from({ length: 9 - game.min }, (_, i) => game.min + i)
   const set = Object.fromEntries(values.set.map(pair => pair.split('=')))
   const all = []
