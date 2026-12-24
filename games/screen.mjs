@@ -22,7 +22,6 @@ import {
   attachServerGuards,
   readJsonBody,
 } from './http.mjs'
-import { SETTING_KEYS, SETTING_VALUES } from './room.mjs'
 
 export const TV_SCREEN_DEFAULT_PORT = 8757
 export const MAX_SCREEN_BODY_BYTES = 512
@@ -31,23 +30,18 @@ export const SIGN_IN_WINDOW_MS = 10_000
 export const COMPARISON_WINDOW_MS = 15_000
 export const SILENCE_LIMIT_MS = 9_000
 export const END_GAME_SIGNAL = 'End game'
-export const START_GAME_SIGNAL = 'Start game'
+export const START_SIGNAL = 'Start'
 
-export function buildScreenSignals(packs = []) {
-  const settingSignals = new Map()
-  const packIds = packs instanceof Map
-    ? [...packs.keys()]
-    : Array.isArray(packs)
-      ? packs.map(p => (typeof p === 'string' ? p : p?.id)).filter(id => typeof id === 'string' && id !== '')
-      : []
-  for (const key of SETTING_KEYS) {
-    const values = key === 'pack' ? packIds : SETTING_VALUES[key]
-    for (const value of values) {
-      settingSignals.set(`Set ${key} ${value}`, { key, value })
+// Everything the TV may sign besides moving about, and what each one does in the room.
+export function buildScreenSignals(games) {
+  const commands = new Map([[END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }]])
+  for (const { id: game, options } of games.values()) {
+    commands.set(`Choose ${game}`, { type: 'choose', game })
+    for (const { key, values } of options) {
+      for (const { value } of values) commands.set(`Set ${game} ${key} ${value}`, { type: 'set-up', game, key, value })
     }
   }
-  const signals = [END_GAME_SIGNAL, START_GAME_SIGNAL, ...settingSignals.keys()]
-  return { signals, settingSignals }
+  return { signals: [START_SIGNAL, ...commands.keys()], commands }
 }
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
@@ -96,7 +90,7 @@ export function createTvScreenController({
   getOrigin,
   allowedPeer = () => true,
   assets = new Map(),
-  packs = [],
+  games = new Map(),
   createRoomForAttempt,
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -106,7 +100,7 @@ export function createTvScreenController({
   onDropSockets = () => {},
   report = () => {},
 } = {}) {
-  const { signals: screenSignals, settingSignals } = buildScreenSignals(packs)
+  const { signals: screenSignals, commands: signalCommands } = buildScreenSignals(games)
   let attempt = null
   let timer = null
   let destroyed = false
@@ -421,17 +415,14 @@ export function createTvScreenController({
     if (reply.state === 'active') {
       if (eventName === 'move' && !attempt.finishing) {
         hub.dispatch({ type: 'remote-key', key: 'move' })
-      } else if (eventName === END_GAME_SIGNAL && !attempt.finishing) {
-        hub.dispatch({ type: 'remote-key', key: 'end-game' })
-      } else if (eventName === START_GAME_SIGNAL && !attempt.finishing) {
+      } else if (eventName === START_SIGNAL && !attempt.finishing) {
         hub.tick()
         const activeRoom = hub.getRoom?.()
         if (activeRoom) {
           hub.dispatch({ type: 'operator-start', stage: activeRoom.getState().stageNumber })
         }
-      } else if (settingSignals.has(eventName) && !attempt.finishing) {
-        const { key, value } = settingSignals.get(eventName)
-        hub.dispatch({ type: 'set-up', key, value })
+      } else if (signalCommands.has(eventName) && !attempt.finishing) {
+        hub.dispatch(signalCommands.get(eventName))
       } else if (eventName === 'pulse' && !attempt.finishing) {
         hub.tick()
       }

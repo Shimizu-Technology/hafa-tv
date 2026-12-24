@@ -29,7 +29,7 @@ const TURN_MS = 1_000
 
 const cleanUp = []
 const t = { after: run => cleanUp.push(run) }
-const flags = [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors']
+const flags = [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors', '--enable-precise-memory-info']
 
 const share = (sorted, part) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * part))]
 function line(what, values) {
@@ -67,6 +67,7 @@ const WATCH_TV = `(() => {
 
 const WATCH_PHONE = `(() => {
   window.touches = []
+  performance.setResourceTimingBufferSize(50000)
   document.addEventListener('pointermove', ev => {
     const side = ev.clientX > innerWidth / 2 ? 1 : -1
     if (touches.length === 0 || touches.at(-1)[1] !== side) touches.push([performance.timeOrigin + ev.timeStamp, side])
@@ -133,10 +134,13 @@ try {
   const { hub } = server
   const { input } = hub
   const seats = hub.getRoom().getState().players.map(player => player.tokenHash)
+  let taken = 0
   hub.input = (token, connection, thumb) => {
     const mine = heard[seats.indexOf(token)]
     if (thumb.x && mine.at(-1)?.[1] !== Math.sign(thumb.x)) mine.push([performance.timeOrigin + performance.now(), Math.sign(thumb.x)])
-    return input(token, connection, thumb)
+    const reply = input(token, connection, thumb)
+    if (reply.ok) taken += 1
+    return reply
   }
   for (const phone of phones) await phone.run(WATCH_PHONE)
 
@@ -152,8 +156,10 @@ try {
     let held = false
     for (let k = 0; !over; k++) {
       const started = Date.now()
-      if (!(await phone.run(`Boolean(document.querySelector('.dots-pad'))`))) held = false
-      else {
+      if (!(await phone.run(`Boolean(document.querySelector('.dots-pad'))`))) {
+        if (held) await phone.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        held = false
+      } else {
         if (started >= turnAt) {
           side = -side
           turnAt = started + TURN_MS * (0.75 + Math.random() / 2)
@@ -173,7 +179,8 @@ try {
     memory.push({ minute: (Date.now() - began) / 60_000, heap: process.memoryUsage().heapUsed / 2 ** 20, rss: process.memoryUsage().rss / 2 ** 20, tv: heap / 2 ** 20 })
   }
 
-  let rounds = 0
+  const rounds = new Set()
+  let nextLook = 0
   const began = Date.now()
   const loads = [loadavg()[0]]
   await press('More games')
@@ -182,8 +189,10 @@ try {
   const thumbs = phones.map(steer)
   while (Date.now() - began < MINUTES * 60_000) {
     if (!(await pads()) && await sees('Play again')) await press('Play again')
-    else if (await pads() && rounds * 33_000 < Date.now() - began) {
-      rounds += 1
+    const state = hub.getRoom().getState()
+    if (state.status === 'playing' && state.game.state.step === 'play') rounds.add(state.stageNumber)
+    if (Date.now() - began >= nextLook) {
+      nextLook += 30_000
       loads.push(loadavg()[0])
       if (globalThis.gc) await remember()
     }
@@ -200,9 +209,9 @@ try {
     all.push(...answers(turns, seen, i))
     half.push(...onTheWay(turns, heard[i]))
   }
-  const answered = await Promise.all(phones.map(phone => phone.run(`performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/input')).slice(-200).map(e => e.duration)`)))
+  const answered = await Promise.all(phones.map(phone => phone.run(`performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/input')).map(e => e.duration)`)))
 
-  console.log(`${PHONES} phones and ${isTv ? 'the signed TV page' : 'the party TV page'}, ${MINUTES} min. Load average ${Math.min(...loads).toFixed(0)} to ${Math.max(...loads).toFixed(0)}, ${cpus().length} cores`)
+  console.log(`${PHONES} phones and ${isTv ? 'the signed TV page' : 'the party TV page'}, ${MINUTES} min, ${rounds.size} rounds, ${taken} inputs taken. Load average ${Math.min(...loads).toFixed(0)} to ${Math.max(...loads).toFixed(0)}, ${cpus().length} cores`)
   line('Thumb to picture', all)
   line('  of which thumb to server', half)
   line('An input and its answer', answered.flat())

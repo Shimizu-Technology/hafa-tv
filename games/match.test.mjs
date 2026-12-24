@@ -301,12 +301,12 @@ test('Picture Match-Up settings: short (5), normal (8), long (12) never repeat o
   assert.equal(realContent.kidsPack.entries.length, 24)
 
   // 1. Long (12 pictures) with real 24-picture pack across multiple seeds: never repeats.
-  for (const [matchLength, expectedCount] of [['short', 5], ['normal', 8], ['long', 12]]) {
+  for (const [length, expectedCount] of [['short', 5], ['normal', 8], ['long', 12]]) {
     const room = createRoom({
       now: 0,
       random: mulberry32(expectedCount * 37),
       packs: realContent.packs,
-      settings: { game: 'match', pack: 'kids', matchLength, drawLength: 'once', time: 'relaxed' },
+      settings: { chosen: 'match', options: { match: { pack: 'kids', length, time: 'relaxed' } } },
     })
     const code = room.getState().code
     room.dispatch({ type: 'join', code, tokenHash: 'tok-1', avatar: 'avatar-01' }, 0)
@@ -362,7 +362,7 @@ test('Picture Match-Up settings: short (5), normal (8), long (12) never repeat o
     now: 0,
     random: mulberry32(99),
     packs: [makeKidsPack(), makeWordsPack()],
-    settings: { game: 'match', pack: 'test-words', matchLength: 'short', drawLength: 'once', time: 'relaxed' },
+    settings: { chosen: 'match', options: { match: { pack: 'test-words', length: 'short', time: 'relaxed' } } },
   })
   const wCode = wordRoom.getState().code
   wordRoom.dispatch({ type: 'join', code: wCode, tokenHash: 'tok-w', avatar: 'avatar-01' }, 0)

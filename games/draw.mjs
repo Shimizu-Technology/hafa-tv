@@ -3,7 +3,8 @@
 // Stages & timing:
 // - Needs at least 2 connected players to start, and at least 2 connected at the start of every turn;
 //   otherwise goes to `results` with "Draw and Guess needs 2 players."
-// - Everyone connected at start draws once (max 8 turns) or twice (max 16 turns) in joining order.
+// - Everyone connected at start draws once (max 8 turns) or twice (max 16 turns) in joining order,
+//   but never more turns than the pack has words, and the same number for everyone where there are enough.
 //   Latecomers are scheduled while total turns remain below the cap.
 // - Answers never repeat within a game.
 // - Stages per turn:
@@ -127,13 +128,15 @@ function makeTurnState(pack, answerKey, drawerId, players, now, random, guessDur
 }
 
 export function startDrawGame(pack, players, now, random, options = {}) {
-  const roundsPerPlayer = options?.drawLength === 'twice' ? 2 : 1
-  const maxTurns = roundsPerPlayer === 2 ? DRAW_TWICE_MAX_TURNS : DRAW_MAX_TURNS
+  const wantsTwo = options?.drawLength === 'twice'
   const guessDurationMs = options?.time === 'relaxed' ? DRAW_GUESS_RELAXED_MS : DRAW_GUESS_MS
   const connectedSorted = players
     .filter(p => p.connected)
     .sort((a, b) => a.joinedOrder - b.joinedOrder)
   const baseOrder = connectedSorted.map(p => p.id)
+  const words = pack.entries.length
+  const roundsPerPlayer = wantsTwo && baseOrder.length * 2 <= words ? 2 : 1
+  const maxTurns = Math.min(roundsPerPlayer === 2 ? DRAW_TWICE_MAX_TURNS : DRAW_MAX_TURNS, words)
   const initialQueue = (roundsPerPlayer === 2 ? [...baseOrder, ...baseOrder] : baseOrder).slice(0, maxTurns)
   const promptPool = shuffle(pack.entries, random).map(e => e.key)
 

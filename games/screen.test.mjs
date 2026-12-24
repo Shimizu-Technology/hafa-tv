@@ -15,6 +15,7 @@ import vm from 'node:vm'
 import { loadContent } from './content.mjs'
 import { GAME_SECURITY_HEADERS, hashToken } from './http.mjs'
 import { encodeQR } from './qr.mjs'
+import { createGames } from './registry.mjs'
 import { ROOM_IDLE_MS, createRoom } from './room.mjs'
 import {
   ATTEMPT_MATCH_TIMEOUT_MS,
@@ -23,7 +24,7 @@ import {
   MAX_SCREEN_BODY_BYTES,
   SIGN_IN_WINDOW_MS,
   SILENCE_LIMIT_MS,
-  START_GAME_SIGNAL,
+  START_SIGNAL,
   buildScreenSignals,
   createScreenServer,
   createTvScreenController,
@@ -94,7 +95,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     getOrigin: () => ORIGIN,
     allowedPeer,
     assets: makeAssets(),
-    packs,
+    games: createGames({ packs: new Map(packs.map(pack => [pack.id, pack])) }),
     createRoomForAttempt: () => {
       const room = createRoom({ now: time, random, packs, avatars: content.avatars })
       const code = room.getState().code
@@ -1866,32 +1867,30 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   }
 })
 
-test('TV signed set-up signals and Start game: allowed signals update settings/start; unlisted signals 404; exact retry never double-starts', async () => {
+test('TV signed Choose, Set and Start: allowed signals update settings/start; unlisted signals 404; exact retry never double-starts', async () => {
   const h = makeHarness()
   const { id, challenge: ch0, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
   let challenge = ch0
 
-  // Verify signal list built from settings table and loaded packs.
-  const { signals } = buildScreenSignals(content.packs)
+  // Verify signal list built from the game list.
+  const { signals } = buildScreenSignals(createGames({ packs: content.packsById }))
   assert.ok(signals.includes(END_GAME_SIGNAL))
-  assert.ok(signals.includes(START_GAME_SIGNAL))
-  assert.ok(signals.includes('Set game match'))
-  assert.ok(signals.includes('Set game draw'))
-  assert.ok(signals.includes('Set pack kids'))
-  assert.ok(signals.includes('Set matchLength short'))
-  assert.ok(signals.includes('Set matchLength normal'))
-  assert.ok(signals.includes('Set matchLength long'))
-  assert.ok(signals.includes('Set drawLength once'))
-  assert.ok(signals.includes('Set drawLength twice'))
-  assert.ok(signals.includes('Set time normal'))
-  assert.ok(signals.includes('Set time relaxed'))
+  assert.ok(signals.includes(START_SIGNAL))
+  for (const signal of [
+    'Choose match', 'Choose draw',
+    'Set match pack kids', 'Set match length short', 'Set match length normal', 'Set match length long',
+    'Set match time normal', 'Set match time relaxed',
+    'Set draw pack kids', 'Set draw length once', 'Set draw length twice', 'Set draw time relaxed',
+  ]) assert.ok(signals.includes(signal), signal)
 
   // Unlisted signals are refused with 404 without rotating challenge or changing settings.
   for (const unlisted of [
-    'Set game chess',
-    'Set pack unknown',
-    'Set __proto__ bad',
-    'Set matchLength huge',
+    'Choose chess',
+    'Set match pack unknown',
+    'Set match __proto__ bad',
+    'Set match length huge',
+    'Set match length twice',
+    'Start game',
     'Skip turn',
     'Remove player',
   ]) {
@@ -1903,7 +1902,7 @@ test('TV signed set-up signals and Start game: allowed signals update settings/s
   }
 
   // Valid signed Set signals update room settings immediately.
-  for (const sig of ['Set matchLength short', 'Set time relaxed', 'Set game match']) {
+  for (const sig of ['Choose draw', 'Set match length short', 'Set match time relaxed', 'Set draw length twice', 'Choose match']) {
     const res = await h.call('/event', {
       method: 'POST',
       body: signer.signPacket(id, challenge, sig),
@@ -1912,22 +1911,27 @@ test('TV signed set-up signals and Start game: allowed signals update settings/s
     assert.equal(res.data.state, 'active')
     challenge = res.data.challenge
   }
-  assert.equal(h.hub.getRoom().getState().settings.matchLength, 'short')
-  assert.equal(h.hub.getRoom().getState().settings.time, 'relaxed')
+  assert.deepEqual(h.hub.getRoom().getState().settings, {
+    chosen: 'match',
+    options: {
+      match: { pack: 'kids', length: 'short', time: 'relaxed' },
+      draw: { pack: 'kids', length: 'twice', time: 'normal' },
+    },
+  })
 
-  // Start game with 0 players: session stays active, room refuses silently and stays in lobby.
+  // Start with 0 players: session stays active, room refuses silently and stays in lobby.
   const startEmpty = await h.call('/event', {
     method: 'POST',
-    body: signer.signPacket(id, challenge, START_GAME_SIGNAL),
+    body: signer.signPacket(id, challenge, START_SIGNAL),
   })
   assert.equal(startEmpty.status, 200)
   assert.equal(h.hub.getRoom().getState().status, 'lobby')
   challenge = startEmpty.data.challenge
 
-  // Join a player and send signed Start game -> starts 5-question relaxed Match-Up.
+  // Join a player and send signed Start -> starts 5-question relaxed Match-Up.
   const code = h.hub.getRoom().getState().code
   assert.equal(h.hub.join(hashToken('p1'), code, 'avatar-01').ok, true)
-  const startPacket = signer.signPacket(id, challenge, START_GAME_SIGNAL)
+  const startPacket = signer.signPacket(id, challenge, START_SIGNAL)
   const startRaw = JSON.stringify(startPacket)
   const startOk = await h.call('/event', { method: 'POST', rawBody: startRaw })
   assert.equal(startOk.status, 200)
@@ -1941,11 +1945,11 @@ test('TV signed set-up signals and Start game: allowed signals update settings/s
   assert.deepEqual(startRetry.data, startOk.data)
   assert.equal(h.hub.getRoom().getState().stageNumber, stageAfterStart)
 
-  // A fresh Start game while already playing is refused by room without changing stage.
+  // A fresh Start while already playing is refused by room without changing stage.
   challenge = startOk.data.challenge
   const startMid = await h.call('/event', {
     method: 'POST',
-    body: signer.signPacket(id, challenge, START_GAME_SIGNAL),
+    body: signer.signPacket(id, challenge, START_SIGNAL),
   })
   assert.equal(startMid.status, 200)
   assert.equal(h.hub.getRoom().getState().stageNumber, stageAfterStart)

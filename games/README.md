@@ -23,8 +23,27 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 3. Optional control socket: set `HAFA_GAMES_CONTROL=<absolute-path-to-folder>` (TV mode only; refused in party mode). The folder must be owned by this service account, mode `0750`, have no ACL entries, and not be a symlink. The server removes only its own stale `control.sock` and creates the socket with mode `0660` before accepting connections.
 4. Both ports (`8756` for guests, `8757` for the TV screen) bind the named interface's LAN IPv4 address. Port `8757` answers only while a daemon attempt is open and only to the TV address named in `open`; the room is created at `matched`.
 5. The game server reconnects to `HAFA_GAMES_SOCKET` every 2 s if the TV service is starting or restarting.
-6. Game settings (`game`, `pack`, `matchLength`, `drawLength`, `time`) live in server memory across rooms and reset to defaults on restart.
+6. The chosen game and the last options of every game live in server memory across rooms and reset to defaults on restart. Each game has its own options, its pack included.
+
+### The control socket, version 2
+
+`GET /state` and every write give the same answer: `{ v: 2, room, chosen, options, games }`. `room` is `null` or `{ id, status, game, stage, needed, canSkip, turnPlayerId, players }`, `options` are the chosen game's rows (`{ key, label, value, values: [{ value, label }] }`), and `games` lists every game with `ok` and `why` (`players`, `photos` or `words`).
+
+| Write | Exactly these fields |
+|---|---|
+| `POST /choose` | `game` |
+| `POST /set` | `game`, `key`, `value` |
+| `POST /start` | `game`, `room`, `stage` |
+| `POST /skip` | `room`, `stage` |
+| `POST /remove` | `room`, `playerId` |
+| `POST /end` | `room` |
+
+`room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
+
+## Games
+
+Picture Match-Up and Draw and Guess are in this folder. Every other game is a folder in `games/modules/`: [how to write one](modules/README.md).
 
 ## Tests
 
-Run the suite with `node --test choice.test.mjs lan-tls.test.mjs games/*.test.mjs` (uses ephemeral port 0 and temporary certificates/sockets).
+Run the suite with `node --test choice.test.mjs lan-tls.test.mjs games/*.test.mjs games/samples/*/*.test.mjs` (uses ephemeral port 0 and temporary certificates/sockets).
