@@ -153,7 +153,13 @@ export async function loadModules(folders = [MODULES_DIR]) {
   const modules = []
   const rejected = []
   for (const folder of folders) {
-    for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    let entries = []
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch (error) {
+      rejected.push({ id: 'every-game', code: 'no-folder', reason: `the games folder can't be read (${error.code})` })
+    }
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       if (entry.isFile()) continue // README.md
       const id = ID_RE.test(entry.name) ? entry.name : 'unnamed'
       try {

@@ -8,7 +8,7 @@
 //   await page.shot(path)                             a picture
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +23,7 @@ function findChrome() {
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync) ?? null
 }
 
+const STOPS = ['SIGTERM', 'SIGINT']
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 export async function openBrowser(t) {
@@ -34,6 +35,14 @@ export async function openBrowser(t) {
   { stdio: ['ignore', 'ignore', 'pipe'] })
   const gone = new Promise(resolve => child.once('exit', resolve))
   let quit = () => child.kill('SIGKILL')
+  // A test file that is stopped doesn't get to its `after`, and Chrome would run on without it.
+  const stopped = () => {
+    child.kill('SIGKILL')
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch {}
+  }
+  const stop = () => process.exit(1)
+  process.once('exit', stopped)
+  for (const signal of STOPS) process.once(signal, stop)
   // Killed, Chrome leaves helpers that go on writing in the profile for a moment. So it is asked to quit.
   // This must never throw: node skips every later `after` then, and a server left open keeps the test
   // file running for ever.
@@ -42,6 +51,8 @@ export async function openBrowser(t) {
     const late = setTimeout(() => child.kill('SIGKILL'), 5_000)
     await gone
     clearTimeout(late)
+    process.off('exit', stopped)
+    for (const signal of STOPS) process.off(signal, stop)
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
       .catch(error => t.diagnostic(`left behind: ${error.message}`))
   })
@@ -106,5 +117,5 @@ export async function openBrowser(t) {
     }
     return { run, until, block, shot }
   }
-  return { page }
+  return { page, pid: child.pid, profile }
 }

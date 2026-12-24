@@ -193,6 +193,7 @@ function closeState(state, reason, events) {
     hostId: null,
     game: null,
     lastResult: null,
+    used: {},
   }
 }
 
@@ -339,7 +340,7 @@ function advanceTime(state, targetNow, random, events) {
     if (++guard > 1000) {
       throw new Error('Room timer loop exceeded safety guard')
     }
-    cur = advanceSingleDeadline(cur, due, random, events)
+    cur = advanceSingleDeadline(cur, Math.max(due, cur.lastNow), random, events)
   }
   if (cur.status !== 'closed' && targetNow > cur.lastNow) {
     cur = { ...cur, lastNow: targetNow }
@@ -469,6 +470,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     hostId: null,
     game: null,
     lastResult: null,
+    used: {}, // What each game has used up, by game id (module-game.mjs). In no view and no answer.
   }
 }
 
@@ -690,7 +692,7 @@ export function stepRoom(state, command, now, random) {
           rejoined: true,
           connectionId,
         },
-        state: nextState,
+        state: (existing.away && playing(nextState)?.seat(nextState, existing, 'back', now, random, events)) || nextState,
         events,
       }
     }
