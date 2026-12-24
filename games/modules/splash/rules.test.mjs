@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
-import { MAX_FRAME_BYTES } from '../../live/world.mjs'
+import { MAX_FRAME_BYTES, MAX_FRAME_GAP_STEPS, MAX_SCENE_BYTES } from '../../live/world.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import {
-  CELL, CELLS, COLUMNS, EVENTS, KINDS, PLAY_STEPS, ROWS, RUSH_STEPS, WAIT_STEPS, frame, over, step, think, world,
+  CELL, CELLS, COLUMNS, EVENTS, KINDS, PLAY_STEPS, ROWS, RUSH_STEPS, WAIT_STEPS, frame, over, scene, step, think, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.SPLASH_GAMES ?? 40) // for each number of players
@@ -341,7 +341,7 @@ test('the last line says why: from behind, just as much, by a little, or plainly
 })
 
 test('everybody is gone: the ending so far, once a round has been counted', async () => {
-  const early = async (rounds, players = 1) => {
+  const early = async (rounds, players = 1, skipped = 0) => {
     const t = await table({ players })
     t.waitForDeadline()
     for (let i = 0; i < rounds; i++) {
@@ -349,6 +349,7 @@ test('everybody is gone: the ending so far, once a round has been counted', asyn
       t.waitForDeadline()
       t.waitForDeadline()
     }
+    for (let i = 0; i < skipped; i++) assert.ok(t.skip().ok)
     t.players().forEach(t.lock)
     for (let i = 0; i < 10 && t.room.getState().status === 'playing'; i++) t.wait(10_000)
     assert.equal(t.room.getState().lastResult.endReason, 'too-few-players')
@@ -357,6 +358,11 @@ test('everybody is gone: the ending so far, once a round has been counted', asyn
   assert.equal(await early(0), null)
   assert.match((await early(1)).text, /^Best round: [1-9]\d*% of the floor$/)
   assert.ok((await early(2, 3)).ids.length > 0)
+  // A skipped round wasn't played.
+  assert.equal(await early(0, 1, 2), null)
+  assert.equal(await early(0, 3, 2), null)
+  assert.deepEqual(await early(1, 1, 1), await early(1))
+  assert.deepEqual(await early(1, 3, 1), await early(1, 3))
 })
 
 test('a little player paints a wider line, and the TV is not told who that is', async () => {
@@ -399,15 +405,18 @@ test('equal crabs are equal: nobody wins too often, and no start is better', () 
   }
 })
 
-test('with eight crabs four steps of news always fit in a frame, and there are only two', () => {
+test('with eight crabs four steps of news fit in a frame, and the whole floor with a second of news in a scene', () => {
   const round = open(Array.from({ length: 8 }, (_, i) => ({ id: `p${i}` })))
   let most = 0
+  let whole = 0
   while (over(round.world) === null) {
     const inputs = Object.fromEntries(round.world.crabs.map((crab, i) => [crab.id, think(round.world, i, round.random, 1)]))
     step(round.world, inputs, round.random)
     most = Math.max(most, JSON.stringify(frame(round.world, round.world.step - 4)).length)
+    whole = Math.max(whole, JSON.stringify([scene(round.world), frame(round.world, round.world.step - MAX_FRAME_GAP_STEPS)]).length)
   }
   assert.ok(most <= MAX_FRAME_BYTES, `${most} bytes for four steps`)
+  assert.ok(whole <= MAX_SCENE_BYTES / 4, `${whole} bytes for everything`)
   assert.equal(ROWS * COLUMNS, CELLS)
 })
 
