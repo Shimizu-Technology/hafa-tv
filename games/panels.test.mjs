@@ -269,6 +269,35 @@ test("a note in the results comes with the player's points, on the phone and on 
   }
 })
 
+test('a game without points shows notes instead of points and places, on the phone and on the TV', { timeout: 90_000 }, async t => {
+  const root = copySample(t, {
+    'game.json': source => source.replace('{', '{ "points": false,'),
+    'rules.mjs': source => source.replace('? { moment:', "? { standings: state.players.map(id => ({ id, note: `Title of ${id}` })), moment:")
+      .replace(' points, window: true }', ' window: true }'),
+  })
+  const table = await openRoom(t, [root])
+  if (!table) return
+  const { server, phone, tv, bots, press, room, act } = table
+  await press('Secret Clue')
+  await phone.until(`document.querySelector('.secret-form input')`)
+  const count = selector => `document.querySelectorAll('${selector}').length`
+  assert.equal(await phone.run(`document.querySelector('.play-me-score').textContent`), '')
+  while (room().status === 'playing') {
+    if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
+    server.advanceTime(3_000)
+  }
+  await tv.until(`document.querySelector('.standing-note')`)
+  await phone.until(`document.querySelector('.mini-standing-note')`)
+  const notes = ['Title of p1', 'Title of p2', 'Title of p3']
+  const all = selector => `[...document.querySelectorAll('${selector}')].map(node => node.textContent)`
+  assert.deepEqual(await tv.run(all('.standing-note')), notes)
+  assert.deepEqual(await phone.run(all('.mini-standing-note')), notes)
+  assert.deepEqual(await phone.run(all('.hero-score')), ['Title of p1'])
+  assert.equal(await tv.run(count('.standing-score, .standing-place, .strip-score')), 0)
+  assert.equal(await phone.run(count('.mini-standing-score, .hero-place, .player-bar-sub')), 0)
+  for (const page of [tv, phone]) assert.doesNotMatch(await page.run('document.body.innerText'), /#\d|\bpts\b/)
+})
+
 test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {
   const oops = marker => source => source.replace(marker, `${marker} if (view.step === 'vote') throw new Error('oops');`)
   const root = copySample(t, {
