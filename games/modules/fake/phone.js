@@ -12,6 +12,15 @@ function button(text, className, onPress) {
   return btn
 }
 
+// `update` draws what changes on this screen, and the function that comes back does it again after a tap.
+// An answer can take so long that the next screen is there: then there is nothing left to draw.
+function screen(view, update) {
+  let latest = view
+  refresh = next => { latest = next; update(next) }
+  const mine = refresh
+  return () => { if (refresh === mine) update(latest) }
+}
+
 const add = (to, ...parts) => { to.append(...parts.filter(Boolean)); return to }
 const find = (view, id) => view.players.find(player => player.id === id)
 const times = (view, n) => (view.double ? 2 * n : n)
@@ -111,13 +120,12 @@ function drawWrite(view) {
   let sending = false
   const change = button('Change it', 'btn btn-secondary', () => {
     changing = true
-    refresh(latest)
+    again()
     input.focus()
     input.select()
   })
   add(sent, ctx.el('p', 'fake-label', 'Your fake answer'), slip, change)
 
-  let latest = view
   function count() {
     const n = [...typed(input)].length
     left.textContent = n > 15 ? String(30 - n) : ''
@@ -139,9 +147,11 @@ function drawWrite(view) {
     if (answer.ok && !answer.reply.close) {
       changing = false
       input.blur()
-      return refresh(latest)
+      return again()
     }
     if (answer.ok) {
+      if (typed(input) === text) input.value = ''
+      count()
       say(line, 'Too close to the real one! Try another.', true)
       form.classList.remove('is-shaking')
       void form.offsetWidth
@@ -157,8 +167,7 @@ function drawWrite(view) {
     question(view), goal, form, sent, line, waiting.row)
   count()
 
-  refresh = next => {
-    latest = next
+  const again = screen(view, next => {
     const isDone = next.mine !== null && !changing
     form.hidden = isDone
     sent.hidden = !isDone
@@ -171,7 +180,7 @@ function drawWrite(view) {
     waiting.update(next, isDone)
     clearTimeout(timer)
     timer = setTimeout(() => { if (!form.hidden && typed(input) !== '') submit() }, Math.max(0, endsAt - Date.now() - LAST_CHANCE_MS))
-  }
+  })
 }
 
 // A little player taps one of three.
@@ -196,11 +205,11 @@ function drawPick(view) {
   add(root, view.double && ctx.el('p', 'fake-double', 'Last question: double points!'),
     question(view), goal,
     add(ctx.el('div', 'fake-cards'), ...slips), line, waiting.row)
-  refresh = next => {
+  screen(view, next => {
     if (next.mine !== null) mark(next.ready.indexOf(next.mine))
     lastSeconds(goal, next.mine === null ? 'Tap one to fool the others!' : 'Good choice!')
     waiting.update(next, next.mine !== null)
-  }
+  })
 }
 
 // ---- Choose
@@ -212,37 +221,37 @@ function drawChoose(view) {
   const waiting = waitingRow()
   let hiding = false
   let tapped = null
-  let latest = view
+  let cards = view.cards
 
   const slips = view.cards.map((_, n) => {
     const text = ctx.el('span', 'fake-text')
     const tag = ctx.el('span', 'fake-tag')
     const slip = button('', 'fake-card', async () => {
-      const { text: words, hidden } = latest.cards[n]
+      const { text: words, hidden } = cards[n]
       if (hidden) return
       ctx.buzz()
       if (hiding) {
         if (!await ctx.ask(`Take “${words}” away?`, 'Take it away', 'It goes off every screen. Votes for it can be cast again.')) return
         hiding = false
         await hide({ card: n })
-        return refresh(latest)
+        return again()
       }
       tapped = n
-      refresh(latest)
+      again()
       const answer = await choose({ card: n })
       if (tapped === n) tapped = null
       if (!answer.ok && answer.code !== 'stale-stage') say(line, 'That didn’t work. Try again.', true)
-      refresh(latest)
+      again()
     })
     return { slip: add(slip, text, tag), text, tag }
   })
   const title = ctx.el('p', 'fake-label')
-  const bin = button('', 'chip-btn fake-bin', () => { hiding = !hiding; refresh(latest) })
+  const bin = button('', 'chip-btn fake-bin', () => { hiding = !hiding; again() })
 
   add(root, question(view), title, add(ctx.el('div', 'fake-cards'), ...slips.map(({ slip }) => slip)), line, waiting.row, bin)
 
-  refresh = next => {
-    latest = next
+  const again = screen(view, next => {
+    cards = next.cards
     const choice = tapped ?? next.choice
     lastSeconds(title, hiding ? 'Tap the one to take away' : 'Which one is real?')
     root.classList.toggle('is-hiding', hiding)
@@ -260,7 +269,7 @@ function drawChoose(view) {
     bin.hidden = !next.you.isHost
     bin.textContent = hiding ? 'Never mind' : 'Take one away'
     waiting.update(next, next.choice !== null)
-  }
+  })
 }
 
 // ---- Show

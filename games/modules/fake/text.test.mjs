@@ -22,7 +22,7 @@ test('nearly right is too close, and merely similar is not', () => {
   const close = (text, ...answers) => tooClose(text, answers)
   for (const [text, answer] of [
     ['flamboyence', 'Flamboyance'], ['flamboiance', 'Flamboyance'], ['Unicron', 'Unicorn'], ['gineau pig', 'Guinea pig'],
-    ['a fluffy guinea pig', 'Guinea pig'], ['PIG, GUINEA', 'Guinea pig'], ['the walpaper', 'Wallpaper'],
+    ['a fluffy guinea pig', 'Guinea pig'], ['PIG, GUINEA', 'Guinea pig'], ['guinea pigspam', 'Guinea pig'], ['the walpaper', 'Wallpaper'],
   ]) assert.equal(close(text, answer), true, text)
   for (const [text, answer] of [
     ['pig', 'Guinea pig'], ['sky', 'Fly'], ['robot', 'Robber'], ['chicken feet', 'Chicken'], ['1945', '1944'], ['titanic', 'Tittle'], ['spam', 'Unicorn'],

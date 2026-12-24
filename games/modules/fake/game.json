@@ -25,9 +25,9 @@
       ]
     }
   ],
-  "needs": ["words"],
+  "needs": [],
   "kind": "turns",
   "phone": ["phone.js", "phone.css"],
   "tv": ["screen.js", "screen.css"],
-  "server": ["text.mjs", "data/questions.json", "data/silly.json"]
+  "server": ["text.mjs", "data/fake.json", "data/silly.json"]
 }

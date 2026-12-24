@@ -366,7 +366,7 @@ test('relaxed gives more time, and a game has as many questions as it says', asy
   assert.deepEqual([t.tv().pill, t.tv().durationMs], ['Question 1 of 8', 80_000])
   writeAll(t)
   assert.equal(t.tv().durationMs, 40_000)
-  assert.equal(new Set(t.game().questions.map(({ text }) => text)).size, 8)
+  assert.equal(new Set(t.game().questions.map(one => one.question)).size, 8)
 })
 
 test('the ending says why, whoever wins', async () => {
@@ -386,8 +386,9 @@ const SEATS = [1, 2, 3, 4, 5].map(n => ({ id: `p${n}`, connected: true, away: fa
 // Made-up words, so a leaked one is found wherever it turns up.
 const NAMES = ['zubel', 'quorp', 'mivax', 'dorfin', 'blenk', 'tryggo']
 const data = {
-  questions: { questions: NAMES.map(name => ({
-    text: `The ${name} is really a ___.`,
+  fake: { questions: NAMES.map(name => ({
+    about: 'world',
+    question: `The ${name} is really a ___.`,
     answer: `${name}ito`,
     accept: [`old ${name}`],
     decoys: ['alta', 'bero', 'cymi', 'dask'].map(end => `${name}${end}`),
@@ -414,7 +415,7 @@ test("while people write, no screen has anybody's words, an idea or the real ans
       state = t.act(state, n, action).state
     }
     const { answer, accept, decoys } = state.questions[0]
-    const secret = [answer, ...accept, ...decoys, 'silly', 'Purple', 'Loud', ...state.questions.slice(1).map(({ text }) => text)]
+    const secret = [answer, ...accept, ...decoys, 'silly', 'Purple', 'Loud', ...state.questions.slice(1).map(one => one.question)]
     const check = (view, own) => {
       const bytes = JSON.stringify(view).toUpperCase()
       for (const text of secret) if (text !== own) assert.equal(bytes.includes(text.toUpperCase()), false, text)

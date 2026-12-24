@@ -40,7 +40,7 @@ export const actions = {
 
 export function start({ seats, options, data, now, random }) {
   const total = QUESTIONS[options.questions] ?? QUESTIONS.five
-  const questions = shuffle(data.questions.questions, random).slice(0, total)
+  const questions = mixed(data.fake.questions, total, random)
   return write({
     questions,
     silly: shuffle(data.silly.answers, random),
@@ -49,6 +49,15 @@ export function start({ seats, options, data, now, random }) {
     q: -1,
     tally: {},
   }, seats, now, random)
+}
+
+// About a third of them from the Pacific, wherever they fall.
+function mixed(all, total, random) {
+  const shuffled = shuffle(all, random)
+  const near = shuffled.filter(({ about }) => about === 'pacific').slice(0, Math.round(total * 0.36))
+  const far = shuffled.filter(one => one.about !== 'pacific').slice(0, total - near.length)
+  const rest = shuffled.filter(one => !near.includes(one) && !far.includes(one))
+  return shuffle([...near, ...far, ...rest].slice(0, total), random)
 }
 
 function write(before, seats, now, random) {
@@ -254,7 +263,7 @@ function common(state) {
     phase: state.phase,
     pill: `Question ${state.q + 1} of ${state.questions.length}`,
     double: isLast(state),
-    question: question(state).text,
+    question: question(state).question,
   }
 }
 

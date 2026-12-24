@@ -77,6 +77,6 @@ export function tooClose(text, answers) {
     if (allowed > 0 && Math.abs(mine.length - real.length) <= allowed && distance(mine, real) <= allowed) return true
     // "A big robber crab" gives "robber crab" away. One word alone isn't enough: "chicken" isn't "chicken feet".
     const needed = parts(answer)
-    return needed.length > 1 && needed.every(word => typed.some(other => sameWord(word, other)))
+    return needed.length > 1 && (mine.includes(real) || needed.every(word => typed.some(other => sameWord(word, other))))
   })
 }
