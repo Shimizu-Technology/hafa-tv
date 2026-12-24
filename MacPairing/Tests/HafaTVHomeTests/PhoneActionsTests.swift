@@ -2724,7 +2724,9 @@ struct PhoneActionsTests {
         guard case .ticket(let t) = await phone.handle(.ask(what: .youtube)) else {
             Issue.record("expected ticket"); beforeTakeHold.release(); await h.stop(); return
         }
-        #expect(await phone.takeUnlessDeciding(.pageRecovery) == nil, "the question is open")
+        guard await phone.takeUnlessDeciding(.pageRecovery) == nil else {
+            Issue.record("the question is open"); beforeTakeHold.release(); await h.stop(); return
+        }
         let goTask = Task { await phone.handle(.go(ticket: t.id)) }
         await beforeTakeHold.waitEntered()
         #expect(await phone.takeUnlessDeciding(.pageRecovery) == nil, "the answer is on its way")
