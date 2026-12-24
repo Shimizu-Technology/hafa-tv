@@ -120,6 +120,12 @@
   color: #ffffff;
 }
 
+.game-photo .photo-points-pill.is-locked {
+  background: rgba(159, 243, 220, 0.16);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* Fixed-height status band so locking in never shifts the buttons below. */
 .game-photo .photo-status {
   margin: 0;
@@ -132,6 +138,11 @@
   flex: 0 0 auto;
 }
 
+.game-photo .photo-status.is-last {
+  color: var(--gold);
+  font-weight: 800;
+}
+
 .game-photo .photo-choices {
   display: flex;
   flex-direction: column;
@@ -142,6 +153,8 @@
 
 .game-photo .photo-choices.is-two {
   gap: 16px;
+  flex: 0 1 auto;
+  margin-top: 12px;
 }
 
 .game-photo .photo-choice {
@@ -193,13 +206,23 @@
   font-size: 23px;
 }
 
+/* Fixed-width check slot so locking in never wraps button text or shifts layout. */
 .game-photo .photo-choice-tag {
-  flex: 0 0 auto;
-  font-size: 13px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
   font-weight: 900;
-  color: #826400;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: #1a2332;
+  background: transparent;
+}
+
+.game-photo .photo-choice.is-picked .photo-choice-tag {
+  background: var(--gold);
 }
 
 /* Distinct colorblind-safe shape badges (circle, diamond, triangle, square) */
@@ -406,6 +429,73 @@
 
 .game-photo .photo-summary-row.is-mine-wrong .photo-summary-mark {
   color: #ff9bb3;
+}
+
+@media (orientation: landscape) and (max-height: 480px), (min-width: 540px) {
+  .game-photo .photo-hud {
+    min-height: 34px;
+    padding: 4px 10px;
+  }
+  .game-photo .photo-status {
+    min-height: 20px;
+    line-height: 20px;
+    font-size: 14px;
+  }
+  .game-photo .photo-choices {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    align-content: center;
+  }
+  .game-photo .photo-choice {
+    min-height: 54px;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .game-photo .photo-choice-text {
+    font-size: 16px;
+  }
+  .game-photo .photo-reveal {
+    gap: 8px;
+  }
+  .game-photo .photo-banner {
+    padding: 8px 12px;
+  }
+  .game-photo .photo-answer-card {
+    padding: 10px 12px;
+  }
+  .game-photo .photo-answer-name {
+    font-size: 20px;
+  }
+  .game-photo .photo-summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .game-photo .photo-summary-row {
+    padding: 6px 10px;
+  }
+}
+
+@media (max-height: 600px) and (orientation: portrait) {
+  .game-photo .photo-reveal {
+    gap: 8px;
+  }
+  .game-photo .photo-banner {
+    padding: 10px 12px;
+  }
+  .game-photo .photo-answer-card {
+    padding: 10px 12px;
+  }
+  .game-photo .photo-answer-name {
+    font-size: 22px;
+  }
+  .game-photo .photo-summary {
+    gap: 6px;
+  }
+  .game-photo .photo-summary-row {
+    padding: 7px 10px;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {

@@ -152,10 +152,26 @@ function playableRoundsLeft(pool, usedIds, lowKindUsed) {
   return total
 }
 
-function drawNextPhoto(pool, usedIds, lowKindUsed, random) {
+function drawNextPhoto(pool, usedIds, lowKindUsed, eveningUsed, random) {
   const stats = kindStats(pool, usedIds)
   const usedLow = new Set(lowKindUsed)
+  const eveningSet = new Set(eveningUsed)
+  const eveningOrder = new Map(eveningUsed.map((id, i) => [id, i]))
 
+  // First try kinds where >= 4 names have photos not yet shown this evening: both the answer and
+  // all 3 wrong choices come from that fresh group so Game 2 avoids repeats while staying un-gameable.
+  const freshStats = {}
+  for (const kind of KINDS) {
+    const freshByName = new Map()
+    for (const [key, bucket] of stats[kind].unusedByName.entries()) {
+      const fresh = bucket.filter(photo => !eveningSet.has(photo.id))
+      if (fresh.length > 0) freshByName.set(key, fresh)
+    }
+    freshStats[kind] = freshByName
+  }
+
+  const tier0Fresh = KINDS.filter(kind =>
+    stats[kind].allNames.size >= MIN_KIND_ANSWERS && freshStats[kind].size >= MIN_KIND_ANSWERS)
   const tier1 = KINDS.filter(kind =>
     stats[kind].allNames.size >= MIN_KIND_ANSWERS && stats[kind].unusedByName.size >= MIN_KIND_ANSWERS)
   const tier2 = KINDS.filter(kind =>
@@ -163,24 +179,35 @@ function drawNextPhoto(pool, usedIds, lowKindUsed, random) {
     stats[kind].unusedByName.size === 3 &&
     !usedLow.has(kind))
 
-  const eligibleKinds = tier1.length > 0 ? tier1 : tier2
+  const useFreshOnly = tier0Fresh.length > 0
+  const eligibleKinds = useFreshOnly ? tier0Fresh : (tier1.length > 0 ? tier1 : tier2)
   if (eligibleKinds.length === 0) return null
 
   const kind = shuffle(eligibleKinds, random)[0]
-  const usedLowRound = tier1.length === 0
-  const { allNames, unusedByName } = stats[kind]
-  const activeKeys = [...unusedByName.keys()]
+  const usedLowRound = !useFreshOnly && tier1.length === 0
+  const { allNames } = stats[kind]
+  const activeMap = useFreshOnly ? freshStats[kind] : stats[kind].unusedByName
+  const activeKeys = [...activeMap.keys()]
 
   // Pick the answer evenly among names that still have unused photos, ignoring earlier answers
   // and ignoring how many photos each name has.
   const answerKey = shuffle(activeKeys, random)[0]
-  const answerPhotos = unusedByName.get(answerKey)
-  const chosen = shuffle(answerPhotos, random)[0]
+  const answerPhotos = activeMap.get(answerKey)
+  // Within the chosen name, prefer photos not seen this evening, then oldest-seen first.
+  const freshInName = answerPhotos.filter(photo => !eveningSet.has(photo.id))
+  let chosen
+  if (freshInName.length > 0) {
+    chosen = shuffle(freshInName, random)[0]
+  } else {
+    const oldestRank = Math.min(...answerPhotos.map(photo => eveningOrder.get(photo.id) ?? -1))
+    const oldest = answerPhotos.filter(photo => (eveningOrder.get(photo.id) ?? -1) === oldestRank)
+    chosen = shuffle(oldest, random)[0]
+  }
 
   // Pick wrong names from the active group first, falling back to other names of the same kind
   // only when fewer than 3 other active names remain (the 1 grace round at 3 active names).
   const activeWrongKeys = shuffle(activeKeys.filter(key => key !== answerKey), random)
-  const inactiveWrongKeys = shuffle([...allNames.keys()].filter(key => key !== answerKey && !unusedByName.has(key)), random)
+  const inactiveWrongKeys = shuffle([...allNames.keys()].filter(key => key !== answerKey && !activeMap.has(key)), random)
   const wrongKeys = [...activeWrongKeys, ...inactiveWrongKeys].slice(0, 3)
 
   const decoyNames = wrongKeys.map(key => allNames.get(key))
@@ -217,7 +244,7 @@ function finishGame(state, endedEarly = null) {
 }
 
 function startRound(state, seats, now, random, { roundNumber = state.round + 1, replaced = false } = {}) {
-  const drawn = drawNextPhoto(state.pool, state.usedIds, state.lowKindUsed, random)
+  const drawn = drawNextPhoto(state.pool, state.usedIds, state.lowKindUsed, state.eveningUsed, random)
   if (!drawn) return finishGame(state, state.doneRounds === 0 ? 'no-photos' : 'out-of-photos')
 
   const nextUsedIds = [...state.usedIds, drawn.photo.id]
@@ -225,6 +252,7 @@ function startRound(state, seats, now, random, { roundNumber = state.round + 1, 
   const total = Math.min(state.targetRounds, state.doneRounds + 1 + remainingAfter)
   const who = participantsForRound(seats)
   const little = littleOnes(seats).filter(id => who.includes(id))
+  const rememberId = drawn.photo.id.length <= 40 ? [drawn.photo.id] : []
 
   return {
     state: {
@@ -252,6 +280,7 @@ function startRound(state, seats, now, random, { roundNumber = state.round + 1, 
       },
     },
     window: true,
+    ...(rememberId.length > 0 ? { used: rememberId } : {}),
   }
 }
 
@@ -363,9 +392,10 @@ function reconcilePhotos(state, rawPhotos, seats, now, random) {
   return startRound(updated, seats, now, random)
 }
 
-export function start({ seats: _seats, options = {}, photos: livePhotos, now, random: _random }) {
+export function start({ seats: _seats, options = {}, photos: livePhotos, used = [], now, random: _random }) {
   const check = checkPhotos(livePhotos, now)
   const targetRounds = PHOTO_COUNTS[options.photos] ?? DEFAULT_PHOTOS
+  const eveningUsed = Array.isArray(used) ? used.filter(id => typeof id === 'string') : []
   if (!check.ok) {
     return {
       state: {
@@ -377,6 +407,7 @@ export function start({ seats: _seats, options = {}, photos: livePhotos, now, ra
         pool: [],
         usedIds: [],
         lowKindUsed: [],
+        eveningUsed,
         stats: {},
         endedEarly: check.reason,
         dueAt: null,
@@ -398,6 +429,7 @@ export function start({ seats: _seats, options = {}, photos: livePhotos, now, ra
       pool,
       usedIds: [],
       lowKindUsed: [],
+      eveningUsed,
       stats: {},
       endedEarly: null,
       dueAt: now + INTRO_MS,
@@ -644,9 +676,21 @@ export function phone(state, { seats, player }) {
   }
 }
 
-export function finished(state) {
-  if (state.phase !== 'over') return null
-  const entries = Object.entries(state.stats)
+export function finished(state, { seats = null, early = false } = {}) {
+  if (!early && state.phase !== 'over') return null
+  const presentIds = Array.isArray(seats) ? new Set(seats.map(seat => seat.id)) : null
+  const entries = Object.entries(state.stats).filter(([id]) => !presentIds || presentIds.has(id))
+  if (early) {
+    if (entries.length === 0) return null
+    const bestEarly = Math.max(...entries.map(([, stat]) => stat.points))
+    if (bestEarly === 0) return null
+    const topEarly = entries.filter(([, stat]) => stat.points === bestEarly)
+    return {
+      moment: {
+        text: topEarly.length > 1 ? 'Neck and neck so far!' : 'Sharpest eyes so far!',
+      },
+    }
+  }
   if ((state.endedEarly === 'no-photos' || state.endedEarly === 'too-few-answers') && entries.length === 0) {
     return { moment: { text: 'Not enough photos to play yet' } }
   }

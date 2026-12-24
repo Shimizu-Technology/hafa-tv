@@ -124,7 +124,20 @@
   border-color: #9ff3dc;
 }
 
-/* Generous 4:3 frame with object-fit: contain so portrait and landscape photos are never cropped. */
+.game-photo .photo-tv-polaroid.is-compact {
+  margin-right: 2vw;
+}
+
+.game-photo .photo-tv-polaroid.is-compact .photo-tv-frame {
+  width: 42vw;
+  height: 50vh;
+}
+
+.game-photo .photo-tv-polaroid.is-compact .photo-tv-answer {
+  max-width: 42vw;
+}
+
+/* Generous 16:10 frame with object-fit: contain so portrait and landscape photos are never cropped. */
 .game-photo .photo-tv-frame {
   width: 46vw;
   height: 52vh;
@@ -136,7 +149,13 @@
   justify-content: center;
 }
 
-.game-photo .photo-tv-canvas,
+.game-photo .photo-tv-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .game-photo .photo-tv-img {
   display: block;
   max-width: 100%;
@@ -175,7 +194,11 @@
 }
 
 .game-photo .photo-tv-side.is-reveal {
-  width: 28vw;
+  width: 30vw;
+}
+
+.game-photo .photo-tv-side.is-reveal.is-compact {
+  width: 38vw;
 }
 
 .game-photo .photo-tv-now-box {
@@ -238,6 +261,12 @@
   transform: scale(1.04);
 }
 
+.game-photo .photo-tv-rung.is-now.is-last {
+  background: #ef4b4c;
+  border-color: #ff9bb3;
+  color: #ffffff;
+}
+
 .game-photo .photo-tv-rung.is-past {
   opacity: 0.42;
 }
@@ -262,8 +291,13 @@
 .game-photo .photo-tv-winners {
   display: flex;
   flex-direction: column;
-  max-height: 46vh;
-  overflow: hidden;
+}
+
+.game-photo .photo-tv-winners.is-compact {
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-left: -0.4vw;
+  margin-right: -0.4vw;
 }
 
 .game-photo .photo-tv-nobody {
@@ -287,6 +321,12 @@
   border: 0.16vw solid rgba(255, 255, 255, 0.18);
 }
 
+.game-photo .photo-tv-winner.is-compact {
+  width: 46%;
+  margin: 0 0.4vw 0.9vh 0.4vw;
+  padding: 0.85vh 0.75vw;
+}
+
 .game-photo .photo-tv-winner.is-fastest {
   background: rgba(67, 198, 103, 0.22);
   border-color: #43c667;
@@ -298,6 +338,12 @@
   margin-right: 0.9vw;
   flex: 0 0 auto;
   display: block;
+}
+
+.game-photo .photo-tv-winner.is-compact .photo-tv-winner-avatar {
+  width: 2.4vw;
+  height: 2.4vw;
+  margin-right: 0.5vw;
 }
 
 .game-photo .photo-tv-winner-meta {
@@ -313,6 +359,10 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.game-photo .photo-tv-winner.is-compact .photo-tv-winner-name {
+  font-size: 1.25vw;
 }
 
 .game-photo .photo-tv-winner-when {
@@ -331,6 +381,12 @@
   font-size: 1.45vw;
   font-weight: 900;
   flex: 0 0 auto;
+}
+
+.game-photo .photo-tv-winner.is-compact .photo-tv-winner-pts {
+  margin-left: 0.4vw;
+  padding: 0.3vh 0.6vw;
+  font-size: 1.25vw;
 }
 
 .game-photo .photo-tv-strip {

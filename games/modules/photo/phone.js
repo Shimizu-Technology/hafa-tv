@@ -8,6 +8,12 @@ const REVEAL_EYEBROW = {
   place: 'This place was',
   event: 'This event was',
 }
+const WHEN_SUBLINE = [
+  'Spotted in the blur — sharp eyes!',
+  'Caught while it was clearing!',
+  'Spotted up close!',
+  'Right at the last chance!',
+]
 
 let root = null
 let ctx = null
@@ -84,14 +90,28 @@ function drawBlur(view) {
       if (refs.locked) return
       refs.locked = true
       refs.localPick = index
+      refs.confirmedStep = null
       ctx.buzz(18)
       applyLockState(index, true)
+      refs.pointsPill.textContent = 'Locked'
+      refs.pointsPill.classList.remove('is-last')
+      refs.pointsPill.classList.add('is-locked')
       status.textContent = 'Locked in! Watch the TV.'
       const answer = await sendPick({ choice: index })
-      if (!answer.ok && answer.code !== 'already') {
+      if (answer.ok) {
+        if (answer.reply && Number.isInteger(answer.reply.step)) {
+          refs.confirmedStep = answer.reply.step
+          const pts = refs.ladder[answer.reply.step]
+          if (pts !== undefined) refs.pointsPill.textContent = `Locked · +${pts}`
+        }
+        return
+      }
+      if (answer.code !== 'already') {
         refs.locked = false
         refs.localPick = null
+        refs.confirmedStep = null
         applyLockState(null, false)
+        refs.pointsPill.classList.remove('is-locked')
         status.textContent = 'Didn’t go through — tap again.'
       }
     })
@@ -109,8 +129,10 @@ function drawBlur(view) {
     pointsPill,
     status,
     buttons,
+    ladder: view.pointsLadder || [5, 4, 3, 2],
     locked: view.picked !== null,
     localPick: view.picked,
+    confirmedStep: view.pickedStep,
   }
 }
 
@@ -122,7 +144,7 @@ function applyLockState(pickedIndex, locked) {
     btn.classList.toggle('is-picked', isPicked)
     btn.classList.toggle('is-dim', locked && !isPicked)
     btn.setAttribute('aria-pressed', isPicked ? 'true' : 'false')
-    tag.textContent = isPicked ? 'Locked' : ''
+    tag.textContent = isPicked ? '✓' : ''
   })
 }
 
@@ -143,9 +165,7 @@ function drawReveal(view) {
     bannerClass = 'photo-banner is-right'
     iconText = '✓'
     headline = `You got it! +${view.earned} pts`
-    subline = view.pickedStep !== null && view.pickedStep <= 1
-      ? `Spotted on step ${view.pickedStep + 1} — sharp eyes!`
-      : `Caught on step ${(view.pickedStep ?? 0) + 1}`
+    subline = WHEN_SUBLINE[view.pickedStep] || 'Nice spot!'
   } else if (view.picked !== null) {
     bannerClass = 'photo-banner is-wrong'
     iconText = '✕'
@@ -214,18 +234,29 @@ function refresh(view) {
     pip.classList.toggle('is-now', i === step)
   })
 
-  refs.pointsPill.textContent = `+${view.pointsNow} pts`
-  refs.pointsPill.classList.toggle('is-last', lastStep)
-
   const serverPicked = view.picked !== null
   const pickedIndex = serverPicked ? view.picked : refs.localPick
   const locked = serverPicked || refs.locked
   if (serverPicked) {
     refs.locked = true
     refs.localPick = view.picked
+    if (Number.isInteger(view.pickedStep)) refs.confirmedStep = view.pickedStep
+  }
+  const ladder = view.pointsLadder || refs.ladder
+  refs.ladder = ladder
+  if (locked) {
+    const confirmedPts = Number.isInteger(refs.confirmedStep) ? ladder[refs.confirmedStep] : null
+    refs.pointsPill.textContent = confirmedPts !== null && confirmedPts !== undefined ? `Locked · +${confirmedPts}` : 'Locked'
+    refs.pointsPill.classList.remove('is-last')
+    refs.pointsPill.classList.add('is-locked')
+  } else {
+    refs.pointsPill.textContent = `+${view.pointsNow} pts`
+    refs.pointsPill.classList.remove('is-locked')
+    refs.pointsPill.classList.toggle('is-last', lastStep)
   }
   applyLockState(pickedIndex, locked)
 
+  refs.status.classList.toggle('is-last', !locked && lastStep)
   if (locked) {
     const waiting = Math.max(0, (view.playerCount || 1) - (view.answeredCount || 0))
     refs.status.textContent = waiting > 0

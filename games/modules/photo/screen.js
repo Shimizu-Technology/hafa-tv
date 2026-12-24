@@ -5,8 +5,8 @@
   'use strict'
 
   /* Pixelation widths simulating 4 blurred steps (0..3) + sharp reveal (4) when ctx.photo() is absent. */
-  var BLUR_SIZES = [14, 28, 56, 112, 512]
-  var CANVAS_W = 640
+  var BLUR_SIZES = [10, 20, 40, 84, 512]
+  var CANVAS_W = 768
   var CANVAS_H = 480
 
   var root = null
@@ -32,8 +32,15 @@
     return null
   }
 
+  var STEP_NAMES = ['Blurriest', 'Clearing', 'Closer', 'Last chance']
+  var WHEN_NAMES = ['In the blur!', 'While clearing', 'Up close', 'Last chance']
+
   function stepLabel(step) {
-    return 'Step ' + String(step + 1)
+    return STEP_NAMES[step] || ('Step ' + String(step + 1))
+  }
+
+  function whenLabel(step) {
+    return WHEN_NAMES[step] || ('Step ' + String(step + 1))
   }
 
   /* Draws the whole photo (never cropped) with a cheap soft blurred-edge mat for portrait or landscape. */
@@ -185,10 +192,11 @@
     stage.appendChild(ctx.el('h1', 'photo-tv-intro-title', 'Who is it? Tap when you know!'))
 
     var ladder = view.pointsLadder || [5, 4, 3, 2]
+    var hints = ['Blurriest', 'Clearing', 'Closer', 'Almost clear']
     var row = ctx.el('div', 'photo-tv-intro-steps')
     for (var i = 0; i < ladder.length; i++) {
       var chip = ctx.el('div', i === 0 ? 'photo-tv-intro-chip is-top' : 'photo-tv-intro-chip')
-      chip.appendChild(ctx.el('span', 'photo-tv-intro-step', stepLabel(i)))
+      chip.appendChild(ctx.el('span', 'photo-tv-intro-step', hints[i] || stepLabel(i)))
       chip.appendChild(ctx.el('span', 'photo-tv-intro-pts', '+' + String(ladder[i])))
       row.appendChild(chip)
     }
@@ -258,20 +266,22 @@
     var wrap = ctx.el('div', 'photo-tv-play is-reveal')
     var main = ctx.el('div', 'photo-tv-main')
 
-    var frameWrap = ctx.el('div', 'photo-tv-polaroid is-reveal')
+    var frameWrap = ctx.el('div', compact ? 'photo-tv-polaroid is-reveal is-compact' : 'photo-tv-polaroid is-reveal')
     var photoFrame = ctx.el('div', 'photo-tv-frame')
     frameWrap.appendChild(photoFrame)
     var answerEl = ctx.el('h1', 'photo-tv-answer', view.name || '')
     frameWrap.appendChild(answerEl)
 
-    var side = ctx.el('div', 'photo-tv-side is-reveal')
+    var winners = view.winners || []
+    var compact = winners.length > 4
+    var side = ctx.el('div', compact ? 'photo-tv-side is-reveal is-compact' : 'photo-tv-side is-reveal')
     var headText = view.skipped
       ? 'Round skipped'
-      : (view.winners && view.winners.length > 0 ? 'Who got it when' : 'Tough one!')
+      : (winners.length > 0 ? 'Who got it when' : 'Tough one!')
     side.appendChild(ctx.el('h2', 'photo-tv-winners-head', headText))
 
-    var list = ctx.el('div', 'photo-tv-winners')
-    var winners = view.winners || []
+    var list = ctx.el('div', compact ? 'photo-tv-winners is-compact' : 'photo-tv-winners')
+    var fastestStep = winners.length > 0 ? winners[0].step : null
     if (winners.length === 0) {
       list.appendChild(ctx.el('p', 'photo-tv-nobody', view.skipped ? 'No points for this photo.' : 'Nobody spotted this one!'))
     } else {
@@ -279,13 +289,15 @@
         var entry = winners[i]
         var player = findPlayer(view.players, entry.id)
         if (!player) continue
-        var row = ctx.el('div', i === 0 ? 'photo-tv-winner is-fastest' : 'photo-tv-winner')
+        var rowCls = entry.step === fastestStep ? 'photo-tv-winner is-fastest' : 'photo-tv-winner'
+        if (compact) rowCls += ' is-compact'
+        var row = ctx.el('div', rowCls)
         var avatar = ctx.art(player.avatar, ctx.name(player))
         avatar.className = 'photo-tv-winner-avatar'
         row.appendChild(avatar)
         var meta = ctx.el('div', 'photo-tv-winner-meta')
         meta.appendChild(ctx.el('span', 'photo-tv-winner-name', ctx.name(player)))
-        meta.appendChild(ctx.el('span', 'photo-tv-winner-when', stepLabel(entry.step)))
+        meta.appendChild(ctx.el('span', 'photo-tv-winner-when', whenLabel(entry.step)))
         row.appendChild(meta)
         row.appendChild(ctx.el('span', 'photo-tv-winner-pts', '+' + String(entry.points)))
         list.appendChild(row)
@@ -330,7 +342,7 @@
     for (var i = 0; i < refs.rungEls.length; i++) {
       var cls = 'photo-tv-rung'
       if (i < step) cls += ' is-past'
-      else if (i === step) cls += ' is-now'
+      else if (i === step) cls += lastStep ? ' is-now is-last' : ' is-now'
       refs.rungEls[i].className = cls
     }
 

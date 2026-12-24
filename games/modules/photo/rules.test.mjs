@@ -742,6 +742,36 @@ test('40 seeded games for every player count (1 to 8) always end with valid poin
   }
 })
 
+test('contract b5f4ef2: finished({ early: true }) summarizes scores so far, and evening `used` avoids repeats', async () => {
+  const seats = [
+    { id: 'p1', connected: true, away: false, little: false, crown: true },
+    { id: 'p2', connected: true, away: false, little: false, crown: false },
+  ]
+  const rng = mulberry32(99)
+  let s = rules.start({ seats, options: { photos: 'p5' }, photos: SAMPLE_PHOTOS, used: [], now: 1_000, random: rng }).state
+  // Early end before anyone scored returns null (shows just the scores so far).
+  assert.equal(rules.finished(s, { seats, early: true }), null)
+
+  // Play 1 round so p1 scores, then ask finished({ early: true }).
+  const r1 = rules.advance(s, { seats, now: 1_000 + INTRO_MS, random: rng })
+  assert.ok(Array.isArray(r1.used) && r1.used.length === 1, 'round start remembers shown photo id')
+  const shownId = r1.used[0]
+  const rightIdx = r1.state.roundData.choices.findIndex(c => c === r1.state.roundData.name)
+  const a1 = rules.act(r1.state, { seats, player: seats[0], action: { type: 'pick', choice: rightIdx }, now: 7_000 })
+  const a2 = rules.act(a1.state, { seats, player: seats[1], action: { type: 'pick', choice: (rightIdx + 1) % 4 }, now: 7_100 })
+  assert.equal(a2.state.phase, 'reveal')
+  assert.equal(rules.finished(a2.state, { seats, early: false }), null)
+  assert.deepEqual(rules.finished(a2.state, { seats, early: true }), { moment: { text: 'Sharpest eyes so far!' } })
+  // If p1 left before early end, p1 is excluded from early moment.
+  assert.equal(rules.finished(a2.state, { seats: [seats[1]], early: true }), null)
+
+  // Evening `used`: passing 8 previously shown ids into a second game draws fresh photos first.
+  const usedIds = SAMPLE_PHOTOS.filter(p => p.kind === 'person').slice(0, 2).map(p => p.id)
+  const g2 = rules.start({ seats, options: { photos: 'p5' }, photos: SAMPLE_PHOTOS, used: usedIds, now: 20_000, random: rng }).state
+  const g2r1 = rules.advance(g2, { seats, now: 20_000 + INTRO_MS, random: rng })
+  assert.equal(usedIds.includes(g2r1.state.roundData.photoId), false, 'fresh photos drawn before repeating evening used')
+})
+
 test('panel files satisfy phone module, ES5 TV, textContent-only, contain framing, and scoped CSS rules', async () => {
   const mod = await getModule()
   const text = asset => asset.bytes.toString('utf8')
