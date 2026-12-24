@@ -582,8 +582,8 @@ test('settings, operator commands, what the views say about them, mid-game chang
       time('normal'),
     ],
     games: [
-      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players' },
-      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players' },
+      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players', icon: null },
+      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players', icon: null },
     ],
   })
   assert.equal(tvLobby0.packs.length, 2)
@@ -631,9 +631,13 @@ test('settings, operator commands, what the views say about them, mid-game chang
   // Join 1 player: they have the crown.
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 20)
   const p1View = room.view({ role: 'player', tokenHash: 't1' }, 20)
-  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind'])
-  const { games, ...p1Setup } = p1View.setup
-  assert.deepEqual(p1Setup, { game: 'match', packKind: 'kids', needed: 1, little: [] })
+  assert.deepEqual(Object.keys(p1View.setup).sort(), ['crown', 'game', 'games', 'icon', 'little', 'needed', 'ok', 'options', 'packKind', 'title', 'why'])
+  const { games, options, ...p1Setup } = p1View.setup
+  assert.deepEqual(p1Setup, {
+    game: 'match', title: 'Picture Match-Up', icon: null, ok: true, why: null, packKind: 'kids', needed: 1,
+    crown: { id: 'p1', name: null, avatar: 'avatar-01' }, little: [],
+  })
+  assert.deepEqual(options, tvLobby0.setup.options)
   assert.deepEqual(games.map(({ id, ok, why }) => [id, ok, why]), [['match', true, null], ['draw', false, 'players']])
   assert.equal(p1View.canStartMatch, true)
 

@@ -5,6 +5,7 @@ import http from 'node:http'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { HOW_TO_MS } from './how-to.mjs'
 import { createRoom } from './room.mjs'
 import { loadContent } from './content.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
@@ -31,6 +32,7 @@ export async function startFixtureServer({
   publicDir = PUBLIC_DIR,
   screenDir = SCREEN_DIR,
   moduleDirs,
+  howToMs = 0,
 } = {}) {
   const content = loadContent()
   const packs = [...content.packs, ...extraPacks]
@@ -53,7 +55,7 @@ export async function startFixtureServer({
 
   let lastRoom = null
   function makeRoomAndMeta() {
-    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used })
+    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used, howToMs })
     lastRoom = room
     const code = room.getState().code
     const address = `${guestUrl}/`
@@ -208,7 +210,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     else if (args[i] === '--samples') moduleDirs = [MODULES_DIR, SAMPLES_DIR]
     else if (args[i] === '--screen-port' && args[i + 1]) screenPort = Number(args[++i])
   }
-  const srv = await startFixtureServer({ guestPort, screenPort, moduleDirs })
+  const srv = await startFixtureServer({ guestPort, screenPort, moduleDirs, howToMs: HOW_TO_MS })
   console.log(`Hafa TV games fixture server`)
   console.log(`  Big screen: ${srv.screenUrl}/`)
   console.log(`  Phones:     ${srv.guestUrl}/#${srv.getCode()}`)
