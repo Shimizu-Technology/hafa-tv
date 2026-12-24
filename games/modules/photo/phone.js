@@ -141,6 +141,7 @@ function drawBlur(view) {
 
     btn.addEventListener('click', async () => {
       if (refs.locked) return
+      const mine = refs
       refs.locked = true
       refs.localPick = index
       refs.confirmedStep = null
@@ -152,6 +153,7 @@ function drawBlur(view) {
       refs.pointsPill.classList.add('is-locked')
       status.textContent = 'Locked in! Watch the TV.'
       const answer = await sendPick({ choice: index })
+      if (refs !== mine) return
       if (answer.ok) {
         if (answer.reply && Number.isInteger(answer.reply.step)) {
           refs.confirmedStep = answer.reply.step

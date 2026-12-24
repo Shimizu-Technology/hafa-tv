@@ -26,6 +26,7 @@ import {
   usablePhotos,
 } from './rules.mjs'
 import { SAMPLE_PHOTOS } from './sample-photos.test.mjs'
+import phonePanel from './phone.js'
 
 const DIR = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '')
 const PACK = { id: 'table', kind: 'kids', entries: Array.from({ length: 12 }, (_, i) => ({ key: `item-${i}` })) }
@@ -808,5 +809,104 @@ test('panel files satisfy phone module, ES5 TV, textContent-only, full-frame con
         'TV photo img must fill frame at 100% with object-fit: contain (never tiny stamp)')
       assert.doesNotMatch(css, /object-fit\s*:\s*cover/, 'TV photo frame must not use cover')
     }
+  }
+})
+
+test('phone panel: reveal drawn before sendPick resolves does not throw (ok and not-ok paths)', async t => {
+  function makeMockNode(tag, className = '', text = '') {
+    const classes = new Set(className ? className.split(/\s+/).filter(Boolean) : [])
+    const listeners = new Map()
+    return {
+      tag,
+      className,
+      textContent: text,
+      disabled: false,
+      children: [],
+      attrs: {},
+      classList: {
+        add(c) { classes.add(c) },
+        remove(c) { classes.delete(c) },
+        toggle(c, force) {
+          if (force === undefined) classes.has(c) ? classes.delete(c) : classes.add(c)
+          else if (force) classes.add(c)
+          else classes.delete(c)
+        },
+        contains(c) { return classes.has(c) },
+      },
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      append(...kids) { this.children.push(...kids) },
+      replaceChildren(...kids) { this.children = [...kids] },
+      addEventListener(type, fn) { listeners.set(type, fn) },
+      click() { return listeners.get('click')?.() },
+    }
+  }
+
+  function findByClass(node, cls, out = []) {
+    if (node.classList?.contains(cls)) out.push(node)
+    for (const child of node.children || []) findByClass(child, cls, out)
+    return out
+  }
+
+  for (const outcome of [
+    { label: 'ok path', reply: { ok: true, reply: { step: 2 } } },
+    { label: 'not-ok path', reply: { ok: false, code: 'late' } },
+  ]) {
+    await t.test(outcome.label, async () => {
+      let resolvePick = null
+      const root = makeMockNode('div', 'game-photo')
+      const ctx = {
+        el: (tag, cls, text) => makeMockNode(tag, cls, text ?? ''),
+        buzz() {},
+        act: () => () => new Promise(resolve => { resolvePick = resolve }),
+      }
+
+      phonePanel.mount(root, ctx)
+      try {
+        phonePanel.update({
+          stageNumber: 1,
+          phase: 'blur',
+          kind: 'person',
+          prompt: 'Who is it?',
+          photoStep: 2,
+          stepCount: 4,
+          pointsNow: 3,
+          pointsLadder: [5, 4, 3, 2],
+          choices: ['Ada', 'Ben', 'Cam', 'Dee'],
+          picked: null,
+          pickedStep: null,
+          answeredCount: 1,
+          playerCount: 2,
+        })
+
+        const buttons = findByClass(root, 'photo-choice')
+        assert.equal(buttons.length, 4)
+
+        // Last player taps; before sendPick resolves, the reveal stage arrives and redraws.
+        const clickPromise = buttons[0].click()
+        assert.equal(typeof resolvePick, 'function', `${outcome.label}: tap must invoke sendPick`)
+
+        phonePanel.update({
+          stageNumber: 2,
+          phase: 'reveal',
+          kind: 'person',
+          name: 'Ada',
+          choices: ['Ada', 'Ben', 'Cam', 'Dee'],
+          rightIndex: 0,
+          picked: 0,
+          pickedStep: 2,
+          gotRight: true,
+          earned: 3,
+          skipped: false,
+        })
+
+        resolvePick(outcome.reply)
+        await assert.doesNotReject(clickPromise, `${outcome.label}: late sendPick reply must not throw after reveal`)
+
+        // Reveal screen remains intact (not overwritten by stale blur handler).
+        assert.equal(findByClass(root, 'photo-reveal').length, 1, `${outcome.label}: reveal remains mounted`)
+      } finally {
+        phonePanel.unmount()
+      }
+    })
   }
 })
