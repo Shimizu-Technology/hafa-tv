@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { loadModule } from '../../modules.mjs'
+import { DEFAULT_AVATARS } from '../../packs.mjs'
+import { createRoom } from '../../room.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { DEFAULT_WORDS_DIR, loadWords } from '../../words/words.mjs'
@@ -84,7 +87,7 @@ test('nothing else in this folder says a word that has to be checked', () => {
 
 const evening = questions => startTable({ folder: new URL('.', import.meta.url), players: 3, seed: 7, options: { questions } })
 const isPlaying = t => t.view().stage === 'playing'
-const remembered = t => t.room.getState().used.fake
+const remembered = t => t.room.getState().used.fake.ids
 
 // Goes from question to question, and says which ones were shown.
 function playQuickly(t) {
@@ -128,6 +131,48 @@ test('however long the evening is, the last few games never come back', async ()
     assert.equal(new Set(now).size, 8)
     for (const id of now) assert.equal(before.flat().includes(id), false, `${id} in game ${game + 1}`)
   }
+})
+
+// As the server does it: End game closes the room, and the next room gets what the last one had used.
+test('20 games, each in a new room: always the unasked ones first, then from the half asked the longest ago', async () => {
+  const modules = [await loadModule(folder, 'fake')]
+  const packs = [{ id: 'table', kind: 'kids', entries: Array.from({ length: 12 }, (_, i) => ({ key: `item-${i}` })) }]
+  const random = mulberry32(20)
+  let now = 1_000
+  let used
+  let order = [] // Every question asked so far, by when it was last asked, the oldest first.
+  let again = 0
+
+  for (let game = 1; game <= 20; game++) {
+    const room = createRoom({ now, random, packs, modules, used })
+    const run = command => {
+      const result = room.dispatch(command, now += 1_000)
+      assert.ok(result.ok, `game ${game}: ${command.type} ${result.code}`)
+    }
+    const state = () => room.getState()
+    for (const [i, avatar] of DEFAULT_AVATARS.slice(0, 3).entries()) run({ type: 'join', code: state().code, tokenHash: `token-${i}`, avatar })
+    run({ type: 'set-up', game: 'fake', key: 'questions', value: 'eight' })
+    run({ type: 'start-game', tokenHash: 'token-0', game: 'fake', stage: state().stageNumber })
+
+    // Every third game is stopped after five questions.
+    const { questions } = state().game.state
+    const shown = questions.slice(0, game % 3 === 0 ? 5 : 8).map(({ id }) => id)
+    const fresh = QUESTIONS.filter(({ id }) => !order.includes(id)).length
+    const old = questions.map(({ id }) => id).filter(id => order.includes(id))
+    assert.equal(new Set(questions.map(({ id }) => id)).size, 8)
+    assert.equal(old.length, Math.max(0, 8 - fresh), `game ${game}`)
+    for (const id of old) assert.ok(order.indexOf(id) < Math.ceil(order.length / 2), `game ${game}: ${id} was asked not long ago`)
+    again += old.length
+
+    for (let q = 1; q < shown.length; q++) run({ type: 'operator-skip', stage: state().stageNumber })
+    run({ type: 'remote-key', key: 'end-game' })
+    assert.equal(state().status, 'closed')
+    order = [...order.filter(id => !shown.includes(id)), ...shown]
+    used = state().used
+    assert.deepEqual(used.fake.ids, order)
+    now += 20 * 60_000
+  }
+  assert.ok(again > 40, `${again} came again`)
 })
 
 test('a game that ends early only uses up the questions that were shown', async () => {
