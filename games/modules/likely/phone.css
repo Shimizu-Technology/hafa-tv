@@ -622,7 +622,9 @@
   }
 
   .game-likely .lk-self-tag {
-    display: none;
+    margin-top: 2px;
+    padding: 0 5px;
+    font-size: 10px;
   }
 
   .game-likely .lk-card-check {
