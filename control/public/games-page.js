@@ -833,7 +833,9 @@ export function gamesScreen({
     playersPanel.hidden = !room
     // In the results they already come in the order of their places, which need not follow the points.
     const list = room?.players ?? []
-    setTextIfChanged(playersHeading, room?.status === 'results' ? 'Scores' : 'Players')
+    // Some games have no points. Then there are only names, also in the results.
+    const hasScores = room?.status !== 'lobby' && list.some(player => player.score !== null)
+    setTextIfChanged(playersHeading, hasScores && room.status === 'results' ? 'Scores' : 'Players')
     playersEmpty.hidden = list.length > 0
     for (const [id, row] of playerRows) {
       if (list.some(player => player.id === id)) continue
@@ -845,7 +847,7 @@ export function gamesScreen({
       const { id } = player
       if (!playerRows.has(id)) playerRows.set(id, buildPlayer(id))
       const row = playerRows.get(id)
-      setTextIfChanged(row.place, room.status === 'results' && player.place ? '#' + player.place + ' ' : '')
+      setTextIfChanged(row.place, room.status === 'results' && player.score !== null && player.place ? '#' + player.place + ' ' : '')
       setTextIfChanged(row.name, nameOf(player).name)
       const details = [
         player.name && gamesAnimal(player.avatar),
@@ -855,7 +857,7 @@ export function gamesScreen({
       ].filter(Boolean).join(' · ')
       setTextIfChanged(row.details, details)
       row.details.hidden = !details
-      row.score.hidden = room.status === 'lobby'
+      row.score.hidden = room.status === 'lobby' || player.score === null
       setTextIfChanged(row.score, player.score + (player.score === 1 ? ' pt' : ' pts'))
       if (viewer.role === 'owner' && !row.remove) {
         // What it means includes the room: the next room's first player has the same id.

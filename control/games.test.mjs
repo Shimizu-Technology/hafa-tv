@@ -308,6 +308,9 @@ test('a game state must have exactly the agreed keys, and nothing secret can rid
     'no room id': state => { delete state.room.id },
     'an odd room id': state => { state.room.id = '../x' },
     'a player token': state => { state.room.players[0].token = 'abc' },
+    'points below zero': state => { state.room.players[0].score = -1 },
+    'points in words': state => { state.room.players[0].score = '5' },
+    'no points field': state => { delete state.room.players[0].score },
     'place zero': state => { state.room.players[0].place = 0 },
     'half a place': state => { state.room.players[0].place = 1.5 },
     'a place in words': state => { state.room.players[0].place = 'first' },
@@ -355,6 +358,14 @@ test('results come in the order of their places, also when points say otherwise,
   assert.deepEqual(names(state), [['p4', null], ['p2', null], ['p1', null], ['p3', null], ['p5', null]])
   state.room.status = 'playing'
   assert.deepEqual(names(state).map(([id]) => id), ['p3', 'p1', 'p5', 'p2', 'p4'])
+})
+
+test('a game without points sends no scores, and its order stays', () => {
+  const state = playingState()
+  state.room.players = [2, 1, 3].map(n => player(n, { score: null }))
+  assert.deepEqual(parseGameState(state).room.players, state.room.players)
+  Object.assign(state.room, { status: 'results', turnPlayerId: null, canSkip: false })
+  assert.deepEqual(parseGameState(state).room.players, state.room.players)
 })
 
 test('markup and control letters in a name or title are shown as plain text or left out', () => {

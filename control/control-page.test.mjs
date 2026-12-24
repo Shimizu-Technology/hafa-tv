@@ -10146,6 +10146,32 @@ test('results show the places the game gave, ties included, also when points say
   assert.ok(rows().every(row => !row.includes('#')))
 })
 
+test('a game without points shows only names, in the order they come, and points come back with the next game', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 3, 'likely')
+  const rows = () => f.screen.main.querySelectorAll('li').map(item => item.querySelectorAll('strong')[0].textContent)
+  const nothing = status => {
+    assert.doesNotMatch(f.text(), /\bpts?\b|#\d|null|Scores/, status)
+    assert.match(f.text(), /Players/, status)
+  }
+  room.players = [player(2, { score: null }), player(1, { score: null }), player(3, { score: null })]
+  await f.screen.pass(1_000)
+  nothing('playing')
+  Object.assign(room, { status: 'results', stage: 9 })
+  await f.screen.pass(1_000)
+  nothing('results')
+  assert.match(f.text(), /Who's Most Likely To · Results/)
+  assert.deepEqual(rows(), ['Guest 2', 'Guest 1', 'Guest 3'])
+  assert.ok(f.get('games-remove:p1'))
+
+  Object.assign(room, { game: 'match', players: [player(3, { score: 5, place: 1 }), player(1, { score: 0, place: 2 })] })
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /Scores/)
+  assert.match(f.text(), /5 pts/)
+  assert.match(f.text(), /0 pts/)
+  assert.deepEqual(rows(), ['#1 Guest 3', '#2 Guest 1'])
+})
+
 test("an owner who becomes a member loses the owner's buttons and any open question", async () => {
   const f = await openGames()
   await inRoom(f, 2, 'draw')

@@ -93,7 +93,8 @@ function parsePlayer(item) {
   const keys = ['id', 'avatar', 'name', 'score', 'isHost', 'connected', 'away']
   must(hasExactKeys(item, hasPlace(item) ? [...keys, 'place'] : keys), 'player')
   const { id, avatar, name, score, place = null, isHost, connected, away } = item
-  must(matches(id, PLAYER_ID) && matches(avatar, AVATAR_ID) && isWholeNonNeg(score), 'player')
+  must(matches(id, PLAYER_ID) && matches(avatar, AVATAR_ID), 'player')
+  must(score === null || isWholeNonNeg(score), 'player') // null in a game without points
   must(place === null || (isWholeNonNeg(place) && place > 0), 'player')
   must([isHost, connected, away].every(flag => typeof flag === 'boolean'), 'player')
   return { id, avatar, name: cleanText(name, 'player'), score, place, isHost, connected, away }
