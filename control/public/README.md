@@ -10,13 +10,14 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | --- | --- |
 | `control.js` | The frame: session, rights, the addresses and tabs, talking to the server, the sheet and the toast in use, the guard against double taps |
 | `parts.js` | The parts all screens share |
-| `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column |
+| `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause) |
 | `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `upload-page.js` (sending, and its strip), `game-photos.js` |
 | `check-page.js`, `review.js` | To check: photos people sent, and photos from the family's library |
 | `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
 | `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Albums, the album picker, what the TV plays |
-| `tv-page.js` | Remote. With `remote.js` (the keys), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games) |
+| `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games) |
+| `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
 | `games-page.js` | Games |
 | `people-page.js`, `people.js` | People and invites, one person's switches, the words for rights |
 | `entry.js`, `away.js` | Joining, waiting, "this phone can't do this", no connection; the second address |
@@ -73,6 +74,15 @@ What's in the context, besides the parts:
 
 `liveCard()` draws it, on Home and in the side column. `liveNews` at the top says which address it comes from and how to
 read the answer. To take it from somewhere else, change only that.
+
+`/api/now` is small, so it can be asked every 2.5 seconds: which photos the TV said it shows and how long ago, what plays,
+and the seconds per photo. Album names are in it only for people who may change photos. `liveState()` turns that, and what
+Home and Remote hear from the TV service (`tell({ tv })`), into what the page may say. The rules:
+
+- A report older than 15 seconds is never "on now". It's "seen", with how long ago.
+- When the TV service is sure that something else is on, that wins over the last photo.
+- While nothing is known, the picture says nothing. Its room is there already.
+- The old photo stays until the new one has loaded, and the buttons under it are about the photo that's there to see.
 
 ## The shared parts (`parts.js`)
 

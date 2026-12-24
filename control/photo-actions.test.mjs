@@ -271,6 +271,44 @@ test('the last photo on the TV asks first, and one on the TV right now goes at o
   assert.deepEqual([f.onTv(), f.copies()], [[], []])
 })
 
+test('what is on the TV now is a small answer, with only the photos somebody may see', async t => {
+  const f = await library(t, { count: 4, albums: 0 })
+  const { shown } = await f.list()
+  const { setId } = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
+  const report = (photos, updatedAt = f.now(), set = setId) =>
+    writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId: set, photos: photos.map(photo => photo.id), updatedAt }), { mode: 0o640 })
+  const now = async (someone = f.ana) => (await f.ask(someone, '/api/now')).data
+  const plays = { mode: 'all', count: 4, albums: [] }
+  assert.deepEqual(await now(), { photos: [], age: null, plays, seconds: 8 }, 'the TV has said nothing yet')
+
+  report([shown[0], shown[1]])
+  const { id, version } = shown[0]
+  assert.deepEqual((await now()).photos, [{ id, state: 'shown', version }, { id: shown[1].id, state: 'shown', version: shown[1].version }])
+  // A member sees the same photo, and not which albums there are.
+  assert.deepEqual(await now(f.kiko), { photos: (await now()).photos, age: 0, plays: { mode: 'all', count: 4 }, seconds: 8 })
+  f.advance(20_000)
+  assert.deepEqual([(await now()).photos.length, (await now()).age], [2, 20_000], 'old news comes with its age')
+
+  // It was hidden a moment ago, and the TV still shows it. Its report is about the list before.
+  assert.equal((await f.many(f.ana, 'hide', [shown[0]])).status, 200)
+  report([shown[0], shown[1]])
+  assert.deepEqual((await now()).photos.map(photo => photo.state), ['hidden', 'shown'])
+  assert.deepEqual((await now(f.kiko)).photos.map(photo => photo.id), [shown[1].id])
+
+  report([{ id: photoId(999) }])
+  assert.deepEqual((await now()).photos, [], 'a photo nobody knows')
+  report([shown[1]], f.now() + 5000)
+  assert.equal((await now()).age, null, 'a report from later than now')
+  writeFileSync(join(f.statusDir, 'now.json'), '{', { mode: 0o640 })
+  assert.deepEqual(await now(), { photos: [], age: null, plays: { ...plays, count: 3 }, seconds: 8 })
+
+  const made = (await f.ask(f.ana, '/api/albums/create', { name: 'Beach days' })).data
+  assert.equal((await f.ask(f.ana, '/api/albums/' + made.created + '/photos', { add: [shown[1].id] })).status, 200)
+  assert.equal((await f.ask(f.ana, '/api/tv-choice', { version: made.choice.version, mode: 'albums', albums: [made.created] })).status, 200)
+  assert.deepEqual((await now()).plays, { mode: 'albums', count: 1, albums: ['Beach days'] })
+  assert.deepEqual((await now(f.kiko)).plays, { mode: 'albums', count: 1 })
+})
+
 test('a list that makes no sense is refused whole', async t => {
   const f = await library(t)
   const [photo] = (await f.list()).shown

@@ -165,6 +165,8 @@ export const controlRoutes = new Map(Object.entries({
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/parts.js': readCode('parts.js', 'text/javascript; charset=utf-8'),
   '/live.js': readCode('live.js', 'text/javascript; charset=utf-8'),
+  '/tv-now.js': readCode('tv-now.js', 'text/javascript; charset=utf-8'),
+  '/screen-settings.js': readCode('screen-settings.js', 'text/javascript; charset=utf-8'),
   '/home-page.js': readCode('home-page.js', 'text/javascript; charset=utf-8'),
   '/photos-page.js': readCode('photos-page.js', 'text/javascript; charset=utf-8'),
   '/people-page.js': readCode('people-page.js', 'text/javascript; charset=utf-8'),
@@ -235,6 +237,8 @@ export const controlRoutes = new Map(Object.entries({
   '/api/join-preview': { ...write('joining', ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
   '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
   '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true },
+  // Small enough to ask for every few seconds.
+  '/api/now': read('member', ({ identity, store }) => store.readNow(identity)),
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
