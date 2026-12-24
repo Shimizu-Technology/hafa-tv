@@ -27,6 +27,7 @@ function things(frame, fall) {
 
 export default {
   length: [150, 195],
+  slide: true, // The pad gives the place across it.
 
   // To the coconut that's worth the run and that nobody else is already under. A look, a moment to react, a move.
   steer({ frame, state, id, me }) {

@@ -25,20 +25,24 @@ function build() {
   track.setAttribute('aria-hidden', 'true')
   const basket = document.createElement('canvas')
   Object.assign(basket, SIZE)
-  basket.className = 'coconut-me'
+  basket.className = 'coconut-basket'
   basket.setAttribute('role', 'img')
   basket.setAttribute('aria-label', `Your basket: ${PAINTS[slot].name}`)
+  const me = el('div', 'coconut-me')
+  // Which way it goes, for somebody who can't read yet. Gone while a thumb is on it.
+  me.append(el('span', 'coconut-way is-left'), basket, el('span', 'coconut-way is-right'))
   const card = el('div', 'coconut-card')
   const big = el('p', 'coconut-big')
   const note = el('p', 'coconut-note')
-  card.append(big, note)
+  const total = el('p', 'coconut-note is-total')
+  card.append(big, note, total)
   pad.setAttribute('role', 'application')
   pad.setAttribute('aria-label', 'Beach. Slide your thumb left and right and your basket goes to the same place.')
   pad.style.setProperty('--coconut-deep', PAINTS[slot].deep)
   pad.style.setProperty('--coconut-light', PAINTS[slot].light)
-  pad.append(words, card, track, basket)
+  pad.append(words, card, track, me)
   root.replaceChildren(pad)
-  parts = { pad, words, basket, card, big, note }
+  parts = { pad, words, me, basket, card, big, note, total }
   ctx.input.pad(pad, { slide: true, look: false })
   follow(pad)
   drawMe()
@@ -58,9 +62,9 @@ function follow(pad) {
   let box = pad.getBoundingClientRect()
   let at = 0.5
   const place = () => {
-    const half = parts.basket.offsetWidth / 2
+    const half = parts.basket.offsetWidth * 0.3 // The picture has room around it.
     const x = Math.max(half, Math.min(box.width - half, at * box.width))
-    parts.basket.style.transform = `translateX(${(x - box.width / 2).toFixed(1)}px)`
+    parts.me.style.transform = `translateX(${(x - box.width / 2).toFixed(1)}px)`
   }
   const move = ev => {
     if (!held()) return
@@ -97,23 +101,25 @@ function say() {
     ready: 'This is your basket!',
     play: held() ? '' : 'Slide your thumb!',
     tally: 'Look at the TV!',
-    count: view.first ? 'You caught the most!' : 'You caught',
-    titles: 'You are our',
+    count: view.first ? 'You have the most!' : 'You caught',
+    titles: 'Your title',
   }[view.step]
   if (parts.words.textContent !== words) parts.words.textContent = words
 }
 
 function fillCard() {
-  const { card, big, note } = parts
+  const { card, big, note, total } = parts
   card.hidden = view.step !== 'count' && view.step !== 'titles'
   card.classList.toggle('is-title', view.step === 'titles')
   if (view.step === 'count') {
     big.textContent = String(view.caught)
     note.textContent = view.golden > 0 ? `${coconuts(view.caught)}, ${view.golden} golden!` : coconuts(view.caught)
+    total.textContent = view.total > view.caught ? `${view.total} in all` : ''
   }
   if (view.step === 'titles') {
     big.textContent = view.title
-    note.textContent = `${view.note}. ${view.total} ${coconuts(view.total)} in all.`
+    note.textContent = view.note
+    total.textContent = `${view.total} ${coconuts(view.total)} in all`
   }
 }
 

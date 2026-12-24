@@ -11,6 +11,7 @@ import { littleOnes, whoPlays } from '../../rounds.mjs'
 const READY_MS = 6_500
 const TALLY_MS = 3_600 // screen.js counts up in TALLY_MS less 900.
 const COUNT_MS = 3_000
+const WINNER_MS = 5_000 // The last count for yourself says who won.
 const TITLES_MS = 8_500
 const WAVES = { one: ['only'], three: ['easy', 'middle', 'last'], five: ['easy', 'middle', 'middle', 'fast', 'last'] } // See LEVELS.
 const SLOTS = [0, 1, 2, 3, 4, 5, 6, 7] // A colour each. It stays theirs for the whole game.
@@ -86,7 +87,7 @@ function count(state, seats, now) {
   const points = pointsOf(state)
   const totals = { ...state.totals }
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
-  const next = { ...state, step: 'count', totals, earlier: state.totals, dueAt: now + COUNT_MS }
+  const next = { ...state, step: 'count', totals, earlier: state.totals, dueAt: now + (isLast(state) ? WINNER_MS : COUNT_MS) }
   if (isLast(state) && state.together) {
     Object.assign(next, { step: 'titles', titles: giveTitles(state.stats, seats), dueAt: now + TITLES_MS })
   }
@@ -203,6 +204,7 @@ export const tv = (state, { seats }) => ({
   last: isLast(state),
   fall: LEVELS[state.levels[Math.max(0, state.wave - 1)]].fall,
   caught: state.caught,
+  had: state.baskets.map(({ id }) => (state.step === 'count' ? state.earlier : state.totals)[id] ?? 0), // before this wave
   before: state.before,
   load: state.load,
   goal: goalOf(state, seats),
@@ -218,7 +220,7 @@ export function phone(state, { seats, player }) {
   // Someone who wasn't there for the last wave still gets their title.
   if (me === -1 && !(state.step === 'titles' && mine)) return null
   const counted = state.step === 'count' || state.step === 'titles'
-  const most = Math.max(...state.caught.filter((_, i) => seats.some(({ id }) => id === state.baskets[i].id)))
+  const most = Math.max(0, ...seats.map(({ id }) => state.totals[id] ?? 0))
   return {
     step: state.step,
     slot: state.slots[player.id],
@@ -226,7 +228,7 @@ export function phone(state, { seats, player }) {
     caught: counted ? state.caught[me] ?? 0 : null,
     golden: counted ? state.golden[me] ?? 0 : null,
     total: counted ? state.totals[player.id] : null,
-    first: counted && !state.together && state.caught[me] > 0 && state.caught[me] === most,
+    first: counted && !state.together && most > 0 && state.totals[player.id] === most,
     title: state.step === 'titles' ? (mine ?? FRIEND).title : null,
     note: state.step === 'titles' ? (mine ?? FRIEND).note : null,
     pill: pill(state),

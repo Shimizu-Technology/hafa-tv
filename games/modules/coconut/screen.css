@@ -143,6 +143,14 @@
   text-align: center;
 }
 
+.game-coconut .coconut-goal.is-line {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 4vw;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .game-coconut .coconut-demo {
   width: 112.5vh;
   height: 40vh;
@@ -308,6 +316,28 @@
 .game-coconut .coconut-title-note {
   font-size: 1.5vw;
   line-height: 1.3;
+}
+
+/* Two or three people: one under the other, and bigger. */
+.game-coconut .coconut-titles.is-few .coconut-title {
+  width: 66%;
+  margin: 1vh 10%;
+  padding: 1vh 2vw;
+}
+
+.game-coconut .coconut-titles.is-few .coconut-title-picture {
+  width: 10.9vw;
+  height: 8vw;
+  margin-right: 2vw;
+}
+
+.game-coconut .coconut-titles.is-few .coconut-name,
+.game-coconut .coconut-titles.is-few .coconut-title-note {
+  font-size: 1.9vw;
+}
+
+.game-coconut .coconut-titles.is-few .coconut-title-name {
+  font-size: 3vw;
 }
 
 @keyframes coconut-card-in {

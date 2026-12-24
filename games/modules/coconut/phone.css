@@ -38,13 +38,48 @@
 }
 
 .game-coconut .coconut-me {
+  --coconut-wide: 210px;
   position: absolute;
-  bottom: calc(max(64px, 26%) - 46px);
-  left: calc(50% - 82px);
-  width: 164px;
-  height: 120px;
+  bottom: calc(max(64px, 26%) - var(--coconut-wide) * 0.28);
+  left: calc(50% - var(--coconut-wide) / 2);
+  width: var(--coconut-wide);
   will-change: transform;
 }
+
+.game-coconut .coconut-basket {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.game-coconut .coconut-way {
+  position: absolute;
+  top: 52%;
+  width: 0;
+  height: 0;
+  border: 15px solid transparent;
+  opacity: 0;
+  transition: opacity 0.15s ease-out;
+}
+
+.game-coconut .coconut-way.is-left {
+  right: 88%;
+  border-right: 22px solid var(--coconut-light);
+  border-left-width: 0;
+}
+
+.game-coconut .coconut-way.is-right {
+  left: 88%;
+  border-left: 22px solid var(--coconut-light);
+  border-right-width: 0;
+}
+
+.game-coconut .is-ready:not(.is-held) .coconut-way,
+.game-coconut .is-play:not(.is-held) .coconut-way {
+  opacity: 1;
+  animation: coconut-way 0.9s ease-in-out infinite alternate;
+}
+
 
 .game-coconut .coconut-card {
   position: relative;
@@ -76,6 +111,20 @@
   font-weight: 700;
 }
 
+.game-coconut .coconut-note:empty {
+  display: none;
+}
+
+.game-coconut .coconut-note.is-total {
+  margin-top: 4px;
+  color: var(--coconut-light);
+}
+
+@keyframes coconut-way {
+  from { transform: scale(0.85); }
+  to { transform: scale(1.1); }
+}
+
 @keyframes coconut-card {
   from { opacity: 0; transform: scale(0.95); }
   to { opacity: 1; transform: scale(1); }
@@ -94,10 +143,7 @@
   }
 
   .game-coconut .coconut-me {
-    left: calc(50% - 60px);
-    width: 120px;
-    height: 88px;
-    bottom: calc(max(64px, 26%) - 34px);
+    --coconut-wide: 160px;
   }
 
   .game-coconut .coconut-big {
@@ -116,10 +162,7 @@
 
 @media (min-width: 700px) and (min-height: 621px) {
   .game-coconut .coconut-me {
-    left: calc(50% - 130px);
-    width: 260px;
-    height: 190px;
-    bottom: calc(max(64px, 26%) - 74px);
+    --coconut-wide: 300px;
   }
 
   .game-coconut .coconut-say {
@@ -129,7 +172,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .game-coconut .coconut-card {
-    animation: none;
+  .game-coconut .coconut-card,
+  .game-coconut .coconut-way {
+    animation: none !important;
   }
 }

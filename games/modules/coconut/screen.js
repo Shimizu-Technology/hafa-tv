@@ -213,7 +213,7 @@
   var still // Somebody asked for less movement.
   var ctx, view, g, stage, cover, wordsEl, clockEl, shoutEl
   var files, faces, avatars, beach, things, shadow, sprites, tags, names, spritesKey, pops
-  var boat, boatKey, seats
+  var boat, boatKey, seats, sums
   var clock, startedAt, wobbles, flying, sparks, giantSeen, starsSeen, coverKey, timers, demo
 
   function mount(to, tools) {
@@ -348,6 +348,7 @@
     flying = []
     sparks = []
     seats = []
+    sums = [] // What each has so far, with the waves before.
     tags = []
     giantSeen = false
     starsSeen = null
@@ -498,17 +499,28 @@
   // For yourself: everyone sits in the canoe, whoever has the most in front.
   function drawSeats(c, hidden) {
     drawCanoe(c, 0, 1, 0, false)
+    var most = 0
+    for (var s = 0; s < seats.length && !hidden; s++) most = Math.max(most, sums[seats[s]])
     for (var n = 0; n < seats.length; n++) {
       var i = seats[n]
       var x = seats.length === 1 ? 480 : 238 + n * 484 / (seats.length - 1)
       var face = faceOf(view.baskets[i].id)
-      c.fillStyle = CREAM
+      var first = !hidden && most > 0 && sums[i] === most
+      c.fillStyle = first ? GOLD : CREAM
       dot(c, x, 32, 27)
       c.lineWidth = 5
       c.strokeStyle = INK
       c.stroke()
       if (hidden) c.drawImage(wordsOf('?', 38, 50, 50), x - 25, 8)
       else if (face) c.drawImage(face, x - 24, 8, 48, 48)
+      if (first) {
+        star(c, x + 27, 17, 15)
+        c.lineWidth = 6
+        c.strokeStyle = INK
+        c.stroke()
+        c.fillStyle = GOLD
+        c.fill()
+      }
     }
   }
 
@@ -519,6 +531,7 @@
     else {
       if (!secret) seats = order(numbers)
       key = seats.join() + secret
+      if (!secret) for (var n = 0, top = sums[seats[0]]; n < seats.length; n++) key += top > 0 && sums[seats[n]] === top ? 'x' : '-'
     }
     if (key === boatKey) return
     boatKey = key
@@ -530,13 +543,12 @@
 
   function order(numbers) {
     var all = []
-    function total(i) {
-      var player = playerOf(i)
-      return (player ? player.score : 0) + Math.max(0, numbers[1][i * 3 + 2])
+    for (var i = 0; i < view.baskets.length; i++) {
+      sums[i] = view.had[i] + Math.max(0, numbers[1][i * 3 + 2])
+      if (playerOf(i)) all.push(i)
     }
-    for (var i = 0; i < view.baskets.length; i++) if (playerOf(i)) all.push(i)
-    // The canoe goes to the left, so the front seat is the first one. Just as many: they stay where they were.
-    return all.sort(function (a, b) { return total(b) - total(a) || seats.indexOf(a) - seats.indexOf(b) || a - b })
+    // Whoever has the most sits on the left, with the star. Just as many: they stay where they were.
+    return all.sort(function (a, b) { return sums[b] - sums[a] || seats.indexOf(a) - seats.indexOf(b) || a - b })
   }
 
   // --- The live wave ---
@@ -591,14 +603,14 @@
     }
     if (next[0] === 1 && before && before[0] === 0) {
       startedAt = performance.now()
-      shout('Catch!', 'is-word is-short')
+      shout('Catch!', 'is-word is-short is-high')
       ctx.sound('go')
     } else if (rain && seconds === RAIN_SECONDS && before) {
       shout(view.last ? 'Golden rain!' : 'Coconut rain!', 'is-word is-short is-high')
       ctx.sound('gold')
     } else if (next[0] === 2 && !view.last) shout('Last ones!', 'is-word is-short is-high')
     else if (rain && seconds <= 5) ctx.sound('tick')
-    if (!view.together) wordsEl.textContent = numbers[4].length ? 'The front seat has the most' : 'Who has the most?'
+    if (!view.together) wordsEl.textContent = numbers[4].length ? 'The star has the most' : 'Who has the most?'
   }
 
   function shout(text, kind) {
@@ -929,21 +941,33 @@
     else demo = requestAnimationFrame(run)
   }
 
-  // Together: the canoe fills up, with what each caught below it. For yourself: everybody's pile grows.
+  // Together: the canoe fills up, with what each caught below it. For yourself: everybody's pile grows from what they had.
   function showCounts(moving) {
     var here = people()
     var most = 1
+    var grow = 0
     var n
-    for (n = 0; n < here.length; n++) most = Math.max(most, view.caught[here[n]])
+    for (n = 0; n < here.length; n++) {
+      most = Math.max(most, view.had[here[n]] + view.caught[here[n]])
+      grow = Math.max(grow, view.caught[here[n]])
+    }
     var go = moving && !still
     if (view.together) {
       cover.appendChild(ctx.el('div', 'coconut-goal', view.step === 'count' ? STAR_WORDS[view.stars] : 'Into the canoe!'))
       cover.appendChild(bigCanoe(go))
-    }
+    } else cover.appendChild(ctx.el('div', 'coconut-goal is-line', view.step === 'count' ? whoLeads(here, most) : 'Who has the most?'))
     var row = ctx.el('div', view.together ? 'coconut-people' : 'coconut-people is-piles')
-    for (n = 0; n < here.length; n++) row.appendChild(countOf(here[n], most, go))
+    for (n = 0; n < here.length; n++) row.appendChild(countOf(here[n], most, grow, go))
     cover.appendChild(row)
     if (view.step === 'count') ctx.sound(view.together && view.stars === 0 ? 'good' : 'win')
+  }
+
+  function whoLeads(here, most) {
+    var first = []
+    for (var n = 0; n < here.length; n++) if (view.had[here[n]] + view.caught[here[n]] === most) first.push(here[n])
+    if (first.length === 0) return 'Nobody has any yet!'
+    if (first.length > 1) return view.last ? 'It\'s a tie!' : 'Just as many!'
+    return nameOf(first[0]) + (view.last ? ' wins!' : ' has the most!')
   }
 
   function bigCanoe(go) {
@@ -983,11 +1007,11 @@
     timers.push(setTimeout(again, 60))
   }
 
-  function countOf(i, most, go) {
-    var player = playerOf(i)
+  function countOf(i, most, grow, go) {
     var card = ctx.el('div', 'coconut-who')
     var number = ctx.el('div', 'coconut-count', '')
-    var count = view.caught[i]
+    var had = view.had[i]
+    var count = had + view.caught[i]
     card.appendChild(number)
     if (!view.together) {
       var pile = pileOf()
@@ -995,14 +1019,14 @@
       if (view.step === 'count' && count === most) card.className = 'coconut-who is-first'
       // All piles grow at the same speed, so the biggest one is the last to stop.
       follow(go, function (part) {
-        var now = Math.min(count, Math.round(part * most))
+        var now = Math.min(count, had + Math.round(part * grow))
         number.textContent = now
         pile.fill(now / most)
       })
-    } else follow(go, function (part) { number.textContent = '+' + Math.round(count * part) })
+    } else follow(go, function (part) { number.textContent = '+' + Math.round(view.caught[i] * part) })
     card.appendChild(portrait(view.baskets[i].slot, view.baskets[i].id))
     card.appendChild(ctx.el('div', 'coconut-name', nameOf(i)))
-    if (!view.together) card.appendChild(ctx.el('div', 'coconut-total', view.step === 'count' && view.wave > 1 ? player.score + ' in all' : ''))
+    if (!view.together) card.appendChild(ctx.el('div', 'coconut-total', view.wave > 1 ? '+' + view.caught[i] + ' this wave' : ''))
     return card
   }
 
@@ -1047,7 +1071,7 @@
     top.appendChild(stars)
     top.appendChild(ctx.el('div', 'coconut-goal', STAR_WORDS_LAST[view.stars] + ' ' + view.load + ' coconuts'))
     cover.appendChild(top)
-    var row = ctx.el('div', 'coconut-titles')
+    var row = ctx.el('div', view.titles.length < 4 ? 'coconut-titles is-few' : 'coconut-titles')
     for (var n = 0; n < view.titles.length; n++) {
       var who = view.titles[n]
       var name = ''
