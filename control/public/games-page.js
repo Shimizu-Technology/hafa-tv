@@ -334,18 +334,21 @@ export function gamesScreen({
   // The same ticket never sends twice, so this may be asked again: once, after a lost reply.
   async function askHowItWent(runId, what) {
     const again = flow.lostReply
+    const { ticketId } = flow
+    // A look at the TV may have moved the start along while this answer was on its way.
+    const isStep = () => isRun(runId) && flow.phase === what + '-go' && flow.ticketId === ticketId
     if (again) {
       if (flow.checkedAgain) return
       flow.checkedAgain = true
     }
     try {
-      const { result } = await api('/api/tv/go', { ticket: flow.ticketId })
-      if (!isRun(runId)) return
+      const { result } = await api('/api/tv/go', { ticket: ticketId })
+      if (!isStep()) return
       flow.lostReply = false
       flow.replied = true
       finishStep(result, runId, what)
     } catch (error) {
-      if (!isRun(runId)) return
+      if (!isStep()) return
       if (error.message === 'access-denied') {
         cancelStart()
         await onAccessLost()
@@ -796,7 +799,7 @@ export function gamesScreen({
     const buttons = new Map()
     for (const { value, label } of row.values) {
       const button = guardedButton(label, 'games-set:' + row.key + ':' + value,
-        () => void change('set', { game, key: row.key, value }, game + ' ' + row.key),
+        () => { if (drawn) void change('set', { game, key: row.key, value }, game + ' ' + row.key) },
         'games-value', { getMeaning: () => ['set', game, row.key, value].join(':') })
       buttons.set(value, button)
       list.append(button)

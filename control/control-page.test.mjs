@@ -9672,6 +9672,34 @@ test('a lost answer after Switch is asked about once and never more', async () =
   assert.equal(g.calls('/api/tv/go').length, 2)
 })
 
+test('an answer about Switch that comes after the TV already said how it went never starts the game twice', async () => {
+  for (const outcome of ['alreadyLive', 'throughHome', 'lost']) {
+    const slow = Promise.withResolvers()
+    const f = await openGames({
+      tv: netflix,
+      on(path, data, { tv }) {
+        if (path !== '/api/tv/go' || data.ticket !== 'return-1') return undefined
+        Object.assign(tv, { busy: true, last: { id: 'return-1', what: 'return', outcome: 'working', pauseEnded: false, age: 0 } })
+        return slow.promise
+      }
+    })
+    await f.tap(f.get('games-start'))
+    await f.tap(f.inDialog('games-confirm-switch'))
+    f.finish('throughHome', { on: 'hafaTV' })
+    await f.screen.pass(2_000)
+    assert.deepEqual(f.calls('/api/tv/go').map(call => call.data.ticket), ['return-1', 'game-2'], outcome)
+
+    if (outcome === 'lost') slow.reject(Error('offline'))
+    else slow.resolve({ result: { ...f.tv.last, id: 'return-1', what: 'return', outcome } })
+    await f.screen.pass(2_000)
+    assert.equal(f.calls('/api/tv/game').length, 1, outcome)
+    assert.equal(f.said(), 'Opening games on the TV…', outcome)
+    f.finish('opened', { on: 'game' })
+    await f.screen.pass(1_000)
+    assert.equal(f.said(), 'The game is on the TV. Scan the code there, or play on this phone.', outcome)
+  }
+})
+
 test('a start nobody hears back about gives up after 20 seconds and says to look at the TV', async () => {
   let silent = false
   const quiet = path => silent && path === '/api/tv' ? { available: false, state: null, canPause: true } : undefined
@@ -9817,6 +9845,7 @@ test('the page never shows anything about the games that is over 5 seconds old',
   assert.doesNotMatch(f.text(), /isn't answering/)
   assert.match(f.text(), /Checking games…/)
   await f.tap(f.get('games-choose:draw')) // what's still there to see can't be acted on
+  await f.tap(f.get('games-set:time:relaxed'))
   assert.equal(f.writes().length, 0)
 
   age = 0
