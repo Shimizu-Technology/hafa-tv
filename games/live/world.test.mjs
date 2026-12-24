@@ -272,10 +272,11 @@ for (const ms of [600, 5_000]) {
       t.after(() => p.hub.destroy())
       const last = () => p.tv.of('frame', 'scene').at(-1).data
       p.pass(1_000)
+      p.pass(2_500, { here: false }) // They say they're there every 3 s, and were about to.
       p.say(0, { x: 50 })
-      p.pass(150)
+      p.pass(150, { here: false })
       p.tv.stuck = true // A frame was on its way to the TV just then.
-      p.pass(50, { here: false })
+      p.pass(80, { here: false })
       const before = last()
       if (inside) {
         next = ms
@@ -299,18 +300,27 @@ for (const ms of [600, 5_000]) {
   })
 }
 
-test('after a standstill a phone that stays silent is still found, a little later, and only once', t => {
-  const p = party({ players: 3, autoTimer: true })
-  t.after(() => p.hub.destroy())
-  const connected = () => p.state().players.map(player => player.connected)
-  p.pass(100)
-  p.tokens.pop() // It says nothing any more.
-  p.jump(6_500)
-  assert.deepEqual(connected(), [true, true, true])
+test('after a standstill a phone that stays silent is still found, a little later, and the next standstill saves only the others', t => {
+  const quiet = () => {
+    const p = party({ players: 3, autoTimer: true })
+    t.after(() => p.hub.destroy())
+    p.pass(100)
+    p.tokens.pop() // It says nothing any more.
+    p.jump(6_500)
+    return p
+  }
+  const connected = p => p.state().players.map(player => player.connected)
+  const p = quiet()
+  assert.deepEqual(connected(p), [true, true, true])
   p.pass(3_900)
-  assert.deepEqual(connected(), [true, true, true])
+  assert.deepEqual(connected(p), [true, true, true])
   p.pass(200)
-  assert.deepEqual(connected(), [true, true, false])
+  assert.deepEqual(connected(p), [true, true, false])
+
+  const q = quiet()
+  q.pass(100)
+  q.jump(6_500)
+  assert.deepEqual(connected(q), [true, true, false])
 })
 
 test('the time a round waits for a TV that is gone leaves out a standstill', () => {
