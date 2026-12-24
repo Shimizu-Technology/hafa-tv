@@ -113,7 +113,7 @@ sudo "$installer" update-page
 
 ## The second address, with Tailscale
 
-The page can have a second name that works wherever a phone has Tailscale on. It needs no route, port forwarding or Funnel: the page listens on this Mac's own Tailscale address, and Tailscale brings the phone there. Phones on the home Wi-Fi keep using the first name with Tailscale off, and the TV isn't involved.
+The page can have a second name that works wherever a phone has Tailscale on. It needs no route, port forwarding or Funnel: the page listens on this Mac's own Tailscale address, and Tailscale brings the phone there. Phones on the home Wi-Fi keep using the first name with Tailscale off. The TV service isn't involved, whichever interface it listens on.
 
 Before you start: Tailscale is installed and connected on this Mac, a control server that knows the setting is installed, and your Tailscale access rules let the family's phones reach port 8755 on this Mac. The second name sits in the same DNS zone as the first, and isn't the TV's or the first page's name. The page still asks every device to join. Being on Tailscale alone opens nothing.
 
@@ -123,8 +123,8 @@ Before you start: Tailscale is installed and connected on this Mac, a control se
 4. Check it from this Mac. The first line must print `200`. The other two must fail, because each address only answers for its own name:
 
    ```sh
-   home=control.example.test away=control-away.example.test
-   tailnet=$(tailscale ip -4) lan=$(ipconfig getifaddr en0)
+   home=control.example.test away=control-away.example.test interface=en0 # your names, and CONTROL_INTERFACE
+   tailnet=$(tailscale ip -4) lan=$(ipconfig getifaddr "$interface")
    curl -sS -o /dev/null -w '%{http_code}\n' --resolve "$away:8755:$tailnet" "https://$away:8755/"
    curl -fsS -o /dev/null --resolve "$home:8755:$tailnet" "https://$home:8755/"
    curl -fsS -o /dev/null --resolve "$away:8755:$lan" "https://$away:8755/"
