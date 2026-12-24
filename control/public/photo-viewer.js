@@ -76,6 +76,7 @@ export function photoViewer({
     small.alt = ''
     small.draggable = false
     small.src = picture(photo, 'thumb')
+    small.addEventListener('error', () => { small.hidden = true }) // No broken-picture sign on the black.
     slide.element.append(small)
     return slide
   }
@@ -87,7 +88,7 @@ export function photoViewer({
     full.alt = words(find(slide.id) ?? {}).label ?? 'Photo'
     full.decoding = 'async'
     full.draggable = false
-    const again = button('Try again', () => {
+    const again = button('Couldn’t load it. Try again', () => {
       again.remove()
       tries = 0
       full.src = slide.src

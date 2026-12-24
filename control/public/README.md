@@ -130,7 +130,7 @@ const viewer = photoViewer({
 - The buttons are made anew for every photo and have its id in `data-control`, so a double tap never changes two photos.
 
 `photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
-`pickAlbum(photos, removing, control)`, `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
+`pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
 answer that got lost.
 
 ## Tests

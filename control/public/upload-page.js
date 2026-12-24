@@ -14,8 +14,8 @@ const reasons = {
   'photo-storage-full': 'Hafa TV is low on space. Try again later.',
   'uploads-busy': 'Other photos are being sent. Try again in a moment.',
   'slow-down': 'Wait a minute and try again.',
-  'access-denied': 'This device can’t add photos. Reload to check access.',
-  'upload-request-used': 'Another file was sent for this item. Check its receipt.',
+  'access-denied': 'You can’t add photos any more. Reload the page to check.',
+  'upload-request-used': 'Another photo was sent in its place. Check if it arrived.',
   'server-error': 'Hafa TV had a problem. Try again.'
 }
 const needsReplacement = new Set([
@@ -163,16 +163,18 @@ export function uploadPanel({
   retryPicker.hidden = true
   let retryRow
   let before = new Set() // The photos that were there when these were chosen.
-  const continueButton = button('Continue uploads', () => {
+  const continueButton = button('Continue sending', () => {
     paused = false
     void resume()
   }, 'primary')
-  // For a cut connection: everything that can go again without choosing a file, one after another.
+  // For a cut connection: everything that can go without choosing a file. The ones that haven't had a turn go first, so
+  // one photo that keeps failing never holds up the rest.
   const againButton = button('Try all again', () => {
     recentlyChosen = true
     paused = false
     void run(async () => {
-      for (const row of entries.filter(canGoAgain)) if (stopped || !(await attempt(row))) break
+      await sendQueued()
+      for (const row of entries.filter(canGoAgain)) if (stopped || paused || !(await attempt(row))) break
     })?.then(() => void resume())
   }, 'primary')
   const doneButton = button('Clear the list', () => {
@@ -186,6 +188,7 @@ export function uploadPanel({
   listActions.append(againButton, continueButton, doneButton)
   const title = node('h2', 'Adding photos')
   title.id = 'dialog-title'
+  title.tabIndex = -1
   const results = node('ol', '', 'upload-results')
   results.setAttribute('aria-label', 'Upload results')
   const wrapper = node('div', '', 'stack upload-results-panel')
@@ -237,6 +240,8 @@ export function uploadPanel({
 
   const needsHelp = row => ['unknown', 'missing', 'failed'].includes(row.phase) || (row.phase === 'queued' && (!row.file || (paused && !busy))) || Boolean(row.albumProblem)
 
+  const isQueued = row => row.phase === 'queued' && Boolean(row.file)
+
   const canGoAgain = row => ['unknown', 'missing', 'failed'].includes(row.phase) && Boolean(row.file || row.picked) && !needsReplacement.has(row.error)
 
   // "Sending 3 of 12", or how many need somebody. When all went well it goes, and the toast says so.
@@ -255,6 +260,7 @@ export function uploadPanel({
     const at = entries.length - waiting.length + 1
     const text = sending
       ? (active?.waiting ? 'Waiting for a turn…' : 'Sending ' + Math.min(at, entries.length) + ' of ' + entries.length) + (problems.length ? ' · ' + problems.length + (problems.length === 1 ? ' problem' : ' problems') : '')
+      : problems.some(isQueued) ? 'Sending stopped · ' + problems.filter(row => isQueued(row) || canGoAgain(row)).length + ' to go'
       : problems.length === 1 ? '1 photo needs a look' : problems.length + ' photos need a look'
     if (stripWords.textContent !== text) {
       stripWords.textContent = text
@@ -297,8 +303,9 @@ export function uploadPanel({
   function render() {
     const active = document.activeElement?.dataset.uploadRow
     renderStrip()
-    continueButton.hidden = busy || !entries.some(row => row.phase === 'queued' && row.file)
-    againButton.hidden = busy || entries.filter(canGoAgain).length < 2
+    continueButton.hidden = busy || !entries.some(isQueued)
+    const again = entries.filter(canGoAgain).length
+    againButton.hidden = busy || !again || again + entries.filter(isQueued).length < 2
     if (!againButton.hidden) continueButton.hidden = true // It goes on with the rest too.
     doneButton.hidden = busy || !entries.some(needsHelp)
     listActions.hidden = againButton.hidden && continueButton.hidden && doneButton.hidden
@@ -311,7 +318,7 @@ export function uploadPanel({
       const line = node('p')
       line.setAttribute('role', 'status')
       const photo = row.receipt?.photo
-      const state = row.phase === 'received' && !row.albumProblem && photo?.state !== 'deleted' ? 'done' : row.phase === 'sending' ? 'sending' : needsHelp(row) ? 'problem' : 'ready'
+      const state = row.phase === 'received' && !row.albumProblem && photo?.state !== 'deleted' ? 'done' : row.phase === 'sending' ? 'sending' : needsHelp(row) && !(isQueued(row) && !row.error) ? 'problem' : 'ready'
       item.dataset.state = state
       const picture = node('span', '', 'upload-picture')
       if (photo && canEdit() && photo.state !== 'deleted') {
@@ -335,7 +342,7 @@ export function uploadPanel({
                   : (row.already ? 'Already there. ' : '') + receivedWords[photo.state])
         : 'Received')
       const message = {
-        queued: row.file ? (reasons[row.error] ?? 'Next in line') : 'Not sent. Choose the file again.',
+        queued: row.file ? (reasons[row.error] ?? (paused && !busy ? 'Not sent yet' : 'Next in line')) : 'Not sent. Choose the file again.',
         sending: sendingStatus(row),
         unknown: 'Connection lost. Hafa TV couldn’t confirm this photo.',
         missing: row.file || row.picked ? 'This photo didn’t arrive. Try again.' : 'This photo didn’t arrive. Choose it again.',
@@ -363,7 +370,7 @@ export function uploadPanel({
         item.append(control)
         if (control.dataset.uploadRow === active) queueMicrotask(() => control.focus({ preventScroll: true }))
       }
-      if (!busy && row.phase === 'unknown') action('Check receipt', () => void recover([row]))
+      if (!busy && row.phase === 'unknown') action('Check if it arrived', () => void recover([row]))
       if (!busy && (row.phase === 'failed' || row.phase === 'unknown' || row.phase === 'missing' || (row.phase === 'queued' && !row.file))) {
         if ((row.file || row.picked) && !needsReplacement.has(row.error)) action('Try again', () => void retry(row))
         else action(needsReplacement.has(row.error) ? 'Choose another photo' : 'Choose file again', () => {
@@ -593,7 +600,7 @@ export function uploadPanel({
 
   // Says once how it ended, for the photos that arrived since the last time.
   function tellEnd() {
-    if (entries.some(row => row.phase === 'queued' && row.file && !paused)) return
+    if (!paused && entries.some(isQueued)) return
     const rows = entries.filter(row => row.phase === 'received' && !row.told && !row.albumProblem)
     for (const row of rows) row.told = true
     if (!rows.length || !recentlyChosen) return
@@ -660,20 +667,19 @@ export function uploadPanel({
 
   function resume() {
     if (document.visibilityState !== 'visible') return
-    const next = () => entries.find(row => row.phase === 'queued' && row.file)
-    if (next()) {
-      if (paused) return
-      return run(async () => {
-        for (let row = next(); row; row = next()) { // More may be added meanwhile.
-          if (stopped || document.visibilityState !== 'visible') break
-          if (!(await send(row))) {
-            if (document.visibilityState === 'visible') paused = true
-            break
-          }
-        }
-      })
-    }
+    if (entries.some(isQueued)) return paused ? undefined : run(sendQueued)
     return recover(unsettled())
+  }
+
+  async function sendQueued() {
+    const next = () => entries.find(isQueued)
+    for (let row = next(); row; row = next()) { // More may be added meanwhile.
+      if (stopped || document.visibilityState !== 'visible') break
+      if (!(await send(row))) {
+        if (document.visibilityState === 'visible') paused = true
+        break
+      }
+    }
   }
 
   // Checking receipts can start while a picker is open. What was chosen then waits for it.
@@ -689,7 +695,7 @@ export function uploadPanel({
     if (!files.length) return
     if (recovering) await activeWork
     if (stopped) return
-    const unsent = entries.filter(row => row.phase === 'queued' && row.file)
+    const unsent = entries.filter(isQueued)
     const limit = MOST_AT_ONCE - unsent.length
     if (files.length > limit) return say('Choose up to ' + MOST_AT_ONCE + ' photos at a time.')
     retryRow = undefined

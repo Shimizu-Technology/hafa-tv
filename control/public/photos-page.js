@@ -110,7 +110,7 @@ export function photosScreen({
     },
     openList(content, opener) {
       if (!isShown()) visit('/photos')
-      openModal(opener, content)
+      openModal(opener, content, { focus: () => content.firstChild.focus({ preventScroll: true }) })
     },
     closeList: closeModal,
     async openPhoto({ id }) {
@@ -327,8 +327,8 @@ export function photosScreen({
       row.dataset.control = 'game-photos'
       content.append(listCard(row))
     }
-    openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
     title.tabIndex = -1
+    openModal(opener, content, { focus: () => title.focus({ preventScroll: true }) })
   }
 
   function startOver() {
@@ -477,7 +477,7 @@ export function photosScreen({
     if (photo.state === 'skipped') {
       return [change('reconsider', 'restore', 'Move to check', 'Moving…', { onTap: current => void moveToCheck(current) }), ...(photo.fileMissing ? [remove] : [more])]
     }
-    const album = { key: 'album', icon: 'album', text: 'Album', busy: Boolean(waits), onTap: (current, control) => many.pickAlbum([current], false, control) }
+    const album = { key: 'album', icon: 'album', text: 'Album', busy: Boolean(waits), onTap: (current, control) => many.pickAlbum([current], false, control, { stay: true }) }
     return [
       // SHOW ON THE TV NOW goes here, as the first action, once the server has it (POST /api/tv/show with { photo }, for
       // whoever `can(viewer, 'tv')`): { key: 'show-now', icon: 'tv', text: 'Show on the TV', onTap }. For a photo that's
