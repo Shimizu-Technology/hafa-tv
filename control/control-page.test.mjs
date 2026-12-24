@@ -1103,6 +1103,10 @@ function gallery(items, { role = owner, storage, receipt } = {}) {
     }
     assert.ok(data, path)
     const write = Promise.withResolvers()
+    if (path === '/api/photos/many/delete') {
+      writes.set(photoPath(data.photos[0], 'delete'), write)
+      return write.promise.then(value => ({ changed: [value], already: [], failed: [] }))
+    }
     writes.set(path, write)
     return write.promise
   }, storage)
@@ -10014,6 +10018,12 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     ask: label => screen.button(label, screen.dialog),
     tiles: () => grid(screen).children.map(tile => tile.dataset.photo),
     count: () => screen.document.body.querySelectorAll('p').find(item => item.className === 'photo-select-count').textContent,
+    // The last button of a "for good" question works after a second.
+    async deleteForGood() {
+      assert.ok(this.ask('Delete for good').disabled)
+      await screen.pass(1000)
+      await this.tap(this.ask('Delete for good'))
+    },
     async select(...photos) {
       await this.tap(this.key('select-photos'))
       for (const { id } of photos) await this.tap(this.key('pick:' + id))
@@ -10155,14 +10165,14 @@ test('Recently deleted shows the days left, brings back, and deletes for good on
   await f.tap(f.key('menu-remove:' + a.id))
   assert.match(f.screen.dialog.textContent, /Delete this photo for good\?This can’t be undone\./)
   assert.ok(f.library.has(a.id))
-  await f.tap(f.ask('Delete for good'))
+  await f.deleteForGood()
   assert.ok(!f.library.has(a.id))
   assert.equal(feedback(f.screen).textContent, '1 photo deleted for good.')
   assert.equal(f.screen.main.querySelectorAll('button').some(control => control.textContent === 'Undo' && control.parentElement === feedback(f.screen)), false)
 
   await f.tap(f.key('empty-deleted'))
   assert.match(f.screen.dialog.textContent, /Delete 2 photos for good\?/)
-  await f.tap(f.ask('Delete for good'))
+  await f.deleteForGood()
   assert.deepEqual(f.changes().at(-1).data.photos.map(({ id }) => id).sort(), [b.id, c.id])
   assert.match(grid(f.screen).textContent, /stay here for 30 days/)
   assert.equal(f.library.size, 1)
@@ -10292,15 +10302,11 @@ test('a question can be closed while its change is on the way, and the page stil
   for (const works of [true, false]) {
     const f = photoTools(several(3), { env: { repeats: true } })
     await f.settle()
-    const [a, b] = [...f.library.values()]
-    await f.select(b)
-    await f.tap(f.key('selected:hide'))
+    const [a] = [...f.library.values()]
     await f.select(a)
-    assert.ok(f.screen.button('Undo', feedback(f.screen)))
     await f.tap(f.key('selected:delete'))
     f.line.losesAnswers = true
     await f.tap(f.ask('Delete'))
-    assert.equal(feedback(f.screen).textContent, '', 'no Undo of something earlier meanwhile')
     await f.tap(f.ask('Close'))
     assert.equal(f.screen.dialog.open, false)
     if (works) f.line.losesAnswers = false
@@ -10308,6 +10314,136 @@ test('a question can be closed while its change is on the way, and the page stil
     if (works) assert.equal(feedback(f.screen).firstChild.textContent, '1 photo moved to Recently deleted.')
     else assert.match(f.screen.notice.textContent, /This may not have gone through\./)
   }
+})
+
+test('an earlier line with Undo is away while photos are selected and while another change runs', async () => {
+  const f = photoTools(several(4))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  // A single delete, as in the walk where this line left room for one row of photos.
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-delete:' + a.id))
+  await f.tap(f.ask('Delete photo'))
+  const line = () => feedback(f.screen).children.map(child => child.textContent)
+  assert.deepEqual(line(), ['Photo moved to Recently deleted.', 'Undo'])
+  await f.select(b)
+  assert.deepEqual([line(), feedback(f.screen).textContent], [[], ''])
+  await f.tap(f.key('select-cancel'))
+  assert.deepEqual(line(), ['Photo moved to Recently deleted.', 'Undo'], 'still time to undo it')
+
+  await f.tap(f.key('photo-menu:' + b.id))
+  await f.tap(f.key('menu-album:' + b.id))
+  f.screen.dialog.querySelector('input').value = 'Beach'
+  let during
+  f.answers.push(undefined, () => { during = line() })
+  await f.tap(f.ask('Create and add'))
+  assert.deepEqual(during, [])
+})
+
+test('the button that deletes for good is never where the finger just was, and waits a second', async () => {
+  // Where the buttons of a question land, by their order and the space above them: next to each other
+  // on a wide screen, one under the other on a small phone.
+  const wide = 400
+  const small = 200
+  for (const { width, finger, order, space } of [
+    { width: wide, finger: [210, 300, 60, 46], order: ['Delete for good', 'Cancel'] },
+    { width: wide, finger: [0, 300, 60, 46], order: ['Cancel', 'Delete for good'] },
+    { width: small, finger: [0, 354, 200, 46], order: ['Delete for good', 'Cancel'] },
+    { width: small, finger: [0, 300, 200, 46], order: ['Cancel', 'Delete for good'] },
+    { width: small, finger: [0, 290, 200, 120], order: ['Delete for good', 'Cancel'], space: '112px' },
+    { width: small, finger: [0, 600, 200, 46], order: ['Cancel', 'Delete for good'] }
+  ]) {
+    for (const way of ['empty-deleted', 'menu', 'selected:remove']) {
+      const f = photoTools([{ ...photo(1, 'deleted'), was: 'shown', daysLeft: 4 }, photo(2)])
+      await f.settle()
+      await f.tap(f.screen.button('Recently deleted'))
+      const [a] = [...f.library.values()]
+      if (way === 'menu') await f.tap(f.key('photo-menu:' + a.id))
+      if (way === 'selected:remove') await f.select(a)
+      const { button } = f.screen
+      const opener = f.key(way === 'menu' ? 'menu-remove:' + a.id : way)
+      const rect = ([left, top, width, height]) => ({ left, top, width, height, right: left + width, bottom: top + height })
+      const Element = Object.getPrototypeOf(opener)
+      Object.defineProperty(Element, 'style', { get() { return this.ownStyle ??= {} } })
+      Element.getBoundingClientRect = function () {
+        if (this === opener) return rect(this.isConnected && (way !== 'menu' || f.screen.dialog.open) ? finger : [0, 0, 0, 0])
+        const actions = this.parentElement
+        const index = actions?.className === 'actions' && f.screen.dialog.contains(actions) ? actions.children.indexOf(this) : -1
+        if (index < 0) return rect([0, 0, 0, 0])
+        const down = 300 + (parseInt(actions.style?.marginTop) || 0)
+        return rect(width === wide ? [index * 200, down, 190, 46] : [0, down + index * 54, 200, 46])
+      }
+      opener.fire('click')
+      const where = [way, width, ...finger].join(' ')
+      const forGood = button('Delete for good', f.screen.dialog)
+      assert.deepEqual(forGood.parentElement.children.map(child => child.textContent), order, where)
+      assert.equal(forGood.parentElement.style?.marginTop || undefined, space, where)
+      const [place, tapped] = [forGood.getBoundingClientRect(), rect(finger)]
+      assert.ok(place.left >= tapped.right || place.right <= tapped.left || place.top >= tapped.bottom || place.bottom <= tapped.top, where)
+      assert.equal(f.screen.document.activeElement.textContent, 'Cancel')
+      // A second tap in the same place, wherever it lands.
+      await f.screen.pass(800)
+      assert.ok(forGood.disabled, where)
+      await f.screen.pass(200)
+      assert.ok(!forGood.disabled, where)
+      assert.equal(f.changes().length, 0)
+    }
+  }
+})
+
+test('no page asks to delete one photo at the address where an older server deletes for good', async () => {
+  for (const name of readdirSync(new URL('public/', import.meta.url))) {
+    if (name.endsWith('.js')) assert.doesNotMatch(readFileSync(new URL('public/' + name, import.meta.url), 'utf8'), /['}]\/delete/, name)
+  }
+  const ways = {
+    async menu(f, { id }) {
+      await f.tap(f.key('photo-menu:' + id))
+      await f.tap(f.key('menu-delete:' + id))
+      await f.tap(f.ask('Delete photo'))
+    },
+    async full(f, { id }) {
+      await f.tap(grid(f.screen).children.find(tile => tile.dataset.photo === id).querySelector('button'))
+      await f.tap(f.key('delete:' + id))
+      await f.tap(f.ask('Delete photo'))
+    },
+    async undo(f, photo) {
+      photo.state = 'deleted'
+      photo.was = 'shown'
+      await f.screen.pass(3000)
+      await f.tap(f.screen.button('Recently deleted'))
+      await f.tap(toggle(f.screen, photo))
+      f.screen.calls.length = 0
+      await f.tap(toggle(f.screen, photo))
+    }
+  }
+  const old = () => ({ status: 404, error: 'not-found' }) // As the server from before many photos.
+  for (const [name, way] of Object.entries(ways)) {
+    const f = photoTools(several(2))
+    await f.settle()
+    const [a] = [...f.library.values()]
+    const { version } = a
+    await way(f, a)
+    assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/delete', data: { photos: [{ id: a.id, version: name === 'undo' ? version + 1 : version }], allowEmpty: true } }, name)
+    assert.equal(a.state, 'deleted', name)
+    assert.ok(f.changes().every(({ path }) => !/[0-9a-f]{32}.delete/.test(path)), name)
+
+    const g = photoTools(several(2))
+    await g.settle()
+    const [b] = [...g.library.values()]
+    g.answers.push(...(name === 'undo' ? [undefined] : []), old)
+    await way(g, b)
+    assert.equal(feedback(g.screen).textContent, 'Hafa TV changed while this page was open. Reload the page and try again.', name)
+    assert.ok(g.library.has(b.id))
+  }
+  // Somebody else was faster, or it's gone for good.
+  const f = photoTools(several(3))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  f.answers.push(() => { a.state = 'deleted'; a.version++; a.daysLeft = 30 }, () => { f.library.delete(b.id) })
+  await ways.menu(f, a)
+  assert.equal(feedback(f.screen).textContent, 'Someone already deleted this photo.')
+  await ways.menu(f, b)
+  assert.equal(feedback(f.screen).textContent, 'This photo is no longer available.')
 })
 
 test('a member who may edit photos has all of it but Delete now and Empty, and an open page follows a change', async () => {
@@ -10341,7 +10477,7 @@ test('a member who may edit photos has all of it but Delete now and Empty, and a
     f.screen.setAccess('member', 'photos')
     return { status: 403, error: 'access-denied', access: accessLine(role) }
   })
-  await f.tap(f.ask('Delete for good'))
+  await f.deleteForGood()
   assert.equal(f.screen.dialog.open, false)
   assert.equal(f.library.size, 4)
   assert.equal(f.key('empty-deleted').hidden, true)

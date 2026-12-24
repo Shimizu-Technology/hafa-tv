@@ -2970,7 +2970,11 @@ test('photo events record import, hide, restore and delete and prune at 90 days'
     .map(([actor, action], index) => [actor, action, photo.id, time - (3 - index) * day])
   assert.deepEqual(events(), expectedEvents)
   time += 88 * day
-  const restarted = await startControl(config, { now })
+  let ran = 0
+  const restarted = await startControl(config, { now, ran: () => ran })
+  ran = 31 * day
+  const files = () => readdirSync(join(config.state, 'photos')).length
+  for (let i = 0; i < 100 && files(); i++) await new Promise(resolve => setTimeout(resolve, 100))
   await restarted.close()
   assert.deepEqual(events(), [...expectedEvents.slice(2), [null, 'expired', photo.id, time]])
 })

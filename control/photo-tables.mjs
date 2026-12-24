@@ -81,9 +81,9 @@ export function createPhotoTables(db) {
     CREATE TABLE IF NOT EXISTS deleted_photos (
       photo TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
       was TEXT NOT NULL CHECK (was IN ('shown', 'hidden', 'waiting', 'skipped')),
-      deleted_at INTEGER NOT NULL
+      deleted_at INTEGER NOT NULL, -- Only for the order on the page. A clock can be wrong.
+      kept INTEGER NOT NULL        -- How many ms it was kept while the server ran.
     ) STRICT;
-    CREATE INDEX IF NOT EXISTS deleted_photo_age ON deleted_photos(deleted_at);
     CREATE TABLE IF NOT EXISTS photo_senders (
       photo TEXT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
       device TEXT NOT NULL REFERENCES devices(id)

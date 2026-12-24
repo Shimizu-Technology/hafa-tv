@@ -19,6 +19,7 @@ import { uploadRecords } from './upload-records.mjs'
 const day = 24 * 60 * 60 * 1_000
 const retention = 90 * day
 export const DELETED_DAYS = 30
+const countEvery = 60 * 60 * 1_000
 const warmUpBatch = 10
 // How long one pass may copy photos to the TV's folder before it lets other requests through.
 const copyBudget = 400
@@ -63,7 +64,7 @@ export function tvSet(shown, guamDate, limit = MAX_PHOTOS) {
   return [...newest, ...daily.slice(0, limit - newest.length).map(([, id]) => id)]
 }
 
-export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, { readSettings, maxPhotos } = {}) {
+export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, { readSettings, maxPhotos, ran = () => performance.now() } = {}) {
   createPhotoTables(db)
   createAlbumTables(db)
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
@@ -77,16 +78,17 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     WHERE state IN ('shown', 'hidden', 'deleted') ORDER BY state = 'deleted', added DESC, photos.id DESC
   `)
   const deletedPhotos = db.prepare(`
-    SELECT photos.id, state, version, added, was, deleted_at
+    SELECT photos.id, state, version, added, was, kept
     FROM photos JOIN deleted_photos ON deleted_photos.photo = photos.id
     WHERE state = 'deleted' ORDER BY deleted_at DESC, added DESC, photos.id DESC
   `)
   const expired = db.prepare(`
     SELECT photos.id, state FROM photos JOIN deleted_photos ON deleted_photos.photo = photos.id
-    WHERE state = 'deleted' AND deleted_at <= ?
+    WHERE state = 'deleted' AND kept >= ?
   `)
+  const addKept = db.prepare('UPDATE deleted_photos SET kept = kept + ?')
   const stateBefore = db.prepare('SELECT was FROM deleted_photos WHERE photo = ?')
-  const noteDeleted = db.prepare('INSERT OR REPLACE INTO deleted_photos (photo, was, deleted_at) VALUES (?, ?, ?)')
+  const noteDeleted = db.prepare('INSERT OR REPLACE INTO deleted_photos (photo, was, deleted_at, kept) VALUES (?, ?, ?, ?)')
   const forgetDeleted = db.prepare('DELETE FROM deleted_photos WHERE photo = ?')
   const noteSender = db.prepare('INSERT OR IGNORE INTO photo_senders (photo, device) VALUES (?, ?)')
   const origins = db.prepare(`
@@ -213,7 +215,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     } else {
       update.run(to, actor, time, id)
       // Its albums keep the photo's place. Only shown and hidden photos count there.
-      if (to === 'deleted') noteDeleted.run(id, state, time)
+      if (to === 'deleted') noteDeleted.run(id, state, time, -Math.ceil(notCounted()))
       else forgetDeleted.run(id)
     }
     event.run(actor, action, id, time)
@@ -239,6 +241,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return false
     }
   }
+  // The 30 days count only while the server runs, with a clock nobody can set. The Mac's own clock
+  // may jump by a year, and that must never remove a photo early.
+  let counted = ran()
+  const notCounted = () => ran() - counted
   const validFiles = file => validAsset(fullName(file)) && validAsset(thumbName(file))
   const filesOf = id => [id, turnOf.get(id)?.file].filter(Boolean)
   // Without its turned files a photo is shown as it was added.
@@ -246,13 +252,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const turned = turnOf.get(id)?.file
     return turned && validFiles(turned) ? turned : id
   }
+  // How far a photo is turned now: not at all when its turned files are gone.
+  const turnedBy = id => fileOf(id) === id ? 0 : turnOf.get(id).quarters
   const available = id => validFiles(fileOf(id))
   const keptFile = file => !!select.get(file) || !!turnedPhoto.get(file)
-  // True while this published file is still the right one for a photo the TV may show.
-  function mayPlay(file) {
-    const id = turnedPhoto.get(file)?.photo ?? file
-    return !!inTv.get(id) && fileOf(id) === file
-  }
+  // True while the TV may show the photo this published file belongs to. A photo that was just turned
+  // stays in the list with its old file until the new one is there.
+  const replaced = new Map() // Old turned file to photo.
+  const mayPlay = file => !!inTv.get(turnedPhoto.get(file)?.photo ?? replaced.get(file) ?? file)
 
   function readManifest() {
     const bytes = readPhotoFile(join(publishedDir, MANIFEST_FILENAME), { ...shared, limit: MAX_MANIFEST_BYTES })
@@ -403,7 +410,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const from = new Map(editor ? origins.all().map(row => [row.id, row]) : [])
     const marked = photos => visible(photos).map(photo => {
       const { source, name } = from.get(photo.id) ?? {}
-      const turned = turnOf.get(photo.id)?.quarters
+      const turned = turnedBy(photo.id)
       return {
         ...photo,
         ...(turned && { turned }),
@@ -412,9 +419,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         ...(source === 'immich' && { fromLibrary: true })
       }
     })
-    const time = now()
-    // A clock set back must not promise more than the 30 days, or fewer than none.
-    const daysLeft = at => Math.min(DELETED_DAYS, Math.max(0, Math.ceil((at + DELETED_DAYS * day - time) / day)))
+    const daysLeft = kept => Math.min(DELETED_DAYS, Math.max(0, Math.ceil(DELETED_DAYS - (kept + notCounted()) / day)))
     return {
       shown: marked(shown.all()).map(photo => {
         const file = fileOf(photo.id)
@@ -426,7 +431,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       }),
       ...(editor && {
         hidden: marked(hidden.all()), waiting: marked(review.all('waiting')), skipped: marked(review.all('skipped')),
-        deleted: marked(deletedPhotos.all()).map(({ deleted_at: at, ...photo }) => ({ ...photo, daysLeft: daysLeft(at) }))
+        deleted: marked(deletedPhotos.all()).map(({ kept, ...photo }) => ({ ...photo, daysLeft: daysLeft(kept) }))
       })
     }
   }
@@ -623,7 +628,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (!['left', 'right'].includes(to)) throw new ControlError(400, 'invalid-turn')
       requireTurnable(id, version)
-      const quarters = ((turnOf.get(id)?.quarters ?? 0) + (to === 'right' ? 1 : 3)) % 4
+      const quarters = (turnedBy(id) + (to === 'right' ? 1 : 3)) % 4
       const original = readPhotoFile(join(assets, fullName(id)), privateFile)
       if (!preparedJpeg(original)) throw missing()
       return { quarters, original }
@@ -631,6 +636,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     turnPhoto(id, version, { quarters, photo, thumbnail }, actor) {
       requireTurnable(id, version)
       const { state } = select.get(id)
+      const old = turnOf.get(id)?.file
+      if (old) replaced.set(old, id)
       if (quarters) {
         const file = savePrepared(photo, thumbnail)
         written.push(file)
@@ -643,10 +650,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       changed = true
       return select.get(id)
     },
-    hasExpired: () => !!expired.get(now() - DELETED_DAYS * day),
-    removeExpired() {
+    keptTimeDue: () => notCounted() >= countEvery,
+    // If saving this fails, the hour doesn't count, so a photo is only ever kept longer.
+    countKeptTime() {
+      const passed = Math.floor(notCounted())
+      counted += passed
+      addKept.run(passed)
       const time = now()
-      for (const photo of expired.all(time - DELETED_DAYS * day)) photoLeaves(photo, null, 'expired', null, time)
+      for (const photo of expired.all(DELETED_DAYS * day)) photoLeaves(photo, null, 'expired', null, time)
     },
     importPhoto(sourceHash, photo, thumbnail, state) {
       const { alreadyKnown, matchedStates, fileMissing } = addPhoto({

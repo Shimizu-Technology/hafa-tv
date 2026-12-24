@@ -109,11 +109,12 @@ cannot be prepared.
 
 Deleting a photo moves it to **Recently deleted**. It leaves the TV's folder
 before the change is saved, and only people who may edit photos still see it.
-The server removes its files after 30 days: once a second while it runs, and at
-start for photos whose time ran out while it was off. **Delete now** and
-**Empty** remove them at once. Afterwards only the photo's checksum stays, so
-the import and the Immich review don't bring it back. Adding the same photo
-again by hand does.
+The server removes its files after 30 days. It counts the time it really ran, with
+a clock nobody can set, and saves that once an hour. A computer clock that jumps a
+year ahead therefore removes nothing. Time the server was off doesn't count, so
+those photos stay that much longer. **Delete now** and **Empty** remove them at
+once. Afterwards only the photo's checksum stays, so the import and the Immich
+review don't bring it back. Adding the same photo again by hand does.
 
 Whoever has **Edit photos and albums** may delete and restore. **Delete now** and
 **Empty** are for owners.
@@ -127,14 +128,17 @@ albums were chosen doesn't: `tv_photos` says which photos the TV may play.
 
 A turn never touches the photo as it was added. The server makes a second pair
 of files from it under a new name, so the TV loads the new picture. If those
-files are lost, the photo shows the way it was added.
+files are lost, the photo shows the way it was added and counts as not turned.
 
 ### Databases from before "Recently deleted"
 
 At the first start the server rebuilds the photo table in one transaction. It
 checks that every photo, state and album is still there and otherwise leaves
 the old table alone. An older version of the server can still use the new
-database, and doesn't show recently deleted photos.
+database, and doesn't show recently deleted photos. In that version, deleting one
+photo is for good. A page that was left open from this version sends its deletes to
+`/api/photos/many/delete`, which the older one doesn't have, so nothing is lost.
+Going back also removes the turned files, and those photos show as they were added.
 
 ## Immich photo review
 

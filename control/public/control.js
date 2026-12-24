@@ -64,6 +64,7 @@ const problem = {
   'album-name-taken': 'An album with that name already exists.',
   'too-many-albums': 'You can have up to 50 albums. Remove one before creating another.',
   'not-found': 'That’s no longer there.',
+  'page-outdated': 'Hafa TV changed while this page was open. Reload the page and try again.',
   // No answer came. Every page shows these two through error.reason.
   offline: 'This device isn’t connected. Check its Wi-Fi.',
   unreachable: 'Can’t reach Hafa TV. Check that you’re on home Wi-Fi.',
@@ -174,6 +175,8 @@ async function api(path, data, number = changeNumber()) {
     for (;;) {
       try { return await ask(path, change) } catch (error) {
         const wait = waits.shift()
+        // Only a server that was put back to an older version doesn't know this address.
+        if (error.status === 404 && path.startsWith('/api/photos/many/')) error.message = 'page-outdated'
         if (error.status !== undefined || !wait) throw error
         if (!again) {
           again = true
@@ -1107,6 +1110,7 @@ function mountPhotoTools(view, tools) {
       if (view !== photosView) return
       view.selectButton.classList.toggle('photo-select-hidden', view.selection.isOn())
       view.selectButton.disabled = view.selection.isOn()
+      renderPhotoMessage(view)
       if (!view.selection.isOn() && !dialog.open) view.selectButton.focus({ preventScroll: true })
     }
   })
@@ -1210,8 +1214,10 @@ function followPhotoAccess(view) {
 }
 
 function renderPhotoMessage(view) {
-  const action = view.message?.action
-  const text = view.message?.text ?? (!view.offline ? ''
+  // While photos are being selected, an earlier line with Undo would only take their place.
+  const message = view.message?.action && view.selection?.isOn() ? null : view.message
+  const action = message?.action
+  const text = message?.text ?? (!view.offline ? ''
     : navigator.onLine === false ? problem.offline
       : view.uploads?.sendingSlow() ? 'Your connection is slow. Still sending…' : 'Can’t reach Hafa TV. Trying again…')
   if (action) {
@@ -1507,6 +1513,16 @@ function confirmPhotoDelete(view, photo, opener) {
   openModal(opener, content, { focus: () => cancel.focus() })
 }
 
+// One photo is deleted at the address for many. An older version of the server deletes for good at the
+// one for a single photo, and doesn't know this one, so a page left open can't do that by accident.
+async function sendPhotoChange({ id, version }, action) {
+  if (action !== 'delete') return api('/api/photos/' + id + '/' + action, { version })
+  const { changed, already, failed } = await api('/api/photos/many/delete', { photos: [{ id, version }], allowEmpty: true })
+  if (changed.length) return changed[0]
+  const [current] = [...already, ...failed]
+  throw Object.assign(new Error(current.state ? 'photo-changed' : 'not-found'), current.state ? { status: 409, current } : { status: 404 })
+}
+
 async function changePhoto(view, photo, action, { undo = false, content, confirm } = {}) {
   if (view !== photosView || !can(viewer, 'photos')) return
   if (action === 'show' && !canShowWaiting(view, photo)) return
@@ -1528,7 +1544,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
   }
   let result
   try {
-    result = await api('/api/photos/' + photo.id + '/' + action, { version: photo.version })
+    result = await sendPhotoChange(photo, action)
     if (view !== photosView || !can(viewer, 'photos')) return
     closeOrigin()
     if (photo.state === 'waiting') view.ownWaitingAction = photo.id
@@ -1561,6 +1577,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
           () => findPhoto(view, photo.id)?.version === version)
       }
     } else if (error.status === 429) photoMessage(view, 'Wait a moment and try again.')
+    else if (error.message === 'page-outdated') photoMessage(view, problem['page-outdated'])
     else if (error.message === 'not-found') {
       if (photo.state === 'waiting') view.ownWaitingAction = photo.id
       updatePhoto(view, { id: photo.id, state: 'gone' })

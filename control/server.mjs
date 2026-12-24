@@ -158,7 +158,7 @@ function closeServer(server, sockets) {
 export async function startControl(config, {
   now = Date.now, report = () => {}, beforeReply, address = localAddress, onAddressChange = () => {}, routes,
   convertPhoto, availableBytes, uploadCheckpoint, photoCheckpoint = () => {}, warmUpStep, maxPhotos,
-  reviewClock, reviewCheckpoint, immichLimits, tvOptions
+  reviewClock, reviewCheckpoint, immichLimits, tvOptions, ran
 } = {}) {
   const path = socketPath(config.state)
   const immichConfig = validateImmichConfig(config)
@@ -351,7 +351,7 @@ export async function startControl(config, {
     store = deviceStore(db, now)
     let settings
     photos = checkStartup('invalid-photo-storage', () => photoStore(db, config, now, photoCheckpoint, {
-      readSettings: time => settings.forManifest(time), maxPhotos
+      readSettings: time => settings.forManifest(time), maxPhotos, ran
     }))
     settings = settingsStore(db, config, now, {
       markChanged: () => photos.markChanged(),
@@ -430,7 +430,6 @@ export async function startControl(config, {
       prepareTvPause: tvStep('tv-pause', tv.preparePause),
       prepareTvResume: tvStep('tv-resume', tv.prepareResume)
     })
-    photos.removeExpired() // Also those whose 30 days ended while the server was off.
     db.exec('COMMIT')
     try {
       photos.finish({ starting: true })
@@ -440,8 +439,8 @@ export async function startControl(config, {
     }
     photoTimer = setInterval(() => {
       if (reconciling) return
-      if (photos.hasExpired()) {
-        try { void Promise.resolve(transaction(() => photos.removeExpired())).catch(() => {}) } catch { /* The next look retries. */ }
+      if (photos.keptTimeDue()) {
+        try { void Promise.resolve(transaction(() => photos.countKeptTime())).catch(() => {}) } catch { /* The next look retries. */ }
         return
       }
       if (!photos.needsMaintenance()) return

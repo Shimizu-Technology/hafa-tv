@@ -9,6 +9,7 @@ const PHOTO_CHANGES = {
   remove: { busy: 'Deleting', done: 'deleted for good', verb: 'delete for good', from: ['deleted'] }
 }
 const HIDE_WITHOUT_ASKING = 20
+const SECOND_TAP = 1000 // For this long after a "for good" question opens, its last button does nothing.
 const PLAIN_BACKGROUND = 'No other photo is playing, so the TV will show the plain background.'
 const STAYS_IN_LIBRARY = 'This only removes it from Hafa TV. It stays in your photo library.'
 
@@ -125,8 +126,22 @@ export function photoChanges({
     })
   }
 
+  // The button that deletes for good is never where the finger just was. Cancel takes that place,
+  // and if the buttons are still in the way, they move down.
+  function keepClear(tapped, confirm, cancel, actions) {
+    const inTheWay = () => {
+      const place = confirm.getBoundingClientRect?.()
+      return tapped && place && place.left < tapped.right && tapped.left < place.right &&
+        place.top < tapped.bottom && tapped.top < place.bottom
+    }
+    if (!inTheWay()) return
+    actions.replaceChildren(confirm, cancel)
+    for (let space = 16; inTheWay() && space <= 160; space += 16) actions.style.marginTop = space + 'px'
+  }
+
   // Every question looks the same: what happens, a way back, and the button that does it.
-  function ask(opener, { title, lines, label, busyLabel, danger = true, act }) {
+  // With `tapped`, where the button was that opened it, it's a question about "for good".
+  function ask(opener, { title, lines, label, busyLabel, danger = true, tapped, act }) {
     const heading = node('h2', title)
     heading.id = 'dialog-title'
     const error = status()
@@ -135,7 +150,13 @@ export function photoChanges({
     const actions = node('div', '', 'actions')
     actions.append(cancel, confirm)
     const content = box(heading, ...lines.filter(Boolean).map(line => node('p', line)), error, actions)
-    openModal(opener, content, { focus: () => cancel.focus() })
+    openModal(opener, content, { focus() {
+      if (tapped) keepClear(tapped, confirm, cancel, actions)
+      cancel.focus()
+    } })
+    if (!tapped) return
+    confirm.disabled = true
+    setTimeout(() => { confirm.disabled = false }, SECOND_TAP)
   }
 
   function askEmptyTv(opener, act) {
@@ -243,7 +264,7 @@ export function photoChanges({
   }
 
   // Asks first when it matters, and does the rest at once.
-  function start(action, photos, opener) {
+  function start(action, photos, opener, tapped = opener.getBoundingClientRect?.() ?? {}) {
     if (busy || !photos.length) return
     const count = photos.length
     const empties = ['hide', 'delete'].includes(action) && leavesNothingPlaying(photos)
@@ -265,7 +286,7 @@ export function photoChanges({
       },
       remove: {
         title: 'Delete ' + thesePhotos(count) + ' for good?', label: 'Delete for good',
-        lines: ['This can’t be undone.', library && (count === 1 ? STAYS_IN_LIBRARY : 'Photos from your photo library stay there.')]
+        tapped, lines: ['This can’t be undone.', library && (count === 1 ? STAYS_IN_LIBRARY : 'Photos from your photo library stay there.')]
       }
     }
     const question = questions[action]
@@ -449,8 +470,9 @@ export function photoChanges({
     function item(key, icon, label, act, className) {
       const control = button('', () => {
         const current = find(photo.id)
+        const tapped = control.getBoundingClientRect?.()
         closeModal(content)
-        if (current) act(current)
+        if (current) act(current, tapped)
         else say('This photo is no longer available.')
       }, className)
       control.dataset.control = 'menu-' + key + ':' + photo.id
@@ -474,7 +496,7 @@ export function photoChanges({
       list.append(download)
     }
     if (state !== 'deleted') item('delete', 'delete', 'Delete', current => askDeleteOne(current, opener), 'danger')
-    else if (mayRemoveForGood()) item('remove', 'delete', 'Delete now', current => start('remove', [current], opener), 'danger')
+    else if (mayRemoveForGood()) item('remove', 'delete', 'Delete now', (current, tapped) => start('remove', [current], opener, tapped), 'danger')
     const close = button('Close', () => closeModal(content), 'photo-menu-close')
     const content = node('div', '', 'photo-menu')
     content.append(top, list, close)

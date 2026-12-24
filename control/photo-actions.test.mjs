@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,6 +10,8 @@ import { albumId, ask, configuration, makeFolders, oldLibrary, person, photoId, 
 import { startControl } from './server.mjs'
 
 const day = 86_400_000
+const hour = 3_600_000
+const looks = () => delay(2_200) // The server looks once a second.
 
 async function library(t, { count = 6, stateOf = () => 'shown', settings, converterPath, ...options } = {}) {
   const made = makeFolders()
@@ -18,15 +20,17 @@ async function library(t, { count = 6, stateOf = () => 'shown', settings, conver
   const kiko = person('Kiko', 'member')
   const photos = oldLibrary(made, { count, stateOf, people: [ana, ben, kiko], ...options })
   let time = Date.now()
+  let ran = 0
   let control
   const f = {
     ...made, photos, ana, ben, kiko,
     config: { ...configuration(made), ...(converterPath && { converterPath }) },
     get control() { return control },
     now: () => time,
-    advance(ms) { time += ms },
+    advance(ms) { time += ms; ran += ms },
+    moveClock(ms) { time += ms }, // Somebody sets the clock. No time goes by.
     async start(more) {
-      control = await startControl(f.config, { now: () => time, ...settings, ...more })
+      control = await startControl(f.config, { now: () => time, ran: () => ran, ...settings, ...more })
     },
     async stop() { await control?.close() },
     ask: (someone, path, data, headers) => ask(control, someone, path, data, headers),
@@ -94,23 +98,32 @@ test('a deleted photo leaves the TV, members and albums at once, and restoring p
   assert.deepEqual([...f.onTv()].sort(), ids(before.shown))
 })
 
-test('the files really go after 30 days, while running and when the server was off', async t => {
+test('the files go after 30 days, and the time the server was off comes on top', async t => {
   const f = await library(t)
   const [first, second, ...rest] = (await f.list()).shown
   assert.equal((await f.many(f.ana, 'delete', [first])).status, 200)
   f.advance(10 * day)
   assert.equal((await f.many(f.ana, 'delete', [second])).status, 200)
-  f.advance(20 * day - 60_000)
+  f.advance(20 * day - hour)
   assert.deepEqual((await f.list()).deleted.map(photo => [photo.id, photo.daysLeft]), [[second.id, 11], [first.id, 1]])
+  await looks()
   assert.equal(f.files().length, 12)
-  f.advance(60_000)
-  await until(() => f.files().length === 10, 'the first photo expires while running')
+  f.advance(2 * hour)
+  await until(() => f.files().length === 10, 'the first photo goes')
   assert.ok(f.files().every(name => !name.startsWith(first.id)))
-  assert.deepEqual((await f.list()).deleted.map(photo => photo.id), [second.id])
+  assert.deepEqual((await f.list()).deleted.map(photo => [photo.id, photo.daysLeft]), [[second.id, 10]])
 
   await f.stop()
-  f.advance(10 * day)
+  f.advance(40 * day)
   await f.start()
+  await looks()
+  assert.deepEqual((await f.list()).deleted.map(photo => [photo.id, photo.daysLeft]), [[second.id, 10]])
+  assert.equal(f.files().length, 10)
+  f.advance(9 * day)
+  await looks()
+  assert.equal(f.files().length, 10)
+  f.advance(day)
+  await until(() => f.files().length === 8, 'the second photo goes')
   assert.deepEqual(f.files(), rest.flatMap(({ id }) => [id + '.jpg', id + '.thumb.jpg']).sort())
   assert.deepEqual((await f.list()).deleted, [])
   assert.deepEqual([...f.onTv()].sort(), ids(rest))
@@ -123,16 +136,40 @@ test('the files really go after 30 days, while running and when the server was o
   } finally { db.close() }
 })
 
-test('a clock that was set back neither removes a deleted photo nor promises more than 30 days', async t => {
+test('a wrong clock never removes a deleted photo early', async t => {
   const f = await library(t)
-  const [photo] = (await f.list()).shown
+  const [photo, other] = (await f.list()).shown
   await f.many(f.ana, 'delete', [photo])
-  f.advance(-400 * day)
-  assert.equal((await f.list()).deleted[0].daysLeft, 30)
+  async function allThere(when) {
+    await looks()
+    f.advance(hour) // Long enough for the server to count.
+    await looks()
+    const { deleted } = await f.list()
+    assert.ok(deleted.length > 0 && deleted.every(({ daysLeft }) => daysLeft === 30), when)
+    assert.equal(f.files().length, 12, when)
+  }
+  f.moveClock(400 * day)
+  await allThere('a year ahead while it runs')
+  f.moveClock(-400 * day)
+  await allThere('and put right')
+
   await f.stop()
+  f.moveClock(400 * day)
   await f.start()
-  assert.equal((await f.list()).deleted.length, 1)
-  assert.equal(f.files().length, 12)
+  await allThere('a year ahead at the start')
+  f.moveClock(-400 * day)
+  await allThere('and put right after it')
+
+  f.moveClock(-400 * day)
+  await f.many(f.ana, 'delete', [other])
+  await allThere('behind when the photo was deleted')
+  f.moveClock(400 * day)
+  await allThere('and put right while it runs')
+  f.moveClock(-400 * day)
+  await f.stop()
+  f.moveClock(400 * day)
+  await f.start()
+  await allThere('and put right while it was off')
 })
 
 test('"Delete now" is for owners, only takes recently deleted photos, and leaves nothing behind', async t => {
@@ -340,14 +377,55 @@ test('turning a photo changes it on the TV too, always from the picture as it wa
   rmSync(join(f.state, 'photos', file + '.jpg'))
   await until(() => f.onTv().includes(photo.id), 'the original plays')
   assert.deepEqual(await picture(), original)
+  assert.equal((await f.list()).shown.find(({ id }) => id === photo.id).turned, undefined)
   assert.equal((await turn(f.ana, back.version, 'left')).status, 200)
-  assert.deepEqual(await picture(), turned(1))
-  const last = await turn(f.ana, back.version + 1, 'left')
+  assert.deepEqual(await picture(), turned(3), 'one turn from what everybody sees')
+  const last = await turn(f.ana, back.version + 1, 'right')
   assert.equal(asked.length, 3, 'all the way back needs no new file')
   assert.deepEqual(await picture(), original)
   assert.equal(f.files().length, 12)
   await f.many(f.ana, 'remove', (await f.many(f.ana, 'delete', [last.data])).data.changed)
   assert.equal(f.files().length, 10)
+})
+
+test('turning the only photo on the TV never leaves the TV without a photo, and hiding it still takes it off', async t => {
+  const lists = []
+  let saved = 0
+  let listAtSave
+  const f = await library(t, { count: 1, settings: {
+    convertPhoto: () => ({ ok: true, photo: plainJpeg(5000), thumbnail: plainJpeg(5000) }),
+    photoCheckpoint(stage) {
+      if (stage === 'manifest-renamed') lists.push(f.onTv())
+      if (stage === 2) listAtSave = f.onTv()
+      if (stage === 3) saved++
+    }
+  } })
+  let [photo] = (await f.list()).shown
+  const turn = to => f.ask(f.ana, `/api/photos/${photo.id}/turn`, { version: photo.version, to })
+  lists.length = 0
+  for (const to of ['right', 'right', 'left', 'left']) photo = (await turn(to)).data
+  assert.equal(lists.length, 4)
+  assert.ok(lists.every(list => list.length === 1), JSON.stringify(lists))
+  assert.deepEqual(f.onTv(), [photo.id])
+
+  // The new file can't get to the TV yet, so the TV still has the one from before the turn.
+  photo = (await turn('right')).data
+  const [before] = f.onTv()
+  const copies = join(f.publishedDir, 'photos')
+  const { mode } = statSync(copies)
+  chmodSync(copies, 0o500)
+  const waiting = []
+  saved = 0
+  try {
+    waiting.push(turn('right'))
+    await until(() => saved === 1, 'the turn is saved')
+    assert.deepEqual(f.onTv(), [before])
+    waiting.push(f.many(f.ana, 'hide', [{ ...photo, version: photo.version + 1 }], { allowEmpty: true }))
+    await until(() => f.onTv().length === 0, 'the hidden photo leaves the TV')
+  } finally { chmodSync(copies, mode) }
+  assert.deepEqual(listAtSave, [], 'gone before the change is saved')
+  assert.equal((await Promise.all(waiting))[1].status, 200)
+  assert.deepEqual([f.onTv(), f.copies()], [[], []])
 })
 
 test('a turn sent again turns once, and one by somebody who may not any more does nothing', async t => {
