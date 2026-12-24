@@ -819,13 +819,15 @@ test('waiting list disables Show until the photo loads for 700 ms, stays off on 
   assert.equal(show1().disabled, true)
 })
 
-test('Choose file again after reload checks the receipt first and never labels an old receipt with a new file name', async () => {
+test('Choose file again opens the picker synchronously in the click, checks the receipt after a file is chosen, and never labels an old receipt with a new file name', async () => {
   const id1 = 'a'.repeat(32)
   const id2 = 'b'.repeat(32)
+  const id3 = 'c'.repeat(32)
   const storage = new Map([
     ['hafa-control:photos:owner:uploads', JSON.stringify([
       { id: id1, phase: 'unknown' },
-      { id: id2, phase: 'unknown' }
+      { id: id2, phase: 'unknown' },
+      { id: id3, phase: 'missing' }
     ])]
   ])
   const receipts = new Map()
@@ -843,18 +845,24 @@ test('Choose file again after reload checks the receipt first and never labels a
   failChecks = false
   receipts.set(id1, { photo: photo(1) })
   const [, retryPicker] = uploadPickers(screen)
+  const callsBeforeClick = screen.calls.filter(call => call.path.startsWith('/api/photos/receipt/')).length
   const firstChoose = screen.button('Choose file again', uploadRows(screen)[0])
   firstChoose.fire('click')
+  // Picker must open synchronously inside the tap without waiting on a receipt request.
+  assert.equal(retryPicker.clicks, 1)
+  assert.equal(screen.calls.filter(call => call.path.startsWith('/api/photos/receipt/')).length, callsBeforeClick)
+
+  pickFiles(screen, [synthFile('picked-after-arrival.jpg')], true)
   await setImmediate()
-  assert.equal(retryPicker.clicks ?? 0, 0)
   assert.match(uploadRows(screen)[0].textContent, /Photo 1/)
   assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.doesNotMatch(uploadRows(screen)[0].textContent, /picked-after-arrival\.jpg/)
+  assert.equal(screen.uploads.length, 0)
 
   // Even if the receipt arrives while the picker is open, the new file's name must never be attached.
   const secondChoose = screen.button('Choose file again', uploadRows(screen)[1])
   secondChoose.fire('click')
-  await setImmediate()
-  assert.equal(retryPicker.clicks, 1)
+  assert.equal(retryPicker.clicks, 2)
   receipts.set(id2, { photo: photo(2) })
   pickFiles(screen, [synthFile('different-photo.jpg')], true)
   await setImmediate()
@@ -862,6 +870,331 @@ test('Choose file again after reload checks the receipt first and never labels a
   assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
   assert.doesNotMatch(uploadRows(screen)[1].textContent, /different-photo\.jpg/)
   assert.equal(screen.uploads.length, 0)
+
+  // When the receipt says the photo did not arrive, choosing a file sends with the same upload id.
+  const thirdChoose = screen.button('Choose file again', uploadRows(screen)[2])
+  thirdChoose.fire('click')
+  assert.equal(retryPicker.clicks, 3)
+  pickFiles(screen, [synthFile('resent.jpg')], true)
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id3)
+  screen.uploads[0].respond(200, { photo: photo(3) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[2].textContent, /Received · Shown/)
+})
+
+test('receipt checks distinguish confirmed missing from unreachable before and after reload', async () => {
+  const storage = new Map()
+  let failChecks = true
+  const f = gallery([], {
+    storage,
+    receipt() {
+      if (failChecks) throw Error('offline')
+      return { received: false }
+    }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('first.jpg'), synthFile('second.jpg')])
+  await setImmediate()
+  screen.uploads[0].fail('error')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+
+  // Receipt check that cannot reach the server keeps the lost-connection message.
+  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.ok(screen.button('Check receipt', uploadRows(screen)[0]))
+  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+
+  // Receipt check that confirms it was not received says so while the file is held.
+  failChecks = false
+  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
+  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+  assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check receipt'), false)
+
+  // Send the second photo, lose connection, and fail its receipt check so one row is missing and one is unknown.
+  screen.button('Continue uploads').fire('click')
+  await setImmediate()
+  screen.uploads[1].fail('error')
+  await setImmediate()
+  failChecks = true
+  screen.button('Check receipt', uploadRows(screen)[1]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+
+  // Stored draft keeps the difference and never stores file names.
+  const rawDraft = storage.get('hafa-control:photos:owner:uploads')
+  assert.doesNotMatch(rawDraft, /first\.jpg|second\.jpg/)
+
+  // Reload while offline: row 0 keeps confirmed-missing wording for reload, row 1 keeps lost-connection wording.
+  const reloaded = gallery([], {
+    storage,
+    receipt() {
+      if (failChecks) throw Error('offline')
+      return { received: false }
+    }
+  })
+  await setImmediate()
+  assert.match(uploadRows(reloaded.screen)[0].textContent, /This photo didn’t arrive\. Choose it again\./)
+  assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[0]))
+  assert.match(uploadRows(reloaded.screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.ok(reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]))
+  assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[1]))
+
+  // Once the server is reachable after reload, Check receipt updates row 1 to confirmed-missing wording.
+  failChecks = false
+  reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(reloaded.screen)[1].textContent, /This photo didn’t arrive\. Choose it again\./)
+})
+
+test('failed list check shows slow notice while upload progress moved in the last 20 seconds and returns to normal', async () => {
+  const f = gallery([photo(1)])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('slow.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+
+  // No progress has moved yet (including a 0-byte event), so a failed list check still reports unreachable.
+  screen.uploads[0].progress(0, 2000)
+  f.listError(Error('offline'))
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+
+  // Once progress moves, the notice switches to the slow-connection message.
+  screen.uploads[0].progress(500, 2000)
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+
+  // Still slow just under 20 seconds later; a duplicate non-advancing progress event does not extend the window.
+  screen.advance(19_000)
+  screen.uploads[0].progress(500, 2000)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+
+  // At 20 seconds with no progress, it returns to Can't reach Hafa TV.
+  screen.advance(1_000)
+  screen.tick(20_000)
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+
+  // Progress moving again restores the slow notice; a successful list check clears it.
+  screen.uploads[0].progress(1000, 2000)
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+  f.listError(null)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, '')
+
+  // If the list fails again while sending and then the upload finishes, it stops saying Still sending.
+  f.listError(Error('offline'))
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
+  screen.uploads[0].respond(200, { photo: photo(2) })
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+
+  // When the list recovers, the notice clears completely.
+  f.listError(null)
+  screen.tick(3000)
+  await setImmediate()
+  assert.equal(feedback(screen).textContent, '')
+})
+
+test('stalled upload aborts after 30 seconds without progress while sending bytes and does not fire during Preparing', async () => {
+  const f = gallery([])
+  const { screen } = f
+  await setImmediate()
+
+  pickFiles(screen, [synthFile('stalled.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+
+  screen.advance(10_000)
+  screen.uploads[0].progress(500, 2000)
+  assert.equal(screen.uploads[0].aborted, false)
+  assert.match(uploadRows(screen)[0].textContent, /Sending 25%/)
+
+  // 30 seconds without further progress aborts the upload and shows lost-connection with Retry.
+  screen.advance(30_000)
+  screen.tick(30_000)
+  await setImmediate()
+  assert.equal(screen.uploads[0].aborted, true)
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+
+  // A photo that finished sending bytes and is in Preparing must not be aborted by the 30-second stall timer.
+  pickFiles(screen, [synthFile('converting.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 2)
+  screen.uploads[1].progress(1000, 2000)
+  screen.uploads[1].progress(2000, 2000)
+  assert.match(uploadRows(screen)[0].textContent, /Preparing…/)
+
+  screen.advance(60_000)
+  screen.tick(30_000)
+  await setImmediate()
+  assert.equal(screen.uploads[1].aborted, false)
+  assert.match(uploadRows(screen)[0].textContent, /Preparing…/)
+
+  screen.uploads[1].respond(200, { photo: photo(2) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+})
+
+test('retry after a stall reuses the upload id and saves one photo when the first upload had arrived', async () => {
+  const receipts = new Map()
+  const saved = []
+  const f = gallery([], {
+    receipt(id) { return receipts.get(id) ?? { received: false } }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  // Case 1: First upload stalls on the client, but had in fact arrived on the server before Retry.
+  pickFiles(screen, [synthFile('first-arrived.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  const firstId = screen.uploads[0].path.slice('/api/photos/upload/'.length)
+
+  screen.advance(30_000)
+  screen.tick(30_000)
+  await setImmediate()
+  assert.equal(screen.uploads[0].aborted, true)
+  assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
+
+  const savedFirst = photo(1)
+  saved.push(savedFirst)
+  receipts.set(firstId, { photo: savedFirst })
+
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1, 'must not re-upload once the receipt confirms arrival')
+  assert.equal(saved.length, 1)
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+
+  // Case 2: Stall -> Check receipt says missing -> first upload then arrives -> Retry still saves only one photo.
+  pickFiles(screen, [synthFile('late-arrival.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 2)
+  const secondId = screen.uploads[1].path.slice('/api/photos/upload/'.length)
+
+  screen.advance(30_000)
+  screen.tick(30_000)
+  await setImmediate()
+  assert.equal(screen.uploads[1].aborted, true)
+
+  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
+
+  const savedSecond = photo(2)
+  saved.push(savedSecond)
+  receipts.set(secondId, { photo: savedSecond })
+
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 2, 'Retry checks the receipt again even after an earlier missing result')
+  assert.equal(saved.length, 2)
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+
+  // Case 3: Stall -> did not arrive -> Retry reuses the exact same upload id so server idempotency applies.
+  pickFiles(screen, [synthFile('resend-same-id.jpg', 2000)])
+  await setImmediate()
+  assert.equal(screen.uploads.length, 3)
+  const thirdPath = screen.uploads[2].path
+
+  screen.advance(30_000)
+  screen.tick(30_000)
+  await setImmediate()
+  assert.equal(screen.uploads[2].aborted, true)
+
+  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 4)
+  assert.equal(screen.uploads[3].path, thirdPath)
+  screen.uploads[3].respond(200, { photo: photo(3) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+})
+
+test('Choose file again handles visibilitychange recovery while the picker is open without dropping the choice or sending duplicates', async () => {
+  const id1 = 'd'.repeat(32)
+  const id2 = 'e'.repeat(32)
+  const storage = new Map([
+    ['hafa-control:photos:owner:uploads', JSON.stringify([
+      { id: id1, phase: 'unknown' },
+      { id: id2, phase: 'unknown' }
+    ])]
+  ])
+  let failChecks = true
+  let heldReceipt
+  const receipts = new Map()
+  const f = gallery([photo(1)], {
+    storage,
+    receipt(id) {
+      if (failChecks) throw Error('offline')
+      if (heldReceipt) return heldReceipt.promise.then(() => receipts.get(id) ?? { received: false })
+      return receipts.get(id) ?? { received: false }
+    }
+  })
+  const { screen } = f
+  await setImmediate()
+
+  // Tap Choose file again for row 1 while picker opens, then visibilitychange triggers recovery before change fires.
+  failChecks = false
+  heldReceipt = Promise.withResolvers()
+  screen.button('Choose file again', uploadRows(screen)[1]).fire('click')
+  screen.event('visibilitychange')
+  pickFiles(screen, [synthFile('picked-during-recovery.jpg')], true)
+  heldReceipt.resolve()
+  heldReceipt = null
+  await setImmediate()
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1)
+  assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id2)
+  screen.uploads[0].respond(200, { photo: photo(2) })
+  await setImmediate()
+  assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
+
+  // If recovery confirms arrival while the picker is open, the chosen file is neither sent nor named on the row.
+  const id3 = 'f'.repeat(32)
+  const storage2 = new Map([
+    ['hafa-control:photos:owner:uploads', JSON.stringify([{ id: id3, phase: 'unknown' }])]
+  ])
+  let failChecks2 = true
+  let heldReceipt2
+  const f2 = gallery([photo(3)], {
+    storage: storage2,
+    receipt() {
+      if (failChecks2) throw Error('offline')
+      if (heldReceipt2) return heldReceipt2.promise.then(() => ({ photo: photo(3) }))
+      return { photo: photo(3) }
+    }
+  })
+  await setImmediate()
+  failChecks2 = false
+  heldReceipt2 = Promise.withResolvers()
+  f2.screen.button('Choose file again', uploadRows(f2.screen)[0]).fire('click')
+  f2.screen.event('visibilitychange')
+  pickFiles(f2.screen, [synthFile('wrong-name.jpg')], true)
+  heldReceipt2.resolve()
+  heldReceipt2 = null
+  await setImmediate()
+  await setImmediate()
+  assert.equal(f2.screen.uploads.length, 0)
+  assert.match(uploadRows(f2.screen)[0].textContent, /Photo 1/)
+  assert.match(uploadRows(f2.screen)[0].textContent, /Received · Shown/)
+  assert.doesNotMatch(uploadRows(f2.screen)[0].textContent, /wrong-name\.jpg/)
 })
 
 test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue uploads', async () => {
