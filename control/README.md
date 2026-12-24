@@ -67,6 +67,38 @@ The server uses the configured converter for uploads and import. Set
 server still serves the existing photo library and reports that new photos
 cannot be prepared.
 
+## Photos in games
+
+An owner can choose photos for the games on the control page: **Use in games** on
+one photo, or **Photos for games** to go through several in a row. Each gets a
+person, place or event, a short name, and a year or "not sure".
+
+Set `HAFA_CONTROL_GAME_PHOTOS` to the absolute path of a folder for them and
+`HAFA_CONTROL_GAME_PHOTOS_GID` to the numeric group ID of the account that runs
+the games. Set both or neither. The folder must exist, belong to the control
+service account and that group, and use mode `0750`. It can't be inside the
+published, status or state directory, or contain one of them. Don't use the
+published library's group: the games must not be able to read the library. The
+control service account must be a member of the games' group so it can hand files
+to it.
+
+The folder has `list.json` and five JPEG files for each photo, from 16 to 1280
+pixels wide, mode `0640`. The converter draws them again from the prepared photo,
+without metadata. Their IDs are random and differ from the IDs in the library.
+Only marked photos that the TV may play are there: hiding or deleting a photo, or
+choosing albums it isn't in, takes it out of the list before the change is saved,
+and its files are removed right after. With nothing marked, nothing is written.
+
+The list is good for ten minutes and the server keeps renewing it. If the server
+stops, or an older version runs that doesn't know the folder, the games stop using
+family photos when the list runs out. After going back to an older version, empty
+the folder to do that at once.
+
+If the folder can't be used, the log says `controlGamePhotosFailed`. The rest of
+the control page keeps working and the server tries again every few seconds.
+
+`games-photos.mjs` in the repository root has the reader for the game server.
+
 ## Immich photo review
 
 Set `HAFA_CONTROL_IMMICH` (`http://127.0.0.1:PORT`) and `HAFA_CONTROL_IMMICH_FROM`

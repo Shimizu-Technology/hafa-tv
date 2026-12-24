@@ -309,6 +309,42 @@ test('converter isolates environment, generates its own argument paths, and clea
   assert.deepEqual(readdirSync(workDir), [], 'per-job temp directory must be removed')
 })
 
+test('pictures for the games come back smallest first, and one bad file refuses them all', async t => {
+  const dir = makeTempDir(t)
+  const workDir = join(dir, 'work')
+  const recordPath = join(dir, 'observed.json')
+  const tool = makeFakeTool(dir, `
+    import { readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+    const args = process.argv.slice(2)
+    writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify(args))
+    const [games, input, ...outputs] = args
+    const mode = readFileSync(input, 'utf8')
+    for (const [index, path] of outputs.entries()) {
+      if (index === 3 && mode === 'missing') continue
+      if (index === 3 && mode === 'link') symlinkSync(input, path)
+      else writeFileSync(path, 'picture ' + index, { mode: 0o600 })
+    }
+  `)
+  const converter = createConverter({ toolPath: tool, workDir })
+  t.after(() => converter.close())
+  const input = join(dir, 'a name to keep.jpg')
+  writeFileSync(input, 'good')
+  const result = await converter.convertForGames(input)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.pictures.map(String), [0, 1, 2, 3, 4].map(index => 'picture ' + index))
+  const [flag, ...paths] = JSON.parse(readFileSync(recordPath, 'utf8'))
+  assert.equal(flag, '--games')
+  assert.equal(new Set(paths).size, 6)
+  assert.ok(paths.every(path => path.startsWith(workDir) && !path.includes('a name to keep')))
+
+  for (const mode of ['missing', 'link']) {
+    writeFileSync(input, mode)
+    assert.equal((await converter.convertForGames(input)).ok, false)
+  }
+  assert.equal((await converter.convertForGames(input, { signal: AbortSignal.abort() })).reason, 'closed')
+  assert.deepEqual(readdirSync(workDir), [])
+})
+
 test('converter enforces timeout with hard SIGKILL and continues to next item', async t => {
   const dir = makeTempDir(t)
   const workDir = join(dir, 'work')
@@ -781,6 +817,19 @@ test(
 
     const afterBad = await converter.convert(dirtyJpg)
     assert.equal(afterBad.ok, true)
+
+    // 5. The games get five clean pictures, never larger than the photo.
+    for (const [path, widths] of [[dirtyJpg, [16, 16, 16, 16, 16]], [webpFixture, [16, 32, 32, 32, 32]]]) {
+      const games = await converter.convertForGames(path)
+      assert.equal(games.ok, true)
+      assert.deepEqual(games.pictures.map(picture => checkJpegOutput(picture).width), widths)
+      for (const picture of games.pictures) {
+        assert.equal(isCleanConverterJpeg(picture), true)
+        for (const hidden of ['SyntheticCamCorp', 'SYNTHETIC-XMP-SECRET', 'SYNTHETIC-GPS-AREA']) {
+          assert.equal(picture.includes(Buffer.from(hidden)), false)
+        }
+      }
+    }
     assert.deepEqual(readdirSync(workDir), [])
   }
 )

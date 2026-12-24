@@ -18,6 +18,7 @@ import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
+import { createGamePhotosReader } from '../games-photos.mjs'
 import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { syntheticJpeg, syntheticPhotoId } from '../published.fixture.mjs'
 import { photoStore } from './photos.mjs'
@@ -169,6 +170,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/qr.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/game-photos.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/review.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -188,6 +190,8 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/games': { method: 'POST', body: { version: 0, kind: 'person', name: 'Test', year: null }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/games-remove': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/albums': { method: 'GET', status: [403, 403, 403, 403, 403, 200] },
     '/api/albums/create': { method: 'POST', body: { name: 'Test album' }, status: [403, 403, 403, 403, 403, 200] },
     '/api/albums/:id/rename': { method: 'POST', body: { version: 1, name: 'Test album' }, status: [403, 403, 403, 403, 403, 404] },
@@ -1640,7 +1644,7 @@ test('hide publishes immediately, stale changes return current state, and deleti
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/game-photos.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -3085,7 +3089,10 @@ test('the real converter accepts prepared photo uploads and import over the shar
 }, async t => {
   const converterPath = process.env.HAFATV_PHOTO_CONVERT ??
     realpathSync('MacPairing/.build/debug/hafa-photo-convert')
-  const f = await fixture(t, { photos: true, config: { converterPath } })
+  const gamePhotosDir = join(realpathSync(root), 'games-real')
+  mkdirSync(gamePhotosDir)
+  chmodSync(gamePhotosDir, 0o750)
+  const f = await fixture(t, { photos: true, config: { converterPath, gamePhotosDir, gamePhotosGid: process.getegid() } })
   const owner = await f.firstOwner()
   const fixtureDir = realpathSync('MacPairing/Tests/HafaPhotoConvertTests/Fixtures')
   const still = 'synthetic-upload.heic'
@@ -3101,6 +3108,21 @@ test('the real converter accepts prepared photo uploads and import over the shar
     assert.equal(image.status, 200)
     assert.ok(isCleanConverterJpeg(image.bytes))
     assert.ok(!image.bytes.includes('SyntheticCamCorp'))
+  }
+  // The same photo in the games' five sizes, through the reader the game server will use.
+  const marked = await f.post(photoURL(id, 'games'), { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 }, owner.browser)
+  assert.equal(marked.status, 200, marked.text)
+  const reader = createGamePhotosReader({ dir: gamePhotosDir, ownerUid: process.geteuid(), groupGid: process.getegid() })
+  let games = []
+  for (let i = 0; i < 200 && !games.length; i++) {
+    await delay(50)
+    games = await reader.list()
+  }
+  assert.deepEqual(games.map(({ name, year }) => [name, year]), [['Lantern Cove', 1987]])
+  for (const step of [0, 1, 2, 3, 4]) {
+    const picture = await reader.photo(games[0].id, step)
+    assert.ok(isCleanConverterJpeg(picture))
+    assert.ok(!picture.includes('SyntheticCamCorp'))
   }
   const base = realpathSync(mkdtempSync(join(root, 'import-real-')))
   const shown = join(base, 'shown')
@@ -3253,6 +3275,8 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos',
     '/api/photos/:id/delete',
     '/api/photos/:id/full',
+    '/api/photos/:id/games',
+    '/api/photos/:id/games-remove',
     '/api/photos/:id/hide',
     '/api/photos/:id/reconsider',
     '/api/photos/:id/restore',
