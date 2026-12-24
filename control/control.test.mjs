@@ -4707,6 +4707,8 @@ test('review pictures over HTTPS: JPEG preview, WebP thumb, nothing on disk, arc
   assert.equal(prev.headers['content-type'], 'image/jpeg')
   assert.equal(prev.headers['cache-control'], 'no-store')
   assert.deepEqual(prev.bytes, p1.previewBytes)
+  assert.equal((await f.http(`/api/review/${p1.id}/preview?v=1`, { cookie: owner.browser })).status, 200)
+  assert.equal((await f.http(`/api/review/${p1.id}/preview?v=x`, { cookie: owner.browser })).status, 404)
   const thumb = await f.http(`/api/review/${p1.id}/thumb`, { cookie: owner.browser })
   assert.equal(thumb.status, 200)
   assert.equal(thumb.headers['content-type'], 'image/webp')

@@ -84,6 +84,8 @@ function reviewWriteErrorText(error, fallback) {
   }[error.message] ?? fallback
 }
 
+const reviewCanRetry = error => error?.status >= 500 || error?.message === 'slow-down'
+
 function reviewDetach(element) {
   if (element?.parentElement) element.remove()
 }
@@ -291,9 +293,10 @@ export function reviewScreen({
         view.armedButton = null
       } else if (event.key === ' ' && view.armedButton?.source === 'key' && view.armedButton?.key === ' ') {
         const snapshot = view.armedButton
-        queueMicrotask(() => {
+        // The browser clicks after this listener returns, so a microtask would clear the record too soon.
+        setTimeout(() => {
           if (view.armedButton === snapshot) view.armedButton = null
-        })
+        }, 0)
       }
     })
     control.addEventListener('blur', () => {
@@ -767,6 +770,12 @@ export function reviewScreen({
     renderBanner()
   }
 
+  // Keeps the banner's button when the same press can be tried again.
+  function setBannerRetry(text, banner, wasFocused = false) {
+    setBanner({ ...banner, text, tone: 'error', action: banner?.action && { ...banner.action, busy: false } })
+    if (wasFocused && banner?.action) reviewFocusElement(bannerWrap.querySelectorAll('[data-control]')[0])
+  }
+
   function makePlainTile(label = '') {
     const tile = node('span', label, 'review-plain-tile')
     tile.setAttribute('aria-hidden', 'true')
@@ -869,7 +878,8 @@ export function reviewScreen({
       entry.loadTimer = null
       if (entry.status === 'loading') markImageError(entry)
     }, REVIEW_PICTURE_LOAD_TIMEOUT_MS)
-    img.src = '/api/review/' + id + '/preview'
+    // A browser may reuse a loaded picture for the same address, so a changed photo needs a new one.
+    img.src = '/api/review/' + id + '/preview' + (version === null ? '' : '?v=' + version)
     view.imagePool.set(id, entry)
     return entry
   }
@@ -1402,7 +1412,7 @@ export function reviewScreen({
           return
         }
         if (view.writeEpoch !== startEpoch) continue
-        reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.', expectedBanner)
+        reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.', expectedBanner, true)
         return
       }
       if (!view.active || viewer.role !== 'owner') return
@@ -1467,7 +1477,7 @@ export function reviewScreen({
           return
         }
         if (cur.state === item.state && cur.version === item.version) {
-          reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.', expectedBanner)
+          reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.', expectedBanner, true)
           restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
           return
         }
@@ -1513,7 +1523,7 @@ export function reviewScreen({
 
       if (recentMatch && recentMatch.state === item.state && recentMatch.version === item.version) {
         const msg = 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.'
-        reportBackMessage(item.id, source, msg, expectedBanner)
+        reportBackMessage(item.id, source, msg, expectedBanner, true)
         restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
         return
       }
@@ -1534,7 +1544,7 @@ export function reviewScreen({
           const stillThere = (Array.isArray(skippedFresh.items) ? skippedFresh.items : [])
             .some(s => s.id === item.id && s.version === item.version)
           if (stillThere) {
-            reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.', expectedBanner)
+            reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.', expectedBanner, true)
             return
           }
         } catch {
@@ -1548,7 +1558,7 @@ export function reviewScreen({
     }
   }
 
-  function reportBackMessage(id, source, msg, expectedBanner) {
+  function reportBackMessage(id, source, msg, expectedBanner, canRetry = false) {
     if (source === 'skipped') {
       if (view.skippedItems.some(s => s.id === id)) {
         view.skippedErrors.set(id, msg)
@@ -1564,7 +1574,8 @@ export function reviewScreen({
         notify(msg)
       }
     } else if (!expectedBanner || view.banner === expectedBanner) {
-      setBanner({ text: msg, tone: 'error' })
+      if (canRetry) setBannerRetry(msg, view.banner)
+      else setBanner({ text: msg, tone: 'error' })
     } else {
       notify(msg)
     }
@@ -1590,7 +1601,7 @@ export function reviewScreen({
           view.recentErrors.set(item.id, msg)
           renderRecent()
         } else if (!expectedBanner || view.banner === expectedBanner) {
-          setBanner({ text: msg, tone: 'error' })
+          setBannerRetry(msg, view.banner)
         } else {
           notify(msg)
         }
@@ -1621,7 +1632,7 @@ export function reviewScreen({
           view.recentErrors.set(item.id, msg)
           renderRecent()
         } else if (!expectedBanner || view.banner === expectedBanner) {
-          setBanner({ text: msg, tone: 'error' })
+          setBannerRetry(msg, view.banner)
         } else {
           notify(msg)
         }
@@ -1888,7 +1899,8 @@ export function reviewScreen({
       }
       const errText = reviewWriteErrorText(error, 'Couldn’t undo that choice. Try again.')
       if (view.banner === activeBanner) {
-        setBanner({ text: errText, tone: 'error' })
+        if (reviewCanRetry(error)) setBannerRetry(errText, activeBanner, wasFocused)
+        else setBanner({ text: errText, tone: 'error' })
       } else {
         notify(errText)
       }
@@ -1933,7 +1945,8 @@ export function reviewScreen({
       }
       const errText = reviewWriteErrorText(error, 'Couldn’t hide this photo. Try again.')
       if (view.banner === activeBanner) {
-        setBanner({ text: errText, tone: 'error' })
+        if (reviewCanRetry(error)) setBannerRetry(errText, activeBanner, wasFocused)
+        else setBanner({ text: errText, tone: 'error' })
       } else {
         notify(errText)
       }
@@ -2672,6 +2685,7 @@ export function reviewScreen({
     if (!view.active || viewer.role !== 'owner') return
     if (view.refreshing) {
       if (mode !== 'background') view.needsRefresh = true
+      if (mode === 'manual' && view.mode === 'skipped') void loadSkipped('reset')
       return
     }
     clearTimeout(view.timer)
@@ -2729,6 +2743,8 @@ export function reviewScreen({
     if (mode === 'more' && (view.skippedMoreLoading || !view.skippedNext)) return
     if (mode !== 'more' && view.skippedLoading) return
     const seq = ++view.skippedSeq
+    const startEpoch = view.writeEpoch
+    let stale = false
     if (mode === 'more') view.skippedMoreLoading = true
     else {
       view.skippedLoading = true
@@ -2740,7 +2756,15 @@ export function reviewScreen({
       const path = mode === 'more' ? '/api/review/skipped/' + view.skippedNext : '/api/review/skipped'
       const result = await api(path)
       if (!view.active || viewer.role !== 'owner' || view.skippedSeq !== seq) return
+      if (startEpoch !== view.writeEpoch) {
+        // A choice was saved while this read was in flight, so it may still list a photo that has left.
+        stale = true
+        return
+      }
       const incoming = Array.isArray(result.items) ? result.items : []
+      const known = new Set(view.skippedItems.map(item => item.id))
+      // With nothing in common, photos are missing in between: start again so Show more reaches them.
+      const gap = Boolean(result.next) && !incoming.some(item => known.has(item.id))
       if (mode === 'more') {
         const seen = new Set(view.skippedItems.map(item => item.id))
         for (const item of incoming) {
@@ -2751,7 +2775,7 @@ export function reviewScreen({
         }
         view.skippedItems = [...view.skippedFirstPage, ...view.skippedLaterItems]
         view.skippedNext = result.next ?? null
-      } else if (mode === 'head' && view.skippedLoaded) {
+      } else if (mode === 'head' && view.skippedLoaded && !gap) {
         // Drop first-page tiles the server no longer returns while preserving later pages and any items pushed off page 1.
         const incomingIds = new Set(incoming.map(item => item.id))
         const oldFirstIds = new Set(view.skippedFirstPage.map(item => item.id))
@@ -2807,7 +2831,8 @@ export function reviewScreen({
       if (view.skippedSeq === seq) {
         view.skippedLoading = false
         view.skippedMoreLoading = false
-        if (view.active && viewer.role === 'owner') {
+        if (stale) void loadSkipped(mode)
+        else if (view.active && viewer.role === 'owner') {
           renderSkipped()
           onWaitingCount?.()
         }

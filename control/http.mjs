@@ -170,7 +170,8 @@ export const controlRoutes = new Map(Object.entries({
     param: SKIPPED_CURSOR,
     photoState: true
   },
-  '/api/review/:id/preview': reviewImage('preview'),
+  // The page adds the version so a changed photo gets a new address. The server always sends today's picture.
+  '/api/review/:id/preview': { ...reviewImage('preview'), query: { v: /[0-9]{1,16}/ } },
   '/api/review/:id/thumb': reviewImage('thumb'),
   '/api/review/:id/approve': reviewChange('approveReview'),
   '/api/review/:id/skip': reviewChange('skipReview'),
