@@ -32,6 +32,13 @@ function setupDrawRoom(seed = 1) {
   return { room, rng }
 }
 
+function drawLine(room, now, { seq = 1, stage = room.getState().stageNumber } = {}) {
+  const { game, players } = room.getState()
+  const { tokenHash } = players.find(p => p.id === game.turn.drawerId)
+  const ops = [{ op: 'start', color: 0, points: [[10, 10], [20, 10]] }]
+  return room.dispatch({ type: 'draw-batch', tokenHash, stage, seq, ops }, now)
+}
+
 test('Draw and Guess full lifecycle: ready -> draw-watch (guesses refused) -> draw-guess -> reveal, drawer +10, drawing dropped on next turn', () => {
   const { room } = setupDrawRoom(101)
   const code = room.getState().code
@@ -370,6 +377,7 @@ test('Draw and Guess: <2 players present at turn start ends with message; lateco
     // Turn 1: tok-2 leaves during reveal -> only 1 connected at start of turn 2 -> results!
     let now = DRAW_READY_MS + DRAW_WATCH_MS
     room.tick(now)
+    drawLine(room, now)
     const ans = room.getState().game.turn.answerIndex
     room.dispatch({ type: 'answer', tokenHash: 'tok-2', stage: room.getState().stageNumber, choice: ans }, now + 500)
     assert.equal(room.getState().game.stage, 'reveal')
@@ -394,6 +402,7 @@ test('Draw and Guess: <2 players present at turn start ends with message; lateco
     room.tick(now)
     const first = room.getState().game.turn.drawerId
     const guesser = first === 'p1' ? 'tok-2' : 'tok-1'
+    drawLine(room, now)
     room.dispatch({ type: 'answer', tokenHash: guesser, stage: room.getState().stageNumber, choice: room.getState().game.turn.answerIndex }, now + 500)
     assert.equal(room.getState().game.stage, 'reveal')
 
@@ -492,6 +501,7 @@ test('Draw and Guess: kids pack tries + free faded repeats, 3 consecutive idle t
     let now = DRAW_READY_MS + DRAW_WATCH_MS
     room.tick(now)
     const ans1 = room.getState().game.turn.answerIndex
+    drawLine(room, now)
     room.dispatch({ type: 'answer', tokenHash: 'tok-2', stage: room.getState().stageNumber, choice: ans1 }, now + 100)
     room.dispatch({ type: 'answer', tokenHash: 'tok-3', stage: room.getState().stageNumber, choice: ans1 }, now + 200)
     now += 200 + DRAW_REVEAL_MS + DRAW_READY_MS
@@ -726,4 +736,100 @@ test('Draw and Guess never plans more drawings than the pack has words, and plan
     for (let i = 1; i <= count; i++) assert.equal(turnsOf(`p${i}`), planned / count, `${name}: p${i}`)
     assert.equal(room.getState().lastResult.endReason, 'completed', name)
   }
+})
+
+// Two or three players, the first draws, and every other one guesses right before anything is drawn.
+function allGuessABlankCanvas(guessers = 1) {
+  const { room } = setupDrawRoom(311)
+  const { code } = room.getState()
+  for (let i = 1; i <= guessers + 1; i++) {
+    room.dispatch({ type: 'join', code, tokenHash: `tok-${i}`, avatar: `avatar-0${i}` }, 0)
+  }
+  room.dispatch({ type: 'start-game', tokenHash: 'tok-1', game: 'draw', packId: 'test-kids', stage: room.getState().stageNumber }, 0)
+  room.tick(DRAW_READY_MS)
+  room.tick(DRAW_READY_MS + DRAW_WATCH_MS)
+  const stage = room.getState().stageNumber
+  const choice = room.getState().game.turn.answerIndex
+  for (let i = 2; i <= guessers + 1; i++) {
+    assert.equal(room.dispatch({ type: 'answer', tokenHash: `tok-${i}`, stage, choice }, 11_000).ok, true)
+  }
+  return { room, stage, choice, score: i => room.getState().players.find(p => p.id === `p${i}`).score }
+}
+const NOTHING_DRAWN_AT = DRAW_READY_MS + DRAW_NO_DRAW_SKIP_MS
+
+test('Draw and Guess: a right guess at a blank canvas waits for the first line, or pays the drawer nothing', () => {
+  const drawn = allGuessABlankCanvas()
+  assert.equal(drawn.room.getState().game.stage, 'draw-guess', 'nothing is drawn yet, so the turn goes on')
+  assert.equal(drawn.room.nextDeadline(), NOTHING_DRAWN_AT)
+  const line = drawLine(drawn.room, 12_000)
+  assert.equal(line.ok, true)
+  assert.deepEqual(line.events.map(e => e.type), ['draw-batch', 'stage-changed'])
+  assert.equal(drawn.room.getState().game.stage, 'reveal')
+  assert.deepEqual([drawn.score(1), drawn.score(2)], [10, 10])
+
+  // A line sent in the 5 s before the guessing, which arrives after it, is a first line too.
+  const late = allGuessABlankCanvas()
+  assert.equal(drawLine(late.room, 11_100, { stage: late.stage - 1 }).ok, true)
+  assert.equal(late.room.getState().game.stage, 'reveal')
+
+  const blank = allGuessABlankCanvas()
+  blank.room.tick(NOTHING_DRAWN_AT)
+  assert.equal(blank.room.getState().game.turn.skipReason, 'nothing-drawn')
+  assert.deepEqual([blank.score(1), blank.score(2)], [0, 10])
+})
+
+test('Draw and Guess: Clear, a reload of the drawer\'s phone and somebody leaving don\'t end a turn before anything is drawn', () => {
+  const { room, stage, score } = allGuessABlankCanvas(2)
+  const goesOn = what => {
+    assert.equal(room.getState().game.stage, 'draw-guess', what)
+    assert.equal(room.nextDeadline(), NOTHING_DRAWN_AT, what)
+    assert.equal(score(1), 0, what)
+  }
+  assert.equal(room.dispatch({ type: 'draw-clear', tokenHash: 'tok-1', stage }, 11_100).ok, true)
+  goesOn('Clear')
+  room.dispatch({ type: 'disconnect', tokenHash: 'tok-1' }, 11_200)
+  room.dispatch({ type: 'connect', tokenHash: 'tok-1' }, 12_000)
+  goesOn('a reload')
+  room.dispatch({ type: 'leave', tokenHash: 'tok-3' }, 12_100)
+  goesOn('a guesser leaves')
+  // The first line after the reload ends the turn. Its answer got lost, so the phone sends it again.
+  assert.equal(drawLine(room, 12_200).ok, true)
+  assert.equal(room.getState().game.stage, 'reveal')
+  const again = drawLine(room, 12_300, { stage })
+  assert.equal(again.events.some(e => e.type === 'stage-changed'), false)
+  assert.deepEqual([score(1), score(2)], [10, 10])
+})
+
+test('Draw and Guess: a drawing everyone saw still counts after Clear', () => {
+  const { room } = setupDrawRoom(312)
+  const { code } = room.getState()
+  for (const i of [1, 2]) room.dispatch({ type: 'join', code, tokenHash: `tok-${i}`, avatar: `avatar-0${i}` }, 0)
+  room.dispatch({ type: 'start-game', tokenHash: 'tok-1', game: 'draw', packId: 'test-kids', stage: room.getState().stageNumber }, 0)
+  room.tick(DRAW_READY_MS)
+  drawLine(room, DRAW_READY_MS + 100)
+  room.tick(DRAW_READY_MS + DRAW_WATCH_MS)
+  const stage = room.getState().stageNumber
+  assert.equal(room.dispatch({ type: 'draw-clear', tokenHash: 'tok-1', stage }, 10_900).ok, true)
+  const choice = room.getState().game.turn.answerIndex
+  room.dispatch({ type: 'answer', tokenHash: 'tok-2', stage, choice }, 11_000)
+  assert.equal(room.getState().game.stage, 'reveal')
+  assert.deepEqual(room.getState().players.map(p => p.score), [10, 10])
+})
+
+test('Draw and Guess: with nothing drawn the drawer gets nothing, however the turn ends', () => {
+  const skipped = allGuessABlankCanvas()
+  skipped.room.dispatch({ type: 'skip-drawing', tokenHash: 'tok-1', stage: skipped.stage }, 11_500)
+  assert.equal(skipped.room.getState().game.turn.skipReason, 'host-skipped')
+  assert.deepEqual([skipped.score(1), skipped.score(2)], [0, 0], 'Skip gives nobody points')
+
+  const away = allGuessABlankCanvas()
+  away.room.dispatch({ type: 'disconnect', tokenHash: 'tok-1' }, 11_500)
+  away.room.tick(11_500 + AWAY_MS)
+  assert.equal(away.room.getState().game.turn.skipReason, 'drawer-away')
+  assert.deepEqual([away.score(1), away.score(2)], [0, 10])
+
+  const left = allGuessABlankCanvas(2)
+  left.room.dispatch({ type: 'leave', tokenHash: 'tok-1' }, 11_500)
+  assert.equal(left.room.getState().game.turn.skipReason, 'drawer-left')
+  assert.equal(left.room.getState().game.turn.roundPoints.p1, 0)
 })

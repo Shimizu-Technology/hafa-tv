@@ -8,9 +8,11 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, onProblem? }) -> room object:
+//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, howToMs?, onProblem? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
+//                                       A refused command can still move the room on, because due timers
+//                                       run first. Always use the returned state and events.
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
 //     - view(viewer, now)              -> viewer-scoped projection (same as viewFor(state, viewer, now))
 //     - nextDeadline()                 -> timestamp (ms) of next scheduled transition, or null
@@ -23,7 +25,8 @@
 //     viewFor(state, viewer, now)                                  -> plain JSON-safe view object
 //
 // Settings are the chosen game and every game's options (settings.mjs). `id` is the room's own random
-// name for the control socket, because stage numbers start again in the next room.
+// name for the control socket, because stage numbers start again in the next room. `howToMs` is how long
+// the how-to before a game may stay (how-to.mjs). Without it there is none; the real server always has it.
 //
 // Commands (strictly validated; unknown/client-smuggled fields like points/time return 400):
 //   - { type: 'tick' }
@@ -33,6 +36,9 @@
 //   - { type: 'disconnect', tokenHash, connectionId? }
 //   - { type: 'set-name', tokenHash, name }
 //   - { type: 'start-game', tokenHash, game, packId?, stage }   (packId changes that game's own pack option)
+//   - { type: 'choose-game', tokenHash, game, stage }             (crown only, as `choose` below)
+//   - { type: 'set-option', tokenHash, game, key, value, stage }  (crown only, as `set-up` below)
+//   - { type: 'continue', tokenHash, stage }                      (crown only: on from the how-to)
 //   - { type: 'answer', tokenHash, stage, choice: 0..3 }
 //   - { type: 'draw-batch', tokenHash, stage, seq, ops }
 //   - { type: 'draw-clear', tokenHash, stage }
@@ -45,6 +51,7 @@
 //   - { type: 'choose', game }
 //   - { type: 'set-up', game, key, value }     (counts from that game's next start)
 //   - { type: 'operator-start', game?, stage } (refused when `game` isn't the chosen one any more)
+//   - { type: 'operator-continue', game }      (on from the how-to of that game, and of no other)
 //   - { type: 'operator-skip', stage }
 //   - { type: 'operator-remove', targetPlayerId, stage? }
 //
@@ -70,8 +77,13 @@
 // Views (viewFor(state, viewer, now)):
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
 //   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results.
-//   - Joined player view includes `setup: { game, packKind, needed }`, all three about the chosen game,
-//     and for the crown `little`, plus `games` in the lobby and the results.
+//   - Joined player view includes `setup: { game, title, icon, ok, why, packKind, needed, crown }`: the chosen
+//     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
+//     and the chosen game's `options` in the lobby and the results.
+//   - Every player has a `colorSlot`, 0 to 7, in `players`, `you` and `standings`: theirs until they leave.
+//   - `icon` is the address of a game's picture, or null for the two older games, whose picture the pages draw.
+//   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `timeLeftMs`, `durationMs`
+//     and `waiting`: its time is over, but a phone that only locked isn't back yet.
 //   - All timestamps are converted to `timeLeftMs` / `drawTimeLeftMs` (never raw `*At` fields).
 //   - No phone ever receives another player's answer, `tokenHash`, `drawing` lines, or the
 //     right answer (`answerIndex`, `promptKey`) before `reveal` (only the drawer sees `prompt`).
@@ -92,6 +104,7 @@ import {
   validateName,
   validatePacks,
 } from './packs.mjs'
+import { goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
 import { changeSettings, readSettings, shownOptions } from './settings.mjs'
@@ -113,6 +126,9 @@ const COMMAND_KEYS = {
   'set-little': new Set(['type', 'tokenHash', 'targetPlayerId', 'little']),
   'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
   'skip': new Set(['type', 'tokenHash', 'stage']),
+  'choose-game': new Set(['type', 'tokenHash', 'game', 'stage']),
+  'set-option': new Set(['type', 'tokenHash', 'game', 'key', 'value', 'stage']),
+  'continue': new Set(['type', 'tokenHash', 'stage']),
   'start-game': new Set(['type', 'tokenHash', 'game', 'packId', 'stage']),
   'answer': new Set(['type', 'tokenHash', 'stage', 'choice']),
   'draw-batch': new Set(['type', 'tokenHash', 'stage', 'seq', 'ops']),
@@ -125,6 +141,7 @@ const COMMAND_KEYS = {
   'choose': new Set(['type', 'game']),
   'set-up': new Set(['type', 'game', 'key', 'value']),
   'operator-start': new Set(['type', 'game', 'stage']),
+  'operator-continue': new Set(['type', 'game']),
   'operator-skip': new Set(['type', 'stage']),
   'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
@@ -164,10 +181,19 @@ export function shownScore(state, player) {
   return game?.manifest?.points === false ? null : player.score
 }
 
+// A player's own colour, 0 to 7, from joining until leaving. Their place in the list changes when somebody
+// before them leaves; this doesn't.
+function freeColorSlot(players) {
+  let slot = 0
+  while (players.some(player => player.colorSlot === slot)) slot++
+  return slot
+}
+
 function publicPlayers(state) {
   return state.players.map(p => ({
     id: p.id,
     avatar: p.avatar,
+    colorSlot: p.colorSlot,
     name: p.name,
     score: shownScore(state, p),
     isHost: p.id === state.hostId,
@@ -231,6 +257,10 @@ export function gameList({ games, packs, players }) {
   })
 }
 
+// The same list for the pages, with each game's picture.
+const iconOf = ({ id, manifest }) => (manifest ? `/games/${id}/${manifest.icon}` : null)
+const gamesWithIcons = state => gameList(state).map(game => ({ ...game, icon: iconOf(state.games.get(game.id)) }))
+
 const chosenGame = state => state.games.get(state.settings.chosen)
 const packOf = (state, gameId) => state.packs.get(state.settings.options[gameId].pack) ?? null
 
@@ -248,8 +278,11 @@ function checkUnexpectedField(command) {
   return null
 }
 
-// The game being played, and the one that goes with a game id.
-const playing = state => (state.status === 'playing' && state.game ? state.games.get(state.game.kind) : null)
+// The game being played, or the how-to before it, which answers the same calls.
+const playing = state => {
+  if (isHowTo(state)) return howTo
+  return state.status === 'playing' && state.game ? state.games.get(state.game.kind) : null
+}
 
 function checkStage(state, stage, { mismatchCode = 'stale-stage', command = null } = {}) {
   if (!Number.isInteger(stage)) {
@@ -421,7 +454,11 @@ function startGame(state, by, now, random, events) {
   if (missing) return { ok: false, status: 409, code: `needs-${missing}`, state, events }
   const options = state.settings.options[game.id]
   const players = state.players.map(p => ({ ...p, score: 0 }))
-  const next = game.start({ ...state, players, lastResult: null, lastActivityAt: now }, options, now, random, events)
+  const again = state.status === 'results' && state.lastResult.game === game.id
+  const ready = { ...state, players, lastResult: null, lastActivityAt: now }
+  const next = state.howToMs > 0 && !again
+    ? showHowTo(ready, game, options, now, state.howToMs, events)
+    : game.start(ready, options, now, random, events)
   return {
     ok: true,
     status: 200,
@@ -436,6 +473,19 @@ function startGame(state, by, now, random, events) {
   }
 }
 
+// Choosing a game or changing one of its settings, from any screen. The last one wins.
+function changeSetup(state, change, now, events) {
+  const settings = changeSettings(state.games, state.settings, change)
+  if (!settings) return { ok: false, status: 409, code: 'unknown-setting', state, events }
+  events.push({ type: 'set-up-changed' })
+  return { ok: true, status: 200, reply: { settings }, state: { ...state, settings, lastActivityAt: now }, events }
+}
+
+function leaveHowTo(state, now, random, events) {
+  const next = goOn({ ...state, lastActivityAt: now }, now, random, events)
+  return { ok: true, status: 200, reply: { stageNumber: next.stageNumber }, state: next, events }
+}
+
 function skipRound(state, by, notNowCode, now, random, events) {
   const game = playing(state)
   if (!game?.canSkip?.(state, now, by)) return { ok: false, status: 409, code: notNowCode, state, events }
@@ -443,7 +493,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {} }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, howToMs = 0 }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -475,6 +525,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     hostId: null,
     game: null,
     lastResult: null,
+    howToMs,
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
   }
 }
@@ -570,12 +621,13 @@ export function stepRoom(state, command, now, random) {
   if (command.type === 'choose' || command.type === 'set-up') {
     const { type, ...change } = command
     // A `set-up` without its key would otherwise count as `choose`.
-    const settings = type === 'set-up' && change.key === undefined
-      ? null
-      : changeSettings(cur.games, cur.settings, change)
-    if (!settings) return { ok: false, status: 409, code: 'unknown-setting', state: cur, events }
-    events.push({ type: 'set-up-changed' })
-    return { ok: true, status: 200, reply: { settings }, state: { ...cur, settings, lastActivityAt: now }, events }
+    if (type === 'set-up' && change.key === undefined) return { ok: false, status: 409, code: 'unknown-setting', state: cur, events }
+    return changeSetup(cur, change, now, events)
+  }
+
+  if (command.type === 'operator-continue') {
+    if (!isHowTo(cur) || cur.game.kind !== command.game) return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    return leaveHowTo(cur, now, random, events)
   }
 
   if (command.type === 'operator-start') {
@@ -740,6 +792,7 @@ export function stepRoom(state, command, now, random) {
       id: playerId,
       tokenHash: command.tokenHash,
       avatar: command.avatar,
+      colorSlot: freeColorSlot(cur.players),
       name: null,
       little: command.little === true,
       score: 0,
@@ -948,6 +1001,20 @@ export function stepRoom(state, command, now, random) {
     return removePlayer(cur, target, now, random, events)
   }
 
+  if (command.type === 'choose-game' || command.type === 'set-option' || command.type === 'continue') {
+    if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
+    const stageCheck = checkStage(cur, command.stage)
+    if (!stageCheck.ok) return { ...stageCheck, state: cur, events }
+    if (command.type === 'continue') {
+      if (!isHowTo(cur)) return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
+      return leaveHowTo(cur, now, random, events)
+    }
+    const { game, key, value } = command
+    // Without its key, `set-option` would otherwise count as choosing.
+    if (command.type === 'set-option' && key === undefined) return { ok: false, status: 409, code: 'unknown-setting', state: cur, events }
+    return changeSetup(cur, { game, key, value }, now, events)
+  }
+
   if (command.type === 'start-game') {
     if (player.id !== cur.hostId) {
       return { ok: false, status: 403, code: 'not-host', state: cur, events }
@@ -1043,7 +1110,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
               chosen: state.settings.chosen,
               packKind: packOf(state, state.settings.chosen)?.kind ?? null,
               options: shownOptions(state.games, state.settings),
-              games: gameList(state),
+              games: gamesWithIcons(state),
             },
           }),
     }
@@ -1098,6 +1165,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     const you = {
       id: player.id,
       avatar: player.avatar,
+      colorSlot: player.colorSlot,
       name: player.name,
       score: shownScore(state, player),
       isHost,
@@ -1105,6 +1173,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
       away: player.away,
     }
     const chosen = chosenGame(state)
+    const crown = state.players.find(p => p.id === state.hostId)
+    const why = missingFor(chosen, state)
     const base = {
       viewer: 'player',
       status: state.status,
@@ -1112,10 +1182,17 @@ export function viewFor(state, viewer, now = state.lastNow) {
       you,
       setup: {
         game: chosen.id,
+        title: chosen.title,
+        icon: iconOf(chosen),
+        ok: why === null,
+        why,
         packKind: packOf(state, chosen.id)?.kind ?? null,
         needed: chosen.min,
+        crown: crown ? { id: crown.id, name: crown.name, avatar: crown.avatar } : null,
         ...(isHost ? { little: state.players.filter(p => p.little).map(p => p.id) } : {}),
-        ...(isHost && state.status !== 'playing' ? { games: gameList(state) } : {}),
+        ...(isHost && state.status !== 'playing'
+          ? { games: gamesWithIcons(state), options: shownOptions(state.games, state.settings) }
+          : {}),
       },
       ...(isHost ? { players: publicPlayers(state) } : {}),
     }
@@ -1179,7 +1256,11 @@ export function createRoom({ onProblem = null, ...options }) {
   let state = createRoomState(options)
   let broken = false // A view threw. The game ends at the next step, which is due at once.
 
-  const inModule = () => (playing(state)?.manifest ? playing(state) : null)
+  // Also during its how-to, because its start is what may break then.
+  const inModule = () => {
+    const game = state.status === 'playing' && state.games.get(state.game.kind)
+    return game?.manifest ? game : null
+  }
   const ended = events => inModule().end(state, 'problem', 'This game had a problem.', events)
 
   function stepOver(command, now, random) {

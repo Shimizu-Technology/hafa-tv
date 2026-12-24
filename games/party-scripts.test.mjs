@@ -228,6 +228,7 @@ while true; do sleep 5 & wait $!; done
   const chromeLine = logBeforeStop.split('\n').find(l => l.startsWith('chrome:'))
   assert.ok(chromeLine, 'expected chrome invocation')
   assert.match(chromeLine, new RegExp(`--app=http://127\\.0\\.0\\.1:${testPort}/`))
+  assert.match(chromeLine, /--no-first-run --no-default-browser-check/)
   assert.match(chromeLine, /--start-fullscreen/)
   const profileMatch = chromeLine.match(/--user-data-dir=(\S+)/)
   assert.ok(profileMatch, 'expected --user-data-dir=<temp>')

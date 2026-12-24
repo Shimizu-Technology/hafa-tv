@@ -82,6 +82,7 @@
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
     if (view.status === 'playing') {
+      if (view.stage === 'how-to') return 'how-to'
       if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.game === 'match') {
         if (view.stage === 'get-ready') return 'match-countdown'
@@ -742,6 +743,17 @@
       screenRoot.appendChild(layout)
     }
 
+    // Plain on purpose: the screens for choosing a game bring the goal line and the drawing.
+    function renderHowTo(view) {
+      clearNode(screenRoot)
+      var layout = el('div', 'countdown-layout')
+      var center = el('div', 'countdown-center')
+      center.appendChild(el('div', 'countdown-label', view.title))
+      layout.appendChild(center)
+      layout.appendChild(buildPlayerStrip(view, false))
+      screenRoot.appendChild(layout)
+    }
+
     function renderMatchCountdown(view) {
       clearNode(screenRoot)
       if (view.preloadKey) preloadArt(view.preloadKey)
@@ -1059,6 +1071,8 @@
       } else if (screen === 'lobby') {
         timerSync = null
         renderLobby(currentView)
+      } else if (screen === 'how-to') {
+        renderHowTo(currentView)
       } else if (screen === 'match-countdown') {
         renderMatchCountdown(currentView)
       } else if (screen === 'match-question') {

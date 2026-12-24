@@ -582,8 +582,8 @@ test('settings, operator commands, what the views say about them, mid-game chang
       time('normal'),
     ],
     games: [
-      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players' },
-      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players' },
+      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players', icon: null },
+      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players', icon: null },
     ],
   })
   assert.equal(tvLobby0.packs.length, 2)
@@ -620,9 +620,9 @@ test('settings, operator commands, what the views say about them, mid-game chang
     assert.equal(room.getState().settings, before)
   }
   assert.equal(({}).polluted, undefined)
-  // Prototype command type names are refused cleanly without throwing.
-  for (const protoType of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
-    const r = room.dispatch({ type: protoType }, 10)
+  // Unknown command types, including names every object has, are refused cleanly without throwing.
+  for (const type of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'nope', undefined, null, 7, ['tick']]) {
+    const r = room.dispatch({ type }, 10)
     assert.equal(r.ok, false)
     assert.equal(r.status, 400)
     assert.equal(r.code, 'unknown-command')
@@ -631,9 +631,13 @@ test('settings, operator commands, what the views say about them, mid-game chang
   // Join 1 player: they have the crown.
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 20)
   const p1View = room.view({ role: 'player', tokenHash: 't1' }, 20)
-  assert.deepEqual(Object.keys(p1View.setup).sort(), ['game', 'games', 'little', 'needed', 'packKind'])
-  const { games, ...p1Setup } = p1View.setup
-  assert.deepEqual(p1Setup, { game: 'match', packKind: 'kids', needed: 1, little: [] })
+  assert.deepEqual(Object.keys(p1View.setup).sort(), ['crown', 'game', 'games', 'icon', 'little', 'needed', 'ok', 'options', 'packKind', 'title', 'why'])
+  const { games, options, ...p1Setup } = p1View.setup
+  assert.deepEqual(p1Setup, {
+    game: 'match', title: 'Picture Match-Up', icon: null, ok: true, why: null, packKind: 'kids', needed: 1,
+    crown: { id: 'p1', name: null, avatar: 'avatar-01' }, little: [],
+  })
+  assert.deepEqual(options, tvLobby0.setup.options)
   assert.deepEqual(games.map(({ id, ok, why }) => [id, ok, why]), [['match', true, null], ['draw', false, 'players']])
   assert.equal(p1View.canStartMatch, true)
 
@@ -846,4 +850,25 @@ test('an owner removes, starts and skips: the phone stays out, only who is there
   now = room.getState().lastNow
   assert.equal(room.dispatch({ type: 'operator-start', stage: room.getState().stageNumber }, now).ok, true)
   assert.deepEqual(scores(), [0, 0, 0])
+})
+
+test('a player keeps their colour until they leave, and a newcomer gets the lowest free one', () => {
+  const room = createRoom({ now: 0, random: mulberry32(1), packs: [makeKidsPack()] })
+  const run = command => assert.ok(room.dispatch(command, 0).ok)
+  const join = n => run({ type: 'join', code: room.getState().code, tokenHash: `t${n}`, avatar: `avatar-${String(n).padStart(2, '0')}` })
+  const slots = (list = room.view({ role: 'tv' }, 0).players) => Object.fromEntries(list.map(({ id, colorSlot }) => [id, colorSlot]))
+  for (let n = 1; n <= 8; n++) join(n)
+  assert.deepEqual(slots(), { p1: 0, p2: 1, p3: 2, p4: 3, p5: 4, p6: 5, p7: 6, p8: 7 })
+  run({ type: 'leave', tokenHash: 't5' })
+  run({ type: 'leave', tokenHash: 't2' })
+  assert.deepEqual(slots(), { p1: 0, p3: 2, p4: 3, p6: 5, p7: 6, p8: 7 })
+  join(9)
+  join(5) // Someone who left comes back as a newcomer.
+  const now = { p1: 0, p3: 2, p4: 3, p6: 5, p7: 6, p8: 7, p9: 1, p10: 4 }
+  assert.deepEqual(slots(), now)
+  join(3) // The same phone again is still the same player.
+  run({ type: 'start-game', tokenHash: 't1', game: 'match', stage: 1 })
+  assert.equal(room.view({ role: 'player', tokenHash: 't9' }, 0).you.colorSlot, 1)
+  while (room.getState().status === 'playing') room.tick(room.nextDeadline())
+  assert.deepEqual(slots(room.view({ role: 'tv' }).standings), now)
 })
