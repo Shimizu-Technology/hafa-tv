@@ -4038,7 +4038,8 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/review/check',
     '/api/review/skipped',
     '/api/review/skipped/:id',
-    '/api/tv-choice'
+    '/api/tv-choice',
+    '/api/tv/show' // It writes the manifest.
   ])
   for (const [path, route] of controlRoutes) {
     if (path.startsWith('/api/photos') || path.startsWith('/api/albums') || path === '/api/tv-choice' || path.startsWith('/api/review')) {
