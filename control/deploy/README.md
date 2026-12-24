@@ -121,7 +121,8 @@ Before you start: Tailscale is installed and connected on this Mac, the installe
 
    ```sh
    state=/Users/agent/.local/share/hafa-tv-home
-   sudo -u agent cp -p "$state/bin/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh.previous"
+   sudo -u agent test -e "$state/bin/dns-cert-keeper.sh.previous" ||
+     sudo -u agent cp -p "$state/bin/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh.previous"
    sudo -u agent install -m 700 "$release/MacPairing/deploy/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh"
    ```
 
@@ -143,7 +144,15 @@ Before you start: Tailscale is installed and connected on this Mac, the installe
    ```
 
    It should say `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If the certificate for both names is refused, the page has no second address until a later run gets it. The home name never waits for it: when its own certificate is due, the keeper gets one for the home name alone.
-2. **The page.** Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched.
+
+   The way back: take the `HAFA_CONTROL_AWAY_HOST` line out of `cloudflare.env` again, then put the keeper from before in place. It's used from the next run on:
+
+   ```sh
+   state=/Users/agent/.local/share/hafa-tv-home
+   sudo -u agent install -m 700 "$state/bin/dns-cert-keeper.sh.previous" "$state/bin/dns-cert-keeper.sh"
+   ```
+
+2. **The page.** Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched. While that line is there, the installer of an older release stops with `unknown setting`, also for `rollback`. Use this release's installer, or take the line out first.
 3. **Does it listen?** `sudo tail -20 /private/var/log/hafa-control.log` shows `controlAwayOpened`. The other words are explained in `control/README.md`.
 4. **Does each address answer only for its own name?** Check from this Mac. Set the first three lines to your names and to the `CONTROL_INTERFACE` in this installer's settings, then paste the whole block. Each line prints what came back and what it should be. If a value is missing, it says which one and stops:
 
@@ -152,7 +161,7 @@ Before you start: Tailscale is installed and connected on this Mac, the installe
      home=control.example.test
      away=control-away.example.test
      interface=en0
-     tailscale=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+     tailscale=$(whence -p tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
      tailnet=$("$tailscale" ip -4)
      lan=$(ipconfig getifaddr "$interface")
      : "${home:?is empty}" "${away:?is empty}" "${tailnet:?is empty, so Tailscale is not connected}" "${lan:?is empty, so this is the wrong interface}"
@@ -168,7 +177,7 @@ Before you start: Tailscale is installed and connected on this Mac, the installe
 
 If a phone can't find the second name but step 4 works, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
 
-If Tailscale stops on this Mac, only the second address goes. It comes back by itself, also with another address. The keeper then corrects the DNS record on its next run, within 15 minutes.
+If Tailscale stops on this Mac, only the second address goes. It comes back by itself, also with another address. If Tailscale is off and another VPN on this Mac uses the same address range (`100.64.0.0/10`), the page and the keeper can take that VPN for Tailscale. The keeper then corrects the DNS record on its next run, within 15 minutes.
 
 **Take it out.** First make sure every owner can still get in at home. Run `control devices`, with the `control` line from "The first owner". Each owner's `signedInAt` must include `home`. An owner who only has `away` opens the second address and taps "Open the home page", at home. Ask the owners to open the home page once before you go on. Then remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name until it's renewed, which does no harm. Sign-ins made there stop working, and the ones at home stay.
 
@@ -178,7 +187,7 @@ If Tailscale stops on this Mac, only the second address goes. It comes back by i
 
 The people already there keep their switches for the next update. Until then every member can do what members could before, so somebody with Control the TV off can open apps again.
 
-`rollback` undoes the last `switch` or `update`. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
+`rollback` undoes the last `switch` or `update`. With `CONTROL_AWAY_HOST` in the settings, run it with this release's installer, or take that line out first. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
 
 - After `switch`, the TV service from before the control page comes back. Its photo folder is empty, so it shows no photos.
 - After `update`, both services return to the version before it. The TV shows the published photos, without anything hidden since.

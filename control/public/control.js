@@ -47,6 +47,7 @@ const problem = {
   declined: 'This request was declined. Ask for a new invite if you still need access.',
   removed: 'This device’s access ended. Ask an owner for a new invite.',
   'last-owner': 'This is the only owner. Make somebody else an owner first.',
+  'only-owner-here': 'This is the only browser where an owner is signed in. If it switched, nobody could manage people any more. Make somebody else an owner first.',
   'code-mismatch': 'The codes don’t match. Check the code on the other device.',
   'already-approved': 'This device already has access.',
   'join-unavailable': 'This request has changed. Refresh Devices to see who is waiting.',

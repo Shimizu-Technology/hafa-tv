@@ -432,6 +432,34 @@ test('a browser that is another device here can switch, and that device is signe
   assert.deepEqual(await places(tablet.id), ['home'])
 })
 
+test('the only browser where an owner is signed in stays the owner', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  const tablet = await f.invited(phone, 'home')
+  await tablet.cross((await tablet.ask('home', '/api/crossing', {})).data.link)
+  const linkHome = async device => (await device.ask('away', '/api/crossing', {})).data.link
+  let link = await linkHome(tablet)
+  for (let i = 0; i < 2; i++) assert.equal((await phone.cross(link)).data.error, 'only-owner-here')
+  assert.equal((await phone.session('home')).id, phone.id)
+  assert.equal((await phone.ask('home', '/api/devices')).status, 200)
+  assert.equal((await tablet.session('home')).id, tablet.id, 'the refusal changed nothing for the tablet')
+  // Another owner on paper isn't enough: this one has no sign-in left.
+  const second = await f.invited(phone, 'home', 'owner')
+  assert.equal((await second.cross(link)).status, 200, 'the link was not used up, and the phone is still an owner')
+  assert.equal((await phone.cross(await linkHome(tablet))).data.error, 'only-owner-here')
+  // Signed in at the other address too, the owner can switch here and still manage people there.
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  assert.equal((await phone.cross(await linkHome(tablet))).status, 200)
+  assert.equal((await phone.session('home')).id, tablet.id)
+  assert.equal((await phone.ask('away', '/api/devices')).status, 200)
+  // From the last one left, becoming another owner is fine.
+  const third = await f.invited(phone, 'away', 'owner')
+  await third.cross(await linkHome(third))
+  await phone.ask('away', '/api/devices/remove', { id: second.id })
+  assert.equal((await phone.cross((await third.ask('home', '/api/crossing', {})).data.link)).status, 200)
+  assert.equal((await phone.session('away')).id, third.id)
+})
+
 test('a browser whose device was removed needs a new cookie before a link signs it in', async t => {
   const f = await fixture(t)
   const phone = await f.owner()

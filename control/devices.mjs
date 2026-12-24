@@ -237,14 +237,16 @@ export function deviceStore(db, now, nextCode = randomInt) {
     `).all().map(withRights)
   }
 
+  const storedSignIns = db.prepare('SELECT token_hash FROM devices WHERE id = ?1 UNION ALL SELECT token_hash FROM other_sign_ins WHERE device = ?1')
+  const signIns = id => storedSignIns.all(id).map(row => row.token_hash).filter(stored => !stored.startsWith(signedOutMark))
+
   // For the operator, before the second address is taken out: who could still get in at home?
   function devicesByAddress() {
-    const signIns = db.prepare('SELECT token_hash FROM devices WHERE id = ?1 UNION ALL SELECT token_hash FROM other_sign_ins WHERE device = ?1')
-    return devices().map(device => ({
-      ...device,
-      signedInAt: signIns.all(device.id).map(row => row.token_hash).filter(stored => !stored.startsWith(signedOutMark)).map(placeOf).sort()
-    }))
+    return devices().map(device => ({ ...device, signedInAt: signIns(device.id).map(placeOf).sort() }))
   }
+
+  // Without this sign-in, could any owner still open the page?
+  const ownerElsewhere = tokenHash => activeOwners.all().some(owner => signIns(owner.id).some(stored => stored !== tokenHash))
 
   // Links that take a signed-in device to the page's other address: one for each device and direction,
   // for two minutes. Only in memory, so a restart ends them all.
@@ -295,6 +297,9 @@ export function deviceStore(db, now, nextCode = randomInt) {
       if (!device) throw new ControlError(404, 'link-finished')
       const here = identity(tokenHash)
       if (!['signed-out', 'waiting', 'active'].includes(here.state)) throw new ControlError(409, 'fresh-cookie-required')
+      if (here.role === 'owner' && activeById(device).role !== 'owner' && !ownerElsewhere(tokenHash)) {
+        throw new ControlError(409, 'only-owner-here')
+      }
       crossings.delete(hashFor(place, secret))
       if (here.id === device) return { device }
       if (here.id) signOut(here.id, tokenHash)

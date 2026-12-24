@@ -10052,6 +10052,16 @@ test('a browser that is another device here is told so, and can switch or stay',
   }
 })
 
+test('the only owner’s browser is told why it can’t switch', async () => {
+  const app = page('/across#synthetic', path => path === '/api/cross-preview' ? { name: 'Kid tablet', already: false, here: 'Kitchen laptop' }
+    : path === '/api/cross' ? { error: 'only-owner-here', status: 409 } : { shown: [], hidden: [] })
+  await settle()
+  app.button('Switch', app.main).click()
+  await settle()
+  assert.match(app.main.textContent, /only browser where an owner is signed in.*nobody could manage people any more\. Make somebody else an owner first/)
+  assert.ok(app.button('Stay Kitchen laptop', app.main))
+})
+
 test('without a connection the page says what to check at each address', async () => {
   const words = async (path, storage, answers = () => {}) => {
     const app = page(path, name => answers(name) ?? Promise.reject(new TypeError('Failed to fetch')), storage, { })
