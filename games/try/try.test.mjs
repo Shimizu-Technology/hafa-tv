@@ -3,14 +3,16 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { makePerson, stepOf } from './bots.mjs'
+import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { thumbOnPad } from './party.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
@@ -346,4 +348,43 @@ test('without Playwright there is a clear message', () => {
     { encoding: 'utf8', timeout: 30_000, env: { ...process.env, HOME: '/nowhere', HAFA_PLAYWRIGHT: '' } })
   assert.equal(status, 1)
   assert.match(stderr, /^Playwright isn't on this computer/)
+})
+
+// Two branches that change the same line, in a repository of their own.
+test('joining branches stops at a collision and names both, and a decided one must still parse', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'hafa-join-test-'))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.test', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  const names = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.test', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.test' }
+  const old = { ...process.env }
+  Object.assign(process.env, names)
+  try {
+    git('init', '-q', '-b', 'base')
+    const write = (text, file = 'a.js') => { writeFileSync(join(cwd, file), text); git('add', '.'); git('commit', '-qm', file) }
+    write('start()\nend()\n')
+    for (const [branch, text, file] of [['one', 'start()\none()\nend()\n'], ['two', 'start()\ntwo()\nend()\n'], ['three', 'let x\n', 'b.js']]) {
+      git('switch', '-qc', branch, 'base')
+      write(text, file)
+    }
+    const list = [['base', 'base'], ['one', 'One'], ['three', 'Three'], ['two', 'Two']]
+    const { collision, head } = joinBranches(list, { cwd, settled: {} })
+    assert.equal(head, null)
+    assert.equal(collision.name, 'Two')
+    assert.deepEqual(collision.between.map(({ name }) => name), ['One']) // Not Three, which only has another file.
+    const [{ hunks: [{ name }] }] = collision.open
+    const [exact, any] = name.split(' or ')
+    for (const key of [exact, any]) {
+      const joined = joinBranches(list, { cwd, settled: { [key]: { keep: 'both' } } })
+      assert.equal(git('show', `${joined.head}:a.js`), 'start()\none()\ntwo()\nend()')
+      assert.equal(git('show', `${joined.head}:b.js`), 'let x')
+    }
+    assert.throws(() => joinBranches(list, { cwd, settled: { [exact]: { text: 'two(\n' } } }), /a\.js doesn't parse/)
+    // One more word on either side, and the decision doesn't count any more.
+    git('switch', '-q', 'one')
+    write('start()\nsomething(else)\nend()\n')
+    assert.equal(joinBranches(list, { cwd, settled: { [exact]: { keep: 'both' } } }).head, null)
+    assert.ok(joinBranches(list, { cwd, settled: { [any]: { keep: 'both' } } }).head)
+  } finally {
+    for (const key of Object.keys(names)) if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key]
+    rmSync(cwd, { recursive: true, force: true })
+  }
 })

@@ -6,7 +6,7 @@
 //   node games/try/join.mjs --settle       shows the exact text of what collides, for `settled.mjs`
 //
 // It stops at the first collision and says which two branches it's between. One that somebody has decided is
-// in settled.mjs, and holds only as long as both branches still say exactly the same there.
+// in settled.mjs, and holds only as long as both branches (or the second one) still say exactly the same there.
 // Nothing here touches your branch, your files or another worktree.
 
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -46,10 +46,12 @@ export function settle(file, text, settled = SETTLED) {
   const open = []
   const used = []
   const done = text.replace(HUNK, (all, ours, theirs) => {
-    const name = nameOf(file, ours, theirs)
+    // For a decision that holds whatever the first side says, the name is `any-` and the second side's.
+    const [exact, any] = [nameOf(file, ours, theirs), `any-${nameOf(file, '', theirs)}`]
+    const name = Object.hasOwn(settled, exact) ? exact : any
     const how = settled[name]
     if (!how) {
-      open.push({ name, ours, theirs })
+      open.push({ name: `${exact} or ${any}`, ours, theirs })
       return all
     }
     used.push(name)
