@@ -274,6 +274,13 @@ async function tvStopsReading(context) {
   await comesBack(context, tv, 12)
   // Between two rounds there's nothing to draw yet.
   if (isLive) await until(() => phones.some(phone => context.turnOf(phone)) || !isOn(), 'a round', 60_000).catch(() => {})
+  // Old frames may still come in: they were on their way. What counts is what the TV draws from them.
+  const place = ({ stage: round, step }) => round * 1e6 + step
+  const goalFrom = drawn => {
+    const before = drawn.filter(({ at }) => at < cameBackAt).at(-1)
+    return now > stage || !before ? now * 1e6 : place(before) + away * 0.03 - LIVE_STEPS // 30 steps a second.
+  }
+  if (isLive) await until(async () => { const { drawn } = await tv.log(); return !isOn() || drawn.some(moment => place(moment) >= goalFrom(drawn)) }, 'the newest picture', 12_000).catch(() => {})
   await pause(2_000)
   const { painted, drawn } = await tv.log()
   // What waited in the line comes all at once, in order. It may flash by, but not stay.
@@ -290,14 +297,13 @@ async function tvStopsReading(context) {
   }
   check('the TV never goes back', painted.every(({ stage: shown }, i) => i === 0 || shown >= painted[i - 1].stage), painted.map(({ stage: shown }) => shown).join(', '))
   if (!isLive) return
-  // Old frames may still come in: they were on their way. What counts is what the TV draws from them.
-  const place = ({ stage: round, step }) => round * 1e6 + step
-  const before = drawn.filter(({ at }) => at < cameBackAt).at(-1)
-  const goal = now > stage || !before ? now * 1e6 : place(before) + away * 0.03 - LIVE_STEPS // 30 steps a second.
+  const goal = goalFrom(drawn)
+  const last = drawn.at(-1)
   const live = flash(drawn, moment => place(moment) >= goal)
   check('the TV draws the round where it is now', live.fresh && live.late <= FLASH_MS, live.fresh
     ? `for ${live.late.toFixed(0)} ms it drew step ${live.first.step} of stage ${live.first.stage}`
-    : `it never got to step ${Math.round(goal % 1e6)} of stage ${now}`)
+    : `it never got to step ${Math.round(goal % 1e6)} of stage ${now}${last ? `, and the last one was step ${last.step} of stage ${last.stage}` : ''}`)
+  if (live.fresh) say(`  it draws the newest picture ${Math.round(live.fresh.at - cameBackAt)} ms later`)
   check('the picture never goes back', drawn.every((moment, i) => i === 0 || place(moment) >= place(drawn[i - 1])), 'an older frame came after a newer one')
 }
 

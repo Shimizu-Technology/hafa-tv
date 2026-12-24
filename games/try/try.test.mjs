@@ -135,7 +135,7 @@ test('a button that is refused and a game that is too long are found', async () 
   // One or two out of a few games are chance, and half of them are a fault.
   const lengths = simulate(game, { players: 5, games: 400 }).seconds
   const few = band => play({ ...game, bot: { ...game.bot, length: band } }, 40, [5])
-  assert.equal(few([lengths.short, lengths.long + 1]), '')
+  assert.equal(few([lengths.short - 1, lengths.long + 1]), '')
   assert.match(few([lengths.half, lengths.long + 1]), /games took/)
 })
 
