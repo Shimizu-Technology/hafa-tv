@@ -1,23 +1,37 @@
 /* Joining, waiting, and what somebody without access sees (entry.js, away.js). */
 
-.entry { width: min(100%, 480px); margin-inline: auto; justify-items: start; }
+.entry { width: min(100%, 420px); margin-inline: auto; padding-top: 6vh; gap: var(--s4); justify-items: center; text-align: center; }
 .entry > * { max-width: 100%; }
-.entry > form, .entry > .inline-error { width: 100%; }
-.entry h1 { font-size: var(--title); letter-spacing: -.01em; }
+.entry > :is(form, .stack, button, .button-link, .inline-error) { width: 100%; }
+.entry > .stack { margin-top: var(--s4); }
+.entry p { text-wrap: balance; }
+.entry > p:not(.details) { font-size: var(--large); }
+.entry label { text-align: left; }
+.entry form { margin-top: var(--s2); }
+.entry form .details { text-align: left; }
 .entry form button { width: 100%; }
+.entry :is(button, .button-link) { min-height: var(--action); font-size: var(--large); }
+.entry-mark { display: grid; place-items: center; width: 72px; height: 72px; border-radius: var(--r-sheet); background: var(--accent-soft); color: var(--accent); }
+.entry-mark .icon { width: 36px; height: 36px; }
 .entry-root:empty { display: none; }
-@media (min-width: 52.5em) {
-  .entry { margin-top: 6vh; }
-}
+@media (min-width: 40em) { .entry { padding-top: 12vh; } }
+@media (max-height: 34em) { .entry { padding-top: 0; } }
+/* Somebody is on their way to let them in: a dot that breathes, so the page doesn't look stuck. */
+.entry-wait::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: var(--s2); border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out infinite alternate; }
+@keyframes breathe { from { opacity: .25; } }
 /* Before the page knows who this is. Most of the time that takes less than a moment, and then it says nothing. */
 .connecting { animation: late 1ms 800ms backwards; }
+.connecting button { animation: late 1ms 12s backwards; } /* On a slow phone starting again would only take longer. */
 @keyframes late { from { opacity: 0; } }
 
 /* The code to compare with the one on the other device. */
 .code {
   display: block; width: 100%; padding: var(--s4); border-radius: var(--r-control); background: var(--sunken); color: var(--ink);
-  font-size: min(var(--huge), 14vw); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .16em; text-align: center; overflow-wrap: anywhere;
+  font-size: min(var(--huge), 14vw); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .16em; text-indent: .16em; text-align: center; overflow-wrap: anywhere;
 }
+
+/* On the phone that waits it's held up for somebody else to read. */
+.entry .code { padding-block: var(--s6); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); font-size: min(calc(2 * var(--huge)), 17vw); line-height: 1.1; }
 
 /* A question under the title, about the page's second address (away.js). */
 .away-card { display: grid; gap: var(--s4); margin-bottom: var(--s5); }

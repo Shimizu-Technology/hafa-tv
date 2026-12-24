@@ -1,24 +1,30 @@
+import { icon } from './parts.js'
 import { switchLabel } from './people.js'
 
 // What somebody without access sees: joining with an invite, waiting for a yes, and why it didn't work.
 // Also the line for a screen this person may not use, and for a server that doesn't answer.
 export function entryScreens({
-  main, node, box, panel, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
+  main, node, box, button, status, setStatus, submit, inputWithDraft, readDraft, saveDraft, api, notify, problem, focusHeading,
   load, place, isBlocked
 }) {
   const root = node('div', '', 'entry-root')
   let poll
   let recheckSignIn = null
 
-  function showEntry(title, ...content) {
+  // One thing at a time: a picture, a few words, and at most one thing to do. `picture` is the name of an icon.
+  function show(picture, title, ...content) {
     const heading = node('h1', title)
-    const entry = panel(heading, ...content)
-    entry.classList.add('entry')
+    const mark = node('span', '', 'entry-mark')
+    mark.append(icon(picture))
+    const entry = node('section', '', 'stack entry')
+    entry.append(mark, heading, ...content)
     fill(entry)
     document.title = heading.textContent + ' · Hafa TV'
     main.setAttribute('aria-busy', 'false')
+    window.scrollTo(0, 0)
     focusHeading(heading)
   }
+  const showEntry = (title, ...content) => show('tv', title, ...content)
 
   // The hidden screens stay beside it, so uploads go on while this shows.
   function fill(...content) {
@@ -32,10 +38,10 @@ export function entryScreens({
     const line = status()
     line.hidden = false // Empty until there's something to say, so a screen reader hears the change.
     const again = button('Check again', () => void check(true))
-    showEntry('Ask to join Hafa TV',
-      node('p', 'Open an invite link from a Hafa TV owner to ask for access on this device. After you join, save this page as a browser bookmark.'),
+    showEntry('Hafa TV',
+      node('p', 'The family’s photos on the TV at home. To come in, ask somebody who’s already here for an invite, and open the link they send you.'),
       ...(place() === 'away' ? [node('p', 'Signed in on the home Wi-Fi page? Open it at home and tap “Use this away from home”.')] : []),
-      node('p', 'Already joined on this device?'), again, line)
+      box(node('p', 'Been here before with this browser?'), again, line))
     let checking = null
     let tapped = false
     function check(byHand = false) {
@@ -51,7 +57,7 @@ export function entryScreens({
         const current = await api('/api/session')
         if (!wanted()) return
         if (current.state !== 'signed-out') await load()
-        else if (tapped) line.textContent = 'This device isn’t signed in here. Use a normal tab, not a private one, in the browser you joined with.'
+        else if (tapped) line.textContent = 'This browser isn’t signed in here. Use the browser you joined with, in a normal tab, not a private one.'
       } catch (error) {
         if (tapped && wanted()) setStatus(line, error)
       } finally {
@@ -75,11 +81,11 @@ export function entryScreens({
     const form = node('form')
     const draft = 'join:name'
     const saved = readDraft(draft)
-    const { wrapper, input } = inputWithDraft('Name this device', draft)
+    const { wrapper, input } = inputWithDraft('What should we call you?', draft)
     let touched = saved !== null && saved !== ''
     input.addEventListener('input', () => { touched = true })
     const error = status()
-    form.append(wrapper)
+    form.append(box(wrapper, node('p', 'The family sees this name, such as Tomas’ phone.', 'details')))
     submit(form, 'Ask to join', error, async () => {
       const name = input.value
       if (!name.trim()) throw Error('invalid-name')
@@ -108,9 +114,9 @@ export function entryScreens({
       }
     })
     showEntry('Join Hafa TV',
-      node('p', 'Ask for access on this phone or computer.'),
-      node('p', "This works in this browser only. Bookmark the page after you're approved.", 'details'),
-      form)
+      node('p', 'You’re invited to the family’s photos on the TV at home. See them here, and send your own.'),
+      form,
+      node('p', 'You join with this browser only. Keep using it for Hafa TV.', 'details'))
     // Someone with a finished link should hear that now, not after naming the device.
     function unusable(state) {
       if (!wanted() || !form.isConnected) return
@@ -126,18 +132,21 @@ export function entryScreens({
     })
   }
 
+  const newLink = 'Ask whoever invited you for a new link.'
+  const endings = {
+    'invite-full': ['This invite is full', 'Too many people asked with this link. ' + newLink],
+    expired: ['This invite has ended', 'It worked for 24 hours. ' + newLink],
+    used: ['This invite was already used', 'Each link lets one person in. ' + newLink],
+    cancelled: ['This invite was cancelled', newLink],
+    declined: ['You weren’t let in', 'Somebody else may have joined with this link. If you still want to come in, ask for a new one.'],
+    removed: ['Your access ended', 'This browser can’t open Hafa TV any more. To come back, ask an owner for a new invite.'],
+    'invalid-invite': ['This link doesn’t work', 'Part of it may be missing. Open it again from the message, or ask for a new link.']
+  }
+
   function terminal(state) {
-    const titles = {
-      'invite-full': 'Invite is full',
-      expired: 'Invite expired',
-      used: 'Invite already used',
-      cancelled: 'Invite cancelled',
-      declined: 'Request declined',
-      removed: 'Device removed',
-      'invalid-invite': 'Invite link unavailable'
-    }
-    showEntry(titles[state] ?? 'Ask for an invite', node('p', problem[state] ?? problem['invalid-invite']))
-    if (['cancelled', 'declined', 'expired'].includes(state)) notify(titles[state] + '.')
+    const [title, text] = endings[state] ?? ['Ask for an invite', problem[state] ?? problem['invalid-invite']]
+    show(state === 'expired' ? 'clock' : 'alert', title, node('p', text))
+    if (['cancelled', 'declined', 'expired'].includes(state)) notify(title + '.', true)
   }
 
   function waiting(session, wanted) {
@@ -145,10 +154,12 @@ export function entryScreens({
     const line = status()
     const retry = button('Check again', () => void check())
     retry.hidden = true
-    showEntry('Waiting for approval',
-      node('p', 'Show this code to the person who invited you. This page will update when they approve your device.'),
-      node('output', session.code, 'code'), line, retry)
-    notify('Waiting for approval.', true)
+    const code = node('output', session.code, 'code')
+    code.setAttribute('aria-label', 'Your code: ' + [...session.code].join(' '))
+    show('people', 'Show this code',
+      node('p', 'Whoever invited you sees the same code on their phone, and lets you in.'),
+      code, node('p', 'Keep this page open. It goes on by itself.', 'entry-wait'), line, retry)
+    notify('Waiting for them to let you in.', true)
 
     async function check() {
       clearTimeout(poll)
@@ -157,7 +168,7 @@ export function entryScreens({
         const current = await api('/api/session')
         if (!wanted()) return
         if (current.state === 'active') {
-          await load('Device approved.')
+          await load('You’re in. Bookmark this page, so you find it again.')
           return
         }
         if (current.state !== 'waiting') {
@@ -180,13 +191,10 @@ export function entryScreens({
   // The page a member opens without the switch for it. It opens by itself once an owner turns that on.
   function showBlocked(title, right) {
     clearTimeout(poll)
-    const back = node('a', 'Back to Photos', 'text-link')
-    back.href = '/photos'
-    const linkLine = node('p')
-    linkLine.append(back)
-    showEntry(title,
-      node('p', 'This device can’t do this yet. An owner can turn on “' + switchLabel(right) + '” for it under People.'),
-      linkLine)
+    const back = node('a', 'Back to Home', 'button-link')
+    back.href = '/'
+    show({ Remote: 'remote', Games: 'games', Albums: 'album' }[title] ?? 'info', title,
+      node('p', 'You can’t use this yet. An owner can turn on “' + switchLabel(right) + '” for you under People. Then it opens here by itself.'), back)
     poll = setInterval(async () => {
       if (document.visibilityState !== 'visible') return
       try {
@@ -228,7 +236,7 @@ export function entryScreens({
     },
     failed(error, wanted) {
       const words = problem[error.message] ?? problem['try-again']
-      showEntry('Couldn’t load Hafa TV', node('p', error.reason ? words + ' This page keeps trying.' : words),
+      show('alert', 'Couldn’t load Hafa TV', node('p', error.reason ? words + ' This page keeps trying.' : words),
         button('Try again', () => void load(), 'primary'))
       if (error.reason) loadWhenBack(wanted)
     },

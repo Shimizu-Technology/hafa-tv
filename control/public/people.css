@@ -1,68 +1,46 @@
-/* People, invites, and the switches of one person (people-page.js, people.js). */
+/* People, invites, and what one person may do (people-page.js, people.js). */
 
-.controls { display: grid; gap: var(--s4); align-items: start; }
-@media (min-width: 60em) {
-  .controls { grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); }
+.people-heading { justify-content: flex-start; }
+.people-heading h1 { flex: 1 1 auto; overflow-wrap: normal; }
+.people-heading button { flex: none; margin-left: auto; }
+.people-heading .icon, .person-back .icon { width: 20px; height: 20px; }
+.people-back { display: grid; place-items: center; flex: none; width: var(--touch); height: var(--touch); margin-left: calc(-1 * var(--s2)); border-radius: 50%; color: var(--ink); touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+@media (min-width: 52.5em) { .people-back { display: none; } } /* There People is in the column at the side. */
+
+.people-lists { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s6); }
+.people-part, .people-other { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); min-width: 0; }
+.people-other { gap: var(--s6); }
+.people-other:not(:has(> :not([hidden]))) { display: none; }
+@media (min-width: 70em) {
+  .people-lists { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; }
+  .people-lists > :not(.people-devices, .people-other) { grid-column: 1 / -1; }
 }
 
-.share-slot:empty { display: none; }
-.invite-link { display: grid; gap: var(--s4); align-items: start; padding: var(--s4); border-radius: var(--r-control); background: var(--sunken); }
-.invite-qr { justify-self: center; width: min(100%, 240px); aspect-ratio: 1; overflow: hidden; border-radius: var(--r-small); background: #fff; } /* A phone's camera reads it from white. */
+/* Somebody at the door. */
+.waiting { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); padding: var(--s4); box-shadow: 0 0 0 2px var(--accent); }
+.waiting-words { flex: 1 1 9rem; display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.waiting-words > strong { font-size: var(--large); }
+.waiting-code { color: var(--ink); font-size: var(--title); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .06em; white-space: nowrap; }
+.waiting > button { flex: 0 1 auto; margin-left: auto; }
+
+/* The sheet with the link. */
+.invite-share { gap: var(--s4); }
+.invite-qr { justify-self: center; width: min(100%, 232px); aspect-ratio: 1; overflow: hidden; border-radius: var(--r-control); background: #fff; } /* A phone's camera reads it from white. */
 .invite-qr-svg { display: block; width: 100%; height: 100%; }
-.invite-share-details { min-width: 0; }
+.invite-ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: var(--s2); }
+.invite-ways[data-count="3"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr)); }
+.invite-ways > * { min-height: 48px; padding-inline: var(--s2); }
 
-/* What somebody may do: owner or member, and a member's switches. */
-.access-chooser { gap: var(--s3); }
-.access-roles button { flex: 1 1 110px; }
-.access-roles button:disabled { cursor: default; }
-.access-switches { display: grid; }
-.access-switch {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s2) var(--s3);
-  width: 100%; padding: var(--s3) 0; border-top: 1px solid var(--hairline); border-radius: 0; background: none; text-align: left; font-size: var(--large);
-}
-.access-switch:last-child { padding-bottom: 2px; }
-.access-switch:active:not(:disabled) { transform: none; }
-/* Narrower than this, or with larger letters, the switch goes below the text. */
-.access-switch-text { flex: 1 1 11rem; display: grid; gap: 2px; min-width: 0; }
-.access-switch-label { font-weight: 500; }
-.access-switch-side { display: flex; align-items: center; gap: var(--s2); }
-.access-switch-details { color: var(--dim); font-size: var(--small); font-weight: 400; line-height: 1.45; }
-.access-switch-state { min-width: 3.2em; color: var(--dim); font-size: var(--small); font-weight: 600; text-align: right; }
-.access-switch-track {
-  position: relative; flex: none; width: 50px; height: 30px; border-radius: var(--r-pill); box-shadow: inset 0 0 0 2px var(--edge);
-  transition: background-color var(--quick) var(--ease);
-}
-.access-switch-track::after {
-  content: ''; position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; border-radius: 50%; background: var(--edge);
-  transition: transform var(--quick) var(--ease);
-}
-.access-switch[aria-checked="true"] .access-switch-track { background: var(--accent); box-shadow: none; }
-.access-switch[aria-checked="true"] .access-switch-track::after { background: var(--on-accent); transform: translateX(20px); }
-.access-switch[aria-checked="mixed"] .access-switch-track::after { transform: translateX(10px); }
+.access-about { min-height: 2.9em; }
+.list-row[aria-disabled="true"] { cursor: default; opacity: .55; }
 
-.person { max-width: 640px; gap: var(--s4); }
-.person > button { justify-self: start; }
-.person-heading { display: grid; gap: var(--s1); }
-.person-message {
-  position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--s3)); left: calc(var(--side) + var(--s3)); right: var(--s3);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3);
-  width: fit-content; max-width: min(520px, calc(100vw - var(--side) - 2 * var(--s3))); margin-inline: auto; padding: var(--s2) var(--s4);
-  border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), var(--shadow);
-}
-.person-message:not(:has(p:not(:empty))) { padding: 0; background: none; box-shadow: none; } /* Still there for screen readers. */
-.access-status { color: var(--ink); font-weight: 600; }
-.access-status.inline-error { color: var(--bad); }
+/* One person. */
+.person { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); max-width: 640px; }
+.person-back { justify-self: start; margin-left: calc(-1 * var(--s2)); padding-inline: var(--s2); background: none; color: var(--accent); }
+.person-heading { display: flex; align-items: center; gap: var(--s4); }
+.person-picture { flex: none; }
+.person-picture .initial { width: 60px; height: 60px; font-size: var(--title); }
+.person-words { display: grid; gap: var(--s1); min-width: 0; }
 
-.rows li:has(> .person-row) { padding: 0; }
-.person-row {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--s3);
-  width: 100%; min-height: 60px; padding: var(--s3) 0; border-radius: 0; background: none; font-size: var(--large); text-align: left;
-}
-.person-row:active:not(:disabled) { transform: none; }
-.person-row-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
-.person-row-text strong { font-weight: 500; }
-.person-row-arrow { flex: none; width: 9px; height: 9px; margin-right: var(--s1); border: solid var(--dim); border-width: 2px 2px 0 0; transform: rotate(45deg); }
-@media (hover: hover) {
-  .person-row:hover:not(:disabled), .access-switch:hover:not(:disabled) { background: none; }
-  .person-row:hover strong, .access-switch:hover .access-switch-label { text-decoration: underline; text-underline-offset: 3px; }
-}
+/* A switch that's between on and off. */
+[aria-checked="mixed"] > .switch::after { transform: translateX(10px); }

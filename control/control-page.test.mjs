@@ -251,6 +251,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     ...(env.visualViewport ? { visualViewport: env.visualViewport } : {}),
     ...(env.laptop ? { matchMedia: query => ({ matches: query.includes('min-width'), addEventListener() {} }) } : {}),
     scrollTo(x, y) { scrollY = y ?? x.top },
+    ...(env.matchMedia ? { matchMedia: env.matchMedia } : {}),
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent
   }
@@ -365,6 +366,16 @@ function page(path, respond, storage = new Map(), env = {}) {
   }
 }
 
+// People: the sheet for a new invite, an open invite in the list, and a control in the sheet.
+const inSheet = (p, key) => p.dialog.querySelectorAll('[data-control]').find(item => item.dataset.control === key)
+const inviteForm = p => {
+  p.buttonByKey('invite-open').fire('click')
+  return p.dialog.firstChild
+}
+const openInvite = (p, id = invitation.id) => p.buttonByKey('open-invite:' + id)
+const linkIn = p => p.dialog.open ? p.dialog.querySelectorAll('input').find(input => input.readOnly)?.value : undefined
+const qrIn = p => p.dialog.open ? p.dialog.querySelectorAll('svg').find(item => item.getAttribute('role') === 'img') : undefined
+
 test('changing the join hash uses the newest invite and preserves the waiting announcement', async () => {
   const older = Promise.withResolvers()
   let sessions = 0
@@ -386,8 +397,8 @@ test('changing the join hash uses the newest invite and preserves the waiting an
   await setImmediate()
   assert.deepEqual(p.calls.at(-1), { path: '/api/join', data: { secret: 'new', name: 'Test phone' } })
   assert.equal(p.location.hash, '')
-  assert.equal(p.main.querySelector('h1').textContent, 'Waiting for approval')
-  assert.equal(p.notice.textContent, 'Waiting for approval.')
+  assert.equal(p.main.querySelector('h1').textContent, 'Show this code')
+  assert.equal(p.notice.textContent, 'Waiting for them to let you in.')
   assert.ok(p.notice.classes.has('sr-only'))
 })
 
@@ -404,24 +415,24 @@ test('Enter cannot approve, and an explicit retry recovers an approval whose rep
     assert.fail(path)
   })
   await setImmediate()
-  p.button('Review code').fire('click')
+  p.button('Let in').fire('click')
   assert.equal(p.dialog.querySelector('form').fire('submit'), true)
-  assert.equal(p.button('Codes match').type, 'button')
+  assert.equal(p.button('Same code, let in').type, 'button')
   assert.equal(attempts, 0)
-  p.button('Codes match').fire('click')
+  p.button('Same code, let in').fire('click')
   await setImmediate()
   assert.equal(attempts, 1)
   assert.equal(p.dialog.open, true)
   assert.match(p.dialog.textContent, /Can’t reach Hafa TV\. Check that you’re on home Wi-Fi\. This may not have gone through\./)
-  p.button('Codes match').fire('click')
+  p.button('Same code, let in').fire('click')
   await setImmediate()
   assert.equal(attempts, 2)
   assert.equal(p.dialog.open, false)
-  assert.equal(p.notice.textContent, 'This device was already approved.')
-  assert.match(p.main.textContent, /No devices waiting for approval/)
+  assert.equal(p.notice.textContent, 'Somebody already let them in.')
+  assert.equal(p.buttonByKey('review:waiting'), undefined)
 })
 
-test('successful writes stay successful if the refresh fails, and unfocused retry taps return focus', async () => {
+test('successful writes stay successful if the refresh fails, and the page looks again by itself', async () => {
   let renamed = false
   let failRefresh = false
   const p = page('/devices', path => {
@@ -446,13 +457,12 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   await setImmediate()
   assert.equal(p.dialog.open, false)
   assert.equal(p.notice.textContent, 'Name saved.')
-  assert.match(p.main.textContent, /Couldn’t refresh People/)
+  assert.match(p.strip.textContent, /Couldn’t refresh People/)
   failRefresh = false
-  const retry = p.button('Try again')
-  assert.notEqual(p.document.activeElement, retry)
-  retry.fire('click')
+  p.tick(3000)
   await setImmediate()
-  assert.equal(p.document.activeElement, p.button('Back to People'))
+  assert.equal(p.strip.textContent, '', 'it looks again by itself')
+  assert.equal(p.document.activeElement, rename)
   assert.match(p.main.textContent, /New name/)
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
@@ -476,7 +486,7 @@ test('a page that opened before the saved sign-in was ready signs in by itself',
 
   let p = open()
   await settle()
-  assert.equal(heading(p), 'Ask to join Hafa TV')
+  assert.equal(heading(p), 'Hafa TV')
   state = 'active'
   await p.pass(1000)
   await settle()
@@ -611,7 +621,7 @@ test('a read that drops is tried again quietly', async () => {
     await p.pass(1300)
     await setImmediate()
   }
-  const failed = () => /Couldn’t refresh People/.test(p.main.textContent) && !p.button('Try again').parentElement.hidden
+  const failed = () => /Couldn’t refresh People/.test(p.strip.textContent)
   await setImmediate()
   drops = 2
   reads = 0
@@ -651,7 +661,7 @@ test('a change that gets no answer is sent again with its number, and the page s
   await settled()
   const cancel = async () => {
     numbers.length = 0
-    p.button('Cancel invite', p.main).fire('click')
+    openInvite(p).fire('click')
     p.dialog.querySelector('form').fire('submit')
     await settled()
   }
@@ -707,7 +717,7 @@ test('after four tries, some ten seconds, the page says what is true, and says s
     }, new Map(), { repeats: true, navigator })
     await settled()
     down = true
-    p.button('Cancel invite', p.main).fire('click')
+    openInvite(p).fire('click')
     p.dialog.querySelector('form').fire('submit')
     await settled()
     if (navigator.onLine) {
@@ -743,7 +753,7 @@ test('a phone without a connection sends the change as soon as it is back', asyn
     return {}
   }, new Map(), { repeats: true, navigator })
   await settled()
-  p.button('Cancel invite', p.main).fire('click')
+  openInvite(p).fire('click')
   p.dialog.querySelector('form').fire('submit')
   await settled()
   await p.pass(4000)
@@ -765,10 +775,10 @@ test('asking again for an invite that got no answer asks for the same one', asyn
     if (down) throw TypeError('Load failed')
     return { ...invitation, secret, name: data.name }
   }, new Map(), { repeats: true })
-  const form = p => p.main.querySelector('form')
   await settled()
+  let form = inviteForm(p)
   const create = async () => {
-    form(p).fire('submit')
+    form.fire('submit')
     await settled()
     await p.pass(11_000)
     await settled()
@@ -776,12 +786,13 @@ test('asking again for an invite that got no answer asks for the same one', asyn
   }
   const first = await create()
   assert.deepEqual(await create(), first)
-  form(p).querySelector('input').value = 'Test tablet'
+  form.querySelector('input').value = 'Test tablet'
   const named = await create()
   assert.equal(named[0], 'Test tablet')
   assert.notEqual(named[1], first[1])
   down = false
   assert.deepEqual(await create(), named)
+  form = inviteForm(p)
   const next = await create()
   assert.equal(next[0], undefined)
   assert.equal(new Set([first[1], named[1], next[1]]).size, 3)
@@ -812,10 +823,13 @@ test('an invite that is gone is never given again', async () => {
       return answers.get(number)
     }, new Map(), { repeats: true })
     const wait = async ms => { await settled(); await p.pass(ms); await settled() }
-    const create = async () => { p.main.querySelector('form').fire('submit'); await wait(11_000) }
+    const create = async () => { inviteForm(p).fire('submit'); await wait(11_000) }
     await settled()
     await create()
-    assert.match(p.main.textContent, /This link can’t be shown again/, who)
+    p.dialog.fire('cancel')
+    openInvite(p, 'invite-0').fire('click')
+    assert.match(p.dialog.textContent, /This link can’t be shown again/, who)
+    p.dialog.fire('cancel')
     down = false
     if (who === 'another phone') {
       invites = []
@@ -823,7 +837,7 @@ test('an invite that is gone is never given again', async () => {
     } else {
       deaf = who.endsWith('heard')
       old = who.endsWith('old')
-      p.button('Cancel invite', p.main).fire('click')
+      openInvite(p, 'invite-0').fire('click')
       p.dialog.querySelector('form').fire('submit')
       await wait(deaf ? 11_000 : 0)
       if (deaf) p.button('Back').fire('click')
@@ -831,7 +845,7 @@ test('an invite that is gone is never given again', async () => {
     await create()
     assert.equal(answers.size, 2, who)
     assert.equal(invites.length, 1, who)
-    assert.ok(p.main.querySelectorAll('input').some(input => input.readOnly && input.value.includes(secret)), 'the link is there: ' + who)
+    assert.ok(linkIn(p).includes(secret), 'the link is there: ' + who)
   }
 })
 
@@ -1008,17 +1022,18 @@ test('a quick second tap in the same place never presses a different button', as
 
 test('after an owner invite the next one is for a member', async () => {
   const p = page('/devices', path => path === '/api/session' ? owner :
-    path === '/api/invites' ? { id: 'invite', secret } : overview())
+    path === '/api/invites' ? { ...invitation, secret } : overview({ invites: [invitation] }))
   await setImmediate()
-  p.buttonByKey('invite:role:owner').fire('click')
   for (let i = 0; i < 2; i++) {
-    if (i > 0) p.advance(600)
-    p.button('Create invite link').parentElement.fire('submit')
+    const form = inviteForm(p)
+    assert.equal(inSheet(p, 'segment:member').getAttribute('aria-pressed'), 'true')
+    if (i === 0) inSheet(p, 'segment:owner').fire('click')
+    form.fire('submit')
     await setImmediate()
     await setImmediate()
+    p.dialog.fire('cancel')
   }
   assert.deepEqual(p.calls.filter(call => call.path === '/api/invites').map(call => call.data.role), ['owner', 'member'])
-  assert.equal(p.buttonByKey('invite:role:member').getAttribute('aria-pressed'), 'true')
 })
 
 test('a late list cannot replace a newer response', async () => {
@@ -1032,7 +1047,7 @@ test('a late list cannot replace a newer response', async () => {
   })
   await setImmediate()
   p.tick(3000)
-  p.button('Cancel invite', p.main).fire('click')
+  openInvite(p).fire('click')
   p.dialog.querySelector('form').fire('submit')
   await setImmediate()
   assert.equal(reads, 3, 'a change looks again even while a look is out')
@@ -1056,7 +1071,7 @@ test('a delayed rename leaves a newer dialog open and polling preserves typing a
   p.buttonByKey('rename:tablet').fire('click')
   p.dialog.querySelector('form').fire('submit')
   p.button('Back').fire('click')
-  p.button('Back to People').fire('click')
+  p.buttonByKey('person-back').fire('click')
   p.buttonByKey('person:owner').fire('click')
   p.buttonByKey('rename:owner').fire('click')
   const input = p.dialog.querySelector('input')
@@ -1077,7 +1092,7 @@ test('a delayed rename leaves a newer dialog open and polling preserves typing a
   assert.match(p.main.textContent, /This is the only owner/)
 })
 
-test('refresh removes the share panel for used or expired invites and still offers recovery for open links', async () => {
+test('refresh takes away the link of a used or expired invite, and an open one can still be replaced', async () => {
   let invites = [invitation]
   const p = page('/devices', path => {
     if (path === '/api/session') return owner
@@ -1086,28 +1101,61 @@ test('refresh removes the share panel for used or expired invites and still offe
     assert.fail(path)
   })
   await setImmediate()
-  assert.match(p.main.textContent, /This link can’t be shown again.*cancel this invite and make a new one/)
-  const form = p.main.querySelector('form')
+  openInvite(p).fire('click')
+  assert.match(p.dialog.textContent, /This link can’t be shown again.*cancel this invite and make a new one/)
+  p.dialog.fire('cancel')
   for (const outcome of ['used', 'expired']) {
     invites = [invitation]
-    form.fire('submit')
+    inviteForm(p).fire('submit')
     await setImmediate()
-    const input = p.main.querySelectorAll('input').find(el => el.readOnly)
-    assert.equal(input.value, 'https://example.test/join#' + secret)
-    assert.ok(p.main.querySelector('svg'), outcome)
-    assert.doesNotMatch(p.main.textContent, /This link can’t be shown again/)
+    await setImmediate()
+    assert.equal(linkIn(p), 'https://example.test/join#' + secret)
+    assert.ok(qrIn(p), outcome)
+    // The link is still there from the list.
+    p.dialog.fire('cancel')
+    openInvite(p).fire('click')
+    assert.equal(linkIn(p), 'https://example.test/join#' + secret)
     invites = []
     p.advance(3000)
     p.tick(3000)
     await setImmediate()
-    assert.equal(p.main.querySelectorAll('input').find(el => el.readOnly), undefined, outcome)
-    assert.equal(p.main.querySelector('svg'), undefined, outcome)
-    assert.equal(input.isConnected, false, outcome)
-    assert.match(p.main.textContent, /No open invites/, outcome)
+    assert.equal(p.dialog.open, false, outcome)
+    assert.equal(p.notice.textContent, 'That invite is finished.')
+    assert.equal(p.document.activeElement.textContent, 'People')
+    assert.doesNotMatch(p.main.textContent, /Open invites/, outcome)
   }
-  const [people, inviting] = p.buttonByKey('person:tablet').parentElement.parentElement.parentElement.parentElement.parentElement.parentElement.children
-  assert.match(people.firstChild.textContent, /No devices waiting/)
-  assert.equal(inviting.firstChild.firstChild.textContent, 'Invite a device')
+})
+
+test('somebody who asks while their link is on the screen is told there, with the way to their code', async () => {
+  let asking = []
+  const p = page('/devices', path => {
+    if (path === '/api/session') return owner
+    if (path === '/api/invites') return { ...invitation, secret }
+    if (path === '/api/joins/confirm') return { id: 'new' }
+    return overview({ invites: [invitation], waiting: asking })
+  })
+  await setImmediate()
+  inviteForm(p).fire('submit')
+  await setImmediate()
+  await setImmediate()
+  asking = [waiting]
+  p.tick(3000)
+  await setImmediate()
+  assert.equal(p.notice.parentElement, p.dialog)
+  assert.equal(toastWords(p), 'Test tablet wants to join.')
+  assert.ok(qrIn(p), 'nothing moved')
+  p.button('Check the code', p.notice).click()
+  assert.match(p.dialog.textContent, /Is this the code on that phone\?0123/)
+  assert.equal(p.notice.textContent, '')
+  p.button('Same code, let in', p.dialog).click()
+  await setImmediate()
+  assert.equal(p.notice.textContent, 'Test tablet is in.')
+  // It's in the list as well, on top, and nobody is told twice.
+  assert.match(p.main.textContent, /Test tablet wants to joinIs the code on that phone 0123\?Let in/)
+  openInvite(p).fire('click')
+  p.tick(3000)
+  await setImmediate()
+  assert.notEqual(p.notice.textContent, 'Test tablet wants to join.')
 })
 
 const photo = (index, state = 'shown') => ({
@@ -3471,7 +3519,7 @@ test('members see no Albums tab, /albums tells them what an owner can turn on, a
   removed.screen.buttonByKey('tick:' + a1).fire('click')
   removed.screen.buttonByKey('choice-apply').fire('click')
   await setImmediate()
-  assert.match(removed.screen.main.textContent, /Device removed/)
+  assert.match(removed.screen.main.textContent, /Your access ended/)
 })
 
 test('two owners changing choice at once keeps draft on 409, and lost reply never confirms or duplicates', async () => {
@@ -4359,7 +4407,7 @@ test('members see none of review, device removal mid-review clears screen, Immic
   removed.wait(700)
   removed.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
-  assert.match(removed.screen.main.textContent, /Device removed/)
+  assert.match(removed.screen.main.textContent, /Your access ended/)
   assert.equal(removed.screen.main.querySelector('img'), undefined)
 
   // 3. Immich hanging (/api/review never resolves): Shown photos still load and work normally.
@@ -7386,11 +7434,11 @@ test('guard addition (#3): taps on a disabled button count as earlier taps so a 
 
 test('guard addition (#4): double clicking Create invite link with Owner chosen creates only one owner invite', async () => {
   const p = page('/devices', path => path === '/api/session' ? owner :
-    path === '/api/invites' ? { id: 'invite', secret } : overview())
+    path === '/api/invites' ? { ...invitation, secret } : overview({ invites: [invitation] }))
   await setImmediate()
-  p.buttonByKey('invite:role:owner').fire('click')
+  const form = inviteForm(p)
+  inSheet(p, 'segment:owner').fire('click')
   const createBtn = p.button('Create invite link')
-  const form = createBtn.parentElement
 
   async function clickCreate(timeStamp, detail = 1) {
     let stopped = false
@@ -7409,13 +7457,6 @@ test('guard addition (#4): double clicking Create invite link with Owner chosen 
     p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role),
     ['owner'],
     'double click on Create invite link must create only one invite'
-  )
-  // After 700 ms, a deliberate second click works and creates a member invite.
-  p.advance(800)
-  await clickCreate(1800, 1)
-  assert.deepEqual(
-    p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role),
-    ['owner', 'member']
   )
 })
 
@@ -7460,22 +7501,23 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   })
   await setImmediate()
 
-  const nameInput = p.main.querySelectorAll('input').find(el => !el.readOnly)
+  const form = inviteForm(p)
+  const nameInput = form.querySelector('input')
   nameInput.value = trickyName
   nameInput.fire('input')
-  p.buttonByKey('invite:role:owner').fire('click')
+  inSheet(p, 'segment:owner').fire('click')
   p.button('Create invite link').focus()
-  p.main.querySelector('form').fire('submit')
+  form.fire('submit')
   await setImmediate()
   await setImmediate()
 
   // Inline SVG QR code: single path, white rect, black path, accessible name, no <img>
-  const svg = p.main.querySelector('svg')
+  const svg = qrIn(p)
   assert.ok(svg, 'QR SVG rendered')
   assert.equal(svg.getAttribute('role'), 'img')
-  assert.equal(svg.scrolledTo?.block, 'nearest', 'a small window scrolls to the code')
+  assert.equal(p.document.activeElement.textContent, 'Invite for ' + trickyName)
   assert.equal(svg.getAttribute('aria-label'), 'QR code for the invite link')
-  assert.equal(p.main.querySelectorAll('img').length, 0)
+  assert.equal(p.dialog.querySelectorAll('img').length, 0)
   const paths = svg.querySelectorAll('path')
   const rects = svg.querySelectorAll('rect')
   assert.equal(paths.length, 1)
@@ -7485,7 +7527,7 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   assert.ok(paths[0].getAttribute('d').length > 20)
 
   // Invite link input remains available and read-only
-  const linkInput = p.main.querySelectorAll('input').find(el => el.readOnly)
+  const linkInput = p.dialog.querySelectorAll('input').find(el => el.readOnly)
   const expectedUrl = 'https://example.test/join#' + trickySecret
   assert.equal(linkInput.value, expectedUrl)
 
@@ -7493,9 +7535,9 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   const expectedSubject = 'Join Hafa TV — ' + trickyName
   const expectedBody = 'Open this on the home Wi-Fi, then press Ask to join:\n' + expectedUrl +
     '\nIt works once and lasts 24 hours. Keep using the same browser.'
-  const links = p.main.querySelectorAll('a')
+  const links = p.dialog.querySelectorAll('a')
   const emailLink = links.find(a => a.textContent === 'Email')
-  const smsLink = links.find(a => a.textContent === 'Text message')
+  const smsLink = links.find(a => a.textContent === 'Message')
   assert.ok(emailLink)
   assert.ok(smsLink)
   assert.equal(emailLink.href, 'mailto:?subject=' + encodeURIComponent(expectedSubject) + '&body=' + encodeURIComponent(expectedBody))
@@ -7504,8 +7546,8 @@ test('share panel draws one inline SVG QR code with accessible label and exact m
   assert.ok(smsLink.href.includes('%26') && smsLink.href.includes('%23') && smsLink.href.includes("'"))
   assert.ok(p.button('Copy link'))
 
-  // Open invites list shows "Name · Role"
-  assert.match(p.main.textContent, /Pat's & Sam's #1 · Owner/)
+  // The open invites say who it's for and what they become.
+  assert.match(p.main.textContent, /Invite for Pat's & Sam's #1Owner · Ends /)
   // Invite secret is never stored in sessionStorage
   for (const value of p.storage.values()) {
     assert.equal(String(value).includes(trickySecret), false)
@@ -7537,26 +7579,25 @@ test('QR code and invite link disappear after approval, cancel, expiry, replacem
     assert.fail(path)
   })
   await setImmediate()
-  const form = () => p.main.querySelector('form')
-  const qr = () => p.main.querySelector('svg')
-  const linkInput = () => p.main.querySelectorAll('input').find(el => el.readOnly)
+  const form = () => inviteForm(p)
+  const qr = () => qrIn(p)
 
   // 1. Approval removes QR and link
   form().fire('submit')
   await setImmediate()
   await setImmediate()
   assert.ok(qr())
-  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-1')
+  assert.equal(linkIn(p), 'https://example.test/join#synthetic-secret-1')
   waitingList = [{ id: 'w1', name: "Pat's phone", role: 'member', code: '1234' }]
   p.advance(3000)
   p.tick(3000)
   await setImmediate()
   p.buttonByKey('review:w1').fire('click')
-  p.button('Codes match', p.dialog).fire('click')
+  p.button('Same code, let in', p.dialog).fire('click')
   await setImmediate()
   await setImmediate()
   assert.equal(qr(), undefined, 'QR removed after approval')
-  assert.equal(linkInput(), undefined, 'link removed after approval')
+  assert.equal(linkIn(p), undefined, 'link removed after approval')
 
   // 2. Cancel removes QR and link immediately
   p.advance(600)
@@ -7564,12 +7605,12 @@ test('QR code and invite link disappear after approval, cancel, expiry, replacem
   await setImmediate()
   await setImmediate()
   assert.ok(qr())
-  p.buttonByKey('cancel:inv-2').fire('click')
+  inSheet(p, 'cancel:inv-2').fire('click')
   p.dialog.querySelector('form').fire('submit')
   await setImmediate()
   await setImmediate()
   assert.equal(qr(), undefined, 'QR removed after cancel')
-  assert.equal(linkInput(), undefined, 'link removed after cancel')
+  assert.equal(linkIn(p), undefined, 'link removed after cancel')
 
   // 3. Expiry removes QR and link on refresh
   p.advance(600)
@@ -7582,7 +7623,7 @@ test('QR code and invite link disappear after approval, cancel, expiry, replacem
   p.tick(3000)
   await setImmediate()
   assert.equal(qr(), undefined, 'QR removed after expiry')
-  assert.equal(linkInput(), undefined, 'link removed after expiry')
+  assert.equal(linkIn(p), undefined, 'link removed after expiry')
 
   // 4. Replacement by a new invite replaces the QR code and link
   p.advance(600)
@@ -7590,71 +7631,67 @@ test('QR code and invite link disappear after approval, cancel, expiry, replacem
   await setImmediate()
   await setImmediate()
   const firstPath = qr().querySelector('path').getAttribute('d')
-  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-4')
+  assert.equal(linkIn(p), 'https://example.test/join#synthetic-secret-4')
+  p.dialog.fire('cancel')
   p.advance(600)
   form().fire('submit')
   await setImmediate()
   await setImmediate()
   const secondPath = qr().querySelector('path').getAttribute('d')
   assert.notEqual(secondPath, firstPath, 'replacement invite draws a new QR path')
-  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-5')
-  assert.equal(p.main.querySelectorAll('svg').length, 1)
+  assert.equal(linkIn(p), 'https://example.test/join#synthetic-secret-5')
 
   // 5. Leaving the page (pagehide + persisted pageshow) clears QR and link
   p.event('pagehide')
   assert.equal(qr(), undefined, 'QR removed on pagehide')
-  assert.equal(linkInput(), undefined, 'link removed on pagehide')
+  assert.equal(linkIn(p), undefined, 'link removed on pagehide')
   p.event('pageshow', { persisted: true })
   await setImmediate()
   await setImmediate()
   assert.equal(qr(), undefined, 'QR does not return after persisted pageshow')
-  assert.equal(linkInput(), undefined, 'link does not return after persisted pageshow')
+  assert.equal(linkIn(p), undefined, 'link does not return after persisted pageshow')
 })
 
-test('Create invite link holds button until reply and ignores double presses for 600 ms after reply', async () => {
-  let pendingReply = Promise.withResolvers()
+test('Create invite link holds button until reply, and one form makes one invite', async () => {
+  const pendingReply = Promise.withResolvers()
   const p = page('/devices', path => {
     if (path === '/api/session') return owner
-    if (path === '/api/devices') return overview()
+    if (path === '/api/devices') return overview({ invites: [invitation] })
     if (path === '/api/invites') return pendingReply.promise
     assert.fail(path)
   })
   await setImmediate()
-  p.buttonByKey('invite:role:owner').fire('click')
+  const form = inviteForm(p)
+  inSheet(p, 'segment:owner').fire('click')
   const createBtn = p.button('Create invite link')
-  const form = createBtn.parentElement
 
-  // Press 1: starts request and disables button
   form.fire('submit')
   assert.equal(createBtn.disabled, true, 'button held disabled while request is in flight')
-  // Press 2 while request is still in flight (after 900 ms slow reply wait)
   p.advance(900)
   form.fire('submit')
-  assert.equal(p.calls.filter(c => c.path === '/api/invites').length, 1)
-
-  // Reply arrives at t = 900
-  pendingReply.resolve({ id: 'inv-1', role: 'owner', expires: invitation.expires, name: null, secret })
+  pendingReply.resolve({ ...invitation, role: 'owner', secret })
   await setImmediate()
   await setImmediate()
-  assert.equal(createBtn.disabled, false)
-  assert.equal(p.buttonByKey('invite:role:member').getAttribute('aria-pressed'), 'true')
-
-  // Presses within 600 ms after the reply (even after a slow 900 ms reply!) are ignored
-  p.advance(200)
-  form.fire('submit')
-  p.advance(399)
+  assert.ok(linkIn(p), 'the link took its place')
+  assert.equal(form.isConnected, false)
+  p.advance(900)
   form.fire('submit')
   await setImmediate()
   assert.deepEqual(p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role), ['owner'])
+})
 
-  // At 600 ms after the reply, a deliberate press creates the next invite
-  p.advance(1)
-  pendingReply = Promise.withResolvers()
-  pendingReply.resolve({ id: 'inv-2', role: 'member', expires: invitation.expires, name: null, secret: 'second' })
-  form.fire('submit')
+test('an invite whose sheet was closed before the answer is still said, with the way to its link', async () => {
+  const reply = Promise.withResolvers()
+  const p = page('/devices', path => path === '/api/session' ? owner : path === '/api/invites' ? reply.promise : overview({ invites: [invitation] }))
+  await setImmediate()
+  inviteForm(p).fire('submit')
+  p.dialog.fire('cancel')
+  reply.resolve({ ...invitation, secret })
   await setImmediate()
   await setImmediate()
-  assert.deepEqual(p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role), ['owner', 'member'])
+  assert.equal(toastWords(p), 'The invite is ready.')
+  p.button('Show it', p.notice).click()
+  assert.equal(linkIn(p), 'https://example.test/join#' + secret)
 })
 
 test('join page pre-fills the invite name, allows editing, and shows browser-only bookmark guidance', async () => {
@@ -7667,7 +7704,7 @@ test('join page pre-fills the invite name, allows editing, and shows browser-onl
   })
   await setImmediate()
   await setImmediate()
-  assert.match(p.main.textContent, /This works in this browser only\. Bookmark the page after you're approved\./)
+  assert.match(p.main.textContent, /You join with this browser only\. Keep using it for Hafa TV\./)
   const input = p.main.querySelector('input')
   assert.equal(input.value, "Pat's phone")
 
@@ -7715,10 +7752,10 @@ test('join page keeps the name box empty if the person typed and then cleared it
 
 test('join page says at once that a link is finished, and stays usable if the check itself fails', async () => {
   for (const [reply, title] of [
-    [{ state: 'cancelled', name: null }, 'Invite cancelled'],
-    [{ state: 'used', name: null }, 'Invite already used'],
-    [{ state: 'expired', name: null }, 'Invite expired'],
-    [{ error: 'invalid-invite' }, 'Invite link unavailable'],
+    [{ state: 'cancelled', name: null }, 'This invite was cancelled'],
+    [{ state: 'used', name: null }, 'This invite was already used'],
+    [{ state: 'expired', name: null }, 'This invite has ended'],
+    [{ error: 'invalid-invite' }, 'This link doesn’t work'],
     [{ error: 'slow-down' }, 'Join Hafa TV']
   ]) {
     const p = page('/join#some-secret', path => {
@@ -7751,19 +7788,18 @@ test('a finished invite disappears on time even when the server cannot be reache
     assert.fail(path)
   })
   await setImmediate()
-  p.button('Create invite link').focus()
-  p.main.querySelector('form').fire('submit')
+  inviteForm(p).fire('submit')
   await setImmediate()
   await setImmediate()
-  assert.ok(p.main.querySelector('svg'))
+  assert.ok(qrIn(p))
   reachable = false
   p.tick(3000)
   await setImmediate()
-  assert.ok(p.main.querySelector('svg'), 'one failed refresh does not remove it')
+  assert.ok(qrIn(p), 'one failed refresh does not remove it')
   p.tick(life)
-  assert.equal(p.main.querySelector('svg'), undefined)
-  assert.equal(p.main.querySelectorAll('input').find(el => el.readOnly), undefined)
-  assert.equal(p.document.activeElement.textContent, 'People', 'focus moves off the removed link')
+  assert.equal(qrIn(p), undefined)
+  assert.equal(linkIn(p), undefined)
+  assert.equal(p.document.activeElement, p.buttonByKey('invite-open'), 'focus goes back to where it was opened')
 })
 
 test('member cannot open People or see the invite form', async () => {
@@ -10142,7 +10178,7 @@ async function inRoom(f, count, game) {
 test('Games stays out of the links when it is not set up, and /games says so', async () => {
   const f = await openGames({ configured: false })
   assert.deepEqual(f.screen.links, ['/', '/photos', '/tv', '/devices'])
-  assert.match(f.text(), /Games aren't set up on this Hafa TV yet\./)
+  assert.match(f.text(), /Games aren’t set up on this Hafa TV yet\./)
   await f.screen.pass(5_000)
   assert.deepEqual([f.calls('/api/games').length, f.calls('/api/games/tv').length], [0, 0])
 
@@ -10154,7 +10190,7 @@ test('twelve picture cards in three groups, the chosen one marked, its settings 
   let gate
   const f = await openGames({ on: path => path === '/api/games/choose' ? gate?.promise : undefined })
   const groups = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-group')
-  assert.deepEqual(groups.map(item => item.querySelector('h2').textContent), ['Little kids', 'Everyone', 'Teens and adults'])
+  assert.deepEqual(groups.map(item => item.querySelector('h2').textContent), ['Little kids', 'Everyone', 'Grown-ups'])
   assert.deepEqual(groups.map(item => item.querySelectorAll('button').map(card => card.dataset.control.slice(13))), [
     ['coconut', 'match', 'splash'], ['canoe', 'sumo', 'draw', 'charades', 'photo'], ['fake', 'imposter', 'likely', 'year']
   ])
@@ -10233,7 +10269,7 @@ test('a setting for a game someone else just changed away from stays with that g
   // A server that refuses it instead gets its own words.
   const g = await openGames({ on: path => path === '/api/games/set' ? { status: 409, error: 'game-changed' } : undefined })
   await g.tap(g.get('games-set:time:relaxed'))
-  assert.equal(g.said(), "Someone chose another game first. That setting wasn't changed.")
+  assert.equal(g.said(), "Someone chose another game first. That setting wasn’t changed.")
 })
 
 test('Start names the game that was on the page, so nobody starts a game they did not see', async () => {
@@ -10300,10 +10336,11 @@ test('when two writes overlap, the answer to the older one never replaces the ne
   await f.tap(f.get('games-choose:draw'))
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
-  assert.match(f.text(), /Ready to play/)
+  const ended = () => f.get('games-start').textContent === 'Start on the TV' && !/End game|Players/.test(f.text())
+  assert.ok(ended())
   slow.resolve({ ...old, chosen: 'draw' })
   await settle()
-  assert.match(f.text(), /Ready to play/)
+  assert.ok(ended())
 })
 
 test('focus on a setting stays on that setting when the TV changes the game, or goes to the chosen card', async () => {
@@ -10318,14 +10355,61 @@ test('focus on a setting stays on that setting when the TV changes the game, or 
   assert.equal(f.screen.document.activeElement, f.get('games-choose:splash'))
 })
 
-test('Change settings goes to the settings under the pictures', async () => {
-  const f = await openGames()
+// The screen as narrow as a phone's, for the parts that aren't the same there.
+const phoneWide = { matchMedia: query => ({ matches: query.startsWith('(max-width'), addEventListener() {}, removeEventListener() {} }) }
+
+test('on a phone the settings are in a sheet, that follows the game, saves each tap and gives the focus back', async () => {
+  const f = await openGames({ env: phoneWide })
+  const dialog = () => f.screen.dialog
+  assert.match(f.text(), /Picture Match-Up Questions: 8 · Time: Normal *Change/)
+  assert.deepEqual(optionKeys(f), [], 'not under the pictures as well')
   await f.tap(f.get('games-settings'))
-  assert.equal(f.screen.main.querySelectorAll('section').find(item => item.classes.has('games-options')).scrolledTo.block, 'start')
-  assert.equal(f.screen.document.activeElement, f.get('games-set:length:short'))
+  assert.equal(dialog().open, true)
+  assert.equal(dialog().querySelector('h2').textContent, 'Picture Match-Up')
+  await f.tap(f.inDialog('games-set:time:relaxed'))
+  assert.deepEqual(f.writes(), [['set', { game: 'match', key: 'time', value: 'relaxed' }]])
+  assert.equal(f.inDialog('games-set:time:relaxed').getAttribute('aria-pressed'), 'true')
+
+  f.inDialog('games-set:length:short').focus()
+  f.games.chosen = 'draw' // changed on the TV
+  await f.screen.pass(1_000)
+  assert.equal(dialog().querySelector('h2').textContent, 'Draw and Guess')
+  assert.equal(f.screen.document.activeElement, f.inDialog('games-set:length:once'))
+  await f.tap(f.inDialog('games-settings-done'))
+  assert.equal(dialog().open, false)
+  assert.equal(f.screen.document.activeElement, f.get('games-settings'))
+
+  // Nothing to choose, or no games any more: the sheet goes.
+  await f.tap(f.get('games-settings'))
   f.games.game('splash').options = []
-  await f.tap(f.get('games-choose:splash'))
+  f.games.chosen = 'splash'
+  await f.screen.pass(1_000)
+  assert.equal(dialog().open, false)
   assert.equal(f.get('games-settings').hidden, true)
+
+  // While a game is on there's no bar, so the next game's settings have a button of their own.
+  await inRoom(f, 2, 'match')
+  await f.tap(f.get('games-next-settings'))
+  assert.equal(dialog().querySelector('h2').textContent, 'Picture Match-Up')
+  await f.tap(f.inDialog('games-set:length:long'))
+  assert.deepEqual(f.writes().at(-1), ['set', { game: 'match', key: 'length', value: 'long' }])
+  assert.equal(f.games.room.status, 'playing')
+})
+
+test('the groups show one kind of game at a time, and what is chosen stays chosen', async () => {
+  const f = await openGames()
+  const seen = () => f.games.list.map(({ id }) => id).filter(id => !f.get('games-choose:' + id).parentElement.parentElement.hidden)
+  assert.equal(seen().length, 12)
+  f.get('segment:little').click()
+  assert.deepEqual(seen(), ['coconut', 'match', 'splash'])
+  f.get('segment:grown').click()
+  assert.deepEqual(seen(), ['fake', 'imposter', 'likely', 'year'])
+  await f.screen.pass(2_000)
+  assert.equal(seen().length, 4, 'a new look keeps it')
+  assert.match(f.text(), /Picture Match-Up/)
+  assert.deepEqual([chosenCard(f), f.writes()], [['match'], []])
+  f.get('segment:all').click()
+  assert.equal(seen().length, 12)
 })
 
 test('a game server of another version asks for an update', async () => {
@@ -10513,10 +10597,10 @@ test('Start on the TV stops when someone else uses the TV, when 45 seconds run o
   const used = await waitForHafa()
   used.tv.reading = { on: 'app', app: 'YouTube', age: 10 }
   await used.screen.pass(1_000)
-  assert.equal(used.said(), "Someone opened YouTube. Games weren't started.")
+  assert.equal(used.said(), "Someone opened YouTube. Games weren’t started.")
   const slow = await waitForHafa()
   await slow.screen.pass(46_000)
-  assert.equal(slow.said(), "Hafa TV didn't come back in time. Try again once Hafa TV is on.")
+  assert.equal(slow.said(), "Hafa TV didn’t come back in time. Try again once Hafa TV is on.")
   assert.deepEqual([used, slow].map(f => f.calls('/api/tv/game').length), [0, 0])
 
   const stuck = await openGames({ tv: { ...netflix, actions: ['game'] } })
@@ -10588,7 +10672,7 @@ test('the page never shows anything about the games that is over 5 seconds old',
   assert.match(f.text(), /Little kids/)
   await f.screen.pass(2_000)
   assert.doesNotMatch(f.text(), /Little kids/)
-  assert.match(f.text(), /Can't reach Hafa TV\. Trying again\./)
+  assert.match(f.text(), /Can’t reach Hafa TV\. Trying again\./)
 })
 
 test('End and Remove work however long the question is read while the game moves on', async () => {
@@ -10621,11 +10705,12 @@ test('no message on the Games page moves what is below it', async () => {
   // Messages are in the toast, which lies over the page and above the Start bar.
   assert.match(rule('#notice:not(:empty, .sr-only)', pageStyle('base')), /position: fixed;[^}]* bottom: calc\(var\(--dock\) \+ var\(--raise\)/)
   assert.match(css, /\.games-bar:not\(\[hidden\]\)\) \{ --raise: /)
-  // Why Start is off: over the page above the bar on a phone, and in its own free room under the button elsewhere.
-  assert.match(rule('.games-start-hint'), /position: absolute; top:/)
-  assert.match(rule('.games-bar'), /margin-bottom: 4rem;/)
-  assert.match(rule('  .games-start-hint'), /top: auto; bottom: 100%;/)
-  assert.doesNotMatch(rule('  .games-start-hint'), /position:/)
+  // Why Start is off. On a phone the bar is held at its bottom edge and the line comes on top, so Start stays put.
+  // Beside the games it stands under Start, in room that's kept for it.
+  const phone = css.slice(css.indexOf('@media (max-width: 69.99em) {'))
+  assert.match(rule('  .games-bar', phone), /position: fixed;[^}]* bottom: var\(--dock\)/)
+  assert.match(rule('  .games-bar > .games-start-hint', phone), /order: -1;/)
+  assert.match(css.slice(css.indexOf('@media (min-width: 70em) {')), /\n  \.games-start-hint \{ min-height: 3em; \}/)
 
   const f = await openGames()
   const before = f.screen.main.querySelectorAll('p').length
@@ -10783,7 +10868,7 @@ test('an error goes away when the room appears or changes, or the service is bac
 
   const nothing = { configured: true, available: false, state: null, guestUrl: null }
   for (const [down, words] of [
-    [path => path === '/api/games' ? nothing : { status: 503, error: 'games-unavailable' }, /^The games service isn't answering\./],
+    [path => path === '/api/games' ? nothing : { status: 503, error: 'games-unavailable' }, /^The games service isn’t answering\./],
     [() => { throw TypeError('Load failed') }, /^Can’t reach Hafa TV\. .*This may not have gone through\.$/]
   ]) {
     let away = false
@@ -10950,9 +11035,9 @@ test('an open question goes away when its room or its player does', async () => 
 test('an open question goes away when the games do: not answering, another version, or not set up any more', async () => {
   const nothing = { configured: true, available: false, state: null, guestUrl: null }
   for (const [answer, words] of [
-    [nothing, /The games service isn't answering\./],
+    [nothing, /The games service isn’t answering\./],
     [{ ...nothing, outdated: true }, /Update Hafa TV to use games\./],
-    [{ ...nothing, configured: false }, /Games aren't set up/]
+    [{ ...nothing, configured: false }, /Games aren’t set up/]
   ]) {
     for (const [ask, sure] of [['games-end', 'games-end-game-confirm'], ['games-remove:p1', 'games-remove-player-confirm']]) {
       let gone = false
@@ -11083,7 +11168,7 @@ test('names are plain text in their own direction everywhere, and an empty one i
   room.turnPlayerId = 'p1'
   await f.screen.pass(1_000)
   const alone = (root, text) => root.querySelectorAll('bdi').filter(item => item.textContent === text).length
-  assert.equal(f.screen.main.querySelectorAll('img').length, 12)
+  assert.equal(f.screen.main.querySelectorAll('img').length, 13) // the cards, and the game that's on
   assert.equal(alone(f.screen.main, name), 2) // its row, and the turn
   assert.equal(alone(f.screen.main, 'Monkey'), 1)
   assert.equal(f.get('games-remove:p2').getAttribute('aria-label'), 'Remove \u2068שלום\u2069')
@@ -11138,7 +11223,7 @@ test('results keep the order they come in, and Play again only for the same game
   Object.assign(room, { status: 'results', game: 'match', stage: 9 })
   await f.screen.pass(1_000)
   assert.deepEqual(f.screen.main.querySelectorAll('li').map(item => item.dataset.playerId), ['p2', 'p1', 'p3'])
-  assert.match(f.text(), /Picture Match-Up · Results/)
+  assert.match(f.text(), /Picture Match-Up Results/)
   assert.match(f.text(), /1 pt\b/)
   assert.equal(f.get('games-start').textContent, 'Play again')
   await f.tap(f.get('games-choose:draw'))
@@ -11186,7 +11271,7 @@ test('a game without points shows only names, in the order they come, and points
   Object.assign(room, { status: 'results', stage: 9 })
   await f.screen.pass(1_000)
   nothing('results')
-  assert.match(f.text(), /Who's Most Likely To · Results/)
+  assert.match(f.text(), /Who's Most Likely To Results/)
   assert.deepEqual(rows(), ['Guest 2', 'Guest 1', 'Guest 3'])
   assert.ok(f.get('games-remove:p1'))
 
@@ -11206,7 +11291,7 @@ test('a sign-in that is lost on the Games page is looked for again, and Games co
   await f.tap(f.get('games-end'))
   lost = true
   await f.screen.pass(1_000)
-  assert.match(f.text(), /Already joined on this device\?/)
+  assert.match(f.text(), /Been here before with this browser\?/)
   assert.equal(f.screen.dialog.open, false)
   const asked = f.calls('/api/games').length
   lost = false
@@ -11254,7 +11339,7 @@ test('the away page says where phones join, beside the same link, and the home p
 test('without “Start games” there is no link to Games and its page says who can turn it on', async () => {
   const f = await openGames({ role: 'member', rights: ['photos', 'uploads', 'tv'] })
   assert.deepEqual(links(f), ['/', '/photos', '/tv'])
-  assert.match(f.text(), /An owner can turn on “Start games” for it under People/)
+  assert.match(f.text(), /An owner can turn on “Start games” for you under People/)
   await f.screen.pass(1_000)
   assert.equal(f.screen.calls.some(call => call.path.startsWith('/api/games')), false)
 })
@@ -11269,7 +11354,7 @@ test('Games closes with its question when “Start games” is turned off, and o
   await f.screen.pass(1_000)
   await settle()
   assert.equal(f.screen.dialog.open, false)
-  assert.match(f.text(), /An owner can turn on “Start games” for it under People/)
+  assert.match(f.text(), /An owner can turn on “Start games” for you under People/)
   assert.match(f.screen.notice.textContent, /You can’t start games any more\./)
   assert.deepEqual(links(f), ['/', '/photos'])
   const looks = f.calls('/api/games').length
@@ -11289,7 +11374,7 @@ test('a change refused in the moment “Start games” was off frees its questio
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
   assert.equal(f.screen.dialog.open, false)
-  assert.equal(f.said(), "Couldn't update the game. Try again.")
+  assert.equal(f.said(), "Couldn’t update the game. Try again.")
   assert.ok(f.get('games-end'))
   assert.notEqual(f.get('games-end').getAttribute('aria-disabled'), 'true')
 })
@@ -12351,7 +12436,7 @@ test('going to the second address asks about Tailscale first, then opens the lin
     : path === '/api/devices' ? overview() : path === '/api/crossing' ? answer : {})
   app.location.assign = to => { app.went = to }
   await settle()
-  app.button('Open the away page', app.main).click()
+  app.buttonByKey('cross').click()
   assert.match(app.dialog.textContent, /Is Tailscale on\?/)
   assert.equal(app.calls.filter(call => call.path === '/api/crossing').length, 0)
   const send = () => app.dialog.firstChild.fire('submit')
@@ -12471,11 +12556,11 @@ test('an invite says which address it works at', async () => {
       return overview({ invites })
     })
     await settle()
-    assert.match(app.main.textContent, new RegExp((place === 'home' ? 'Works with Tailscale' : 'Works on home Wi-Fi') + ' · .*\\. Expires'))
-    app.main.querySelectorAll('form')[0].fire('submit')
+    assert.match(app.main.textContent, new RegExp('Ends .* · ' + (place === 'home' ? 'Works with Tailscale' : 'Works on home Wi-Fi')))
+    inviteForm(app).fire('submit')
     await settle()
-    assert.match(app.main.textContent, new RegExp(kind + '\\.'))
-    const sms = app.main.querySelectorAll('a').find(anchor => anchor.textContent === 'Text message')
+    assert.match(app.dialog.textContent, new RegExp(kind + '\\.'))
+    const sms = app.dialog.querySelectorAll('a').find(anchor => anchor.textContent === 'Message')
     assert.match(decodeURIComponent(sms.href), message)
   }
 })
@@ -12503,7 +12588,8 @@ function peoplePage({ people = [owner, tablet], path = '/devices', onRequest, st
   }, storage, env)
   f.right = right => f.p.buttonByKey('person:right:' + right)
   f.state = right => f.right(right).getAttribute('aria-checked')
-  f.said = () => f.p.main.querySelectorAll('p').find(line => line.className === 'access-status').textContent
+  f.said = () => toastWords(f.p)
+  f.undo = () => f.p.notice.querySelectorAll('button')[0]
   f.sent = reqPath => f.p.calls.filter(call => call.path === reqPath).map(call => call.data)
   return f
 }
@@ -12512,8 +12598,8 @@ const answered = async () => { for (let i = 0; i < 5; i++) await setImmediate() 
 test('tapping a person shows their switches, and one tap saves one switch and says so', async () => {
   const f = peoplePage({ people: [owner, { ...tablet, rights: [] }] })
   await answered()
-  assert.match(f.p.main.textContent, /Test tabletMember · Sees photos and sends them to be checked/)
-  assert.match(f.p.main.textContent, /Test ownerOwner · Does everything · This device/)
+  assert.match(f.p.main.textContent, /Test tabletSends photos/)
+  assert.match(f.p.main.textContent, /Test ownerOwner · You/)
   f.p.buttonByKey('person:tablet').fire('click')
   assert.equal(f.p.location.hash, '#device=tablet')
   assert.equal(f.p.document.activeElement.textContent, 'Test tablet')
@@ -12522,43 +12608,58 @@ test('tapping a person shows their switches, and one tap saves one switch and sa
     const control = f.right(right)
     assert.equal(control.getAttribute('role'), 'switch')
     assert.equal(control.getAttribute('aria-checked'), 'false')
-    assert.match(control.textContent, /Off$/) // In words too, not only by colour.
-    const byId = id => control.querySelectorAll('span').find(part => part.id === id)
+    const byId = id => [...control.querySelectorAll('span'), ...control.querySelectorAll('strong')].find(part => part.id === id)
     assert.ok(byId(control.getAttribute('aria-labelledby')).textContent)
     for (const id of control.getAttribute('aria-describedby').split(' ')) assert.ok(byId(id).textContent, id)
   }
   f.right('photos').fire('click')
-  assert.match(f.right('photos').textContent, /Saving…$/)
+  assert.equal(f.right('photos').getAttribute('aria-busy'), 'true')
   assert.equal(f.state('photos'), 'true')
   f.right('photos').fire('click') // Still on its way.
   await answered()
   assert.deepEqual(f.sent('/api/devices/right'), [{ id: 'tablet', right: 'photos', on: true }])
   assert.equal(f.said(), 'Saved. Test tablet can now edit photos and albums.')
-  assert.match(f.right('photos').textContent, /On$/)
+  assert.equal(f.state('photos'), 'true')
+  assert.equal(f.right('photos').getAttribute('aria-busy'), 'false')
   f.right('photos').fire('click')
   await answered()
   assert.equal(f.said(), 'Saved. Test tablet can’t edit photos and albums any more.')
   assert.equal(f.state('photos'), 'false')
   f.right('games').fire('click')
   await answered()
-  f.p.button('Back to People').fire('click')
+  f.p.buttonByKey('person-back').fire('click')
   assert.equal(f.p.location.hash, '')
   assert.equal(f.p.document.activeElement, f.p.buttonByKey('person:tablet'))
-  assert.match(f.p.main.textContent, /Test tabletMember · Starts games/)
+  assert.match(f.p.main.textContent, /Test tabletSends photos, starts games/)
+})
+
+test('a list from before the tap never moves the switch back while it saves', async () => {
+  const answer = Promise.withResolvers()
+  const f = peoplePage({ people: [owner, { ...tablet, rights: [] }], onRequest: path => path === '/api/devices/right' ? answer.promise : undefined })
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  f.right('games').fire('click')
+  await f.p.pass(3000)
+  assert.equal(f.state('games'), 'true')
+  f.set('tablet', { role: 'owner', name: 'New name' }) // Somebody else, meanwhile. It waits for the answer too.
+  await f.p.pass(3000)
+  assert.equal(f.p.main.querySelectorAll('h1').at(-1).textContent, 'Test tablet')
+  answer.resolve({ status: 204 })
+  await answered()
+  assert.equal(f.p.main.querySelectorAll('h1').at(-1).textContent, 'New name')
 })
 
 test('making somebody an owner or a member asks first, and the only owner stays one', async () => {
   const f = peoplePage()
   await answered()
   f.p.buttonByKey('person:owner').fire('click')
-  assert.equal(f.p.buttonByKey('person:role:member').disabled, true)
+  assert.equal(f.p.buttonByKey('person:role:member').hidden, true)
   assert.equal(f.p.buttonByKey('remove:owner').hidden, true)
   assert.match(f.p.main.textContent, /This is the only owner\. Make somebody else an owner before/)
-  f.p.button('Back to People').fire('click')
+  f.p.buttonByKey('person-back').fire('click')
 
   f.p.buttonByKey('person:tablet').fire('click')
-  f.p.buttonByKey('person:role:member').fire('click') // They are one already.
-  assert.ok(!f.p.dialog.open)
+  assert.equal(f.p.buttonByKey('person:role:member').hidden, true, 'they are one already')
   f.p.buttonByKey('person:role:owner').fire('click')
   assert.match(f.p.dialog.textContent, /Make Test tablet an owner\?.*including you/)
   f.p.button('Back', f.p.dialog).fire('click')
@@ -12568,7 +12669,7 @@ test('making somebody an owner or a member asks first, and the only owner stays 
   await answered()
   assert.deepEqual(f.sent('/api/devices/role'), [{ id: 'tablet', role: 'owner' }])
   assert.equal(f.p.notice.textContent, 'Test tablet is an owner now.')
-  assert.equal(f.p.buttonByKey('person:role:owner').getAttribute('aria-pressed'), 'true')
+  assert.equal(f.p.buttonByKey('person:role:owner').hidden, true)
   assert.equal(f.right('photos').parentElement.hidden, true, 'an owner needs no switches')
 
   f.p.buttonByKey('person:role:member').fire('click')
@@ -12586,38 +12687,39 @@ test('what earlier members could do on the TV shows as partly, and Undo brings i
   const tv = f.right('tv')
   assert.equal(tv.getAttribute('role'), 'checkbox')
   assert.equal(tv.getAttribute('aria-checked'), 'mixed')
-  assert.match(tv.textContent, /Turn this on to add pause and speed\.Partly/)
+  assert.match(tv.textContent, /Partly on: .*Turn this on to add pause and speed\./)
   tv.fire('click')
   await answered()
   assert.equal(tv.getAttribute('role'), 'switch')
   assert.equal(f.state('tv'), 'true')
-  f.p.buttonByKey('person-undo').fire('click')
+  assert.equal(f.undo().textContent, 'Undo')
+  await f.p.pass(60_000)
+  f.undo().click()
   await answered()
   assert.deepEqual(f.sent('/api/devices/right').map(call => [call.right, call.on]), [['tv', true], ['tv-apps', true]])
   assert.equal(f.state('tv'), 'mixed')
-  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+  assert.equal(f.undo(), undefined)
 })
 
 test('the way back to partly stays while the TV switch is turned on and off', async () => {
   const f = peoplePage()
   await answered()
   f.p.buttonByKey('person:tablet').fire('click')
-  const back = f.p.buttonByKey('person-undo')
   const tap = async right => { f.right(right).fire('click'); await answered() }
   await tap('tv')
-  assert.deepEqual([back.hidden, back.textContent], [false, 'Undo'])
+  assert.deepEqual(f.undo().textContent, 'Undo')
   await tap('tv')
   assert.equal(f.state('tv'), 'false')
-  assert.deepEqual([back.hidden, back.textContent], [false, 'Back to “Partly”'])
+  assert.deepEqual(f.undo().textContent, 'Back to “Partly”')
   await tap('tv')
-  assert.deepEqual([f.state('tv'), back.hidden], ['true', false])
+  assert.deepEqual([f.state('tv'), Boolean(f.undo())], ['true', true])
   await tap('games') // It says what was saved last, and that isn't about the TV.
-  assert.equal(back.hidden, true)
+  assert.equal(f.undo(), undefined)
   await tap('tv')
-  assert.deepEqual([f.state('tv'), back.hidden], ['false', false])
-  back.fire('click')
+  assert.deepEqual([f.state('tv'), Boolean(f.undo())], ['false', true])
+  f.undo().click()
   await answered()
-  assert.deepEqual([f.state('tv'), back.hidden], ['mixed', true])
+  assert.deepEqual([f.state('tv'), f.undo()], ['mixed', undefined])
   assert.equal(f.said(), 'Saved. This is how it was before.')
 })
 
@@ -12630,11 +12732,11 @@ test('the way back to partly is gone once somebody else changed what they can do
   f.set('tablet', { rights: [] })
   await f.p.pass(3000)
   await answered()
-  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+  assert.equal(f.undo(), undefined)
   f.right('tv').fire('click')
   await answered()
   assert.equal(f.state('tv'), 'true')
-  assert.equal(f.p.buttonByKey('person-undo').hidden, true)
+  assert.equal(f.undo(), undefined)
 })
 
 test('a switch whose answer got lost says whether it was saved once the server answers again', async () => {
@@ -12679,7 +12781,7 @@ test('a switch and a new role are sent again with the same number when only the 
   await answered()
   await f.p.pass(3000) // Meanwhile the list has been read again.
   assert.match(f.p.document.body.textContent, /Trying again…/)
-  assert.match(f.right('photos').textContent, /Saving…$/)
+  assert.equal(f.right('photos').getAttribute('aria-busy'), 'true')
   await f.p.pass(8000)
   assert.equal(f.said(), 'Saved. Test tablet can now edit photos and albums.')
   f.p.buttonByKey('person:role:owner').fire('click')
@@ -12702,7 +12804,7 @@ test('somebody who leaves the person or closes the question before the answer st
     await answered()
     f.p.buttonByKey('person:tablet').fire('click')
     f.right('games').fire('click')
-    f.p.button('Back to People').fire('click')
+    f.p.buttonByKey('person-back').fire('click')
     const reads = f.p.calls.filter(call => call.path === '/api/devices').length
     end(answer)
     await answered()
@@ -12723,7 +12825,7 @@ test('somebody who leaves the person or closes the question before the answer st
     answer.reject(new TypeError('Load failed'))
     await answered()
     assert.match(f.p.notice.textContent, /Can’t reach Hafa TV.*This may not have gone through\./)
-    assert.equal(f.p.buttonByKey('person:role:' + role).getAttribute('aria-pressed'), 'false')
+    assert.equal(f.p.buttonByKey('person:role:' + role).hidden, false)
   }
 })
 
@@ -12756,7 +12858,7 @@ test('several switches without an answer are each looked up afterwards', async (
   await answered()
   await retry()
   assert.equal(f.said(), 'Saved. Test tablet can now control the TV.')
-  assert.equal(f.p.buttonByKey('person-undo').hidden, false)
+  assert.equal(f.undo().textContent, 'Undo')
 })
 
 test('an invite asked for again after no answer is the same one only with the same switches', async () => {
@@ -12767,15 +12869,16 @@ test('an invite asked for again after no answer is the same one only with the sa
     throw new TypeError('Load failed')
   } })
   await answered()
+  const form = inviteForm(f.p)
   const ask = async () => {
-    f.p.button('Create invite link').parentElement.fire('submit')
+    form.fire('submit')
     await answered()
   }
   await ask()
   const first = numbers.length
   await ask()
   assert.equal(new Set(numbers).size, 1)
-  f.p.buttonByKey('invite:right:uploads').fire('click')
+  inSheet(f.p, 'invite:right:uploads').fire('click')
   await ask()
   assert.ok(first > 0)
   assert.equal(new Set(numbers).size, 2)
@@ -12791,7 +12894,7 @@ test('an open person page follows other owners, survives a reload, and closes wh
   assert.equal(f.p.main.querySelectorAll('h1').at(-1).textContent, 'Test phone')
   f.remove('tablet')
   await f.p.pass(3000)
-  assert.equal(f.p.notice.textContent, 'That device was removed.')
+  assert.equal(f.p.notice.textContent, 'That person was removed.')
   assert.equal(f.p.location.hash, '')
   assert.ok(f.p.buttonByKey('person:owner'))
 })
@@ -12804,7 +12907,8 @@ test('an invite carries the switches that were chosen, and the next one starts w
     return { ...invitation, secret }
   } })
   await answered()
-  const right = name => f.p.buttonByKey('invite:right:' + name)
+  let form = inviteForm(f.p)
+  const right = name => inSheet(f.p, 'invite:right:' + name)
   assert.equal(right('uploads').getAttribute('aria-checked'), 'true')
   right('uploads').fire('click')
   right('tv').fire('click')
@@ -12812,14 +12916,19 @@ test('an invite carries the switches that were chosen, and the next one starts w
   // It's still chosen after a reload.
   const again = peoplePage({ storage: f.p.storage })
   await answered()
-  assert.equal(again.p.buttonByKey('invite:right:tv').getAttribute('aria-checked'), 'false')
-  f.p.button('Create invite link').parentElement.fire('submit')
+  inviteForm(again.p)
+  assert.equal(inSheet(again.p, 'invite:right:tv').getAttribute('aria-checked'), 'false')
+  form.fire('submit')
   await answered()
+  form = inviteForm(f.p)
   assert.equal(right('uploads').getAttribute('aria-checked'), 'true')
-  f.p.buttonByKey('invite:role:owner').fire('click')
-  assert.equal(right('uploads').parentElement.hidden, true)
-  f.p.advance(600)
-  f.p.button('Create invite link').parentElement.fire('submit')
+  inSheet(f.p, 'segment:owner').fire('click')
+  assert.deepEqual([right('uploads').getAttribute('aria-checked'), right('uploads').getAttribute('aria-disabled')], ['true', 'true'])
+  right('uploads').fire('click')
+  inSheet(f.p, 'segment:member').fire('click')
+  assert.equal(right('uploads').getAttribute('aria-checked'), 'true', 'an owner’s switches can’t be changed')
+  inSheet(f.p, 'segment:owner').fire('click')
+  form.fire('submit')
   await answered()
   assert.deepEqual(invites, [{ role: 'member', rights: ['photos', 'games'] }, { role: 'owner' }])
 })
@@ -12848,12 +12957,23 @@ test('an open page follows a changed right at the next answer, says it once, and
   await answered()
   assert.match(p.notice.textContent, /You can’t control the TV any more\./)
   assert.equal(p.main.querySelector('textarea'), undefined)
-  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for it under People/)
+  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for you under People/)
   assert.deepEqual(p.links, ['/', '/photos'])
   member.rights = ['tv']
   await p.pass(3000)
   await answered()
   assert.equal(p.main.querySelector('textarea').value, 'Dinner at six')
+})
+
+test('somebody who is removed while a page tells them to ask for more is told that instead', async () => {
+  let me = { ...tablet, state: 'active', rights: [] }
+  const p = page('/tv', path => path === '/api/session' ? me : { status: 503, error: 'try-again' })
+  await answered()
+  assert.match(p.main.textContent, /An owner can turn on “Control the TV” for you under People/)
+  me = { state: 'removed' }
+  await p.pass(3000)
+  await answered()
+  assert.equal(p.main.querySelector('h1').textContent, 'Your access ended')
 })
 
 test('an answer that was overtaken by a newer one doesn’t bring back the old rights', async () => {
@@ -12926,7 +13046,7 @@ test('a line about what this device can do goes once the device is removed', asy
   me = { state: 'removed' }
   await p.pass(3000)
   await answered()
-  assert.equal(p.main.querySelector('h1').textContent, 'Device removed')
+  assert.equal(p.main.querySelector('h1').textContent, 'Your access ended')
   assert.equal(p.notice.textContent, '')
 })
 
@@ -13478,7 +13598,7 @@ test('nothing private stays on any tab once the device is removed, and Back brin
     assert.doesNotMatch(p.main.textContent, /Private name/)
     assert.equal(p.main.querySelectorAll('img').length, 0)
     assert.equal(p.nav.hidden, true)
-    assert.equal(f.heading(), 'Device removed')
+    assert.equal(f.heading(), 'Your access ended')
   }
   nothing()
   p.history.back()
@@ -13572,6 +13692,19 @@ test('on a laptop the side column has the picture of the TV and this device, and
   assert.match(pageStyle('base'), /@media \(min-width: 52\.5em\) \{[^@]*\.home-me \{ display: none; \}/)
 })
 
+test('on a laptop somebody reads line by line what they can do', async () => {
+  for (const [rights, wanted] of [
+    [[], /Member · Here you can:See the photos and send your ownAn owner can change this/],
+    [['uploads', 'photos', 'tv', 'games'], /See the photos and add your ownEdit photos and albumsControl the TVStart gamesAn owner/],
+    [['tv-apps'], /send your ownOpen apps on the TV, and put up a messageAn owner/]
+  ]) {
+    const { p } = framePage('/', { role: { ...tablet, state: 'active', rights }, env: { laptop: true } })
+    await settle()
+    p.nav.querySelectorAll('button').find(item => item.className === 'side-me').click()
+    assert.match(p.dialog.textContent, wanted)
+  }
+})
+
 test('a member with no switches has Home and Photos, and is told whom to ask for the rest', async () => {
   const f = framePage('/', { role: { ...tablet, state: 'active', rights: [] } })
   const { p } = f
@@ -13579,7 +13712,7 @@ test('a member with no switches has Home and Photos, and is told whom to ask for
   assert.deepEqual(p.links, ['/', '/photos'])
   assert.doesNotMatch(p.main.textContent, /Apps|What plays|to check/)
   p.buttonByKey('this-phone').click()
-  assert.match(p.dialog.textContent, /Test tablet.*Member · Sees photos and sends them to be checked.*An owner can change this under People/)
+  assert.match(p.dialog.textContent, /Test tablet.*Member · Sends photos.*An owner can change this under People/)
   assert.doesNotMatch(p.dialog.textContent, /People and invites/)
   assert.equal(p.calls.some(call => ['/api/review', '/api/devices'].includes(call.path)), false)
 })
@@ -13608,7 +13741,7 @@ test('a sheet closes with its button, Escape and a tap beside it, gives the focu
   const f = framePage('/devices', { devices: { invites: [invitation] } })
   const { p } = f
   await settle()
-  const opener = p.button('Cancel invite', p.main)
+  const opener = openInvite(p)
   const { dialog } = p
   dialog.getBoundingClientRect = () => ({ left: 0, right: 390, top: 400, bottom: 844 })
   const open = () => { opener.focus(); opener.fire('click') }

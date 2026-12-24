@@ -1,10 +1,12 @@
+import { listCard, listRow } from './parts.js'
+
 // Everything on the page about its second address, which works away from home with Tailscale.
 // The server only says which address this is (`place`) when there are two. Otherwise nothing here shows.
-export function awayScreens({ node, box, panel, button, api, showDialog, showEntry, reload, place, remember, recall, run, status, newNumber }) {
+export function awayScreens({ node, box, button, api, showDialog, showEntry, reload, place, remember, recall, run, status, newNumber }) {
   const words = {
     home: {
       action: 'Use this away from home',
-      about: 'Hafa TV has a second address that works anywhere this device has Tailscale on, at home too. You won’t need a new invite.',
+      about: 'Hafa TV has a second address that works anywhere this phone or computer has Tailscale on, at home too. You won’t need a new invite.',
       ask: 'Is Tailscale on?',
       explain: 'Turn on Tailscale on this device first. The next page can’t open without it. If it doesn’t open, come back here.',
       open: 'Open the away page',
@@ -36,19 +38,20 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
   const awayPage = 'away-page'
   let justArrived = false
 
-  function crossButton(label = words[place()].action) {
-    const control = button(label, event => {
-      const here = words[place()]
-      const opener = event.currentTarget
-      showDialog(opener, here.ask, node('p', here.explain), here.open, async () => {
-        const { link } = await api('/api/crossing', {})
-        remember(hintDone)
-        location.assign(link)
-        return 'Opening…'
-      })
+  function cross(opener) {
+    const here = words[place()]
+    showDialog(opener, here.ask, node('p', here.explain), here.open, async () => {
+      const { link } = await api('/api/crossing', {})
+      remember(hintDone)
+      location.assign(link)
+      return 'Opening…'
     })
-    control.dataset.control = 'cross'
-    return control
+  }
+
+  function crossRow(details) {
+    const row = listRow({ picture: 'away', title: words[place()].action, details, onTap: () => cross(row) })
+    row.dataset.control = 'cross'
+    return listCard(row)
   }
 
   function card(title, text, ...buttons) {
@@ -73,14 +76,14 @@ export function awayScreens({ node, box, panel, button, api, showDialog, showEnt
       if (!place()) return []
       if (justArrived) return [card('You’re signed in here too', words[place()].arrived)]
       if (place() === 'away' || recall(hintDone)) return []
-      return [card(words.home.action, 'With Tailscale on, this device can open Hafa TV from anywhere.', crossButton(words.home.open))]
+      return [card(words.home.action, 'With Tailscale on, this device can open Hafa TV from anywhere.', button(words.home.open, event => cross(event.currentTarget)))]
     },
     // Under People, for good.
     panels() {
-      return place() ? [panel(node('h2', words[place()].action), node('p', words[place()].about), crossButton(words[place()].open))] : []
+      return place() ? [crossRow(words[place()].about)] : []
     },
     // In the sheet "This phone", for everybody.
-    button() { return place() ? crossButton() : null },
+    button() { return place() ? crossRow() : null },
     // No answer came. What to check depends on the address, and here the page may not know it yet.
     noAnswer(code) {
       const where = place() ?? (recall(awayPage) ? 'away' : location.pathname === '/across' ? 'either' : 'home')

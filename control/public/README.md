@@ -57,7 +57,7 @@ What's in the context, besides the parts:
   load. On the error `access-denied` call `onAccessLost()`.
 - `toast(…)`, `notify(text)`, `strip(text)`: something happened; the same in short; something stays wrong (`''` ends it).
 - `openModal(opener, content, { focus, discard })`, `closeModal(content)`, `setDialogBusy(on, content)`, and
-  `showDialog` for a plain question with one button.
+  `showDialog` for a plain question with one button (`danger: true` when it takes something away).
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
 - `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos.
 - `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and Home.
