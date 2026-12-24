@@ -555,8 +555,8 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     'modules/README.md', 'modules/boat/rules.test.mjs', 'modules/boat/data/words.test.mjs', 'modules/boat/.DS_Store', 'riddles/README.md',
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
-    'table.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/README.md', 'look/look.test.mjs', 'look/gallery/.gitignore',
-    'look/gallery/tv.html'
+    'table.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
+    'look/sprites/crab.svg', 'look/gallery/tv.html'
   ].map(name => [name, 'never installed']))
   const installedFiles = mac => {
     const files = []
@@ -569,7 +569,10 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     const without = installedFiles(mac)
     mac.release('two')
     addGames(mac)
-    await does(mac, 'code', 'start', 'verify')
+    for (const options of [{ dry: true }, {}]) {
+      assert.match((await works(mac, 'code', options)).text, /^Files of games\/look left out, because the game server doesn't read them: 5$/m)
+    }
+    await does(mac, 'start', 'verify')
     const files = installedFiles(mac)
     const list = lstatSync(join(mac.gamesCode, 'files.sha256'))
     assert.equal(list.mode & 0o777, 0o600, 'root alone reads the list')
@@ -594,10 +597,12 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     }
     // What only a game reads goes with the games.
     for (const name of ['words', 'riddles', 'boat-part.mjs']) rmSync(join(mac.source, 'games', name), { recursive: true, force: true })
-    mac.edit('games/modules.mjs', text => text + "export const LOOK = readFileSync(join(MODULE_DIR, 'look', 'gallery', 'tv.html'))\n")
-    await does(mac, 'code', 'start', 'verify')
+    mac.edit('games/modules.mjs', text => text + "export const LOOK = readFileSync(join(MODULE_DIR, 'look', 'tokens.css'))\n")
+    const { text } = await works(mac, 'code')
+    assert.match(text, /^Files of games\/look left out, because the game server doesn't read them: 4$/m, 'one of the five is read')
+    await does(mac, 'start', 'verify')
     assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/modules')), [])
-    assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/look/gallery')), ['tv.html'])
+    assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/look')), ['tokens.css'])
   })
 
   test('names a file that is missing or not covered, before it changes anything', async t => {
@@ -619,7 +624,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     await refused(lost('modules/boat/data/words.json'), /a game is damaged[^]*boat[^]*data\/words\.json/)
     await refused(lost('modules/kite/game.json'), /games\/modules\/kite\/game\.json is missing/)
     // Nobody reads these yet. Maybe the server does later, in the middle of a game.
-    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs', 'look/tokens.css', 'look/icons/boat.svg']) {
+    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs']) {
       await refused(at => mac.write(at(name), ''), new RegExp(`games/${name} isn't read when the game server loads`))
     }
     await refused(() => mac.edit('games/modules.mjs', text => text + "export const icon = id => readFileSync(join(MODULE_DIR, 'look', id))\n"),

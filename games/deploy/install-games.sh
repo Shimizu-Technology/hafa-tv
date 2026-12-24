@@ -385,7 +385,7 @@ left_out() { # FILE
   case "${1##*/}" in .*|*.md|*.test.mjs) return 0 ;; esac
   case "$1" in
     games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
-    games/look/gallery/*) ;; # Pages that show the shared drawings and styles. The rest of games/look/ is for the games.
+    games/look/*) ;; # Shared drawings and styles. Each game has its own copy of what it needs. all_covered counts these.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
     games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/test-*.mjs) ;;
     games/live/measure.mjs|games/live/play.mjs|games/live/tv-server.mjs) ;;
@@ -442,12 +442,15 @@ find_files() {
 }
 
 all_covered() { # Nothing the server may want later, in the middle of a game, is left behind.
-  local file name all
+  local file name all look=0
   all=$(cd "$RELEASE" && find games ! -type d -print)
   while IFS= read -r file; do
-    [[ " ${FILES[*]} " == *" $file "* ]] || left_out "$file" ||
+    [[ " ${FILES[*]} " != *" $file "* ]] || continue
+    left_out "$file" ||
       die "$RELEASE/$file isn't read when the game server loads, and isn't in this installer's list of what to leave out."
+    case "$file" in games/look/*) look=$((look + 1)) ;; esac
   done <<< "$all"
+  [ "$look" = 0 ] || echo "Files of games/look left out, because the game server doesn't read them: $look"
   # A module that names something beside itself (MODULE_DIR) has to read it when it loads.
   for file in "${FILES[@]}"; do
     case "$file" in *.mjs) ;; *) continue ;; esac
