@@ -1,7 +1,7 @@
 // Puts every open branch of the party games together, from the newest heads:
 //
 //   node games/try/join.mjs                joins them and says what came of it
-//   node games/try/join.mjs --push         and puts it on integration/p7-all-games, always built anew
+//   node games/try/join.mjs --push         adds what is new to integration/p7-all-games, where others may stand on it
 //   node games/try/join.mjs --out <dir>    and checks it out in a new folder, to play it
 //   node games/try/join.mjs --at feature/p7.20-choosing=392d430    not its newest head but this one
 //   node games/try/join.mjs --settle       shows the exact text of what collides, for `settled.mjs`
@@ -90,6 +90,11 @@ export function joinBranches(branches, { cwd = process.cwd(), settled = SETTLED,
       say(`${tip.slice(0, 7)}  ${name}`)
       continue
     }
+    if (spawnSync('git', ['merge-base', '--is-ancestor', tip, head], { cwd }).status === 0) {
+      joined.push({ ref, name, tip })
+      say(`${tip.slice(0, 7)}  ${name}, in there already`)
+      continue
+    }
     let { tree, files } = merge(head, tip)
     const open = []
     const choices = []
@@ -137,7 +142,8 @@ function main() {
   if (out && existsSync(out)) throw new Error(`${out} is there already`)
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
   git('fetch', '--quiet', 'origin')
-  const { head, collision } = joinBranches(BRANCHES.map(([ref, name]) => (held.has(ref) ? [held.get(ref), `${name}, held here`] : [`origin/${ref}`, name])), { say: console.log })
+  const there = values.push && git('ls-remote', 'origin', `refs/heads/${INTO}`) ? [[`origin/${INTO}`, 'what is there']] : []
+  const { head, collision } = joinBranches([...there, ...BRANCHES.map(([ref, name]) => (held.has(ref) ? [held.get(ref), `${name}, held here`] : [`origin/${ref}`, name]))], { say: console.log })
   if (collision) {
     console.log(`\nSTOPPED at ${collision.name}.`)
     for (const { name, files } of collision.between) console.log(`  ${collision.name} and ${name} both change ${files.join(' and ')}`)
@@ -152,7 +158,7 @@ function main() {
   }
   console.log(`\nAll together: ${head}`)
   if (values.push) {
-    git('push', '--quiet', '--force', 'origin', `${head}:refs/heads/${INTO}`)
+    git('push', '--quiet', 'origin', `${head}:refs/heads/${INTO}`)
     console.log(`It's on ${INTO}.`)
   }
   if (out) {
