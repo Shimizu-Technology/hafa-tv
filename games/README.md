@@ -40,6 +40,21 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 
 `room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
 
+### Choosing and starting a game
+
+Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.
+
+| | The crown player's phone (`/api/do`, always with `stage`) | The TV (signed signals) | The control socket |
+|---|---|---|---|
+| Choose | `choose-game`: `game` | `Choose <game>` | `/choose` |
+| Change a setting | `set-option`: `game`, `key`, `value` | `Set <game> <key> <value>` | `/set` |
+| Start | `start-game`: `game` | `Start <game>` | `/start` |
+| Go on from the how-to | `continue` | `Continue <game>` | |
+
+Start names the game that was on the screen when somebody pressed it. From the TV and the control page it's refused if another one has been chosen since. From the phone it starts the game it names, which everybody then sees as the chosen one.
+
+The how-to comes before every game, `status: 'playing', stage: 'how-to'` on every page, for at most 15 s. Playing the game that just ended again goes past it. The game's own rules only start after it, so a game has nothing to do for it.
+
 ## Games
 
 Picture Match-Up and Draw and Guess are in this folder. Every other game is a folder in `games/modules/`: [how to write one](modules/README.md).

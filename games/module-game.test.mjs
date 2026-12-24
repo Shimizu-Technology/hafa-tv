@@ -486,3 +486,14 @@ test('`act` means nothing outside a new game, and the older games keep their own
   const u = playing({ players: 2 })
   refused(u.run({ type: 'answer', tokenHash: 't1', stage: u.stage(), choice: 0 }), 'wrong-stage')
 })
+
+test("the rules and the panels get each player's own colour, which stays when somebody before them leaves", () => {
+  let seen
+  const look = (state, { seats }) => { seen = seats.map(seat => seat.colorSlot); return { q: state.q } }
+  const t = playing({ rules: { tv: look } })
+  t.tv()
+  assert.deepEqual(seen, [0, 1, 2])
+  t.run({ type: 'leave', tokenHash: 't2' })
+  const colours = view => view.players.map(player => player.colorSlot)
+  assert.deepEqual([colours(t.tv()), colours(t.phone(3)), t.phone(3).you.colorSlot, seen], [[0, 2], [0, 2], 2, [0, 2]])
+})

@@ -428,6 +428,7 @@ test("the log says where a game's rules broke, never what the error said", async
     assert.ok(games.hub.dispatch({ type: 'join', code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
   }
   assert.ok(games.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+  assert.ok(games.hub.dispatch({ type: 'operator-continue', game: 'sample-secret' }).ok)
   const { stageNumber: stage } = games.hub.getRoom().getState()
   games.hub.dispatch({ type: 'act', tokenHash: 't1', stage, action: 'write', fields: { text: 'typed by a guest' } })
   assert.equal(games.hub.getRoom().getState().lastResult.endReason, 'problem')
@@ -454,6 +455,7 @@ test('party mode: what a game has asked is not asked again in the next room, for
       assert.ok(games.hub.dispatch({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
     }
     assert.ok(games.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+    assert.ok(games.hub.dispatch({ type: 'operator-continue', game: 'sample-secret' }).ok)
     return state().game.state.words
   }
   async function endGame() {
@@ -586,6 +588,15 @@ test('8 simulated phones play both Picture Match-Up and Draw and Guess to result
     }
   }
 
+  // The how-to of each game, which the crown player's phone goes on from.
+  const goOnFromHowTo = async () => {
+    const { stageNumber: stage, game } = games.hub.getRoom().getState()
+    assert.deepEqual([game.stage, game.endsAt], ['how-to', time + 15_000])
+    await Promise.all(phones.map(p => p.sse.waitFor(ev => ev.some(e => e.event === 'state' && e.data.stage === 'how-to' && e.data.stageNumber === stage))))
+    const reply = await guest.send('/api/do', { method: 'POST', cookie: host.cookie, body: { connection: host.connection, type: 'continue', stage } })
+    assert.equal(reply.status, 200)
+  }
+
   // --- GAME 1: Picture Match-Up (8 questions to results) ---
   const host = phones[0]
   const startMatch = await guest.send('/api/do', {
@@ -594,6 +605,7 @@ test('8 simulated phones play both Picture Match-Up and Draw and Guess to result
     body: { connection: host.connection, type: 'start-game', game: 'match', packId: 'kids', stage: games.hub.getRoom().getState().stageNumber },
   })
   assert.equal(startMatch.status, 200)
+  await goOnFromHowTo()
 
   for (let q = 0; q < 8; q++) {
     // Advance past 3 s get-ready.
@@ -647,6 +659,7 @@ test('8 simulated phones play both Picture Match-Up and Draw and Guess to result
     body: { connection: host.connection, type: 'start-game', game: 'draw', packId: 'kids', stage: games.hub.getRoom().getState().stageNumber },
   })
   assert.equal(startDraw.status, 200)
+  await goOnFromHowTo()
 
   for (let turnIdx = 0; turnIdx < 8; turnIdx++) {
     const drawerId = games.hub.getRoom().getState().game.turn.drawerId
@@ -770,6 +783,7 @@ test('a slow paused screen does not delay a phone and is cut off past 256 KiB un
     method: 'POST', cookie: phones[0].cookie,
     body: { connection: phones[0].connection, type: 'start-game', game: 'draw', packId: 'kids', stage: games.hub.getRoom().getState().stageNumber },
   })
+  games.hub.dispatch({ type: 'operator-continue', game: 'draw' })
   time += 5_000
   games.hub.tick()
   const drawerId = games.hub.getRoom().getState().game.turn.drawerId

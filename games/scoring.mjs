@@ -46,6 +46,7 @@ export function computeStandings(players, hostId) {
       place,
       id: player.id,
       avatar: player.avatar,
+      colorSlot: player.colorSlot,
       name: player.name,
       score: player.score,
       isHost: player.id === hostId,

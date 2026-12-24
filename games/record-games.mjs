@@ -60,10 +60,10 @@ function controlRoom(room) {
   return { ...rest, turnPlayerId: players.some(player => player.id === drawerId) ? drawerId : null, players: joined }
 }
 
-// The settings part of a view is left out: it isn't part of either game.
+// The settings part of a view and the players' colours are left out: they aren't part of either game.
 function withoutSetup(view) {
   const { setup, ...rest } = view
-  return rest
+  return JSON.parse(JSON.stringify(rest, (key, value) => (key === 'colorSlot' ? undefined : value)))
 }
 
 export function recordGame(kind, seed) {

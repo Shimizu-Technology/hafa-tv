@@ -38,6 +38,7 @@ import { loadModules } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createGames } from './registry.mjs'
 import { createRoom } from './room.mjs'
+import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
@@ -115,6 +116,7 @@ export async function startGames(config, {
   socketReconnectMs = RECONNECT_MS,
   watchIntervalMs = 1_000,
   autoTimer = true,
+  howToMs = HOW_TO_MS,
   headerTimeout,
   bodyTimeout,
   socketIdle,
@@ -213,6 +215,7 @@ export async function startGames(config, {
         settings,
         modules,
         used: lastRoom?.getState().used,
+        howToMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
       if (room.getState().code !== lastCode) break
