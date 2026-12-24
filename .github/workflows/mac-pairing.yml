@@ -19,8 +19,11 @@ jobs:
         with:
           node-version: '22'
       # These tests check real time limits. Run together on a small runner, they starve each other.
+      # Through a pipe their output waits for the end, so a test that hangs would never be named.
+      # `script` gives them a terminal: the last test that started is the one to look at.
       - name: Run pairing and operator Swift tests
-        run: HAFATV_E2E_NODE="$(node -p process.execPath)" swift test --package-path MacPairing --skip HafaPhotoConvertTests --no-parallel
+        timeout-minutes: 18
+        run: HAFATV_E2E_NODE="$(node -p process.execPath)" script -q /dev/null swift test --package-path MacPairing --skip HafaPhotoConvertTests --no-parallel < /dev/null
       - name: Run Swift photo converter tests
         if: ${{ !cancelled() }}
         run: swift test --package-path MacPairing --filter HafaPhotoConvertTests
@@ -35,12 +38,22 @@ jobs:
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test control/convert.test.mjs
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter accepts prepared photo uploads" control/control.test.mjs
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter turns a photo" control/photo-actions.test.mjs
-      - name: Run the certificate keeper and installer tests
-        if: ${{ !cancelled() }}
-        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs games/deploy/install-games.test.mjs
       - name: Compile the separate fixed-page operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/fixed -Xswiftc -DHAFATV_FIXED_REHEARSAL --product HafaTVPairedOperatorApp
       - name: Compile the separate Jellyfin operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/jellyfin -Xswiftc -DHAFATV_JELLYFIN --product HafaTVPairedOperatorApp
       - name: Compile the separate favorites operator without signing or launching it
         run: swift build --package-path MacPairing -c release --scratch-path MacPairing/.build/favorites -Xswiftc -DHAFATV_FAVORITES --product HafaTVPairedOperatorApp
+  # Nine minutes on their own, and they need nothing of the Swift package.
+  installers:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run the certificate keeper and installer tests
+        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs games/deploy/install-games.test.mjs
