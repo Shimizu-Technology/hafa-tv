@@ -78,7 +78,7 @@ The server reads all its files when it starts: pages, pictures, words, and what 
 - a module names a folder beside itself (`MODULE_DIR`) and nothing in it was read
 - a file's name isn't plain: letters, digits, `_`, `-` and `.`, and no `-` or `.` at its start
 
-Looking at a release runs its code, in a dry run too. So it runs as `_www`, which owns nothing here and is in none of the groups, and Node's `--permission` lets it read that one folder and nothing else, write nothing and start nothing. That needs Node 22.13 or later; with an older one `code` and `start` stop before they change anything. Checking the certificate is the one thing that still runs as `_hafagames`, because only that account can read the key. It has the same limits, plus reading `games-tls`.
+Looking at a release runs its code, in a dry run too. What keeps bad code out is that only root can change the release folder, which `code` checks first. To limit what a mistake can do, the code runs as `_www`, which owns nothing here and is in none of the groups, and Node's `--permission` lets it read that one folder and no other file, write no file and start no program. It can still use the network. Loading gets a minute at most. `--permission` needs Node 22.13 or later; with an older one `code` and `start` stop before they change anything. Checking the certificate is the one thing that still runs as `_hafagames`, because only that account can read the key. It has the same limits, plus reading `games-tls`.
 
 Of `games/look/`, the shared drawings and styles, only `gallery/` and the notes and tests are on the list. If `code` names another file in it, no game server reads that file yet.
 

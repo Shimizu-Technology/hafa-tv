@@ -486,9 +486,11 @@ copy_files() {
 }
 write_list() { listing "$CODE.new" > "$CODE.new/$LIST"; }
 
-# Runs a script that loads the server's code. That code may be new, and this happens in a dry run too. So
-# it runs as an account that owns nothing here and is in none of the groups, and Node lets it read that
-# one folder, and write nothing and start nothing (--permission needs Node 22.13 or later).
+# Runs a script that loads the server's code. That code may be new, and this happens in a dry run too. What
+# keeps bad code out is that root alone can change the release (root_tree). This limits the harm of a mistake:
+# the code runs as an account that owns nothing here and is in none of the groups, and Node lets it read that
+# one folder, and write no file and start no program (--permission needs Node 22.13 or later). It can still
+# use the network.
 # It ends when the script does, whatever the code still has running, such as a timer. The time limit is for
 # code that keeps the script waiting. It can't stop a loop that never lets go; Control-C does.
 try_code() { # FOLDER SCRIPT [ARGUMENTS...]
@@ -509,7 +511,8 @@ load_all() { # FOLDER [FILE...]. Without files, loads every module in the folder
 }
 # Loads the modules and then all that the server loads when it starts. It prints each file that is read
 # ("reads") and each folder that is listed ("lists"), on a line of its own whatever else the modules print.
-# Only lines with this run's MARK count, so nothing the modules print can pass for one.
+# Only lines with this run's MARK count, so what the modules print doesn't pass for one by accident. Code
+# that copies the mark gains nothing: 'add' takes only plain names of files in the release.
 # A file that isn't there is an error, also when the server itself would go on without it.
 # The server loads some modules only once it runs, so this doesn't stop at what server.mjs imports.
 MARK=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
