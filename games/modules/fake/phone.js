@@ -120,7 +120,7 @@ function drawWrite(view) {
     count()
     if (form.hidden || sending) return
     if (!answer.ok) say(line, 'That didn’t work. Try again.', true)
-    else if (isFree) say(line, 'That’s your one idea for this question. Change it, or send it like this.')
+    else if (isFree) say(line, 'That’s your one idea for this question. Change it, or send it.')
     else say(line, `Your one idea for this question: “${answer.reply.idea}”. What you typed is still here.`)
   })
   add(form, add(ctx.el('div', 'fake-box'), input, left), add(ctx.el('div', 'fake-buttons'), give, send))

@@ -358,10 +358,13 @@ export function phone(state, { seats, player }) {
 
 const some = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
 
-export function finished(state) {
-  if (state.phase !== 'over') return null
-  const best = Math.max(0, ...Object.values(state.tally).map(({ points }) => points))
-  const first = Object.values(state.tally).filter(({ points }) => points === best)
+// `early`: too many have left. Then it's the same ending for what was played, and none before the first point.
+export function finished(state, { seats, early }) {
+  if (state.phase !== 'over' && !early) return null
+  const all = here(Object.keys(state.tally), seats).map(id => state.tally[id])
+  const best = Math.max(0, ...all.map(({ points }) => points))
+  const first = all.filter(({ points }) => points === best)
+  if (best === 0 && early) return null
   if (best === 0) return { moment: { text: 'Nobody fooled anybody. Rematch!', ids: [] } }
   if (first.length > 1) return { moment: { text: 'Too tricky to beat each other!' } }
   const [{ fooled, found }] = first

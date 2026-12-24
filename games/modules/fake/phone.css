@@ -130,6 +130,15 @@
   color: #ffb3b3;
 }
 
+/* With nine answers on a small phone the line is below the edge: bad news stays in sight. */
+.game-fake .fake-cards ~ .fake-note.is-bad {
+  position: sticky;
+  bottom: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-strong);
+}
+
 .game-fake .fake-waiting {
   display: flex;
   flex-wrap: wrap;

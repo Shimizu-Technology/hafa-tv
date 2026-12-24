@@ -479,14 +479,38 @@ test('relaxed gives more time, and a game has as many questions as it says', asy
 })
 
 test('the ending says why, whoever wins', async () => {
-  const end = tally => rules.finished({ phase: 'over', tally }).moment
+  const seats = [{ id: 'p1' }, { id: 'p2' }]
+  const end = tally => rules.finished({ phase: 'over', tally }, { seats, early: false }).moment
   const one = (fooled, found, points) => ({ fooled, found, points })
-  assert.equal(rules.finished({ phase: 'show', tally: {} }), null)
+  assert.equal(rules.finished({ phase: 'show', tally: {} }, { seats, early: false }), null)
   assert.deepEqual(end({}), { text: 'Nobody fooled anybody. Rematch!', ids: [] })
   assert.equal(end({ p1: one(1, 0, 1), p2: one(0, 1, 2) }).text, 'Fell for nothing: 1 real answer!')
   assert.equal(end({ p1: one(4, 0, 4), p2: one(0, 1, 2) }).text, 'Fooled people 4 times!')
   assert.equal(end({ p1: one(2, 0, 2), p2: one(0, 1, 2) }).text, 'Too tricky to beat each other!')
   assert.ok(end({ p1: one(56, 8, 99) }).text.length <= 40)
+})
+
+test('when too many leave, the ending is for what was played, by those who are still there', async () => {
+  const result = t => {
+    const { moment, standings } = t.room.getState().lastResult
+    return [moment?.text ?? null, moment?.ids ?? null, standings.map(({ id, score }) => [id, score])]
+  }
+  // p3 is far ahead and leaves.
+  const t = await table({ players: 3 })
+  vote(t, [[1, 3], [2, 3], [3, 0]])
+  t.until('board')
+  t.due()
+  vote(t, [[1, 0], [2, 1], [3, 1]])
+  t.until('board')
+  assert.deepEqual(t.scores(), { p1: 4, p2: 0, p3: 4 })
+  t.leave('p3')
+  assert.deepEqual(result(t), ['Fooled 2, found 1 real answer!', ['p1'], [['p1', 4], ['p2', 0]]])
+
+  // In the middle of the showing, that question gives nobody anything yet.
+  const u = await table({ players: 3 })
+  vote(u, [[1, 0], [2, 1], [3, 1]])
+  u.leave('p2')
+  assert.deepEqual(result(u), [null, null, [['p1', 0], ['p3', 0]]])
 })
 
 // ---- Secrets
