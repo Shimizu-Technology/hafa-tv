@@ -22,13 +22,15 @@ export default {
 
   // The line they like best, a moment after they saw it. Their thumb is never quite where they mean it to be.
   steer({ frame, scene, state, id, me }) {
+    const mine = state.canoes.findIndex(canoe => canoe.id === id)
+    if (mine === -1) return null // They came late and wait for the next race.
     const way = WAYS[me.typeName] ?? WAYS.normal
     const random = () => me.pick(1_000) / 1_000
     me.looks = (me.looks ?? 0) + 1
     me.thumbs ??= []
     if (me.looks >= (me.nextLook ?? 0)) {
       me.nextLook = me.looks + way.every + me.pick(4)
-      const at = state.canoes.findIndex(canoe => canoe.id === id) * CANOE_FIELDS
+      const at = mine * CANOE_FIELDS
       const cam = frame[1]
       const list = (flat, size, make) => Array.from({ length: flat.length / size }, (_, n) => make(flat.slice(n * size)))
       const reefs = list(scene.reefs, 4, ([x, d, w, r]) => ({ x, d, w, r }))

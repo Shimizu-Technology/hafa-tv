@@ -555,28 +555,36 @@ test(`${GAMES} games for each number of players end, with points that add up`, a
     for (let seed = 1; seed <= GAMES; seed++) {
       const t = await table({ players, seed, little: seed % 3 === 0 ? ['p1'] : [], options: { water: ['calm', 'normal', 'wild'][seed % 3] } })
       const random = mulberry32(seed * 31 + players)
-      playLiveGame(t, wander(seed), {
-        seed,
-        onStep() {
-          if (seed % 2 === 0) return // Every other game has some trouble in it.
-          const ids = t.players()
-          const id = ids[Math.floor(random() * ids.length)]
-          const chance = random()
-          if (chance < 0.0004) t.leave(id)
-          else if (chance < 0.001) t.lock(id)
-          else if (chance < 0.002) t.unlock(id)
-          else if (chance < 0.0024 && ids.length < 8) t.join()
-          else if (chance < 0.0026) t.skip()
-        },
-      })
-      const { status } = t.room.getState()
-      if (status === 'closed') continue // The last one left.
-      assert.equal(t.view().stage, 'results')
-      const { totals } = t.state() ?? {}
-      for (const [id, score] of Object.entries(t.scores())) {
-        assert.ok(Number.isInteger(score) && score >= 0 && score <= 32, `${players} players, seed ${seed}: ${score}`)
-        if (totals) assert.equal(score, totals[id] ?? 0)
+      function trouble() {
+        if (seed % 2 === 0) return // Every other game has some trouble in it.
+        const ids = t.players()
+        const id = ids[Math.floor(random() * ids.length)]
+        const chance = random()
+        if (chance < 0.0004) t.leave(id)
+        else if (chance < 0.001) t.lock(id)
+        else if (chance < 0.002) t.unlock(id)
+        else if (chance < 0.0024 && ids.length < 8) t.join()
+        else if (chance < 0.0026) t.skip()
       }
+      const playing = () => t.room.getState().status === 'playing'
+      for (let races = 0; playing();) {
+        if (t.tv().step !== 'race') {
+          t.waitForDeadline()
+          continue
+        }
+        races += 1
+        assert.ok(races <= 3)
+        const { canoes, double } = t.tv()
+        const before = t.scores()
+        const outcome = playLiveRound(t, wander(seed * races), { seed: seed * races, onStep: trouble })
+        if (!playing()) break
+        canoes.forEach(({ id }, i) => {
+          if (!t.players().includes(id)) return
+          const got = outcome === null ? 0 : pointsFor(outcome.places[i], canoes.length) * (double ? 2 : 1)
+          assert.equal(t.scores()[id], (before[id] ?? 0) + got, `${players} players, seed ${seed}, race ${races}`)
+        })
+      }
+      if (t.room.getState().status !== 'closed') assert.equal(t.view().stage, 'results') // Closed: the last one left.
     }
   }
 })

@@ -166,7 +166,7 @@ export const RACE_STEPS = 75 * STEPS // at most
 export const STOP_STEPS = 2 * STEPS // for a last look at the finish
 const CLOSE_STEPS = 2
 const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one second.
-export const LENGTH = 6_400
+export const LENGTH = 6_900
 
 // Pixels a step, how many steps from wave to wave, how far a wave drifts, and how tight the reefs are.
 const WATER = {
@@ -556,7 +556,7 @@ export function frame(world, since) {
   const waiting = world.step < WAIT_STEPS
   const tenth = value => Math.round(value * 10) / 10
   const cam = tenth(world.cam)
-  const places = placesOf(world)
+  const places = world.canoes.some(({ time }) => time !== null) ? placesOf(world) : []
   return [
     [waiting ? 0 : world.step < world.stopAt ? 1 : 2, waiting ? Math.ceil((WAIT_STEPS - world.step) / STEPS) : 0],
     cam,
