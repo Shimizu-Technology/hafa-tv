@@ -19,6 +19,8 @@ export const ROOM_CHECK_GLOBAL_LIMIT = 100
 export const JOIN_PEER_LIMIT = 10
 export const JOIN_GLOBAL_LIMIT = 100
 export const COMMAND_PER_SEC_LIMIT = 5
+export const INPUT_PER_SEC_LIMIT = 25
+export const MAX_INPUT_BYTES = 256
 
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([
@@ -314,12 +316,28 @@ const API_METHODS = new Map([
   ['/api/stream', 'GET'],
   ['/api/here', 'POST'],
   ['/api/do', 'POST'],
+  ['/api/input', 'POST'],
 ])
 
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const HERE_KEYS = new Set(['connection'])
+const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button'])
+
+const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
+
+// { connection, round, n, x, y, button }: games/live/world.mjs says what they mean.
+function readInput(data) {
+  assertOnlyKeys(data, INPUT_KEYS)
+  const { connection, x, y, ...rest } = data
+  const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
+  if (typeof connection !== 'string' || connection === '' || !thumb ||
+      !isWhole(rest.round, 1, Infinity) || !isWhole(rest.n, 1, Infinity) || !isWhole(rest.button, 0, Infinity)) {
+    throw new HttpError(400, 'invalid-input')
+  }
+  return { connection, thumb: { x, y, ...rest } }
+}
 
 export function createGuestHandler({
   hub: providedHub,
@@ -408,7 +426,7 @@ export function createGuestHandler({
       if (expect) res.writeContinue?.()
       const data = await readJsonBody(req, {
         allowEmpty: path === '/api/session',
-        maxBytes: MAX_BODY_BYTES,
+        maxBytes: path === '/api/input' ? MAX_INPUT_BYTES : MAX_BODY_BYTES,
         timeoutMs: bodyTimeout,
       })
 
@@ -441,6 +459,14 @@ export function createGuestHandler({
 
       if (!cookie.hash) {
         throw new HttpError(401, 'cookie-required')
+      }
+
+      if (path === '/api/input') {
+        secondLimits.check(`input:${cookie.hash}`, INPUT_PER_SEC_LIMIT)
+        secondLimits.take(`input:${cookie.hash}`)
+        const { connection, thumb } = readInput(data)
+        sendRoomResult(res, hub.input(cookie.hash, connection, thumb))
+        return { isStream: false }
       }
 
       if (path === '/api/room') {

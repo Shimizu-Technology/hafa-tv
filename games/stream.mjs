@@ -2,6 +2,7 @@
 // and the screen (party screen in part 1, TV screen in part 2).
 
 import { randomBytes } from 'node:crypto'
+import { createLiveClock } from './live/world.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
 export const MAX_STATE_VIEW_BYTES = 8 * 1024
@@ -75,6 +76,25 @@ export function createRoomHub({
   let nextBeatAt = null
   let timer = null
   let destroyed = false
+
+  // Live rounds run beside the room. Their frames go only to the TV, on the same stream as its views.
+  const live = createLiveClock({
+    now,
+    random: random ?? Math.random,
+    autoTimer,
+    tv: {
+      here: () => screenStream !== null,
+      unsent: () => bufferedBytes(screenStream.res),
+      send: (event, json) => writeChunkToScreen(screenStream, `event: ${event}\ndata: ${json}\n\n`),
+      drop() {
+        report('liveScreenBehind')
+        const behind = screenStream
+        detachScreenStream(behind)
+        endStreamSafely(behind, true)
+      },
+    },
+    finish: command => dispatch(command),
+  })
 
   function hasAnyStream() {
     return screenStream !== null || playerStreams.size > 0
@@ -172,8 +192,9 @@ export function createRoomHub({
     })
   }
 
-  function writeScreenEvent(stream, event, data) {
-    const chunk = formatSSE(event, data)
+  const writeScreenEvent = (stream, event, data) => writeChunkToScreen(stream, formatSSE(event, data))
+
+  function writeChunkToScreen(stream, chunk) {
     return writeToStream(stream, chunk, () => {
       detachScreenStream(stream)
     })
@@ -293,6 +314,9 @@ export function createRoomHub({
         onRoomClosed(lastCloseReason)
       }
     }
+
+    // 5. After the views, so the TV knows the round before its scene comes.
+    live.sync(room)
   }
 
   function allAwayCloseAt() {
@@ -438,6 +462,7 @@ export function createRoomHub({
     if (destroyed) return
     const time = now()
     processOverdue(time)
+    live.tick()
     sendBeats(time)
     schedule()
   }
@@ -462,6 +487,7 @@ export function createRoomHub({
         }
       }
     }
+    live.sync(room)
     schedule()
   }
 
@@ -534,6 +560,7 @@ export function createRoomHub({
     }
 
     pendingJoins.delete(tokenHash)
+    live.newTab(result.reply.playerId)
 
     // Replace any existing stream for this cookie: send `replaced` and end it.
     const previous = playerStreams.get(tokenHash)
@@ -640,6 +667,7 @@ export function createRoomHub({
       const closedView = { viewer: 'tv', status: 'closed', reason: lastCloseReason ?? 'closed' }
       sendStateToScreen(stream, closedView, true)
     }
+    live.newScreen()
 
     schedule()
     return { ok: true, status: 200 }
@@ -661,7 +689,7 @@ export function createRoomHub({
     if (stream.connectionId !== connection || player.connectionId !== connection) {
       return { ok: false, status: 409, code: 'replaced' }
     }
-    return { ok: true, stream }
+    return { ok: true, stream, player }
   }
 
   function here(tokenHash, connection) {
@@ -679,6 +707,15 @@ export function createRoomHub({
     check.stream.lastHereAt = time
     schedule()
     return { ok: true, status: 200, reply: { ok: true } }
+  }
+
+  // A thumb, up to 20 times a second. It goes straight to its seat's slot: no command, no view.
+  function input(tokenHash, connection, thumb) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) return check
+    const code = live.input(check.player.id, connection, thumb, now())
+    return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
 
   function playerCommand(tokenHash, connection, command) {
@@ -724,6 +761,7 @@ export function createRoomHub({
   function destroy() {
     destroyed = true
     clearScheduledTimer()
+    live.stop()
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
       detachPlayerStream(tokenHash, stream)
       endStreamSafely(stream, true)
@@ -749,6 +787,7 @@ export function createRoomHub({
     openPlayerStream,
     openScreenStream,
     here,
+    input,
     playerCommand,
     closeRoom,
     closeScreenStream,
