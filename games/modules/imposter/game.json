@@ -14,7 +14,7 @@
   ],
   "needs": ["words"],
   "kind": "turns",
-  "phone": ["phone.js", "phone.css"],
-  "tv": ["screen.js", "screen.css"],
+  "phone": ["phone.js", "phone.css", "mask.svg", "plain.svg", "thumb.svg"],
+  "tv": ["screen.js", "screen.css", "mask.svg"],
   "server": ["data/imposter.json"]
 }

@@ -1,0 +1,336 @@
+/* Imposter on the phone. Wide and dark: a held card has the same colour as one that isn't. */
+.game-imposter.game-panel {
+  flex: 1 1 0;
+  min-height: 0;
+  gap: 12px;
+  justify-content: center;
+  text-align: center;
+}
+
+.game-imposter .imp-stage,
+.game-imposter .imp-say {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 0;
+}
+
+.game-imposter .imp-title {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.15;
+  font-weight: 900;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.game-imposter .imp-title.is-you {
+  font-size: 40px;
+  color: var(--gold);
+}
+
+.game-imposter .imp-big {
+  margin: 0;
+  font-size: 40px;
+  line-height: 1.1;
+  font-weight: 900;
+  overflow-wrap: anywhere;
+}
+
+.game-imposter .imp-sub {
+  margin: 0;
+  min-height: 24px;
+  font-size: 18px;
+  line-height: 24px;
+  color: var(--ink-muted);
+}
+
+.game-imposter .imp-note {
+  margin: 0;
+  min-height: 22px;
+  font-size: 16px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+
+/* The card */
+.game-imposter .imp-card {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 168px;
+  padding: 12px;
+  border: 3px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface-strong);
+  touch-action: none;
+}
+
+.game-imposter[data-stage='look'] .imp-card {
+  flex: 1 1 auto;
+  min-height: 190px;
+  max-height: 420px;
+}
+
+.game-imposter .imp-back,
+.game-imposter .imp-front {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.game-imposter .imp-back img {
+  width: 84px;
+  height: 84px;
+}
+
+.game-imposter .imp-hold {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.game-imposter .imp-small {
+  font-size: 17px;
+  line-height: 22px;
+  color: var(--ink-muted);
+}
+
+.game-imposter .imp-middle {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+/* On the same pale circle, so a cat and no picture look alike from the sofa. */
+.game-imposter .imp-picture {
+  width: 64px;
+  height: 64px;
+  padding: 8px;
+  border-radius: 50%;
+  background: var(--card);
+}
+
+/* The same size for every word, so its size says nothing. */
+.game-imposter .imp-word {
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: 900;
+}
+
+/* Animals */
+.game-imposter .imp-face {
+  position: relative;
+  flex: 0 0 auto;
+  width: 96px;
+  height: 96px;
+}
+
+.game-imposter .imp-face img {
+  width: 100%;
+  height: 100%;
+}
+
+.game-imposter .imp-face .imp-mask {
+  position: absolute;
+  right: -14px;
+  bottom: -8px;
+  width: 50%;
+  height: 50%;
+}
+
+.game-imposter .imp-main {
+  min-height: 72px;
+  font-size: 22px;
+}
+
+.game-imposter .imp-votes,
+.game-imposter .imp-words {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: minmax(48px, 96px);
+  align-content: center;
+  gap: 10px;
+}
+
+.game-imposter .imp-vote {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 4px solid transparent;
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--ink-dark);
+  transition: transform 0.12s ease-out;
+}
+
+.game-imposter .imp-vote:active,
+.game-imposter .imp-choice:active {
+  transform: scale(0.97);
+}
+
+.game-imposter .imp-vote .imp-face {
+  width: 48px;
+  height: 48px;
+}
+
+/* The last one alone in its row gets the whole row. */
+.game-imposter .imp-vote:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+/* Up to four others: big animals with the name underneath. */
+.game-imposter .imp-votes.is-few {
+  grid-auto-rows: minmax(60px, 190px);
+}
+
+.game-imposter .is-few .imp-vote {
+  flex-direction: column;
+  justify-content: center;
+}
+
+.game-imposter .is-few .imp-face {
+  flex: 0 1 96px;
+  width: auto;
+  min-height: 0;
+}
+
+.game-imposter .is-few .imp-name {
+  flex: 0 0 auto;
+  max-width: 100%;
+  text-align: center;
+}
+
+.game-imposter .imp-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  line-height: 1.1;
+  font-weight: 800;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.game-imposter .imp-tick {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--gold);
+  font-size: 18px;
+  line-height: 30px;
+  font-weight: 900;
+  text-align: center;
+  opacity: 0;
+}
+
+.game-imposter .imp-vote.is-picked {
+  border-color: var(--gold);
+}
+
+.game-imposter .imp-vote.is-picked .imp-tick {
+  opacity: 1;
+}
+
+.game-imposter .imp-choice {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 4px solid transparent;
+  border-radius: 16px;
+  background: var(--card);
+  color: var(--ink-dark);
+  font-size: 18px;
+  line-height: 1.15;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+  transition: transform 0.12s ease-out;
+}
+
+.game-imposter .imp-choice:disabled {
+  opacity: 0.5;
+}
+
+.game-imposter .imp-choice.is-picked {
+  border-color: var(--gold);
+  opacity: 1;
+}
+
+.game-imposter .imp-points {
+  margin: 0;
+  font-size: 64px;
+  line-height: 1.1;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+.game-imposter .imp-points.is-none {
+  font-size: 26px;
+  color: var(--ink);
+}
+
+.game-imposter .is-late {
+  animation: game-imposter-late 0.25s 1.5s ease-out backwards;
+}
+
+@keyframes game-imposter-late {
+  from { opacity: 0; }
+}
+
+/* Lying down: the words on the left, the card on the right. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .game-imposter .imp-face {
+    width: 56px;
+    height: 56px;
+  }
+
+  .game-imposter .imp-card {
+    height: 128px;
+  }
+
+  .game-imposter[data-stage='look'] .imp-card {
+    min-height: 128px;
+  }
+
+  .game-imposter .imp-back img {
+    width: 56px;
+    height: 56px;
+  }
+
+  .game-imposter .imp-votes {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .game-imposter .imp-vote:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+
+  .game-imposter .imp-words {
+    grid-template-columns: repeat(5, 1fr);
+  }
+
+  .game-imposter .imp-main {
+    min-height: 52px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-imposter .imp-vote,
+  .game-imposter .imp-choice {
+    transition: none;
+  }
+}

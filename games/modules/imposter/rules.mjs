@@ -102,6 +102,12 @@ function deal(state, seats, now, random) {
 }
 
 const speaker = state => state.order[state.turn % state.order.length]
+const after = (state, seats) => {
+  const here = hereOf(state, seats)
+  const rest = Array.from({ length: state.order.length * state.laps }, (_, turn) => turn).slice(state.turn + 1)
+  const turn = rest.find(other => here.includes(state.order[other % state.order.length]))
+  return turn === undefined ? null : state.order[turn % state.order.length]
+}
 
 function clueFrom(state, turn, seats, now, random) {
   const here = hereOf(state, seats)
@@ -226,9 +232,15 @@ export function seat(state, { seats, player, change, now, random }) {
 }
 
 export const skip = (state, { seats, now, random }) =>
-  (state.stage === 'wait' ? { refuse: 'not-now' } : deal(state, seats, now, random))
+  (['result', 'dropped', 'wait'].includes(state.stage) ? { refuse: 'not-now' } : deal(state, seats, now, random))
 
-const base = state => ({ stage: state.stage, n: state.n, of: state.deck.length, durationMs: state.ms })
+// No timer bar where there's nothing to do: the bar would only hurry the big moments.
+const TIMED = ['look', 'clue', 'talk', 'vote', 'guess']
+const base = state => ({
+  stage: state.stage,
+  pill: `Word ${Math.max(1, state.n)} of ${state.deck.length}`,
+  ...(TIMED.includes(state.stage) ? { durationMs: state.ms } : {}),
+})
 
 // Everything from the reveal on is the same for everybody.
 function told(state) {
@@ -256,6 +268,7 @@ export function tv(state, { seats }) {
       ...base(state), group,
       ids: state.order.filter(id => ids.includes(id)),
       at: speaker(state),
+      next: after(state, seats),
       lap: Math.floor(state.turn / state.order.length) + 1,
       laps: state.laps,
     }
@@ -265,7 +278,7 @@ export function tv(state, { seats }) {
   }
 }
 
-// Three short lines that look alike from the sofa, whichever they are.
+// The one place that differs between phones. Three short lines that look alike from the sofa, whichever they are.
 export function cardFor(state, id) {
   const { word } = state.deck[state.n - 1]
   const knows = id !== state.imposter
@@ -289,10 +302,11 @@ export function phone(state, { seats, player }) {
   const open = () => ({ ...base(state), group, card: cardFor(state, player.id) })
   switch (state.stage) {
     case 'look': return { ...open(), looked: state.seen.includes(player.id) }
-    case 'clue': return { ...open(), at: speaker(state) }
+    case 'clue': return { ...open(), at: speaker(state), next: after(state, seats) }
     case 'talk': return { ...open(), said: state.ready.includes(player.id), ...readiness(state, seats) }
     case 'vote': return {
-      ...open(),
+      ...base(state),
+      group,
       entries: state.who.flatMap((id, entry) => (id === player.id || state.gone.includes(id) ? [] : [{ entry, id }])),
       chosen: state.who.indexOf(state.votes[player.id]),
     }
@@ -306,7 +320,8 @@ export function finished(state) {
   if (most === 0) return { moment: { text: 'No points this time!', ids: [] } }
   const ids = Object.keys(state.score).filter(id => state.score[id] === most)
   const fooled = ids.filter(id => state.escapes[id]).length
-  if (ids.length > 1) return { moment: { text: fooled ? 'Level at the top!' : 'Caught the imposter together!', ids } }
+  if (ids.length > 1 && !fooled) return { moment: { text: 'Caught the imposter together!', ids } }
+  if (ids.length > 1) return { moment: { text: fooled === ids.length ? 'Fooled everyone and got away!' : 'Level at the top!', ids } }
   if (!fooled) return { moment: { text: 'Best at catching imposters!', ids } }
   const times = state.escapes[ids[0]]
   return { moment: { text: times > 1 ? `Fooled everyone ${times} times!` : 'Fooled everyone and got away!', ids } }

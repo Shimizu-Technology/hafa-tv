@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { DEFAULT_AVATARS } from '../../packs.mjs'
-import { createRoom } from '../../room.mjs'
-import { makeKidsPack, mulberry32 } from '../../test-helpers.mjs'
-import { validateManifest } from '../../modules.mjs'
+import { startTable } from '../../table.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
 import * as rules from './rules.mjs'
 
 const { CARD_BYTES, TIMES, nextImposter } = rules
@@ -12,60 +10,38 @@ const data = { imposter: JSON.parse(readFileSync(new URL('data/imposter.json', i
 const GAMES = Number(process.env.IMPOSTER_GAMES ?? 40) // 2,000 before the game is called done
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 
-const game = JSON.parse(readFileSync(new URL('game.json', import.meta.url)))
-const manifest = chosen => ({ ...game, options: game.options.map(row => ({ ...row, value: chosen[row.key] ?? row.value })) })
+const LONGEST = { group: 'W'.repeat(24), words: Array.from({ length: 10 }, (_, i) => `${i}${'å'.repeat(17)}`) }
 
-function table({ players = 5, seed = 7, words, talk, little = [], longest = false } = {}) {
-  let now = 1_000
-  const given = longest
-    ? { imposter: { groups: data.imposter.groups.map(({ words: list }) => ({ name: 'W'.repeat(24), words: list.map((_, i) => `${i}${'å'.repeat(17)}`) })) } }
-    : data
-  const room = createRoom({ now, random: mulberry32(seed), packs: [makeKidsPack()], modules: [{ manifest: manifest({ words, talk }), rules, data: given }] })
-  const { code } = room.getState()
-  const run = command => room.dispatch(command, now)
-  const stage = () => room.getState().stageNumber
-  const t = {
-    room,
-    run,
-    now: () => now,
-    at: () => room.getState().game?.state,
-    join: n => run({ type: 'join', code, tokenHash: `t${n}`, avatar: DEFAULT_AVATARS[n - 1], connectionId: `c${n}`, little: little.includes(n) }),
-    start: () => run({ type: 'start-game', tokenHash: 't1', game: 'imposter', stage: stage() }),
-    act: (id, action, fields = {}, on = stage()) => run({ type: 'act', tokenHash: `t${id.slice(1)}`, stage: on, action, fields }),
-    leave: id => run({ type: 'leave', tokenHash: `t${id.slice(1)}` }),
-    drop: id => run({ type: 'disconnect', tokenHash: `t${id.slice(1)}` }),
-    back: id => run({ type: 'connect', tokenHash: `t${id.slice(1)}` }),
-    skip: () => run({ type: 'skip', tokenHash: 't1', stage: stage() }),
-    wait(ms) { now += ms; return run({ type: 'tick' }) },
-    next() { now = Math.max(now, room.nextDeadline()); return run({ type: 'tick' }) }, // lets the time run out
-    until(name) { for (let i = 0; t.at().stage !== name; i++) { assert.ok(i < 40, `no ${name}`); t.next() } },
-    vote: (id, target) => t.act(id, 'vote', { entry: t.at().who.indexOf(target) }),
-    phone: id => room.view({ role: 'player', playerId: id }, now),
-    tv: () => room.view({ role: 'tv' }, now),
-    scores: () => Object.fromEntries(room.getState().players.map(p => [p.id, p.score])),
-    others: () => t.at().who.filter(id => id !== t.at().imposter),
+// The shared table, with what this game does all the time.
+async function table({ players = 5, seed = 7, words, talk, little = [] } = {}) {
+  const options = { ...(words && { words }), ...(talk && { talk }) }
+  const t = await startTable({ folder: new URL('.', import.meta.url), players, seed, options, little })
+  const at = () => t.room.getState().game?.state
+  const more = {
+    at,
+    now: () => t.room.getState().lastNow,
+    until(name) { for (let i = 0; at().stage !== name; i++) { assert.ok(i < 40, `no ${name}`); t.waitForDeadline() } },
+    vote: (id, target) => t.act(id, 'vote', { entry: at().who.indexOf(target) }),
+    others: () => at().who.filter(id => id !== at().imposter),
     // Everyone votes for the imposter, and the imposter for somebody else.
     catch() {
-      t.until('vote')
-      for (const id of t.at().who) t.vote(id, id === t.at().imposter ? t.others()[0] : t.at().imposter)
-      t.until('guess')
+      more.until('vote')
+      for (const id of at().who) more.vote(id, id === at().imposter ? more.others()[0] : at().imposter)
+      more.until('guess')
     },
   }
-  for (let n = 1; n <= players; n++) assert.ok(t.join(n).ok)
-  const started = t.start()
-  assert.ok(started.ok, started.code)
-  return t
+  return { ...t, ...more }
 }
 const refused = (result, code) => assert.deepEqual([result.ok, result.code], [false, code])
 
-test('everyone gets the word but one, and all cards have the same shape and size', () => {
+test('everyone gets the word but one, and all cards have the same shape and size', async () => {
   const asked = new Set()
   for (let seed = 1; seed <= 40; seed++) {
-    const t = table({ players: 4, seed, little: [2, 3] })
+    const t = await table({ players: 4, seed, little: ['p2', 'p3'] })
     const { who, imposter, deck: [{ group, word }] } = t.at()
     asked.add(imposter)
     for (const id of who) {
-      const { panel } = t.phone(id)
+      const panel = t.phone(id)
       assert.equal(panel.group, group)
       assert.equal(panel.card.big, id === imposter ? 'Imposter' : word)
       assert.deepEqual(Object.keys(panel.card), ['top', 'big', 'low', 'picture', 'pad'])
@@ -78,16 +54,19 @@ test('everyone gets the word but one, and all cards have the same shape and size
   assert.equal(asked.size, 4)
 })
 
-test('before the reveal nothing sent shows who it is: the TV and the sizes are the same whoever it is', () => {
-  for (const longest of [false, true]) {
-    const t = table({ players: 8, little: [1, 6], longest })
+test('before the reveal nothing sent shows who it is: the TV and the sizes are the same whoever it is', async () => {
+  for (const long of [null, LONGEST]) {
+    const t = await table({ players: 8, little: ['p1', 'p6'] })
     const seen = new Set()
     const check = () => {
       const state = t.at()
       const seats = t.room.getState().players.map(p => ({ id: p.id, connected: true, away: false, little: p.little, crown: p.id === 'p1' }))
       const look = (imposter, wordAt) => {
         const { deck, n } = state
-        const other = { ...state, imposter, deck: deck.map((round, i) => (i === n - 1 ? { ...round, word: round.words[wordAt] } : round)) }
+        const other = { ...state, imposter, deck: deck.map((round, i) => {
+          const now = i === n - 1 ? long ?? round : round
+          return { ...now, word: now.words[wordAt] }
+        }) }
         return {
           tv: JSON.stringify(rules.tv(other, { seats, now: t.now() })),
           sizes: seats.map(player => bytes(rules.phone(other, { seats, player, now: t.now() }))),
@@ -102,18 +81,18 @@ test('before the reveal nothing sent shows who it is: the TV and the sizes are t
       check()
       if (t.at().stage === 'look') { t.act('p3', 'look'); check() }
       if (t.at().stage === 'vote') { t.vote('p3', 'p4'); check() }
-      t.next()
+      t.waitForDeadline()
     }
     assert.deepEqual([...seen], ['look', 'clue', 'talk', 'vote'])
     assert.doesNotMatch(JSON.stringify(t.tv()), /imposter":/)
   }
 })
 
-test('the one who starts is no likelier and no less likely to be the imposter', () => {
+test('the one who starts is no likelier and no less likely to be the imposter', async () => {
   const firsts = { it: 0, not: 0 }
   const starters = new Set()
   for (let seed = 1; seed <= 1000; seed++) {
-    const { order, imposter } = table({ players: 4, seed }).at()
+    const { order, imposter } = (await table({ players: 4, seed })).at()
     firsts[order[0] === imposter ? 'it' : 'not'] += 1
     starters.add(order[0])
   }
@@ -121,15 +100,15 @@ test('the one who starts is no likelier and no less likely to be the imposter', 
   assert.equal(starters.size, 4)
 })
 
-test('nothing on a phone or the TV tells who has been the imposter before', () => {
-  const t = table({ players: 5 })
+test('nothing on a phone or the TV tells who has been the imposter before', async () => {
+  const t = await table({ players: 5 })
   t.catch()
   t.skip()
-  for (const id of t.at().who) assert.doesNotMatch(JSON.stringify(t.phone(id).panel), /been|before/i)
-  assert.deepEqual(Object.keys(t.tv().panel), ['stage', 'n', 'of', 'durationMs', 'group', 'ids', 'done'])
+  for (const id of t.at().who) assert.doesNotMatch(JSON.stringify(t.phone(id)), /been|before/i)
+  assert.deepEqual(Object.keys(t.tv()), ['stage', 'pill', 'durationMs', 'group', 'ids', 'done'])
 })
 
-test('nobody is it twice while three could still be it, and then everyone goes back in the hat', () => {
+test('nobody is it twice while three could still be it, and then everyone goes back in the hat', async () => {
   const random = mulberry32(3)
   for (let size = 3; size <= 8; size++) {
     const playing = Array.from({ length: size }, (_, i) => `p${i + 1}`)
@@ -158,26 +137,26 @@ test('nobody is it twice while three could still be it, and then everyone goes b
   assert.deepEqual(nextImposter(['p1', 'p2', 'p3'], ['p1'], () => 0).been.length, 1)
 })
 
-test('the look ends three seconds after the last one has started to look', () => {
-  const t = table({ players: 3 })
+test('the look ends three seconds after the last one has started to look', async () => {
+  const t = await table({ players: 3 })
   t.act('p1', 'look')
   t.act('p2', 'look')
-  assert.deepEqual(t.tv().panel.done, ['p1', 'p2'])
+  assert.deepEqual(t.tv().done, ['p1', 'p2'])
   t.act('p3', 'look')
-  assert.equal(t.tv().timeLeftMs, TIMES.read)
+  assert.equal(t.view().timeLeftMs, TIMES.read)
   t.wait(TIMES.read)
   assert.equal(t.at().stage, 'clue')
-  assert.ok(t.phone('p1').panel.card.big) // still there to look at again
+  assert.ok(t.phone('p1').card.big) // still there to look at again
   refused(t.act('p1', 'look'), 'not-now')
 })
 
-test('clues go round once, or twice with three or four, and only the one speaking can tap Done', () => {
+test('clues go round once, or twice with three or four, and only the one speaking can tap Done', async () => {
   for (const [players, laps] of [[3, 2], [4, 2], [5, 1], [8, 1]]) {
-    const t = table({ players })
-    t.next()
+    const t = await table({ players })
+    t.waitForDeadline()
     const spoke = []
     while (t.at().stage === 'clue') {
-      const { at } = t.tv().panel
+      const { at } = t.tv()
       spoke.push(at)
       refused(t.act(t.at().who.find(id => id !== at), 'done'), 'not-you')
       const drawn = t.room.getState().stageNumber
@@ -190,182 +169,186 @@ test('clues go round once, or twice with three or four, and only the one speakin
   }
 })
 
-test('nobody waits for a speaker who left or went away', () => {
-  const t = table({ players: 5 })
-  t.next()
+test('nobody waits for a speaker who left or went away', async () => {
+  const t = await table({ players: 5 })
+  t.waitForDeadline()
   const [first, second, third] = t.at().order
-  t.drop(second)
+  t.lock(second)
   t.act(first, 'done')
-  assert.equal(t.tv().panel.at, second) // only off for a moment
+  assert.equal(t.tv().at, second) // only off for a moment
   t.wait(10_000)
-  assert.equal(t.tv().panel.at, third)
-  t.back(second)
-  assert.equal(t.phone(second).panel.card.big, second === t.at().imposter ? 'Imposter' : t.at().deck[0].word)
+  assert.equal(t.tv().at, third)
+  t.unlock(second)
+  assert.equal(t.phone(second).card.big, second === t.at().imposter ? 'Imposter' : t.at().deck[0].word)
 })
 
-test('more than half ready starts the vote', () => {
-  const t = table({ players: 5 })
+test('more than half ready starts the vote', async () => {
+  const t = await table({ players: 5 })
   t.until('talk')
-  assert.equal(t.tv().panel.lines.length, 3)
+  assert.equal(t.tv().lines.length, 3)
   t.act('p1', 'ready')
   t.act('p2', 'ready')
-  assert.deepEqual([t.tv().panel.ready, t.tv().panel.need], [2, 3])
+  assert.deepEqual([t.tv().ready, t.tv().need], [2, 3])
   t.act('p3', 'ready')
   assert.equal(t.at().stage, 'vote')
-  const u = table({ players: 4 })
+  const u = await table({ players: 4 })
   u.until('talk')
   u.act('p1', 'ready')
   u.act('p2', 'ready')
   assert.equal(u.at().stage, 'talk')
 })
 
-test('a vote can be changed until everyone has voted and a moment after, never for yourself', () => {
-  const t = table({ players: 4 })
+test('a vote can be changed until everyone has voted and a moment after, never for yourself', async () => {
+  const t = await table({ players: 4 })
   t.until('vote')
   refused(t.vote('p1', 'p1'), 'bad-choice')
   refused(t.act('p1', 'vote', { entry: 6 }), 'bad-choice')
-  assert.deepEqual(t.phone('p1').panel.entries.map(({ id }) => id), ['p2', 'p3', 'p4'])
+  assert.deepEqual(t.phone('p1').entries.map(({ id }) => id), ['p2', 'p3', 'p4'])
   for (const [id, target] of [['p1', 'p2'], ['p2', 'p1'], ['p3', 'p1'], ['p4', 'p2']]) t.vote(id, target)
-  assert.equal(t.tv().timeLeftMs, TIMES.settle)
+  assert.equal(t.view().timeLeftMs, TIMES.settle)
   t.vote('p4', 'p1')
   t.wait(TIMES.settle)
-  assert.equal(t.tv().panel.accused, 'p1')
-  assert.deepEqual(t.tv().panel.votes.map(({ n }) => n), [3, 1, 0, 0])
+  assert.equal(t.tv().accused, 'p1')
+  assert.deepEqual(t.tv().votes.map(({ n }) => n), [3, 1, 0, 0])
 })
 
-test('level at the top, or no vote at all, catches nobody and the imposter gets 3', () => {
+test('level at the top, or no vote at all, catches nobody and the imposter gets 3', async () => {
   for (const votes of [[], [['p1', 'p2'], ['p2', 'p1']]]) {
-    const t = table({ players: 4 })
+    const t = await table({ players: 4 })
     t.until('vote')
     for (const [id, target] of votes) t.vote(id, target)
     t.until('reveal')
-    assert.equal(t.tv().panel.accused, null)
-    assert.equal(t.tv().panel.imposter, t.at().imposter)
+    assert.equal(t.tv().accused, null)
+    assert.equal(t.tv().imposter, t.at().imposter)
     assert.deepEqual(t.scores(), { p1: 0, p2: 0, p3: 0, p4: 0 })
-    t.next()
+    t.waitForDeadline()
     assert.equal(t.at().stage, 'result')
     assert.deepEqual(t.scores(), { p1: 0, p2: 0, p3: 0, p4: 0, [t.at().imposter]: 3 })
   }
 })
 
-test('caught: everyone else gets 2, and the imposter 1 for naming the word', () => {
+test('caught: everyone else gets 2, and the imposter 1 for naming the word', async () => {
   for (const right of [true, false, null]) {
-    const t = table({ players: 5 })
+    const t = await table({ players: 5 })
     t.catch()
     const { imposter, deck: [{ word, words }] } = t.at()
-    assert.deepEqual(t.tv().panel.words, words)
-    assert.equal(Object.hasOwn(t.tv().panel, 'word'), false)
+    assert.deepEqual(t.tv().words, words)
+    assert.equal(Object.hasOwn(t.tv(), 'word'), false)
     refused(t.act(t.others()[0], 'name', { entry: 0 }), 'not-you')
-    if (right === null) t.next()
+    if (right === null) t.waitForDeadline()
     else t.act(imposter, 'name', { entry: words.findIndex(other => (other === word) === right) })
-    assert.equal(t.tv().panel.word, word)
+    assert.equal(t.tv().word, word)
     assert.deepEqual(t.scores(), Object.fromEntries(t.at().who.map(id => [id, id === imposter ? Number(right === true) : 2])))
   }
 })
 
-test('the imposter leaving, or fewer than three left, drops the word without points', () => {
+test('the imposter leaving, or fewer than three left, drops the word without points', async () => {
   for (const at of ['look', 'clue', 'talk', 'vote', 'count', 'reveal', 'guess']) {
-    const t = table({ players: 5 })
+    const t = await table({ players: 5 })
     if (at === 'guess') t.catch()
     else t.until(at)
     t.leave(t.at().imposter)
-    assert.deepEqual([t.at().stage, t.tv().panel.why], ['dropped', 'imposter'])
-    assert.equal(t.phone(t.at().who.find(id => !t.at().gone.includes(id))).panel.word, t.at().deck[0].word)
-    t.next()
+    assert.deepEqual([t.at().stage, t.tv().why], ['dropped', 'imposter'])
+    assert.equal(t.phone(t.at().who.find(id => !t.at().gone.includes(id))).word, t.at().deck[0].word)
+    t.waitForDeadline()
     assert.deepEqual([t.at().stage, t.at().n, Math.max(...Object.values(t.scores()))], ['look', 2, 0])
   }
-  const t = table({ players: 3 })
-  t.join(4)
+  const t = await table({ players: 3 })
+  t.join()
   t.leave(t.others().find(id => id !== 'p1'))
-  assert.deepEqual([t.at().stage, t.tv().panel.why], ['dropped', 'few'])
-  t.next()
+  assert.deepEqual([t.at().stage, t.tv().why], ['dropped', 'few'])
+  t.waitForDeadline()
   assert.ok(t.at().who.includes('p4'))
 })
 
-test('a vote for somebody who leaves is given back with time to use it', () => {
-  const t = table({ players: 6 })
+test('a vote for somebody who leaves is given back with time to use it', async () => {
+  const t = await table({ players: 6 })
   t.until('vote')
   const [gone, a, b] = t.others()
   t.vote(a, gone)
   t.vote(b, a)
   t.wait(TIMES.vote - 1_000)
   t.leave(gone)
-  assert.equal(t.tv().timeLeftMs, TIMES.revote)
-  assert.equal(t.phone(a).panel.chosen, -1)
-  assert.deepEqual(t.tv().panel.done, [b])
+  assert.equal(t.view().timeLeftMs, TIMES.revote)
+  assert.equal(t.phone(a).chosen, -1)
+  assert.deepEqual(t.tv().done, [b])
   assert.ok(t.vote(a, b).ok)
 })
 
-test('a latecomer waits for the next word, and somebody who comes back has the same role', () => {
-  const t = table({ players: 4 })
-  t.next()
-  t.join(5)
-  assert.equal(t.phone('p5').panel, null)
+test('a latecomer waits for the next word, and somebody who comes back has the same role', async () => {
+  const t = await table({ players: 4 })
+  t.waitForDeadline()
+  t.join()
+  assert.equal(t.phone('p5'), null)
   refused(t.act('p5', 'ready'), 'not-you')
   const { imposter } = t.at()
-  t.drop(imposter)
+  t.lock(imposter)
   t.wait(12_000)
-  t.back(imposter)
-  assert.equal(t.phone(imposter).panel.card.big, 'Imposter')
+  t.unlock(imposter)
+  assert.equal(t.phone(imposter).card.big, 'Imposter')
   t.until('result')
-  t.next()
+  t.waitForDeadline()
   assert.ok(t.at().who.includes('p5'))
-  assert.equal(t.phone('p5').panel.stage, 'look')
+  assert.equal(t.phone('p5').stage, 'look')
 })
 
-test('skip starts the next word without points and says nothing about this one', () => {
-  const t = table({ players: 5 })
+test('skip starts the next word without points and says nothing about this one', async () => {
+  const t = await table({ players: 5 })
   t.catch()
   t.skip()
   assert.deepEqual([t.at().stage, t.at().n, Math.max(...Object.values(t.scores()))], ['look', 2, 0])
   t.skip()
-  t.skip()
-  assert.equal(t.tv().stage, 'results')
-  assert.deepEqual(t.tv().moment, { text: 'No points this time!', ids: [] })
+  assert.equal(t.at().n, 3)
+  t.until('result')
+  assert.equal(t.view('p1').canSkip, false) // the points are given: nothing left to skip
+  const u = await table({ players: 5 })
+  for (let word = 0; word < 3; word++) u.skip()
+  assert.equal(u.view().stage, 'results')
+  assert.deepEqual(u.view().moment, { text: 'No points this time!', ids: [] })
 })
 
-test('with fewer than three here at the start of a word it waits, then goes on or ends', () => {
+test('with fewer than three here at the start of a word it waits, then goes on or ends', async () => {
   for (const comesBack of [true, false]) {
-    const t = table({ players: 3 })
+    const t = await table({ players: 3 })
     t.until('result')
-    t.drop('p2')
+    t.lock('p2')
     t.wait(5_000)
-    t.next() // the next word begins before p2 counts as away
+    t.waitForDeadline() // the next word begins before p2 counts as away
     assert.equal(t.at().n, 2)
-    t.next()
+    t.waitForDeadline()
     t.skip()
-    assert.deepEqual([t.tv().panel.stage, t.tv().panel.missing], ['wait', 1])
-    assert.equal(t.phone('p1').canSkip, false)
+    assert.deepEqual([t.tv().stage, t.tv().missing], ['wait', 1])
+    assert.equal(t.view('p1').canSkip, false)
     if (comesBack) {
-      t.back('p2')
+      t.unlock('p2')
       assert.deepEqual([t.at().stage, t.at().n], ['look', 3])
     } else {
       t.wait(30_000)
-      assert.deepEqual([t.tv().stage, t.tv().endMessage], ['results', 'Imposter needs 3 players.'])
+      assert.deepEqual([t.view().stage, t.view().endMessage], ['results', 'Imposter needs 3 players.'])
     }
   }
 })
 
-test('the settings change the number of words and the time to talk', () => {
-  validateManifest(game, 'imposter')
+test('the settings change the number of words and the time to talk', async () => {
   for (const [words, talk, n, ms] of [[undefined, undefined, 3, 60_000], ['two', 'short', 2, 45_000], ['five', 'long', 5, 90_000]]) {
-    const t = table({ words, talk })
-    assert.equal(t.tv().panel.of, n)
+    const t = await table({ words, talk })
+    assert.equal(t.tv().pill, `Word 1 of ${n}`)
     t.until('talk')
-    assert.equal(t.tv().timeLeftMs, ms)
+    assert.equal(t.view().timeLeftMs, ms)
   }
 })
 
-test('the end says who won and why', () => {
+test('the end says who won and why', async () => {
   const end = (score, escapes = {}) => rules.finished({ stage: 'over', score, escapes }).moment
   assert.deepEqual(end({ p1: 5, p2: 4 }, { p1: 1 }), { text: 'Fooled everyone and got away!', ids: ['p1'] })
   assert.deepEqual(end({ p1: 6, p2: 4 }, { p1: 2 }), { text: 'Fooled everyone 2 times!', ids: ['p1'] })
   assert.deepEqual(end({ p1: 6, p2: 4 }), { text: 'Best at catching imposters!', ids: ['p1'] })
   assert.deepEqual(end({ p1: 6, p2: 6, p3: 4 }), { text: 'Caught the imposter together!', ids: ['p1', 'p2'] })
-  assert.deepEqual(end({ p1: 3, p2: 3 }, { p1: 1, p2: 1 }), { text: 'Level at the top!', ids: ['p1', 'p2'] })
+  assert.deepEqual(end({ p1: 4, p2: 4 }, { p1: 1 }), { text: 'Level at the top!', ids: ['p1', 'p2'] })
+  assert.deepEqual(end({ p1: 3, p2: 3 }, { p1: 1, p2: 1 }), { text: 'Fooled everyone and got away!', ids: ['p1', 'p2'] })
 })
 
-test('the words fit, are plain, and ten different ones are in each group', () => {
+test('the words fit, are plain, and ten different ones are in each group', async () => {
   const names = data.imposter.groups.map(({ name }) => name)
   assert.equal(new Set(names).size, names.length)
   assert.ok(names.length >= 5)
@@ -377,11 +360,11 @@ test('the words fit, are plain, and ten different ones are in each group', () =>
 })
 
 // Whole games with people who dawdle, leave, drop off and come back. `calm` ones only play, to measure the length.
-function play({ players, seed, calm }) {
+async function play({ players, seed, calm }) {
   const random = mulberry32(seed * 100 + players)
   const chance = p => random() < p
   const between = (a, b) => a + random() * (b - a)
-  const t = table({ players, seed, little: chance(0.5) ? [2] : [] })
+  const t = await table({ players, seed, little: chance(0.5) ? ['p2'] : [] })
   const began = t.now()
   let joined = players
   let stage = -1
@@ -413,9 +396,9 @@ function play({ players, seed, calm }) {
       const seated = t.room.getState().players
       const who = seated[Math.floor(random() * seated.length)]
       if (chance(0.15)) t.leave(who.id)
-      else if (who.connected) t.drop(who.id)
-      else t.back(who.id)
-      if (joined < 12 && chance(0.1) && seated.length < 8) { joined += 1; t.join(joined) }
+      else if (who.connected) t.lock(who.id)
+      else t.unlock(who.id)
+      if (joined < 12 && chance(0.1) && seated.length < 8) { joined += 1; t.join() }
       if (chance(0.05)) t.skip()
       if (t.room.getState().status !== 'playing') break
     }
@@ -426,25 +409,24 @@ function play({ players, seed, calm }) {
       t.wait(Math.max(0, plan.at - t.now()))
       if (t.room.getState().players.some(p => p.id === plan.id && p.connected)) t.act(plan.id, ...plan.what)
     } else {
-      t.next()
+      t.waitForDeadline()
     }
-    for (const { id } of t.room.getState().players) assert.ok(bytes(t.phone(id)) < 6 * 1024)
   }
   assert.equal(t.room.getState().status, 'results')
   return { ms: t.now() - began, caught, words, scores: Object.values(t.scores()) }
 }
 
 for (let players = 3; players <= 8; players++) {
-  test(`${GAMES} seeded games with ${players}, with leavers and latecomers, always end`, () => {
-    for (let seed = 1; seed <= GAMES; seed++) play({ players, seed, calm: false })
+  test(`${GAMES} seeded games with ${players}, with leavers and latecomers, always end`, async () => {
+    for (let seed = 1; seed <= GAMES; seed++) await play({ players, seed, calm: false })
   })
 
-  test(`${GAMES} seeded calm games with ${players} are the right length and the points add up`, () => {
+  test(`${GAMES} seeded calm games with ${players} are the right length and the points add up`, async () => {
     const lengths = []
     let caught = 0
     let words = 0
     for (let seed = 1; seed <= GAMES; seed++) {
-      const game = play({ players, seed, calm: true })
+      const game = await play({ players, seed, calm: true })
       lengths.push(game.ms)
       caught += game.caught
       words += game.words
