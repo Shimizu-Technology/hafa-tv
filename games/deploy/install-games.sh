@@ -61,6 +61,7 @@ SHARED="$ROOT/Library/Application Support/HafaTVShared"
 TLS=$SHARED/games-tls             # The keeper writes identity.pem here.
 LINK=$SHARED/games-tv             # The TV service makes games.sock here.
 CONTROL_LINK=$SHARED/games-control # The game server makes control.sock here.
+PHOTOS=$SHARED/games-photos       # The control server writes the photos for the games here.
 LOG=$ROOT/private/var/log/hafa-games.log
 NODE=$ROOT/opt/homebrew/bin/node
 JOB=com.shimizu.hafa-games
@@ -170,7 +171,7 @@ closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
 
 # --- Settings ---------------------------------------------------------------
 
-GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID=''
+GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS=''
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -183,7 +184,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID) printf -v "$key" '%s' "$value" ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -195,8 +196,10 @@ load_config() {
   setting GAMES_GID '[2-4][0-9][0-9]'
   setting GAMES_CONTROL_GID '[2-4][0-9][0-9]'
   [ "$GAMES_CONTROL_GID" != "$GAMES_GID" ] || die "GAMES_GID and GAMES_CONTROL_GID must be different."
+  [ -z "$GAMES_PHOTOS" ] || setting GAMES_PHOTOS 'on'
   TV_UID=$(attribute "/Users/$TV_USER" UniqueID)
   [ -n "$TV_UID" ] || die "This Mac has no $TV_USER account."
+  CONTROL_UID=$(attribute "/Users/$CONTROL_USER" UniqueID)
 }
 
 # --- Account and group ------------------------------------------------------
@@ -299,6 +302,7 @@ step_folders() {
   folder "$TLS" "$TV_UID" "$GAMES_GID" 750
   folder "$LINK" "$TV_UID" "$GAMES_GID" 750
   folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750
+  [ -z "$GAMES_PHOTOS" ] || folder "$PHOTOS" "$CONTROL_UID" "$GAMES_CONTROL_GID" 750
   root_path "${LOG%/*}"
   [ ! -L "$LOG" ] || die "$LOG is a link."
   [ ! -e "$LOG" ] || [ -f "$LOG" ] || die "$LOG must be a plain file."
@@ -316,6 +320,7 @@ ready() { # VERSION. Everything 'account', 'folders' and 'code' set up is still 
   shared_folder
   for path in "$TLS" "$LINK"; do expect_folder "$path" "$TV_UID" "$GAMES_GID" 750 "Run 'folders'."; done
   expect_folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750 "Run 'folders'."
+  [ -z "$GAMES_PHOTOS" ] || expect_folder "$PHOTOS" "$CONTROL_UID" "$GAMES_CONTROL_GID" 750 "Run 'folders'."
   [ "$(stat -f '%u %g %Lp %HT' "$LOG")" = "$GAMES_UID 0 600 Regular File" ] && ! has_rules "$LOG" || die "$LOG is wrong. Run 'folders'."
   [ -d "$1" ] || die "The game server isn't installed. Run 'code', or 'rollback' if an update was interrupted."
   root_tree "$1"
@@ -366,6 +371,22 @@ step_verify() {
   for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock"; do closed "$OTHER_USER" "$TV_USER" "$path"; done
   for path in "$CONTROL_LINK" "$CONTROL_LINK/control.sock"; do closed "$OTHER_USER" "$GAMES_USER" "$path"; done
   closed "$OTHER_USER" "$GAMES_USER" "$LOG"
+  [ -z "$GAMES_PHOTOS" ] || verify_photos
+}
+
+verify_photos() { # The control account writes the photos for the games, the game account reads them, and nobody else does.
+  local path
+  for path in -r -w -x; do can "$CONTROL_USER" "$path" "$PHOTOS"; done
+  can "$GAMES_USER" -r "$PHOTOS"
+  can "$GAMES_USER" -x "$PHOTOS"
+  cannot "$GAMES_USER" -w "$PHOTOS"
+  if as "$CONTROL_USER" test -e "$PHOTOS/list.json"; then
+    can "$GAMES_USER" -r "$PHOTOS/list.json"
+    cannot "$GAMES_USER" -w "$PHOTOS/list.json"
+  else
+    echo "Not there yet, so not checked: $PHOTOS/list.json"
+  fi
+  for path in "$TV_USER" "$OTHER_USER"; do closed "$path" "$CONTROL_USER" "$PHOTOS"; done
 }
 
 # --- Versions ---------------------------------------------------------------
@@ -550,18 +571,18 @@ LOAD_ALL='
   loaded["games/party.mjs"].loadPartyAssets({ screenDir, art, modules: games?.modules })
   if (missing.size) throw Error("files are missing")'
 
-knows_control() { # FOLDER. That version reads HAFA_GAMES_CONTROL, and its launchd template has it.
+knows() { # FOLDER SETTING. That version reads the setting, a folder, and its launchd template has it.
   local said
-  said=$(try_code "$1" "$READS_CONTROL" "$MARK") || die "The game server in $1 doesn't load."
-  grep -qx "$MARK-reads-control" <<< "$said" && grep -q '<key>HAFA_GAMES_CONTROL</key>' "$1/games/deploy/$JOB.plist.tmpl"
+  said=$(try_code "$1" "$READS_SETTING" "$MARK" "$2") || die "The game server in $1 doesn't load."
+  grep -qx "$MARK-reads-setting" <<< "$said" && grep -q "<key>$2</key>" "$1/games/deploy/$JOB.plist.tmpl"
 }
 # The answer is a line of its own with this run's MARK, whatever else the modules print.
 # shellcheck disable=SC2016
-READS_CONTROL='
-  const [code, mark] = process.argv.splice(1)
+READS_SETTING='
+  const [code, mark, name] = process.argv.splice(1)
   const { configFromEnv } = await import(code + "/games/server.mjs")
-  const known = Object.values(configFromEnv({ HAFA_GAMES_CONTROL: "/a/folder" })).includes("/a/folder")
-  if (known) console.log("\n" + mark + "-reads-control")'
+  const known = Object.values(configFromEnv({ [name]: "/a/folder" })).includes("/a/folder")
+  if (known) console.log("\n" + mark + "-reads-setting")'
 
 step_code() {
   ids_free
@@ -620,13 +641,20 @@ answers() {
 
 make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing it anywhere.
   local leave_out=()
-  if ! knows_control "$1"; then
+  if ! knows "$1" HAFA_GAMES_CONTROL; then
     echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
     leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
+  fi
+  if [ -z "$GAMES_PHOTOS" ]; then
+    leave_out+=(-e '/<key>HAFA_GAMES_PHOTOS/d')
+  elif ! knows "$1" HAFA_GAMES_PHOTOS; then
+    echo "This version of the game server doesn't know HAFA_GAMES_PHOTOS yet, so it's left out of the job."
+    leave_out+=(-e '/<key>HAFA_GAMES_PHOTOS/d')
   fi
   JOB_FILE=$(sed ${leave_out[@]+"${leave_out[@]}"} \
     -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
+    -e "s|@PHOTOS@|$PHOTOS|" -e "s|@CONTROL_UID@|$CONTROL_UID|" -e "s|@GAMES_CONTROL_GID@|$GAMES_CONTROL_GID|" \
     -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" \
     "$1/games/deploy/$JOB.plist.tmpl")
   ! grep '@[A-Z_]*@' <<< "$JOB_FILE" || die "The launchd template has a name this script doesn't fill in."

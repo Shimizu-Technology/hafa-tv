@@ -2250,6 +2250,15 @@ body {
   text-overflow: ellipsis;
 }
 
+.tv-action-info.is-long .tv-action-title {
+  display: none;
+}
+
+.tv-action-info.is-long .tv-action-reason {
+  margin-top: 0;
+  white-space: normal;
+}
+
 .tv-action-reason.is-flash {
   color: #ffd13b;
   font-weight: 800;

@@ -103,6 +103,14 @@ export function checkPhotos(list, yearOrNow) {
   return { ok: true, reason: null }
 }
 
+// What's missing when checkPhotos says no.
+export function photosNeeded(list, yearOrNow) {
+  const usable = usablePhotos(list, yearOrNow)
+  if (usable.length === 0) return { more: 2, what: '2 photos with a year' }
+  if (usable.length === 1) return { more: 1, what: '1 more photo with a year' }
+  return { more: 1, what: '1 photo from another time' }
+}
+
 // Computes the wheel range [minYear, maxYear] without leaking the oldest photo's year or matching any true year.
 export function computeWheelRange(oldest, currentYear, random) {
   const base = Math.floor((oldest - 5) / 5) * 5

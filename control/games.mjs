@@ -67,13 +67,22 @@ function parseList(value, max, what, keyOf, parse) {
   return items
 }
 
+// Only with photos that are too few: how many more, and what for.
+function parseShort(short, why) {
+  must(why === 'photos' && hasExactKeys(short, ['more', 'what']), 'short')
+  must(isWholeNonNeg(short.more) && short.more > 0, 'short')
+  return { more: short.more, what: parseLabel(short.what, 'short') }
+}
+
 function parseGame(item) {
-  must(hasExactKeys(item, ['id', 'title', 'group', 'min', 'max', 'ok', 'why']), 'game')
+  const keys = ['id', 'title', 'group', 'min', 'max', 'ok', 'why']
+  const hasShort = Object.hasOwn(item ?? {}, 'short')
+  must(hasExactKeys(item, hasShort ? [...keys, 'short'] : keys), 'game')
   const { id, title, group, min, max, ok, why } = item
   must(matches(id, WORD) && GAME_GROUPS.includes(group), 'game')
   must(isSeats(min) && isSeats(max) && min <= max, 'game')
   must(ok === true ? why === null : ok === false && GAME_REASONS.includes(why), 'game')
-  return { id, title: parseLabel(title, 'game'), group, min, max, ok, why }
+  return { id, title: parseLabel(title, 'game'), group, min, max, ok, why, ...(hasShort ? { short: parseShort(item.short, why) } : {}) }
 }
 
 function parseOption(item) {

@@ -16,7 +16,7 @@ import { isBadAnswer, whatAndWhere } from './browsers.mjs'
 import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { countRefusals, thumbOnPad, wrongPoints } from './party.mjs'
-import { withPhotos } from './photos.mjs'
+import { samplePhotos } from './photos.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
 import { readyToStop } from './server.mjs'
@@ -567,6 +567,8 @@ test('points in the middle of a round, a button that is always refused and a mis
   const bad = (method, status, path = '/x.js') => isBadAnswer(method, status, `http://tv${path}`)
   assert.deepEqual([bad('GET', 404), bad('GET', 500), bad('POST', 500), bad('POST', 400), bad('POST', 404)], [true, true, true, true, true])
   assert.deepEqual([bad('GET', 200), bad('GET', 404, '/favicon.ico'), bad('POST', 409)], [false, false, false])
+  const photo = `/photos/${'0'.repeat(32)}`
+  assert.deepEqual([bad('GET', 404, photo), bad('GET', 500, photo), bad('GET', 404, '/photos/1')], [false, true, true])
   assert.equal(whatAndWhere({ message: 'x is not a function', stack: 'TypeError\n at y (https://tv/games/photo/phone.js?v=2:158:7)' }), 'x is not a function (phone.js:158)')
 })
 
@@ -681,34 +683,23 @@ test('joining branches stops at a collision and names both, and a decided one mu
   }
 })
 
-test('a game that needs photos gets made-up ones, and the year', async () => {
+test('the photos for the games that need some have the names and drawings the games bring', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hafa-photo-test-'))
-  mkdirSync(join(dir, 'snap/data'), { recursive: true })
-  mkdirSync(join(dir, 'other'))
-  writeFileSync(join(dir, 'snap/game.json'), JSON.stringify({ id: 'snap', needs: ['photos', 'words'] }))
-  writeFileSync(join(dir, 'snap/data/sample.json'), JSON.stringify([{ id: 'a1', name: 'A Boat' }]))
-  writeFileSync(join(dir, 'snap/rules.mjs'), 'export const start = given => given\nexport const advance = (state, given) => ({ state, given })\nexport const tv = () => 7\n')
-  writeFileSync(join(dir, 'snap/screen.js'), 'HafaGames.add("snap", panel)')
-  writeFileSync(join(dir, 'other/game.json'), JSON.stringify({ id: 'other' }))
-  const { dirs, photos, close } = await withPhotos([dir])
   try {
-    assert.deepEqual([...photos.keys()], ['a1'])
-    assert.deepEqual(readdirSync(dirs[0]), ['snap'])
-    assert.deepEqual(JSON.parse(readFileSync(join(dirs[0], 'snap/game.json'))).needs, ['words'])
-    const rules = await import(join(dirs[0], 'snap/rules.mjs'))
-    const year = new Date().getFullYear()
-    assert.deepEqual(rules.start({ now: 1 }), { now: 1, photos: [{ id: 'a1', name: 'A Boat' }], year })
-    assert.equal(rules.advance('s', { now: 2 }).given.year, year)
-    assert.equal(rules.tv(), 7)
-    // The TV's panel finds ctx.photo, and only that one panel does.
-    const panel = { mount: (to, ctx) => ctx.photo('a1', 2) }
-    const added = []
-    const HafaGames = { add: (id, one) => added.push(one) }
-    new Function('HafaGames', 'panel', readFileSync(join(dirs[0], 'snap/screen.js'), 'utf8'))(HafaGames, panel)
-    assert.equal(added[0].mount(null, {}), '/made-up-photos/a1/2.jpg')
+    for (const folder of ['snap/data', 'snap/scenes', 'other']) mkdirSync(join(dir, folder), { recursive: true })
+    writeFileSync(join(dir, 'snap/game.json'), JSON.stringify({ id: 'snap', needs: ['photos', 'words'] }))
+    writeFileSync(join(dir, 'snap/data/sample.json'), JSON.stringify([
+      { id: 'a1', kind: 'place', name: 'A Boat', year: 1990 }, { id: 'a2', kind: 'person', name: 'Captain', year: null },
+    ]))
+    writeFileSync(join(dir, 'snap/scenes/a1.svg'), '<svg/>')
+    writeFileSync(join(dir, 'other/game.json'), JSON.stringify({ id: 'other' }))
+    const { list, drawings } = await samplePhotos([dir])
+    assert.deepEqual(list.map(({ id, ...photo }) => photo), [
+      { kind: 'place', name: 'A Boat', year: 1990 }, { kind: 'person', name: 'Captain', year: null },
+    ])
+    for (const { id } of list) assert.match(id, /^[0-9a-f]{32}$/)
+    assert.deepEqual([...drawings], [[list[0].id, '<svg/>']])
   } finally {
-    close()
     rmSync(dir, { recursive: true, force: true })
   }
-  assert.equal(existsSync(dirs[0]), false)
 })

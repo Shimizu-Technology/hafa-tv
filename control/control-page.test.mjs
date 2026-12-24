@@ -10185,6 +10185,9 @@ test('a grey card says why in words, and too few players never stops someone cho
   assert.match(card('sumo').textContent, /Needs 2 players/)
   assert.match(card('fake').textContent, /Needs 3 players/)
   assert.match(card('photo').textContent, /Needs photos/)
+  f.games.game('photo').short = { more: 3, what: 'photos of 3 more people' }
+  await f.screen.pass(1_000)
+  assert.match(card('photo').textContent, /Needs photos of 3 more people/)
   assert.match(card('charades').textContent, /Needs words/)
   assert.match(card('match').textContent, /1–8 players/)
 

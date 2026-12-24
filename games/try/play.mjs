@@ -6,7 +6,8 @@
 //   --players 5         people, from the game's fewest up to 8
 //   --seconds 120       a game that isn't over by then has failed
 //   --film out/         where the film, pictures and numbers go (nothing is filmed without it)
-//   --trouble lock      lock, off-wifi, reload, second-tab, leaver, latecomer, tv-stops-reading, standstill, or all
+//   --trouble lock      lock, off-wifi, reload, second-tab, leaver, latecomer, tv-stops-reading, standstill,
+//                       photo-hidden (a game with family photos), or all
 //   --webkit            one phone in WebKit, the browser engine of an iPhone
 //   --seed 7            the same people choosing the same way (the clock is still real)
 //   --slow 80           every phone's line this many ms late, with half as much again now and then
@@ -60,8 +61,9 @@ async function main() {
     },
   })
   const [gameId] = positionals
-  const { ids } = await gameList()
-  const names = values.trouble === 'all' ? Object.keys(TROUBLES) : values.trouble ? values.trouble.split(',') : [null]
+  const { ids, modules } = await gameList()
+  const needs = modules.find(({ manifest }) => manifest.id === gameId)?.manifest.needs ?? []
+  const names = values.trouble === 'all' ? Object.keys(TROUBLES).filter(name => !TROUBLES[name].only || needs.includes(TROUBLES[name].only)) : values.trouble ? values.trouble.split(',') : [null]
   const wrong = !ids.includes(gameId) ? `Which game? ${ids.join(', ')}`
     : !(Number(values.players) >= 1 && Number(values.players) <= 8) ? '--players goes from 1 to 8'
       : names.some(name => name !== null && !TROUBLES[name]) ? `--trouble is one of: ${Object.keys(TROUBLES).join(', ')}, all`

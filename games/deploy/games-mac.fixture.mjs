@@ -45,6 +45,7 @@ export class GamesMac extends FakeMac {
     this.tls = join(this.shared, 'games-tls')
     this.link = join(this.shared, 'games-tv')
     this.controlLink = join(this.shared, 'games-control')
+    this.gamePhotos = join(this.shared, 'games-photos')
     this.log = this.path('private/var/log/hafa-games.log')
     this.plist = this.path(`Library/LaunchDaemons/${gamesJob}.plist`)
     this.controlState = this.path('Library/Application Support/HafaControl')
@@ -95,14 +96,14 @@ export class GamesMac extends FakeMac {
 
   // A root-owned copy of the real game server. The last line says which version it is
   // and what the pretend launchd sees it do: works, crashes, or stays silent.
-  // With control=true, configFromEnv reads HAFA_GAMES_CONTROL (the newer game server).
+  // With control=true, configFromEnv reads HAFA_GAMES_CONTROL (the newer game server). The same with photos.
   // Without `whole`, the repo's own games stay behind, and what only they or a tool use. They're many files,
   // and one test installs all of them.
-  release(version, { games = 'works', control = true, whole = false } = {}) {
+  release(version, { games = 'works', control = true, photos = true, whole = false } = {}) {
     super.release(version)
     const dir = this.source
     for (const name of readdirSync(repo)) {
-      if (/^[a-z-]+\.mjs$/.test(name)) this.write(join(dir, name), readFileSync(join(repo, name)))
+      if (/^[a-z-]+\.[mc]js$/.test(name)) this.write(join(dir, name), readFileSync(join(repo, name)))
     }
     rmSync(join(dir, 'games'), { recursive: true, force: true }) // What the control page's release has there.
     cpSync(join(repo, 'games'), join(dir, 'games'), {
@@ -117,6 +118,7 @@ export class GamesMac extends FakeMac {
     } else if (!control && server.includes('HAFA_GAMES_CONTROL')) {
       server = server.replace(/^.*HAFA_GAMES_CONTROL.*\n?/gm, '')
     }
+    if (!photos) server = server.replace(/^.*HAFA_GAMES_PHOTOS.*\n?/gm, '')
     this.write(join(dir, 'games/server.mjs'), server + `\n// ${version} ${games}`)
     this.sweep()
     this.owners.set(this.key(join(dir, 'games/art/dog.svg')), { uid: 0, gid: 20 }) // As in a folder of root's that belongs to staff.

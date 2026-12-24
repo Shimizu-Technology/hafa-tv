@@ -292,6 +292,27 @@ test('editing changes the list and not the pictures, and taking a photo out leav
   ['use', 'edit', 'remove', 'use'].map(action => ({ action: 'game-photo-' + action, actor: h.owner.id, photo: photo.id })))
 })
 
+test('names that differ only in capitals, spaces or punctuation get one spelling, and it can be corrected', async t => {
+  const h = await harness(t, Array(5).fill('shown'))
+  const [first, second, third, place, other] = h.photos
+  const names = async () => (await h.reader.list()).map(({ kind, name }) => `${kind} ${name}`).sort()
+  await h.mark(first, 'uncle bo')
+  assert.equal((await h.use(h.owner, second, { name: 'Uncle  Bo.' })).data.game.name, 'uncle bo')
+  await h.mark(place, 'Uncle Bo', { kind: 'place' })
+  const marked = await h.mark(other, 'Uncle Bob')
+  // Another photo's name is changed to it.
+  await h.mark(third, 'Chef Nani')
+  const { version } = await h.game(third)
+  assert.equal((await h.use(h.owner, third, { version, name: 'UNCLE BO' })).data.game.name, 'uncle bo')
+  // Written anew on a photo that has it, it changes on all of them, and an old page can't undo that.
+  const before = await h.game(second)
+  assert.equal((await h.use(h.owner, first, { version: (await h.game(first)).version, name: 'Uncle Bo' })).data.game.name, 'Uncle Bo')
+  assert.deepEqual(await h.game(second), { ...before, name: 'Uncle Bo', version: before.version + 1 })
+  assert.equal((await h.use(h.owner, second, { version: before.version, name: 'uncle bo' })).status, 409)
+  assert.deepEqual((await h.game(other)).version, marked.game.version)
+  assert.deepEqual(await names(), ['person Uncle Bo', 'person Uncle Bo', 'person Uncle Bo', 'person Uncle Bob', 'place Uncle Bo'])
+})
+
 test('wrong input and old versions change nothing', async t => {
   const h = await harness(t, ['shown', 'hidden', 'waiting', 'skipped'])
   const [photo, hidden, waiting, skipped] = h.photos

@@ -79,6 +79,9 @@ function makeTestTwelveDir(t) {
     writeFileSync(join(modDir, 'phone.js'), 'export default { mount(root) { root.textContent = "Playing" }, update() {}, unmount() {} }\n')
     writeFileSync(join(modDir, 'screen.js'), `window.HafaGames.add(${JSON.stringify(g.id)}, { mount: function (root, ctx) { root.appendChild(ctx.el('p', 'test-panel', 'Playing')); root.appendChild(ctx.strip({})) }, update: function () {}, unmount: function () {} })\n`)
     writeFileSync(join(modDir, 'rules.mjs'), `export const actions = { go: { from: 'any', fields: {} } }
+export const checkPhotos = photos => ({ ok: photos.length > 0, reason: null })
+export const photosNeeded = () => ({ more: 1, what: '1 more photo' })
+export const photos = state => ({ state })
 export function start({ seats, now }) {
   return { state: { players: seats.map(s => s.id), step: 'play', dueAt: now + 10_000 }, window: true }
 }

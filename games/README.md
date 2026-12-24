@@ -27,7 +27,7 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 
 ### The control socket, version 2
 
-`GET /state` and every write give the same answer: `{ v: 2, room, chosen, options, games }`. `room` is `null` or `{ id, status, game, stage, needed, canSkip, turnPlayerId, players }`, each player is `{ id, avatar, name, score, place, isHost, connected, away }`, `options` are the chosen game's rows (`{ key, label, value, values: [{ value, label }] }`), and `games` lists every game with `ok` and `why` (`players`, `photos` or `words`). In the results `players` come in the order of their places, and `place` is the number the TV and phones show. It's `null` at any other time, for someone who joined after the game, and for someone the game ranks nowhere.
+`GET /state` and every write give the same answer: `{ v: 2, room, chosen, options, games }`. `room` is `null` or `{ id, status, game, stage, needed, canSkip, turnPlayerId, players }`, each player is `{ id, avatar, name, score, place, isHost, connected, away }`, `options` are the chosen game's rows (`{ key, label, value, values: [{ value, label }] }`), and `games` lists every game with `ok` and `why` (`players`, `photos` or `words`). A game that has some family photos but too few also has `short: { more, what }`, such as `{ more: 2, what: 'photos of 2 more people' }`: say `what` as it is. In the results `players` come in the order of their places, and `place` is the number the TV and phones show. It's `null` at any other time, for someone who joined after the game, and for someone the game ranks nowhere.
 
 | Write | Exactly these fields |
 |---|---|
@@ -39,6 +39,14 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 | `POST /end` | `room` |
 
 `room` is the id from the answer: stage numbers start again in the next room. A write that can't happen changes nothing and gives 409 with `no-room`, `stage-changed` (also for another room), `game-changed`, `needs-players`, `needs-photos`, `needs-words`, `game-problem`, `not-now`, `unknown-setting` or `unknown-player`. Anything else that's wrong gives 400.
+
+### Family photos
+
+Optional, in TV mode only: `HAFA_GAMES_PHOTOS=<absolute-path-to-folder>`, with `HAFA_GAMES_PHOTOS_UID` and `HAFA_GAMES_PHOTOS_GID`, the owner and group of that folder. The control server fills it (`control/README.md`, "Photos in games"), and `games-photos.mjs` in the repository root reads and checks it. A list that's missing, broken or over ten minutes old means there are no photos, and nothing else stops.
+
+- The server looks at the list every few seconds and gives a changed one to the running game, so a hidden photo is gone from it within 10 seconds.
+- Only the TV gets pictures, over the signed screen, for the one photo and step on the screen now. Each address is random, new for every round and step, and says nothing about the photo. A phone gets no picture, address or ID.
+- Names, years and IDs of photos aren't logged.
 
 ### Choosing and starting a game
 

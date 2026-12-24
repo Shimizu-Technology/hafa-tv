@@ -393,6 +393,28 @@ async function standsStill(context, watch) {
   }
 }
 
+// Somebody takes the photo on the TV out of the games, before the reveal. Ten seconds is what the family is told.
+async function photoHidden({ check, isOn, room, tv, album, say }) {
+  const panelNow = () => room.view({ role: 'tv' }).panel
+  const src = () => tv.page.evaluate(() => performance.getEntriesByType('resource').filter(({ initiatorType }) => initiatorType === 'img').map(({ name }) => name).filter(name => name.includes('/photos/')).at(-1) ?? null)
+  const guessing = panel => (panel?.photoId && (panel.phase ?? panel.step) !== 'reveal' ? panel.photoId : null)
+  const photoId = album && await until(() => !isOn() || guessing(panelNow()), 'a photo to guess', TURN_MS).catch(() => null)
+  if (!photoId || !isOn()) return check('a photo is taken away before its reveal', false, photoId ? LONGER : 'this game shows none')
+  const { name } = room.getState().photos.find(({ id }) => id === photoId)
+  await pause(1_000)
+  const address = await src()
+  const since = Date.now()
+  album.hide(photoId)
+  const gone = await until(() => !isOn() || panelNow()?.photoId !== photoId, 'another photo', 10_000).then(() => true, () => false)
+  check('the game leaves the photo within 10 s', gone, 'it was still on')
+  say(`  the photo was gone after ${((Date.now() - since) / 1_000).toFixed(1)} s`)
+  const status = await tv.page.evaluate(url => fetch(url).then(({ status }) => status), address)
+  check('its picture is not there any more', status >= 400, `it answered ${status}`)
+  check('its name is in no list any more', !JSON.stringify(room.getState().photos).includes(name), name)
+  await pause(1_500)
+  check('the TV shows another photo', !isOn() || await src() !== address, 'it still has the old one')
+}
+
 export const TROUBLES = {
   lock: { what: 'a phone is locked for 20 s', run: context => away(context, { ms: 20_000, locked: true }) },
   'off-wifi': { what: 'a phone is off the Wi-Fi for 30 s', run: context => away(context, { ms: 30_000, locked: false }) },
@@ -402,4 +424,5 @@ export const TROUBLES = {
   latecomer: { what: 'somebody comes in the middle', run: latecomer },
   'tv-stops-reading': { what: 'the TV gets stuck and comes back in the next round', run: tvStopsReading },
   standstill: { what: 'the server stands still for 0.6 s and for 5 s in the middle of a round', run: standstill },
+  'photo-hidden': { what: 'the photo on the TV is taken out of the games', run: photoHidden, only: 'photos' },
 }

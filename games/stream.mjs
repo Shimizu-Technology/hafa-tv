@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { createLiveClock } from './live/world.mjs'
+import { createPhotoNames } from './photo-names.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
 // The results hold the menu, the options, everyone twice and their notes: up to 10 KiB with 14 games, on the
@@ -106,6 +107,15 @@ export function createRoomHub({
     },
     finish: command => dispatch(command),
   })
+
+  // The TV's view as it leaves here: a family photo in it gets a made-up name and address.
+  const photoNames = createPhotoNames()
+  function screenView(time) {
+    const view = room.view({ role: 'tv' }, time)
+    const { games, game } = room.getState()
+    const shows = Boolean(game && games.get(game.kind).needs?.includes('photos'))
+    return photoNames.rename(view, shows)
+  }
 
   function hasAnyStream() {
     return screenStream !== null || playerStreams.size > 0
@@ -272,7 +282,7 @@ export function createRoomHub({
 
     // 2. Send updated views to all active streams whose view changed.
     if (screenStream) {
-      const tvView = room ? room.view({ role: 'tv' }, time) : { viewer: 'tv', status: 'closed', reason: state.closeReason }
+      const tvView = room ? screenView(time) : { viewer: 'tv', status: 'closed', reason: state.closeReason }
       sendStateToScreen(screenStream, tvView, state.status === 'closed')
     }
 
@@ -498,7 +508,7 @@ export function createRoomHub({
         writeScreenEvent(screenStream, 'room', roomMeta)
       }
       if (screenStream) {
-        const rawTvView = room.view({ role: 'tv' }, time)
+        const rawTvView = screenView(time)
         sendStateToScreen(screenStream, rawTvView, true)
         const { drawing } = stripDrawing(rawTvView)
         if (drawing && screenStream) {
@@ -675,7 +685,7 @@ export function createRoomHub({
         writeScreenEvent(stream, 'room', roomMeta)
       }
       if (screenStream === stream) {
-        const rawTvView = room.view({ role: 'tv' }, time)
+        const rawTvView = screenView(time)
         sendStateToScreen(stream, rawTvView, true)
         const { drawing } = stripDrawing(rawTvView)
         if (drawing && screenStream === stream) {
@@ -690,6 +700,13 @@ export function createRoomHub({
 
     schedule()
     return { ok: true, status: 200 }
+  }
+
+  // The photo and step behind an address the TV was given, or null once the game has moved on from it.
+  function screenPhoto(file) {
+    if (!room) return null
+    screenView(Math.max(room.getState().lastNow, now()))
+    return photoNames.find(file)
   }
 
   function checkPlayerConnection(tokenHash, connection) {
@@ -806,6 +823,7 @@ export function createRoomHub({
     join,
     openPlayerStream,
     openScreenStream,
+    screenPhoto,
     here,
     input,
     playerCommand,
