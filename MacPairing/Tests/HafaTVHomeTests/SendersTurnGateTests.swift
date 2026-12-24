@@ -3174,6 +3174,36 @@ struct PageRecoveryDaemonTests {
         }
     }
 
+    /// Killed after Vizio Home was sent and before the TV showed it: the next service reads only the file.
+    @Test func aServiceKilledDuringTheRecoveryStillWaitsForAQuestion() async throws {
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, state: state)
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        try #require(await stepUntil(clock: run.clock, step: .milliseconds(250)) { await run.tv.sendCount == 1 })
+        await run.pass(2)
+        #expect(await run.gate.snapshot().activeTurn?.handle.kind == .pageRecovery, "still open")
+        await run.gate.flushWrites()
+        let left = try #require(await run.probe.savedBytes)
+        await run.stop()
+
+        let next = HarnessState()
+        next.autoActivateOnLaunchAccepted = false
+        let later = try await start(.home, saved: left, phoneActions: [.youtube], state: next)
+        await later.tv.setDispatchBehavior(.accept(switchTo: nil))
+        var asked = 0
+        for _ in 0..<12 {
+            let before = await later.tv.sendCount
+            let question = Task { await later.daemon.phoneActions.handle(.ask(what: .youtube)) }
+            await later.pass(5) // The next question comes while this one is still open.
+            guard case .ticket = await question.value else { continue }
+            asked += 1
+            #expect(await later.tv.sendCount == before)
+        }
+        #expect(asked > 3)
+        await later.stop()
+    }
+
     /// Opening Hafa TV would throw the question away while somebody reads it.
     @Test func aQuestionOnAPhoneHoldsTheTriesFromVizioHomeToo() async throws {
         // After the first of the three tries, and after all of them.
