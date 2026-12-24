@@ -9,7 +9,7 @@ import { TV_APPS, TV_NO_ACTIONS_TEXT, appButtons, pauseSheet, pauseValue, tvForP
 import { setAriaDisabled, setTextIfChanged } from '/tv-shared.js'
 
 const TV_LOOK_MS = 2_000 // Somebody pressing keys is on Remote, which looks more often.
-const NUMBERS_WAIT_MS = 2_500
+const NUMBERS_WAIT_MS = 5_000
 const TV_WAIT_MS = 1_500
 
 // Home: what's on the TV, the things people come for, what waits for somebody, and how the screen is set.

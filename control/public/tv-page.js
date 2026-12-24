@@ -119,7 +119,7 @@ export function tvScreen({
     setTextIfChanged(onNowRest, rest ?? '')
     onTv.classList.toggle('tv-empty', !live)
     // Whoever may pause reads it at the row below. For the others it's here.
-    const pauseText = live?.pauseLeft > 0 ? tvPauseText(live.pauseLeft) : ''
+    const pauseText = live?.pauseLeft > 0 && !can(viewer, 'tv') ? tvPauseText(live.pauseLeft) : ''
 
     const listed = live ? live.state.actions.filter(what => TV_APPS.includes(what)) : null
     if (listed) apps.list(listed, heading)

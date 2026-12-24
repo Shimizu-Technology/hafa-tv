@@ -334,7 +334,7 @@ export function tvRemote({ node, guard, send, onAccessLost, onSent }) {
       side.hidden = steps.hidden && sound.hidden
       homeHint.hidden = !shows(['home'])
       const hint = paused
-        ? 'Hafa TV is paused, so it won’t come back by itself after Home.'
+        ? 'Hafa TV is paused, so it won’t come back by itself after Home. Back to photos ends that.'
         : 'After Home, Hafa TV comes back by itself. To stay there, pause it first.'
       if (homeHint.textContent !== hint) homeHint.textContent = hint
       if (focused?.hidden) {
