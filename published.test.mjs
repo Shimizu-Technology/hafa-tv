@@ -3986,3 +3986,18 @@ test('a photo whose time is over stays while no other photo loads', async () => 
   for (const end = at + 8000; at < end; at += 2000) await beat(at)
   assert.deepEqual(b.shown(), [first])
 })
+
+test('once its time is over a photo asked for is no longer reported, also with only one other photo', async t => {
+  const h = hostHarness(t, { photos: [ID1], order: createPhotoOrder() })
+  h.now = 60_000
+  const { key } = await h.event('pulse')
+  await h.photo(key, 0)
+  h.fx.publish([ID1], { show: { photo: ID3, request: ASK, at: h.wall }, extra: [ID3] })
+  await h.event('pulse', key)
+  assert.equal((await h.get(`/photos/${key}/show/${ASK}/0`)).status, 200)
+  assert.deepEqual((await h.readNow()).photos, [ID1, ID3])
+  await h.photo(key, 0) // The one to go back to, loaded meanwhile.
+  assert.deepEqual((await h.readNow()).photos, [ID3, ID1])
+  for (let at = 0; at <= SHOW_MS + 5000; at += 2000) { h.now += 2000; h.wall += 2000; await h.event('pulse', key) }
+  assert.deepEqual((await h.readNow()).photos, [ID1])
+})

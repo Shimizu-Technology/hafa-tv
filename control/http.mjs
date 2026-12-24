@@ -339,7 +339,7 @@ export const controlRoutes = new Map(Object.entries({
       const refused = tvShowRefusal(await tv.readState({ signal, recheck }))
       if (refused) return { refused }
       recheck()
-      return store.showOnTv(prepared.photo, identity.id)
+      return store.showOnTv(prepared.photo, identity)
     }
   },
   '/api/tv/showing': read('tv', ({ store }) => store.tvShowing()),

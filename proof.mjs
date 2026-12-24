@@ -213,7 +213,16 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   function showFor(manifest, current, nowMono, nowWall) {
     const wanted = manifest.show
     if (showing && (showing.grant !== current || wanted?.request !== showing.request ||
-        wanted.photo !== showing.photo || showEnded(showing, nowMono))) showing = null
+        wanted.photo !== showing.photo || showEnded(showing, nowMono))) {
+      const { photo, request } = showing
+      // It's over, so the TV no longer reports it, also when there is just one other photo to go back to.
+      // While another one replaces it, it stays on screen a moment longer.
+      if (showing.grant === current && current.waiting !== photo && (!wanted || wanted.request === request)) {
+        const rest = current.recent.filter(id => id !== photo)
+        if (rest.length) current.recent = rest
+      }
+      showing = null
+    }
     if (!showing && wanted && !taken.has(wanted.request) && messageBlockedSetId !== manifest.setId) {
       const age = nowWall - wanted.at
       if (age >= 0 && age <= SHOW_FRESH_MS && age <= nowMono - startedMono) {

@@ -300,8 +300,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let showUndone = false // A request that wasn't saved may have left a file in the TV's folder.
   function observeShow(record, time) {
     const status = record.ended ? null : readNow(time)
-    // Only a report about the manifest as it is now counts. Until the TV has caught up, nothing changes.
-    if (status && status.setId === manifest?.setId) {
+    // Only a report about the manifest that asks for it counts. Until the TV has caught up, nothing changes.
+    if (status && status.setId === manifest?.setId && manifest.show?.request === record.request) {
       record.on = status.photos.includes(record.file)
       if (record.on) record.wasOn = true
     }
@@ -759,18 +759,18 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     showRefusal: refuseShow,
     // Asks the TV for the photo, replacing any earlier request. The same photo asked for again while it
     // is still on its way or on the TV is the same request.
-    showOnTv(id, actor) {
-      const why = refuseShow(id)
+    showOnTv(id, identity) {
+      const why = refuseShow(id, identity)
       if (why) return { refused: why }
       const time = now()
-      if (!readNow(time)) return { refused: 'notShowing' }
+      if (!manifest?.photos.length || !readNow(time)) return { refused: 'notShowing' }
       const current = liveShow(time)
       if (current?.id === id && showView(current, time).state !== 'over') return { sent: showView(current, time) }
       const file = fileOf(id)
       if (!publishedFile(file)) return { refused: 'photoMissing' }
       if (current) current.ended = true
       show = { id, file, request: randomBytes(16).toString('hex'), at: time, started: ran(), on: false, wasOn: false, ended: false }
-      event.run(actor, 'tv-show', id, time)
+      event.run(identity.id, 'tv-show', id, time)
       changed = true
       return { sent: showView(show, time) }
     },

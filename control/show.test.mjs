@@ -19,9 +19,10 @@ const hafaTv = { on: 'hafaTV', app: null, live: true, busy: false }
 async function tvService(t, statusDir) {
   const tv = { reading: { ...hafaTv }, down: false, asked: 0 }
   const server = createServer(socket => {
-    socket.on('error', () => {}).setEncoding('utf8').once('data', line => {
+    socket.on('error', () => {}).setEncoding('utf8').once('data', async line => {
       const { command } = JSON.parse(line)
       tv.asked++
+      await tv.waits?.()
       if (tv.down || command !== 'state') return socket.destroy()
       const { on, app, live, busy, age = 0, game } = tv.reading
       socket.end(JSON.stringify({
@@ -249,6 +250,7 @@ test('a request that cannot be taken out of the manifest does no harm and goes l
   assert.equal((await f.show(f.ana, odd.id)).status, 200)
   f.report([odd.id])
   assert.equal((await f.showing()).state, 'on')
+  if (process.getuid() === 0) return t.skip('root can write anywhere')
   chmodSync(f.publishedDir, 0o550) // Nothing can be written there.
   f.advance(SHOW_LIFE_MS)
   f.report([f.manifest().photos[0]])
@@ -261,6 +263,38 @@ test('a request that cannot be taken out of the manifest does no harm and goes l
   await f.start()
   assert.equal(f.manifest().show, null)
   assert.ok(!f.copies().includes(odd.id))
+})
+
+test('a photo the TV had loaded ahead is on only once the TV has read the request', async t => {
+  const f = await library(t)
+  const [first, second] = f.photos
+  f.report([first.id, second.id])
+  const reply = await f.show(f.ana, second.id)
+  assert.equal(reply.data.sent.state, 'sent')
+  assert.equal((await f.showing()).state, 'sent')
+  f.advance(SHOW_MISSED_MS)
+  assert.equal((await f.showing()).state, 'missed', 'a TV that went quiet never showed it')
+})
+
+test('a photo hidden while the TV is being asked stays a secret from a member who may not see hidden ones', async t => {
+  const f = await library(t)
+  const [first, second] = f.photos
+  f.report([first.id])
+  f.tv.waits = async () => {
+    f.tv.waits = null
+    assert.equal((await f.ask(f.ana, `/api/photos/${second.id}/hide`, { version: second.version })).status, 200)
+  }
+  assert.equal((await f.show(f.kiko, second.id)).status, 404)
+  assert.equal(f.manifest().show, null)
+})
+
+test('with nothing left that plays, nothing can be put on the TV', async t => {
+  const f = await library(t, { count: 2 })
+  f.report([f.photos[0].id])
+  const chosen = await f.ask(f.ana, '/api/tv-choice', { version: 1, mode: 'albums', albums: [], allowEmpty: true })
+  assert.equal(chosen.status, 200)
+  assert.deepEqual(f.manifest().photos, [])
+  assert.deepEqual((await f.show(f.ana, f.photos[1].id)).data, { refused: 'notShowing' })
 })
 
 test('a photo outside the chosen albums gets its file for the show, and the clean-up takes it away afterwards', async t => {
@@ -349,6 +383,7 @@ test('a replacement that cannot be saved leaves the request before it alone, and
   const { request } = (await f.show(f.ana, second.id)).data.sent
   f.report([second.id])
   assert.equal((await f.showing()).state, 'on')
+  if (process.getuid() === 0) return t.skip('root can write anywhere')
   chmodSync(f.publishedDir, 0o550) // Nothing can be written there.
   f.advance(2_000)
   assert.equal((await f.show(f.ana, odd.id)).status, 503)

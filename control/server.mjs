@@ -503,9 +503,9 @@ export async function startControl(config, {
         const why = photos.showRefusal(photo, identity)
         return why ? { refused: why } : { photo }
       },
-      showOnTv(id, actor) {
+      showOnTv(id, identity) {
         photoReady()
-        return transaction(() => photos.showOnTv(id, actor))
+        return transaction(() => photos.showOnTv(id, identity))
       },
       tvShowing: () => photos.showing(),
       prepareGamesGo: loggedStep('games-tv-go', tv.prepareGamesGo),
