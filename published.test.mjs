@@ -14,11 +14,11 @@ import {
   MAX_MESSAGE_AHEAD_MS, MAX_MESSAGE_LENGTH, MAX_PHOTO_BYTES, MAX_PHOTOS,
   MAX_SECONDS, MIN_SECONDS, NOW_FILENAME, manifestPhotosId, manifestSetId,
   normalizeMessageText, parseManifest, parseNowStatus,
-  serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE
+  serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE, SHOW_FRESH_MS, SHOW_MS
 } from './published-manifest.mjs'
 import { createNowStatusWriter, createPhotoOrder, createPublishedReader, PHOTO_ORDER_FILENAME } from './published.mjs'
 import { createPublishedFixture, syntheticJpeg, syntheticPhotoId } from './published.fixture.mjs'
-import { gridHandler, PHOTO_GRACE } from './proof.mjs'
+import { gridHandler, PHOTO_GRACE, SHOW_FRESH_MS as HOST_SHOW_FRESH_MS, SHOW_MS as HOST_SHOW_MS } from './proof.mjs'
 
 const MANIFEST_READ_TIMEOUT = 2000
 import { favoritesOperator } from './favorites-operator.mjs'
@@ -45,7 +45,7 @@ test('manifest serialization and parsing validate schema, ignore unknown fields,
   const empty = serializeManifest({ revision: 0, photos: [] })
   const parsedEmpty = parseManifest(empty)
   assert.deepEqual(parsedEmpty, {
-    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null, theme: 'auto',
+    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null, theme: 'auto', show: null,
     setId: manifestSetId(empty), photosId: manifestPhotosId([])
   })
 
@@ -3557,4 +3557,340 @@ test('nothing of the page goes on working once it moves to a game', async () => 
   b.emit('pagehide')
   assert.match(b.elements.status.textContent, /^Opening games…/)
   assert.equal(b.timers.size, 0)
+})
+
+// --- 9. Show on the TV now ---
+
+const ASK = 'a5'.repeat(16)
+const ASK2 = 'b6'.repeat(16)
+const homeOf = reply => JSON.parse(reply.body).home
+
+test('a request in the manifest is checked like everything else there, and a bad one never costs the photos', () => {
+  assert.deepEqual([HOST_SHOW_MS, HOST_SHOW_FRESH_MS], [SHOW_MS, SHOW_FRESH_MS], 'the TV host keeps its own copy of the times')
+  const show = { photo: ID3, request: ASK, at: 1700000000000 }
+  const plain = serializeManifest({ revision: 7, photos: [ID1, ID2], seconds: 12 })
+  const asked = serializeManifest({ revision: 7, photos: [ID1, ID2], seconds: 12, show })
+  assert.deepEqual(parseManifest(asked).show, show)
+  assert.equal(parseManifest(plain).show, null)
+  assert.equal(parseManifest(asked).photosId, parseManifest(plain).photosId, 'asking changes no key')
+  assert.notEqual(parseManifest(asked).setId, parseManifest(plain).setId)
+  // An older reader keeps only what it knows, so it sees the same photos and settings.
+  const { show: _, setId, ...rest } = parseManifest(asked)
+  const { show: __, setId: ___, ...before } = parseManifest(plain)
+  assert.deepEqual(rest, before)
+  for (const bad of [
+    null, 'x', [], {}, { ...show, photo: 'A'.repeat(32) }, { ...show, request: '../' + ID1 }, { ...show, at: -1 },
+    { ...show, at: 1.5 }, { ...show, at: String(show.at) }, { ...show, extra: true }, { photo: ID3, request: ASK }
+  ]) {
+    const raw = Buffer.from(JSON.stringify({ v: 1, revision: 3, photos: [ID1, ID2], seconds: 20, show: bad }))
+    const parsed = parseManifest(raw)
+    assert.deepEqual([parsed.photos, parsed.seconds, parsed.show], [[ID1, ID2], 20, null], JSON.stringify(bad))
+    if (bad !== null) assert.throws(() => serializeManifest({ revision: 1, photos: [ID1], show: bad }))
+  }
+})
+
+test('the host gives a fresh request once, to the page holding the key, and serves only that photo for it', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2], order: createPhotoOrder() })
+  h.now = 60_000
+  const r1 = await h.event('pulse')
+  assert.equal(homeOf(r1).show, undefined)
+  const first = await h.photo(r1.key, 0)
+  const on = [ID1, ID2].find(id => first.body.equals(syntheticJpeg(id)))
+  h.wall += 1000
+  h.fx.publish([ID1, ID2], { show: { photo: ID3, request: ASK, at: h.wall - 1000 }, extra: [ID3] })
+  const r2 = await h.event('pulse', r1.key)
+  assert.equal(r2.key, r1.key, 'the same photos keep their key')
+  assert.deepEqual(homeOf(r2).show, { ticket: ASK, left: SHOW_MS })
+  for (const url of [
+    `/photos/${r1.key}/show/${ASK2}/0`, `/photos/${'d'.repeat(32)}/show/${ASK}/0`, `/photos/${r1.key}/show/${ASK}/2`,
+    `/photos/${r1.key}/show/${ASK}`, `/photos/${r1.key}/show/${ASK.toUpperCase()}/0`
+  ]) assert.equal((await h.get(url)).status, 404, url)
+  const asked = await h.get(`/photos/${r1.key}/show/${ASK}/0`)
+  assert.equal(asked.status, 200)
+  assert.ok(asked.body.equals(syntheticJpeg(ID3)))
+  assert.equal(asked.headers['cache-control'], 'no-store')
+  assert.deepEqual((await h.readNow()).photos, [on, ID3], 'the TV reports it beside the one it shows now')
+  // The host keeps asking for it while it shows, and a little longer for the fade.
+  for (let i = 0; i < 16; i++) {
+    h.now += 2000
+    h.wall += 2000
+    assert.deepEqual(homeOf(await h.event('pulse', r1.key)).show, { ticket: ASK, left: SHOW_MS })
+  }
+  h.now += 1001
+  h.wall += 1001
+  assert.equal(homeOf(await h.event('pulse', r1.key)).show, undefined, 'over 33 seconds after the TV got it')
+  assert.equal((await h.get(`/photos/${r1.key}/show/${ASK}/0`)).status, 404)
+  // The normal photos go on, and the asked one is never part of them.
+  const next = await h.photo(r1.key, 1)
+  assert.equal(next.status, 200)
+  assert.ok(!next.body.equals(syntheticJpeg(ID3)))
+})
+
+test('a request counts only while fresh, only once, never from before the host started, and never across a clock jump', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2] })
+  const ask = async (request, at, extra = {}) => {
+    h.fx.publish([ID1, ID2], { show: { photo: ID2, request, at }, ...extra })
+  }
+  // The host started just now, so a request from a moment ago was made before it: a restarted TV.
+  await ask(ASK, h.wall - 500)
+  const r0 = await h.event('pulse')
+  assert.equal(homeOf(r0).show, undefined, 'a restarted host never shows an earlier request')
+  h.now += 1000
+  h.wall += 1000
+  assert.equal(homeOf(await h.event('pulse', r0.key)).show, undefined, 'not later either')
+
+  h.now = 60_000
+  await ask(ASK2, h.wall - SHOW_FRESH_MS - 1)
+  assert.equal(homeOf(await h.event('pulse', r0.key)).show, undefined, 'too old')
+  await ask(ASK2, h.wall + 1)
+  assert.equal(homeOf(await h.event('pulse', r0.key)).show, undefined, 'from the future')
+  await ask(ASK2, h.wall - SHOW_FRESH_MS)
+  const r1 = await h.event('pulse', r0.key)
+  assert.deepEqual(homeOf(r1).show, { ticket: ASK2, left: SHOW_MS })
+
+  // A new page (reloaded, or after a lapse) never gets it again, nor does the old one.
+  h.session = 'sess-2'
+  const r2 = await h.event('pulse', r1.key)
+  assert.notEqual(r2.key, r1.key)
+  assert.equal(homeOf(r2).show, undefined)
+  assert.equal((await h.get(`/photos/${r1.key}/show/${ASK2}/0`)).status, 404)
+  assert.equal((await h.get(`/photos/${r2.key}/show/${ASK2}/0`)).status, 404)
+
+  // The wall clock steps back a minute. A request it made before looks new once the clock gets
+  // there again, but the host knows the manifest from before the step.
+  const later = 'c7'.repeat(16)
+  await ask(later, h.wall + 1000)
+  h.now += 2000
+  h.wall += 2000 - 60_000
+  assert.equal(homeOf(await h.event('pulse', r2.key)).show, undefined)
+  h.now += 59_000
+  h.wall += 59_000
+  assert.equal(homeOf(await h.event('pulse', r2.key)).show, undefined, 'blocked until a new manifest')
+  const fresh = 'd8'.repeat(16)
+  await ask(fresh, h.wall)
+  assert.deepEqual(homeOf(await h.event('pulse', r2.key)).show, { ticket: fresh, left: SHOW_MS }, 'a new request after the step counts')
+
+  // A step forward makes a request old at once.
+  const ahead = 'e9'.repeat(16)
+  await ask(ahead, h.wall)
+  h.now += 2000
+  h.wall += 2000 + 10_000
+  assert.equal(homeOf(await h.event('pulse', r2.key)).show, undefined)
+})
+
+test('the photo leaves as fast as any other when the request goes, and a missing file costs only the request', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2] })
+  h.now = 60_000
+  h.fx.publish([ID1, ID2], { show: { photo: ID3, request: ASK, at: h.wall }, extra: [ID3] })
+  const r1 = await h.event('pulse')
+  assert.deepEqual(homeOf(r1).show, { ticket: ASK, left: SHOW_MS })
+  assert.equal((await h.get(`/photos/${r1.key}/show/${ASK}/0`)).status, 200)
+  // Hidden or deleted: the control server writes the manifest without the request.
+  h.fx.publish([ID1, ID2], { prune: true })
+  assert.equal((await h.get(`/photos/${r1.key}/show/${ASK}/0`)).status, 404)
+  const r2 = await h.event('pulse', r1.key)
+  assert.equal(r2.key, r1.key)
+  assert.equal(homeOf(r2).show, undefined, 'the next answer no longer asks for it')
+  assert.equal((await h.photo(r2.key, 0)).status, 200, 'the photos go on')
+
+  // Asked for, but its file is gone: the photos go on and nothing waits.
+  h.fx.publish([ID1, ID2], { show: { photo: ID3, request: ASK2, at: h.wall } })
+  const r3 = await h.event('pulse', r2.key)
+  assert.deepEqual(homeOf(r3).show, { ticket: ASK2, left: SHOW_MS })
+  assert.equal((await h.get(`/photos/${r3.key}/show/${ASK2}/0`)).status, 404)
+  assert.equal((await h.photo(r3.key, 1)).status, 200)
+  // In the set, and hidden: the set changes, so the key does too, as for any hidden photo.
+  h.fx.publish([ID1, ID2], { show: { photo: ID2, request: 'f0'.repeat(16), at: h.wall } })
+  const r4 = await h.event('pulse', r3.key)
+  h.fx.publish([ID1], { prune: true })
+  assert.equal((await h.get(`/photos/${r4.key}/show/${'f0'.repeat(16)}/0`)).status, 404)
+  assert.notEqual((await h.event('pulse', r4.key)).key, r4.key)
+})
+
+// The real page and host, with the photo order. Returns what reached the screen and when.
+async function showSession(h, ms, { during, ids = h.fx.photos, strip = false } = {}) {
+  const answers = []
+  const b = browserHarness({
+    rotate: 8050,
+    random: Math.random,
+    // The page gets the host's whole answer, settings and request included.
+    onEvent: async (name, key) => {
+      h.now = 60_000 + b.time
+      h.wall = b.wall
+      answers.push(b.time)
+      const reply = await h.event(name, key)
+      return { ...reply, ...(reply.body && { home: JSON.parse(reply.body).home }) }
+    }
+  })
+  if (strip) delete b.window.hafaBackdrop.show
+  const screen = [], loaded = []
+  let done = 0
+  const settle = async () => {
+    for (; done < b.images.length; done++) {
+      const image = b.images[done]
+      if (!image.src) continue // Dropped before it got here.
+      const reply = await h.get(image.src)
+      if (reply.status !== 200) { image.onerror(); continue }
+      image.id = ids.find(id => reply.body.equals(syntheticJpeg(id)))
+      loaded.push(image.id)
+      image.onload()
+    }
+    const front = b.shown().at(-1)
+    if (front && front !== screen.last) { screen.last = front; screen.push({ id: front.id, at: b.time }) }
+  }
+  await b.activate()
+  await settle()
+  for (let at = 0; at < ms; at += 2000) {
+    await during?.(at, b, screen, loaded)
+    await b.heartbeat()
+    await settle()
+  }
+  return { screen: screen.map(({ id }) => id), times: [...screen], loaded, answers, b }
+}
+
+test('a photo asked for comes in within a heartbeat, stays its time, and the round goes on with nothing skipped or repeated', async t => {
+  for (const outside of [false, true]) {
+    const ids = idsOf(10)
+    const X = outside ? syntheticPhotoId(900) : null
+    const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+    let asked = null, target = X, dropped = null
+    const run = await showSession(h, 8050 * 16 + SHOW_MS, {
+      ids: [...ids, syntheticPhotoId(900)],
+      during: async (at, b, screen, loaded) => {
+        // Between two changes of photo, so the one loaded ahead is still waiting when the answer comes.
+        if (at !== 10000) return
+        // One that hasn't been on yet, and not the one loaded ahead.
+        dropped = loaded.at(-1)
+        target ??= ids.find(id => !loaded.includes(id))
+        asked = b.time
+        h.fx.publish(ids, { show: { photo: target, request: ASK, at: b.wall }, extra: outside ? [X] : [] })
+      }
+    })
+    const at = run.times.findIndex(({ id }) => id === target)
+    assert.ok(at > 0, 'it reached the screen')
+    // The harness's heartbeats drift a little, so measure from the first one after the request.
+    const answer = run.answers.find(time => time > asked)
+    assert.ok(answer - asked <= 4000)
+    assert.equal(run.times[at].at, answer, 'on screen with the first answer after it was asked for')
+    const stayed = run.times[at + 1].at - run.times[at].at
+    assert.ok(stayed >= SHOW_MS - 2000 && stayed <= SHOW_MS + 2000, `stayed ${stayed} ms`)
+    // Every photo of the set once before any repeats, the asked one counting as its turn.
+    const round = run.screen.filter(id => id !== X).slice(0, ids.length)
+    assert.deepEqual(sorted(round), sorted(ids), outside ? 'outside the set' : 'inside the set')
+    assert.ok(run.screen.includes(dropped), 'the photo loaded ahead when it was asked for still comes round')
+    if (outside) assert.equal(run.screen.filter(id => id === X).length, 1, 'and the one from outside only once')
+  }
+})
+
+test('mixed versions: an older TV ignores the request and an older page ignores the answer, and both play as now', async t => {
+  const ids = idsOf(8)
+  for (const [label, options] of [
+    // A TV from before reads no request in the manifest.
+    ['older TV', { wrapReader: base => ({ ...base, readManifest: async () => {
+      const manifest = await base.readManifest()
+      return manifest && { ...manifest, show: null }
+    } }) }],
+    ['older page', {}]
+  ]) {
+    const h = hostHarness(t, { photos: ids, order: createPhotoOrder(), ...options })
+    const run = await showSession(h, 8050 * 10, {
+      strip: label === 'older page',
+      during: async (at, b) => {
+        if (at === 10000) h.fx.publish(ids, { show: { photo: ids[0], request: ASK, at: b.wall } })
+      }
+    })
+    assert.deepEqual(sorted(run.screen.slice(0, ids.length)), sorted(ids), label)
+    assert.ok(run.b.images.every(image => !image.src?.includes('/show/')), label + ' never asks for it')
+    for (let i = 1; i < run.times.length - 1; i++) {
+      const stayed = run.times[i + 1].at - run.times[i].at
+      assert.ok(stayed <= 8050 + 2000, `${label}: every photo keeps its normal time (${stayed} ms)`)
+    }
+  }
+})
+
+test('the page brings the photo in at once, keeps it its time, lets it go when the host stops asking, and never twice', async () => {
+  const K = '1'.repeat(32)
+  let show
+  const b = browserHarness({ onEvent: async () => ({ key: K, count: 3, home: { seconds: 8, message: null, ...(show && { show }) } }) })
+  // A heartbeat is due every two seconds from the first one at t=500.
+  const beat = async at => {
+    b.advance(at - b.time)
+    await b.until(() => b.hasTimerAt(at + 2000))
+  }
+  await b.activate()
+  b.images[0].onload()
+  b.images[1].onload() // Loaded ahead.
+  assert.equal(b.images[1].src, '/photos/' + K + '/1')
+
+  show = { ticket: ASK, left: SHOW_MS }
+  await beat(2500)
+  assert.equal(b.images[1].src, undefined, 'the photo loaded ahead is dropped')
+  assert.equal(b.images[2].src, `/photos/${K}/show/${ASK}/1`, 'and the host is told so')
+  assert.equal(b.layers.length, 2, 'never more than two photos')
+  b.images[2].onload()
+  assert.deepEqual(b.shown(), [b.images[2]], 'it comes in at once, with the usual fade')
+  assert.equal(b.images[2].style.transitionDuration, '1200ms')
+  b.advance(1200)
+  assert.equal(b.images[3].src, '/photos/' + K + '/2', 'the next one loads behind it')
+  b.images[3].onload()
+  for (let at = 4500; at <= 30500; at += 2000) await beat(at)
+  assert.equal(b.images.length, 4, 'the same request again loads nothing')
+  b.advance(1999) // t=32499
+  assert.deepEqual(b.shown(), [b.images[2]])
+  b.advance(1) // t=32500: its 30 seconds are over.
+  assert.deepEqual(b.shown(), [b.images[3]])
+  await b.until(() => b.hasTimerAt(34500))
+
+  // A second request, which the host stops asking for while it shows: it leaves at once.
+  b.advance(1200)
+  b.images[4].onload()
+  show = { ticket: ASK2, left: SHOW_MS }
+  await beat(34500)
+  assert.equal(b.images[4].src, undefined)
+  assert.equal(b.images[5].src, `/photos/${K}/show/${ASK2}/1`)
+  b.images[5].onload()
+  assert.deepEqual(b.shown(), [b.images[5]])
+  b.advance(1200)
+  b.images[6].onload()
+  show = undefined
+  await beat(36500)
+  assert.deepEqual(b.shown(), [b.images[6]], 'gone with the first answer that no longer asks for it')
+  // Asked for again after that, the same request is never shown again.
+  show = { ticket: ASK2, left: SHOW_MS }
+  const before = b.images.length
+  await beat(38500)
+  await beat(40500)
+  assert.ok(b.images.slice(before).every(image => !image.src?.includes('/show/')))
+})
+
+test('anything odd about a request leaves the photos as they are, and a new key never brings an old request back', async () => {
+  const K1 = '1'.repeat(32), K2 = '2'.repeat(32)
+  let show, key = K1
+  const b = browserHarness({ onEvent: async () => ({ key, count: 3, home: { seconds: 60, message: null, ...(show !== undefined && { show }) } }) })
+  await b.activate()
+  b.images[0].onload()
+  b.images[1].onload()
+  for (const odd of [
+    null, 'x', [], { ticket: 'zz', left: SHOW_MS }, { ticket: ASK }, { ticket: ASK, left: 0 }, { ticket: ASK, left: 999 },
+    { ticket: ASK, left: 60001 }, { ticket: ASK, left: NaN }, { ticket: ASK, left: '30000' }, { ticket: ASK.toUpperCase(), left: SHOW_MS }
+  ]) {
+    show = odd
+    await b.heartbeat()
+    assert.equal(b.images.length, 2, JSON.stringify(odd))
+    assert.equal(b.images[1].src, '/photos/' + K1 + '/1', 'the photo loaded ahead stays')
+  }
+  // A fault in the request handling never reaches the photos.
+  const real = b.window.hafaBackdrop.show
+  b.window.hafaBackdrop.show = () => { throw Error('broken') }
+  show = { ticket: ASK, left: SHOW_MS }
+  await b.heartbeat()
+  assert.equal(b.layers.length, 2)
+  b.window.hafaBackdrop.show = real
+  await b.heartbeat()
+  assert.equal(b.images[2].src, `/photos/${K1}/show/${ASK}/1`)
+  // The key changes before it is there: everything goes, and the request doesn't come back.
+  key = K2
+  await b.heartbeat()
+  assert.ok(b.images.slice(3).every(image => !image.src?.includes('/show/')))
+  assert.equal(b.images[2].src, undefined)
 })

@@ -442,21 +442,24 @@
     function endShow() {
       if (!showTicket) return
       showTicket = null
+      var ended = false
       if (next && next._show) {
         clearTimeout(deadline)
         discard(next)
         next = null
         ready = false
+        ended = true
         if (front) scheduleRotation(key)
       }
       if (front && front._show) {
         clearTimeout(rotation)
         rotation = null
         front._show = 1
+        ended = true
         if (ready) show(key)
         else scheduleRotation(key)
       }
-      if (!next && !retiring) preload()
+      if (ended && !next && !retiring) preload()
     }
     function onSuspend() {
       if (publishedMode || lease) clear()
