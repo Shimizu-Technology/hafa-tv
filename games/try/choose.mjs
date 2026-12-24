@@ -120,7 +120,9 @@ export async function startWith({ by, again, server, room, tv, crown, gameId, ti
 
   if (!isHowTo(room.getState())) return
   const stage = room.getState().stageNumber
+  const since = Date.now()
   await takePictures('how-to', stage, 900)
+  await pause(Math.max(0, 900 - (Date.now() - since))) // The TV takes a second OK right after the start for a double press.
   const isOver = () => !isHowTo(room.getState())
   if (wall && by === 'tv' && !isOver()) {
     await tv.page.keyboard.press('Enter')
