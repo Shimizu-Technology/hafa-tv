@@ -2926,3 +2926,15 @@ test('the page hands the host\'s theme to the home screen, with no word meaning 
   await b.heartbeat(2000)
   assert.equal(themes.at(-1), undefined)
 })
+
+test('a theme that fails costs nothing else: the session, the message and the photos go on', async () => {
+  const home = { seconds: 8, message: { text: 'Hello', left: 60 }, theme: 'christmas' }
+  const b = browserHarness({ onEvent: () => ({ key: 'a'.repeat(32), count: 2, home }) })
+  let asked = 0
+  b.window.hafaBackdrop.theme = () => { asked += 1; throw new Error('synthetic') }
+  await b.activate()
+  await b.heartbeat(2000)
+  assert(asked >= 2)
+  assert.equal(b.elements.message.textContent, 'Hello')
+  assert.equal(b.images.length, 1)
+})

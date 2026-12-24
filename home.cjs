@@ -105,6 +105,9 @@
     var context = canvas.getContext && canvas.getContext('2d')
     if (context) {
       var width = image.naturalWidth, height = width * canvas.height / canvas.width
+      // Blurred here, once. A CSS filter would be worked out again on every
+      // frame while the theme's snow moves over it.
+      context.filter = 'blur(12px)'
       context.drawImage(image, 0, (image.naturalHeight - height) / 2, width, height, 0, 0, canvas.width, canvas.height)
       portrait.appendChild(canvas)
     }
