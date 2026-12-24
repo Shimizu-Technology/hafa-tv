@@ -112,8 +112,8 @@ async function seed(config, { owner, secondOwner, member, member2, now } = {}) {
     const time = now ? now() : Date.now()
     for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member'], [member2, 'member']]) {
       if (!device) continue
-      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen) VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
-        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time)
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen, rights) VALUES (?, 'Test device', ?, ?, 'active', ?, ?, ?)")
+        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time, device.rights ?? 'tv-apps')
     }
   } finally {
     db.close()
@@ -292,13 +292,15 @@ test('wire parser validates exact schema and rejects every tampered shape', () =
   assert.ok(parseStateResponse({
     state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['return', 'YouTube'], pause: null, last: null }
   }))
-  // Extra keys, missing keys, Spotify/game in actions, app set when on != app, float ms, wrong ID.
+  // Extra keys, missing keys, Spotify in actions, app set when on != app, float ms, wrong ID; game is allowed in actions and state.game.
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: [], pause: null, last: null }, extra: 1 }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: 'YouTube', age: 0 }, live: true, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'app', app: null, age: 0 }, live: false, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 1.5 }, live: true, busy: false, actions: [], pause: null, last: null } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['Spotify'], pause: null, last: null } }))
-  assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['game'], pause: null, last: null } }))
+  assert.ok(parseStateResponse({ state: { reading: { on: 'game', app: null, age: 0 }, live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'on' } }))
+  assert.throws(() => parseStateResponse({ state: { reading: { on: 'game', app: 'YouTube', age: 0 }, live: false, busy: false, actions: ['game'], pause: null, last: null } }))
+  assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['game'], pause: null, last: null, game: 'invalid' } }))
   assert.throws(() => parseStateResponse({ state: { reading: { on: 'hafaTV', app: null, age: 0 }, live: true, busy: false, actions: ['YouTube', 'YouTube'], pause: null, last: null } }))
 
   // The keys of the remote: a TV service from before them, or without any in its settings, leaves them out.
@@ -309,6 +311,8 @@ test('wire parser validates exact schema and rejects every tampered shape', () =
   assert.deepEqual(parseStateResponse(withKeys([])).state.keys, [])
   const { keys: _none, ...older } = withKeys([]).state
   assert.deepEqual(parseStateResponse({ state: older }).state.keys, [])
+  const both = parseStateResponse({ state: { ...withKeys(['ok']).state, game: 'on' } }).state
+  assert.deepEqual([both.keys, both.game], [['ok'], 'on'], 'the remote and the games together')
   for (const bad of [null, 'ok', ['ok', 'ok'], ['powerToggle'], [1], { ok: true }]) {
     assert.throws(() => parseStateResponse(withKeys(bad)), JSON.stringify(bad))
   }
@@ -1133,4 +1137,56 @@ test('someone who loses the right just before the TV hears the key presses nothi
   }
   assert.equal((await press()).status, 403)
   assert.equal(sock.calls.filter(call => call.command === 'key').length, 1)
+})
+
+test('POST /api/tv/game allows owners and members with “Start games” when game is listed, enforces ticket owner, and rejects extra body', async t => {
+  const config = tvConfiguration()
+  const owner = actor()
+  const member = { ...actor(), rights: 'games' }
+  await seed(config, { owner, member })
+  const sock = await createFakeTvSocket(config.statusDir, {
+    initialState: {
+      reading: { on: 'hafaTV', app: null, age: 50 },
+      live: true,
+      busy: false,
+      actions: ['return', 'game', ...TV_APPS],
+      pause: null,
+      last: null,
+      game: 'ready'
+    }
+  })
+  t.after(() => sock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+
+  // Extra fields rejected before touching socket.
+  assert.equal((await f.post('/api/tv/game', { extra: true }, member.browser)).status, 400)
+  assert.equal(sock.calls.length, 0)
+
+  // Member can ask for game and go with their own ticket.
+  const asked = await f.post('/api/tv/game', {}, member.browser)
+  assert.equal(asked.status, 200)
+  assert.equal(asked.data.ticket.what, 'game')
+  assert.equal(asked.data.ticket.question, false)
+
+  // Owner cannot use member's game ticket.
+  const stolen = await f.post('/api/games/tv/go', { ticket: asked.data.ticket.id }, owner.browser)
+  assert.deepEqual([stolen.status, stolen.data], [404, { error: 'invalid-ticket' }])
+
+  // Member runs go with their own ticket.
+  const went = await f.post('/api/games/tv/go', { ticket: asked.data.ticket.id }, member.browser)
+  assert.equal(went.status, 200)
+  assert.equal(went.data.result.what, 'game')
+  assert.equal(went.data.result.outcome, 'working')
+  assert.equal(sock.sends, 1)
+
+  // GET /api/tv exposes state.game when provided by the daemon.
+  sock.completeLast('opened', { on: 'game', app: null, live: false })
+  sock.state.game = 'on'
+  const st = await f.http('/api/tv', { cookie: owner.browser })
+  assert.equal(st.status, 200)
+  assert.equal(st.data.state.reading.on, 'game')
+  assert.equal(st.data.state.game, 'on')
+  assert.ok(st.data.state.actions.includes('game'))
 })

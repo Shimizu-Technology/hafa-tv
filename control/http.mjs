@@ -10,6 +10,8 @@ import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, hashFor, isToken, token } from './devices.mjs'
 import { accessLine, can, rightNames } from './public/rights.js'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
+import { readGameIcons } from './game-icons.mjs'
+import { createGamesClient } from './games.mjs'
 import { createTvClient } from './tv.mjs'
 
 import { MAX_INPUT_BYTES } from './convert.mjs'
@@ -58,15 +60,14 @@ const headers = {
 }
 
 function readAsset(file, type) {
-  const bytes = readFileSync(new URL(`./public/${file}`, import.meta.url))
-  return { method: 'GET', public: true, body: noBody, type, handler: () => bytes }
+  return publicAsset(readFileSync(new URL(`./public/${file}`, import.meta.url)), type)
 }
 
-// Browsers may keep the page's own code, but ask every time whether it changed.
-function readCode(file, type) {
-  const route = readAsset(file, type)
-  return { ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` }
-}
+const publicAsset = (bytes, type) => ({ method: 'GET', public: true, body: noBody, type, handler: () => bytes })
+
+// Browsers may keep the page's own code and pictures, but ask every time whether they changed.
+const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
+const readCode = (file, type) => kept(readAsset(file, type))
 
 function read(needs, handler) {
   return { method: 'GET', needs, body: noBody, type: json, handler }
@@ -107,6 +108,28 @@ const reviewChange = method => ({
   photoState: true
 })
 
+const tvState = needs => ({
+  ...read(needs, ({ acted }) => ({
+    available: acted.available,
+    ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null })
+  })),
+  act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
+})
+const tvReturn = needs => ({
+  ...write(needs, ({ data, identity, store }) => store.prepareTvReturn(data, identity)),
+  tvAction: true,
+  act: ({ identity, tv, recheck }, signal) => tv.ask('return', identity.id, { signal, recheck })
+})
+const tvGo = (needs, prepare) => ({
+  ...write(needs, ({ data, identity, store }) => store[prepare](data, identity)),
+  tvAction: true,
+  act: ({ prepared, identity, tv, recheck }, signal) => tv.go(prepared.ticket, identity.id, { signal, recheck })
+})
+const gamesCommand = command => ({
+  ...write('games', ({ data, identity, store }) => store.prepareGames(command, data, identity)),
+  act: ({ prepared, games, recheck }, signal) => games.send(command, prepared, { signal, recheck })
+})
+
 const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
   readUpload(chunks, onCleanup, signal, identity)
 
@@ -114,6 +137,7 @@ const shell = readAsset('index.html', 'text/html; charset=utf-8')
 export const controlRoutes = new Map(Object.entries({
   '/': shell,
   '/tv': shell,
+  '/games': shell,
   '/albums': shell,
   '/join': shell,
   '/devices': shell,
@@ -121,6 +145,10 @@ export const controlRoutes = new Map(Object.entries({
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
+  '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
+  '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),
+  '/game-photos.js': readCode('game-photos.js', 'text/javascript; charset=utf-8'),
   '/photo-changes.js': readCode('photo-changes.js', 'text/javascript; charset=utf-8'),
   '/photo-select.js': readCode('photo-select.js', 'text/javascript; charset=utf-8'),
   '/people.js': readCode('people.js', 'text/javascript; charset=utf-8'),
@@ -131,11 +159,13 @@ export const controlRoutes = new Map(Object.entries({
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
   '/away.js': readCode('away.js', 'text/javascript; charset=utf-8'),
   '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
-  '/api/session': read('anyone', ({ identity, place, otherAddress }) => {
+  ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
+    [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
+  '/api/session': read('anyone', ({ identity, place, otherAddress, gamesConfigured }) => {
     const where = otherAddress && (identity.state === 'active' || place === 'away') ? { place } : {}
     if (identity.state !== 'active') return { ...identity, ...where }
     const { id, name, role, rights, state } = identity
-    return { id, name, role, rights, state, ...where }
+    return { id, name, role, rights, state, ...where, ...(gamesConfigured ? { games: true } : {}) }
   }),
   '/api/crossing': write('member', ({ identity, otherAddress, store }) => {
     if (!otherAddress) throw new ControlError(404, 'not-found')
@@ -189,6 +219,14 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/photos/:id/games': {
+    ...write('photos', ({ id, data, identity, store }) => store.useInGames(id, data, identity.id)),
+    param: PHOTO_ID, photoState: true, visible: photoAccess
+  },
+  '/api/photos/:id/games-remove': {
+    ...write('photos', ({ id, data, identity, store }) => store.stopUsingInGames(id, data.version, identity.id)),
+    param: PHOTO_ID, photoState: true, visible: photoAccess, allowWhileUpdating: true
+  },
   '/api/photos/:id/undelete': photoChange('undelete'),
   '/api/photos/:id/turn': {
     ...write('photos', ({ id, data, identity, prepared, store }) =>
@@ -272,33 +310,24 @@ export const controlRoutes = new Map(Object.entries({
     ...write('tv-apps', ({ data, identity, store }) => store.clearMessage(data.version, identity)),
     allowPendingPublish: true
   },
-  '/api/tv': {
-    ...read('tv-apps', ({ acted }) => ({
-      available: acted.available,
-      ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null })
-    })),
-    act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
-  },
+  '/api/tv': tvState('tv-apps'),
   '/api/tv/open': {
     ...write('tv-apps', ({ data, identity, store }) => store.prepareTvOpen(data, identity)),
     tvAction: true,
     act: ({ prepared, identity, tv, recheck }, signal) => tv.ask(prepared.app, identity.id, { signal, recheck })
   },
-  '/api/tv/return': {
-    ...write('tv-apps', ({ data, identity, store }) => store.prepareTvReturn(data, identity)),
+  '/api/tv/return': tvReturn('tv-apps'),
+  '/api/tv/game': {
+    ...write('games', ({ data, identity, store }) => store.prepareTvGame(data, identity)),
     tvAction: true,
-    act: ({ identity, tv, recheck }, signal) => tv.ask('return', identity.id, { signal, recheck })
-  },
-  '/api/tv/go': {
-    ...write('tv-apps', ({ data, identity, store }) => store.prepareTvGo(data, identity)),
-    tvAction: true,
-    act: ({ prepared, identity, tv, recheck }, signal) => tv.go(prepared.ticket, identity.id, { signal, recheck })
+    act: ({ identity, tv, recheck }, signal) => tv.ask('game', identity.id, { signal, recheck })
   },
   '/api/tv/key': {
     ...write('tv', ({ data, identity, store }) => store.prepareTvKey(data, identity)),
     tvKey: true,
     act: ({ prepared, tv, recheck }, signal) => tv.key(prepared.key, { signal, recheck })
   },
+  '/api/tv/go': tvGo('tv-apps', 'prepareTvGo'),
   '/api/tv/pause': {
     ...write('tv', ({ data, identity, store }) => store.prepareTvPause(data, identity)),
     tvAction: true,
@@ -309,6 +338,27 @@ export const controlRoutes = new Map(Object.entries({
     tvAction: true,
     act: ({ tv, recheck }, signal) => tv.resume({ signal, recheck })
   },
+  '/api/games': {
+    ...read('games', ({ acted }) => ({
+      configured: acted.configured,
+      available: acted.available,
+      ...(acted.available ? { stateAge: acted.stateAge } : acted.outdated && { outdated: true }),
+      state: acted.state,
+      guestUrl: acted.guestUrl
+    })),
+    act: ({ games, recheck }, signal) => games.readState({ signal, recheck })
+  },
+  '/api/games/choose': gamesCommand('choose'),
+  '/api/games/set': gamesCommand('set'),
+  '/api/games/start': gamesCommand('start'),
+  '/api/games/skip': gamesCommand('skip'),
+  '/api/games/remove': gamesCommand('remove'),
+  '/api/games/end': gamesCommand('end'),
+  // Starting games takes the TV from whatever is on, so whoever may do that sees what's on and confirms the
+  // switch here, also without the switch for the TV itself.
+  '/api/games/tv': tvState('games'),
+  '/api/games/tv/return': tvReturn('games'),
+  '/api/games/tv/go': tvGo('games', 'prepareGamesGo'),
   '/api/devices': read('owner', ({ store }) => store.overview()),
   '/api/invites': write('owner', ({ data, identity, place, store }) =>
     store.createInvite(data.role, identity.id, data.name, data.rights, place)),
@@ -706,7 +756,7 @@ export function controlHTTP({
   routes = controlRoutes, readUpload = () => { throw new ControlError(503, 'converter-unavailable') },
   reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
   turnedPhoto = () => { throw new ControlError(503, 'converter-unavailable') },
-  tv = createTvClient(),
+  tv = createTvClient(), games = createGamesClient(),
   place = 'home', otherAddress = null, limits = rateLimits(now),
   photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline,
   restFor = restDeadline, keepChanges = rememberFor
@@ -828,7 +878,7 @@ export function controlHTTP({
     recheck()
     try {
       const result = await route.act({
-        id, data, identity: { id: done.actorId }, prepared: done.result, tv, recheck
+        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck
       }, signal)
       return { ...done, result }
     } catch (failure) {
@@ -904,7 +954,7 @@ export function controlHTTP({
           if (current.id !== sender.id) throw new ControlError(403, 'access-denied')
         }
         recheck()
-        acted = await budget.wait(route.act({ id, data, identity: sender, tv, recheck }, budget.signal))
+        acted = await budget.wait(route.act({ id, data, identity: sender, tv, games, recheck }, budget.signal))
       }
 
       if (replyAt) await delay(Math.max(0, replyAt - performance.now()), undefined, { signal: budget.signal })
@@ -937,10 +987,12 @@ export function controlHTTP({
         identity = store.identity(session.hash)
         authorize(route, identity)
       }
-      if (photoRoute) photoReady()
+      // Something taken off the TV or out of the games is gone already, so say so.
+      if (photoRoute && !route.allowWhileUpdating) photoReady()
       // Both reads and serialization are synchronous after this check.
       const context = {
         identity, session, store, data, id, query, place, otherAddress,
+        gamesConfigured: Boolean(games?.configured),
         ...(route.prepare && { prepared }),
         ...(route.act && req.method === 'GET' && { acted })
       }

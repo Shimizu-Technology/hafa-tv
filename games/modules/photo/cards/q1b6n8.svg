@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="#1A2332" stroke="#1A2332" stroke-width="10"/>
+  <rect x="12" y="176" width="232" height="68" fill="#54687E" stroke="#1A2332" stroke-width="8"/>
+  <circle cx="52" cy="52" r="6" fill="#FFF6E5"/>
+  <circle cx="198" cy="56" r="18" fill="#FFF6E5" stroke="#1A2332" stroke-width="6"/>
+  <circle cx="96" cy="40" r="4" fill="#FFD13B"/>
+  <circle cx="152" cy="48" r="5" fill="#9FF3DC"/>
+  <path d="M128 66 C158 100 174 134 166 168 C156 188 100 188 90 168 C82 134 98 100 128 66 Z" fill="#FF8533" stroke="#1A2332" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M128 102 C146 124 152 146 146 166 C138 178 118 178 110 166 C104 146 110 124 128 102 Z" fill="#FFD13B" stroke="#1A2332" stroke-width="6" stroke-linejoin="round"/>
+  <g transform="rotate(18 128 196)">
+    <rect x="64" y="184" width="128" height="24" rx="10" fill="#8F4E24" stroke="#1A2332" stroke-width="8"/>
+  </g>
+  <g transform="rotate(-18 128 196)">
+    <rect x="64" y="184" width="128" height="24" rx="10" fill="#C87D44" stroke="#1A2332" stroke-width="8"/>
+  </g>
+  <circle cx="72" cy="212" r="12" fill="#8DA0B5" stroke="#1A2332" stroke-width="6"/>
+  <circle cx="184" cy="212" r="12" fill="#8DA0B5" stroke="#1A2332" stroke-width="6"/>
+</svg>

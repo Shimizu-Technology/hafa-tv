@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="20" y="42" width="216" height="172" rx="18" fill="#54687E"/>
+    <rect x="34" y="96" width="188" height="104" rx="8" fill="#FFFFFF"/>
+    <line x1="65" y1="96" x2="65" y2="200" stroke-width="6"/>
+    <line x1="96" y1="96" x2="96" y2="200" stroke-width="6"/>
+    <line x1="128" y1="96" x2="128" y2="200" stroke-width="6"/>
+    <line x1="160" y1="96" x2="160" y2="200" stroke-width="6"/>
+    <line x1="191" y1="96" x2="191" y2="200" stroke-width="6"/>
+    <rect x="55" y="96" width="20" height="62" rx="4" fill="#1A2332"/>
+    <rect x="86" y="96" width="20" height="62" rx="4" fill="#1A2332"/>
+    <rect x="148" y="96" width="20" height="62" rx="4" fill="#1A2332"/>
+    <rect x="180" y="96" width="20" height="62" rx="4" fill="#1A2332"/>
+    <rect x="34" y="96" width="188" height="104" rx="8" fill="none"/>
+    <rect x="52" y="58" width="152" height="22" rx="8" fill="#EF4B4C" stroke-width="7"/>
+  </g>
+</svg>

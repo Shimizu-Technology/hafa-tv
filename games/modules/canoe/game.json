@@ -1,0 +1,26 @@
+{
+  "id": "canoe",
+  "title": "Canoe Race",
+  "group": "everyone",
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "races",
+      "label": "Races",
+      "value": "three",
+      "values": [{ "value": "one", "label": "1" }, { "value": "three", "label": "3" }, { "value": "five", "label": "5" }]
+    },
+    {
+      "key": "water",
+      "label": "Water",
+      "value": "normal",
+      "values": [{ "value": "calm", "label": "Calm" }, { "value": "normal", "label": "Normal" }, { "value": "wild", "label": "Wild" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "canoe-1.svg", "canoe-2.svg", "canoe-3.svg", "canoe-4.svg", "canoe-5.svg", "canoe-6.svg", "canoe-7.svg", "canoe-8.svg"],
+  "tv": ["screen.js", "screen.css", "canoe-1.svg", "canoe-2.svg", "canoe-3.svg", "canoe-4.svg", "canoe-5.svg", "canoe-6.svg", "canoe-7.svg", "canoe-8.svg", "paddle.svg", "coral-a.svg", "coral-b.svg", "coral-c.svg", "wave.svg", "palm.svg", "parasol.svg"],
+  "server": []
+}

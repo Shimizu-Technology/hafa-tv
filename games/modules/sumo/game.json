@@ -1,0 +1,30 @@
+{
+  "id": "sumo",
+  "title": "Crab Sumo",
+  "group": "everyone",
+  "players": { "min": 2, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "rounds",
+      "label": "Rounds",
+      "value": "five",
+      "values": [{ "value": "three", "label": "3" }, { "value": "five", "label": "5" }, { "value": "seven", "label": "7" }]
+    },
+    {
+      "key": "island",
+      "label": "Island",
+      "value": "normal",
+      "values": [{ "value": "normal", "label": "Normal" }, { "value": "big", "label": "Big" }]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css", "screen.js", "art/idle.svg", "art/idle-lines.svg"],
+  "tv": [
+    "screen.js", "screen.css",
+    "art/idle.svg", "art/idle-lines.svg", "art/dash.svg", "art/dash-lines.svg", "art/dizzy.svg", "art/dizzy-lines.svg",
+    "art/float.svg", "art/wave.svg", "art/rock.svg", "art/shell.svg"
+  ],
+  "server": []
+}

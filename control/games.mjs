@@ -1,0 +1,314 @@
+import { request as httpRequest } from 'node:http'
+import { isAbsolute } from 'node:path'
+import { ControlError } from './devices.mjs'
+import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-socket.mjs'
+
+export const GAMES_VERSION = 2
+export const ROOM_STATUSES = Object.freeze(['lobby', 'playing', 'results'])
+export const GAME_GROUPS = Object.freeze(['little', 'everyone', 'grown'])
+export const GAME_REASONS = Object.freeze(['players', 'photos', 'words'])
+export const GAME_REFUSALS = Object.freeze([
+  'no-room', 'stage-changed', 'game-changed', 'needs-players', 'needs-photos', 'needs-words', 'game-problem',
+  'not-now', 'unknown-setting', 'unknown-player'
+])
+
+export const MAX_REQUEST_BYTES = 1024
+export const MAX_RESPONSE_BYTES = 8192
+export const MAX_HEADER_BYTES = 4096
+export const MAX_CONNECTIONS = 4
+export const STATE_MAX_AGE_MS = 5_000
+export const STATE_POLL_MS = 1_000
+export const COMMAND_TIMEOUT_MS = 2_000
+
+const WATCH_TTL_MS = 6_000
+const MAX_GAMES = 32
+const MAX_OPTIONS = 3
+const MAX_VALUES = 32
+const MAX_PLAYERS = 8
+const MAX_TEXT = 64
+const WORD = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/ // a game, a setting or one of its values
+const ROOM_ID = /^[a-zA-Z0-9_-]{1,64}$/
+const PLAYER_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/
+const AVATAR_ID = /^avatar-(?:0[1-9]|1[0-2])$/
+const REFUSAL = /^[a-z][a-z-]{0,31}$/
+// Control letters, line breaks and marks that turn the text around them.
+const HIDDEN_LETTERS = /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+const JSON_CONTENT_TYPE = /^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i
+const HOST_NAME = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
+
+const decoder = new TextDecoder('utf-8', { fatal: true })
+const unavailable = () => new ControlError(503, 'games-unavailable')
+const outOfDate = () => new ControlError(503, 'games-outdated')
+
+const isWholeNonNeg = value => Number.isSafeInteger(value) && value >= 0
+const matches = (value, pattern) => typeof value === 'string' && pattern.test(value)
+const isSeats = value => Number.isInteger(value) && value >= 1 && value <= MAX_PLAYERS
+
+function must(ok, what) {
+  if (!ok) throw Error('invalid-' + what)
+}
+
+// A guest's name must never take the page away from an owner, so odd letters go and the rest stays.
+function cleanText(value, what) {
+  must(typeof value === 'string', what)
+  return [...value.toWellFormed().replace(HIDDEN_LETTERS, '')].slice(0, MAX_TEXT).join('').trim()
+}
+
+function parseLabel(value, what) {
+  const text = cleanText(value, what)
+  must(text, what)
+  return text
+}
+
+function parseList(value, max, what, keyOf, parse) {
+  must(Array.isArray(value) && value.length <= max, what)
+  const items = value.map(parse)
+  must(new Set(items.map(keyOf)).size === items.length, what)
+  return items
+}
+
+function parseGame(item) {
+  must(hasExactKeys(item, ['id', 'title', 'group', 'min', 'max', 'ok', 'why']), 'game')
+  const { id, title, group, min, max, ok, why } = item
+  must(matches(id, WORD) && GAME_GROUPS.includes(group), 'game')
+  must(isSeats(min) && isSeats(max) && min <= max, 'game')
+  must(ok === true ? why === null : ok === false && GAME_REASONS.includes(why), 'game')
+  return { id, title: parseLabel(title, 'game'), group, min, max, ok, why }
+}
+
+function parseOption(item) {
+  must(hasExactKeys(item, ['key', 'label', 'value', 'values']) && matches(item.key, WORD), 'option')
+  const values = parseList(item.values, MAX_VALUES, 'option', choice => choice.value, choice => {
+    must(hasExactKeys(choice, ['value', 'label']) && matches(choice.value, WORD), 'option')
+    return { value: choice.value, label: parseLabel(choice.label, 'option') }
+  })
+  must(values.some(choice => choice.value === item.value), 'option')
+  return { key: item.key, label: parseLabel(item.label, 'option'), value: item.value, values }
+}
+
+// A game server from before places sends none.
+const hasPlace = item => Object.hasOwn(item ?? {}, 'place')
+
+function parsePlayer(item) {
+  const keys = ['id', 'avatar', 'name', 'score', 'isHost', 'connected', 'away']
+  must(hasExactKeys(item, hasPlace(item) ? [...keys, 'place'] : keys), 'player')
+  const { id, avatar, name, score, place = null, isHost, connected, away } = item
+  must(matches(id, PLAYER_ID) && matches(avatar, AVATAR_ID), 'player')
+  must(score === null || isWholeNonNeg(score), 'player') // null in a game without points
+  must(place === null || (isWholeNonNeg(place) && place > 0), 'player')
+  must([isHost, connected, away].every(flag => typeof flag === 'boolean'), 'player')
+  return { id, avatar, name: cleanText(name, 'player'), score, place, isHost, connected, away }
+}
+
+function parseRoom(room) {
+  if (room === null) return null
+  must(hasExactKeys(room, ['id', 'status', 'game', 'stage', 'needed', 'canSkip', 'turnPlayerId', 'players']), 'room')
+  const { id, status, game, stage, needed, canSkip, turnPlayerId } = room
+  must(matches(id, ROOM_ID) && ROOM_STATUSES.includes(status), 'room')
+  must(game === null ? status === 'lobby' : matches(game, WORD), 'room')
+  must(isWholeNonNeg(stage) && isSeats(needed) && typeof canSkip === 'boolean', 'room')
+  must(turnPlayerId === null || matches(turnPlayerId, PLAYER_ID), 'room')
+  const players = parseList(room.players, MAX_PLAYERS, 'room', player => player.id, parsePlayer)
+  // The results come in the order of their places. Without places, the most points come first.
+  if (status === 'results' && !room.players.some(hasPlace)) players.sort((a, b) => b.score - a.score)
+  // Someone who left is nobody's turn.
+  const turn = players.some(player => player.id === turnPlayerId) ? turnPlayerId : null
+  return { id, status, game, stage, needed, canSkip, turnPlayerId: turn, players }
+}
+
+export function parseGameState(value) {
+  if (Number.isInteger(value?.v) && value.v !== GAMES_VERSION) throw outOfDate()
+  must(hasExactKeys(value, ['v', 'room', 'chosen', 'options', 'games']) && value.v === GAMES_VERSION, 'game-state')
+  const games = parseList(value.games, MAX_GAMES, 'games', game => game.id, parseGame)
+  must(games.some(game => game.id === value.chosen), 'chosen')
+  return {
+    v: GAMES_VERSION,
+    room: parseRoom(value.room),
+    chosen: value.chosen,
+    options: parseList(value.options, MAX_OPTIONS, 'options', option => option.key, parseOption),
+    games
+  }
+}
+
+// Every refusal means nothing changed. A word this page doesn't know still means that.
+export function parseGameRefusal(value) {
+  must(hasExactKeys(value, ['error']) && matches(value.error, REFUSAL), 'refusal')
+  return { error: GAME_REFUSALS.includes(value.error) ? value.error : 'not-now' }
+}
+
+export function buildGuestUrl(gamesHost) {
+  if (typeof gamesHost !== 'string' || !HOST_NAME.test(gamesHost)) return null
+  try {
+    const url = new URL(`https://${gamesHost}:8756/`)
+    return url.hostname === gamesHost ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+// What each request must hold, exactly.
+const fields = {
+  game: value => matches(value, WORD),
+  key: value => matches(value, WORD),
+  value: value => matches(value, WORD),
+  room: value => matches(value, ROOM_ID),
+  playerId: value => matches(value, PLAYER_ID),
+  stage: isWholeNonNeg
+}
+const commands = {
+  choose: ['game'],
+  set: ['game', 'key', 'value'],
+  start: ['game', 'room', 'stage'],
+  skip: ['room', 'stage'],
+  remove: ['room', 'playerId'],
+  end: ['room']
+}
+
+export function createGamesClient(config = {}, {
+  now = Date.now,
+  report = () => {},
+  commandTimeoutMs = COMMAND_TIMEOUT_MS,
+  pollMs = STATE_POLL_MS,
+  watchTtlMs = WATCH_TTL_MS,
+  maxConnections = MAX_CONNECTIONS,
+  beforeConnect,
+  lstat
+} = {}) {
+  const { gamesHost, gamesDir, gamesUid, gamesGid } = config
+  const guestUrl = buildGuestUrl(gamesHost)
+  const configured = Boolean(
+    guestUrl &&
+    typeof gamesDir === 'string' && isAbsolute(gamesDir) &&
+    Number.isInteger(gamesUid) && gamesUid >= 0 &&
+    (gamesGid === undefined || (Number.isInteger(gamesGid) && gamesGid >= 0))
+  )
+  const socket = configured
+    ? privateSocket({ dir: gamesDir, name: 'control.sock', uid: gamesUid, gid: gamesGid, unavailable, beforeConnect, lstat })
+    : { call: () => Promise.reject(unavailable()), close() {} }
+  const clock = clockFrom(now)
+
+  let activeConnections = 0
+  let activeState = 0
+  let closed = false
+  let outdated = false
+
+  // Takes a place on the socket, always keeping one free for state reads.
+  function admit(lane) {
+    if (lane === 'state') {
+      if (activeState >= 1 || activeConnections >= maxConnections) throw unavailable()
+      activeState += 1
+    } else if (activeConnections >= maxConnections - (activeState === 0 ? 1 : 0)) {
+      throw unavailable()
+    }
+    activeConnections += 1
+    return () => {
+      activeConnections -= 1
+      if (lane === 'state') activeState -= 1
+    }
+  }
+
+  // Plain HTTP/1.1, one request on each connection.
+  function callSocket(method, path, payload, { signal, recheck, lane = 'action' } = {}) {
+    const body = payload === undefined ? '' : JSON.stringify(payload)
+    if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
+      return Promise.reject(new ControlError(400, 'invalid-request'))
+    }
+    return socket.call({
+      label: path,
+      admit: () => admit(lane),
+      timeoutMs: commandTimeoutMs, signal, recheck,
+      start(socketPath, finish) {
+        const req = httpRequest({
+          socketPath, method, path, agent: false, maxHeaderSize: MAX_HEADER_BYTES,
+          headers: {
+            Host: 'localhost',
+            Connection: 'close',
+            Accept: 'application/json',
+            ...(body && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body, 'utf8') })
+          }
+        })
+        req.on('response', res => {
+          const { statusCode: status, headers } = res
+          if ((status !== 200 && status !== 409) || !JSON_CONTENT_TYPE.test(headers['content-type'] ?? '') ||
+              Number(headers['content-length'] ?? 0) > MAX_RESPONSE_BYTES) {
+            res.resume()
+            finish(unavailable())
+            return
+          }
+          const chunks = []
+          let receivedBytes = 0
+          res.on('data', chunk => {
+            receivedBytes += chunk.length
+            if (receivedBytes > MAX_RESPONSE_BYTES) finish(unavailable())
+            else chunks.push(chunk)
+          })
+          res.once('end', () => {
+            try {
+              must(res.complete, 'reply')
+              const reply = JSON.parse(decoder.decode(Buffer.concat(chunks)))
+              if (status === 409) finish(new ControlError(409, parseGameRefusal(reply).error))
+              else finish(null, parseGameState(reply))
+            } catch (error) {
+              finish(error instanceof ControlError ? error : unavailable())
+            }
+          })
+          res.once('error', () => finish(unavailable()))
+        })
+        req.end(body, 'utf8')
+        return req
+      }
+    })
+  }
+
+  const shared = sharedState({
+    async read() {
+      try {
+        const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
+        outdated = false
+        return state
+      } catch (error) {
+        outdated = error.message === 'games-outdated'
+        if (outdated) shared.forget()
+        throw error
+      }
+    },
+    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS,
+    onDown: () => report(outdated ? 'controlGamesOutdated' : 'controlGamesUnavailable')
+  })
+
+  return {
+    configured,
+    guestUrl,
+    // Checks what a page sent before anything is opened, and returns only the fields it may hold.
+    prepare(command, data) {
+      const keys = commands[command]
+      if (!hasExactKeys(data, keys) || !keys.every(key => fields[key](data[key]))) {
+        throw new ControlError(400, 'invalid-request')
+      }
+      return Object.fromEntries(keys.map(key => [key, data[key]]))
+    },
+    async send(command, payload, options) {
+      const started = shared.changed()
+      const startedAt = clock()
+      try {
+        const state = await callSocket('POST', '/' + command, payload, options)
+        // With another action under way at the same time, nobody can say whose answer is newer. The next look asks.
+        if (shared.changed() === started + 1) shared.keep(state, startedAt)
+        return state
+      } catch (error) {
+        shared.changed()
+        throw error
+      }
+    },
+    async readState(options) {
+      const latest = configured && !closed ? await shared.latest(options) : null
+      if (latest) return { configured, available: true, stateAge: latest.age, state: latest.state, guestUrl }
+      return { configured, available: false, outdated: configured && outdated, state: null, guestUrl }
+    },
+    async close() {
+      closed = true
+      shared.close()
+      socket.close()
+    }
+  }
+}

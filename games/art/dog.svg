@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M188 186 C214 176 226 154 222 134 C218 122 204 128 200 144 C196 158 184 166 172 170 Z" fill="#C87D44"/>
+    <path d="M68 156 C62 192 68 222 96 226 L160 226 C188 222 194 192 188 156 C184 134 162 126 128 126 C94 126 72 134 68 156 Z" fill="#C87D44"/>
+    <ellipse cx="128" cy="186" rx="34" ry="34" fill="#F2C58D" stroke="none"/>
+    <path d="M88 134 C104 148 152 148 168 134 L172 150 C152 164 104 164 84 150 Z" fill="#EF4B4C"/>
+    <circle cx="128" cy="160" r="10" fill="#FFD13B"/>
+    <rect x="78" y="188" width="32" height="40" rx="16" fill="#F2C58D"/>
+    <rect x="146" y="188" width="32" height="40" rx="16" fill="#F2C58D"/>
+    <path d="M66 64 C38 66 26 98 32 132 C36 150 56 152 68 136 C74 126 78 106 76 80 Z" fill="#8F4E24"/>
+    <path d="M190 64 C218 66 230 98 224 132 C220 150 200 152 188 136 C182 126 178 106 180 80 Z" fill="#8F4E24"/>
+    <path d="M68 88 C68 48 92 32 128 32 C164 32 188 48 188 88 C188 126 164 144 128 144 C92 144 68 126 68 88 Z" fill="#C87D44"/>
+    <ellipse cx="100" cy="84" rx="22" ry="20" fill="#8F4E24" stroke="none"/>
+    <ellipse cx="128" cy="114" rx="36" ry="26" fill="#F2C58D" stroke="none"/>
+    <path d="M116 126 C116 144 122 150 128 150 C134 150 140 144 140 126 Z" fill="#FF9BB3" stroke-width="7"/>
+    <line x1="128" y1="128" x2="128" y2="142" stroke-width="5"/>
+    <circle cx="102" cy="84" r="9" fill="#1A2332" stroke="none"/>
+    <circle cx="99" cy="81" r="3.2" fill="#FFFFFF" stroke="none"/>
+    <circle cx="154" cy="84" r="9" fill="#1A2332" stroke="none"/>
+    <circle cx="151" cy="81" r="3.2" fill="#FFFFFF" stroke="none"/>
+    <ellipse cx="128" cy="106" rx="15" ry="11" fill="#1A2332" stroke="none"/>
+    <ellipse cx="124" cy="103" rx="4.5" ry="2.6" fill="#FFFFFF" stroke="none"/>
+    <path d="M108 122 C114 130 122 130 128 122 C134 130 142 130 148 122" fill="none" stroke-width="6"/>
+  </g>
+</svg>

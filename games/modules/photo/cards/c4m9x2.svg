@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect x="8" y="8" width="240" height="240" rx="26" fill="#C2E8FF" stroke="#1A2332" stroke-width="10"/>
+  <path d="M12 184 Q70 168 128 184 T244 184 L244 244 L12 244 Z" fill="#3BA3F8" stroke="#1A2332" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M62 242 C64 196 92 174 128 174 C164 174 192 196 194 242 Z" fill="#2174C9" stroke="#1A2332" stroke-width="9" stroke-linejoin="round"/>
+  <path d="M92 180 L128 214 L164 180" fill="#FFF6E5" stroke="#1A2332" stroke-width="7" stroke-linejoin="round"/>
+  <circle cx="128" cy="128" r="52" fill="#F2C58D" stroke="#1A2332" stroke-width="9"/>
+  <path d="M84 142 C88 180 168 180 172 142 C156 154 100 154 84 142 Z" fill="#8F4E24" stroke="#1A2332" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M112 152 Q128 164 144 152" fill="none" stroke="#FFF6E5" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="109" cy="118" r="7" fill="#1A2332"/>
+  <circle cx="107" cy="115" r="2.5" fill="#FFFFFF"/>
+  <circle cx="147" cy="118" r="7" fill="#1A2332"/>
+  <circle cx="145" cy="115" r="2.5" fill="#FFFFFF"/>
+  <ellipse cx="94" cy="132" rx="8" ry="5" fill="#FF9BB3"/>
+  <ellipse cx="162" cy="132" rx="8" ry="5" fill="#FF9BB3"/>
+  <path d="M72 90 L184 90 L172 52 L84 52 Z" fill="#FFF6E5" stroke="#1A2332" stroke-width="9" stroke-linejoin="round"/>
+  <rect x="66" y="84" width="124" height="16" rx="8" fill="#1A2332"/>
+  <circle cx="128" cy="70" r="10" fill="#FFD13B" stroke="#1A2332" stroke-width="5"/>
+</svg>

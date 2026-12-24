@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { constants, chmodSync, chownSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { Agent, request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { createConnection, createServer } from 'node:net'
@@ -18,6 +18,7 @@ import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
+import { createGamePhotosReader } from '../games-photos.mjs'
 import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { syntheticJpeg, syntheticPhotoId } from '../published.fixture.mjs'
 import { photoStore } from './photos.mjs'
@@ -192,6 +193,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
   const checks = {
     '/': { method: 'GET', who: 'public', status: [200] },
     '/tv': { method: 'GET', who: 'public', status: [200] },
+    '/games': { method: 'GET', who: 'public', status: [200] },
     '/albums': { method: 'GET', who: 'public', status: [200] },
     '/join': { method: 'GET', who: 'public', status: [200] },
     '/devices': { method: 'GET', who: 'public', status: [200] },
@@ -200,6 +202,12 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
+    '/games-page.js': { method: 'GET', who: 'public', status: [200] },
+    '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
+    '/tv-shared.js': { method: 'GET', who: 'public', status: [200] },
+    ...Object.fromEntries(['canoe', 'charades', 'coconut', 'draw', 'fake', 'imposter', 'likely', 'match', 'photo', 'splash', 'sumo', 'year']
+      .map(id => ['/game-icons/' + id + '.svg', { method: 'GET', who: 'public', status: [200] }])),
+    '/game-photos.js': { method: 'GET', who: 'public', status: [200] },
     '/photo-changes.js': { method: 'GET', who: 'public', status: [200] },
     '/photo-select.js': { method: 'GET', who: 'public', status: [200] },
     '/people.js': { method: 'GET', who: 'public', status: [200] },
@@ -230,6 +238,8 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     '/api/photos/:id/undelete': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     '/api/photos/:id/turn': { method: 'POST', body: { version: 1, to: 'left' }, who: 'photos', status: [404] },
+    '/api/photos/:id/games': { method: 'POST', body: { version: 0, kind: 'person', name: 'Test', year: null }, who: 'photos', status: [404] },
+    '/api/photos/:id/games-remove': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     ...Object.fromEntries(['hide', 'restore', 'delete', 'undelete', 'remove'].map(action => ['/api/photos/many/' + action,
       { method: 'POST', body: { photos: [{ id: syntheticPhotoId(0), version: 1 }] }, who: action === 'remove' ? 'owner' : 'photos', status: [200] }])),
     '/api/albums': { method: 'GET', who: 'photos', status: [200] },
@@ -255,10 +265,21 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/tv': { method: 'GET', who: 'tv-apps', status: [200] },
     '/api/tv/open': { method: 'POST', body: { app: 'YouTube' }, who: 'tv-apps', status: [503] },
     '/api/tv/return': { method: 'POST', body: {}, who: 'tv-apps', status: [503] },
+    '/api/tv/game': { method: 'POST', body: {}, who: 'games', status: [503] },
     '/api/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, who: 'tv-apps', status: [404] },
     '/api/tv/key': { method: 'POST', body: { key: 'ok' }, headers: { 'Hafa-Change': 'a'.repeat(32) }, who: 'tv', status: [503] },
     '/api/tv/pause': { method: 'POST', body: { minutes: 15 }, who: 'tv', status: [503] },
     '/api/tv/resume': { method: 'POST', body: {}, who: 'tv', status: [503] },
+    '/api/games': { method: 'GET', who: 'games', status: [200] },
+    '/api/games/choose': { method: 'POST', body: { game: 'match' }, who: 'games', status: [503] },
+    '/api/games/set': { method: 'POST', body: { game: 'match', key: 'time', value: 'normal' }, who: 'games', status: [503] },
+    '/api/games/start': { method: 'POST', body: { game: 'match', room: 'r1', stage: 0 }, who: 'games', status: [503] },
+    '/api/games/skip': { method: 'POST', body: { room: 'r1', stage: 0 }, who: 'games', status: [503] },
+    '/api/games/remove': { method: 'POST', body: { room: 'r1', playerId: 'p1' }, who: 'games', status: [503] },
+    '/api/games/end': { method: 'POST', body: { room: 'r1' }, who: 'games', status: [503] },
+    '/api/games/tv': { method: 'GET', who: 'games', status: [200] },
+    '/api/games/tv/return': { method: 'POST', body: {}, who: 'games', status: [503] },
+    '/api/games/tv/go': { method: 'POST', body: { ticket: '0'.repeat(32) }, who: 'games', status: [404] },
     '/api/devices': { method: 'GET', who: 'owner', status: [200] },
     '/api/invites': { method: 'POST', body: { role: 'member' }, who: 'owner', status: [200] },
     '/api/invites/cancel': { method: 'POST', body: { id: idMissing }, who: 'owner', status: [404] },
@@ -2174,7 +2195,8 @@ test('hide publishes immediately, stale changes return current state, and a dele
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/photo-changes.js', '/photo-select.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/control.css',
+    '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -3800,7 +3822,12 @@ test('the real converter accepts prepared photo uploads and import over the shar
 }, async t => {
   const converterPath = process.env.HAFATV_PHOTO_CONVERT ??
     realpathSync('MacPairing/.build/debug/hafa-photo-convert')
-  const f = await fixture(t, { photos: true, config: { converterPath } })
+  const gamePhotosDir = join(realpathSync(root), 'games-real')
+  const gamePhotosGid = process.getgroups().find(id => id > 0 && id !== process.getegid())
+  mkdirSync(gamePhotosDir)
+  chownSync(gamePhotosDir, process.geteuid(), gamePhotosGid)
+  chmodSync(gamePhotosDir, 0o750)
+  const f = await fixture(t, { photos: true, config: { converterPath, gamePhotosDir, gamePhotosGid } })
   const owner = await f.firstOwner()
   const fixtureDir = realpathSync('MacPairing/Tests/HafaPhotoConvertTests/Fixtures')
   const still = 'synthetic-upload.heic'
@@ -3816,6 +3843,21 @@ test('the real converter accepts prepared photo uploads and import over the shar
     assert.equal(image.status, 200)
     assert.ok(isCleanConverterJpeg(image.bytes))
     assert.ok(!image.bytes.includes('SyntheticCamCorp'))
+  }
+  // The same photo in the games' five sizes, through the reader the game server will use.
+  const marked = await f.post(photoURL(id, 'games'), { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 }, owner.browser)
+  assert.equal(marked.status, 200, marked.text)
+  const reader = createGamePhotosReader({ dir: gamePhotosDir, ownerUid: process.geteuid(), groupGid: gamePhotosGid })
+  let games = []
+  for (let i = 0; i < 200 && !games.length; i++) {
+    await delay(50)
+    games = await reader.list()
+  }
+  assert.deepEqual(games.map(({ name, year }) => [name, year]), [['Lantern Cove', 1987]])
+  for (const step of [0, 1, 2, 3, 4]) {
+    const picture = await reader.photo(games[0].id, step)
+    assert.ok(isCleanConverterJpeg(picture))
+    assert.ok(!picture.includes('SyntheticCamCorp'))
   }
   const base = realpathSync(mkdtempSync(join(root, 'import-real-')))
   const shown = join(base, 'shown')
@@ -3968,6 +4010,8 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos',
     '/api/photos/:id/delete',
     '/api/photos/:id/full',
+    '/api/photos/:id/games',
+    '/api/photos/:id/games-remove',
     '/api/photos/:id/hide',
     '/api/photos/:id/reconsider',
     '/api/photos/:id/restore',

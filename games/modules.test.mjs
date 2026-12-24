@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { MAX_FILE_BYTES, loadModules } from './modules.mjs'
+
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="90" fill="#FFD13B"/></svg>'
+const RULES = `const state = {}
+export const actions = {}
+export const start = () => ({ state }), advance = start, act = start, seat = start, skip = start
+export const deadline = () => null, finished = () => null
+export const tv = () => ({}), phone = () => ({})
+`
+const game = (id, changes = {}) => ({
+  id,
+  title: 'Try',
+  group: 'everyone',
+  players: { min: 1, max: 8 },
+  icon: 'icon.svg',
+  options: [{ key: 'length', label: 'Length', value: 'short', values: [{ value: 'short', label: 'Short' }, { value: 'long', label: 'Long' }] }],
+  needs: [],
+  kind: 'turns',
+  phone: ['phone.js', 'phone.css'],
+  tv: ['screen.js', 'screen.css'],
+  server: ['data/words.json'],
+  ...changes,
+})
+const filesOf = (id, changes) => ({
+  'game.json': JSON.stringify(game(id, changes)),
+  'rules.mjs': RULES,
+  'phone.js': 'export default {}\n',
+  'screen.js': 'HafaGames.add("x", {})\n',
+  'phone.css': '',
+  'screen.css': '',
+  'icon.svg': SVG,
+  'data/words.json': '["reef"]',
+})
+
+function folder(t, games) {
+  const root = mkdtempSync(join(tmpdir(), 'hafa-modules-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const [id, files] of Object.entries(games)) {
+    mkdirSync(join(root, id, 'data'), { recursive: true })
+    for (const [file, text] of Object.entries(files)) if (text !== null) writeFileSync(join(root, id, file), text)
+  }
+  return root
+}
+
+test('a game is loaded with its rules, its data and only its own files to serve', async t => {
+  const root = folder(t, { reef: { ...filesOf('reef'), 'rules.test.mjs': 'not even code (' } })
+  writeFileSync(join(root, 'README.md'), 'hello')
+  const { modules: [reef], rejected } = await loadModules([root])
+  assert.deepEqual(rejected, [])
+  assert.deepEqual(reef.data, { words: ['reef'] })
+  assert.equal(typeof reef.rules.start, 'function')
+  assert.deepEqual([...reef.files.phone.keys()], ['/games/reef/icon.svg', '/games/reef/phone.js', '/games/reef/phone.css'])
+  assert.deepEqual([...reef.files.tv.keys()], ['/games/reef/icon.svg', '/games/reef/screen.js', '/games/reef/screen.css'])
+  assert.equal(reef.files.tv.get('/games/reef/screen.js').type, 'text/javascript; charset=utf-8')
+})
+
+test('a game may say that it has no points', async t => {
+  const { modules: [reef], rejected } = await loadModules([folder(t, { reef: filesOf('reef', { points: false }) })])
+  assert.deepEqual([rejected, reef.manifest.points], [[], false])
+})
+
+test('a bad game is left out with its reason, and the others start', async t => {
+  const options = (...values) => [{ key: 'k', label: 'K', value: 'a', values: values.map(value => ({ value, label: value })) }]
+  const bad = {
+    'unlisted': [{ 'extra.js': '' }, {}, 'unlisted-file'],
+    'unlisted-data': [{ 'data/more.json': '[]' }, {}, 'unlisted-file'],
+    'missing': [{ 'data/words.json': null }, {}, 'missing-file'],
+    'no-rules': [{ 'rules.mjs': null }, {}, 'missing-file'],
+    'big': [{ 'phone.js': 'x'.repeat(MAX_FILE_BYTES + 1) }, {}, 'too-big'],
+    'bad-svg': [{ 'icon.svg': SVG.replace('<circle', '<script/><circle') }, {}, 'bad-svg'],
+    'bad-json': [{ 'data/words.json': '{' }, {}, 'bad-json'],
+    'bad-rules': [{ 'rules.mjs': 'export const start = (' }, {}, 'syntax-error'],
+    'bad-screen': [{ 'screen.js': 'var = 1' }, {}, 'syntax-error'],
+    'half-rules': [{ 'rules.mjs': 'export const actions = {}' }, {}, 'bad-rules'],
+    'half-live': [{}, { kind: 'live' }, 'bad-rules'],
+    'bad-actions': [{ 'rules.mjs': RULES.replace('actions = {}', 'actions = { go: { from: "everyone", fields: {} } }') }, {}, 'bad-rules'],
+    'other-name': [{}, { id: 'reef' }, 'bad-manifest'],
+    'match': [{}, {}, 'reserved-id'],
+    'Shout': [{}, {}, 'bad-manifest'],
+    'extra-key': [{}, { sound: true }, 'bad-manifest'],
+    'some-points': [{}, { points: 'none' }, 'bad-manifest'],
+    'nine': [{}, { players: { min: 1, max: 9 } }, 'bad-manifest'],
+    'html-title': [{}, { title: '<b>Try</b>' }, 'bad-manifest'],
+    'five-values': [{}, { options: options('a', 'b', 'c', 'd', 'e') }, 'bad-manifest'],
+    'no-default': [{}, { options: options('b', 'c') }, 'bad-manifest'],
+    'serves-rules': [{}, { phone: ['phone.js', 'phone.css', 'rules.mjs'] }, 'bad-manifest'],
+    'serves-data': [{}, { phone: ['phone.js', 'phone.css', 'data/words.json'] }, 'bad-manifest'],
+    'climbs': [{}, { phone: ['phone.js', 'phone.css', '../reef/icon.svg'] }, 'bad-manifest'],
+  }
+  const games = Object.fromEntries(Object.entries(bad).map(([id, [files, changes]]) => [id, { ...filesOf(id, changes), ...files }]))
+  const { modules, rejected } = await loadModules([folder(t, { reef: filesOf('reef'), ...games })])
+  assert.deepEqual(modules.map(m => m.manifest.id), ['reef'])
+  const codes = Object.fromEntries(rejected.map(({ id, code }) => [id, code]))
+  for (const [id, [, , code]] of Object.entries(bad)) assert.equal(codes[id === 'Shout' ? 'unnamed' : id], code, id)
+  assert.equal(rejected.length, Object.keys(bad).length)
+})
+
+test('links are refused: a file, a folder inside a game, and a whole game', async t => {
+  const root = folder(t, { reef: filesOf('reef'), 'file-link': { ...filesOf('file-link'), 'phone.js': null }, 'dir-link': filesOf('dir-link') })
+  symlinkSync(join(root, 'reef', 'phone.js'), join(root, 'file-link', 'phone.js'))
+  symlinkSync(join(root, 'reef', 'data'), join(root, 'dir-link', 'art'))
+  symlinkSync(join(root, 'reef'), join(root, 'game-link'))
+  const { modules, rejected } = await loadModules([root])
+  assert.deepEqual(modules.map(m => m.manifest.id), ['reef'])
+  assert.deepEqual(rejected.map(({ id, code }) => [id, code]), [['dir-link', 'link'], ['file-link', 'link'], ['game-link', 'link']])
+})
+
+test('without its folder there are no more games, and the reason is said', async t => {
+  const root = folder(t, { reef: filesOf('reef') })
+  const { modules, rejected } = await loadModules([join(root, 'not-there'), root])
+  assert.deepEqual(modules.map(m => m.manifest.id), ['reef'])
+  assert.deepEqual(rejected, [{ id: 'every-game', code: 'no-folder', reason: 'the games folder can\'t be read (ENOENT)' }])
+})
+
+test('the same id twice keeps the first one', async t => {
+  const { modules, rejected } = await loadModules([folder(t, { reef: filesOf('reef') }), folder(t, { reef: filesOf('reef') })])
+  assert.equal(modules.length, 1)
+  assert.deepEqual(rejected.map(r => r.code), ['duplicate-id'])
+})

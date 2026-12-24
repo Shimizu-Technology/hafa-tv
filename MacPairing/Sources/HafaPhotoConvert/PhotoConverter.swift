@@ -90,6 +90,8 @@ struct PhotoConverter: Sendable {
     static let maxPixels = 100_000_000
     static let maxPhotoSide = 1920
     static let maxThumbSide = 480
+    /// Longest sides, smallest first. gamePhotoSides in games-photos.mjs has the same rule.
+    static let gameSides = [12, 24, 48, 96, 1280]
     static let defaultMaxOutputBytes = 4 * 1024 * 1024
     static let primaryQuality: CGFloat = 0.82
     static let fallbackQuality: CGFloat = 0.70
@@ -139,10 +141,60 @@ struct PhotoConverter: Sendable {
 
         let inputData = try readInputFile(inputPath)
         let pair = try convertData(inputData)
-        try writeOutputs(photo: pair.photo, photoPath: photoPath, thumb: pair.thumbnail, thumbPath: thumbPath)
+        try writeOutputs([(pair.photo, photoPath), (pair.thumbnail, thumbPath)])
+    }
+
+    func convertForGames(inputPath: String, outputPaths: [String]) throws(ConvertFailure) {
+        guard outputPaths.count == Self.gameSides.count, Set(outputPaths + [inputPath]).count == outputPaths.count + 1,
+              outputPaths.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }) else {
+            throw .cannotWrite
+        }
+        let pictures = try convertDataForGames(try readInputFile(inputPath))
+        try writeOutputs(zip(pictures, outputPaths).map { (data: $0, path: $1) })
+    }
+
+    /// The picture drawn again in each size. A smaller photo isn't enlarged, and below 288 pixels the first
+    /// four shrink with it, so they stay blurred beside the last. Each is drawn from the next larger one, so
+    /// it holds no more detail than its own pixels.
+    func convertDataForGames(_ data: Data) throws(ConvertFailure) -> [Data] {
+        let photo = try renderPhoto(data)
+        var previous = photo
+        var pictures: [Data] = []
+        let sharp = min(max(photo.width, photo.height), Self.gameSides[4])
+        let full = 3 * Self.gameSides[3]
+        for (step, fullSide) in Self.gameSides.enumerated().reversed() {
+            let side = step == 4 ? sharp : max(1, fullSide * min(sharp, full) / full)
+            let (width, height) = Self.fitDimensions(width: photo.width, height: photo.height, maxSide: side)
+            if width != previous.width || height != previous.height {
+                previous = try Self.renderSRGBOnBlack(previous, width: width, height: height)
+            }
+            pictures.insert(try encodeCleanJPEG(previous), at: 0)
+        }
+        return pictures
     }
 
     func convertData(_ data: Data) throws(ConvertFailure) -> ConvertedPair {
+        let photoImage = try renderPhoto(data)
+        let (thumbW, thumbH) = Self.fitDimensions(
+            width: photoImage.width,
+            height: photoImage.height,
+            maxSide: Self.maxThumbSide
+        )
+        let thumbImage: CGImage
+        if thumbW == photoImage.width && thumbH == photoImage.height {
+            thumbImage = photoImage
+        } else {
+            thumbImage = try Self.renderSRGBOnBlack(photoImage, width: thumbW, height: thumbH)
+        }
+
+        let photoData = try encodeCleanJPEG(photoImage)
+        let thumbData = try encodeCleanJPEG(thumbImage)
+
+        return ConvertedPair(photo: photoData, thumbnail: thumbData)
+    }
+
+    /// Checks the whole input, then draws it upright in sRGB on a new canvas of at most 1920 pixels a side.
+    private func renderPhoto(_ data: Data) throws(ConvertFailure) -> CGImage {
         let (format, jpegFrame) = try Self.sniffAndValidateContainerWithDetails(data)
 
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -214,22 +266,7 @@ struct PhotoConverter: Sendable {
             throw .damaged
         }
 
-        let (thumbW, thumbH) = Self.fitDimensions(
-            width: photoW,
-            height: photoH,
-            maxSide: Self.maxThumbSide
-        )
-        let thumbImage: CGImage
-        if thumbW == photoW && thumbH == photoH {
-            thumbImage = photoImage
-        } else {
-            thumbImage = try Self.renderSRGBOnBlack(photoImage, width: thumbW, height: thumbH)
-        }
-
-        let photoData = try encodeCleanJPEG(photoImage)
-        let thumbData = try encodeCleanJPEG(thumbImage)
-
-        return ConvertedPair(photo: photoData, thumbnail: thumbData)
+        return photoImage
     }
 
     /// Forces a subsampled full-stream JPEG decode so truncated scan data fails as damaged
@@ -1021,39 +1058,24 @@ struct PhotoConverter: Sendable {
         }))
     }
 
-    private func writeOutputs(photo: Data, photoPath: String, thumb: Data, thumbPath: String) throws(ConvertFailure) {
-        var photoFD = Darwin.open(photoPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard photoFD >= 0 else { throw .cannotWrite }
-
-        guard fchmod(photoFD, 0o600) == 0 else {
-            Darwin.close(photoFD)
-            Darwin.unlink(photoPath)
-            throw .cannotWrite
-        }
-
-        var thumbFD = Darwin.open(thumbPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard thumbFD >= 0 else {
-            Darwin.close(photoFD)
-            Darwin.unlink(photoPath)
-            throw .cannotWrite
-        }
-
-        guard fchmod(thumbFD, 0o600) == 0 else {
-            Darwin.close(thumbFD)
-            Darwin.close(photoFD)
-            Darwin.unlink(thumbPath)
-            Darwin.unlink(photoPath)
-            throw .cannotWrite
-        }
-
+    /// Creates every file before writing any of them, and leaves none behind if one fails.
+    private func writeOutputs(_ outputs: [(data: Data, path: String)]) throws(ConvertFailure) {
+        var descriptors: [Int32] = []
         do {
-            try Self.writeAllAndSync(photo, to: &photoFD)
-            try Self.writeAllAndSync(thumb, to: &thumbFD)
+            for (_, path) in outputs {
+                let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw ConvertFailure.cannotWrite }
+                descriptors.append(fd)
+                guard fchmod(fd, 0o600) == 0 else { throw ConvertFailure.cannotWrite }
+            }
+            for index in outputs.indices {
+                try Self.writeAllAndSync(outputs[index].data, to: &descriptors[index])
+            }
         } catch {
-            if photoFD >= 0 { Darwin.close(photoFD) }
-            if thumbFD >= 0 { Darwin.close(thumbFD) }
-            Darwin.unlink(thumbPath)
-            Darwin.unlink(photoPath)
+            for (index, fd) in descriptors.enumerated() {
+                if fd >= 0 { Darwin.close(fd) }
+                Darwin.unlink(outputs[index].path)
+            }
             throw .cannotWrite
         }
     }

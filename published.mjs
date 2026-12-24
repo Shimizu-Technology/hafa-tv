@@ -210,7 +210,8 @@ const MANIFEST_READ_TIMEOUT_MS = 2000
 const PHOTO_READ_TIMEOUT_MS = 5000
 const MAX_INFLIGHT_READS = 2
 
-function createReadLimiter(limitMs, schedule, cancel) {
+// At most two reads at a time, and none while one is stuck. Gives null when it can't read in time.
+export function createReadLimiter(limitMs, schedule, cancel) {
   let inFlight = 0
   let stuck = 0
   return function run(fn) {

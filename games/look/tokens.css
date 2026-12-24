@@ -1,0 +1,282 @@
+/* Hafa TV party games — shared design tokens, 8 player colours, and 8 non-colour patterns.
+ *
+ * Class prefix: k-*
+ * Custom properties: --k-*
+ *
+ * Colour guarantees (verified by games/look/look.test.mjs):
+ *   - Every player swatch (--k-p1 .. --k-p8) holds >= 3.0:1 WCAG non-text contrast
+ *     against both dark blue (#08131C, #0B1D2A) and white/cream (#FFFFFF, #FFFDF8).
+ *   - Every paired ink (--k-pN-ink) holds >= 4.5:1 text contrast on --k-pN.
+ *   - Every --k-pN-light holds >= 5.5:1 text contrast on dark blue surfaces (#122B3E).
+ *   - Every --k-pN-dark holds >= 5.0:1 text contrast on white (#FFFFFF).
+ *   - Pairwise CIELAB DeltaE2000 >= 18 in normal vision and >= 9.0 under protanopia,
+ *     deuteranopia, and tritanopia — reinforced by 8 distinct geometric patterns and
+ *     the player's animal avatar.
+ *
+ * Patterns use only CSS linear/radial gradients (no data: URIs, no conic-gradient)
+ * so they satisfy strict img-src 'self' CSP and older TV browsers.
+ */
+
+:root {
+  /* Core Hafa TV stage & surface colours */
+  --k-bg-deep: #08131c;
+  --k-bg-mid: #0b1d2a;
+  --k-bg-glow: #173a52;
+  --k-bg-abyss: #070f16;
+  --k-surface: rgba(18, 43, 62, 0.92);
+  --k-surface-solid: #122b3e;
+  --k-surface-strong: #153348;
+  --k-surface-raised: #1b405a;
+  --k-card: #fffdf8;
+  --k-white: #ffffff;
+
+  /* Typography inks & borders */
+  --k-ink: #ffffff;
+  --k-ink-muted: #c6d7e3;
+  --k-ink-dark: #1a2332;
+  --k-border: rgba(255, 255, 255, 0.18);
+  --k-border-strong: rgba(159, 243, 220, 0.45);
+
+  /* Brand & semantic accents */
+  --k-accent: #9ff3dc;
+  --k-accent-strong: #58dfb9;
+  --k-gold: #ffd13b;
+  --k-gold-shade: #f2a91d;
+  --k-good: #43c667;
+  --k-good-dark: #24934a;
+  --k-warn: #ffd13b;
+  --k-danger: #ef4b4c;
+  --k-danger-dark: #c92e36;
+
+  /* 8 accessible player colours (slot 1..8) */
+  --k-p1: #c72646;
+  --k-p1-shade: #941933;
+  --k-p1-light: #ff8096;
+  --k-p1-dark: #a81b38;
+  --k-p1-ink: #ffffff;
+
+  --k-p2: #1294f0;
+  --k-p2-shade: #0b6db8;
+  --k-p2-light: #7ccbff;
+  --k-p2-dark: #0c63a8;
+  --k-p2-ink: #1a2332;
+
+  --k-p3: #b58e00;
+  --k-p3-shade: #856700;
+  --k-p3-light: #ffd13b;
+  --k-p3-dark: #826400;
+  --k-p3-ink: #1a2332;
+
+  --k-p4: #7149f5;
+  --k-p4-shade: #512ec2;
+  --k-p4-light: #bba3ff;
+  --k-p4-dark: #5732cc;
+  --k-p4-ink: #ffffff;
+
+  --k-p5: #007c70;
+  --k-p5-shade: #00574e;
+  --k-p5-light: #6bead6;
+  --k-p5-dark: #00695f;
+  --k-p5-ink: #ffffff;
+
+  --k-p6: #f0489a;
+  --k-p6-shade: #ba2670;
+  --k-p6-light: #ff99cb;
+  --k-p6-dark: #b02068;
+  --k-p6-ink: #1a2332;
+
+  --k-p7: #1fa65e;
+  --k-p7-shade: #147a43;
+  --k-p7-light: #72e8a4;
+  --k-p7-dark: #167a44;
+  --k-p7-ink: #1a2332;
+
+  --k-p8: #ad6306;
+  --k-p8-shade: #7e4504;
+  --k-p8-light: #ffa966;
+  --k-p8-dark: #914f04;
+  --k-p8-ink: #ffffff;
+
+  /* Active player defaults (overridden by .k-player-1 .. .k-player-8) */
+  --k-player: var(--k-p1);
+  --k-player-shade: var(--k-p1-shade);
+  --k-player-light: var(--k-p1-light);
+  --k-player-dark: var(--k-p1-dark);
+  --k-player-ink: var(--k-p1-ink);
+
+  /* Typography */
+  --k-font: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --k-font-tv: "Helvetica Neue", Helvetica, Arial, sans-serif;
+
+  /* Radii & motion (transform and opacity only) */
+  --k-radius-sm: 12px;
+  --k-radius-md: 18px;
+  --k-radius-lg: 24px;
+  --k-radius-pill: 999px;
+  --k-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --k-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --k-dur-fast: 140ms;
+  --k-dur-mid: 220ms;
+  --k-dur-pop: 260ms;
+}
+
+/* Player colour slot bindings */
+.k-player-1 {
+  --k-player: var(--k-p1);
+  --k-player-shade: var(--k-p1-shade);
+  --k-player-light: var(--k-p1-light);
+  --k-player-dark: var(--k-p1-dark);
+  --k-player-ink: var(--k-p1-ink);
+}
+.k-player-2 {
+  --k-player: var(--k-p2);
+  --k-player-shade: var(--k-p2-shade);
+  --k-player-light: var(--k-p2-light);
+  --k-player-dark: var(--k-p2-dark);
+  --k-player-ink: var(--k-p2-ink);
+}
+.k-player-3 {
+  --k-player: var(--k-p3);
+  --k-player-shade: var(--k-p3-shade);
+  --k-player-light: var(--k-p3-light);
+  --k-player-dark: var(--k-p3-dark);
+  --k-player-ink: var(--k-p3-ink);
+}
+.k-player-4 {
+  --k-player: var(--k-p4);
+  --k-player-shade: var(--k-p4-shade);
+  --k-player-light: var(--k-p4-light);
+  --k-player-dark: var(--k-p4-dark);
+  --k-player-ink: var(--k-p4-ink);
+}
+.k-player-5 {
+  --k-player: var(--k-p5);
+  --k-player-shade: var(--k-p5-shade);
+  --k-player-light: var(--k-p5-light);
+  --k-player-dark: var(--k-p5-dark);
+  --k-player-ink: var(--k-p5-ink);
+}
+.k-player-6 {
+  --k-player: var(--k-p6);
+  --k-player-shade: var(--k-p6-shade);
+  --k-player-light: var(--k-p6-light);
+  --k-player-dark: var(--k-p6-dark);
+  --k-player-ink: var(--k-p6-ink);
+}
+.k-player-7 {
+  --k-player: var(--k-p7);
+  --k-player-shade: var(--k-p7-shade);
+  --k-player-light: var(--k-p7-light);
+  --k-player-dark: var(--k-p7-dark);
+  --k-player-ink: var(--k-p7-ink);
+}
+.k-player-8 {
+  --k-player: var(--k-p8);
+  --k-player-shade: var(--k-p8-shade);
+  --k-player-light: var(--k-p8-light);
+  --k-player-dark: var(--k-p8-dark);
+  --k-player-ink: var(--k-p8-ink);
+}
+
+/* Eight unmistakable non-colour geometric patterns (pure CSS gradients).
+ * Pair `.k-pattern-N` with `.k-player-N` on any `.k-swatch` or badge.
+ */
+
+/* 1 · Polka dots (Coral) */
+.k-pattern-1,
+.k-pattern-dots {
+  background-color: var(--k-player, #c72646);
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.78) 28%, transparent 31%),
+    radial-gradient(circle, rgba(255, 255, 255, 0.78) 28%, transparent 31%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+}
+
+/* 2 · Ocean waves (Sky) */
+.k-pattern-2,
+.k-pattern-waves {
+  background-color: var(--k-player, #1294f0);
+  background-image:
+    radial-gradient(circle at 8px 0, transparent 5px, rgba(26, 35, 50, 0.45) 5.5px, rgba(26, 35, 50, 0.45) 8.5px, transparent 9px),
+    radial-gradient(circle at 0 10px, transparent 5px, rgba(255, 255, 255, 0.65) 5.5px, rgba(255, 255, 255, 0.65) 8.5px, transparent 9px),
+    radial-gradient(circle at 16px 10px, transparent 5px, rgba(255, 255, 255, 0.65) 5.5px, rgba(255, 255, 255, 0.65) 8.5px, transparent 9px);
+  background-size: 16px 14px;
+}
+
+/* 3 · Diagonal stripes (Marigold) */
+.k-pattern-3,
+.k-pattern-stripes {
+  background-color: var(--k-player, #b58e00);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(26, 35, 50, 0.42) 0,
+    rgba(26, 35, 50, 0.42) 5px,
+    transparent 5px,
+    transparent 12px
+  );
+}
+
+/* 4 · Diamonds (Orchid) */
+.k-pattern-4,
+.k-pattern-diamonds {
+  background-color: var(--k-player, #7149f5);
+  background-image:
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.52) 0,
+      rgba(255, 255, 255, 0.52) 3px,
+      transparent 3px,
+      transparent 13px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.52) 0,
+      rgba(255, 255, 255, 0.52) 3px,
+      transparent 3px,
+      transparent 13px
+    );
+}
+
+/* 5 · Chevrons (Lagoon) */
+.k-pattern-5,
+.k-pattern-chevrons {
+  background-color: var(--k-player, #007c70);
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.56) 24%, transparent 24%),
+    linear-gradient(225deg, rgba(255, 255, 255, 0.56) 24%, transparent 24%);
+  background-position: 0 0, 10px 0;
+  background-size: 20px 14px;
+}
+
+/* 6 · Open rings (Hibiscus) */
+.k-pattern-6,
+.k-pattern-rings {
+  background-color: var(--k-player, #f0489a);
+  background-image:
+    radial-gradient(circle, transparent 4px, rgba(26, 35, 50, 0.55) 4.5px, rgba(26, 35, 50, 0.55) 7.5px, transparent 8px);
+  background-size: 18px 18px;
+}
+
+/* 7 · Woven grid (Palm) */
+.k-pattern-7,
+.k-pattern-grid {
+  background-color: var(--k-player, #1fa65e);
+  background-image:
+    linear-gradient(to right, rgba(26, 35, 50, 0.42) 3px, transparent 3px),
+    linear-gradient(to bottom, rgba(26, 35, 50, 0.42) 3px, transparent 3px);
+  background-size: 14px 14px;
+}
+
+/* 8 · Horizontal bars (Sunset) */
+.k-pattern-8,
+.k-pattern-bars {
+  background-color: var(--k-player, #ad6306);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.62) 0,
+    rgba(255, 255, 255, 0.62) 4px,
+    transparent 4px,
+    transparent 12px
+  );
+}

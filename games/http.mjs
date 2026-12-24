@@ -1,0 +1,670 @@
+// Guest HTTP/HTTPS handlers, rate limits, cookie handling, and TLS server
+// for Hafa TV phone games.
+
+import { createHash, randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:https'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRoomHub } from './stream.mjs'
+
+export const COOKIE_NAME = '__Host-hafagame'
+export const COOKIE_MAX_AGE_S = 4 * 3600
+export const MAX_BODY_BYTES = 4 * 1024
+export const HEADER_TIMEOUT_MS = 10_000
+export const BODY_TIMEOUT_MS = 10_000
+export const SOCKET_LIMIT = 64
+export const PEER_SOCKET_LIMIT = 16
+export const ROOM_CHECK_PEER_LIMIT = 10
+export const ROOM_CHECK_GLOBAL_LIMIT = 100
+export const JOIN_PEER_LIMIT = 10
+export const JOIN_GLOBAL_LIMIT = 100
+export const COMMAND_PER_SEC_LIMIT = 5
+export const INPUT_PER_SEC_LIMIT = 25
+export const MAX_INPUT_BYTES = 256
+
+const JSON_TYPE = 'application/json'
+const ALLOWED_DO_TYPES = new Set([
+  'set-name',
+  'choose-game',
+  'set-option',
+  'continue',
+  'start-game',
+  'answer',
+  'draw-batch',
+  'draw-clear',
+  'skip-drawing',
+  'remove-player',
+  'leave',
+  'act',
+  'skip',
+  'set-little',
+])
+const DRAWING_COMMANDS = new Set(['draw-batch', 'draw-clear'])
+
+export const GAME_SECURITY_HEADERS = Object.freeze({
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy':
+    "default-src 'none'; connect-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+})
+
+export class HttpError extends Error {
+  constructor(status, code, details = null) {
+    super(code)
+    this.status = status
+    this.code = code
+    if (details) this.details = details
+  }
+}
+
+export function generateToken() {
+  return randomBytes(32).toString('base64url')
+}
+
+export function isGameToken(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)
+}
+
+export function hashToken(value) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+export function parseGameCookie(req, cookieName = COOKIE_NAME) {
+  const header = req.headers.cookie
+  if (typeof header !== 'string' || header === '') return { token: null, hash: null }
+  const prefix = `${cookieName}=`
+  const matches = header
+    .split(';')
+    .map(part => part.trim())
+    .filter(part => part.startsWith(prefix))
+  if (matches.length !== 1) return { token: null, hash: null }
+  const raw = matches[0].slice(prefix.length)
+  if (!isGameToken(raw)) return { token: null, hash: null }
+  return { token: raw, hash: hashToken(raw) }
+}
+
+function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true } = {}) {
+  const secureFlag = secure ? ' Secure;' : ''
+  res.setHeader(
+    'Set-Cookie',
+    `${cookieName}=${raw}; Path=/;${secureFlag} HttpOnly; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE_S}`,
+  )
+}
+
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+const liveFile = (file, type) => ({ type: `text/${type}; charset=utf-8`, bytes: readFileSync(join(MODULE_DIR, 'live', file)) })
+
+// The page's half of live games: the thumb on a phone, the picture and the sounds on the TV.
+const LIVE_FILES = Object.freeze({
+  phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')]],
+  tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')]],
+})
+
+// What a page may ask for by exact address. A game's own files are here only when game.json lists them for
+// that page, so its rules, data and tests are simply not there.
+export function addModuleFiles(assets, modules, list) {
+  for (const [route, asset] of LIVE_FILES[list]) assets.set(route, asset)
+  for (const { files } of modules) {
+    for (const [route, asset] of files[list]) assets.set(route, asset)
+  }
+  return assets
+}
+
+// The code that shows a new game's panel is the same file on phones and on the TV.
+export const PANEL_HOST = Object.freeze({
+  type: 'text/javascript; charset=utf-8',
+  bytes: readFileSync(join(MODULE_DIR, 'panel-host.js')),
+})
+
+// The pictures in games/art/ are in the public repo and the same for everyone, so a phone may keep them
+// for an evening. Nothing else is kept: everything a home adds has its own answer, with `no-store`.
+const KEEP_ART = 'private, max-age=14400'
+
+export function loadGuestAssets({ publicDir, art, modules = [] }) {
+  const assets = new Map()
+  const files = [
+    ['/', 'index.html', 'text/html; charset=utf-8'],
+    ['/app.js', 'app.js', 'text/javascript; charset=utf-8'],
+    ['/app.css', 'app.css', 'text/css; charset=utf-8'],
+  ]
+  for (const [route, file, type] of files) {
+    const bytes = readFileSync(join(publicDir, file))
+    assets.set(route, { type, bytes })
+  }
+  if (art) {
+    for (const [key, svg] of art) {
+      const bytes = Buffer.isBuffer(svg) ? svg : Buffer.from(svg, 'utf8')
+      assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes, cache: KEEP_ART })
+    }
+    assets.set('/art/list.json', { type: JSON_TYPE, bytes: Buffer.from(JSON.stringify([...art.keys()])) })
+  }
+  assets.set('/panel-host.js', PANEL_HOST)
+  return addModuleFiles(assets, modules, 'phone')
+}
+
+function createWindowLimiter(now, windowMs) {
+  const hits = new Map()
+  let nextSweep = 0
+
+  function recent(key) {
+    const t = now()
+    if (t >= nextSweep) {
+      for (const [entry, times] of hits) {
+        if (times.length === 0 || times[times.length - 1] <= t - windowMs) {
+          hits.delete(entry)
+        }
+      }
+      nextSweep = t + windowMs
+    }
+    const list = hits.get(key)
+    if (!list) return []
+    return list.filter(ts => ts > t - windowMs)
+  }
+
+  return {
+    check(key, limit) {
+      if (recent(key).length >= limit) {
+        throw new HttpError(429, 'slow-down')
+      }
+    },
+    take(key) {
+      const list = recent(key)
+      list.push(now())
+      hits.set(key, list)
+    },
+  }
+}
+
+function isJsonContentType(contentType) {
+  return /^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(contentType ?? '')
+}
+
+function checkNoBody(req) {
+  const len = req.headers['content-length']
+  if (req.headers['transfer-encoding'] || Number(len) > 0) {
+    throw new HttpError(400, 'unexpected-body')
+  }
+}
+
+function hasIncomingBody(req) {
+  const len = req.headers['content-length']
+  if (req.headers['transfer-encoding']) return true
+  if (len !== undefined && Number(len) > 0) return true
+  return false
+}
+
+export async function readJsonBody(req, {
+  allowEmpty = false,
+  allowAnyJson = false,
+  includeRaw = false,
+  maxBytes = MAX_BODY_BYTES,
+  timeoutMs = BODY_TIMEOUT_MS,
+} = {}) {
+  if (req.headers['content-encoding']) {
+    throw new HttpError(415, 'unsupported-content-type')
+  }
+  const hasBody = hasIncomingBody(req)
+  const contentType = req.headers['content-type']
+  if (allowEmpty && !hasBody && contentType === undefined) {
+    return includeRaw ? { value: {}, raw: Buffer.alloc(0) } : {}
+  }
+  if (!isJsonContentType(contentType)) {
+    throw new HttpError(415, 'json-required')
+  }
+  const contentLength = req.headers['content-length']
+  if (contentLength !== undefined) {
+    const parsedLength = Number(contentLength)
+    if (!Number.isInteger(parsedLength) || parsedLength < 0) {
+      throw new HttpError(400, 'invalid-content-length')
+    }
+    if (parsedLength > maxBytes) {
+      throw new HttpError(413, 'body-too-large')
+    }
+  }
+
+  const controller = new AbortController()
+  const timer = timeoutMs > 0
+    ? setTimeout(() => controller.abort(new HttpError(408, 'request-timeout')), timeoutMs)
+    : null
+  timer?.unref?.()
+
+  const onClose = () => {
+    if (!req.complete) controller.abort(new HttpError(408, 'request-timeout'))
+  }
+  req.socket?.once?.('close', onClose)
+
+  try {
+    const parts = []
+    let total = 0
+    const iterator = req[Symbol.asyncIterator]()
+    while (true) {
+      const next = await new Promise((resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(controller.signal.reason)
+          return
+        }
+        const onAbort = () => reject(controller.signal.reason)
+        controller.signal.addEventListener('abort', onAbort, { once: true })
+        iterator.next().then(
+          val => {
+            controller.signal.removeEventListener('abort', onAbort)
+            resolve(val)
+          },
+          err => {
+            controller.signal.removeEventListener('abort', onAbort)
+            reject(err)
+          },
+        )
+      })
+      if (next.done) break
+      const chunk = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value)
+      total += chunk.length
+      if (total > maxBytes) {
+        throw new HttpError(413, 'body-too-large')
+      }
+      parts.push(chunk)
+    }
+
+    const raw = Buffer.concat(parts)
+    if (allowEmpty && total === 0) return includeRaw ? { value: {}, raw } : {}
+    let value
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(raw)
+      value = JSON.parse(text)
+    } catch {
+      throw new HttpError(400, 'invalid-json')
+    }
+    if (!allowAnyJson && (!value || typeof value !== 'object' || Array.isArray(value))) {
+      throw new HttpError(400, 'invalid-json')
+    }
+    return includeRaw ? { value, raw } : value
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    req.socket?.off?.('close', onClose)
+  }
+}
+
+export function applySecurityHeaders(res) {
+  for (const [key, value] of Object.entries(GAME_SECURITY_HEADERS)) {
+    res.setHeader(key, value)
+  }
+}
+
+export function writeJson(res, status, payload) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, { 'Content-Type': JSON_TYPE })
+  res.end(body)
+}
+
+export function writeError(req, res, error, { expect = false, report = () => {}, reportCode = 'gamesRequestFailed' } = {}) {
+  if (res.destroyed || req.socket?.destroyed) return
+  const known = error instanceof HttpError
+  if (!known) report(reportCode)
+  const status = known ? error.status : 500
+  const body = known
+    ? JSON.stringify({ ...(error.details ?? {}), error: error.code })
+    : JSON.stringify({ error: 'try-again' })
+  if (!req.complete || expect || status === 400 || status === 408 || status === 413) {
+    res.setHeader('Connection', 'close')
+  }
+  res.writeHead(status, { 'Content-Type': JSON_TYPE })
+  res.end(body, status === 400 || status === 408 || status === 413 ? () => req.socket?.destroy?.() : undefined)
+}
+
+function sendRoomResult(res, result) {
+  if (result.ok) {
+    writeJson(res, result.status ?? 200, result.reply ?? { ok: true })
+    return
+  }
+  const payload = {
+    ...(result.details ?? {}),
+    ...(result.message ? { message: result.message } : {}),
+    error: result.code ?? 'error',
+  }
+  writeJson(res, result.status ?? 400, payload)
+}
+
+function assertOnlyKeys(obj, allowed) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new HttpError(400, 'unexpected-field', { field: key })
+    }
+  }
+}
+
+const API_METHODS = new Map([
+  ['/api/session', 'POST'],
+  ['/api/room', 'POST'],
+  ['/api/join', 'POST'],
+  ['/api/stream', 'GET'],
+  ['/api/here', 'POST'],
+  ['/api/do', 'POST'],
+  ['/api/input', 'POST'],
+])
+
+const EMPTY_KEYS = new Set()
+const ROOM_KEYS = new Set(['code'])
+const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
+const HERE_KEYS = new Set(['connection'])
+const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button'])
+
+const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
+
+// { connection, round, n, x, y, button }: games/live/world.mjs says what they mean.
+function readInput(data) {
+  assertOnlyKeys(data, INPUT_KEYS)
+  const { connection, x, y, ...rest } = data
+  const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
+  if (typeof connection !== 'string' || connection === '' || !thumb ||
+      !isWhole(rest.round, 1, Infinity) || !isWhole(rest.n, 1, Infinity) || !isWhole(rest.button, 0, Infinity)) {
+    throw new HttpError(400, 'invalid-input')
+  }
+  return { connection, thumb: { x, y, ...rest } }
+}
+
+export function createGuestHandler({
+  hub: providedHub,
+  room,
+  now = () => performance.now(),
+  random,
+  nextToken = generateToken,
+  nextConnectionId,
+  getOrigin,
+  allowedPeer = () => true,
+  assets = new Map(),
+  bodyTimeout = BODY_TIMEOUT_MS,
+  cookieName = COOKIE_NAME,
+  cookieSecure = true,
+  allowMissingOrigin = false,
+  report = () => {},
+} = {}) {
+  const hub = providedHub ?? createRoomHub({
+    room: room ?? null,
+    now,
+    random,
+    nextConnectionId,
+    report,
+    autoTimer: false,
+    sseHeaders: GAME_SECURITY_HEADERS,
+  })
+
+  const minuteLimits = createWindowLimiter(now, 60_000)
+  const secondLimits = createWindowLimiter(now, 1_000)
+
+  async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
+    applySecurityHeaders(res)
+    try {
+      const origin = typeof getOrigin === 'function' ? getOrigin() : getOrigin
+      if (!origin || req.headers.host !== origin.host) {
+        throw new HttpError(421, 'wrong-host')
+      }
+      if (!allowedPeer(peer)) {
+        throw new HttpError(403, 'peer-denied')
+      }
+
+      const path = req.url
+      const asset = assets.get(path)
+      if (asset) {
+        if (req.method !== 'GET') throw new HttpError(405, 'method-denied')
+        checkNoBody(req)
+        res.writeHead(200, { 'Content-Type': asset.type, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}) })
+        res.end(asset.bytes)
+        return { isStream: false }
+      }
+
+      const expectedMethod = API_METHODS.get(path)
+      if (!expectedMethod) {
+        throw new HttpError(404, 'not-found')
+      }
+      if (req.method !== expectedMethod) {
+        throw new HttpError(405, 'method-denied')
+      }
+
+      const site = req.headers['sec-fetch-site']
+      if (site !== undefined && site !== 'same-origin') {
+        throw new HttpError(403, 'site-denied')
+      }
+      if (req.method !== 'GET') {
+        const reqOrigin = req.headers.origin
+        if (!(allowMissingOrigin && reqOrigin === undefined) && reqOrigin !== origin.origin) {
+          throw new HttpError(403, 'origin-denied')
+        }
+      }
+
+      const cookie = parseGameCookie(req, cookieName)
+
+      if (path === '/api/stream') {
+        checkNoBody(req)
+        if (!cookie.hash) throw new HttpError(401, 'cookie-required')
+        const opened = hub.openPlayerStream(cookie.hash, req, res, {
+          onOpen: () => setGameCookie(res, cookie.token, { cookieName, secure: cookieSecure }),
+        })
+        if (!opened.ok) {
+          sendRoomResult(res, opened)
+          return { isStream: false }
+        }
+        return { isStream: true }
+      }
+
+      if (expect) res.writeContinue?.()
+      const data = await readJsonBody(req, {
+        allowEmpty: path === '/api/session',
+        maxBytes: path === '/api/input' ? MAX_INPUT_BYTES : MAX_BODY_BYTES,
+        timeoutMs: bodyTimeout,
+      })
+
+      if (res.destroyed || req.socket?.destroyed) return { isStream: false }
+
+      if (path === '/api/session') {
+        assertOnlyKeys(data, EMPTY_KEYS)
+        let tokenHash = cookie.hash
+        const isNewCookie = !tokenHash
+        if (isNewCookie) {
+          const raw = nextToken()
+          setGameCookie(res, raw, { cookieName, secure: cookieSecure })
+          tokenHash = hashToken(raw)
+        }
+        const view = hub.sessionView(tokenHash)
+        if (
+          !isNewCookie &&
+          cookie.token &&
+          view &&
+          view.open !== false &&
+          view.status !== 'unjoined' &&
+          view.status !== 'closed' &&
+          view.status !== 'removed'
+        ) {
+          setGameCookie(res, cookie.token, { cookieName, secure: cookieSecure })
+        }
+        writeJson(res, 200, view)
+        return { isStream: false }
+      }
+
+      if (!cookie.hash) {
+        throw new HttpError(401, 'cookie-required')
+      }
+
+      if (path === '/api/input') {
+        secondLimits.check(`input:${cookie.hash}`, INPUT_PER_SEC_LIMIT)
+        secondLimits.take(`input:${cookie.hash}`)
+        const { connection, thumb } = readInput(data)
+        sendRoomResult(res, hub.input(cookie.hash, connection, thumb))
+        return { isStream: false }
+      }
+
+      if (path === '/api/room') {
+        assertOnlyKeys(data, ROOM_KEYS)
+        minuteLimits.check(`room:${peer}`, ROOM_CHECK_PEER_LIMIT)
+        minuteLimits.check('room-all', ROOM_CHECK_GLOBAL_LIMIT)
+        minuteLimits.take(`room:${peer}`)
+        minuteLimits.take('room-all')
+        const result = hub.dispatch({ type: 'room-info', code: data.code })
+        sendRoomResult(res, result)
+        return { isStream: false }
+      }
+
+      if (path === '/api/join') {
+        assertOnlyKeys(data, JOIN_KEYS)
+        minuteLimits.check(`join:${peer}`, JOIN_PEER_LIMIT)
+        minuteLimits.check('join-all', JOIN_GLOBAL_LIMIT)
+        minuteLimits.take(`join:${peer}`)
+        minuteLimits.take('join-all')
+        const result = hub.join(cookie.hash, data.code, data.avatar, data.little)
+        sendRoomResult(res, result)
+        return { isStream: false }
+      }
+
+      if (path === '/api/here') {
+        assertOnlyKeys(data, HERE_KEYS)
+        if (typeof data.connection !== 'string' || data.connection === '') {
+          throw new HttpError(400, 'invalid-connection')
+        }
+        const result = hub.here(cookie.hash, data.connection)
+        sendRoomResult(res, result)
+        return { isStream: false }
+      }
+
+      if (path === '/api/do') {
+        if (typeof data.connection !== 'string' || data.connection === '') {
+          throw new HttpError(400, 'invalid-connection')
+        }
+        if (typeof data.type !== 'string' || !ALLOWED_DO_TYPES.has(data.type)) {
+          throw new HttpError(400, 'invalid-command')
+        }
+        if (Object.hasOwn(data, 'tokenHash')) {
+          throw new HttpError(400, 'unexpected-field', { field: 'tokenHash' })
+        }
+        if (Object.hasOwn(data, 'connectionId')) {
+          throw new HttpError(400, 'unexpected-field', { field: 'connectionId' })
+        }
+        if (!DRAWING_COMMANDS.has(data.type)) {
+          secondLimits.check(`cmd:${cookie.hash}`, COMMAND_PER_SEC_LIMIT)
+          secondLimits.take(`cmd:${cookie.hash}`)
+        }
+        const { connection, ...command } = data
+        const result = hub.playerCommand(cookie.hash, connection, command)
+        sendRoomResult(res, result)
+        return { isStream: false }
+      }
+
+      throw new HttpError(404, 'not-found')
+    } catch (error) {
+      writeError(req, res, error, { expect, report, reportCode: 'gamesRequestFailed' })
+      return { isStream: false }
+    }
+  }
+
+  return Object.assign(handle, { hub })
+}
+
+export function attachServerGuards(server, {
+  allowedPeer,
+  sockets = new Set(),
+  socketLimit = SOCKET_LIMIT,
+  peerLimit = PEER_SOCKET_LIMIT,
+  socketIdle = HEADER_TIMEOUT_MS,
+  streamSockets,
+  pending,
+}) {
+  const peers = new Map()
+  const socketPeers = new Map()
+  function releaseSocket(socket) {
+    if (!socketPeers.has(socket)) return
+    const peer = socketPeers.get(socket)
+    socketPeers.delete(socket)
+    sockets.delete(socket)
+    const remaining = (peers.get(peer) ?? 1) - 1
+    if (remaining > 0) peers.set(peer, remaining)
+    else peers.delete(peer)
+  }
+  function dropSockets(predicate = () => true) {
+    for (const [socket, peer] of [...socketPeers.entries()]) {
+      if (!predicate(socket, peer)) continue
+      releaseSocket(socket)
+      socket.destroy()
+    }
+  }
+  server.prependListener('connection', socket => {
+    const peer = socket.remoteAddress
+    const count = peers.get(peer) ?? 0
+    if (!allowedPeer(peer) || count >= peerLimit || sockets.size >= socketLimit) {
+      socket.destroy()
+      return
+    }
+    sockets.add(socket)
+    socketPeers.set(socket, peer)
+    peers.set(peer, count + 1)
+    socket.once('close', () => {
+      releaseSocket(socket)
+    })
+  })
+  server.setTimeout(socketIdle, socket => {
+    if (!pending.has(socket) && !streamSockets.has(socket)) {
+      socket.destroy()
+    }
+  })
+  server.on('checkExpectation', (_req, res) => {
+    res.writeHead(417, { ...GAME_SECURITY_HEADERS, Connection: 'close' })
+    res.end()
+  })
+  server.on('tlsClientError', (_error, socket) => socket.destroy())
+  server.on('clientError', (error, socket) => {
+    const fields = Object.entries(GAME_SECURITY_HEADERS).map(([key, value]) => `${key}: ${value}\r\n`).join('')
+    const status = error.code === 'ERR_HTTP_REQUEST_TIMEOUT' ? '408 Request Timeout' : '400 Bad Request'
+    if (!socket.writable || socket.writableEnded) {
+      socket.destroy()
+      return
+    }
+    socket.end(`HTTP/1.1 ${status}\r\n${fields}Connection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy())
+  })
+  return { dropSockets }
+}
+
+export function createGuestServer({
+  tls,
+  sockets = new Set(),
+  headerTimeout = HEADER_TIMEOUT_MS,
+  socketIdle = HEADER_TIMEOUT_MS,
+  ...options
+}) {
+  const handler = createGuestHandler(options)
+  const pending = new WeakMap()
+  const streamSockets = new WeakSet()
+
+  async function onRequest(req, res, expect = false) {
+    const socket = req.socket
+    pending.set(socket, (pending.get(socket) ?? 0) + 1)
+    try {
+      const outcome = await handler(req, res, { peer: socket.remoteAddress, expect })
+      if (outcome?.isStream) {
+        streamSockets.add(socket)
+      }
+    } finally {
+      const left = (pending.get(socket) ?? 1) - 1
+      if (left > 0) pending.set(socket, left)
+      else pending.delete(socket)
+    }
+  }
+
+  const server = createServer({
+    ...tls,
+    handshakeTimeout: headerTimeout,
+    headersTimeout: headerTimeout,
+    requestTimeout: 0,
+    connectionsCheckingInterval: 250,
+  }, (req, res) => void onRequest(req, res, false))
+
+  server.on('checkContinue', (req, res) => void onRequest(req, res, true))
+  attachServerGuards(server, {
+    allowedPeer: options.allowedPeer ?? (() => true),
+    sockets,
+    socketIdle,
+    streamSockets,
+    pending,
+  })
+
+  return Object.assign(server, { hub: handler.hub, handler })
+}

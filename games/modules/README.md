@@ -1,0 +1,87 @@
+# Writing a game
+
+A game is one folder, `games/modules/<id>/`, and nothing outside it. The room does the seats, the crown, scores, Skip, leaving, coming back and the results. You write the rules and two panels.
+
+**Start by copying `games/samples/sample-secret/`**, a whole game in about 400 lines. The exact contract is the comment at the top of `games/module-game.mjs`.
+
+| File | What it is |
+|---|---|
+| `game.json` | Title, group, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading. `"points": false` for a game without points |
+| `rules.mjs` | The rules: pure functions, no clock, no files |
+| `phone.js`, `phone.css` | The panel on each phone |
+| `screen.js`, `screen.css` | The panel on the TV |
+| `icon.svg` | The game's picture, 256 by 256, plain shapes like those in `games/art/` |
+| `data/*.json` | Words and questions, under `server`: only `start` gets them, as `data.<file name>` |
+| `*.test.mjs` | Tests. Not listed, never served |
+
+## Rules
+
+Every function gets the state and returns `{ state, points, window, reply, used }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
+
+- **`window: true` starts a new stage.** Return it whenever the screens ask something new. Taps made for the screen before are then refused. It's also how the same tap can count twice (as in "Got it!", next word, "Got it!"): without it a repeat is taken for a lost answer and gets the old reply.
+- **Give points when the answer is shown, not when someone taps.** Scores are on every screen, so an early point gives the answer away.
+- **Send secrets only from `phone`, and only to the right player.** `tv` and `phone` choose what leaves the server. Build a view from the fields you want to show; don't copy the state and delete from it.
+- **Fix who plays when a round starts** (`whoPlays` in `games/rounds.mjs`). Whoever isn't in it gets `null` from `phone`, and their phone says "You're in next".
+- **In `seat`, check whether you're still waiting for anybody** (`allDone`). In `act`, check the same after each answer.
+- **Votes go by number**, into a list in your state, so nobody can send a name or an id.
+- **A player's colour is their `colorSlot`**, 0 to 7, on every seat in the rules, and on each of `players` and `you` in the panels. It's theirs from joining until they leave. Never take the colour from the place in `seats` or `players`: when somebody leaves, everyone after them moves up. Someone who joins later may get the colour of someone who left.
+- **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
+- **Don't ask the same thing twice in an evening.** Return `used: ['q12']` when a round shows it, not at the start of the game, so a game that ends early uses up nothing it didn't show. The next game's `start` gets the ids as `used`, the oldest first, also after End game and in a new room. The server keeps each game's last 300 in memory, forgets them once the game has used nothing for 12 hours, and sends them to no screen. **With too few unused ones left, take those, then start the list again from the front of `used`:** `[...fresh, ...used].slice(0, rounds)` in the sample.
+- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. While the game goes on, return `null`: nothing at all is an error.
+- **Too few players left ends the game early.** Then `finished(state, { seats, early })` is asked once more, with `early: true` and only the people still there in `seats`. Return the moment and the notes for what was played so far. A skipped round wasn't played. `null` shows just the points so far.
+- **A game without points** says `"points": false` in `game.json`, for example because points would give away who voted for whom. Then `points` and a `place` are errors, every `score` in a view is `null`, and the results show each player's `note` in the order people sit. Give everyone one.
+- **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
+
+## Panels
+
+Both are `{ mount(root, ctx), update(view), unmount() }`. `update` gets what `tv` or `phone` returned, plus `players`, `stageNumber`, `timeLeftMs`, and on a phone `you`. The page draws the title, the timer (from `durationMs`), the small label (from `pill`), the score and Skip. If a panel throws, it's replaced by "This game had a problem".
+
+| Phone `ctx` | |
+|---|---|
+| `act(name)` | Call it **when you make the button**: it notes the stage. It returns `send(fields)`, which resolves to `{ ok, reply }` or `{ ok: false, code }` and tries again by itself when an answer is lost |
+| `ask(question, yes, more)` | A question box. Resolves to true for yes, and to false if the stage changes first |
+| `art(key)` | A picture from `games/art/`, or your own: `art('boat.svg')` |
+| `name(player)`, `el(tag, class, text)`, `buzz()`, `little` | Name or animal, a new element, a short buzz, whether this is a little player |
+| `reducedMotion` | True for someone who asked for less movement: leave out shakes, flashes and flying things |
+
+| TV `ctx` | |
+|---|---|
+| `strip({ done, points })` | Everyone along the bottom, with a tick for each id in `done` and "+2" for each in `points` |
+| `art`, `name`, `el`, `reducedMotion` | As on the phone |
+
+- **On the phone, make things anew only when `view.stageNumber` changes**, and update them in place otherwise. `update` runs whenever anybody does anything, and drawing all of it again loses what's being typed.
+- Show something at once on every tap, before the answer comes back.
+- Text goes in with `el` or `textContent`, never as HTML. No inline styles in HTML and nothing from another address: the pages refuse both.
+- Every CSS rule starts with `.game-<id>`.
+- The TV's browser is old. In `screen.js` use `var` and `function`, no arrow functions or template strings, and end with `HafaGames.add('<id>', { mount: …, update: …, unmount: … })`. In `screen.css` no `gap`, `inset` or `position: fixed`, sizes in `vw` and `vh`, and no text under `1.25vw`.
+
+## Live games
+
+A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samples/dots/`. Everything above holds, and `rules.mjs` exports five more functions. A live round is a **world** that runs beside the room, 30 steps a second:
+
+| Function | |
+|---|---|
+| `world(state, { seats, random })` | The world a stage starts with, or `null` for a stage without a live round, such as a countdown or the scores. Asked once for every new stage |
+| `step(world, inputs, random)` | The next world. It may change the one it got and return that |
+| `frame(world, since)` | Numbers only, nested lists are fine, at most 1 KiB, or your test stops: where things are now, and what changed **after** step `since` |
+| `scene(world)` | Everything the TV needs to start from nothing, the painted floor too. At most 32 KiB, the numbers of its frame included |
+| `over(world)` | `null`, or the outcome as plain data |
+
+- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Half a second of silence is hands off.
+- **A power during a live round is the pad's button**, `inputs[id].pressed`. `act` works on the state, which a running world never sees: keep it for taps outside live rounds, such as "I'm ready".
+- **When a world is over, the room calls `advance` with its `outcome`.** Give the points there. Return `null` from `deadline` while a round is live. A round over 150 s is ended as an error, and so are a world that throws and three steps in a row that each use the processor for over 500 ms. A step has 33 ms; slower ones slow the round down.
+- **`step` has no clock and no chance of its own:** count your steps, and use the `random` it gets. The same seed and thumbs then play the same round again.
+- Changes such as paint: keep them in the world with their step for 31 steps, and let `frame` send those after `since`. Send shapes, not cells, such as a circle, and test the busiest moment: everyone at once. Round your numbers.
+- A new stage throws the world away. In `seat`, don't return `window: true` during a live round unless the round should end.
+
+**Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
+
+**TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame, and a TV that fell behind leaves out the ones a newer scene replaces. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
+
+**Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.
+
+## Trying it
+
+- `node games/fixture-server.mjs --samples` prints the addresses of a TV page and a phone page. Without `--samples` only the real games are there.
+- `games/table.mjs` plays your rules in the real room with made-up players: `rules.test.mjs` in the sample shows how. Have at least a whole game, a test that no secret is in anybody's view too early, someone leaving in the middle, a second game (`t.again()`) if you use `used`, and 40 random games for each number of players.
+- `node --test games/modules/<id>/rules.test.mjs games/sample-secret.test.mjs` runs your tests and checks every game's files.

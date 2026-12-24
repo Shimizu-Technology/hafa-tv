@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M128 24 L128 46" fill="none" stroke="#1A2332" stroke-width="18"/>
+    <path d="M128 24 L128 46" fill="none" stroke="#FFD13B" stroke-width="8"/>
+    <path d="M128 132 L128 204 C128 222 114 232 98 230 C84 228 78 216 82 204" fill="none" stroke="#1A2332" stroke-width="20"/>
+    <path d="M128 132 L128 204 C128 222 114 232 98 230 C84 228 78 216 82 204" fill="none" stroke="#C87D44" stroke-width="10"/>
+    <path d="M24 140 C28 76 74 42 128 42 C182 42 228 76 232 140 C216 126 196 126 180 140 C164 126 144 126 128 140 C112 126 92 126 76 140 C60 126 40 126 24 140 Z" fill="#9B6BFF"/>
+    <path d="M76 140 C82 86 102 46 128 42 C154 46 174 86 180 140 C164 126 144 126 128 140 C112 126 92 126 76 140 Z" fill="#FFD13B" stroke="none"/>
+    <path d="M128 42 C154 46 174 86 180 140 C196 126 216 126 232 140 C228 76 182 42 128 42 Z" fill="#3BA3F8" stroke="none"/>
+    <path d="M128 42 L128 140" fill="none" stroke-width="7"/>
+    <path d="M128 42 C102 46 82 86 76 140" fill="none" stroke-width="7"/>
+    <path d="M128 42 C154 46 174 86 180 140" fill="none" stroke-width="7"/>
+    <path d="M24 140 C28 76 74 42 128 42 C182 42 228 76 232 140 C216 126 196 126 180 140 C164 126 144 126 128 140 C112 126 92 126 76 140 C60 126 40 126 24 140 Z" fill="none"/>
+  </g>
+</svg>

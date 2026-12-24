@@ -1,0 +1,3 @@
+# Root .gitignore ignores top-level launcher `icons/`; keep game choosing-wall icons tracked here.
+!icons/
+!icons/*.svg

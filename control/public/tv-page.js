@@ -1,5 +1,11 @@
 import { tvRemote } from './remote.js'
 import { can } from './rights.js'
+import { createButtonGuard } from '/tap-guard.js'
+import {
+  TV_CONFIRM_HASH, TV_MAYBE_SENT_TEXT, TV_NOT_SENT_TEXT, TV_READING_MAX_AGE_MS, forgetTvQuestion,
+  openTvQuestion, readTvNow, setAriaDisabled, setTextIfChanged, tvAskErrorText, tvBlockedText, tvOutcomeText,
+  tvPauseOverText, tvRefusedText
+} from '/tv-shared.js'
 
 const MAX_MESSAGE = 120
 const MIN_SECONDS = 5
@@ -8,11 +14,7 @@ const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 const GUAM_OFFSET_MS = 10 * HOUR_MS
 const SOON_MS = 15 * 60 * 1000
-const TV_STATE_MAX_AGE_MS = 5_000
-const TV_READING_MAX_AGE_MS = 5_000
-const TV_SWITCH_CUTOFF_MS = 2_000
 const TV_POLL_MS = 1_000
-const BUTTON_STILL_MS = 600
 const TV_MESSAGE_TTL_MS = 8_000
 const TV_BUSY_READ_MS = 4_000
 const TV_PAUSE_COOLDOWN_MS = 1_000
@@ -42,10 +44,6 @@ const TV_UNAVAILABLE_TEXT = "The TV service isn't answering. Photos and messages
 const TV_SERVER_DOWN_TEXT = "The TV service isn't answering."
 const TV_NO_ACTIONS_TEXT = 'No TV actions are ready yet. Use the TV remote.'
 const TV_JELLYFIN_TEXT = 'Open Jellyfin with the TV remote.'
-const TV_STALE_READING_TEXT = "Can't tell what's on right now."
-const TV_CONFIRM_HASH = '#confirm'
-
-const TV_CANT_ACT_ON = new Set(['off', 'otherInput', 'unreachable', 'needsPairing'])
 
 const guamDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Pacific/Guam', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -148,18 +146,14 @@ function themeErrorText(error) {
   }[error?.message] ?? 'Couldn’t change the theme. Try again.'
 }
 
-function tvOnNowText(state, readingAge, keys = []) {
-  const reading = state.reading
-  if (reading.on === 'unreachable') return "Can't reach the TV. Trying again."
-  if (reading.on === 'needsPairing') return "The TV needs pairing again. That's done on the Mac mini."
-  if (readingAge === null || readingAge > TV_READING_MAX_AGE_MS) return TV_STALE_READING_TEXT
-  if (reading.on === 'off') return keys.includes('powerOn') ? 'The TV is off.' : 'The TV is off. Turn it on with the TV remote.'
-  if (reading.on === 'otherInput') {
-    return keys.includes('input') || keys.includes('home')
-      ? 'The TV is on another input.'
-      : 'The TV is on another input. Switch it back with the TV remote.'
-  }
-  if (state.busy) return 'The TV is busy. Try again in a few seconds.'
+// What's on the TV, in one line. With the remote on this page nobody has to look for the TV's own.
+function tvOnNowText(live, keys = []) {
+  const blocked = tvBlockedText(live)
+  if (blocked === tvRefusedText('off') && keys.includes('powerOn')) return 'The TV is off.'
+  if (blocked === tvRefusedText('otherInput') && (keys.includes('input') || keys.includes('home'))) return 'The TV is on another input.'
+  if (blocked) return blocked
+  const { reading, game } = live.state
+  if (reading.on === 'game' || game === 'on') return 'A game is on.'
   if (reading.on === 'hafaTV') return 'Hafa TV is on.'
   if (reading.on === 'app' && reading.app) return reading.app + ' is on.'
   if (reading.on === 'web') return "Hafa TV or Jellyfin is on. The TV can't say which."
@@ -168,48 +162,33 @@ function tvOnNowText(state, readingAge, keys = []) {
 }
 
 function tvRefusalText(why, what, state) {
-  if (why === 'busy') return 'The TV is busy. Try again in a few seconds.'
-  if (why === 'off') return 'The TV is off. Turn it on with the TV remote.'
-  if (why === 'otherInput') return 'The TV is on another input. Switch it back with the TV remote.'
-  if (why === 'unreachable') return "Can't reach the TV. Trying again."
-  if (why === 'needsPairing') return "The TV needs pairing again. That's done on the Mac mini."
-  if (why === 'alreadyOpen') return what === 'return' ? 'Hafa TV is on.' : 'Already open.'
+  const shared = tvRefusedText(why)
+  if (shared) return shared
+  if (why === 'alreadyOpen') return what === 'return' ? 'Hafa TV is on.' : what === 'game' ? 'A game is already on the TV.' : 'Already open.'
   if (why === 'notListed') return state?.actions?.length ? "That action isn't ready yet. Use the TV remote." : TV_NO_ACTIONS_TEXT
-  if (why === 'tooSoon') return 'Wait a moment and try again.'
-  return "Couldn't send it. Nothing was sent."
+  return TV_NOT_SENT_TEXT
 }
 
 function tvWorkingText(what) {
-  return what === 'return' ? 'Returning to Hafa TV…' : 'Opening ' + what + '…'
+  if (what === 'return') return 'Returning to Hafa TV…'
+  if (what === 'game') return 'Opening games on the TV…'
+  return 'Opening ' + what + '…'
 }
 
 function tvResultText(result) {
-  let text
+  let text = tvOutcomeText(result.outcome)
   if (result.outcome === 'working') {
     text = tvWorkingText(result.what ?? 'return')
   } else if (result.outcome === 'opened') {
-    text = result.what === 'return' ? 'Hafa TV is on.' : result.what + ' is open.'
-  } else if (result.outcome === 'alreadyLive') {
-    text = 'Hafa TV is on.'
+    text = result.what === 'return'
+      ? 'Hafa TV is on.'
+      : result.what === 'game'
+        ? 'The game is on the TV.'
+        : result.what + ' is open.'
   } else if (result.outcome === 'throughHome') {
     text = 'Going through Vizio Home. Hafa TV opens next.'
-  } else if (result.outcome === 'unconfirmed') {
-    text = 'Sent to the TV, not confirmed. Look at the TV before trying again.'
-  } else if (result.outcome === 'changed') {
-    text = 'The TV changed first. Nothing was sent.'
-  } else if (result.outcome === 'expired') {
-    text = 'That question ran out. Nothing was sent.'
-  } else if (result.outcome === 'notSent') {
-    text = "Couldn't send it. Nothing was sent."
-  } else if (result.outcome === 'busy') {
-    text = 'The TV is busy. Try again in a few seconds.'
-  } else {
-    text = 'This may have been sent. Look at the TV before trying again.'
   }
-  if (result.pauseEnded && ['changed', 'expired', 'notSent', 'busy', 'alreadyLive'].includes(result.outcome)) {
-    text += ' The pause is over.'
-  }
-  return text
+  return text + tvPauseOverText(result)
 }
 
 function tvResultTone(outcome) {
@@ -217,18 +196,6 @@ function tvResultTone(outcome) {
     return 'status'
   }
   return 'error'
-}
-
-function tvQuestionTarget(what) {
-  return what === 'return' ? 'Hafa TV' : what
-}
-
-function tvQuestionOnNow(on, app) {
-  if (on === 'app' && app) return 'On now: ' + app
-  if (on === 'web') return 'On now: Hafa TV or Jellyfin'
-  if (on === 'vizioHome') return 'On now: Vizio Home'
-  if (on === 'hafaTV') return 'On now: Hafa TV'
-  return ''
 }
 
 function tvPauseText(leftMs) {
@@ -254,7 +221,11 @@ function tvResultClaim(result) {
   if (result.outcome === 'working') return { kind: 'progress' }
   if (result.outcome === 'unconfirmed') return { kind: 'unconfirmed', resultId: result.id }
   if (result.outcome === 'opened') {
-    return result.what === 'return' ? { kind: 'hafa-live' } : { kind: 'app-open', app: result.what }
+    return result.what === 'return'
+      ? { kind: 'hafa-live' }
+      : result.what === 'game'
+        ? { kind: 'game-on' }
+        : { kind: 'app-open', app: result.what }
   }
   if (result.outcome === 'alreadyLive') return { kind: 'hafa-live' }
   if (result.outcome === 'throughHome') return { kind: 'through-home' }
@@ -281,6 +252,9 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
   if (claim.kind === 'app-open') {
     return readingFresh && (reading.on !== 'app' || reading.app !== claim.app)
   }
+  if (claim.kind === 'game-on') {
+    return readingFresh && reading.on !== 'game' && state.game !== 'on'
+  }
   if (claim.kind === 'through-home') {
     return readingFresh && !state.busy && reading.on !== 'vizioHome' && reading.on !== 'unknown' && reading.on !== 'web'
   }
@@ -297,311 +271,12 @@ function isTvClaimContradicted(claim, { live, state, readingAge, serverReachable
   return false
 }
 
-function createButtonGuard({ main, onObserve } = {}) {
-  const records = new Map()
-  let pressGen = 0
-  let activePress = null
-  let pointerHeld = 0
-  let lastDownEvent = null
-  let lastUpEvent = null
-  let allowedSubmit = null
-  let resizeObserver = null
-
-  function isVisible(el) {
-    if (!el || !el.isConnected) return false
-    for (let cur = el; cur; cur = cur.parentElement) {
-      if (cur.hidden) return false
-    }
-    if (typeof el.getBoundingClientRect === 'function') {
-      const rect = el.getBoundingClientRect()
-      if (rect && rect.width === 0 && rect.height === 0) return false
-    }
-    return true
-  }
-
-  function isEnabled(el) {
-    const ariaDisabled = typeof el.getAttribute === 'function'
-      ? el.getAttribute('aria-disabled')
-      : el.attributes?.get?.('aria-disabled')
-    return !el.disabled && ariaDisabled !== 'true'
-  }
-
-  function closestDialog(el) {
-    if (typeof el.closest === 'function') return el.closest('dialog')
-    for (let cur = el; cur; cur = cur.parentElement) {
-      if (cur.tag === 'dialog' || cur.tagName === 'DIALOG') return cur
-    }
-    return null
-  }
-
-  function readPos(el) {
-    if (typeof el.getBoundingClientRect !== 'function') return null
-    const rect = el.getBoundingClientRect()
-    if (!rect) return null
-    const dlg = closestDialog(el)
-    const sx = dlg
-      ? (typeof dlg.scrollLeft === 'number' ? dlg.scrollLeft : 0)
-      : (typeof window !== 'undefined' && typeof window.scrollX === 'number' ? window.scrollX : 0)
-    const sy = dlg
-      ? (typeof dlg.scrollTop === 'number' ? dlg.scrollTop : 0)
-      : (typeof window !== 'undefined' && typeof window.scrollY === 'number' ? window.scrollY : 0)
-    return { left: Math.round(rect.left + sx), top: Math.round(rect.top + sy) }
-  }
-
-  function posMoved(a, b) {
-    if (!a || !b) return false
-    return Math.abs(a.left - b.left) > 1 || Math.abs(a.top - b.top) > 1
-  }
-
-  function syncRecord(el, rec, now) {
-    const visible = isVisible(el)
-    const enabled = visible && isEnabled(el)
-    const meaning = rec.getMeaning()
-    const pos = visible ? readPos(el) : null
-    if (!visible || !enabled) {
-      rec.visible = visible
-      rec.enabled = enabled
-      rec.meaning = meaning
-      rec.pos = pos
-      rec.stableSince = now
-      return
-    }
-    if (!rec.visible || !rec.enabled || rec.meaning !== meaning || posMoved(rec.pos, pos)) {
-      rec.stableSince = now
-    }
-    rec.visible = visible
-    rec.enabled = enabled
-    rec.meaning = meaning
-    rec.pos = pos
-  }
-
-  function syncAll(now = performance.now()) {
-    for (const [el, rec] of records) {
-      syncRecord(el, rec, now)
-    }
-  }
-
-  function resetAll(now = performance.now()) {
-    pressGen += 1
-    if (pointerHeld > 0) {
-      activePress = { control: null, kind: 'pointer', allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
-    } else if (activePress?.kind === 'key') {
-      activePress = { control: activePress.control, kind: 'key', key: activePress.key, allowed: false, startedAt: now, meaning: '', pos: null, generation: -1 }
-    } else {
-      activePress = null
-    }
-    allowedSubmit = null
-    for (const [el, rec] of records) {
-      syncRecord(el, rec, now)
-      rec.stableSince = now
-    }
-  }
-
-  function isReady(el, now) {
-    const rec = records.get(el)
-    return Boolean(rec && rec.visible && rec.enabled && (now - rec.stableSince) >= BUTTON_STILL_MS)
-  }
-
-  function startPointerPress(el, event) {
-    if (event && event === lastDownEvent) return
-    lastDownEvent = event ?? null
-    pointerHeld += 1
-    const now = performance.now()
-    syncAll(now)
-    if (el && records.has(el)) {
-      const rec = records.get(el)
-      activePress = {
-        control: el,
-        kind: 'pointer',
-        allowed: isReady(el, now),
-        startedAt: now,
-        meaning: rec.meaning,
-        pos: rec.pos,
-        generation: pressGen
-      }
-    } else {
-      activePress = { control: null, kind: 'pointer', allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
-    }
-  }
-
-  function endPointerPress(event) {
-    if (event && event === lastUpEvent) return
-    lastUpEvent = event ?? null
-    if (pointerHeld > 0) pointerHeld -= 1
-  }
-
-  function cancelPress() {
-    pointerHeld = 0
-    activePress = { control: null, kind: 'pointer', allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
-  }
-
-  function startKeyPress(el, event) {
-    if (!event || (event.key !== 'Enter' && event.key !== ' ')) return
-    if (event === lastDownEvent) return
-    lastDownEvent = event
-    const now = performance.now()
-    if (event.repeat) {
-      event.preventDefault?.()
-      if (event.key === 'Enter') {
-        activePress = { control: el, kind: 'key', key: 'Enter', allowed: false, startedAt: now, meaning: '', pos: null, generation: pressGen }
-      }
-      return
-    }
-    syncAll(now)
-    if (el && records.has(el)) {
-      const rec = records.get(el)
-      const allowed = isReady(el, now)
-      if (!allowed) event.preventDefault?.()
-      activePress = {
-        control: el,
-        kind: 'key',
-        key: event.key,
-        allowed,
-        startedAt: now,
-        meaning: rec.meaning,
-        pos: rec.pos,
-        generation: pressGen
-      }
-    }
-  }
-
-  function endKeyPress(event) {
-    if (event?.key === 'Enter' && activePress?.kind === 'key' && activePress.key === 'Enter' && !activePress.allowed) {
-      activePress = null
-    }
-  }
-
-  const onBodyPointerDown = event => {
-    const targetBtn = event?.target?.closest?.('button') ?? null
-    startPointerPress(records.has(targetBtn) ? targetBtn : null, event)
-  }
-  const onBodyPointerUp = event => endPointerPress(event)
-  const onBodyPointerCancel = () => cancelPress()
-  const onBodyKeyDown = event => {
-    const targetBtn = event?.target?.closest?.('button') ?? null
-    if (targetBtn && records.has(targetBtn)) {
-      startKeyPress(targetBtn, event)
-    } else if (event?.repeat && event.key === 'Enter') {
-      activePress = { control: null, kind: 'key', key: 'Enter', allowed: false, startedAt: performance.now(), meaning: '', pos: null, generation: pressGen }
-    }
-  }
-  const onBodyKeyUp = event => endKeyPress(event)
-  const onResize = () => syncAll(performance.now())
-
-  document.body?.addEventListener?.('pointerdown', onBodyPointerDown, true)
-  document.body?.addEventListener?.('pointerup', onBodyPointerUp, true)
-  document.body?.addEventListener?.('pointercancel', onBodyPointerCancel, true)
-  document.body?.addEventListener?.('keydown', onBodyKeyDown, true)
-  document.body?.addEventListener?.('keyup', onBodyKeyUp, true)
-  window?.addEventListener?.('resize', onResize)
-  if (typeof ResizeObserver === 'function' && main) {
-    resizeObserver = new ResizeObserver(() => {
-      syncAll(performance.now())
-      onObserve?.()
-    })
-    resizeObserver.observe(main)
-  }
-
-  return {
-    register(el, { key, getMeaning, onActivate }) {
-      const now = performance.now()
-      const meaningFn = getMeaning ?? (() => (key ?? '') + '|' + (el.textContent ?? ''))
-      const rec = {
-        key: key ?? '',
-        getMeaning: meaningFn,
-        visible: false,
-        enabled: false,
-        meaning: meaningFn(),
-        pos: null,
-        stableSince: now
-      }
-      records.set(el, rec)
-      syncRecord(el, rec, now)
-      rec.stableSince = now
-
-      el.addEventListener('pointerdown', event => startPointerPress(el, event))
-      el.addEventListener('pointerup', event => endPointerPress(event))
-      el.addEventListener('pointercancel', () => cancelPress())
-      el.addEventListener('keydown', event => startKeyPress(el, event))
-      el.addEventListener('keyup', event => endKeyPress(event))
-      el.addEventListener('click', event => {
-        pointerHeld = 0
-        const clickNow = performance.now()
-        syncAll(clickNow)
-        const currentRec = records.get(el)
-        const press = event?.detail === 0 && (activePress?.control !== el || activePress?.kind === 'pointer')
-          ? null
-          : activePress
-        activePress = null
-        let allowed = false
-        if (press) {
-          allowed = press.allowed &&
-            press.control === el &&
-            press.generation === pressGen &&
-            Boolean(currentRec && currentRec.visible && currentRec.enabled) &&
-            currentRec.meaning === press.meaning &&
-            !posMoved(currentRec.pos, press.pos) &&
-            currentRec.stableSince <= press.startedAt
-        } else {
-          allowed = isReady(el, clickNow)
-        }
-        if (!allowed) {
-          event?.preventDefault?.()
-          return
-        }
-        currentRec.stableSince = clickNow
-        if (el.type === 'submit') {
-          allowedSubmit = { control: el, at: clickNow }
-        }
-        onActivate?.(el, event)
-      })
-      return el
-    },
-    unregister(el) {
-      if (!el) return
-      records.delete(el)
-      if (activePress?.control === el) activePress = null
-      if (allowedSubmit?.control === el) allowedSubmit = null
-    },
-    allowSubmit(el) {
-      const now = performance.now()
-      if (allowedSubmit && allowedSubmit.control === el && now - allowedSubmit.at <= 50) {
-        allowedSubmit = null
-        return true
-      }
-      syncAll(now)
-      if (!isReady(el, now)) return false
-      const rec = records.get(el)
-      if (rec) rec.stableSince = now
-      return true
-    },
-    syncAll,
-    resetAll,
-    stop() {
-      resizeObserver?.disconnect()
-      resizeObserver = null
-      document.body?.removeEventListener?.('pointerdown', onBodyPointerDown, true)
-      document.body?.removeEventListener?.('pointerup', onBodyPointerUp, true)
-      document.body?.removeEventListener?.('pointercancel', onBodyPointerCancel, true)
-      document.body?.removeEventListener?.('keydown', onBodyKeyDown, true)
-      document.body?.removeEventListener?.('keyup', onBodyKeyUp, true)
-      window?.removeEventListener?.('resize', onResize)
-      records.clear()
-      activePress = null
-      pointerHeld = 0
-      allowedSubmit = null
-    }
-  }
-}
-
 export function tvScreen({
   main, node, box, panel, button, api, sendOnce, notify, enterScreen, readDraft, saveDraft,
   viewer, openModal, closeModal, untilBack, onAccessLost
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
-  if (location.hash === TV_CONFIRM_HASH) {
-    history.replaceState(null, '', '/tv')
-  }
+  forgetTvQuestion('/tv')
 
   const draftPrefix = 'tv:' + viewer.id + ':'
   const draftTextKey = draftPrefix + 'message'
@@ -656,7 +331,6 @@ export function tvScreen({
       pauseCooldownUntil: 0,
       pauseCooldownTimer: null,
       question: null,
-      questionTimer: null,
       tracked: null,
       message: null,
       pauseMessage: null,
@@ -1226,18 +900,6 @@ export function tvScreen({
     if (line && error.reason) untilBack(line)
   }
 
-  function setTextIfChanged(element, text) {
-    if (!element) return
-    const next = text ?? ''
-    if (element.textContent !== next) element.textContent = next
-  }
-
-  function setAriaDisabled(control, disabled) {
-    if (!control) return
-    if (disabled) control.setAttribute('aria-disabled', 'true')
-    else control.removeAttribute('aria-disabled')
-  }
-
   function invalidateTvPolls() {
     view.tv.sequence += 1
     view.tv.refreshing = false
@@ -1260,14 +922,9 @@ export function tvScreen({
   }
 
   function currentTvView() {
-    if (!view.tv.available || !view.tv.state) return null
-    const elapsed = tvElapsed()
-    const totalStateAge = view.tv.stateAge + elapsed
-    if (totalStateAge > TV_STATE_MAX_AGE_MS) return null
-    const state = view.tv.state
-    const readingAge = state.reading.age === null ? null : state.reading.age + elapsed
-    const pauseLeft = state.pause ? Math.max(0, state.pause.left - elapsed) : 0
-    return { state, totalStateAge, readingAge, pauseLeft }
+    if (!view.tv.available) return null
+    const live = readTvNow(view.tv.state, view.tv.stateAge, tvElapsed())
+    return live && { ...live, pauseLeft: live.state.pause ? Math.max(0, live.state.pause.left - tvElapsed()) : 0 }
   }
 
   function isTvActionBusy() {
@@ -1275,150 +932,28 @@ export function tvScreen({
       Boolean(view.tv.tracked && !view.tv.tracked.settled && view.tv.tracked.outcome === 'working')
   }
 
-  function closeQuestionHistory(question, { fromHistory = false } = {}) {
-    if (fromHistory) return
-    if (question?.pushedHistory && location.hash === TV_CONFIRM_HASH) {
-      history.back()
-    } else if (location.hash === TV_CONFIRM_HASH) {
-      history.replaceState(null, '', '/tv')
-    }
-  }
-
-  function clearQuestionTimer() {
-    clearTimeout(view.tv.questionTimer)
-    view.tv.questionTimer = null
-  }
-
-  function updateQuestionExpiry() {
-    const question = view.tv.question
-    if (!question) return
-    const elapsed = Math.max(0, Math.round(performance.now() - question.askSentAt))
-    const remaining = question.ticket.left - elapsed
-    if (remaining <= TV_SWITCH_CUTOFF_MS && !question.timedOut) {
-      question.timedOut = true
-      if (document.activeElement === question.switchBtn) {
-        question.cancelBtn.focus({ preventScroll: true })
-      }
-      question.switchBtn.disabled = true
-      question.switchBtn.hidden = true
-      setTextIfChanged(question.expiredNote, 'That question ran out. Nothing was sent.')
-      clearQuestionTimer()
-      guard.syncAll()
-    }
-  }
-
   function discardQuestion({ closeDialog = true, fromHistory = false } = {}) {
-    clearQuestionTimer()
     const question = view.tv.question
     if (!question) return
     view.tv.question = null
-    guard.unregister(question.switchBtn)
-    guard.unregister(question.cancelBtn)
     view.tv.epoch += 1
-    if (closeDialog && closeModal) closeModal(question.content)
-    closeQuestionHistory(question, { fromHistory })
+    question.close({ closeDialog, fromHistory })
     guard.resetAll()
   }
 
   function openQuestion(ticket, opener, epoch, askSentAt = performance.now()) {
     discardQuestion()
-    const title = node('h2', 'Switch the TV?')
-    title.id = 'dialog-title'
-    const prompt = node('p', 'Someone may be watching. Switch the TV to ' + tvQuestionTarget(ticket.what) + ', whatever is on now?')
-    const onNowStr = tvQuestionOnNow(ticket.on, ticket.app)
-    const onNowLine = node('p', onNowStr, 'details tv-question-on-now')
-    onNowLine.hidden = !onNowStr
-    const expiredNote = node('p', '', 'inline-error tv-question-expired')
-    expiredNote.role = 'status'
-
-    const switchBtn = node('button', 'Switch', 'primary')
-    switchBtn.type = 'button'
-    switchBtn.disabled = false
-    switchBtn.hidden = false
-    switchBtn.dataset.control = 'tv-confirm-switch'
-    const cancelBtn = node('button', 'Cancel')
-    cancelBtn.type = 'button'
-    cancelBtn.dataset.control = 'tv-confirm-cancel'
-
-    const actions = node('div', '', 'actions')
-    actions.append(cancelBtn, switchBtn)
-    const contentBox = box(title, prompt, onNowLine, expiredNote, actions)
-
-    let pushedHistory = false
-    if (location.hash !== TV_CONFIRM_HASH) {
-      history.pushState({ tvConfirm: true }, '', '/tv' + TV_CONFIRM_HASH)
-      pushedHistory = true
-    }
-
-    const questionState = {
-      ticket,
-      opener,
-      epoch,
-      askSentAt,
-      pushedHistory,
-      timedOut: false,
-      content: contentBox,
-      switchBtn,
-      cancelBtn,
-      expiredNote
-    }
-    view.tv.question = questionState
-
-    guard.register(switchBtn, {
-      key: 'tv-confirm-switch',
-      getMeaning: () => 'tv-confirm-switch:' + (view.tv.question?.ticket.id ?? ''),
-      onActivate: () => {
-        updateQuestionExpiry()
-        if (!view.active || view.tv.question !== questionState || questionState.timedOut) return
-        const chosenTicket = questionState.ticket
-        const chosenEpoch = questionState.epoch
-        clearQuestionTimer()
+    view.tv.question = openTvQuestion({
+      ticket, askSentAt, opener, path: '/tv', keyPrefix: 'tv-confirm', node, box, guard, openModal, closeModal,
+      onSwitch() {
+        const question = view.tv.question
+        if (!view.active || !question) return
         view.tv.question = null
-        guard.unregister(switchBtn)
-        guard.unregister(cancelBtn)
-        closeModal?.(contentBox)
-        closeQuestionHistory(questionState, { fromHistory: false })
+        question.close()
         guard.resetAll()
-        void sendGo(chosenTicket, chosenEpoch)
-      }
-    })
-
-    guard.register(cancelBtn, {
-      key: 'tv-confirm-cancel',
-      getMeaning: () => 'tv-confirm-cancel:' + (view.tv.question?.ticket.id ?? ''),
-      onActivate: () => {
-        if (view.tv.question !== questionState) return
-        discardQuestion({ closeDialog: true })
-      }
-    })
-
-    const elapsedSinceAsk = Math.max(0, Math.round(performance.now() - askSentAt))
-    const cutoffDelay = Math.max(0, ticket.left - TV_SWITCH_CUTOFF_MS - elapsedSinceAsk)
-    if (cutoffDelay === 0) {
-      updateQuestionExpiry()
-    } else {
-      view.tv.questionTimer = setTimeout(() => {
-        if (!view.active || view.tv.question !== questionState) return
-        updateQuestionExpiry()
-      }, cutoffDelay)
-    }
-
-    openModal?.(opener, contentBox, {
-      focus: () => {
-        cancelBtn.focus({ preventScroll: true })
-        const dlg = contentBox.closest?.('dialog') ??
-          ((contentBox.parentElement?.tag === 'dialog' || contentBox.parentElement?.tagName === 'DIALOG')
-            ? contentBox.parentElement : null)
-        if (dlg) {
-          dlg.scrollTop = 0
-          dlg.scrollLeft = 0
-        }
+        void sendGo(ticket, epoch)
       },
-      discard: () => {
-        if (view.tv.question === questionState) {
-          discardQuestion({ closeDialog: false })
-        }
-      }
+      onCancel: discardQuestion
     })
     guard.resetAll()
   }
@@ -1577,7 +1112,7 @@ export function tvScreen({
       tracked.outcome = 'mayHaveSent'
       tracked.settled = true
       setSelfMessage({
-        text: 'This may have been sent. Look at the TV before trying again.',
+        text: TV_MAYBE_SENT_TEXT,
         tone: 'error',
         claim: { kind: 'transient' },
         resultId: tracked.id
@@ -1638,14 +1173,7 @@ export function tvScreen({
       } else {
         view.tv.serverDown = true
       }
-      const text = error.status === undefined
-        ? "Couldn't reach Hafa TV. Nothing was sent."
-        : error.status === 503 && error.message === 'slow-down'
-          ? 'The TV is busy. Try again in a few seconds.'
-          : error.message === 'slow-down'
-            ? 'Wait a minute and try again.'
-            : "Couldn't send it. Nothing was sent."
-      setSelfMessage({ text, tone: 'error', claim: { kind: 'transient' } })
+      setSelfMessage({ text: tvAskErrorText(error), tone: 'error', claim: { kind: 'transient' } })
       guard.resetAll()
       renderTvPanel()
     }
@@ -1799,7 +1327,7 @@ export function tvScreen({
         tracked.outcome = 'mayHaveSent'
         tracked.settled = true
         setSelfMessage({
-          text: 'This may have been sent. Look at the TV before trying again.',
+          text: TV_MAYBE_SENT_TEXT,
           tone: 'error',
           claim: { kind: 'transient' },
           resultId: tracked.id
@@ -1831,7 +1359,7 @@ export function tvScreen({
   }
 
   function renderTvPanel() {
-    updateQuestionExpiry()
+    view.tv.question?.checkExpiry()
     pruneTvMessages()
     const live = currentTvView()
     if (!view.tv.loaded) {
@@ -1881,7 +1409,7 @@ export function tvScreen({
 
     const { state, readingAge, pauseLeft } = live
     tvStatusCard.classList.toggle('tv-empty', false)
-    setTextIfChanged(tvStatusText, tvOnNowText(state, readingAge, can(viewer, 'tv') ? state.keys : []))
+    setTextIfChanged(tvStatusText, tvOnNowText(live, can(viewer, 'tv') ? state.keys : []))
     if (pauseLeft > 0) {
       setTextIfChanged(tvPauseStatus, tvPauseText(pauseLeft))
       tvPauseStatus.removeAttribute('aria-hidden')
@@ -1894,9 +1422,7 @@ export function tvScreen({
     const listedApps = actions.filter(item => TV_APPS.includes(item))
     const hasReturn = actions.includes('return')
     const hasAnyAction = listedApps.length > 0 || hasReturn
-    const staleReading = state.reading.on !== 'unreachable' && state.reading.on !== 'needsPairing' &&
-      (readingAge === null || readingAge > TV_READING_MAX_AGE_MS)
-    const cantAct = TV_CANT_ACT_ON.has(state.reading.on) || state.busy || staleReading
+    const cantAct = Boolean(tvBlockedText(live))
     const disableActions = cantAct || isTvActionBusy() || Boolean(view.tv.question)
 
     if (!hasAnyAction) {

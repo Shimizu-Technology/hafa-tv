@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { createServer, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -11,8 +11,11 @@ import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseManifest } from '../published-manifest.mjs'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
+import { createFakeGameServer, player } from './games.fixture.mjs'
+import { createGamesClient } from './games.mjs'
+import { controlRoutes } from './http.mjs'
 import { makeFolders, oldLibrary, plainJpeg } from './photo-library.fixture.mjs'
-import { switches } from './public/rights.js'
+import { can, rightNames, switches } from './public/rights.js'
 import { startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 
@@ -65,14 +68,14 @@ async function until(check, note) {
   assert.fail(note)
 }
 
-async function fixture(t, { config, address = () => '127.0.0.1', beforeReply, convertPhoto } = {}) {
+async function fixture(t, { config, address = () => '127.0.0.1', beforeReply, ...options } = {}) {
   let time = Date.now()
   const reports = []
   const control = await startControl({
     state: join(root, String(++index)), name: homeName, awayName, port: 0, interface: 'home0',
     tlsDirectory: bothNames, tlsUid: process.geteuid(), tlsGid: process.getegid(), ...config
   }, {
-    now: () => time, report: event => reports.push(event), awayAddress: address, beforeReply, convertPhoto,
+    now: () => time, report: event => reports.push(event), awayAddress: address, beforeReply, ...options,
     address: () => ({ address: '127.0.0.1', netmask: '255.0.0.0' })
   })
   t.after(() => control.close())
@@ -305,6 +308,8 @@ test('what a device may do is the same at both addresses, and a change counts at
         ['/api/photos/many/remove', { photos: [] }, role === 'owner'],
         ...['hide', 'restore', 'delete', 'undelete'].map(action => [`/api/photos/${noPhoto}/${action}`, { version: 1 }, may('photos')]),
         [`/api/photos/${noPhoto}/turn`, { version: 1, to: 'left' }, may('photos')],
+        [`/api/photos/${noPhoto}/games`, { version: 0, kind: 'person', name: 'Test', year: null }, may('photos')],
+        [`/api/photos/${noPhoto}/games-remove`, { version: 1 }, may('photos')],
         ['/api/settings', undefined, may('tv')],
         ['/api/tv/key', { key: 'ok' }, may('tv')],
         ['/api/tv/pause', { minutes: 15 }, may('tv')],
@@ -369,6 +374,77 @@ test('the remote works at both addresses, with one allowance and the checks of e
   let refused = 0
   for (let i = 0; i < 304; i++) if ((await press(i % 2 ? 'home' : 'away')).status === 429) refused++
   assert.deepEqual([refused, pressed.length], [4, 300], 'a device gets 300 keys a minute, not 300 at each address')
+})
+
+test('both addresses share one games client, so a game started away is on at home at once', async t => {
+  const gamesDir = join(realpathSync(root), 'games-' + index)
+  mkdirSync(gamesDir)
+  chmodSync(gamesDir, 0o750)
+  const server = await createFakeGameServer(gamesDir)
+  t.after(() => server.close())
+  const room = server.games.openRoom([player(1), player(2)]).id
+  let made = 0, closed = 0
+  const f = await fixture(t, {
+    config: { gamesHost: 'games.example.test', gamesDir, gamesUid: process.geteuid(), gamesGid: process.getegid() },
+    createGames(...args) {
+      const client = createGamesClient(...args)
+      made++
+      return { ...client, close() { closed++; return client.close() } }
+    }
+  })
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const starter = await f.invited(phone, 'away', 'member', ['games'])
+  assert.equal((await starter.session('away')).games, true)
+
+  // The clock stands still here, so a second look within the same second is never a new question.
+  for (const [browser, place] of [[phone, 'home'], [starter, 'away']]) {
+    const { status, data } = await browser.ask(place, '/api/games')
+    assert.deepEqual([status, data.state.room.status], [200, 'lobby'])
+    assert.equal(data.guestUrl, 'https://games.example.test:8756/', 'phones join at home, whoever asks')
+  }
+  assert.equal(server.calls.length, 1, 'one look for both')
+  assert.equal((await starter.ask('away', '/api/games/choose', { game: 'draw' })).status, 200)
+  assert.equal((await phone.ask('home', '/api/games')).data.state.chosen, 'draw')
+  const started = await starter.ask('away', '/api/games/start', { game: 'draw', room, stage: server.games.room.stage })
+  assert.equal(started.status, 200)
+  assert.equal((await phone.ask('home', '/api/games')).data.state.room.status, 'playing')
+  assert.equal((await phone.ask('home', '/api/games/end', { room })).status, 200)
+  assert.equal((await starter.ask('away', '/api/games')).data.state.room, null)
+
+  assert.deepEqual([made, closed], [1, 0])
+  await f.control.close()
+  assert.deepEqual([made, closed], [1, 1])
+})
+
+test('every address that needs a switch asks for it at both addresses, the games ones too', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const routes = [...controlRoutes].filter(([, route]) => rightNames.includes(route.needs))
+  assert.deepEqual(routes.filter(([, route]) => route.needs === 'games').map(([path]) => path).sort(), [
+    '/api/games', '/api/games/choose', '/api/games/end', '/api/games/remove', '/api/games/set', '/api/games/skip', '/api/games/start',
+    '/api/games/tv', '/api/games/tv/go', '/api/games/tv/return', '/api/tv/game'
+  ])
+  const people = [{ who: 'signed out', browser: f.browser() }, { who: 'owner', role: 'owner', browser: phone }]
+  for (const right of [null, ...switches]) {
+    const rights = right ? [right] : []
+    const browser = await f.invited(phone, 'home', 'member', rights)
+    await browser.cross((await browser.ask('home', '/api/crossing', {})).data.link)
+    people.push({ who: 'member with ' + (right ?? 'nothing'), role: 'member', rights, browser })
+    f.advance(61_000) // Only so many may join in a minute.
+  }
+  for (const { who, browser, ...person } of people) {
+    for (const place of ['home', 'away']) {
+      for (const [path, route] of routes) {
+        const id = path.startsWith('/api/review/') ? '00000000-0000-0000-0000-000000000000' : '0'.repeat(32)
+        const url = path.replace(':id', path.includes('/skipped/') ? '1-' + id : id)
+        const { status, data } = await browser.ask(place, url, route.method === 'GET' ? undefined : {})
+        assert.equal(status === 403 && data.error === 'access-denied', !can(person, route.needs), `${who}: ${place}${path} got ${status}`)
+      }
+      f.advance(61_000)
+    }
+  }
 })
 
 test('photos are hidden, turned, deleted, restored and removed for good at either address, and both show it', async t => {

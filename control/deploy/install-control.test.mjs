@@ -5,7 +5,7 @@ import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
-import { FakeMac, sharedGid } from './fake-mac.fixture.mjs'
+import { FakeMac, guid, sharedGid } from './fake-mac.fixture.mjs'
 
 const script = fileURLToPath(new URL('./install-control.sh', import.meta.url))
 const installed = ['account', 'folders', 'code', 'private']
@@ -78,6 +78,7 @@ describe('the installer, end to end', base, () => {
     await mac.setup(...installed)
     assert.deepEqual(readdirSync(join(mac.code, 'control')).sort(), ['cli.mjs', 'later-part.mjs', 'public', 'server.mjs'])
     assert.deepEqual(readdirSync(join(mac.code, 'control/public')).sort(), ['index.html', 'later.js'])
+    assert.deepEqual(readdirSync(join(mac.code, 'games'), { recursive: true }).sort(), ['look', 'look/icons', 'look/icons/match.svg'])
     assert.ok(!readdirSync(mac.code).some(name => /test|fixture/.test(name)))
     const env = () => mac.jobs['com.shimizu.hafa-control'].env
     const shared = join(mac.root, 'Library/Application Support/HafaTVShared')
@@ -102,6 +103,116 @@ describe('the installer, end to end', base, () => {
     const names = mac.calls.map(call => call.name + ' ' + call.user + ' ' + call.args.join(' '))
     const node = names.findIndex(name => /^node _hafacontrol .*node:sqlite/.test(name))
     assert.ok(node >= 0 && node < names.findIndex(name => name.includes('bootstrap')))
+  })
+})
+
+describe('the phone games settings', base, () => {
+  const names = ['HAFA_CONTROL_GAMES', 'HAFA_CONTROL_GAMES_DIR', 'HAFA_CONTROL_GAMES_UID', 'HAFA_CONTROL_GAMES_GID']
+  const folder = '/Library/Application Support/HafaTVShared/games-control'
+  const settings = Object.fromEntries(names.map((name, i) => [name, ['games.example.test', folder, '370', '372'][i]]))
+  const plist = mac => readFileSync(mac.path('Library/LaunchDaemons/com.shimizu.hafa-control.plist'), 'utf8').replaceAll(mac.root, '/ROOT')
+  const given = mac => Object.fromEntries(Object.entries(mac.jobs['com.shimizu.hafa-control'].env).filter(([name]) => name.startsWith('HAFA_CONTROL_GAMES')))
+  // What the installer wrote before it knew these settings. Don't regenerate it to make a test pass.
+  const before = readFileSync(new URL('./private-job.fixture.plist', import.meta.url), 'utf8')
+  const network = before.replace('    <string>--private</string>\n', '')
+
+  test("without them, every step writes what it always wrote, byte for byte", async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: names }) // Even with a server that reads them.
+    await mac.setup(...installed)
+    assert.equal(plist(mac), before)
+    await mac.setup('stage', 'switch', 'network')
+    assert.equal(plist(mac), network)
+    mac.release('two', { games: names })
+    await mac.setup('update')
+    assert.equal(plist(mac), network)
+    await mac.setup('rollback')
+    assert.equal(plist(mac), network)
+  })
+
+  test('all four are written by every step that writes the file, and taken out again', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: names })
+    await mac.setup(...live)
+    // What the games installer's 'account' leaves. The running service doesn't have the new group yet.
+    mac.records['/Groups/_hafagamectl'] = { PrimaryGroupID: '372', GroupMembership: '_hafacontrol _hafagames' }
+    const job = () => mac.jobs['com.shimizu.hafa-control']
+    assert.ok(!job().groups.includes(372))
+    mac.configure(settings)
+    const wanted = { ...settings, HAFA_CONTROL_GAMES_DIR: mac.root + folder }
+    const tv = JSON.stringify(mac.jobs['com.shimizu.hafa-tv-home'])
+    const { text } = await works(mac, 'network')
+    assert.doesNotMatch(text, /left out/)
+    assert.deepEqual(given(mac), wanted)
+    assert.ok(job().groups.includes(372), 'the same step gives the running service its new group')
+    assert.ok(mac.controlRuns())
+    assert.equal(JSON.stringify(mac.jobs['com.shimizu.hafa-tv-home']), tv, 'the TV service was left alone')
+    await works(mac, 'private')
+    assert.deepEqual(given(mac), wanted)
+    await works(mac, 'network')
+    mac.release('two', { games: names })
+    await works(mac, 'update')
+    check(mac, { tv: 'two', control: 'two', shown: ['a', 'b', 'c'] })
+    assert.deepEqual(given(mac), wanted)
+    await works(mac, 'rollback')
+    check(mac, { tv: 'one', control: 'one', shown: ['a', 'b', 'c'] })
+    assert.deepEqual(given(mac), wanted)
+    // The way back: take the lines out and run the same step.
+    mac.configure()
+    await works(mac, 'network')
+    assert.equal(plist(mac), network)
+    assert.ok(mac.controlRuns())
+  })
+
+  test("are left out, with a line saying so, when the installed server doesn't know all four", async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.configure(settings)
+    const old = /doesn't know the games settings yet, so they're left out/
+    assert.match((await works(mac, 'network')).text, old)
+    assert.equal(plist(mac), network)
+    // With only some of them, the server wouldn't start.
+    for (const missing of names) {
+      mac.release('two', { games: names.filter(name => name !== missing) })
+      assert.match((await works(mac, 'update')).text, old, missing)
+      assert.equal(plist(mac), network)
+    }
+    // Naming one in a comment isn't reading it.
+    mac.release('three', { games: names })
+    const cli = join(mac.source, 'control/cli.mjs'), text = readFileSync(cli, 'utf8')
+    mac.write(cli, text.replace('void process.env.HAFA_CONTROL_GAMES_GID', '// env.HAFA_CONTROL_GAMES_GID'))
+    assert.match((await works(mac, 'update')).text, old)
+    // A server that reads them, installed with a launchd template that doesn't have them.
+    mac.release('four', { games: names })
+    const template = join(mac.source, 'control/deploy/com.shimizu.hafa-control.plist.tmpl')
+    mac.write(template, readFileSync(template, 'utf8').replace(/^.*HAFA_CONTROL_GAMES.*\n/gm, ''))
+    assert.match((await works(mac, 'update')).text, old)
+    assert.equal(plist(mac), network)
+    // One that reads them in another file than cli.mjs.
+    mac.release('five', { games: names.slice(1) })
+    mac.write(join(mac.source, 'control/settings.mjs'), `void process.env.${names[0]}\n`)
+    assert.doesNotMatch((await works(mac, 'update')).text, old)
+    assert.equal(Object.keys(given(mac)).length, 4)
+    // Going back to a version from before the games drops them again.
+    assert.match((await works(mac, 'rollback')).text, old)
+    assert.equal(plist(mac), network)
+    check(mac, { tv: 'four', control: 'four', shown: ['a', 'b', 'c'] })
+  })
+
+  test('refuses some of them, or a wrong one, before changing anything', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: names })
+    await mac.setup(...live)
+    const wrong = names.map(name => [name, undefined])
+    for (const host of ['', 'games', 'Games.example.test', 'a|b.test', 'games..test', 'games.test-', '-games.test', 'games.123', 'games.example.test:8756']) wrong.push([names[0], host])
+    for (const dir of [folder + '/', folder + '/../status', '/tmp', 'games-control', folder.replace('control', 'tv')]) wrong.push([names[1], dir])
+    for (const id of ['0', '501', '37', '3700', 'auto', '370 ']) wrong.push([names[2], id], [names[3], id])
+    for (const [name, value] of wrong) {
+      mac.configure({ ...settings, [name]: value })
+      await fails(mac, 'network', new RegExp(name + ' is missing or wrong'))
+      assert.equal(mac.changes, 0, `${name}=${value}`)
+    }
+    assert.ok(mac.controlRuns())
   })
 })
 
@@ -146,7 +257,7 @@ describe('settings and accounts', base, () => {
     assert.equal(mac.records['/Groups/_hafashare'].GroupMembership, 'agent _hafacontrol')
     assert.deepEqual(mac.records['/Users/_hafacontrol'], {
       UniqueID: '360', PrimaryGroupID: '361', Password: '*', UserShell: '/usr/bin/false',
-      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV control'
+      NFSHomeDirectory: '/var/empty', IsHidden: '1', RealName: 'Hafa TV control', GeneratedUID: guid('_hafacontrol')
     })
     // Stopped halfway: the record exists with some of its values.
     delete mac.records['/Users/_hafacontrol'].IsHidden
@@ -600,6 +711,10 @@ describe('going back', base, () => {
     const third = await works(mac, 'update')
     assert.doesNotMatch(third.text, /already run this release/)
     assert.equal(readFileSync(join(mac.code, 'control/public/index.html'), 'utf8'), 'two-b')
+    mac.write(join(mac.source, 'games/look/icons/match.svg'), 'another picture')
+    mac.sweep()
+    await works(mac, 'update')
+    assert.equal(readFileSync(join(mac.code, 'games/look/icons/match.svg'), 'utf8'), 'another picture')
     chmodSync(join(mac.code, 'hafa-photo-convert'), 0o644)
     const fourth = await works(mac, 'update')
     assert.doesNotMatch(fourth.text, /already run this release/)

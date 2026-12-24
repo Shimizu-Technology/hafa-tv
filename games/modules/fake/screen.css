@@ -1,0 +1,390 @@
+/* Fake Answer on the TV. Sizes in vw and vh, at least 1.25vw for text, no flex gap, and only transform and
+   opacity move. The answers are slips of paper, and a rubber stamp says what they were. */
+.game-fake .fake-line {
+  margin: 1.4vh 0;
+  font-size: 2.2vw;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  color: #9ff3dc;
+}
+
+.game-fake .fake-line.is-big {
+  font-size: 3vw;
+  color: #ffffff;
+}
+
+.game-fake .fake-line.is-drum {
+  font-size: 3.8vw;
+  color: #ffffff;
+}
+
+.game-fake .fake-line.is-gold {
+  color: #ffd13b;
+}
+
+.game-fake .fake-middle {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-fake .fake-top {
+  padding: 1vh 0;
+}
+
+.game-fake .fake-question {
+  max-width: 78vw;
+  margin: 0 auto;
+  font-size: 3.7vw;
+  font-weight: 800;
+  line-height: 1.85;
+  text-align: center;
+  color: #ffffff;
+}
+
+/* Room for the stamp, which hangs below the last line. */
+.game-fake .fake-middle .fake-question {
+  padding-bottom: 0.35em;
+}
+
+.game-fake .fake-question.is-shown {
+  font-size: 3vw;
+  line-height: 1.7;
+}
+
+.game-fake .fake-top .fake-question {
+  font-size: 2.5vw;
+  line-height: 1.45;
+}
+
+.game-fake .fake-gap {
+  display: inline-block;
+  width: 4.2em;
+  height: 0.95em;
+  margin: 0 0.12em;
+  border: 0.07em dashed #ffd13b;
+  border-radius: 0.16em;
+  background: rgba(255, 209, 59, 0.14);
+  vertical-align: -0.14em;
+}
+
+.game-fake .fake-keep {
+  white-space: nowrap;
+}
+
+.game-fake .fake-slip {
+  position: relative;
+  display: inline-block;
+  max-width: 72vw;
+  white-space: normal;
+  margin: 0 0.12em;
+  padding: 0.02em 0.4em;
+  border-radius: 0.14em;
+  background: #fffdf8;
+  color: #1a2332;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  animation: fake-drop 0.42s cubic-bezier(0.2, 1.2, 0.4, 1) both;
+}
+
+.game-fake .fake-slip.is-long {
+  font-size: 0.8em;
+}
+
+.game-fake .fake-slip.is-stamped {
+  animation: none;
+}
+
+.game-fake .fake-stamp {
+  position: absolute;
+  right: 0.3em;
+  bottom: -1.1em;
+  padding: 0 0.3em;
+  border: 0.14em solid #ffffff;
+  border-radius: 0.2em;
+  background: #c72646;
+  color: #ffffff;
+  font-size: 0.55em;
+  font-weight: 900;
+  line-height: 1.3;
+  letter-spacing: 0.06em;
+  transform: rotate(-9deg);
+  animation: fake-stamp 0.26s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+/* First the answer, long enough to read it, then the stamp and whose it was. */
+.game-fake .is-new .fake-stamp {
+  animation-delay: 0.55s;
+}
+
+.game-fake .is-quiet .fake-line {
+  animation: fake-fade 0.2s 0.6s both;
+}
+
+.game-fake .is-quiet .fake-face {
+  animation-delay: 0.6s !important;
+}
+
+.game-fake .is-drum .fake-gap {
+  animation: fake-pulse 0.7s ease-in-out infinite alternate;
+}
+
+.game-fake .fake-stamp.is-real {
+  background: #12743f;
+  border-radius: 1em;
+  padding: 0 0.6em;
+}
+
+.game-fake .fake-cards {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+}
+
+.game-fake .fake-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30%;
+  min-height: 11.5vh;
+  margin: 0.9vh 0.8vw;
+  padding: 0.8vh 1.2vw;
+  border-radius: 0.6vw;
+  background: #fffdf8;
+  color: #1a2332;
+  font-size: 2.1vw;
+  font-weight: 800;
+  line-height: 1.15;
+  text-align: center;
+  overflow-wrap: anywhere;
+  animation: fake-drop 0.42s cubic-bezier(0.2, 1.2, 0.4, 1) both;
+}
+
+.game-fake .fake-number {
+  flex: none;
+  width: 2.8vw;
+  height: 2.8vw;
+  border-radius: 50%;
+  background: #1a2332;
+  color: #ffffff;
+  font-size: 1.8vw;
+  font-weight: 800;
+  line-height: 2.8vw;
+}
+
+.game-fake .fake-card .fake-text {
+  flex: 1;
+  min-width: 0;
+  margin-left: 0.6vw;
+}
+
+.game-fake .fake-card.is-hidden .fake-number {
+  background: transparent;
+}
+
+.game-fake .is-two .fake-card {
+  width: 42%;
+  min-height: 15vh;
+  font-size: 2.6vw;
+}
+
+.game-fake .is-six .fake-card {
+  min-height: 15vh;
+}
+
+.game-fake .fake-card.is-short {
+  font-size: 2.6vw;
+}
+
+.game-fake .is-two .fake-card.is-short {
+  font-size: 3.2vw;
+}
+
+.game-fake .fake-card.is-long {
+  font-size: 1.75vw;
+}
+
+.game-fake .is-two .fake-card.is-long {
+  font-size: 2.2vw;
+}
+
+.game-fake .fake-card.is-hidden {
+  background: transparent;
+  border: 0.2vw dashed rgba(255, 255, 255, 0.35);
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 1.6vw;
+  font-weight: 600;
+  animation: none;
+}
+
+.game-fake .fake-below {
+  height: 47vh;
+  text-align: center;
+}
+
+.game-fake .fake-below.is-real {
+  height: 27vh;
+}
+
+.game-fake .fake-faces {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.game-fake .fake-face {
+  width: 9.6vw;
+  margin: 0 0.4vw;
+  animation: fake-hop 0.4s cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+
+.game-fake .fake-face img {
+  display: block;
+  width: 9vw;
+  height: 9vw;
+  margin: 0 auto;
+}
+
+.game-fake .fake-face.is-writer {
+  width: 16vw;
+}
+
+.game-fake .fake-face.is-writer img {
+  width: 15vw;
+  height: 15vw;
+}
+
+/* Many who wrote the same, or many who fell for it: all of them still fit in one row. */
+.game-fake .is-crowded .fake-face {
+  width: 7.6vw;
+}
+
+.game-fake .is-crowded .fake-face img {
+  width: 7vw;
+  height: 7vw;
+}
+
+.game-fake .is-crowded .fake-face.is-writer {
+  width: 9.6vw;
+}
+
+.game-fake .is-crowded .fake-face.is-writer img {
+  width: 9vw;
+  height: 9vw;
+}
+
+.game-fake .is-real .fake-face img {
+  width: 6.4vw;
+  height: 6.4vw;
+}
+
+.game-fake .fake-face.is-fooled img {
+  transform: rotate(14deg);
+}
+
+.game-fake .fake-name {
+  display: block;
+  font-size: 1.4vw;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-fake .fake-board {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.game-fake .fake-column {
+  width: 9.4vw;
+  margin: 0 0.3vw;
+  text-align: center;
+}
+
+.game-fake .fake-column img {
+  display: block;
+  width: 7vw;
+  height: 7vw;
+  margin: 0 auto;
+}
+
+.game-fake .fake-gain {
+  display: block;
+  height: 4.4vh;
+  font-size: 2vw;
+  font-weight: 800;
+  color: #ffd13b;
+}
+
+.game-fake .fake-bar {
+  margin: 0.6vh 0.8vw;
+  border-radius: 0.6vw 0.6vw 0 0;
+  background: #9ff3dc;
+  color: #1a2332;
+  transform-origin: bottom;
+  animation: fake-grow 0.5s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+
+.game-fake .fake-score {
+  display: block;
+  font-size: 2.2vw;
+  font-weight: 800;
+  line-height: 5.2vh;
+}
+
+.game-fake.is-still .fake-card {
+  animation: none;
+}
+
+@keyframes fake-drop {
+  from { opacity: 0; transform: translateY(-5vh) rotate(-3deg); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes fake-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fake-pulse {
+  from { opacity: 0.45; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1.04); }
+}
+
+@keyframes fake-stamp {
+  from { opacity: 0; transform: rotate(-22deg) scale(2.6); }
+  to { opacity: 1; transform: rotate(-9deg) scale(1); }
+}
+
+@keyframes fake-hop {
+  from { opacity: 0; transform: translateY(6vh) scale(0.7); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes fake-grow {
+  from { transform: scaleY(0.1); }
+  to { transform: scaleY(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-fake .fake-slip,
+  .game-fake .fake-card,
+  .game-fake .fake-stamp,
+  .game-fake .fake-face,
+  .game-fake .is-quiet .fake-line,
+  .game-fake .is-drum .fake-gap,
+  .game-fake .fake-bar {
+    animation: none;
+  }
+}

@@ -1,0 +1,394 @@
+// THE CONTRACT for a new game. A game is one folder, and nothing outside it:
+//
+//   games/modules/<id>/game.json              what it is, its settings and its files (checked in modules.mjs)
+//   games/modules/<id>/rules.mjs              the rules, below
+//   games/modules/<id>/phone.js, phone.css    the panel on each phone
+//   games/modules/<id>/screen.js, screen.css  the panel on the TV
+//   games/modules/<id>/icon.svg               its picture
+//   games/modules/<id>/data/*.json            words and questions: only the rules ever see them
+//   games/modules/<id>/*.test.mjs             never served
+//
+// games/samples/sample-secret is a whole game to copy, and games/modules/README.md says how.
+//
+// rules.mjs exports pure functions. `state` is the game's own plain data (what JSON can hold) and is
+// frozen: return a new one. No clock, no files: time and chance come in as `now` (ms) and `random`.
+//
+//   start({ seats, options, data, used, now, random })        -> result
+//   advance(state, { seats, now, random })                    -> result   the deadline has come. One change
+//   act(state, { seats, player, action, now, random })        -> result or { refuse }
+//   seat(state, { seats, player, change, now, random })       -> result   joined, left, removed, away, back
+//   skip(state, { seats, by, now, random })                   -> result or { refuse }   by: crown, owner
+//   deadline(state)                                           -> ms or null
+//   tv(state, { seats, now })                                 -> what the TV panel gets
+//   phone(state, { seats, player, now })                      -> what this phone's panel gets, or null:
+//                                                                "You're in next"
+//   finished(state, { seats, early })                         -> null, or { moment, standings? }. `early` is
+//                                                                true when too few players are left: the
+//                                                                ending so far, or null for just the points
+//   actions = { vote: { from: 'any', fields: { entry: { min: 0, max: 7 } } } }
+//     from:   'any' or 'crown'
+//     fields: { min, max } a whole number · { words: [...] } one of them · { letters: 30 } typed text, tidied
+//
+//   result = { state,                 what the game is now
+//              points?: { p1: 2 },    added once by the room. Points for someone who left are dropped
+//              window?: true,         a new stage or a fresh prompt: taps from the one before no longer count
+//              reply?: {...},         act only: just for the player who acted, at most 512 bytes
+//              used?: ['q12'] }       ids not to use again this evening, each up to 40 letters. The next
+//                                     game's `start` gets them back as `used`, the oldest first
+//   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
+//   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
+//   standings = [{ id, place, note? }]  only when points don't decide. place: null ranks nobody
+//
+// A live game (kind "live") also exports world, step, frame, scene and over: games/modules/README.md. When a
+// round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
+// A game with `"points": false` in game.json has no points and no places: returning either is an error, every
+// `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
+//
+// `seats` is [{ id, colorSlot, connected, away, little, crown }], everyone in the room in the order they joined,
+// and `player` is one of them. An id never changes and is never given to anyone else. `colorSlot`, 0 to 7, is
+// the player's colour: theirs until they leave, and different for everyone in the room. A place in `seats`
+// isn't: it changes when somebody leaves.
+//
+// THE ROOM DOES THE REST, the same for every game (this file and room.mjs):
+//   - Every command goes in this order: due deadlines, who's asking, the stage number, the fields, `act`.
+//     The same action again after a lost reply gets the same reply and never reaches `act`.
+//   - It holds the points, equal scores share a place, and the standings are fixed when the results appear.
+//   - It keeps the last 300 `used` ids of each game and hands them to the next room, in memory only, until
+//     the game has used nothing for 12 hours. They are in no view, answer or log.
+//   - Skip ends the round without points and always starts a new stage.
+//   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
+//   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
+//     stop waiting for whoever left, and read `little` when a round starts. games/rounds.mjs has the helpers.
+//   - A view is at most 6 KiB and names nothing `players`, `you`, `timeLeftMs` or `stageNumber`: the page
+//     adds those (names, animals and scores, this phone's player, time to the deadline, the stage number).
+//     Two names mean something to the page: `durationMs` draws a timer bar, `pill` is the small "2 of 3".
+//   - Anything outside these rules throws, so a test sees it. In the real server the game ends with the
+//     scores so far instead.
+
+import { cleanText } from './packs.mjs'
+import { computeStandings } from './scoring.mjs'
+import { endGameToResults, newStage } from './stages.mjs'
+
+export const MAX_VIEW_BYTES = 6 * 1024
+export const MAX_REPLY_BYTES = 512
+export const MAX_NOTE_LETTERS = 40
+export const MAX_USED = 300
+export const USED_MS = 12 * 60 * 60_000
+const MAX_USED_LETTERS = 40
+export const SHORT_OF_PLAYERS_MS = 30_000
+export const REFUSALS = Object.freeze(['not-now', 'not-you', 'already', 'bad-choice', 'unknown'])
+export const RULE_FUNCTIONS = Object.freeze([
+  'start', 'deadline', 'advance', 'act', 'seat', 'skip', 'tv', 'phone', 'finished',
+])
+
+export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over'])
+
+const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used'])
+const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber']
+const FIELD_KINDS = new Set(['max,min', 'words', 'letters'])
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// Plain data, all the way down, and frozen so a rule can't change it by accident.
+function plain(value, path) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) return value
+  const proto = typeof value === 'object' ? Object.getPrototypeOf(value) : undefined
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+    throw new TypeError(`${path} isn't plain data`)
+  }
+  if (Object.isFrozen(value)) return value
+  for (const [key, item] of Object.entries(value)) plain(item, `${path}.${key}`)
+  return Object.freeze(value)
+}
+
+function atMost(value, bytes, what) {
+  const size = Buffer.byteLength(JSON.stringify(plain(value, what)), 'utf8')
+  if (size > bytes) throw new RangeError(`${what} is ${size} bytes, more than ${bytes}`)
+  return value
+}
+
+export function validateActions(actions) {
+  if (!isObject(actions)) throw new TypeError('actions must be an object')
+  for (const [name, spec] of Object.entries(actions)) {
+    const kinds = isObject(spec?.fields) ? Object.values(spec.fields) : [null]
+    const ok = (spec?.from === 'any' || spec?.from === 'crown') && kinds.every(kind =>
+      isObject(kind) &&
+      FIELD_KINDS.has(Object.keys(kind).sort().join()) &&
+      (!('max' in kind) || (Number.isInteger(kind.min) && Number.isInteger(kind.max) && kind.min <= kind.max)) &&
+      (!('letters' in kind) || (Number.isInteger(kind.letters) && kind.letters >= 1 && kind.letters <= 60)) &&
+      (!('words' in kind) || (Array.isArray(kind.words) && kind.words.every(word => typeof word === 'string'))))
+    if (!ok) throw new TypeError(`action "${name}" needs from and fields the contract knows`)
+  }
+}
+
+// Exactly the declared fields, or null.
+function readFields(spec, given) {
+  if (!isObject(given)) return null
+  const names = Object.keys(spec)
+  if (Object.keys(given).length !== names.length || !names.every(name => Object.hasOwn(given, name))) return null
+  const fields = {}
+  for (const name of names) {
+    const { min, max, words, letters } = spec[name]
+    let value = given[name]
+    if (letters !== undefined) value = cleanText(value, letters)
+    else if (words !== undefined) value = words.includes(value) ? value : null
+    else value = Number.isInteger(value) && value >= min && value <= max ? value : null
+    if (value === null) return null
+    fields[name] = value
+  }
+  return fields
+}
+
+export function moduleGame({ manifest, rules, data = {} }) {
+  const { id, title } = manifest
+  const { min } = manifest.players
+  const hasPoints = manifest.points !== false
+
+  const seatOf = (player, hostId) => Object.freeze({
+    id: player.id,
+    colorSlot: player.colorSlot,
+    connected: player.connected,
+    away: player.away,
+    little: Boolean(player.little),
+    crown: player.id === hostId,
+  })
+  const seatsOf = state => Object.freeze(state.players.map(player => seatOf(player, state.hostId)))
+  const present = state => state.players.filter(player => !player.away).length
+
+  function panel(view, who) {
+    if (!isObject(view)) throw new TypeError(`${id}: ${who} must return an object`)
+    const taken = SHELL_KEYS.find(key => Object.hasOwn(view, key))
+    if (taken) throw new TypeError(`${id}: ${who} can't use the name ${taken}`)
+    return atMost(view, MAX_VIEW_BYTES, `${id}: the ${who} view`)
+  }
+  const tvPanel = (state, now) => panel(rules.tv(state.game.state, { seats: seatsOf(state), now }), 'tv')
+  function phonePanel(state, player, now) {
+    const view = rules.phone(state.game.state, { seats: seatsOf(state), player: seatOf(player, state.hostId), now })
+    return view === null ? null : panel(view, 'phone')
+  }
+
+  function dueAt(state) {
+    const due = rules.deadline(state)
+    if (due !== null && !Number.isFinite(due)) throw new TypeError(`${id}: deadline must be a time or null`)
+    return due
+  }
+  function timeLeft(state, now) {
+    const due = dueAt(state.game.state)
+    return due === null ? null : Math.max(0, due - now)
+  }
+
+  function end(state, reason, message, events, { moment = null, standings: given = null } = {}) {
+    if (given !== null && new Set(given.map(entry => entry.id)).size < given.length) {
+      throw new TypeError(`${id}: standings name a player twice`)
+    }
+    const byPoints = computeStandings(state.players, state.hostId)
+      .map(entry => (hasPoints ? entry : { ...entry, place: null, score: null }))
+    let standings = byPoints
+    if (given !== null) {
+      const listed = given.flatMap(({ id: seat, place = null, note = null }) => {
+        if (place !== null && !(Number.isInteger(place) && place >= 1)) throw new TypeError(`${id}: a place is 1 or more, or null`)
+        if (place !== null && !hasPoints) throw new TypeError(`${id}: a game without points has no places`)
+        const entry = byPoints.find(other => other.id === seat)
+        return entry ? [{ ...entry, place, ...(note === null ? {} : { note: shortText(note) }) }] : []
+      })
+      const rest = byPoints.filter(entry => !listed.some(other => other.id === entry.id))
+      standings = [...listed, ...rest.map(entry => ({ ...entry, place: null }))]
+    }
+    if (!hasPoints) standings = state.players.map(player => standings.find(entry => entry.id === player.id))
+    return endGameToResults(state, reason, message, events, {
+      title,
+      standings,
+      moment: moment && {
+        text: shortText(moment.text),
+        ids: moment.ids ?? standings.filter(entry => entry.place === 1).map(entry => entry.id),
+      },
+    })
+  }
+
+  function shortText(text) {
+    if (typeof text !== 'string' || text === '' || [...text].length > MAX_NOTE_LETTERS) {
+      throw new TypeError(`${id}: a moment or note needs 1 to ${MAX_NOTE_LETTERS} letters`)
+    }
+    return text
+  }
+
+  // How the game itself says it ended, or null.
+  function ending(state, early) {
+    const over = rules.finished(state.game.state, { seats: seatsOf(state), early })
+    if (over !== null && !isObject(over)) throw new TypeError(`${id}: finished must return null or { moment, standings }`)
+    return over
+  }
+
+  const tooFew = (state, events) =>
+    end(state, 'too-few-players', `${title} needs ${min} player${min === 1 ? '' : 's'}.`, events, ending(state, true) ?? {})
+
+  // state.used is { [game id]: { ids, at } }, and `at` is when the game last used something.
+  function usedBefore(state, now) {
+    const mine = state.used[id]
+    return mine && now - mine.at < USED_MS ? mine.ids : Object.freeze([])
+  }
+
+  function remember(state, ids, now) {
+    if (!Array.isArray(ids) || !ids.every(one => typeof one === 'string' && one !== '' && one.length <= MAX_USED_LETTERS)) {
+      throw new TypeError(`${id}: used must list ids of 1 to ${MAX_USED_LETTERS} letters`)
+    }
+    if (ids.length === 0) return state.used
+    const all = [...new Set([...usedBefore(state, now).filter(one => !ids.includes(one)), ...ids])]
+    return { ...state.used, [id]: Object.freeze({ ids: Object.freeze(all.slice(-MAX_USED)), at: now }) }
+  }
+
+  // The one place where what a rule returned becomes the room's new state.
+  function apply(state, result, now, events, { fresh = false, points: withPoints = true } = {}) {
+    if (!isObject(result) || !isObject(result.state) || Object.keys(result).some(key => !RESULT_KEYS.has(key))) {
+      throw new TypeError(`${id}: a rule must return { state, points, window, reply, used }`)
+    }
+    let { players } = state
+    if (withPoints && result.points !== undefined) {
+      if (!hasPoints) throw new TypeError(`${id}: game.json says this game has no points`)
+      for (const n of Object.values(result.points)) {
+        if (!Number.isInteger(n) || n < 0) throw new TypeError(`${id}: points must be whole numbers from 0`)
+      }
+      players = players.map(player => (Object.hasOwn(result.points, player.id)
+        ? { ...player, score: player.score + result.points[player.id] }
+        : player))
+    }
+    const game = { ...state.game, state: plain(result.state, `${id}: state`) }
+    let next = { ...state, players, game, ...(result.used === undefined ? {} : { used: remember(state, result.used, now) }) }
+    const over = ending(next, false)
+    if (over !== null) return end(next, 'completed', null, events, over)
+    if (fresh || result.window) next = newStage(next, 'playing', events)
+    // The clock and every screen must work with the new state before it counts.
+    dueAt(next.game.state)
+    tvPanel(next, now)
+    for (const player of next.players) phonePanel(next, player, now)
+    return next
+  }
+
+  function seat(state, player, change, now, random, events) {
+    if (change === 'back' && !player.away) return state
+    const gone = change === 'left' || change === 'removed'
+    if (gone && state.players.length < min) return tooFew(state, events)
+    const current = state.players.find(other => other.id === player.id) ?? player
+    const next = apply(state, rules.seat(state.game.state, {
+      seats: seatsOf(state),
+      player: seatOf(current, state.hostId),
+      change,
+      now,
+      random,
+    }), now, events)
+    if (next.status !== 'playing') return next
+    const shortSince = present(next) < min ? next.game.shortSince ?? now : null
+    return { ...next, game: { ...next.game, shortSince } }
+  }
+
+  return Object.freeze({
+    id,
+    title,
+    group: manifest.group,
+    needs: manifest.needs,
+    min,
+    options: manifest.options,
+    manifest,
+
+    start(state, options, now, random, events) {
+      const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null }
+      const result = rules.start({
+        seats: seatsOf(state), options, data, used: usedBefore(state, now), now, random,
+      })
+      return apply({ ...state, game }, result, now, events, { fresh: true })
+    },
+
+    deadline({ state, shortSince }) {
+      const due = dueAt(state)
+      if (shortSince === null) return due
+      return Math.min(due ?? Infinity, shortSince + SHORT_OF_PLAYERS_MS)
+    },
+
+    advance(state, now, random, events, wentAway) {
+      let next = state
+      for (const player of wentAway) {
+        if (next.status === 'playing') next = seat(next, player, 'away', now, random, events)
+      }
+      if (wentAway.length > 0) return next
+      if (state.game.shortSince !== null && now >= state.game.shortSince + SHORT_OF_PLAYERS_MS) {
+        return tooFew(state, events)
+      }
+      const due = dueAt(state.game.state)
+      if (due === null || now < due) return state
+      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random }), now, events)
+    },
+
+    seat,
+
+    // A live round runs outside the room (games/live/world.mjs) and comes back here once, with its outcome.
+    live: manifest.kind !== 'live' ? null : Object.freeze({
+      ...Object.fromEntries(LIVE_FUNCTIONS.map(name => [name, rules[name]])),
+      world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random }),
+    }),
+    worldOver: (state, outcome, now, random, events) => apply(state,
+      rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`) }),
+      now, events, { fresh: true }),
+
+    act(state, player, { stage, action: name, fields: given = {} }, now, random, events) {
+      const refuse = (status, code) => ({ ok: false, status, code })
+      const spec = typeof name === 'string' && Object.hasOwn(rules.actions, name) ? rules.actions[name] : null
+      if (spec?.from === 'crown' && player.id !== state.hostId) return refuse(403, 'not-you')
+
+      const key = JSON.stringify([stage, name, given])
+      const last = state.game.lastActs[player.id]
+      if (last?.key === key) return { ok: true, reply: last.reply, state }
+
+      if (stage !== state.stageNumber) {
+        return { ...refuse(409, 'stale-stage'), details: { expectedStage: state.stageNumber, stage: 'playing' } }
+      }
+      if (!spec) return refuse(400, 'unknown')
+      const fields = readFields(spec.fields, given)
+      if (!fields) return refuse(400, 'bad-fields')
+
+      const result = rules.act(state.game.state, {
+        seats: seatsOf(state),
+        player: seatOf(player, state.hostId),
+        action: Object.freeze({ type: name, ...fields }),
+        now,
+        random,
+      })
+      if (isObject(result) && Object.hasOwn(result, 'refuse')) {
+        if (!REFUSALS.includes(result.refuse)) throw new TypeError(`${id}: unknown refusal "${result.refuse}"`)
+        return refuse(409, result.refuse)
+      }
+      const next = apply(state, result, now, events)
+      const reply = { reply: atMost(result.reply ?? null, MAX_REPLY_BYTES, `${id}: the reply`) }
+      if (next.status !== 'playing') return { ok: true, reply, state: next }
+      const lastActs = { ...next.game.lastActs, [player.id]: { key, reply } }
+      return { ok: true, reply, state: { ...next, game: { ...next.game, lastActs } } }
+    },
+
+    // Asking costs nothing: the rules are pure.
+    canSkip: (state, now, by = 'crown') => !Object.hasOwn(
+      rules.skip(state.game.state, { seats: seatsOf(state), by, now, random: () => 0 }), 'refuse'),
+    skip: (state, now, random, by, events) => apply(
+      state, rules.skip(state.game.state, { seats: seatsOf(state), by, now, random }), now, events,
+      { fresh: true, points: false }),
+
+    end,
+
+    tv: (state, now) => ({
+      game: id,
+      title,
+      stage: 'playing',
+      timeLeftMs: timeLeft(state, now),
+      panel: tvPanel(state, now),
+    }),
+    phone(state, player, now) {
+      return {
+        game: id,
+        title,
+        stage: 'playing',
+        timeLeftMs: timeLeft(state, now),
+        little: Boolean(player.little),
+        canSkip: player.id === state.hostId && this.canSkip(state, now),
+        panel: phonePanel(state, player, now),
+      }
+    },
+  })
+}

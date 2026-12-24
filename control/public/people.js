@@ -19,7 +19,7 @@ const words = {
   },
   games: {
     label: 'Start games',
-    details: 'Start and end games on the TV. Games aren’t ready yet.',
+    details: 'Start games on the TV, skip turns, remove players and end the game.',
     does: 'start games', short: 'starts games'
   }
 }
