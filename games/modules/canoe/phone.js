@@ -9,8 +9,8 @@ const PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
 // A thumb this far from the middle has its canoe at the beach: rules.mjs reaches it at 0.7, and the pad makes 1.15 of
 // the way to its edge.
 const BEACH = 0.7 / 1.15
-const SIZE = 128 // How big the canoe is on a small phone. On a bigger one it grows with the pad, to MOST_SIZE.
-const MOST_SIZE = 176
+const LEAST_SIZE = 96 // Of the canoe. It grows with the pad,
+const MOST_SIZE = 176 // up to this.
 const FLOW = 0.16 // Pixels a millisecond, down the pad.
 const FADE_MS = 1_500
 const DROP_MS = 45
@@ -70,7 +70,7 @@ function follow(pad, water) {
     water.height = Math.round(box.height * sharp)
     water.getContext('2d').setTransform(sharp, 0, 0, sharp, 0, 0)
     parts.box = box
-    parts.size = Math.round(Math.min(MOST_SIZE, Math.max(SIZE, Math.min(box.width * 0.44, box.height * 0.4))))
+    parts.size = Math.round(Math.min(MOST_SIZE, Math.max(LEAST_SIZE, Math.min(box.width * 0.44, box.height * 0.45))))
     parts.me.style.width = parts.me.style.height = `${parts.size}px`
     parts.card.style.paddingTop = `${parts.size + 8}px` // The canoe rests there.
     lastAt = 0
@@ -144,22 +144,30 @@ function paint(now) {
 
 function drawWater(c, width, height, beach, now) {
   c.clearRect(0, 0, width, height)
-  // The wake: a line of foam on each side, wider and fainter the older it is.
-  const place = ({ x, y, side, born }) => [x + side * (now - born) * 0.022, y + (now - born) * FLOW]
-  c.strokeStyle = '#ffffff'
-  c.lineCap = 'butt'
-  drops.forEach((drop, i) => {
-    const before = drops[i - 2] // The one before on the same side.
-    if (!before || drop.born - before.born > DROP_MS * 4) return
-    const age = now - drop.born
-    c.globalAlpha = 0.65 * (1 - age / FADE_MS)
-    c.lineWidth = 8 + age * 0.008
-    c.beginPath()
-    c.moveTo(...place(before))
-    c.lineTo(...place(drop))
-    c.stroke()
-  })
-  c.globalAlpha = 1
+  // The wake: a line of foam on each side that runs down and fades.
+  if (drops.length > 0) {
+    const newest = drops.at(-1).y
+    const fade = c.createLinearGradient(0, newest, 0, newest + FADE_MS * FLOW)
+    fade.addColorStop(0, 'rgba(255, 255, 255, 0.65)')
+    fade.addColorStop(1, 'rgba(255, 255, 255, 0)')
+    c.strokeStyle = fade
+    c.lineWidth = 11
+    c.lineCap = 'round'
+    c.lineJoin = 'round'
+    for (const side of [-1, 1]) {
+      let last = null
+      c.beginPath()
+      for (const drop of drops) {
+        if (drop.side !== side) continue
+        const age = now - drop.born
+        const at = [drop.x + side * age * 0.022, drop.y + age * FLOW]
+        if (last && drop.born - last < DROP_MS * 4) c.lineTo(...at)
+        else c.moveTo(...at)
+        last = drop.born
+      }
+      c.stroke()
+    }
+  }
   // The two beaches. The pad's edge is the end of the sand.
   for (const [colour, more] of [['#ffffff', 7], ['#f7e3b5', 0]]) {
     c.fillStyle = colour

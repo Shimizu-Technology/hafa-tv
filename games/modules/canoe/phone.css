@@ -133,14 +133,15 @@
   .game-canoe .canoe-ready {
     position: absolute;
     top: 0;
-    left: 50%;
+    right: 0;
     width: 180px;
     height: 48px;
-    margin: 0 0 0 -90px;
+    margin: 0;
     font-size: 20px;
   }
 
   .game-canoe .canoe-pad {
+    flex-basis: 150px;
     min-height: 150px;
   }
 

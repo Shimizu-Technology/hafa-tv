@@ -36,8 +36,8 @@
 
   var still, ctx, view, g, art, tile, line, wake, badges
   var avatars, faces, sprites, names, spritesKey
-  var stage, cover, coverKind, bar, barAt, barWords, shoutEl, demo
-  var course, reefs, clock, startedAt, effects, shaken, first
+  var stage, cover, coverKind, bar, barAt, barWords, shoutEl, demo, stillDemo
+  var course, reefs, clock, startedAt, effects, shaken, first, near
 
   function newCanvas(width, height) {
     var canvas = document.createElement('canvas')
@@ -110,6 +110,7 @@
         spritesKey = null
         makeSprites()
       }
+      if (stillDemo) stillDemo()
     }
   }
 
@@ -125,6 +126,7 @@
     effects = []
     shaken = [] // When each canoe last touched something.
     first = -1
+    near = false // The finish isn't far: it's said once.
     reefs = []
     barAt = null
     barWords = null
@@ -331,7 +333,11 @@
 
   function loadFace(avatar) {
     faces[avatar] = ctx.art(avatar)
-    faces[avatar].onload = function () { if (view) makeSprites() }
+    faces[avatar].onload = function () {
+      if (!view) return
+      makeSprites()
+      if (stillDemo) stillDemo()
+    }
   }
 
   function faceOf(i) {
@@ -399,6 +405,7 @@
   function clearCover() {
     if (demo) cancelAnimationFrame(demo)
     demo = null
+    stillDemo = null
     cover.hidden = true
     cover.textContent = ''
     coverKind = null
@@ -538,8 +545,10 @@
       paintDemo(Math.max(0, at - began) / 1000 % DEMO_SECONDS) // The first picture's time can be before `began`.
       demo = requestAnimationFrame(run)
     }
-    if (still) paintDemo(1.9)
-    else demo = requestAnimationFrame(run)
+    if (still) {
+      stillDemo = function () { paintDemo(1.9) } // Again for every drawing that comes in.
+      stillDemo()
+    } else demo = requestAnimationFrame(run)
   }
 
   // Everyone in the order they came in, the first on the left.
@@ -553,7 +562,7 @@
     var title = winners.length > 1 ? 'Side by side!' : view.close ? 'So close! ' : ''
     if (winners.length === 1) title += nameOf(winners[0]) + ' wins!'
     cover.appendChild(ctx.el('div', 'canoe-goal', title || 'Over the line!'))
-    var row = ctx.el('div', 'canoe-row')
+    var row = ctx.el('div', order.length > 4 ? 'canoe-row' : 'canoe-row is-few')
     for (i = 0; i < order.length; i++) {
       var n = order[i]
       var player = playerOf(n)
@@ -647,6 +656,11 @@
     if (clock[0] === 0 || now - startedAt < NAMES_MS) drawNames(to[2], order)
     drawEffects(cam, now)
     drawBar(cam)
+    if (!near && clock[0] === 1 && course && cam + PACK_TOP > course.length * 0.8) {
+      near = true
+      shout('Nearly there!', 'is-word is-short')
+      ctx.sound('tick')
+    }
   }
 
   function drawLine(d, cam) {

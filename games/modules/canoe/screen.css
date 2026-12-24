@@ -81,8 +81,7 @@
 
 .game-canoe .canoe-cover.is-places {
   justify-content: space-around;
-  border-radius: 1vw;
-  background: #08131c;
+  background: #0f3350;
 }
 
 .game-canoe.is-ready .canoe-stage > div:first-child {
@@ -139,6 +138,34 @@
   font-weight: 800;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* With four or fewer there's room for bigger ones. */
+.game-canoe .is-places .is-few .canoe-who {
+  flex-basis: 17.5vw;
+}
+
+.game-canoe .is-places .is-few .canoe-boat {
+  width: 15vw;
+  height: 15vw;
+}
+
+.game-canoe .is-places .is-few .canoe-place {
+  font-size: 4vw;
+}
+
+.game-canoe .is-places .is-few .canoe-name {
+  font-size: 2.3vw;
+}
+
+.game-canoe .is-places .is-few .canoe-points {
+  height: 7vh;
+  font-size: 3.6vw;
+  line-height: 7vh;
+}
+
+.game-canoe .is-places .is-few .canoe-total {
+  font-size: 1.8vw;
 }
 
 /* What comes next. */
