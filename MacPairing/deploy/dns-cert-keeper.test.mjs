@@ -14,6 +14,7 @@ const host = 'placeholder.shimizu-technology.com'
 const controlHost = 'ctrl-unit.shimizu-technology.com'
 const gamesHost = 'play-unit.shimizu-technology.com'
 const address = '192.0.2.11'
+const controlAddress = '192.0.2.12'
 
 function currentGroup() {
   return String(process.getgid())
@@ -69,7 +70,7 @@ function fixture(t, { withControl = false, withGames = false, extraEnv = {} } = 
     '%Su %Lp') /usr/bin/stat -c '%U %a' "$3" ;;
     *) exit 1 ;;
   esac`)
-  stub('ipconfig', 'echo ' + address)
+  stub('ipconfig', `case "$2" in en1) echo ${controlAddress} ;; en9) exit 1 ;; *) echo ${address} ;; esac`)
   stub('curl', `cat >/dev/null
     case "$*" in
       *"name=${controlHost}"*)
@@ -273,6 +274,35 @@ test('keeper manages optional control host DNS, certificate and combined chain+k
   const third = run()
   assert.equal(third.calls, '')
   assertValidCombinedPem(pemPath, controlHost)
+})
+
+test('keeper can point the control name at another interface', t => {
+  const f = fixture(t, { withControl: true })
+  f.run({ env: { HAFA_CONTROL_IFACE: 'en1' } })
+  const updates = readFileSync(join(f.root, 'updates'), 'utf8')
+  assert.match(updates, new RegExp(`-X PUT .*${controlHost}.*"content":"${controlAddress}"`))
+  assert.equal(updates.trim().split('\n').length, 1, 'the launcher record stays as it is')
+})
+
+test('keeper leaves the control name alone while its interface has no address', t => {
+  const f = fixture(t, { withControl: true })
+  // Both records need an update, so only the missing address can hold the control one back.
+  const { updates, log } = f.run({ proxied: true, controlProxied: true, env: { HAFA_CONTROL_IFACE: 'en9' } })
+  assert.match(updates, new RegExp(`-X PUT .*${host}`))
+  assert.doesNotMatch(updates, new RegExp(controlHost))
+  assert.match(log, /control: no private LAN address; leaving DNS unchanged/)
+})
+
+test('keeper can point the games name at another interface, or leave it alone while that has no address', t => {
+  const f = fixture(t, { withGames: true })
+  const moved = f.run({ env: { HAFA_GAMES_IFACE: 'en1' } }).updates
+  assert.match(moved, new RegExp(`-X PUT .*${gamesHost}.*"content":"${controlAddress}"`))
+  assert.equal(moved.trim().split('\n').length, 1, 'the launcher record stays as it is')
+
+  const { updates, log } = f.run({ proxied: true, gamesProxied: true, env: { HAFA_GAMES_IFACE: 'en9' } })
+  assert.match(updates, new RegExp(`-X PUT .*${host}`))
+  assert.doesNotMatch(updates, new RegExp(gamesHost))
+  assert.match(log, /games: no private LAN address; leaving DNS unchanged/)
 })
 
 test('keeper isolates failures: launcher failing DNS or issuance never stops control host', t => {

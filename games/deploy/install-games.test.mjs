@@ -308,6 +308,15 @@ describe('settings and accounts', base, () => {
     }
   })
 
+  test('refuses to make folders or build code when an ID was taken after the accounts were made', async t => {
+    const mac = await installed(t, 'account')
+    mac.records['/Users/_other'] = { UniqueID: '370' }
+    for (const step of ['folders', 'code']) {
+      await fails(mac, step, /UniqueID 370 already belongs to _other/)
+      assert.equal(mac.changes, 0)
+    }
+  })
+
   test('notices an ID that another account or group took after the install', async t => {
     const mac = await installed(t, ...running)
     for (const [path, record] of [

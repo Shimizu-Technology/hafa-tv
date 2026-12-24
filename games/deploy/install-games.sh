@@ -231,7 +231,7 @@ records() { # could: nothing is in the way. make: fill in what's unset. has: all
 
 others() { # VALUES ALLOWED... Prints the values that aren't allowed.
   local values=$1; shift
-  tr ' ' '\n' <<< "$values" | awk 'NF' | grep -vxF "$(printf '%s\n' "$@")" | tr '\n' ' ' || true
+  tr ' ' '\n' <<< "$values" | awk 'NF' | grep -vxF -e "$(printf '%s\n' "$@")" | tr '\n' ' ' || true
 }
 
 group_members() { # could|has GROUP FIRST SECOND (in LC_ALL=C order)
@@ -289,6 +289,7 @@ step_account() {
 # --- Folders and access -----------------------------------------------------
 
 step_folders() {
+  ids_free
   records has
   members
   shared_folder
@@ -297,6 +298,7 @@ step_folders() {
   folder "$CONTROL_LINK" "$GAMES_UID" "$GAMES_CONTROL_GID" 750
   root_path "${LOG%/*}"
   [ ! -L "$LOG" ] || die "$LOG is a link."
+  [ ! -e "$LOG" ] || [ -f "$LOG" ] || die "$LOG must be a plain file."
   [ -f "$LOG" ] || run touch "$LOG"
   run chown "$GAMES_UID:0" "$LOG"
   run chmod 600 "$LOG"
@@ -386,7 +388,8 @@ find_files() {
     case "$file" in *.mjs) ;; *) continue ;; esac
     found=$(sed -nE -e "s/.*(from|import)[ (]*['\"](\.\.?\/[^'\"]+)['\"].*/\2/p" \
       -e "s/.*MODULE_DIR, '([^']+)'.*/\.\/\1/p" "$RELEASE/$file")
-    for next in $found; do
+    while IFS= read -r next; do
+      [ -n "$next" ] || continue
       path=$(cd "$RELEASE/$(dirname "$file")/$(dirname "$next")" && pwd -P)/${next##*/} || die "$file uses $next, which is missing."
       [[ $path == "$RELEASE"/* ]] || die "$file uses $next, which is outside the release."
       if [ -d "$path" ]; then
@@ -396,7 +399,7 @@ find_files() {
       else
         add "${path#"$RELEASE"/}"
       fi
-    done
+    done <<< "$found"
   done
   add "games/deploy/$JOB.plist.tmpl"
 }
@@ -441,6 +444,7 @@ READS_CONTROL='
   if (known) console.log("\nreads HAFA_GAMES_CONTROL")'
 
 step_code() {
+  ids_free
   records has
   root_path "${CODE%/*}"
   root_tree "$RELEASE" # Root installs only from a folder that root alone can change.

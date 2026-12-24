@@ -1638,6 +1638,41 @@ test('hide publishes immediately, stale changes return current state, and deleti
   assert.deepEqual(readRows(config), [])
 })
 
+test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
+  const f = await fixture(t)
+  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const tags = new Set()
+  for (const path of code) {
+    const first = await f.http(path)
+    const tag = first.headers.etag
+    assert.equal(first.headers['cache-control'], 'no-cache', path)
+    assert.match(tag, /^"[\w-]{43}"$/, path)
+    tags.add(tag)
+    const again = await f.http(path, { headers: { 'If-None-Match': tag } })
+    assert.equal(again.status, 304, path)
+    assert.equal(again.text, '', path)
+    for (const header of ['cache-control', 'etag', 'content-security-policy', 'x-content-type-options',
+      'referrer-policy', 'cross-origin-resource-policy']) assert.equal(again.headers[header], first.headers[header], header)
+    const old = await f.http(path, { headers: { 'If-None-Match': '"an-older-version"' } })
+    assert.equal(old.status, 200, path)
+    assert.equal(old.text, first.text, path)
+  }
+  assert.equal(tags.size, code.length)
+  const [tag] = tags
+  for (const [status, options] of [[421, { headers: { Host: 'wrong.invalid', 'If-None-Match': tag } }],
+    [405, { method: 'POST', headers: { 'If-None-Match': tag } }]]) {
+    const refused = await f.http('/control.js', options)
+    assert.equal(refused.status, status)
+    assert.equal(refused.headers['cache-control'], 'no-store')
+    assert.equal(refused.headers.etag, undefined)
+  }
+  for (const path of ['/', '/devices', '/api/session', '/api/devices', '/missing.js']) {
+    const reply = await f.http(path)
+    assert.equal(reply.headers['cache-control'], 'no-store', path)
+    assert.equal(reply.headers.etag, undefined, path)
+  }
+})
+
 test('member lists and image responses conceal every off-limits photo state', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
