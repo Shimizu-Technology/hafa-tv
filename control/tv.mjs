@@ -1,5 +1,6 @@
 import { createConnection } from 'node:net'
 import { isAbsolute } from 'node:path'
+import { isPhotoId } from '../published-manifest.mjs'
 import { ControlError } from './devices.mjs'
 import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-socket.mjs'
 
@@ -186,6 +187,19 @@ export function parseKeyResponse(value) {
   }
   if (!hasExactKeys(value, ['key']) || !TV_KEY_OUTCOMES.includes(value.key)) throw Error('invalid-key')
   return { key: value.key }
+}
+
+// Whether the TV can show a photo somebody asked for right now: Hafa TV on the screen, with a recent
+// reading. Otherwise the word for why not, the same words the TV service uses. Nothing is ever kept for later.
+export function tvShowRefusal(view) {
+  if (!view?.available || !view.state) throw new ControlError(503, 'tv-unavailable')
+  const { reading, live, busy, game } = view.state
+  if (reading.on === 'unreachable' || reading.on === 'needsPairing') return reading.on
+  if (reading.age === null || reading.age > STATE_MAX_AGE_MS) return 'unreachable'
+  if (reading.on === 'off' || reading.on === 'otherInput') return reading.on
+  if (busy) return 'busy'
+  if (reading.on !== 'hafaTV' || !live || game === 'on') return 'notLive'
+  return null
 }
 
 function adjustStateForAge(state, stateAge) {
@@ -382,6 +396,10 @@ export function createTvClient(config = {}, {
     prepareResume(data) {
       if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
       return {}
+    },
+    prepareShow(data) {
+      if (!hasExactKeys(data, ['photo']) || !isPhotoId(data.photo)) throw new ControlError(400, 'invalid-photo')
+      return { photo: data.photo }
     },
     async readState(options) {
       const latest = configured && !closed ? await shared.latest(options) : null

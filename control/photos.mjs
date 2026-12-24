@@ -4,7 +4,8 @@ import { basename, isAbsolute, join } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
   DEFAULT_SECONDS, DEFAULT_THEME, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
-  PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE
+  PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE,
+  SHOW_LIFE_MS, SHOW_MISSED_MS
 } from '../published-manifest.mjs'
 import { createAlbumTables } from './albums.mjs'
 import { ControlError } from './devices.mjs'
@@ -226,6 +227,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     // A hidden photo keeps its place in the games and rests. Deleting ends it, so if the photo comes
     // back, somebody chooses it for the games again.
     if (to !== 'hidden') photoGone(id)
+    // One somebody asked to see on the TV leaves the TV with the same change.
+    if (show?.id === id) show.ended = true
     event.run(actor, action, id, time)
     changed = true
   }
@@ -274,7 +277,73 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     return bytes && parseManifest(bytes)
   }
 
+  // The TV's own report of what it shows, while it is recent. It is advisory: anything odd is null.
+  function readNow(time = now()) {
+    if (!statusDir || !Number.isInteger(statusUid)) return null
+    try {
+      directory(statusDir, SHARED_DIR_MODE, statusUid, sharedGid)
+      const bytes = readPhotoFile(join(statusDir, NOW_FILENAME), { ...shared, uid: statusUid, limit: MAX_NOW_BYTES })
+      const status = bytes && parseNowStatus(bytes)
+      const age = status ? time - status.updatedAt : Infinity
+      return age >= 0 && age < 15_000 ? status : null
+    } catch {
+      return null
+    }
+  }
+
+  // "Show on the TV now". Only in memory, so a restart of this server never asks again. The request
+  // stays in the manifest for SHOW_LIFE_MS at most, by both clocks, and ends sooner when the photo
+  // leaves the TV, is turned, another one is asked for, or the TV hasn't shown it by SHOW_MISSED_MS.
+  let show = null // { id, file, request, at, started, on, wasOn, ended }
+  let showBefore = null
+  let endedBefore = false
+  let showUndone = false // A request that wasn't saved may have left a file in the TV's folder.
+  function observeShow(record, time) {
+    const status = record.ended ? null : readNow(time)
+    // Only a report about the manifest that asks for it counts. Until the TV has caught up, nothing changes.
+    if (status && status.setId === manifest?.setId && manifest.show?.request === record.request) {
+      record.on = status.photos.includes(record.file)
+      if (record.on) record.wasOn = true
+    }
+    if (record.ended) record.on = false
+  }
+  function liveShow(time = now()) {
+    if (!show || show.ended) return null
+    const age = time - show.at
+    const elapsed = ran() - show.started
+    if (!show.wasOn) observeShow(show, time)
+    if (age < 0 || age >= SHOW_LIFE_MS || elapsed >= SHOW_LIFE_MS || (!show.wasOn && elapsed >= SHOW_MISSED_MS)) {
+      show.ended = true
+      show.on = false
+    }
+    return show.ended ? null : show
+  }
+  const manifestShow = (time = now()) => {
+    const live = liveShow(time)
+    return live ? { photo: live.file, request: live.request, at: live.at } : null
+  }
+  const sameShow = (a, b) => a === b || (!!a && !!b && a.photo === b.photo && a.request === b.request && a.at === b.at)
+  function showView(record, time = now()) {
+    liveShow(time)
+    observeShow(record, time)
+    const state = record.on ? 'on' : record.wasOn ? 'over' : record.ended ? 'missed' : 'sent'
+    return { request: record.request, photo: record.id, state, age: Math.max(0, Math.round(ran() - record.started)) }
+  }
+  // The TV reads only files in its folder. A photo outside what plays gets its file there for the
+  // show, and the next clean-up after the show takes it away again.
+  function publishedFile(file) {
+    const name = fullName(file)
+    if (preparedJpeg(readPhotoFile(join(output, name), shared))) return true
+    const bytes = readPhotoFile(join(assets, name), privateFile)
+    if (!preparedJpeg(bytes)) return false
+    atomicPhotoFile(output, name, bytes, shared)
+    return true
+  }
+
   let manifest = publishedDir ? readManifest() : null
+  // The TV names the manifest it last read. For a heartbeat after a change that leaves the photos alone
+  // (a message, a request to show one) that's an earlier one, and what it says is on the screen still holds.
+  let setsBefore = []
   let revision = manifest?.revision ?? -1
   let publishedDate
   let purgeDate
@@ -285,12 +354,13 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   const written = []
   const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null, theme: DEFAULT_THEME }
   const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
-  const sameSet = (photos, settings) => !!manifest &&
+  const sameSet = (photos, settings, time = now()) => !!manifest &&
     manifest.photos.length === photos.length &&
     photos.every((id, index) => manifest.photos[index] === id) &&
     manifest.seconds === settings.seconds &&
     manifest.theme === settings.theme &&
-    sameMessage(manifest.message, settings.message)
+    sameMessage(manifest.message, settings.message) &&
+    sameShow(manifest.show, manifestShow(time))
 
   function isSettingsPublished(settings, time = now()) {
     if (!publishedDir || !manifest) return false
@@ -305,11 +375,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       photos,
       seconds: settings.seconds,
       theme: settings.theme,
-      ...(settings.message ? { message: settings.message } : {})
+      ...(settings.message ? { message: settings.message } : {}),
+      show: manifestShow()
     })
     atomicPhotoFile(publishedDir, MANIFEST_FILENAME, bytes, shared, () => {
       renamed = true
+      const before = manifest
       manifest = parseManifest(bytes)
+      setsBefore = before?.photosId === manifest.photosId ? [before.setId, ...setsBefore].slice(0, 8) : []
       checkpoint('manifest-renamed')
     })
   }
@@ -377,11 +450,14 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const settings = currentSettings(time)
       // A previous attempt may have renamed a JPEG or manifest before its directory sync failed.
       if (copied || recovering || starting) syncDirectory(output)
-      if (!sameSet(ready, settings)) publish(ready, settings)
+      if (!sameSet(ready, settings, time)) publish(ready, settings)
       else if (recovering || starting) syncDirectory(publishedDir)
       if (mutation) checkpoint(4)
       const names = new Set(files.map(fullName))
+      const asked = liveShow(time)
+      if (asked) names.add(fullName(asked.file))
       cleanup(output, name => names.has(name), /^(?:[0-9a-f]{32}\.jpg|\.[0-9a-f]{32}\.jpg\.[0-9a-f]{16}\.tmp)$/)
+      showUndone = false
       cleanup(publishedDir, () => false, /^\.manifest\.json\.[0-9a-f]{16}\.tmp$/)
     }
     cleanup(assets, name => isPhotoId(name.split('.')[0]) && keptFile(name.split('.')[0]),
@@ -423,15 +499,11 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     const inRotation = new Set(manifest?.photos)
     let onTV = []
-    if (statusDir && manifest && Number.isInteger(statusUid)) {
-      try {
-        directory(statusDir, SHARED_DIR_MODE, statusUid, sharedGid)
-        const bytes = readPhotoFile(join(statusDir, NOW_FILENAME), { ...shared, uid: statusUid, limit: MAX_NOW_BYTES })
-        const status = bytes && parseNowStatus(bytes)
-        const age = status ? now() - status.updatedAt : Infinity
-        if (status?.setId === manifest.setId && age >= 0 && age < 15_000 &&
-            status.photos.every(id => inRotation.has(id))) onTV = status.photos
-      } catch { /* The status is advisory. */ }
+    if (manifest) {
+      const status = readNow()
+      // The photo somebody asked for may be outside what plays.
+      const allowed = new Set(manifest.show ? [...inRotation, manifest.show.photo] : inRotation)
+      if (status && [manifest.setId, ...setsBefore].includes(status.setId) && status.photos.every(id => allowed.has(id))) onTV = status.photos
     }
     const editor = can(identity, 'photos')
     const visible = photos => photos.flatMap(photo => {
@@ -500,6 +572,17 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
 
   const anyPlayable = () => tvPhotos.all().some(({ id }) => available(id))
 
+  function refuseShow(id, identity) {
+    if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+    const row = isPhotoId(id) ? select.get(id) : null
+    if (!row || (identity && !canSee(identity, row.state))) throw missing()
+    if (row.state === 'deleted') return 'photoDeleted'
+    if (row.state === 'hidden') return 'photoHidden'
+    if (row.state !== 'shown') return 'photoWaiting'
+    if (!available(id)) return 'photoMissing'
+    return null
+  }
+
   function forEach(photos, done, from, act) {
     if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
     if (!Array.isArray(photos) || !photos.length || photos.length > MAX_PHOTOS ||
@@ -518,7 +601,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   return {
-    begin() { renamed = changed = false; written.length = 0 },
+    begin() { renamed = changed = false; written.length = 0; showBefore = show; endedBefore = !!show?.ended },
     markChanged() { changed = true },
     playable() {
       return tvPhotos.all().map(({ id }) => id).filter(available)
@@ -539,14 +622,16 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     get renamed() { return renamed },
     get changed() { return changed },
     isSettingsPublished,
-    needsMaintenance: () => copying || publishedDate !== date.format(now()) || manifest?.photos.some(file => !validFiles(file)) ||
-      leftOut.some(available),
+    needsMaintenance: () => copying || showUndone || publishedDate !== date.format(now()) || manifest?.photos.some(file => !validFiles(file)) ||
+      leftOut.some(available) || (!!manifest && !sameShow(manifest.show, manifestShow())),
     beforeCommit() {
       if (!changed) return
       checkpoint(1)
       if (manifest) {
         const remaining = manifest.photos.filter(mayPlay)
-        if (remaining.length !== manifest.photos.length) publish(remaining, currentSettings(now()))
+        if (remaining.length !== manifest.photos.length || !sameShow(manifest.show, manifestShow())) {
+          publish(remaining, currentSettings(now()))
+        }
       }
       checkpoint(2)
     },
@@ -557,6 +642,12 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       finish({ mutation: true })
     },
     rolledBack() {
+      if (show !== showBefore) {
+        if (show) show.ended = true
+        show = showBefore
+        showUndone = true
+      }
+      if (show) show.ended = endedBefore
       let removed = false
       for (const id of written.splice(0)) {
         if (keptFile(id)) continue
@@ -684,10 +775,35 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const time = now()
       update.run(state, actor, time, id)
       event.run(actor, 'turn', id, time)
+      // A request for the photo was for the way it looked. The new file shows next time it's asked for.
+      if (show?.id === id) show.ended = true
       changed = true
       return select.get(id)
     },
     keptTimeDue: () => notCounted() >= countEvery,
+    // Whether a photo may go on the TV right now, or why not. Runs inside the change's transaction.
+    showRefusal: refuseShow,
+    // Asks the TV for the photo, replacing any earlier request. The same photo asked for again while it
+    // is still on its way or on the TV is the same request.
+    showOnTv(id, identity) {
+      const why = refuseShow(id, identity)
+      if (why) return { refused: why }
+      const time = now()
+      if (!manifest?.photos.length || !readNow(time)) return { refused: 'notShowing' }
+      const current = liveShow(time)
+      if (current?.id === id && showView(current, time).state !== 'over') return { sent: showView(current, time) }
+      const file = fileOf(id)
+      if (!publishedFile(file)) return { refused: 'photoMissing' }
+      if (current) current.ended = true
+      show = { id, file, request: randomBytes(16).toString('hex'), at: time, started: ran(), on: false, wasOn: false, ended: false }
+      event.run(identity.id, 'tv-show', id, time)
+      changed = true
+      return { sent: showView(show, time) }
+    },
+    showing() {
+      if (!publishedDir) throw new ControlError(503, 'photos-unavailable')
+      return { show: show ? showView(show) : null }
+    },
     // If saving this fails, the hour doesn't count, so a photo is only ever kept longer.
     countKeptTime() {
       const passed = Math.floor(notCounted())
