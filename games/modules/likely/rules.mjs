@@ -32,7 +32,7 @@ export const SHOW_MS = 9_000
 export const EMPTY_SHOW_MS = 4_000
 export const WRAP_MS = 1_500
 export const FALLBACK_TITLE = 'Suspiciously Innocent'
-export const MAX_TITLE_LETTERS = 30
+export const MAX_TITLE_LETTERS = 28
 
 export const actions = Object.freeze({
   vote: Object.freeze({
@@ -53,13 +53,17 @@ function trimTitle(raw, fallback) {
 function normalizeQuestions(data) {
   const raw = Array.isArray(data?.questions)
     ? data.questions
-    : Array.isArray(data?.likely)
-      ? data.likely
-      : Array.isArray(data?.questions?.entries)
-        ? data.questions.entries
-        : Array.isArray(data?.likely?.entries)
-          ? data.likely.entries
-          : []
+    : Array.isArray(data?.questions?.lines)
+      ? data.questions.lines
+      : Array.isArray(data?.likely)
+        ? data.likely
+        : Array.isArray(data?.likely?.lines)
+          ? data.likely.lines
+          : Array.isArray(data?.questions?.entries)
+            ? data.questions.entries
+            : Array.isArray(data?.likely?.entries)
+              ? data.likely.entries
+              : []
   const list = []
   const seen = new Set()
   for (let i = 0; i < raw.length; i++) {
@@ -468,14 +472,18 @@ export function tv(state, { seats }) {
   if (state.phase === 'intro') {
     return {
       phase: 'intro',
+      pill: 'Get Ready',
       total: state.total,
       durationMs: INTRO_MS,
     }
   }
 
+  const pill = `Question ${state.roundNumber} of ${state.total}`
+
   if (state.phase === 'prompt') {
     return {
       phase: 'prompt',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -487,6 +495,7 @@ export function tv(state, { seats }) {
   if (state.phase === 'vote') {
     return {
       phase: 'vote',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -500,6 +509,7 @@ export function tv(state, { seats }) {
   if (state.phase === 'tally') {
     return {
       phase: 'tally',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -511,6 +521,7 @@ export function tv(state, { seats }) {
   if (state.phase === 'show') {
     return {
       phase: 'show',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -523,6 +534,7 @@ export function tv(state, { seats }) {
 
   return {
     phase: 'wrap',
+    pill: 'Final Titles',
     total: state.total,
     durationMs: WRAP_MS,
   }
@@ -532,6 +544,7 @@ export function phone(state, { seats, player }) {
   if (state.phase === 'intro') {
     return {
       phase: 'intro',
+      pill: 'Get Ready',
       total: state.total,
       durationMs: INTRO_MS,
     }
@@ -540,6 +553,7 @@ export function phone(state, { seats, player }) {
   if (state.phase === 'wrap' || state.phase === 'done') {
     return {
       phase: 'wrap',
+      pill: 'Final Titles',
       total: state.total,
       durationMs: WRAP_MS,
     }
@@ -549,9 +563,12 @@ export function phone(state, { seats, player }) {
     return null
   }
 
+  const pill = `Question ${state.roundNumber} of ${state.total}`
+
   if (state.phase === 'prompt') {
     return {
       phase: 'prompt',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -562,6 +579,7 @@ export function phone(state, { seats, player }) {
   if (state.phase === 'vote') {
     return {
       phase: 'vote',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -576,6 +594,7 @@ export function phone(state, { seats, player }) {
   if (state.phase === 'tally') {
     return {
       phase: 'tally',
+      pill,
       round: state.roundNumber,
       total: state.total,
       question: state.round.question.text,
@@ -585,6 +604,7 @@ export function phone(state, { seats, player }) {
 
   return {
     phase: 'show',
+    pill,
     round: state.roundNumber,
     total: state.total,
     question: state.round.question.text,

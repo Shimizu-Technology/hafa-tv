@@ -12,7 +12,8 @@ import * as rules from './rules.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MANIFEST = JSON.parse(readFileSync(join(HERE, 'game.json'), 'utf8'))
-const QUESTIONS = JSON.parse(readFileSync(join(HERE, 'data/questions.json'), 'utf8'))
+const QUESTIONS_FILE = JSON.parse(readFileSync(join(HERE, 'data/questions.json'), 'utf8'))
+const QUESTIONS = QUESTIONS_FILE.lines
 const QUESTION_BY_TEXT = new Map(QUESTIONS.map(q => [q.text, q]))
 
 function table({
@@ -119,16 +120,18 @@ test('module loader accepts games/modules/likely and keeps server data and tests
   assert.equal(mod.manifest.group, 'grown')
   assert.deepEqual(mod.manifest.players, { min: 3, max: 8 })
   assert.equal(mod.manifest.kind, 'turns')
-  assert.ok(Array.isArray(mod.data.questions))
+  assert.ok(Array.isArray(mod.data.questions.lines))
+  assert.equal(mod.data.questions.lines.length, 100)
   assert.equal(mod.files.phone.has('/games/likely/data/questions.json'), false)
   assert.equal(mod.files.tv.has('/games/likely/data/questions.json'), false)
   assert.equal(mod.files.phone.has('/games/likely/rules.test.mjs'), false)
   assert.equal(mod.files.tv.has('/games/likely/rules.test.mjs'), false)
 })
 
-test('question pack has clean, unique questions and enough kids entries for the longest setting', () => {
+test('question pack has 100 clean, unique questions and enough kids entries for the longest setting', () => {
   const ids = new Set()
   const texts = new Set()
+  const titles = new Set()
   let kidsCount = 0
   for (const q of QUESTIONS) {
     assert.ok(typeof q.id === 'string' && q.id.length > 0)
@@ -137,12 +140,14 @@ test('question pack has clean, unique questions and enough kids entries for the 
     assert.ok(typeof q.text === 'string' && [...q.text].length >= 10 && [...q.text].length <= 80, q.id)
     assert.equal(texts.has(q.text.toLowerCase()), false, `duplicate text ${q.text}`)
     texts.add(q.text.toLowerCase())
-    assert.ok(typeof q.title === 'string' && [...q.title].length >= 1 && [...q.title].length <= 30, q.id)
+    assert.ok(typeof q.title === 'string' && [...q.title].length >= 1 && [...q.title].length <= 24, q.id)
+    assert.equal(titles.has(q.title.toLowerCase()), false, `duplicate title ${q.title}`)
+    titles.add(q.title.toLowerCase())
     assert.equal(typeof q.kids, 'boolean', q.id)
     if (q.kids) kidsCount++
   }
-  assert.ok(QUESTIONS.length >= 24)
-  assert.ok(kidsCount >= 12, 'need at least 12 kids questions for q12')
+  assert.equal(QUESTIONS.length, 100)
+  assert.ok(kidsCount >= 30, 'need at least 30 kids questions')
 })
 
 test('full 8-question game: phases, self-voting, crowd points, unranked titles, and privacy', () => {
@@ -329,8 +334,9 @@ test('ties share the crown, award +1 to everyone in a tied biggest group, and as
   // p1 won Q2 solo, p2 won Q1 (tied), p3 won Q5 solo, p4 won Q3 (tied) -> all 4 get distinct titles!
   assert.equal(byId.p1.note, q2Title)
   assert.equal(byId.p3.note, q5Title)
-  assert.equal(new Set(res.standings.map(s => s.note)).size, 4, `expected 4 distinct titles, got ${JSON.stringify(res.standings.map(s => s.note))}`)
-  assert.ok([q1Title].includes(byId.p2.note) || byId.p2.note !== q2Title)
+  const titlesOnly = res.standings.map(s => s.note)
+  assert.equal(new Set(titlesOnly).size, 4, `expected 4 distinct titles, got ${JSON.stringify(titlesOnly)}`)
+  assert.ok([q1Title].includes(titlesOnly[1]) || titlesOnly[1] !== q2Title)
   // Scores:
   // Q1 (tie p1,p2): all 4 voted for p1 or p2 -> +1 each
   // Q2 (p1): p1,p2,p3 -> +1; p4 -> 0
@@ -631,7 +637,7 @@ test('8 players with longest 4-byte UTF-8 questions, titles, and names stay well
   const bigQuestions = Array.from({ length: 12 }, (_, i) => ({
     id: `big-${i}`,
     text: `${i + 1}${'🌊'.repeat(78)}`,
-    title: `${i + 1}${'👑'.repeat(28)}`,
+    title: `${i + 1}${'👑'.repeat(26)}`,
     kids: true,
   }))
   assert.equal([...longText].length, 80)
