@@ -12,7 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { makePerson, stepOf } from './bots.mjs'
 import { startRelay } from './relay.mjs'
-import { findInFile, findSecret, mayKnow, takeOutFiles, watchSecrets } from './secrets.mjs'
+import { thumbOnPad } from './play.mjs'
+import { findInFile, findPiece, findSecret, mayKnow, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
 import { TROUBLES } from './trouble.mjs'
 
@@ -75,6 +76,64 @@ test('a button that is refused and a game that is too long are found', async () 
   assert.match(play({ ...game, bot: { ...game.bot, length: [1, 5] } }), /only 0 of 100 games took 1 to 5 s/)
 })
 
+// The room talks around every game: a list of games with titles, somebody who is "playing".
+test('what the room says itself gives nothing away, and what the game says does', () => {
+  const view = panel => ({ viewer: 'tv', status: 'playing', title: 'Canoe Race', players: [{ id: 'p1' }], panel })
+  const says = (secret, panel) => findSecret(secret, readView(view(panel)))
+  assert.equal(says({ field: 'title' }, { question: 'Who?' }), null)
+  assert.match(says({ field: 'title' }, { title: 'Early Bird' }), /the field "title"/)
+  assert.equal(says({ text: 'canoe' }, {}), null)
+  assert.match(says({ text: 'canoe' }, { word: 'canoe' }), /whole/)
+  assert.match(says({ text: 'canoe race' }, {}), /whole/) // A whole phrase counts everywhere.
+  const control = { v: 2, room: { status: 'playing' }, games: [{ id: 'canoe', title: 'Canoe Race' }] }
+  assert.equal(findSecret({ field: 'title' }, readView(control)), null)
+  // The same as bytes, with the lines around them. A chunk's length is no word, and a broken message still counts.
+  const wire = (message, length) => `${length}\r\nevent: state\ndata: ${message}\n\n\r\n`
+  assert.equal(findSecret({ text: 'dad' }, readBytes(wire(JSON.stringify(view({})), 'dad'))), null)
+  assert.match(findSecret({ text: 'dad' }, readBytes(wire(JSON.stringify(view({ word: 'dad' })), 'dad'))), /whole/)
+  assert.match(findSecret({ text: 'dad' }, readBytes('data: {"word":"dad", cut off')), /whole/)
+})
+
+// Points in the same step as the next word are for the word before it.
+test('scores that change while the secret stays are found', async () => {
+  const early = await broken(({ act }) => ({
+    act(state, more) {
+      const next = act(state, more)
+      return next.refuse || next.window ? next : { ...next, points: { [more.player.id]: 1 } }
+    },
+  }))
+  assert.match(play(early, 10), /the scores changed before the reveal/)
+})
+
+test('a thumb lands on the pad, and slides as far as the page stretches it', () => {
+  const box = { x: 20, y: 500, width: 300, height: 100 }
+  const across = ([x]) => ((x - box.x) / box.width * 2 - 1) * 1.15 // As games/live/phone.js reads it.
+  for (const x of [-1, -0.4, 0, 0.7, 1, 3]) {
+    const [first, to] = thumbOnPad(box, { x }, true)
+    assert.ok(first[0] > box.x && first[0] < box.x + box.width && first[1] > box.y && first[1] < box.y + box.height)
+    assert.ok(Math.abs(across(to) - Math.max(-1, Math.min(1, x))) < 1e-9)
+  }
+  assert.deepEqual(thumbOnPad(box, { x: 1, y: -1 }, false), [[170, 550], [230, 490]])
+})
+
+// Who's Most Likely To gives nobody a point and says so with null, while the room counts 0 for everybody.
+test('a game without points shows null for someone with 0, and that is right', async () => {
+  const game = await loadGame('sample-secret')
+  const none = result => ({ ...result, points: undefined })
+  const { rules, manifest } = game.module
+  const calls = Object.fromEntries(['act', 'advance', 'seat'].map(name => [name, (...all) => none(rules[name](...all))]))
+  const likely = points => ({
+    ...game,
+    bot: { ...game.bot, points: state => (state.step === 'show' ? {} : null) },
+    module: { ...game.module, manifest: { ...manifest, points }, rules: { ...rules, ...calls } },
+  })
+  for (const players of [3, 8]) {
+    const { ended, problems } = simulate(likely(false), { players, games: 40 })
+    assert.deepEqual(problems, [])
+    assert.equal(ended, 40)
+  }
+})
+
 test('a second game of the evening, an early end and a game without points are played too', async () => {
   // Breaks when it's told what the game before used up.
   const again = await broken(({ start }) => ({
@@ -120,14 +179,21 @@ test("a game's own pace counts, and without one nothing changes", async () => {
 
 test('a secret is found whole, in pieces and packed up', () => {
   const secret = { text: 'coconut crab', knows: ['p2'] }
-  const found = sent => findSecret(secret, sent)
+  const found = sent => findSecret(secret, readBytes(sent))
   assert.equal(found('{"clue":"it walks sideways","n":3}'), null)
   assert.equal(found('{"clue":"crabby"}'), null)
   assert.match(found('{"w":"Coconut Crab"}'), /whole/)
-  assert.match(found('/art/crab.svg'), /piece "crab"/)
+  assert.match(found('{"art":"/art/crab.svg"}'), /piece "crab" as a picture's name/)
+  assert.equal(found('{"question":"What walks up a tree at night? A crab does."}'), null)
+  assert.equal(findPiece(secret, readBytes('{"question":"What walks up a tree at night? A crab does."}')), 'the piece "crab"')
+  assert.equal(found('{"first":"crab","then":"a coconut"}'), 'in pieces')
+  const longer = readBytes('{"before":"A robot learning to hula"}')
+  assert.equal(findSecret({ text: 'A robot' }, longer, ['A robot', 'A robot learning to hula']), null)
+  assert.match(findSecret({ text: 'A robot' }, longer, ['A robot']), /whole/)
+  assert.match(findSecret({ text: 'A robot learning to hula' }, longer, ['A robot', 'A robot learning to hula']), /whole/)
   assert.match(found(`{"w":"${Buffer.from('coconut crab').toString('base64')}"}`), /base64/)
   assert.match(found('{"a":"coc","b":"onu","c":"t cr","d":"ab"}'), /in parts/)
-  assert.match(findSecret({ field: 'by' }, '{"by":"p1"}'), /field "by"/)
+  assert.match(findSecret({ field: 'by' }, readBytes('{"by":"p1"}')), /field "by"/)
   assert.equal(mayKnow(secret, 'p2'), true)
   assert.equal(mayKnow(secret, 'tv'), false)
 
@@ -163,7 +229,7 @@ test("a game's own files are looked at once by themselves, not with the messages
   for (const how of [{}, { size: 7 }, { size: 20, cut: 90 }, { chunked: true }, { chunked: true, size: 7 }, { chunked: true, size: 20, cut: 90 }]) {
     const sent = [...answer(path, script, how), ...view]
     const out = takeOutFiles(sent, known)
-    assert.equal(findSecret({ text: 'coconut crab' }, leftOver(out, sent)), null)
+    assert.equal(findSecret({ text: 'coconut crab' }, readBytes(leftOver(out, sent))), null)
     assert.match(leftOver(out, sent), /wet/)
     assert.deepEqual([...out.files.keys()], [path])
   }
@@ -179,28 +245,28 @@ test("a game's own files are looked at once by themselves, not with the messages
 
   // A file that isn't what the game has, or not what the others got, is searched like any message.
   const changed = answer(path, `${script}; const word = 'tiger'`)
-  assert.match(findSecret({ text: 'tiger' }, leftOver(takeOutFiles(changed, known), changed)), /whole/)
+  assert.match(findSecret({ text: 'tiger' }, readBytes(leftOver(takeOutFiles(changed, known), changed))), /whole/)
   const twice = [...answer('/app.js', 'let a = 1'), ...answer('/app.js', "let a = 'tiger'")]
-  assert.match(findSecret({ text: 'tiger' }, leftOver(takeOutFiles(twice), twice)), /whole/)
+  assert.match(findSecret({ text: 'tiger' }, readBytes(leftOver(takeOutFiles(twice), twice))), /whole/)
 })
 
 test('a latecomer may wait four minutes for the next word, and no longer', async t => {
   const wait = async letInAfterMs => {
     t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 })
     const checks = []
-    const commands = []
+    let played = false
     const phone = {
       id: 'p6', name: 'Frog', showing: async () => 'panel', text: async () => "You're in next",
       page: { evaluate: async () => ({ stage: 5, waiting: false }) },
     }
     let over = false
     const run = TROUBLES.latecomer.run({
-      room: { getState: () => ({ stageNumber: 5 }) }, commands, isOn: () => !over, say() {},
+      room: { getState: () => ({ stageNumber: 5 }) }, didSince: () => played, isOn: () => !over, say() {},
       check: (name, pass, detail = '') => checks.push({ name, pass, detail }),
       join: async () => phone,
     }).then(() => { over = true })
     for (let ms = 0; !over; ms += 40) {
-      if (ms === letInAfterMs) commands.push({ who: 'p6', ok: true, at: Date.now(), type: 'act' })
+      if (ms === letInAfterMs) played = true
       await new Promise(setImmediate)
       t.mock.timers.tick(40)
     }

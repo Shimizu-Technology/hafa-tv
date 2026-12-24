@@ -10,6 +10,10 @@ You get `out/film.mp4` (the TV beside the phones), `out/pictures/` (each kind of
 
 No secret may be in anything a page was sent. The files every page gets (scripts, styles, drawings) are looked at once, by themselves: they fail when they have a whole phrase like "coconut crab", a coded secret or all the answers. A single ordinary word like "map" in a script proves nothing, so it's only listed, as `wordsInFiles` in `numbers.json`. Look at that list yourself.
 
+What the room says around a game (the list of games, who is playing) gives away neither a field nor a single word. One word of a longer secret isn't a failure either, because the question may have it too: those are listed as `piecesSent`.
+
+A game that needs family photos gets its own drawn sample pictures instead, from `sample-photos.test.mjs` or `data/sample.json` in its folder.
+
 It needs `ffmpeg` for the film, and Playwright, which stays outside the repo:
 
 ```
@@ -39,6 +43,8 @@ Two thousand games for every number of players, on a clock that jumps. It checks
 | `latecomer` | somebody comes in the middle. They may wait up to 240 s for their first turn |
 | `tv-stops-reading` | the TV stays signed in but takes nothing out of its stream until the next round. It never goes back or stays on something old |
 
+In a live game a round is one stage with nothing to tap, so there `reload` is once in a round and once with points, `second-tab` has a thumb on the old tab's pad, and "plays on" means a thumb that counted.
+
 Give a short game more rounds with `--set`, or it's over before they're back.
 
 ## Teaching the bots your game
@@ -55,6 +61,6 @@ Without help the bots tap anything they can. To make them play properly, put `bo
 | `pace` | Optional: how long people take at a step, `{ clue: [4, 13] }` in seconds. The name is the one from `look`, or else `view.step`. Slow people take longer and good ones less. Any other step keeps the usual time |
 | `length` | Optional: `[shortest, longest]` in seconds, the band 95 of 100 games must be in |
 
-A live game has `steer({ view, state, scene, frame, id, me })` instead of `choose` and `press`: where this player's thumb is now, as `{ x, y, down }` from -1 to 1, or null for no thumb. `scene` and `frame` are what the TV got last. `button` is the selector of the second button, and `slide: true` goes with a pad that slides. Copy `games/try/bots/dots.mjs`.
+A live game has `steer({ view, state, scene, frame, id, me })` instead of `choose` and `press`: where this player's thumb is now, as `{ x, y, down }` from -1 to 1, or null for no thumb. `scene` and `frame` are what the TV got last. `button` is the selector of the second button, and `slide: true` goes with a pad that slides. A game with a button between its rounds has `choose` and `press` as well. Copy `games/try/bots/dots.mjs`.
 
 People come in five types: normal, good, slow, wanders (puts the phone down now and then) and little (a little player). `--types good,slow,little` seats them in that order.

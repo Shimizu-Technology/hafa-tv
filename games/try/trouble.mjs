@@ -41,10 +41,11 @@ async function comesBack({ check, room }, screen, seconds) {
   return (Date.now() - since) / 1_000
 }
 
-// After coming back, the next thing this player is asked for must work.
-async function playsOn({ check, isOn, commands }, phone, since) {
+// After coming back, the next thing this player is asked for must work: a tap, or a thumb in a live round.
+async function playsOn({ check, isOn, didSince }, phone) {
+  const since = Date.now()
   phone.busy = false
-  const worked = await until(() => !isOn() || commands.some(({ who, at, ok }) => who === phone.id && ok && at >= since), 'a tap', 60_000).then(() => isOn(), () => false)
+  const worked = await until(() => !isOn() || didSince(phone, since), 'a tap', 60_000).then(() => isOn(), () => false)
   if (worked) check(`${phone.name} can play on`, true)
   else if (isOn()) check(`${phone.name} can play on`, false, 'nothing they pressed was taken for a minute')
 }
@@ -54,27 +55,27 @@ async function away(context, { ms, locked }) {
   const phone = someone(context)
   await until(() => context.turnOf(phone) || !isOn(), 'something to do')
   await rest(phone)
-  const [stage, score, id] = [stageNow(room), scoreOf(phone), phone.id]
+  const [before, score, id] = [context.progress(), scoreOf(phone), phone.id]
   const lock = on => phone.page.evaluate(value => window.__try.lock(value), on)
   say(`  ${phone.name} ${locked ? 'locks the phone' : 'loses the Wi-Fi'} for ${ms / 1_000} s`)
   if (locked) await lock(true)
   phone.relay.cut()
   const backAt = Date.now() + ms
   while (Date.now() < backAt && isOn()) await pause(100)
-  check('the others play on meanwhile', stageNow(room) > stage || !isOn(), `it was still at stage ${stage}`)
+  check('the others play on meanwhile', context.progress() > before || !isOn(), `it was still at stage ${stageNow(room)}`)
   if (!isOn()) check('the game is long enough to come back into', false, 'use more rounds: --set')
   phone.relay.mend()
   if (locked) await lock(false)
   const since = Date.now()
   say(`  and is back ${(await comesBack(context, phone, 12)).toFixed(1)} s after that`)
   check('it is the same seat with the same points', phone.seat()?.id === id && scoreOf(phone) >= score, `${id} had ${score} and has ${scoreOf(phone)}`)
-  await playsOn(context, phone, since)
+  await playsOn(context, phone)
 }
 
 async function reload(context) {
   const { room, check, say, isOn } = context
   const phone = someone(context)
-  for (const when of ['before an answer', 'right after an answer', 'with points']) {
+  for (const when of context.isLive ? ['in a round', 'with points'] : ['before an answer', 'right after an answer', 'with points']) {
     // The last one once there's something to lose. A short game may not get that far.
     if (when === 'with points' && !await until(() => scoreOf(phone) > 0 || !isOn(), 'points', 60_000).then(isOn, () => false)) return
     const turn = await until(() => !isOn() ? 'over' : context.turnOf(phone), 'something to do', 60_000)
@@ -84,17 +85,17 @@ async function reload(context) {
     if (when === 'right after an answer' && next) await next.press().catch(() => {})
     const [id, score] = [phone.id, scoreOf(phone)]
     say(`  ${phone.name} reloads ${when}`)
-    const since = Date.now()
     await phone.page.reload({ waitUntil: 'load' })
     await comesBack(context, phone, 8)
     check(`a reload ${when} keeps the seat and the points`, phone.seat()?.id === id && scoreOf(phone) >= score && room.getState().players.filter(seat => seat.tokenHash === phone.token).length === 1,
       `${id} had ${score} and has ${scoreOf(phone)}`)
-    await playsOn(context, phone, since)
+    await playsOn(context, phone)
   }
 }
 
 // Every line between the phone and the server is slow, so the tap is still on its way when the other tab opens.
 async function secondTab(context) {
+  if (context.isLive) return secondTabLive(context)
   const { room, check, say, isOn, commands, film } = context
   const phone = someone(context)
   for (const [when, waitMs] of [['just before', 0], ['while', 1_500]]) {
@@ -139,6 +140,35 @@ async function secondTab(context) {
     await until(() => stageNow(room) !== stage || !isOn(), 'the next stage', 60_000)
   }
 }
+
+// The same in a live round, with a thumb on the old tab's pad.
+async function secondTabLive(context) {
+  const { check, say, isOn, commands, film } = context
+  const phone = someone(context)
+  await until(() => context.turnOf(phone) || !isOn(), 'a round', 60_000)
+  await rest(phone)
+  const old = phone.page
+  const { connection } = JSON.parse(await old.evaluate(() => window.__try.connection))
+  const box = await old.locator('.live-pad').first().boundingBox()
+  await old.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await old.mouse.down()
+  say(`  another tab opens while ${phone.name} steers`)
+  phone.page = await phone.open(old.url().split('#')[0])
+  await film?.again(phone)
+  await comesBack(context, phone, 12)
+  const said = await until(async () => (await old.evaluate(() => document.querySelector('[data-screen]').getAttribute('data-screen'))) === 'replaced', 'it', 5_000).then(() => true, () => false)
+  check('the old tab says the game is in another tab', said)
+  const { stage } = context.turnOf(phone) ?? { stage: stageNow(context.room) }
+  const before = commands.length
+  const answers = await old.evaluate(async ([connection, round]) => {
+    const post = (path, more) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ connection, ...more }) })
+    return [(await post('/api/input', { round, n: 1e6, x: 100, y: 0, button: 1 })).status, (await post('/api/here')).status]
+  }, [connection, stage])
+  check('the old tab controls nothing', answers.every(answer => answer === 409) && !commands.slice(before).some(({ who, changed, type }) => who === phone.id && changed && type === 'act'), `the server answered ${answers}`)
+  await old.close()
+  await playsOn(context, phone)
+}
+
 async function leaver(context) {
   const { room, server, phones, check, say, isOn } = context
   await until(() => phones.some(phone => context.turnOf(phone)) || !isOn(), 'the game to get going')
@@ -148,11 +178,12 @@ async function leaver(context) {
   closes.gone = true
   await closes.page.close()
   const stage = stageNow(room)
-  const wentOn = await until(() => stageNow(room) > stage || !isOn(), 'it', 60_000).then(() => true, () => false)
-  check('the game goes on without somebody who closed the page', wentOn, `it was still at stage ${stage} a minute later`)
+  const roundMs = context.isLive ? 150_000 : 60_000 // A live round is one stage.
+  const wentOn = await until(() => stageNow(room) > stage || !isOn(), 'it', roundMs).then(() => true, () => false)
+  check('the game goes on without somebody who closed the page', wentOn, `it was still at stage ${stage} ${roundMs / 1_000} s later`)
   if (phones.length < 4 || !isOn()) return
   const goes = phones.at(-1)
-  await until(() => context.turnOf(goes) || !isOn(), 'something to do', 60_000)
+  await until(() => context.turnOf(goes) || !isOn(), 'something to do', roundMs)
   if (!isOn()) return
   await rest(goes)
   say(`  ${goes.name} is taken out from the Control page`)
@@ -160,20 +191,20 @@ async function leaver(context) {
   const told = await until(async () => await goes.showing() === 'removed', 'it', 5_000).then(() => true, () => false)
   check('somebody who was taken out is told so', result.ok && told, result.code ?? `the phone shows "${await goes.showing()}"`)
   const after = stageNow(room)
-  const again = await until(() => stageNow(room) > after || !isOn(), 'it', 60_000).then(() => true, () => false)
-  check('the game goes on without them', again, `it was still at stage ${after} a minute later`)
+  const again = await until(() => stageNow(room) > after || !isOn(), 'it', roundMs).then(() => true, () => false)
+  check('the game goes on without them', again, `it was still at stage ${after} ${roundMs / 1_000} s later`)
 }
 
 async function latecomer(context) {
-  const { room, check, say, isOn, commands } = context
-  await until(() => stageNow(room) >= 3 || !isOn(), 'the game to get going', 60_000)
+  const { room, check, say, isOn } = context
+  await until(() => stageNow(room) >= 3 || (context.isLive && context.turnOf(context.phones[0])) || !isOn(), 'the game to get going', 60_000)
   const phone = await context.join()
   say(`  ${phone.name} comes late, at stage ${stageNow(room)}`)
   const joined = Date.now()
   await comesBack(context, phone, 8)
   const words = (await phone.text()).trim()
   check('the latecomer is told what happens', words.length > 10, `the phone only says "${words}"`)
-  const played = await until(() => commands.some(({ who, ok, at, type }) => who === phone.id && ok && at > joined && !['connect', 'disconnect'].includes(type)) || !isOn(), 'it', LET_IN_MS)
+  const played = await until(() => context.didSince(phone, joined) || !isOn(), 'it', LET_IN_MS)
     .then(() => isOn(), () => false)
   check('the latecomer gets to play', played, isOn() ? `they did nothing for ${LET_IN_MS / 1_000} s` : 'the game was over before they did anything. Longer games: --set')
 }
@@ -188,7 +219,7 @@ async function tvStopsReading(context) {
   tv.relay.stopReading()
   const since = Date.now()
   // Until the same kind of stage comes again, and long enough that the TV has noticed.
-  await until(() => !isOn() || (Date.now() - since > 12_000 && stages.some(next => next.stage > stage && next.label === kind)), 'the next round', 90_000).catch(() => {})
+  await until(() => !isOn() || (Date.now() - since > 12_000 && stages.some(next => next.stage > stage && next.label === kind)), 'the next round', context.isLive ? 150_000 : 90_000).catch(() => {})
   check('the game goes on while the TV is stuck', stageNow(room) > stage, `it was still at stage ${stage}`)
   if (!isOn()) check('the game is long enough to come back into', false, 'use more rounds: --set')
   const cameBackAt = Date.now()
