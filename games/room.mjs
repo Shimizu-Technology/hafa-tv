@@ -158,13 +158,19 @@ function packSummaries(packs) {
   }))
 }
 
-function publicPlayers(players, hostId) {
-  return players.map(p => ({
+// A game may have no points. Then no score leaves the server, during it or in its results.
+export function shownScore(state, player) {
+  const game = state.games.get(state.game?.kind ?? state.lastResult?.game)
+  return game?.manifest?.points === false ? null : player.score
+}
+
+function publicPlayers(state) {
+  return state.players.map(p => ({
     id: p.id,
     avatar: p.avatar,
     name: p.name,
-    score: p.score,
-    isHost: p.id === hostId,
+    score: shownScore(state, p),
+    isHost: p.id === state.hostId,
     connected: p.connected,
     away: p.away,
   }))
@@ -1021,7 +1027,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     if (state.status === 'closed') {
       return { viewer: 'tv', status: 'closed', reason: state.closeReason }
     }
-    const players = publicPlayers(state.players, state.hostId)
+    const players = publicPlayers(state)
     const packs = packSummaries(state.packs)
     const base = {
       viewer: 'tv',
@@ -1093,7 +1099,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
       id: player.id,
       avatar: player.avatar,
       name: player.name,
-      score: player.score,
+      score: shownScore(state, player),
       isHost,
       connected: player.connected,
       away: player.away,
@@ -1111,7 +1117,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         ...(isHost ? { little: state.players.filter(p => p.little).map(p => p.id) } : {}),
         ...(isHost && state.status !== 'playing' ? { games: gameList(state) } : {}),
       },
-      ...(isHost ? { players: publicPlayers(state.players, state.hostId) } : {}),
+      ...(isHost ? { players: publicPlayers(state) } : {}),
     }
 
     if (state.status === 'lobby') {
@@ -1143,7 +1149,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         endReason: state.lastResult.endReason,
         endMessage: state.lastResult.endMessage,
         ownPlace: ownStanding ? ownStanding.place : null,
-        score: player.score,
+        score: shownScore(state, player),
         standings,
         ...resultsMoment(state),
         ...(isHost
@@ -1159,7 +1165,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     // playing
     return {
       ...base,
-      ...(playing(state).manifest ? { players: publicPlayers(state.players, state.hostId) } : {}),
+      ...(playing(state).manifest ? { players: publicPlayers(state) } : {}),
       ...playing(state).phone(state, player, now),
     }
   }
