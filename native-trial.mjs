@@ -209,13 +209,20 @@ export async function nativeTrial({
     if (!valid() || signal?.aborted) return null
     const source = op.status().session
     const pending = page.submit(packet, signal, release)
-    const choice = op.status().attempt
-    if (!source || choice?.kind !== 'tile') return pending
+    let choice = op.status().attempt
+    if (!source || choice?.kind !== 'tile') {
+      if (!games) return pending
+      // A choice that first took a game offer is made only once that game has not come.
+      const reply = await pending
+      choice = op.status().attempt
+      if (reply?.state !== 'simulated' || choice?.kind !== 'tile') return reply
+    }
     const disconnect = () => {
       op.disconnect(source)
       if (job?.id === choice.id && !op.status().attempt) retire()
     }
     signal?.addEventListener('abort', disconnect, { once: true })
+    if (signal?.aborted) disconnect()
     try {
       const reply = await pending
       const live = op.status().attempt

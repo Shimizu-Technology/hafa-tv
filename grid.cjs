@@ -163,6 +163,10 @@
   function released(key) {
     try { if (backdrop && typeof backdrop.release === 'function') backdrop.release(key) } catch (_) {}
   }
+  // What a choice or a game says must stay in sight, so the tiles don't fade until it is over.
+  function holdTiles(on) {
+    try { if (backdrop && typeof backdrop.hold === 'function') backdrop.hold(on) } catch (_) {}
+  }
   function applyHome(reply, sentMono, sentWall) {
     var nowMono = performance.now(), nowWall = Date.now()
     if (!isFinite(sentMono) || !isFinite(sentWall) || !isFinite(nowMono) || !isFinite(nowWall) ||
@@ -287,6 +291,7 @@
     gamesOpening = false
     gamesAskPending = false
     if (!ended) {
+      holdTiles(false)
       if (focused) focused.textContent = ''
       status.textContent = "Games didn't open. Try again in a few seconds."
     }
@@ -294,6 +299,7 @@
   function startGamesOpening(fromButton) {
     gamesOpening = true
     if (fromButton) gamesAskPending = true
+    holdTiles(true)
     if (focused) focused.textContent = ''
     status.textContent = 'Opening games…'
     clearTimeout(gamesOpeningTimer)
@@ -445,7 +451,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
-    try { if (backdrop && typeof backdrop.hold === 'function') backdrop.hold() } catch (_) {}
+    holdTiles(true)
     if (focused) focused.textContent = ''
     if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)

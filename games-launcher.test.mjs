@@ -603,6 +603,47 @@ test('a page that closes during the reading gives the offer up at once and is ne
   assert.deepEqual(view.navigation, [])
 })
 
+// OK on YouTube takes an open offer, and the daemon is reading the TV for it.
+async function tileTakesTheOffer(t) {
+  const f = await fixture(t)
+  const view = await f.activate()
+  f.sendGames('ready')
+  const before = view.replies.length
+  view.advance(2000)
+  await until(() => view.replies.length > before, 'ready beat')
+  f.sendGames('offer')
+  view.press('ArrowRight')
+  view.press('Enter')
+  await until(() => count(f, 'gameReading') === 1, 'gameReading')
+  return { f, view }
+}
+
+test('a tile that took an offer opens its own app when the game does not come', async t => {
+  for (const end of ['readingNo', 'ready', 'too late']) {
+    const { f, view } = await tileTakesTheOffer(t)
+    assert.equal(f.native.filter(n => n.op === 'current').length, 0)
+    if (end === 'too late') {
+      f.elapse(3000)
+      f.sendGames('readingOk')
+    } else {
+      f.sendGames(end)
+    }
+    await until(() => f.native.some(n => n.op === 'current'), `${end}: the tile's own check of the TV`)
+    assert.equal(count(f, 'gameNotTaken'), 1, end)
+    await until(() => view.status === 'Opening YouTube… Press Home to return.', `${end}: YouTube opens`)
+    assert.deepEqual(view.navigation, [])
+  }
+})
+
+test('a tile whose page closes while its offer is being decided opens nothing', async t => {
+  const { f, view } = await tileTakesTheOffer(t)
+  view.close()
+  await until(() => count(f, 'gameNotTaken') === 1, 'gameNotTaken')
+  for (let i = 0; i < 50; i++) await settle()
+  assert.equal(f.native.filter(n => n.op === 'current').length, 0)
+  assert.deepEqual(view.navigation, [])
+})
+
 test('the page refuses a move to any address but the one it was served with', async t => {
   const { f, view } = await askedForReading(t, {
     transform: (_, reply) => reply.state === 'gameHandoff'
@@ -743,6 +784,8 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
 
   await cdp('Page.enable')
   await cdp('Runtime.enable')
+  // Without it a headless page has no focus, and :focus styles never apply.
+  await cdp('Emulation.setFocusEmulationEnabled', { enabled: true })
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false })
 
   const measure = () => evalPage(`(() => {
@@ -762,6 +805,8 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
     const gamesFont = games ? parseFloat(getComputedStyle(games).fontSize) : null;
     let gamesFocused = null;
     if (games) {
+      // Measured at its final size, not at the start of the way there.
+      games.style.transition = 'none';
       games.focus();
       gamesFocused = rect(games);
       document.querySelectorAll('nav button')[0].focus();
@@ -815,6 +860,29 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
   assert.ok(withGames.games.top >= reserved.top - 1, `games top ${withGames.games.top} >= ${reserved.top}`)
   assert.ok(withGames.games.bottom <= reserved.bottom + 1, `games bottom ${withGames.games.bottom} <= ${reserved.bottom}`)
 
+  assert.ok(withGames.gamesFocused.width > withGames.games.width * 1.05, 'the focused button is measured grown')
+  // It fades and comes back with the tiles, and an ended page has none.
+  const { states, moving } = await evalPage(`(() => {
+    const games = document.getElementById('games'), main = document.querySelector('main');
+    const seen = () => Number(getComputedStyle(games).opacity);
+    games.setAttribute('data-unavailable', 'false');
+    const states = { awake: seen() };
+    main.className = 'resting'; states.resting = seen();
+    document.body.className = 'reconnecting'; states.reconnecting = seen();
+    main.className = document.body.className = '';
+    window.hafaBackdrop.theme('christmas');
+    const moving = { before: document.getAnimations().length };
+    document.body.className = 'ended';
+    moving.after = document.getAnimations().length;
+    states.ended = games.getClientRects().length;
+    return { states, moving };
+  })()`)
+  assert.equal(states.resting, 0)
+  assert.ok(states.reconnecting > 0 && states.reconnecting < states.awake)
+  assert.equal(states.ended, 0)
+  // The snow and the lights stop with the page, so they cost the game nothing while it loads.
+  assert.ok(moving.before > 10)
+  assert.equal(moving.after, 0)
   for (const box of [withGames.games, withGames.gamesFocused]) {
     assert.ok(box.left >= 0 && box.top >= 0 && box.right <= 1920 && box.bottom <= 1080)
     assert.equal(rectsOverlap(box, withGames.header), false)

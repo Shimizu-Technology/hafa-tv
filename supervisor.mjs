@@ -79,34 +79,18 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
       if (event === 'move' || (games && event === 'Games')) state.input(source.id)
       if (games && wasActive && (reply.state === 'active' || reply.state === 'simulated') && games.hasOffer()) {
         const token = games.claimOffer()
-        if (reply.state === 'simulated') current = null
+        const isChoice = reply.state === 'simulated'
+        if (isChoice) current = null
         const askedAt = now()
-        if (signal?.aborted || typeof release !== 'function') {
-          games.onNotTaken(token)
-          if (reply.state === 'simulated') {
-            state.pageLost(source.id)
-            return null
-          }
-          return { ...reply, games: games.state() }
-        }
-        const ok = await games.requestReading(token, signal)
-        const gotAt = now()
+        const stillHere = () => !signal?.aborted && state.status().session === source.id && (isChoice || current === source)
+        let gotAt = askedAt
         const withinWindow = () => {
           const t = now()
           return t >= askedAt && t >= gotAt && t - askedAt < 3000 && t - gotAt < 1000
         }
-        if (!ok || signal?.aborted || !withinWindow() || !games.stillOffered(token) ||
-            (reply.state === 'active' && (current !== source || state.status().session !== source.id))) {
-          games.onNotTaken(token)
-          if (reply.state === 'simulated') {
-            state.pageLost(source.id)
-            return null
-          }
-          return { ...reply, games: games.state() }
-        }
+        const mayMove = () => stillHere() && withinWindow() && games.stillOffered(token)
         const sendHandoff = () => {
-          if (signal?.aborted || !withinWindow() || !games.stillOffered(token)) return false
-          if (reply.state === 'active' && (current !== source || state.status().session !== source.id)) return false
+          if (!mayMove()) return false
           if (current === source) {
             source.proof.stop()
             current = null
@@ -115,15 +99,20 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
           games.markReleased(token)
           return true
         }
-        if (!release({ state: 'gameHandoff', destination: games.destination }, sendHandoff)) {
-          games.onNotTaken(token)
-          if (reply.state === 'simulated') {
-            state.pageLost(source.id)
-            return null
-          }
-          return { ...reply, games: games.state() }
+        let ok = false
+        if (stillHere() && typeof release === 'function') {
+          ok = await games.requestReading(token, signal)
+          gotAt = now()
         }
-        return null
+        if (ok && mayMove() && release({ state: 'gameHandoff', destination: games.destination }, sendHandoff)) return null
+        games.onNotTaken(token)
+        if (!isChoice) return { ...reply, games: games.state() }
+        // The choice can't be made again: its page has already signed it. So it goes on as if there had
+        // been no game, unless the page went away meanwhile.
+        if (!stillHere()) {
+          state.pageLost(source.id)
+          return null
+        }
       }
       if (games && wasActive && event === 'Games' && reply.state === 'active') {
         games.onAsked()

@@ -561,8 +561,9 @@
         wakingTimer = setTimeout(letGo, 100)
       },
       // A choice is under way. It ends with the page, so the tiles stay from here on.
-      hold: function () {
-        choosing = true
+      // Only a game that didn't open gives the page back, with `false`.
+      hold: function (on) {
+        choosing = on !== false
         awake()
       },
       end: stop
