@@ -63,11 +63,26 @@ public struct HostConfiguration: Equatable, Sendable {
     /// Only an already validated, TV-bound favorites host can opt in.
     package func unattended(photos: String? = nil, icons: String,
                             published: String? = nil, status: String? = nil,
-                            publishedUID: uid_t? = nil, sharedGID: gid_t? = nil) throws -> HostConfiguration {
+                            publishedUID: uid_t? = nil, sharedGID: gid_t? = nil,
+                            gamesHost: String? = nil) throws -> HostConfiguration {
         func validSharedPath(_ path: String) -> Bool {
             guard path.hasPrefix("/"), !path.hasSuffix("/"), !path.utf8.contains(0),
                   path.utf8.count <= 4096, !path.contains("//") else { return false }
             return !path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+        }
+        func validDNSName(_ host: String) -> Bool {
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...253).contains(host.utf8.count), labels.count >= 2,
+                  let first = host.utf8.first, (97...122).contains(first),
+                  labels.allSatisfy({ label in
+                      (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-" &&
+                          label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+                  }),
+                  let last = labels.last, last != "localhost",
+                  last.utf8.allSatisfy({ (97...122).contains($0) }) else {
+                return false
+            }
+            return true
         }
         guard script.lastPathComponent == HostEntry.favorites.rawValue,
               environment[Self.bindingKey] != nil,
@@ -90,6 +105,12 @@ public struct HostConfiguration: Equatable, Sendable {
                 throw ConfigurationError.invalidPath
             }
             env["PHOTOS"] = photos
+        }
+        if let gamesHost {
+            guard validDNSName(gamesHost), gamesHost != environment["NAME"] else {
+                throw ConfigurationError.invalidPath
+            }
+            env["GAMES_HOST"] = gamesHost
         }
         return HostConfiguration(node: node, script: script, environment: env)
     }

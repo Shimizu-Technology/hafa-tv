@@ -5,7 +5,8 @@ import { favorites, recoveryTiles, currentKey, baselineKey } from './destination
 import { recovery } from './recovery.mjs'
 
 export async function simulation({ origin, store, mappings, observedFirmware, now = () => performance.now(),
-  supervisedLaunch = false, unattended = false, onSimulatedSelection = null }) {
+  supervisedLaunch = false, unattended = false, onSimulatedSelection = null, games = null }) {
+  if (games !== null && !unattended) throw Error('Games require unattended mode')
   const registry = favorites(mappings, observedFirmware)
   const tiles = Object.freeze(registry.tiles.map(({ name, enabled, reason }) =>
     Object.freeze({ name, enabled, reason })))
@@ -42,7 +43,9 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
   }
 
   function dispatchOpening(id) {
-    const proof = choiceTrial(origin, now, enabled, unattended)
+    const proof = games
+      ? choiceTrial(origin, now, enabled, unattended, ['Games'])
+      : choiceTrial(origin, now, enabled, unattended)
     if (!state.dispatch(id)) return false
     current = { id, proof }
     return true
@@ -59,20 +62,76 @@ export async function simulation({ origin, store, mappings, observedFirmware, no
     begin() {
       tick()
       const start = current?.proof.begin()
-      return start ? { ...start, tiles } : null
+      if (!start) return null
+      return games ? { ...start, tiles, gamesDestination: games.destination } : { ...start, tiles }
     },
     comparison() {
       tick()
       return current?.proof.comparison() ?? null
     },
-    async submit(packet) {
+    async submit(packet, signal, release) {
       tick()
       const source = current
+      const wasActive = Boolean(source && state.status().session === source.id)
       const reply = source?.proof.submit(packet)
       if (!reply) return null
       const event = packet[0]
-      if (event === 'move') state.input(source.id)
-      if (reply.state !== 'simulated') return reply
+      if (event === 'move' || (games && event === 'Games')) state.input(source.id)
+      if (games && wasActive && (reply.state === 'active' || reply.state === 'simulated') && games.hasOffer()) {
+        const token = games.claimOffer()
+        if (reply.state === 'simulated') current = null
+        const askedAt = now()
+        if (signal?.aborted || typeof release !== 'function') {
+          games.onNotTaken(token)
+          if (reply.state === 'simulated') {
+            state.pageLost(source.id)
+            return null
+          }
+          return { ...reply, games: games.state() }
+        }
+        const ok = await games.requestReading(token, signal)
+        const gotAt = now()
+        const withinWindow = () => {
+          const t = now()
+          return t >= askedAt && t >= gotAt && t - askedAt < 3000 && t - gotAt < 1000
+        }
+        if (!ok || signal?.aborted || !withinWindow() || !games.stillOffered(token) ||
+            (reply.state === 'active' && (current !== source || state.status().session !== source.id))) {
+          games.onNotTaken(token)
+          if (reply.state === 'simulated') {
+            state.pageLost(source.id)
+            return null
+          }
+          return { ...reply, games: games.state() }
+        }
+        const sendHandoff = () => {
+          if (signal?.aborted || !withinWindow() || !games.stillOffered(token)) return false
+          if (reply.state === 'active' && (current !== source || state.status().session !== source.id)) return false
+          if (current === source) {
+            source.proof.stop()
+            current = null
+          }
+          state.pageLost(source.id)
+          games.markReleased(token)
+          return true
+        }
+        if (!release({ state: 'gameHandoff', destination: games.destination }, sendHandoff)) {
+          games.onNotTaken(token)
+          if (reply.state === 'simulated') {
+            state.pageLost(source.id)
+            return null
+          }
+          return { ...reply, games: games.state() }
+        }
+        return null
+      }
+      if (games && wasActive && event === 'Games' && reply.state === 'active') {
+        games.onAsked()
+        return { ...reply, games: games.state() }
+      }
+      if (reply.state !== 'simulated') {
+        return games && reply.state === 'active' ? { ...reply, games: games.state() } : reply
+      }
       // Retire before yielding. Duplicate OK and stale pages can never enqueue another choice.
       current = null
       if (unattended && event === 'Vizio Home') {

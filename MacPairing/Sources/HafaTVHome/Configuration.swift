@@ -30,6 +30,14 @@ private extension KeyedDecodingContainer {
     }
 }
 
+/// The four game settings. Anything but none or four texts turns games off and
+/// never stops the service.
+enum GamesSetting: Equatable, Sendable, PrivateValue {
+    case absent
+    case all(host: String, directory: String, owner: String, group: String)
+    case invalid
+}
+
 struct Settings: Decodable, PrivateValue {
     let hostname, certificate, key, jellyfinServer, reviewFile, stateDir: String
     /// Where the service listens: a fixed address, or an interface by name whose address may change.
@@ -46,10 +54,12 @@ struct Settings: Decodable, PrivateValue {
     let phoneActions: WordsSetting
     /// The keys of the TV's remote that the control page offers, only ones this TV answers to.
     let remoteKeys: WordsSetting
+    let games: GamesSetting
 
     private enum CodingKeys: String, CodingKey {
         case hostname, localAddress, localInterface, certificate, key, jellyfinServer, reviewFile, stateDir
         case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions, remoteKeys
+        case gamesHost, gamesDir, gamesOwner, gamesGroup
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +80,15 @@ struct Settings: Decodable, PrivateValue {
         statusDir = try c.decodeIfPresent(String.self, forKey: .statusDir)
         phoneActions = c.words(.phoneActions)
         remoteKeys = c.words(.remoteKeys)
+        let gameKeys: [CodingKeys] = [.gamesHost, .gamesDir, .gamesOwner, .gamesGroup]
+        let gameTexts = gameKeys.compactMap { try? c.decode(String.self, forKey: $0) }
+        if gameKeys.allSatisfy({ !c.contains($0) || (try? c.decodeNil(forKey: $0)) == true }) {
+            games = .absent
+        } else if gameTexts.count == gameKeys.count {
+            games = .all(host: gameTexts[0], directory: gameTexts[1], owner: gameTexts[2], group: gameTexts[3])
+        } else {
+            games = .invalid
+        }
     }
 
     static func load(file: URL) throws -> Settings {
@@ -77,6 +96,13 @@ struct Settings: Decodable, PrivateValue {
         guard let values = try directory.load(file.lastPathComponent, as: Settings.self) else { throw HomeError.config }
         return values
     }
+}
+
+struct GamesConfiguration: Equatable, Sendable, PrivateValue {
+    let host: String
+    let link: GameLinkConfiguration
+
+    var destinationURL: String { "https://\(host):8757/" }
 }
 
 struct Configuration: Sendable, PrivateValue {
@@ -98,6 +124,8 @@ struct Configuration: Sendable, PrivateValue {
     let phoneActionsIgnored: Bool
     let remoteKeys: [RemoteKey]
     let remoteKeysIgnored: Bool
+    let games: GamesConfiguration?
+    let gamesIgnored: Bool
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -180,6 +208,19 @@ struct Configuration: Sendable, PrivateValue {
         let keys = values.remoteKeys.parsed(RemoteKey.self)
         remoteKeys = keys ?? []
         remoteKeysIgnored = keys == nil
+        if case .all(let host, let directory, let owner, let group) = values.games,
+           host != values.hostname, (try? FixedLauncher(host: host)) != nil,
+           Self.validSharedPath(directory),
+           Self.validAccountName(owner), let uid = resolveUser(owner),
+           Self.validAccountName(group), let gid = resolveGroup(group) {
+            games = GamesConfiguration(
+                host: host,
+                link: GameLinkConfiguration(directory: directory, group: gid, peerUID: uid)
+            )
+        } else {
+            games = nil
+        }
+        gamesIgnored = games == nil && values.games != .absent
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),
@@ -260,7 +301,8 @@ struct Configuration: Sendable, PrivateValue {
         return try bound.unattended(photos: settings.publishedDir == nil ? settings.photosDir : nil,
                                     icons: settings.iconFolder,
                                     published: settings.publishedDir, status: settings.statusDir,
-                                    publishedUID: publishedUID, sharedGID: sharedGID)
+                                    publishedUID: publishedUID, sharedGID: sharedGID,
+                                    gamesHost: games?.host)
     }
 
     /// Best-effort cleanup of status/now.json if the Node child exits without clearing it.
@@ -421,12 +463,13 @@ extension Configuration {
             let reader = try PanelReader(candidate: candidate, registry: registry, store: store)
             let tileReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             let phoneReader = daemon ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
+            let gameReader = (daemon && games != nil) ? try PanelReader(candidate: candidate, registry: registry, store: store) : nil
             if try state.load("Location.json", as: Location.self) != location {
                 try state.save(location, to: "Location.json")
             }
             return Connection(location: location, context: FavoriteAppsContext(registry: registry, status: context.status),
                               home: home, coordinator: coordinator, reader: reader,
-                              tileReader: tileReader, phoneReader: phoneReader, local: local)
+                              tileReader: tileReader, phoneReader: phoneReader, gameReader: gameReader, local: local)
         } catch {
             if await coordinator.rejectionMarkerWriteFailed {
                 log("Could not save the pairing rejection. Check private storage before restarting.")
@@ -445,6 +488,7 @@ struct Connection: Sendable {
     let reader: PanelReader
     let tileReader: PanelReader?
     let phoneReader: PanelReader?
+    let gameReader: PanelReader?
     /// This Mac's address in this session, or `nil` in tests without one.
     let local: String?
     var target: Target { context.registry.target }
@@ -457,6 +501,7 @@ struct Connection: Sendable {
         reader: PanelReader,
         tileReader: PanelReader? = nil,
         phoneReader: PanelReader? = nil,
+        gameReader: PanelReader? = nil,
         local: String? = nil
     ) {
         self.location = location
@@ -466,6 +511,7 @@ struct Connection: Sendable {
         self.reader = reader
         self.tileReader = tileReader
         self.phoneReader = phoneReader
+        self.gameReader = gameReader
         self.local = local
     }
 
@@ -473,6 +519,7 @@ struct Connection: Sendable {
         await reader.close()
         if let tileReader { await tileReader.close() }
         if let phoneReader { await phoneReader.close() }
+        if let gameReader { await gameReader.close() }
         await coordinator.stop()
     }
 

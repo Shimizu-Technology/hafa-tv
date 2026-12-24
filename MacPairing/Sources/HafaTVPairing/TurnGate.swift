@@ -307,6 +307,8 @@ package actor TurnGate {
     private var saveRetryToken: UInt64 = 0
     private var saveRetryTimer: (any TurnTimerHandle)?
     private var onTurnTaken: (@Sendable (UInt64, ContinuousClock.Instant) -> Void)?
+    private var onTurnSent: (@Sendable (TurnHandle) -> Void)?
+    private var onTurnClosed: (@Sendable (TurnRecord) -> Void)?
 
     package static let defaultScheduler: TurnTimerScheduler = { delay, action in
         TaskTimerHandle(delay: delay, action: action)
@@ -503,6 +505,16 @@ package actor TurnGate {
         onTurnTaken = observer
     }
 
+    /// Registers an observer invoked synchronously whenever any turn enters `sent`.
+    package func setOnTurnSent(_ observer: (@Sendable (TurnHandle) -> Void)?) {
+        onTurnSent = observer
+    }
+
+    /// Registers an observer invoked synchronously whenever any turn closes.
+    package func setOnTurnClosed(_ observer: (@Sendable (TurnRecord) -> Void)?) {
+        onTurnClosed = observer
+    }
+
     /// Marks that a pause was ended under this turn before the last look.
     @discardableResult
     package func markPauseEnded(for handle: TurnHandle) -> Bool {
@@ -633,6 +645,7 @@ package actor TurnGate {
         current.sentAt = currentTime
         current.isExternalSend = true
         active = current
+        onTurnSent?(current.handle)
         armTurnTimer(delay: confirmationWindow) { [weak self] token in
             await self?.handleConfirmationTimeout(token: token)
         }
@@ -822,6 +835,7 @@ package actor TurnGate {
                     current.sentAt = pass.claimTimestamp ?? now()
                     current.step = .sent(answered: false)
                     active = current
+                    onTurnSent?(current.handle)
                 } else {
                     closeActive(outcome: .notSent, reason: .cancelled, persist: false)
                 }
@@ -854,6 +868,7 @@ package actor TurnGate {
         if currentTime >= answerDeadline {
             current.step = .sent(answered: true)
             active = current
+            onTurnSent?(current.handle)
             let confirmDeadline = answerDeadline + TurnLimits.confirmationWindow
             let remaining = currentTime.duration(to: confirmDeadline)
             if remaining <= .zero {
@@ -866,6 +881,7 @@ package actor TurnGate {
         } else {
             current.step = .sent(answered: false)
             active = current
+            onTurnSent?(current.handle)
             let remaining = currentTime.duration(to: answerDeadline)
             armTurnTimer(delay: remaining) { [weak self] token in
                 await self?.handleTVAnswerTimeout(token: token)
@@ -975,6 +991,7 @@ package actor TurnGate {
         if persist {
             _ = enqueueCurrentFile(turnNumber: current.handle.turnNumber, turnID: current.handle.id)
         }
+        onTurnClosed?(record)
     }
 
     // MARK: - Timers

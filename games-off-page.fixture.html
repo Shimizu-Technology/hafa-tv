@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hafa TV</title>
+<style>
+*{box-sizing:border-box}
+html,body,main{height:100%}
+body{margin:0;overflow:hidden;background:#08131c radial-gradient(120% 90% at 85% -10%,#173a52,#0b1d2a 45%,#070f16);
+color:#fff;font:1.25vw/1.5 "Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+#backdrop,#backdrop img,#backdrop .portrait,#backdrop canvas{position:absolute;top:0;left:0;width:100%;height:100%}
+#backdrop{overflow:hidden}
+#backdrop>img,#backdrop>.portrait{opacity:0;transition:opacity 0s ease}
+#backdrop>.on{opacity:1}
+#backdrop img{object-fit:cover}
+#backdrop .portrait{background:#000}
+#backdrop .portrait img{object-fit:contain}
+#backdrop canvas{opacity:.6;transform:scale(1.14)}
+.ended #backdrop{display:none}
+.reconnecting nav{opacity:.45}
+.reconnecting button:focus{transform:none;box-shadow:none}
+.ended #theme{display:none}
+/* Seasonal decoration, over the photos and under everything else. Only transform and opacity move, so an older TV can keep up. */
+#theme{position:absolute;top:0;left:0;width:100%;height:100%;overflow:hidden;pointer-events:none}
+#theme svg{display:block;position:absolute;top:0;left:0;width:100%;overflow:visible}
+#theme .lights{height:5vw}
+#theme .glow{animation:glow 5s ease-in-out infinite}
+#theme .late{animation-delay:-2.5s}
+#theme .flake{position:absolute;top:-4vw;animation:fall 20s linear infinite;will-change:transform}
+#theme .flake:nth-child(3n){animation-name:drift}
+#theme .dot{background:radial-gradient(circle closest-side,#fff 45%,rgba(255,255,255,0))}
+@keyframes glow{0%,100%{opacity:1}50%{opacity:.35}}
+@keyframes fall{0%{transform:translate3d(0,0,0)}25%{transform:translate3d(1.6vw,29vh,0) rotate(45deg)}50%{transform:translate3d(0,58vh,0) rotate(90deg)}75%{transform:translate3d(-1.6vw,87vh,0) rotate(135deg)}100%{transform:translate3d(0,116vh,0) rotate(180deg)}}
+@keyframes drift{0%{transform:translate3d(0,0,0)}33%{transform:translate3d(-2.4vw,38vh,0) rotate(-40deg)}66%{transform:translate3d(-.6vw,77vh,0) rotate(-80deg)}100%{transform:translate3d(-3vw,116vh,0) rotate(-120deg)}}
+/* Nobody has used the remote for a while: only the photo, a message and a small clock. No transition on the way back. */
+.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption{opacity:0;transition:opacity 1.5s ease}
+/* The tight shadow is drawn once and carries the text on a bright photo. The shade stays faint and below the faces. */
+#rest{position:absolute;left:0;bottom:0;height:12vh;padding:2vh 6vw 0 3vw;opacity:0;font-size:1.2vw;line-height:1.3;
+text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
+background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
+#rest-clock{font-size:2.1vw;line-height:1.1}
+.resting #rest{opacity:1;transition:opacity 1.5s ease}
+/* Whatever went wrong before, an ended page says what to press. */
+.ended .resting:before,.ended .resting header,.ended .resting .clock,.ended .resting nav,.ended .resting .caption{opacity:1;transition:none}
+.ended .resting #rest,.reconnecting .resting #rest{opacity:0;transition:none}
+.reconnecting .resting:before,.reconnecting .resting header,.reconnecting .resting .clock,.reconnecting .resting .caption{opacity:1;transition:none}
+.reconnecting .resting nav{opacity:.45;transition:none}
+#message:empty,.ended #message{display:none}
+main{position:relative}
+main:before{content:"";position:absolute;left:0;right:0;bottom:0;height:40.74vh;background:linear-gradient(180deg,rgba(4,9,13,0),rgba(4,9,13,.72))}
+header{position:absolute;top:5.18vh;right:5vw;text-align:right;text-shadow:0 .1vw .6vw rgba(0,0,0,.65)}
+#message{position:absolute;top:5.18vh;left:5vw;max-width:60vw;padding:.85vw 1.25vw;border-radius:1.05vw;background:rgba(4,9,13,.72);font-size:1.9vw;line-height:1.35;overflow-wrap:break-word;text-shadow:0 .1vw .5vw rgba(0,0,0,.5)}
+.brand{display:flex;justify-content:flex-end;align-items:center;font-size:1.146vw;font-weight:bold;letter-spacing:.02em;color:#9ff3dc;opacity:.85}
+.brand svg{width:2.083vw;margin-right:.625vw}
+#check{display:block;margin-top:.4vh;font-size:.99vw;color:rgba(255,255,255,.85)}
+.clock{position:absolute;left:5vw;bottom:25.56vh;text-shadow:0 .1vw .625vw rgba(0,0,0,.5)}
+time{display:block;font-size:6.667vw;font-weight:200;letter-spacing:-.05em;line-height:.9;text-shadow:0 .2vw 1.56vw rgba(0,0,0,.35)}
+.date{margin-top:1.3vh;font-size:1.354vw;color:#e3eaef}
+nav{position:absolute;left:5vw;bottom:8.15vh;display:flex}
+button{display:block;position:relative;padding:0;border:0;outline:0;width:6.667vw;height:6.667vw;border-radius:1.458vw;
+font-size:0;background:transparent;color:#fff;transition:transform .12s ease-out}
+button+button{margin-left:1.25vw}
+.art{display:flex;align-items:center;justify-content:center;position:absolute;top:0;left:0;width:100%;height:100%;
+overflow:hidden;border-radius:inherit;background:#111;box-shadow:0 .52vw 1.35vw rgba(0,0,0,.4),inset 0 0 0 .078vw rgba(255,255,255,.12);
+font:800 3.125vw/1 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:-.02em}
+.art svg{width:50%}
+.art img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover}
+button:focus{transform:scale(1.16);z-index:1;box-shadow:0 0 0 .26vw #fff,0 1.04vw 2.29vw rgba(0,0,0,.55)}
+button:focus .art{box-shadow:none}
+button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
+.jellyfin .art{background:linear-gradient(135deg,#7b3fb0,#1489c9)}
+.youtube .art{background:white}
+.youtube svg{width:59.375%}
+.disney .art{background:linear-gradient(160deg,#0a2a5c,#0d5fa0)}
+.disney .art:before{content:"D+";font-size:2.188vw}
+.netflix .art{background:#0d0d0d}
+.netflix .art:before{content:"N";font-size:3.333vw;color:#e50914}
+.hulu .art{background:#0b1f17}
+.hulu .art:before{content:"hulu";font-size:2.083vw;color:#1ce783}
+.spotify .art{background:#1db954}
+.peacock .art{background:#0c0c0e}
+.peacock .art:before{content:"P"}
+.caption{position:absolute;z-index:2;left:5vw;right:5vw;top:93.33vh;height:6.67vh;line-height:1.35;text-shadow:0 .1vw .52vw rgba(0,0,0,.65)}
+#focused:not(:empty){margin-right:.73vw}
+#status{display:inline;margin:0;color:#d3dde3}
+@media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest{transition:none}}
+@media(max-aspect-ratio:4/3){
+  .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
+  #message{top:18vh;max-width:90vw;padding:1.2vw 1.8vw;border-radius:1.8vw;font-size:2.6vw}
+  time{font-size:13vw}.date{font-size:3.2vw}.clock{bottom:calc(13vh + 12vw)}
+  nav{bottom:10vh}button{width:11.4vw;height:11.4vw;border-radius:2.5vw}button+button{margin-left:1.7vw}
+  button:focus{box-shadow:0 0 0 .5vw #fff,0 1vw 3vw #0008}
+  .art{font-size:5.5vw}.disney .art:before,.hulu .art:before{font-size:3.7vw}.netflix .art:before{font-size:5.7vw}
+  #rest{padding-top:1.4vh;font-size:1.7vw}#rest-clock{font-size:2.9vw}
+  .caption{top:92vh;font-size:3vw;height:8vh}#focused:not(:empty){margin-right:2vw}
+}
+</style>
+</head>
+<body>
+<div id="backdrop" aria-hidden="true"></div>
+<div id="theme" aria-hidden="true"></div>
+<main id="proof-trial" data-jellyfin-local="10.0.0.10" data-combined-trial="true">
+<header><span class="brand"><svg viewBox="0 0 48 40" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M3 23Q13 15 24 23T45 23M3 33Q13 25 24 33T45 33M12 13a12 12 0 0 1 24 0"/></svg>Hafa TV</span><span id="check">Checking browser support…</span></header>
+<div id="message"></div>
+<div class="clock"><time id="clock"></time><div class="date"><span id="date"></span> · <span id="greeting">Håfa adai</span></div></div>
+<div id="rest" aria-hidden="true"><div id="rest-clock"></div><div id="rest-date"></div></div>
+<nav aria-label="Favorites">
+<button class="jellyfin">Jellyfin<span class="art" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 3 19h18z" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 10 8.5 16.5h7z" fill="#fff"/></svg></span></button>
+<button class="youtube">YouTube<span class="art" aria-hidden="true"><svg viewBox="0 0 28 20"><rect width="28" height="20" rx="5" fill="#e5122b"/><path d="M11 5.5v9l7.5-4.5z" fill="#fff"/></svg></span></button>
+<button class="disney">Disney+<span class="art" aria-hidden="true"></span></button>
+<button class="netflix">Netflix<span class="art" aria-hidden="true"></span></button>
+<button class="hulu">Hulu<span class="art" aria-hidden="true"></span></button>
+<button class="spotify">Spotify<span class="art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#0b1d14" stroke-width="2.2" stroke-linecap="round"><path d="M5 9c4.5-1.6 9.5-1.2 14 1M6 12.6c3.8-1.2 8-.9 11.6.9M7 16c3-.9 6.2-.6 9 .7"/></svg></span></button>
+<button class="peacock">Peacock<span class="art" aria-hidden="true"></span></button>
+</nav>
+<div class="caption"><strong id="focused"></strong><p id="status" role="status">Checking the TV connection…</p></div>
+</main>
+<script src="home.cjs" defer></script>
+<script src="proof.cjs" defer></script></body>
+</html>

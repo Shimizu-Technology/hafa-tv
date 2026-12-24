@@ -69,10 +69,11 @@ struct PageRecovery {
             quietSince = nil
             leftOnHome = false
             return false
-        case .launcher:
+        case .launcher, .game:
             break
         }
-        guard look.ours, !look.childBusy, !look.turnOpen, !look.paused else {
+        // Games have an address of their own, so there the question of whose page it is doesn't come up.
+        guard look.ours || look.screen == .game, !look.childBusy, !look.turnOpen, !look.paused else {
             quietSince = nil
             return false
         }

@@ -387,6 +387,33 @@ host makes a best-effort atomic write of the last two served photo IDs and
 current set ID to `status/now.json`, refreshes it on each valid heartbeat, and
 clears it when the set or session ends without blocking requests or shutdown.
 
+### Optional games
+
+Four more keys connect the TV service to the separate game server. Leave them
+out and the home screen has no Games button. Set all four or none:
+
+```json
+  "gamesHost": "<games server DNS name>",
+  "gamesDir": "/path/to/shared/games",
+  "gamesOwner": "<games account>",
+  "gamesGroup": "<games shared group>"
+```
+
+- `gamesHost` is the name in the game page's address, `https://<gamesHost>:8757/`.
+  It's a lowercase DNS name and can't be the same as `hostname`.
+- `gamesDir` is the folder where the TV service opens its socket, `games.sock`.
+  The service account must own it, with group `gamesGroup`, mode 0750 and no
+  extended ACL. Use a real path without links.
+- `gamesOwner` is the only account that may connect to that socket.
+- `gamesGroup` is the group that lets that account reach the folder.
+
+If a setting is missing or wrong, games stay off and everything else works. The
+log says `gamesIgnored` once and `status` ends with `games=ignored`. If the
+socket can't be opened, the log says `gameLinkFailed` once and the service tries
+again every 30 seconds. Until the game server connects, the Games button is dimmed.
+
+To let phones start a game too, add `"game"` to the `phoneActions` list.
+
 ### Optional private app icons
 
 The built-in glyphs appear immediately. To replace them on the unattended
