@@ -24,7 +24,7 @@ const CATALOG = [
 const refuse = error => ({ status: 409, body: { error } })
 
 export const player = (n, over = {}) => ({
-  id: 'p' + n, avatar: 'avatar-' + String(n).padStart(2, '0'), name: 'Guest ' + n, score: 0,
+  id: 'p' + n, avatar: 'avatar-' + String(n).padStart(2, '0'), name: 'Guest ' + n, score: 0, place: null,
   isHost: n === 1, connected: true, away: false, ...over
 })
 
@@ -161,7 +161,7 @@ export function largestState() {
   })
   state.room = {
     id: 'r'.repeat(32), status: 'playing', game: state.chosen, stage: 999_999, needed: 8, canSkip: true, turnPlayerId: 'p8',
-    players: Array.from({ length: 8 }, (_, n) => player(n + 1, { name: four.repeat(12), score: 999_999 }))
+    players: Array.from({ length: 8 }, (_, n) => player(n + 1, { name: four.repeat(12), score: 999_999, place: n + 1 }))
   }
   return state
 }

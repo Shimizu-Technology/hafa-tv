@@ -308,6 +308,9 @@ test('a game state must have exactly the agreed keys, and nothing secret can rid
     'no room id': state => { delete state.room.id },
     'an odd room id': state => { state.room.id = '../x' },
     'a player token': state => { state.room.players[0].token = 'abc' },
+    'place zero': state => { state.room.players[0].place = 0 },
+    'half a place': state => { state.room.players[0].place = 1.5 },
+    'a place in words': state => { state.room.players[0].place = 'first' },
     'an unknown avatar': state => { state.room.players[0].avatar = 'avatar-13' },
     'the same player twice': state => { state.room.players[1].id = 'p1' },
     'nine players': state => { state.room.players = Array.from({ length: 9 }, (_, n) => player(n + 1, { avatar: 'avatar-01' })) },
@@ -331,6 +334,27 @@ test('a game state must have exactly the agreed keys, and nothing secret can rid
   // A version this page doesn't speak may hold anything at all.
   assert.throws(() => parseGameState({ v: 3, everything: 'new' }), { message: 'games-outdated' })
   for (const v of ['2', null, 2.5]) assert.throws(() => parseGameState({ ...good, v }), /invalid-game-state/)
+})
+
+test('results come in the order of their places, also when points say otherwise, and a server without places still works', () => {
+  const state = playingState()
+  Object.assign(state.room, { status: 'results', turnPlayerId: null, canSkip: false })
+  const names = value => parseGameState(value).room.players.map(({ id, place }) => [id, place])
+  state.room.players = [
+    player(3, { score: 10, place: 1 }), player(1, { score: 90, place: 2 }), player(5, { place: 2 }),
+    player(2, { score: 400, place: 4 }), player(4, { score: 500 })
+  ]
+  assert.deepEqual(names(state), [['p3', 1], ['p1', 2], ['p5', 2], ['p2', 4], ['p4', null]])
+
+  // Nobody has a place, but the game still chose the order.
+  for (const item of state.room.players) item.place = null
+  assert.deepEqual(names(state).map(([id]) => id), ['p3', 'p1', 'p5', 'p2', 'p4'])
+
+  // An older game server sends no places at all: the most points first, as before.
+  for (const item of state.room.players) delete item.place
+  assert.deepEqual(names(state), [['p4', null], ['p2', null], ['p1', null], ['p3', null], ['p5', null]])
+  state.room.status = 'playing'
+  assert.deepEqual(names(state).map(([id]) => id), ['p3', 'p1', 'p5', 'p2', 'p4'])
 })
 
 test('markup and control letters in a name or title are shown as plain text or left out', () => {

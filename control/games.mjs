@@ -86,12 +86,17 @@ function parseOption(item) {
   return { key: item.key, label: parseLabel(item.label, 'option'), value: item.value, values }
 }
 
+// A game server from before places sends none.
+const hasPlace = item => Object.hasOwn(item ?? {}, 'place')
+
 function parsePlayer(item) {
-  must(hasExactKeys(item, ['id', 'avatar', 'name', 'score', 'isHost', 'connected', 'away']), 'player')
-  const { id, avatar, name, score, isHost, connected, away } = item
+  const keys = ['id', 'avatar', 'name', 'score', 'isHost', 'connected', 'away']
+  must(hasExactKeys(item, hasPlace(item) ? [...keys, 'place'] : keys), 'player')
+  const { id, avatar, name, score, place = null, isHost, connected, away } = item
   must(matches(id, PLAYER_ID) && matches(avatar, AVATAR_ID) && isWholeNonNeg(score), 'player')
+  must(place === null || (isWholeNonNeg(place) && place > 0), 'player')
   must([isHost, connected, away].every(flag => typeof flag === 'boolean'), 'player')
-  return { id, avatar, name: cleanText(name, 'player'), score, isHost, connected, away }
+  return { id, avatar, name: cleanText(name, 'player'), score, place, isHost, connected, away }
 }
 
 function parseRoom(room) {
@@ -103,6 +108,8 @@ function parseRoom(room) {
   must(isWholeNonNeg(stage) && isSeats(needed) && typeof canSkip === 'boolean', 'room')
   must(turnPlayerId === null || matches(turnPlayerId, PLAYER_ID), 'room')
   const players = parseList(room.players, MAX_PLAYERS, 'room', player => player.id, parsePlayer)
+  // The results come in the order of their places. Without places, the most points come first.
+  if (status === 'results' && !room.players.some(hasPlace)) players.sort((a, b) => b.score - a.score)
   // Someone who left is nobody's turn.
   const turn = players.some(player => player.id === turnPlayerId) ? turnPlayerId : null
   return { id, status, game, stage, needed, canSkip, turnPlayerId: turn, players }

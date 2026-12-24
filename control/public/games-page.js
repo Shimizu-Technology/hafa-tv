@@ -808,9 +808,10 @@ export function gamesScreen({
   }
 
   function buildPlayer(id) {
+    const place = node('span', '', 'games-place')
     const name = node('bdi')
     const strong = node('strong', '', 'games-player-name')
-    strong.append(name)
+    strong.append(place, name)
     const details = node('p', '', 'details')
     const info = node('div', '', 'games-player-info')
     info.append(strong, details)
@@ -822,13 +823,13 @@ export function gamesScreen({
     const item = node('li')
     item.dataset.playerId = id
     item.append(line)
-    return { item, name, details, score, right, remove: null }
+    return { item, place, name, details, score, right, remove: null }
   }
 
   function renderPlayers(room) {
     playersPanel.hidden = !room
-    const list = !room ? []
-      : room.status === 'results' ? [...room.players].sort((a, b) => b.score - a.score) : room.players
+    // In the results they already come in the order of their places, which need not follow the points.
+    const list = room?.players ?? []
     setTextIfChanged(playersHeading, room?.status === 'results' ? 'Scores' : 'Players')
     playersEmpty.hidden = list.length > 0
     for (const [id, row] of playerRows) {
@@ -841,6 +842,7 @@ export function gamesScreen({
       const { id } = player
       if (!playerRows.has(id)) playerRows.set(id, buildPlayer(id))
       const row = playerRows.get(id)
+      setTextIfChanged(row.place, room.status === 'results' && player.place ? '#' + player.place + ' ' : '')
       setTextIfChanged(row.name, nameOf(player).name)
       const details = [
         player.name && gamesAnimal(player.avatar),

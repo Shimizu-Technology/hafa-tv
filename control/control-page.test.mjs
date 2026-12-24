@@ -10073,13 +10073,13 @@ test('a game that is on keeps its rows, buttons and focus while scores and turns
   assert.equal(f.screen.document.activeElement, f.get('games-remove:p1'))
 })
 
-test('results show the highest score first, and Play again only for the same game', async () => {
+test('results keep the order they come in, and Play again only for the same game', async () => {
   const f = await openGames({ role: 'member' })
   const room = await inRoom(f, 0)
   assert.match(f.text(), /Scan the code on the TV to join\./)
   assert.equal(f.get('games-start').textContent, 'Start game')
   assert.match(f.text(), /Scan the code to join first\./)
-  room.players = [player(1, { score: 100 }), player(2, { score: 250 }), player(3, { score: 1, connected: false })]
+  room.players = [player(2, { score: 250, place: 1 }), player(1, { score: 100, place: 2 }), player(3, { score: 1, connected: false })]
   Object.assign(room, { status: 'results', game: 'match', stage: 9 })
   await f.screen.pass(1_000)
   assert.deepEqual(f.screen.main.querySelectorAll('li').map(item => item.dataset.playerId), ['p2', 'p1', 'p3'])
@@ -10095,6 +10095,26 @@ test('results show the highest score first, and Play again only for the same gam
 
   // A member never sees what only an owner may do.
   for (const key of ['games-skip', 'games-end', 'games-remove:p1']) assert.equal(f.get(key), undefined)
+})
+
+test('results show the places the game gave, ties included, also when points say otherwise', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 5, 'match')
+  const rows = () => f.screen.main.querySelectorAll('li').map(item => item.querySelectorAll('strong')[0].children.map(part => part.textContent).join(''))
+  assert.deepEqual(rows(), ['Guest 1', 'Guest 2', 'Guest 3', 'Guest 4', 'Guest 5'])
+  room.players = [
+    player(3, { score: 10, place: 1 }), player(1, { score: 90, place: 2 }), player(5, { score: 0, place: 2 }),
+    player(2, { score: 400, place: 4 }), player(4, { score: 500 })
+  ]
+  Object.assign(room, { status: 'results', stage: 9 })
+  await f.screen.pass(1_000)
+  assert.deepEqual(rows(), ['#1 Guest 3', '#2 Guest 1', '#2 Guest 5', '#4 Guest 2', 'Guest 4'])
+  assert.match(f.text(), /500 pts/)
+
+  // The places go when the next game starts.
+  Object.assign(room, { status: 'playing', stage: 10, players: room.players.map(item => ({ ...item, place: null })) })
+  await f.screen.pass(1_000)
+  assert.ok(rows().every(row => !row.includes('#')))
 })
 
 test("an owner who becomes a member loses the owner's buttons and any open question", async () => {
