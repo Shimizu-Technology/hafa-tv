@@ -269,6 +269,53 @@
     }
   }
 
-  root.HafaInput = { GIVE_UP_MS, createThumb, createInput }
+  // The phone as a steering wheel, held flat, upright or sideways. Only ever an extra: the pad works without it.
+  function createTilt({ steer, lift }) {
+    const FULL_TURN = Math.sin(25 * Math.PI / 180)
+    let stop = () => {}
+
+    function read({ beta, gamma }) {
+      if (beta === null || gamma === null) return null
+      const turn = Math.PI / 180
+      const right = Math.cos(beta * turn) * Math.sin(gamma * turn) // How far the right edge is down,
+      const top = Math.sin(beta * turn) // and how far the top edge is up.
+      const angle = (screen.orientation ? screen.orientation.angle : window.orientation || 0) % 360
+      return { 0: right, 90: top, 180: -right, 270: -top, '-90': -top }[angle]
+    }
+
+    return {
+      possible: typeof DeviceOrientationEvent !== 'undefined',
+      // Call it from a tap: an iPhone asks for permission. True once the phone really answers.
+      async start() {
+        stop()
+        try {
+          const ask = DeviceOrientationEvent.requestPermission
+          if (ask && await ask.call(DeviceOrientationEvent) !== 'granted') return false
+        } catch { return false }
+        return new Promise(done => {
+          let answered = false
+          const onTilt = ev => {
+            const side = read(ev)
+            if (side === null || side === undefined) return
+            answered = true
+            done(true)
+            steer(side / FULL_TURN, 0)
+          }
+          window.addEventListener('deviceorientation', onTilt)
+          const timer = setTimeout(() => { if (!answered) stop() }, 1000)
+          stop = () => {
+            stop = () => {}
+            clearTimeout(timer)
+            window.removeEventListener('deviceorientation', onTilt)
+            lift()
+            done(false)
+          }
+        })
+      },
+      stop: () => stop(),
+    }
+  }
+
+  root.HafaInput = { GIVE_UP_MS, createThumb, createInput, createTilt }
   if (typeof module === 'object' && module.exports) module.exports = root.HafaInput
 }(typeof window !== 'undefined' ? window : globalThis))

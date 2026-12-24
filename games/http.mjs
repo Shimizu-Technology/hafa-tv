@@ -91,16 +91,24 @@ function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true } = {
   )
 }
 
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
+const liveFile = (file, type) => ({ type: `text/${type}; charset=utf-8`, bytes: readFileSync(join(MODULE_DIR, 'live', file)) })
+
+// The page's half of live games: the thumb on a phone, the picture and the sounds on the TV.
+const LIVE_FILES = Object.freeze({
+  phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')]],
+  tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')]],
+})
+
 // What a page may ask for by exact address. A game's own files are here only when game.json lists them for
 // that page, so its rules, data and tests are simply not there.
 export function addModuleFiles(assets, modules, list) {
+  for (const [route, asset] of LIVE_FILES[list]) assets.set(route, asset)
   for (const { files } of modules) {
     for (const [route, asset] of files[list]) assets.set(route, asset)
   }
   return assets
 }
-
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 
 // The code that shows a new game's panel is the same file on phones and on the TV.
 export const PANEL_HOST = Object.freeze({

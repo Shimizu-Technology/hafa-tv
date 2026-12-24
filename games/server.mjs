@@ -34,7 +34,7 @@ import {
   createPartyServer,
   loadPartyAssets,
 } from './party.mjs'
-import { loadModules } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createRoom, defaultSettings, validateSettingChange } from './room.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
@@ -87,6 +87,7 @@ export function configFromEnv(env = process.env) {
     tlsGid: env.HAFA_GAMES_TLS_GID,
     socketPath: env.HAFA_GAMES_SOCKET,
     controlDir: env.HAFA_GAMES_CONTROL,
+    samples: env.HAFA_GAMES_SAMPLES === '1',
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
     partyHost: PARTY_BIND_HOST,
@@ -103,7 +104,8 @@ export async function startGames(config, {
   onAddressChange = () => {},
   artDir,
   packsDir,
-  moduleDirs,
+  // The sample games are only for trying out a TV, with HAFA_GAMES_SAMPLES=1.
+  moduleDirs = config?.samples ? [MODULES_DIR, SAMPLES_DIR] : [MODULES_DIR],
   publicDir = DEFAULT_PUBLIC_DIR,
   screenDir = DEFAULT_SCREEN_DIR,
   guestAssets,

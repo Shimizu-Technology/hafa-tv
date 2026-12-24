@@ -11,6 +11,7 @@
 export const STEPS_PER_SECOND = 30
 export const STEP_MS = 1000 / STEPS_PER_SECOND
 export const FRAMES_PER_SECOND = 20
+const FRAME_STEPS = 2 // From one frame to the next, at most, when nothing is wrong.
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
@@ -34,12 +35,8 @@ function seededRandom(seed) {
 
 const liveGame = state => (state?.status === 'playing' ? state.games.get(state.game.kind)?.live ?? null : null)
 
-function toJson(value, bytes, what) {
-  const text = JSON.stringify(value)
-  const size = Buffer.byteLength(text ?? '')
-  if (size === 0 || size > bytes) throw new RangeError(`a live ${what} is ${size} bytes, more than 0 and at most ${bytes} are fine`)
-  return text
-}
+const sizeOf = text => Buffer.byteLength(text ?? '')
+const tooBig = (what, text, most) => new RangeError(`a live ${what} is ${sizeOf(text)} bytes, more than ${most}`)
 
 // null when this stage has no live round: a countdown, the results of a round, a game of turns.
 export function openRound(roomState, seed) {
@@ -50,10 +47,27 @@ export function openRound(roomState, seed) {
   if (world === null) return null
   let tick = 0
 
-  function frame(since) {
-    const text = toJson(live.frame(world, since), MAX_FRAME_BYTES, 'frame')
-    if (!NUMBERS_ONLY.test(text)) throw new TypeError('a live frame holds only numbers')
+  const wrap = parts => `{"r":${roomState.stageNumber},"t":${tick},${parts}}`
+
+  function numbers(since) {
+    const text = JSON.stringify(live.frame(world, since))
+    if (!NUMBERS_ONLY.test(text)) throw new TypeError('a live frame is a list of numbers')
     return text
+  }
+
+  // Everything, as the JSON the TV gets.
+  function scene() {
+    const text = JSON.stringify(live.scene(world))
+    if (text === undefined || sizeOf(text) > MAX_SCENE_BYTES) throw tooBig('scene', text, MAX_SCENE_BYTES)
+    return { event: 'scene', json: wrap(`"f":${numbers(tick)},"s":${text}`) }
+  }
+
+  // What changed after step `since`. When the TV missed so much that it doesn't fit, everything instead.
+  function frame(since) {
+    const text = numbers(since)
+    if (sizeOf(text) <= MAX_FRAME_BYTES) return { event: 'frame', json: wrap(`"f":${text}`) }
+    if (tick - since <= FRAME_STEPS) throw tooBig('frame', text, MAX_FRAME_BYTES)
+    return scene()
   }
 
   return {
@@ -67,9 +81,8 @@ export function openRound(roomState, seed) {
       if (outcome === null && tick >= MAX_ROUND_STEPS) throw new Error(`a live round ran for ${tick} steps without ending`)
       return outcome
     },
-    // What changed after step `since`, and everything. Both as the JSON the TV gets.
-    frame: since => `{"r":${roomState.stageNumber},"t":${tick},"f":${frame(since)}}`,
-    scene: () => `{"r":${roomState.stageNumber},"t":${tick},"f":${frame(tick)},"s":${toJson(live.scene(world), MAX_SCENE_BYTES, 'scene')}}`,
+    frame,
+    scene,
   }
 }
 
@@ -160,10 +173,9 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
       return
     }
     stuckSince = null
-    const whole = shown === null || round.tick - shown > MAX_FRAME_GAP_STEPS
-    const json = whole ? round.scene() : round.frame(shown)
+    const { event, json } = shown === null || round.tick - shown > MAX_FRAME_GAP_STEPS ? round.scene() : round.frame(shown)
     shown = round.tick
-    tv.send(whole ? 'scene' : 'frame', json)
+    tv.send(event, json)
   }
 
   function sync(nextRoom) {

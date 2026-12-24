@@ -806,6 +806,30 @@
     return lastAct
   }
 
+  // A thumb on its way to a live round (live/phone.js). Whatever the panel left on is off when it goes.
+  const buzz = (ms = 15) => { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms) }
+  const input = root.HafaInput.createInput({
+    now: nowMono,
+    buzz,
+    aim: () => (state.connectionId && state.view && state.view.panel && !state.terminal
+      ? { connection: state.connectionId, round: state.view.stageNumber }
+      : null),
+    post: body => postJsonWithFetch(fetch, '/api/input', body, root.HafaInput.GIVE_UP_MS).then(res => {
+      handleCommandError(res, body.connection)
+      return res
+    }),
+  })
+  const tilt = root.HafaInput.createTilt({ steer: input.steer, lift: input.lift })
+  function withoutHands(panel) {
+    const own = Object.create(panel)
+    own.unmount = () => {
+      tilt.stop()
+      input.stop()
+      panel.unmount.call(own)
+    }
+    return own
+  }
+
   const panels = new Map()
   function loadPanel(id) {
     if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
@@ -815,7 +839,7 @@
       css.href = '/games/' + id + '/phone.css'
       const styled = new Promise(done => { css.onload = css.onerror = done })
       document.head.appendChild(css)
-      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => file.default)
+      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => withoutHands(file.default))
       ready.catch(() => {
         panels.delete(id)
         css.remove()
@@ -844,9 +868,9 @@
       },
       el,
       name: player => player.name || avatarLabel(player.avatar),
-      buzz(ms = 15) {
-        if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms)
-      },
+      buzz,
+      input,
+      tilt,
       get little() { return Boolean(state.view && state.view.little) },
     }
   }
@@ -1194,6 +1218,7 @@
     if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
 
     render()
+    input.refresh()
   }
 
   // --- Session & Join flows ---

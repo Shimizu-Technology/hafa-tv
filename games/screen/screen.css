@@ -1516,3 +1516,32 @@ body {
   font-weight: 700;
   color: #ffd13b;
 }
+
+/* Sound on or off, beside the round (live/sound.js). */
+.sound-btn {
+  display: flex;
+  align-items: center;
+  margin-right: 1vw;
+  padding: 0.7vh 1vw;
+  border: 0.14vw solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  background: transparent;
+  color: #ffffff;
+  font: inherit;
+  font-size: 1.35vw;
+  font-weight: 700;
+}
+
+.sound-btn.is-off .sound-sign {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.sound-sign {
+  font-size: 1.7vw;
+  line-height: 1;
+}
+
+.sound-words {
+  margin-left: 0.6vw;
+}

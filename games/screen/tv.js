@@ -343,6 +343,18 @@
       heard()
     })
 
+    es.addEventListener('scene', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('frame', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.liveFrame(safeParseJson(ev.data))
+    })
+
     es.addEventListener('drawing', function (ev) {
       if (stream !== es || ended || closing) return
       heard()
@@ -541,6 +553,9 @@
       return
     }
     if (active && !closing) {
+      // OK turns the sound of a new game off and on. Elsewhere it does nothing.
+      if (isEnterKey(e) && !held && !e.repeat && root.HafaSound) root.HafaSound.press()
+      if (isEnterKey(e)) held = true
       if (isArrowKey(e) || isEnterKey(e)) {
         e.preventDefault()
         e.stopImmediatePropagation()

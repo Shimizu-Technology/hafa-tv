@@ -29,7 +29,8 @@
     'avatar-12': 'Whale'
   }
 
-  // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads.
+  // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads, and a live
+  // game's has scene, frame and draw as well (live/tv.js).
   var gamePanels = {}
   root.HafaGames = {
     add: function (id, panel) { gamePanels[id] = panel }
@@ -347,6 +348,36 @@
       }
     }
 
+    // A live round is painted between the views, so what goes wrong there is thrown at the next view.
+    var liveError = null
+    var live = root.HafaLive ? root.HafaLive.createPlayer({
+      raf: function (run) { return root.requestAnimationFrame(run) },
+      cancel: function (id) { root.cancelAnimationFrame(id) },
+      now: nowMono,
+      broke: function (error) {
+        liveError = error
+        render()
+      }
+    }) : null
+
+    function livePanel(panel) {
+      return {
+        mount: function (to, ctx) {
+          liveError = null
+          panel.mount(to, ctx)
+          live.attach(panel)
+        },
+        update: function (view) {
+          if (liveError) throw liveError
+          panel.update(view)
+        },
+        unmount: function () {
+          live.detach()
+          panel.unmount()
+        }
+      }
+    }
+
     var loadingPanels = {}
     function loadPanel(id) {
       if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
@@ -359,7 +390,7 @@
           var script = document.createElement('script')
           script.src = '/games/' + id + '/screen.js'
           script.onload = function () {
-            if (gamePanels[id]) resolve(gamePanels[id])
+            if (gamePanels[id]) resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
             else reject(new Error('screen.js did not add ' + id))
           }
           script.onerror = function () {
@@ -385,6 +416,9 @@
             return img
           },
           name: playerDisplayName,
+          canvas: root.HafaLive && root.HafaLive.addCanvas,
+          sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
+          stats: live && live.stats,
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
             var done = (marks && marks.done) || []
@@ -1008,6 +1042,8 @@
         clearDrawingModel(drawingModel, 0)
       }
 
+      if (live) live.round(screen === 'panel' ? currentView.stageNumber : null)
+      if (root.HafaSound) root.HafaSound.show(screen === 'panel')
       if (panelHost) {
         if (screen !== 'panel') panelHost.hide()
         // The chosen game's files are ready before it starts.
@@ -1066,6 +1102,8 @@
         currentView = data
         render()
       },
+      liveScene: function (data) { if (live) live.scene(data) },
+      liveFrame: function (data) { if (live) live.frame(data) },
       setReplaced: function (flag) {
         replaced = Boolean(flag)
         render()
@@ -1214,6 +1252,7 @@
     if (!endModal.hidden && ev.key === 'Escape') {
       closeEndModal()
     }
+    if (ev.key === 'm' && !ev.repeat && root.HafaSound) root.HafaSound.press()
   })
 
   // --- SSE stream + 9s silence watchdog + 1, 2, 4s reconnect ---
@@ -1303,6 +1342,18 @@
 
     es.addEventListener('beat', function () {
       heard()
+    })
+
+    es.addEventListener('scene', function (ev) {
+      if (stream !== es) return
+      heard()
+      renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('frame', function (ev) {
+      if (stream !== es) return
+      heard()
+      renderer.liveFrame(safeParseJson(ev.data))
     })
 
     es.addEventListener('drawing', function (ev) {
