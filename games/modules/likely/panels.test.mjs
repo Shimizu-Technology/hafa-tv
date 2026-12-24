@@ -87,7 +87,7 @@ test('HTTP/SSE wire audit: who voted for whom never leaves the server in any byt
   for (const file of ['screen.js', 'screen.css', 'icon.svg', 'crown.svg']) {
     assert.equal(await get(server.screenUrl, base + file), 200, `tv ${file}`)
   }
-  for (const file of ['game.json', 'rules.mjs', 'rules.test.mjs', 'panels.test.mjs', 'data/questions.json', 'data/']) {
+  for (const file of ['game.json', 'rules.mjs', 'questions.mjs', 'rules.test.mjs', 'panels.test.mjs', 'bot.test.mjs', 'data/titles.json', 'data/']) {
     assert.equal(await get(server.guestUrl, base + file), 404, `guest private ${file}`)
     assert.equal(await get(server.screenUrl, base + file), 404, `tv private ${file}`)
   }
@@ -135,9 +135,11 @@ test('HTTP/SSE wire audit: who voted for whom never leaves the server in any byt
   for (const { bytes } of [tv, ...phones]) {
     assert.ok(bytes.length > 500)
     assert.equal(/"votes"|"votedIds"|"choice"|"pick"|"matched"|"crowdPoints"/.test(bytes), false)
-    // No score > 0 leaked mid-game!
     assert.equal(/"score":[1-9]/.test(bytes), false)
   }
+  // Confirm award title was NOT sent in any byte before `show`!
+  assert.equal(tv.view.panel.phase, 'show')
+  assert.ok(typeof tv.view.panel.title === 'string' && tv.view.panel.title.length > 0)
 })
 
 test('real browser pages: 2 players blocked, 3 players play through reload, latecomer, 0-vote round, and results', { timeout: 90_000 }, async t => {

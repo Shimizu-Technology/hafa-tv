@@ -308,10 +308,6 @@
   margin: 0 0.35vw;
 }
 
-.game-likely .lk-col.is-other {
-  opacity: 0.74;
-}
-
 .game-likely .lk-riser {
   width: 100%;
   display: flex;
@@ -529,7 +525,7 @@
 }
 
 @keyframes lk-tv-grow-head {
-  from { opacity: 0.5; transform: scale(0.88); }
+  from { opacity: 0.7; transform: scale(0.95); }
   to { opacity: 1; }
 }
 

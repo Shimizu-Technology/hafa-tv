@@ -2,11 +2,25 @@
 // Draws anew only when `view.stageNumber` changes; updates in place on every view.
 
 const PREFIX_RE = /^who['’]s most likely to\s+/i
+const HURRY_MS = 5_000
 
 let root = null
 let ctx = null
 let drawnStage = null
 let state = null
+let hurryTimer = null
+let scrollCleanup = null
+
+function clearTimers() {
+  if (hurryTimer !== null) {
+    clearTimeout(hurryTimer)
+    hurryTimer = null
+  }
+  if (scrollCleanup) {
+    scrollCleanup()
+    scrollCleanup = null
+  }
+}
 
 function splitQuestion(text) {
   if (typeof text !== 'string') return { lead: "Who's most likely to…", body: '' }
@@ -38,18 +52,27 @@ function voteLabel(n) {
   return n === 1 ? '1 vote' : `${n} votes`
 }
 
+function introSubtitle(view) {
+  const secretOk = Array.isArray(view.players) && view.players.length >= 5
+  return secretOk
+    ? `${view.total} questions · Votes stay secret`
+    : `${view.total} questions · Tap who fits best`
+}
+
 function drawIntro(view) {
   const card = ctx.el('section', 'lk-hero')
   const icon = ctx.art('icon.svg', "Who's Most Likely To")
   icon.className = 'lk-hero-icon'
+  const sub = ctx.el('p', 'lk-hero-sub', introSubtitle(view))
   card.append(
     icon,
     ctx.el('p', 'lk-eyebrow', "Who's most likely to…"),
     ctx.el('h1', 'lk-hero-title', 'Point your phone!'),
-    ctx.el('p', 'lk-hero-sub', `${view.total} questions · Secret votes`),
+    sub,
     ctx.el('p', 'lk-status', 'Get ready — question 1 starts in a moment.'),
   )
   root.append(card)
+  state.introSub = sub
 }
 
 function drawPrompt(view) {
@@ -61,6 +84,25 @@ function drawPrompt(view) {
     ctx.el('p', 'lk-prompt-hint', 'Voting opens in a moment…'),
   )
   root.append(card)
+}
+
+function watchScrollCue(cue) {
+  const scroller = root && root.closest ? root.closest('.panel-slot') : null
+  if (!scroller) return
+  const check = () => {
+    const more = scroller.scrollHeight > scroller.clientHeight + 4 &&
+      scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 6
+    cue.hidden = !more
+  }
+  scroller.addEventListener('scroll', check, { passive: true })
+  window.addEventListener('resize', check)
+  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(check) : null
+  check()
+  scrollCleanup = () => {
+    scroller.removeEventListener('scroll', check)
+    window.removeEventListener('resize', check)
+    if (raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+  }
 }
 
 function drawVote(view) {
@@ -93,6 +135,7 @@ function drawVote(view) {
 
     const btn = ctx.el('button', `lk-card lk-slot-${slot}`)
     btn.type = 'button'
+    btn.dataset.pick = String(pickIndex)
     btn.setAttribute('aria-label', isSelf ? `Vote for ${displayName} (You)` : `Vote for ${displayName}`)
     btn.setAttribute('aria-pressed', 'false')
 
@@ -105,17 +148,23 @@ function drawVote(view) {
     const avatarWrap = ctx.el('span', 'lk-avatar-wrap')
     avatarWrap.append(makeAvatarImg(player))
 
+    const labelWrap = ctx.el('span', 'lk-card-label')
     const nameEl = ctx.el('span', 'lk-card-name', displayName)
-    btn.append(band, badge, avatarWrap, nameEl)
-
+    labelWrap.append(nameEl)
     if (isSelf) {
-      btn.append(ctx.el('span', 'lk-self-tag', 'You'))
+      labelWrap.append(ctx.el('span', 'lk-self-tag', 'You'))
     }
 
+    btn.append(band, badge, avatarWrap, labelWrap)
+
     btn.addEventListener('click', () => {
-      if (state.pending || state.locked) return
+      if (!state || state.pending || state.locked) return
       state.pending = true
       state.pickedIndex = pickIndex
+      if (hurryTimer !== null) {
+        clearTimeout(hurryTimer)
+        hurryTimer = null
+      }
       ctx.buzz(18)
 
       // Immediate feedback within <100 ms before the server answers.
@@ -155,11 +204,17 @@ function drawVote(view) {
     buttons.push({ btn, candidateId, pickIndex, nameEl })
   })
 
+  if (buttons.length >= 5) grid.classList.add('is-compact')
   if (buttons.length >= 7) grid.classList.add('is-dense')
 
-  root.append(header, status, grid)
+  const cue = ctx.el('div', 'lk-scroll-cue', 'More players below ↓')
+  cue.setAttribute('aria-hidden', 'true')
+  cue.hidden = true
+
+  root.append(header, status, grid, cue)
   state.status = status
   state.buttons = buttons
+  watchScrollCue(cue)
 }
 
 function drawTally(view) {
@@ -186,9 +241,9 @@ function drawShow(view) {
   if (winners.length === 0) {
     wrap.append(
       ctx.el('p', 'lk-show-q', body),
-      ctx.el('p', 'lk-eyebrow', 'No votes this round'),
-      ctx.el('h1', 'lk-hero-title', 'Everyone stayed quiet!'),
-      ctx.el('p', 'lk-hero-sub', 'Next question coming right up…'),
+      ctx.el('p', 'lk-eyebrow', view.hadVotes ? 'Moving on' : 'No votes this round'),
+      ctx.el('h1', 'lk-hero-title', view.hadVotes ? 'Next question coming up!' : 'Everyone stayed quiet!'),
+      ctx.el('p', 'lk-hero-sub', view.hadVotes ? 'Someone left mid-reveal — on to the next one.' : 'Next question coming right up…'),
     )
     root.append(wrap)
     return
@@ -217,53 +272,52 @@ function drawShow(view) {
     ? `${voteLabel(topCount)} each`
     : voteLabel(topCount)
 
-  wrap.append(
-    ctx.el('p', 'lk-show-q', body),
+  const lead = ctx.el('div', 'lk-show-lead')
+  lead.append(
     crown,
     ctx.el('p', 'lk-title-badge', view.title),
     ctx.el('h1', 'lk-show-head', headline),
-    winnerRow,
-    ctx.el('p', 'lk-show-sub', sub),
   )
 
-  // Compact anonymous vote count strip (numbers only, never who voted for whom).
-  const sorted = [...counts].sort((a, b) => b.count - a.count)
-  const tallyList = ctx.el('div', 'lk-tally-pills')
-  tallyList.setAttribute('aria-label', 'Vote totals')
-  for (const item of sorted) {
-    const p = findPlayer(view.players, item.id)
-    if (!p) continue
-    const pill = ctx.el('span', winners.includes(item.id) ? 'lk-tally-pill is-winner' : 'lk-tally-pill')
-    pill.append(
-      ctx.el('span', 'lk-tally-pill-name', ctx.name(p)),
-      ctx.el('span', 'lk-tally-pill-num', String(item.count)),
-    )
-    tallyList.append(pill)
+  const detail = ctx.el('div', 'lk-show-detail')
+  detail.append(winnerRow, ctx.el('p', 'lk-show-sub', sub))
+
+  // Keep seat order and omit zeros so nobody is ranked or singled out with a "0".
+  const nonZero = counts.filter(item => item.count > 0)
+  if (nonZero.length > 0) {
+    const tallyList = ctx.el('div', 'lk-tally-pills')
+    tallyList.setAttribute('aria-label', 'Vote totals')
+    for (const item of nonZero) {
+      const p = findPlayer(view.players, item.id)
+      if (!p) continue
+      const pill = ctx.el('span', winners.includes(item.id) ? 'lk-tally-pill is-winner' : 'lk-tally-pill')
+      pill.append(
+        ctx.el('span', 'lk-tally-pill-name', ctx.name(p)),
+        ctx.el('span', 'lk-tally-pill-num', String(item.count)),
+      )
+      tallyList.append(pill)
+    }
+    detail.append(tallyList)
   }
-  wrap.append(tallyList)
+
+  const bodyWrap = ctx.el('div', 'lk-show-body')
+  bodyWrap.append(lead, detail)
+
+  wrap.append(ctx.el('p', 'lk-show-q', body), bodyWrap)
   root.append(wrap)
 }
 
-function drawWrap() {
-  const card = ctx.el('section', 'lk-hero')
-  const crown = ctx.art('crown.svg', 'Final titles')
-  crown.className = 'lk-crown-rock'
-  card.append(
-    crown,
-    ctx.el('h1', 'lk-hero-title', 'Counting up your titles…'),
-    ctx.el('p', 'lk-hero-sub', 'Look at the TV for the final awards!'),
-  )
-  root.append(card)
-}
-
 function draw(view) {
+  clearTimers()
   state = {
     stage: view.stageNumber,
     phase: view.phase,
+    winnersKey: Array.isArray(view.winners) ? view.winners.join(',') : '',
     pending: false,
     locked: Boolean(view.voted),
     pickedIndex: null,
     status: null,
+    introSub: null,
     buttons: [],
   }
   root.replaceChildren()
@@ -271,12 +325,39 @@ function draw(view) {
   else if (view.phase === 'prompt') drawPrompt(view)
   else if (view.phase === 'vote') drawVote(view)
   else if (view.phase === 'tally') drawTally(view)
-  else if (view.phase === 'show') drawShow(view)
-  else drawWrap()
+  else drawShow(view)
+}
+
+function applyHurryNow() {
+  if (!state || state.phase !== 'vote' || state.locked || state.pending || !state.status) return
+  state.status.classList.add('is-urgent')
+  state.status.classList.remove('is-locked')
+  state.status.textContent = 'Hurry — tap someone now!'
+}
+
+function scheduleHurry(timeLeftMs) {
+  if (hurryTimer !== null) {
+    clearTimeout(hurryTimer)
+    hurryTimer = null
+  }
+  if (typeof timeLeftMs !== 'number' || !Number.isFinite(timeLeftMs)) return
+  if (timeLeftMs <= HURRY_MS) {
+    applyHurryNow()
+    return
+  }
+  hurryTimer = setTimeout(() => {
+    hurryTimer = null
+    applyHurryNow()
+  }, timeLeftMs - HURRY_MS)
 }
 
 function refresh(view) {
-  if (view.phase !== 'vote' || !state) return
+  if (!state) return
+  if (view.phase === 'intro' && state.introSub) {
+    state.introSub.textContent = introSubtitle(view)
+    return
+  }
+  if (view.phase !== 'vote') return
 
   // Keep player display names synced if someone changes their name.
   for (const item of state.buttons) {
@@ -287,6 +368,10 @@ function refresh(view) {
   if (view.voted) {
     state.locked = true
     state.pending = false
+    if (hurryTimer !== null) {
+      clearTimeout(hurryTimer)
+      hurryTimer = null
+    }
     for (const item of state.buttons) {
       item.btn.disabled = true
       if (state.pickedIndex !== null) {
@@ -306,12 +391,13 @@ function refresh(view) {
 
   if (state.pending) return
 
-  const urgent = typeof view.timeLeftMs === 'number' && view.timeLeftMs <= 5_000
+  const urgent = typeof view.timeLeftMs === 'number' && view.timeLeftMs <= HURRY_MS
   state.status.classList.toggle('is-urgent', urgent)
   state.status.classList.remove('is-locked')
   state.status.textContent = urgent
     ? 'Hurry — tap someone now!'
     : `Tap who fits best · ${view.votedCount} of ${view.voterCount} voted`
+  scheduleHurry(view.timeLeftMs)
 }
 
 export default {
@@ -320,15 +406,23 @@ export default {
     ctx = tools
     drawnStage = null
     state = null
+    clearTimers()
   },
   update(view) {
-    if (view.stageNumber !== drawnStage || !state || state.phase !== view.phase) {
+    const winnersKey = Array.isArray(view.winners) ? view.winners.join(',') : ''
+    if (
+      view.stageNumber !== drawnStage ||
+      !state ||
+      state.phase !== view.phase ||
+      (view.phase === 'show' && state.winnersKey !== winnersKey)
+    ) {
       draw(view)
       drawnStage = view.stageNumber
     }
     refresh(view)
   },
   unmount() {
+    clearTimers()
     root = null
     ctx = null
     drawnStage = null

@@ -23,5 +23,5 @@
   "kind": "turns",
   "phone": ["phone.js", "phone.css", "crown.svg"],
   "tv": ["screen.js", "screen.css", "crown.svg"],
-  "server": ["data/questions.json"]
+  "server": ["questions.mjs", "data/titles.json"]
 }

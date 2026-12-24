@@ -214,6 +214,7 @@
 
 .game-likely .lk-avatar-wrap {
   display: block;
+  flex: 0 0 auto;
   width: 56px;
   height: 56px;
   margin-bottom: 6px;
@@ -230,6 +231,14 @@
   height: 100%;
   display: block;
   object-fit: contain;
+}
+
+.game-likely .lk-card-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .game-likely .lk-card-name {
@@ -251,6 +260,23 @@
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+/* Clear scroll cue shown only when the list genuinely extends below the fold. */
+.game-likely .lk-scroll-cue {
+  position: sticky;
+  bottom: 4px;
+  align-self: center;
+  margin-top: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(8, 19, 28, 0.92);
+  border: 2px solid var(--gold);
+  color: var(--gold);
+  font-size: 13px;
+  font-weight: 800;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
 }
 
 /* 8 colour-blind-safe player accents + geometric patterns (colour is never the only cue). */
@@ -310,6 +336,15 @@
   font-weight: 700;
   color: var(--ink-muted);
   max-width: 30ch;
+}
+
+.game-likely .lk-show-body,
+.game-likely .lk-show-lead,
+.game-likely .lk-show-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
 }
 
 .game-likely .lk-show-crown {
@@ -409,8 +444,90 @@
   font-weight: 900;
 }
 
-/* Tablet and landscape phone layouts */
-@media (min-width: 600px) {
+/* Upright short phones (<= 600 px high, e.g. 375x548 and 320x568):
+ * compact horizontal cards keep all 5 to 8 players fully visible even with long questions. */
+@media (orientation: portrait) and (max-height: 600px) {
+  .game-likely {
+    padding: 2px 0 6px;
+  }
+
+  .game-likely .lk-vote-head {
+    padding: 5px 8px 4px;
+    margin-bottom: 4px;
+  }
+
+  .game-likely .lk-eyebrow {
+    font-size: 12px;
+    margin-bottom: 2px;
+  }
+
+  .game-likely .lk-question {
+    font-size: 15px;
+    line-height: 1.2;
+  }
+
+  .game-likely .lk-status {
+    margin: 0 0 6px;
+    min-height: 20px;
+    line-height: 20px;
+    font-size: 13px;
+  }
+
+  .game-likely .lk-grid.is-compact,
+  .game-likely .lk-grid.is-dense {
+    gap: 6px;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-card,
+  .game-likely .lk-grid.is-dense .lk-card {
+    flex-direction: row;
+    justify-content: flex-start;
+    width: calc(50% - 3px);
+    min-height: 58px;
+    padding: 11px 8px 6px;
+    border-radius: 13px;
+    gap: 7px;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-card-band {
+    height: 7px;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-avatar-wrap {
+    width: 36px;
+    height: 36px;
+    margin-bottom: 0;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-card-label {
+    align-items: flex-start;
+    flex: 1;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-card-name {
+    font-size: 14px;
+    line-height: 1.15;
+    text-align: left;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-self-tag {
+    margin-top: 2px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  .game-likely .lk-grid.is-compact .lk-card-check {
+    top: 10px;
+    right: 6px;
+    width: 20px;
+    height: 20px;
+    font-size: 12px;
+    line-height: 20px;
+  }
+}
+
+/* Tablet layout */
+@media (min-width: 600px) and (min-height: 501px) {
   .game-likely .lk-grid {
     gap: 12px;
   }
@@ -425,22 +542,10 @@
   }
 }
 
+/* Narrow phone tweak */
 @media (max-width: 350px) {
   .game-likely .lk-question {
-    font-size: 16px;
-  }
-
-  .game-likely .lk-card,
-  .game-likely .lk-grid.is-dense .lk-card {
-    min-height: 82px;
-    padding: 11px 6px 7px;
-  }
-
-  .game-likely .lk-avatar-wrap,
-  .game-likely .lk-grid.is-dense .lk-avatar-wrap {
-    width: 40px;
-    height: 40px;
-    margin-bottom: 3px;
+    font-size: 15px;
   }
 
   .game-likely .lk-card-name {
@@ -448,53 +553,182 @@
   }
 }
 
+/* Sideways phones (e.g. 667x331 and 844x340): fit both vote grid AND reveal cleanly without clipping. */
 @media (orientation: landscape) and (max-height: 500px) {
+  .game-likely {
+    padding: 2px 0 4px;
+  }
+
   .game-likely .lk-vote-head {
-    padding: 5px 10px;
+    padding: 4px 10px;
     margin-bottom: 4px;
   }
 
   .game-likely .lk-eyebrow {
     font-size: 12px;
-    margin-bottom: 2px;
+    margin-bottom: 1px;
   }
 
   .game-likely .lk-question {
-    font-size: 16px;
+    font-size: 15px;
+    line-height: 1.18;
   }
 
   .game-likely .lk-status {
-    margin-bottom: 6px;
-    min-height: 20px;
-    line-height: 20px;
-    font-size: 13px;
+    margin-bottom: 4px;
+    min-height: 18px;
+    line-height: 18px;
+    font-size: 12px;
   }
 
   .game-likely .lk-grid,
+  .game-likely .lk-grid.is-compact,
   .game-likely .lk-grid.is-dense {
     gap: 6px;
   }
 
   .game-likely .lk-card,
+  .game-likely .lk-grid.is-compact .lk-card,
   .game-likely .lk-grid.is-dense .lk-card {
+    flex-direction: row;
+    justify-content: flex-start;
     width: calc(25% - 5px);
-    min-height: 68px;
+    min-height: 52px;
     padding: 10px 6px 5px;
+    border-radius: 12px;
+    gap: 6px;
+  }
+
+  .game-likely .lk-card-band {
+    height: 7px;
   }
 
   .game-likely .lk-avatar-wrap,
   .game-likely .lk-grid.is-dense .lk-avatar-wrap {
-    width: 34px;
-    height: 34px;
-    margin-bottom: 2px;
+    width: 32px;
+    height: 32px;
+    margin-bottom: 0;
+  }
+
+  .game-likely .lk-card-label {
+    align-items: flex-start;
+    flex: 1;
   }
 
   .game-likely .lk-card-name {
-    font-size: 14px;
+    font-size: 13px;
+    line-height: 1.15;
+    text-align: left;
   }
 
   .game-likely .lk-self-tag {
     display: none;
+  }
+
+  .game-likely .lk-card-check {
+    top: 9px;
+    right: 5px;
+    width: 18px;
+    height: 18px;
+    font-size: 11px;
+    line-height: 18px;
+  }
+
+  /* Compact sideways intro / prompt / tally / reveal */
+  .game-likely .lk-hero,
+  .game-likely .lk-prompt-card,
+  .game-likely .lk-show {
+    padding: 8px 14px;
+  }
+
+  .game-likely .lk-hero-icon,
+  .game-likely .lk-crown-rock {
+    width: 56px;
+    height: 56px;
+    margin-bottom: 6px;
+  }
+
+  .game-likely .lk-hero-title {
+    font-size: 20px;
+    margin-bottom: 4px;
+  }
+
+  .game-likely .lk-hero-sub {
+    font-size: 14px;
+    margin-bottom: 4px;
+  }
+
+  .game-likely .lk-question-big {
+    font-size: 20px;
+    margin: 4px 0 8px;
+  }
+
+  .game-likely .lk-show-q {
+    font-size: 13px;
+    margin: 0 0 6px;
+    max-width: none;
+  }
+
+  .game-likely .lk-show-body {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+  }
+
+  .game-likely .lk-show-lead,
+  .game-likely .lk-show-detail {
+    width: auto;
+    flex: 1;
+  }
+
+  .game-likely .lk-show-crown {
+    width: 44px;
+    height: 44px;
+    margin-bottom: 4px;
+  }
+
+  .game-likely .lk-title-badge {
+    font-size: 14px;
+    padding: 4px 12px;
+    margin-bottom: 4px;
+  }
+
+  .game-likely .lk-show-head {
+    font-size: 18px;
+    margin-bottom: 0;
+  }
+
+  .game-likely .lk-winner-avatars {
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .game-likely .lk-winner-chip {
+    flex-direction: row;
+    gap: 6px;
+    padding: 5px 10px;
+    min-width: 0;
+  }
+
+  .game-likely .lk-winner-chip .lk-avatar {
+    width: 34px;
+    height: 34px;
+    margin-bottom: 0;
+  }
+
+  .game-likely .lk-show-sub {
+    font-size: 13px;
+    margin-bottom: 6px;
+  }
+
+  .game-likely .lk-tally-pills {
+    gap: 4px;
+  }
+
+  .game-likely .lk-tally-pill {
+    padding: 3px 8px;
+    font-size: 12px;
   }
 }
 

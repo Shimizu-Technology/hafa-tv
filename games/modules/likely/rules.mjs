@@ -2,21 +2,23 @@
 //
 // Core invariants:
 // - Who voted for whom NEVER leaves the server in any byte:
-//   - `tv()` and `phone()` expose only aggregate vote counts (`counts`) and `winners`, never voter->target maps.
+//   - `tv()` and `phone()` expose only aggregate vote counts (`counts`, in seat order) and `winners`,
+//     never voter->target maps.
 //   - During `vote`, only `votedCount` and `voterCount` are broadcast (never `votedIds`).
 //   - Even a voter's own phone receives only `voted: true|false` (never their target id) and `act` replies `{ voted: true }`.
-//   - Crowd-match points (+1 for choosing with the biggest group) are accumulated privately and committed once at
-//     game end so per-round score deltas on `players[i].score` can never reveal who voted for a round's winner.
+//   - No points are awarded at all (titles only), so scores can never unmask secret votes.
 // - Nobody ends the game feeling left out:
 //   - `finished()` ranks nobody (`place: null` for every seat in the room).
-//   - Every player receives one title from what they won (preferring solo and unique titles), or
-//     "Suspiciously Innocent" if they won nothing. Points show small underneath.
-// - Little player is checked at the start of each round; when any Little player is in the room, only questions
-//   marked for children are drawn.
-// - Someone who leaves stays on the current question's ballot (so indices never shift mid-tap) and is gone from
-//   the next question. Someone who is removed disappears immediately without shifting indices.
+//   - Every player receives one title from what they won (preferring solo and strongest wins, distinct when possible),
+//     or a distinct kind fallback title (starting with "Suspiciously Innocent") if they won nothing.
+// - Everyone in the room when a question starts is on the ballot (away or not), so a player whose phone locked
+//   stays on the TV and can still vote if they return before voting closes.
+// - Someone who leaves or is removed is left out of the count; during reveal, winners recompute from remaining counts.
+// - Little player is checked at the start of each round; when any Little player is in the room, only children's lines play.
+// - Questions come from `loadWords()` via `./questions.mjs` and `used` prevents repeats across games in an evening.
 
-import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
+import { allDone, littleOnes, shuffle } from '../../rounds.mjs'
+import { QUESTIONS } from './questions.mjs'
 
 export const QUESTION_COUNTS = Object.freeze({
   q5: 5,
@@ -30,8 +32,17 @@ export const VOTE_MS = 15_000
 export const TALLY_MS = 4_000
 export const SHOW_MS = 9_000
 export const EMPTY_SHOW_MS = 4_000
-export const WRAP_MS = 1_500
 export const FALLBACK_TITLE = 'Suspiciously Innocent'
+export const FALLBACK_TITLES = Object.freeze([
+  'Suspiciously Innocent',
+  'Keeping It Smooth',
+  'Quietly Unbothered',
+  'Totally Off the Hook',
+  'Under the Radar',
+  'Mystery Guest',
+  'Low-Key Legend',
+  'Too Cool to Catch',
+])
 export const MAX_TITLE_LETTERS = 28
 
 export const actions = Object.freeze({
@@ -50,37 +61,36 @@ function trimTitle(raw, fallback) {
   return chars.length <= MAX_TITLE_LETTERS ? text : chars.slice(0, MAX_TITLE_LETTERS).join('').trim()
 }
 
-function normalizeQuestions(data) {
-  const raw = Array.isArray(data?.questions)
-    ? data.questions
-    : Array.isArray(data?.questions?.lines)
-      ? data.questions.lines
-      : Array.isArray(data?.likely)
-        ? data.likely
-        : Array.isArray(data?.likely?.lines)
-          ? data.likely.lines
-          : Array.isArray(data?.questions?.entries)
-            ? data.questions.entries
-            : Array.isArray(data?.likely?.entries)
-              ? data.likely.entries
-              : []
+// Single input layout: an array of `{ id, text, title, kids }`.
+function normalizeQuestions(raw) {
+  if (!Array.isArray(raw)) return []
   const list = []
   const seen = new Set()
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i]
     if (!entry || typeof entry !== 'object') continue
-    const text = typeof (entry.text ?? entry.prompt ?? entry.question) === 'string'
-      ? (entry.text ?? entry.prompt ?? entry.question).trim()
-      : ''
-    if (!text) continue
-    const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `q-${i + 1}`
-    if (seen.has(id)) continue
+    const text = typeof entry.text === 'string' ? entry.text.trim() : ''
+    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+    if (!text || !id || seen.has(id)) continue
     seen.add(id)
-    const title = trimTitle(entry.title ?? entry.award, 'Most Likely')
-    const kids = Boolean(entry.kids ?? entry.little ?? entry.children)
-    list.push({ id, text, title, kids })
+    list.push({
+      id,
+      text,
+      title: trimTitle(entry.title, 'Most Likely'),
+      kids: Boolean(entry.kids),
+    })
   }
   return list
+}
+
+// Order questions with unseen ones first (shuffled), then oldest-used ones if the pool wraps.
+function orderPool(all, used, random) {
+  const usedIndex = new Map(used.map((id, i) => [id, i]))
+  const fresh = shuffle(all.filter(q => !usedIndex.has(q.id)), random)
+  const seenBefore = all
+    .filter(q => usedIndex.has(q.id))
+    .sort((a, b) => usedIndex.get(a.id) - usedIndex.get(b.id))
+  return [...fresh, ...seenBefore]
 }
 
 function pickNextQuestion(pool, usedIds, needKids) {
@@ -94,15 +104,11 @@ function pickNextQuestion(pool, usedIds, needKids) {
   return anyPick
 }
 
-function roundParticipants(seats) {
-  const active = whoPlays(seats)
-  return active.length > 0 ? active : seats.map(seat => seat.id)
-}
-
 function startQuestion(state, seats, now) {
   const needKids = littleOnes(seats).length > 0
   const question = pickNextQuestion(state.pool, state.usedIds, needKids)
-  const who = roundParticipants(seats)
+  // Everyone currently in the room is on the ballot, away or not, so returning players can still vote.
+  const who = seats.map(seat => seat.id)
   const nextNumber = state.roundNumber + 1
   return {
     state: {
@@ -119,68 +125,70 @@ function startQuestion(state, seats, now) {
         counts: null,
         winners: null,
         totalVotes: 0,
+        hadVotes: false,
       },
     },
     window: true,
+    used: [question.id],
   }
 }
 
-function tallyRound(state, now) {
+function computeWinners(counts) {
+  let maxVotes = 0
+  for (const item of counts) {
+    if (item.count > maxVotes) maxVotes = item.count
+  }
+  if (maxVotes === 0) return { maxVotes: 0, winners: [] }
+  return {
+    maxVotes,
+    winners: counts.filter(item => item.count === maxVotes).map(item => item.id),
+  }
+}
+
+function recordRoundWins(priorWins, roundNumber, title, winners, maxVotes, totalVotes) {
+  const wins = {}
+  for (const [id, list] of Object.entries(priorWins)) {
+    const kept = list.filter(entry => entry.round !== roundNumber)
+    if (kept.length > 0) wins[id] = kept
+  }
+  if (winners.length === 0) return wins
+  const share = totalVotes > 0 ? maxVotes / totalVotes : 0
+  const solo = winners.length === 1
+  for (const winnerId of winners) {
+    const prev = wins[winnerId] ?? []
+    wins[winnerId] = [
+      ...prev,
+      {
+        round: roundNumber,
+        title,
+        votes: maxVotes,
+        share,
+        solo,
+      },
+    ]
+  }
+  return wins
+}
+
+function tallyRound(state, seats, now) {
   const { round } = state
+  const presentIds = new Set(seats.map(seat => seat.id))
   const tally = new Map()
   for (const id of round.candidates) {
-    if (id !== null) tally.set(id, 0)
+    if (id !== null && presentIds.has(id)) tally.set(id, 0)
   }
 
   let totalVotes = 0
-  for (const targetId of Object.values(round.votes)) {
-    if (targetId !== null && tally.has(targetId)) {
+  for (const [voterId, targetId] of Object.entries(round.votes)) {
+    if (presentIds.has(voterId) && targetId !== null && tally.has(targetId)) {
       tally.set(targetId, tally.get(targetId) + 1)
       totalVotes++
     }
   }
 
-  let maxVotes = 0
-  for (const count of tally.values()) {
-    if (count > maxVotes) maxVotes = count
-  }
-
-  const winners = maxVotes > 0
-    ? [...tally.entries()].filter(([, count]) => count === maxVotes).map(([id]) => id)
-    : []
-  const winnerSet = new Set(winners)
-
   const counts = [...tally.entries()].map(([id, count]) => ({ id, count }))
-
-  // Accumulate crowd-match points privately on the server; released once at game end.
-  const crowdPoints = { ...state.crowdPoints }
-  if (winners.length > 0) {
-    for (const [voterId, targetId] of Object.entries(round.votes)) {
-      if (winnerSet.has(targetId)) {
-        crowdPoints[voterId] = (crowdPoints[voterId] ?? 0) + 1
-      }
-    }
-  }
-
-  // Record won titles for each round winner.
-  const wins = { ...state.wins }
-  if (winners.length > 0) {
-    const share = totalVotes > 0 ? maxVotes / totalVotes : 0
-    const solo = winners.length === 1
-    for (const winnerId of winners) {
-      const prior = wins[winnerId] ?? []
-      wins[winnerId] = [
-        ...prior,
-        {
-          round: state.roundNumber,
-          title: round.question.title,
-          votes: maxVotes,
-          share,
-          solo,
-        },
-      ]
-    }
-  }
+  const { maxVotes, winners } = computeWinners(counts)
+  const wins = recordRoundWins(state.wins, state.roundNumber, round.question.title, winners, maxVotes, totalVotes)
 
   const hasVotes = totalVotes > 0
   return {
@@ -188,26 +196,17 @@ function tallyRound(state, now) {
       ...state,
       phase: hasVotes ? 'tally' : 'show',
       dueAt: now + (hasVotes ? TALLY_MS : EMPTY_SHOW_MS),
-      crowdPoints,
       wins,
       round: {
         ...round,
         counts,
         winners,
         totalVotes,
+        hadVotes: hasVotes,
       },
     },
     window: true,
   }
-}
-
-function filterPoints(crowdPoints, seats) {
-  const present = new Set(seats.map(seat => seat.id))
-  const out = {}
-  for (const [id, n] of Object.entries(crowdPoints)) {
-    if (present.has(id) && n > 0) out[id] = n
-  }
-  return out
 }
 
 function finishGame(state, seats) {
@@ -218,13 +217,11 @@ function finishGame(state, seats) {
       dueAt: null,
       seatOrder: seats.map(seat => seat.id),
     },
-    points: filterPoints(state.crowdPoints, seats),
   }
 }
 
 function countActiveVoters(seats, who) {
-  const active = seats.filter(seat => who.includes(seat.id) && !seat.away)
-  return active.length
+  return seats.filter(seat => who.includes(seat.id) && !seat.away).length
 }
 
 function countVotesFromActive(seats, who, votes) {
@@ -262,30 +259,36 @@ function assignTitles(seatOrder, wins) {
 
   for (const id of order) {
     const list = sortedWins.get(id)
-    if (list.length === 0) {
-      assigned.set(id, FALLBACK_TITLE)
-      continue
-    }
+    if (list.length === 0) continue
     const unique = list.find(w => !usedTitles.has(w.title))
     const chosen = unique ? unique.title : list[0].title
     usedTitles.add(chosen)
     assigned.set(id, chosen)
   }
 
+  // Give each player who won nothing a distinct kind fallback title (starting with "Suspiciously Innocent").
+  let fallbackIdx = 0
+  for (const id of seatOrder) {
+    if (assigned.has(id)) continue
+    assigned.set(id, FALLBACK_TITLES[fallbackIdx % FALLBACK_TITLES.length])
+    fallbackIdx++
+  }
+
   return assigned
 }
 
-export function start({ seats, options = {}, data = {}, now, random }) {
+export function start({ seats, options = {}, data = {}, used = [], now, random }) {
   const total = QUESTION_COUNTS[options?.questions] ?? DEFAULT_QUESTIONS
-  const all = normalizeQuestions(data)
+  const all = normalizeQuestions(data?.questions ?? QUESTIONS)
   if (all.length < total) {
     throw new Error(`likely: need at least ${total} questions, got ${all.length}`)
   }
 
-  // Keep enough shuffled kids questions AND shuffled general questions in state so Little can toggle on any round.
-  const shuffledAll = shuffle(all, random)
-  const kidsPool = shuffledAll.filter(q => q.kids).slice(0, total)
-  const generalPool = shuffledAll.slice(0, total)
+  // Keep enough ordered kids questions AND general questions so Little can toggle on any round
+  // while avoiding questions already played earlier in the evening (`used`).
+  const ordered = orderPool(all, used, random)
+  const kidsPool = ordered.filter(q => q.kids).slice(0, total)
+  const generalPool = ordered.slice(0, total)
   const seen = new Set()
   const pool = []
   for (const q of [...generalPool, ...kidsPool]) {
@@ -304,7 +307,6 @@ export function start({ seats, options = {}, data = {}, now, random }) {
       pool,
       usedIds: [],
       seatOrder: seats.map(seat => seat.id),
-      crowdPoints: {},
       wins: {},
       round: null,
     },
@@ -335,7 +337,7 @@ export function advance(state, { seats, now }) {
   }
 
   if (synced.phase === 'vote') {
-    return tallyRound(synced, now)
+    return tallyRound(synced, seats, now)
   }
 
   if (synced.phase === 'tally') {
@@ -353,10 +355,6 @@ export function advance(state, { seats, now }) {
     if (synced.roundNumber < synced.total) {
       return startQuestion(synced, seats, now)
     }
-    return finishGame(synced, seats)
-  }
-
-  if (synced.phase === 'wrap') {
     return finishGame(synced, seats)
   }
 
@@ -385,7 +383,7 @@ export function act(state, { seats, player, action, now }) {
 
   if (allDone(seats, nextState.round.who, id => Object.hasOwn(votes, id))) {
     return {
-      ...tallyRound(nextState, now),
+      ...tallyRound(nextState, seats, now),
       reply: { voted: true },
     }
   }
@@ -400,12 +398,10 @@ export function seat(state, { seats, player, change, now }) {
   const seatOrder = seats.map(s => s.id)
   let next = { ...state, seatOrder }
 
-  if (change === 'removed') {
+  if (change === 'left' || change === 'removed') {
     const wins = { ...next.wins }
     delete wins[player.id]
-    const crowdPoints = { ...next.crowdPoints }
-    delete crowdPoints[player.id]
-    next = { ...next, wins, crowdPoints }
+    next = { ...next, wins }
 
     if (next.round) {
       const wasCandidate = next.round.candidates.includes(player.id)
@@ -414,34 +410,55 @@ export function seat(state, { seats, player, change, now }) {
       for (const [voterId, targetId] of Object.entries(next.round.votes)) {
         if (voterId !== player.id && targetId !== player.id) votes[voterId] = targetId
       }
-      const counts = next.round.counts
-        ? next.round.counts.filter(item => item.id !== player.id)
-        : null
-      const winners = next.round.winners
-        ? next.round.winners.filter(id => id !== player.id)
-        : null
+
+      if (next.phase === 'tally' || next.phase === 'show') {
+        // Leave the departed player out of the count and recompute winners from whoever remains.
+        const counts = (next.round.counts ?? []).filter(item => item.id !== player.id)
+        const totalVotes = counts.reduce((sum, item) => sum + item.count, 0)
+        const { maxVotes, winners } = computeWinners(counts)
+        const updatedWins = recordRoundWins(
+          next.wins,
+          next.roundNumber,
+          next.round.question.title,
+          winners,
+          maxVotes,
+          totalVotes,
+        )
+        next = {
+          ...next,
+          wins: updatedWins,
+          round: {
+            ...next.round,
+            candidates,
+            votes,
+            counts,
+            winners,
+            totalVotes,
+          },
+        }
+        return { state: next }
+      }
+
       next = {
         ...next,
         round: {
           ...next.round,
           candidates,
           votes,
-          counts,
-          winners,
         },
       }
       if (next.phase === 'vote') {
         if (allDone(seats, next.round.who, id => Object.hasOwn(next.round.votes, id))) {
-          return tallyRound(next, now)
+          return tallyRound(next, seats, now)
         }
         if (wasCandidate) return { state: next, window: true }
       }
     }
   }
 
-  if (next.phase === 'vote' && next.round && (change === 'left' || change === 'removed' || change === 'away')) {
+  if (next.phase === 'vote' && next.round && change === 'away') {
     if (allDone(seats, next.round.who, id => Object.hasOwn(next.round.votes, id))) {
-      return tallyRound(next, now)
+      return tallyRound(next, seats, now)
     }
   }
 
@@ -456,16 +473,7 @@ export function skip(state, { seats, now }) {
   if (synced.roundNumber < synced.total) {
     return startQuestion(synced, seats, now)
   }
-  // Skipping the last question moves to a brief wrap beat so advance() commits prior rounds' points cleanly.
-  return {
-    state: {
-      ...synced,
-      phase: 'wrap',
-      dueAt: now + WRAP_MS,
-      round: null,
-    },
-    window: true,
-  }
+  return finishGame(synced, seats)
 }
 
 export function tv(state, { seats }) {
@@ -518,25 +526,17 @@ export function tv(state, { seats }) {
     }
   }
 
-  if (state.phase === 'show') {
-    return {
-      phase: 'show',
-      pill,
-      round: state.roundNumber,
-      total: state.total,
-      question: state.round.question.text,
-      title: state.round.question.title,
-      counts: state.round.counts,
-      winners: state.round.winners,
-      durationMs: state.round.totalVotes > 0 ? SHOW_MS : EMPTY_SHOW_MS,
-    }
-  }
-
   return {
-    phase: 'wrap',
-    pill: 'Final Titles',
+    phase: 'show',
+    pill,
+    round: state.roundNumber,
     total: state.total,
-    durationMs: WRAP_MS,
+    question: state.round.question.text,
+    title: state.round.question.title,
+    counts: state.round.counts,
+    winners: state.round.winners,
+    hadVotes: state.round.hadVotes,
+    durationMs: state.round.hadVotes ? SHOW_MS : EMPTY_SHOW_MS,
   }
 }
 
@@ -547,15 +547,6 @@ export function phone(state, { seats, player }) {
       pill: 'Get Ready',
       total: state.total,
       durationMs: INTRO_MS,
-    }
-  }
-
-  if (state.phase === 'wrap' || state.phase === 'done') {
-    return {
-      phase: 'wrap',
-      pill: 'Final Titles',
-      total: state.total,
-      durationMs: WRAP_MS,
     }
   }
 
@@ -611,12 +602,14 @@ export function phone(state, { seats, player }) {
     title: state.round.question.title,
     counts: state.round.counts,
     winners: state.round.winners,
-    durationMs: state.round.totalVotes > 0 ? SHOW_MS : EMPTY_SHOW_MS,
+    hadVotes: state.round.hadVotes,
+    durationMs: state.round.hadVotes ? SHOW_MS : EMPTY_SHOW_MS,
   }
 }
 
-export function finished(state) {
-  if (state.phase !== 'done') return null
+export function finished(state, force = false) {
+  const forced = force === true || Boolean(force && typeof force === 'object')
+  if (state.phase !== 'done' && !forced) return null
   const assigned = assignTitles(state.seatOrder, state.wins)
   const anyWon = state.seatOrder.some(id => (state.wins[id]?.length ?? 0) > 0)
   const standings = state.seatOrder.map(id => ({
@@ -627,7 +620,7 @@ export function finished(state) {
   return {
     standings,
     moment: {
-      text: anyWon ? 'The family has spoken!' : 'Everyone stayed suspiciously innocent!',
+      text: anyWon ? 'The family has spoken!' : 'Everyone stayed off the hook!',
       ids: [...state.seatOrder],
     },
   }

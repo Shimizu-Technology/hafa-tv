@@ -5,10 +5,19 @@
   'use strict'
 
   var PREFIX_RE = /^who['\u2019]s most likely to\s+/i
+  var HURRY_MS = 5000
   var root = null
   var ctx = null
   var drawnKey = null
   var refs = null
+  var hurryTimer = null
+
+  function clearHurry() {
+    if (hurryTimer !== null) {
+      clearTimeout(hurryTimer)
+      hurryTimer = null
+    }
+  }
 
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild)
@@ -55,7 +64,7 @@
     var names = []
     for (var i = 0; i < ids.length; i++) {
       var p = findPlayer(players, ids[i])
-      names.push(p ? ctx.name(p) : 'A player')
+      if (p) names.push(ctx.name(p))
     }
     if (names.length === 0) return ''
     if (names.length === 1) return names[0]
@@ -63,22 +72,31 @@
     return names.slice(0, -1).join(', ') + ' & ' + names[names.length - 1]
   }
 
+  function introSubtitle(view) {
+    var secretOk = view.players && view.players.length >= 5
+    return secretOk
+      ? String(view.total) + ' questions \u00b7 Votes stay secret'
+      : String(view.total) + ' questions \u00b7 Tap who fits best'
+  }
+
   function keyFor(view) {
     var countLen = view.counts ? view.counts.length : 0
-    var winLen = view.winners ? view.winners.length : 0
+    var winKey = view.winners ? view.winners.join(',') : ''
     var candLen = view.candidates ? view.candidates.length : 0
-    return String(view.stageNumber) + ':' + String(view.phase) + ':' + String(candLen) + ':' + String(countLen) + ':' + String(winLen)
+    return String(view.stageNumber) + ':' + String(view.phase) + ':' + String(candLen) + ':' + String(countLen) + ':' + winKey
   }
 
   function drawIntro(view) {
     var stage = ctx.el('div', 'lk-center')
     var icon = ctx.art('icon.svg', "Who's Most Likely To")
     icon.className = 'lk-intro-icon'
+    var sub = ctx.el('p', 'lk-intro-sub', introSubtitle(view))
     stage.appendChild(icon)
     stage.appendChild(ctx.el('p', 'lk-eyebrow', "Who's most likely to\u2026"))
     stage.appendChild(ctx.el('h1', 'lk-intro-title', 'Point your phone!'))
-    stage.appendChild(ctx.el('p', 'lk-intro-sub', String(view.total) + ' questions \u00b7 Votes stay secret'))
+    stage.appendChild(sub)
     root.appendChild(stage)
+    refs = { introSub: sub }
   }
 
   function drawPrompt(view) {
@@ -138,8 +156,21 @@
       nameNodes: nameNodes,
       meter: meter,
       dots: dots,
-      label: label
+      label: label,
+      done: 0,
+      total: 0
     }
+  }
+
+  function setMeterText(urgent) {
+    if (!refs || !refs.meter) return
+    refs.meter.className = urgent ? 'lk-meter is-urgent' : 'lk-meter'
+    if (urgent) {
+      refs.label.textContent = 'Hurry! ' + String(refs.done) + ' of ' + String(refs.total) + ' voted'
+      return
+    }
+    var suffix = refs.total >= 5 ? ' \u00b7 Votes stay secret' : ''
+    refs.label.textContent = String(refs.done) + ' of ' + String(refs.total) + ' voted' + suffix
   }
 
   function refreshVote(view) {
@@ -151,16 +182,23 @@
 
     var total = view.voterCount || 0
     var done = view.votedCount || 0
+    refs.done = done
+    refs.total = total
+
     clear(refs.dots)
     for (var d = 0; d < total; d++) {
       refs.dots.appendChild(ctx.el('span', d < done ? 'lk-dot is-filled' : 'lk-dot'))
     }
 
-    var urgent = typeof view.timeLeftMs === 'number' && view.timeLeftMs <= 5000
-    refs.meter.className = urgent ? 'lk-meter is-urgent' : 'lk-meter'
-    refs.label.textContent = urgent
-      ? 'Hurry! ' + String(done) + ' of ' + String(total) + ' voted'
-      : String(done) + ' of ' + String(total) + ' voted \u00b7 Votes stay secret'
+    clearHurry()
+    var urgent = typeof view.timeLeftMs === 'number' && view.timeLeftMs <= HURRY_MS
+    setMeterText(urgent)
+    if (!urgent && typeof view.timeLeftMs === 'number' && isFinite(view.timeLeftMs)) {
+      hurryTimer = setTimeout(function () {
+        hurryTimer = null
+        setMeterText(true)
+      }, view.timeLeftMs - HURRY_MS)
+    }
   }
 
   function drawArena(view) {
@@ -178,7 +216,7 @@
       top.appendChild(ctx.el('h1', 'lk-banner-q', parts.body))
     } else if (winners.length === 0) {
       top.appendChild(ctx.el('p', 'lk-eyebrow', parts.body))
-      top.appendChild(ctx.el('h1', 'lk-banner-q', 'No votes this round!'))
+      top.appendChild(ctx.el('h1', 'lk-banner-q', view.hadVotes ? 'Next question coming up\u2026' : 'No votes this round!'))
     } else {
       top.appendChild(ctx.el('p', 'lk-eyebrow', parts.body))
       var awardRow = ctx.el('div', 'lk-award-row')
@@ -198,7 +236,10 @@
 
     if (isShow && winners.length === 0) {
       var empty = ctx.el('div', 'lk-empty-show')
-      empty.appendChild(ctx.el('p', 'lk-empty-copy', 'Nobody wanted to point fingers! Next question coming up\u2026'))
+      var msg = view.hadVotes
+        ? 'Someone left mid-reveal \u2014 on to the next one!'
+        : 'Nobody wanted to point fingers! Next question coming up\u2026'
+      empty.appendChild(ctx.el('p', 'lk-empty-copy', msg))
       wrap.appendChild(empty)
       root.appendChild(wrap)
       return
@@ -215,22 +256,19 @@
     for (var i = 0; i < counts.length; i++) {
       var item = counts[i]
       var player = findPlayer(view.players, item.id)
+      if (!player) continue
       var slot = slotIndex(view.players, item.id)
       var isWinner = isShow && hasId(winners, item.id)
       var ratio = item.count / maxCount
 
-      var colCls = 'lk-col lk-slot-' + String(slot)
-      if (isWinner) colCls += ' is-winner'
-      else if (isShow) colCls += ' is-other'
-
+      // Nobody is greyed out or shrunk: everyone stays full brightness and >= 1.0x size.
+      var colCls = 'lk-col lk-slot-' + String(slot) + (isWinner ? ' is-winner' : '')
       var col = ctx.el('div', colCls)
 
-      // Growing animal riding RIGHT on top of its rising vote pillar!
       var riser = ctx.el('div', 'lk-riser')
 
       var figure = ctx.el('div', 'lk-figure')
-      // Scale avatar proportionally to votes: 0.84 for 0 votes up to 1.46 for the leader!
-      var scale = item.count === 0 ? 0.84 : (0.98 + ratio * 0.48)
+      var scale = item.count === 0 ? 1.0 : (1.06 + ratio * 0.36)
       var figureInner = ctx.el('div', 'lk-figure-inner')
       figureInner.style.transform = 'scale(' + scale.toFixed(2) + ')'
 
@@ -240,30 +278,25 @@
         figureInner.appendChild(crown)
       }
 
-      if (player) {
-        var avatar = ctx.art(player.avatar, ctx.name(player))
-        avatar.className = 'lk-col-avatar'
-        figureInner.appendChild(avatar)
-      } else {
-        figureInner.appendChild(ctx.el('div', 'lk-col-left-badge', '?'))
-      }
+      var avatar = ctx.art(player.avatar, ctx.name(player))
+      avatar.className = 'lk-col-avatar'
+      figureInner.appendChild(avatar)
 
       figure.appendChild(figureInner)
       riser.appendChild(figure)
 
-      // Vote count pill sits directly between the animal and its pillar
-      riser.appendChild(ctx.el('div', isWinner ? 'lk-count-pill is-winner' : 'lk-count-pill', String(item.count)))
+      // No zeros: only display vote count pill when a player received at least 1 vote.
+      if (item.count > 0) {
+        riser.appendChild(ctx.el('div', isWinner ? 'lk-count-pill is-winner' : 'lk-count-pill', String(item.count)))
+      }
 
-      // Patterned growing pillar directly underneath (2.6vh for 0 votes up to 27vh for max votes!)
       var pillar = ctx.el('div', 'lk-pillar')
-      var hVh = item.count === 0 ? 2.6 : (7.5 + ratio * 19.5)
+      var hVh = item.count === 0 ? 3.2 : (8 + ratio * 19)
       pillar.style.height = hVh.toFixed(1) + 'vh'
       riser.appendChild(pillar)
 
       col.appendChild(riser)
-
-      // Name below floor line
-      col.appendChild(ctx.el('div', 'lk-col-name', player ? ctx.name(player) : 'Left'))
+      col.appendChild(ctx.el('div', 'lk-col-name', ctx.name(player)))
       stage.appendChild(col)
     }
 
@@ -271,32 +304,27 @@
     root.appendChild(wrap)
   }
 
-  function drawWrap() {
-    var stage = ctx.el('div', 'lk-center')
-    var crown = ctx.art('crown.svg', 'Final titles')
-    crown.className = 'lk-intro-icon'
-    stage.appendChild(crown)
-    stage.appendChild(ctx.el('h1', 'lk-intro-title', 'Counting up your titles\u2026'))
-    root.appendChild(stage)
-  }
-
   function update(view) {
     var key = keyFor(view)
     if (key !== drawnKey) {
+      clearHurry()
       drawnKey = key
       refs = null
       clear(root)
       if (view.phase === 'intro') drawIntro(view)
       else if (view.phase === 'prompt') drawPrompt(view)
       else if (view.phase === 'vote') drawVote(view)
-      else if (view.phase === 'tally' || view.phase === 'show') drawArena(view)
-      else drawWrap()
+      else drawArena(view)
+    }
+    if (view.phase === 'intro' && refs && refs.introSub) {
+      refs.introSub.textContent = introSubtitle(view)
     }
     if (view.phase === 'vote') refreshVote(view)
   }
 
   HafaGames.add('likely', {
     mount: function (to, tools) {
+      clearHurry()
       root = to
       ctx = tools
       drawnKey = null
@@ -304,6 +332,7 @@
     },
     update: update,
     unmount: function () {
+      clearHurry()
       root = null
       ctx = null
       drawnKey = null
