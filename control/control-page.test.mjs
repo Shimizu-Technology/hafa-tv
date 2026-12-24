@@ -14,7 +14,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('review')
 const script = [
-  'rights', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'people', 'parts', 'live', 'home-page', 'screen-settings', 'tv-now', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -191,6 +191,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   // lost, and its repeats take no time. With env.repeats the test sees each repeat itself.
   const lost = new Map()
   const uploads = []
+  const lists = [] // Each answer to /api/photos: 'first' without a mark, then 'same' or a 'whole' new one.
   class XMLHttpRequest {
     headers = {}
     events = new Map()
@@ -250,13 +251,15 @@ function page(path, respond, storage = new Map(), env = {}) {
     get innerWidth() { return env.viewport?.width ?? 0 },
     get innerHeight() { return env.viewport?.height ?? 0 },
     ...(env.visualViewport ? { visualViewport: env.visualViewport } : {}),
-    ...(env.laptop ? { matchMedia: query => ({ matches: query.includes('min-width'), addEventListener() {} }) } : {}),
+    // Nothing moves unless a test asks for it, so the next photo of the viewer is there at once.
+    matchMedia: query => ({ matches: query.includes('min-width') ? Boolean(env.laptop) : query.includes('reduced-motion') && !env.motion, addEventListener() {}, removeEventListener() {} }),
     scrollTo(x, y) { scrollY = y ?? x.top },
+    scrollBy(x, y) { scrollY = Math.max(0, scrollY + y) },
     ...(env.matchMedia ? { matchMedia: env.matchMedia } : {}),
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent
   }
-  runInNewContext(script, {
+  const world = {
     document, location, history, navigator: env.navigator ?? {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
     crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
     ...(env.IntersectionObserver ? { IntersectionObserver: env.IntersectionObserver } : {}),
@@ -292,10 +295,21 @@ function page(path, respond, storage = new Map(), env = {}) {
       if (path === '/api/session' && !result.error) access = result.state === 'active' ? accessLine(result) : null
       const line = late ?? (result.error === 'access-denied' ? result.access ?? null : access)
       late = null
-      return { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: !result.error && (!result.status || result.status < 400), status: result.status ?? (result.error ? 500 : 200), json: async () => structuredClone(result) }
+      const status = result.status ?? (result.error ? 500 : 200)
+      const answer = { headers: { get: name => name === 'Hafa-Access' ? line : null }, ok: status < 400, status, json: async () => structuredClone(result), text: async () => JSON.stringify(result) }
+      if (path !== '/api/photos' || status !== 200 || !Array.isArray(result.shown) || env.oldServer) return answer
+      // As the real one: a mark for the whole list but not for what's on the TV, and no list for who has that one.
+      const mark = JSON.stringify([line, { ...result, shown: result.shown.map(({ onTV, ...photo }) => photo) }])
+      const same = options.headers?.['If-None-Match'] === mark
+      lists.push(same ? 'same' : options.headers?.['If-None-Match'] ? 'whole' : 'first')
+      const more = { ETag: mark, 'Hafa-On-TV': result.shown.filter(photo => photo.onTV).map(photo => photo.id).join(' ') }
+      const unread = async () => { throw new TypeError('there is no body') }
+      return { ...answer, headers: { get: name => more[name] ?? answer.headers.get(name) }, ...(same && { ok: false, status: 304, json: unread, text: unread }) }
     }
-  })
+  }
+  runInNewContext(script, world)
   return {
+    world, // The page's own functions, for a part another screen will use.
     document, main, nav, dialog, notice,
     get strip() { return body.children.find(item => item.className === 'strip') },
     get links() { return nav.querySelectorAll('a').filter(link => !link.hidden).map(link => link.href) },
@@ -305,7 +319,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       assert.ok(link, 'no way to ' + path)
       this.event('click', { target: link })
     },
-    calls, uploads, location, storage, history,
+    calls, lists, uploads, location, storage, history,
     setAccess(role, ...rights) { access = accessLine({ role, rights }) },
     // The next answer was made before the rights changed.
     lateAccess(role, ...rights) { late = accessLine({ role, rights }) },
@@ -363,7 +377,9 @@ function page(path, respond, storage = new Map(), env = {}) {
       assert.ok(control, 'missing button ' + label)
       return control
     },
-    buttonByKey: key => [main, dialog].flatMap(part => part.querySelectorAll('[data-control]')).find(item => item.dataset.control === key)
+    // On the screen, or over it, or in the sheet: one photo over the whole screen, and the line about photos being sent.
+    buttonByKey: key => [main, ...body.children.filter(item => ![main, nav, dialog, notice].includes(item)), dialog]
+      .flatMap(part => [...(part.dataset.control ? [part] : []), ...part.querySelectorAll('[data-control]')]).find(item => item.dataset.control === key)
   }
 }
 
@@ -1165,16 +1181,65 @@ const photo = (index, state = 'shown') => ({
 })
 const photoPath = (item, action) => '/api/photos/' + item.id + '/' + action
 const toggle = (screen, item) => screen.buttonByKey('change:' + item.id)
-const grid = screen => screen.main.querySelectorAll('div').find(item => item.className === 'photo-grid')
+// The photos on the page. In the library every tile is one button.
+function grid(screen) {
+  const wall = screen.main.querySelectorAll('div').find(item => item.className === 'photo-wall')
+  if (!wall) return screen.main.querySelectorAll('div').find(item => item.className === 'photo-grid')
+  return {
+    get children() { return wall.querySelectorAll('button').filter(item => item.className === 'photo-square') },
+    get textContent() { return wall.textContent },
+    fire: (name, detail) => wall.fire(name, detail),
+    querySelector: selector => wall.querySelector(selector),
+    querySelectorAll: selector => wall.querySelectorAll(selector)
+  }
+}
+const viewerOf = screen => screen.document.body.children.find(item => item.className === 'viewer')
+// A tap on a photo in the library: it opens over the whole screen.
+function openPhoto(screen, item) {
+  const tile = screen.buttonByKey('open-photo:' + item.id)
+  assert.ok(tile, 'missing photo ' + item.id)
+  tile.fire('click')
+  return viewerOf(screen)
+}
+const closePhoto = screen => screen.buttonByKey('viewer-back').fire('click')
+// The library shows other photos: 'all', 'unassigned', 'hidden', 'skipped' or 'deleted'.
+function filterTo(screen, name) {
+  screen.buttonByKey('photo-filter').fire('click')
+  inSheet(screen, 'photo-filter:' + name).fire('click')
+}
+// The “…” of a photo, which opens the photo first if it isn't open yet.
+function openMore(screen, { id }) {
+  if (screen.location.hash !== '#photo=' + id) {
+    if (viewerOf(screen)) closePhoto(screen)
+    openPhoto(screen, { id })
+  }
+  screen.buttonByKey('photo-menu:' + id).fire('click')
+}
+function openGamePhotos(screen) {
+  screen.buttonByKey('photo-filter').fire('click')
+  inSheet(screen, 'game-photos').fire('click')
+}
+// Skipped is one of the library's filters, and From Immich is on To check.
+async function openSkipped(screen) {
+  if (screen.location.pathname !== '/photos') screen.tab('/photos')
+  await setImmediate()
+  if (screen.buttonByKey('photo-filter').textContent !== 'Skipped') filterTo(screen, 'skipped')
+}
+async function openFromImmich(screen) {
+  screen.tab('/check')
+  await setImmediate()
+  screen.buttonByKey('check:immich').fire('click')
+}
+const photoCountText = screen => screen.main.querySelectorAll('p').find(item => item.className === 'photo-count').textContent
 // What the page says about the photos: the message above the tabs, or the line there while something stays wrong.
 const feedback = screen => screen.notice.textContent && !screen.notice.classes.has('sr-only') ? screen.notice : screen.strip
 const toastWords = screen => screen.notice.children.find(item => item.className === 'toast-words')?.textContent ?? ''
 
-function gallery(items, { role = owner, storage, receipt } = {}) {
+function gallery(items, { role = owner, storage, receipt, path: address = '/photos', env } = {}) {
   let listError
   const writes = new Map()
   const library = new Map(items.map(item => [item.id, item]))
-  const screen = page('/photos', (path, data) => {
+  const screen = page(address, (path, data) => {
     if (path === '/api/session') return listError?.status === 403 ? { state: 'removed' } : role
     if (path.startsWith('/api/photos/receipt/')) {
       const id = path.slice('/api/photos/receipt/'.length)
@@ -1196,13 +1261,15 @@ function gallery(items, { role = owner, storage, receipt } = {}) {
     }
     assert.ok(data, path)
     const write = Promise.withResolvers()
-    if (path === '/api/photos/many/delete') {
-      writes.set(photoPath(data.photos[0], 'delete'), write)
-      return write.promise.then(value => ({ changed: [value], already: [], failed: [] }))
+    if (path.startsWith('/api/photos/many/')) {
+      assert.equal(data.photos.length, 1)
+      writes.set(photoPath(data.photos[0], path.slice('/api/photos/many/'.length)), write)
+      return write.promise.then(value => value.error ? value
+        : value.failed ? { changed: [], already: [], failed: [value.failed] } : { changed: [value], already: [], failed: [] })
     }
     writes.set(path, write)
     return write.promise
-  }, storage)
+  }, storage, env)
   return {
     screen, library, writes,
     listError(error) { listError = error },
@@ -1217,147 +1284,179 @@ function gallery(items, { role = owner, storage, receipt } = {}) {
   }
 }
 
-test('two hides settle independently in place and a failed refresh does not block Undo', async () => {
+test('hiding goes on to the next photo, keeps every photo in its place, and Undo works while the list can’t be read', async () => {
   const [a, b, c] = [photo(1), photo(2), photo(3)]
-  const f = gallery([a, b, c])
+  const f = gallery([c, b, a])
   const { screen } = f
   await setImmediate()
   const original = [...grid(screen).children]
   screen.scroll(740)
-  toggle(screen, a).focus()
-  toggle(screen, a).fire('click')
+  openPhoto(screen, b)
+  toggle(screen, b).focus()
   toggle(screen, b).fire('click')
-  assert.deepEqual([...f.writes.keys()], [photoPath(a, 'hide'), photoPath(b, 'hide')])
-  assert.equal(toggle(screen, a).textContent, 'Hiding…')
+  assert.deepEqual([...f.writes.keys()], [photoPath(b, 'hide')])
   assert.equal(toggle(screen, b).textContent, 'Hiding…')
-  assert.equal(screen.main.querySelectorAll('button').some(button => button.textContent === 'Undo'), false)
-  toggle(screen, a).fire('click')
-  assert.equal(feedback(screen).textContent, 'This change is still in progress.')
+  toggle(screen, b).fire('click')
+  assert.equal(f.writes.size, 1, 'one change at a time')
+  f.listError({ status: 503, error: 'try-again' })
   f.confirm(b, 'hide')
   await setImmediate()
-  assert.equal(toggle(screen, b)?.textContent, 'Undo')
-  assert.equal(toggle(screen, a).textContent, 'Hiding…')
-  f.listError({ status: 503, error: 'try-again' })
-  f.confirm(a, 'hide')
-  await setImmediate()
-  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
-  assert.ok(grid(screen).children.every((tile, index) => tile === original[index]))
-  assert.equal(grid(screen).children.length, original.length)
-  assert.equal(screen.scrollY, 740)
-  assert.equal(screen.document.activeElement, toggle(screen, a))
-  assert.match(toggle(screen, a).attributes.get('aria-label'), /photo 1, added 3 December/)
-  toggle(screen, a).fire('click')
-  assert.equal(screen.calls.at(-1).data.version, 2)
-  f.confirm(a, 'restore')
-  await setImmediate()
+  // On to the next one, which has its own buttons, with the way back in the toast.
+  assert.equal(screen.location.hash, '#photo=' + a.id)
+  assert.equal(toggle(screen, b), undefined)
   assert.equal(toggle(screen, a).textContent, 'Hide')
-  assert.equal(toggle(screen, b)?.textContent, 'Undo')
   assert.equal(screen.document.activeElement, toggle(screen, a))
-  screen.advance(60_000)
-  screen.tick(10_000)
-  assert.equal(toggle(screen, b)?.textContent, 'Undo')
+  assert.equal(toastWords(screen), 'Photo hidden.')
+  assert.equal(screen.strip.textContent, 'Can’t reach Hafa TV. Trying again…')
+  assert.deepEqual(grid(screen).children, original)
+  assert.ok(original[1].classes.has('photo-dim'))
+  assert.match(original[1].attributes.get('aria-label'), /added 3 December, hidden/)
+  screen.button('Undo').fire('click')
+  assert.deepEqual(screen.calls.at(-1).data.photos, [{ id: b.id, version: 2 }])
+  f.confirm(b, 'restore')
+  await setImmediate()
+  assert.equal(screen.location.hash, '#photo=' + b.id, 'Undo goes back to that photo')
+  assert.equal(toggle(screen, b).textContent, 'Hide')
+  assert.equal(original[1].classes.has('photo-dim'), false)
   f.listError(null)
   screen.tick(3000)
   await setImmediate()
-  assert.equal(feedback(screen).textContent, '')
-  assert.ok(grid(screen).children.every((tile, index) => tile === original[index]))
-  assert.equal(grid(screen).children.length, original.length)
+  assert.equal(screen.strip.textContent, '')
+  closePhoto(screen)
+  assert.equal(viewerOf(screen), undefined)
+  assert.equal(screen.scrollY, 740, 'closing lands on the same place')
+  assert.equal(screen.document.activeElement, original[1])
+  assert.deepEqual(grid(screen).children, original)
+})
+
+test('a photo that left the list keeps its place until the list is opened again', async () => {
+  const [a, b, c] = [photo(1, 'hidden'), photo(2, 'hidden'), photo(3, 'hidden')]
+  const f = gallery([c, b, a])
+  const { screen } = f
+  await setImmediate()
+  filterTo(screen, 'hidden')
+  const original = [...grid(screen).children]
+  assert.equal(original.length, 3)
+  f.library.set(b.id, { ...b, state: 'shown', version: 2 })
+  f.library.delete(a.id)
+  screen.tick(3000)
+  await setImmediate()
+  assert.deepEqual(grid(screen).children, original)
+  assert.ok(original[1].querySelector('img'), 'brought back by somebody else, and still a photo')
+  assert.equal(original[2].querySelector('img'), undefined, 'gone')
+  assert.equal(original[2].attributes.get('aria-hidden'), 'true')
   screen.tab('/')
   screen.tab('/photos')
   await setImmediate()
-  assert.equal(grid(screen).children.length, 2, 'coming back tidies the list')
+  assert.deepEqual(grid(screen).children, [original[0]])
 })
 
 test('a stale hide shows the server state, and rate limiting gives a visible refusal', async () => {
   const a = photo(1)
-  const f = gallery([a, photo(2)])
+  const f = gallery([photo(2), a])
   const { screen } = f
   await setImmediate()
-  const original = grid(screen).children[0]
+  const original = grid(screen).children[1]
+  openPhoto(screen, a)
   toggle(screen, a).fire('click')
   const current = { ...a, version: 2, state: 'hidden', inRotation: false }
   f.library.set(a.id, current)
-  f.refuse(a, 'hide', { status: 409, error: 'photo-changed', current })
+  f.refuse(a, 'hide', { failed: current })
   await setImmediate()
-  assert.equal(feedback(screen).textContent, 'This photo is already hidden.')
-  assert.equal(grid(screen).children[0], original)
-  assert.match(original.textContent, /Hidden/)
-  assert.equal(toggle(screen, a), undefined)
-  screen.button('Hidden').fire('click')
+  assert.equal(toastWords(screen), 'Couldn’t hide the photo. It’s hidden now.')
+  assert.equal(grid(screen).children[1], original)
+  assert.ok(original.classes.has('photo-dim'))
+  assert.match(viewerOf(screen).textContent, /Hidden from the TV/)
   toggle(screen, a).focus()
   toggle(screen, a).fire('click')
   f.refuse(a, 'restore', { status: 429, error: 'slow-down' })
   await setImmediate()
-  assert.equal(feedback(screen).textContent, 'Wait a moment and try again.')
-  assert.equal(toggle(screen, a).textContent, 'Restore')
+  assert.equal(toastWords(screen), 'Wait a minute and try again.')
+  assert.equal(toggle(screen, a).textContent, 'Bring back')
+  assert.equal(screen.document.activeElement, toggle(screen, a))
   toggle(screen, a).fire('click')
+  assert.deepEqual(screen.calls.at(-1).data.photos, [{ id: a.id, version: 2 }])
   f.confirm(a, 'restore')
   await setImmediate()
-  assert.match(grid(screen).children[0].textContent, /ShownUndo/)
-  assert.equal(screen.document.activeElement, toggle(screen, a))
-  assert.equal(screen.calls.filter(call => call.path === photoPath(a, 'hide')).length, 1)
+  assert.equal(original.classes.has('photo-dim'), false)
+  assert.match(toastWords(screen), /Photo brought back\./)
 })
 
-test('deleting from the full view closes only the dialog that initiated the request', async () => {
+test('a delete that ends while another photo’s question is open leaves that question alone', async () => {
   const a = photo(1)
   const b = { ...photo(2), fileMissing: true }
-  const f = gallery([a, b])
+  const f = gallery([a, b, photo(3)])
   const { screen } = f
   await setImmediate()
-  assert.equal(screen.buttonByKey('delete:' + a.id), undefined)
-  grid(screen).children[0].querySelector('button').fire('click')
-  screen.buttonByKey('delete:' + a.id).fire('click')
-  screen.button('Delete photo', screen.dialog).fire('click')
-  screen.button('Cancel', screen.dialog).fire('click')
-  screen.button('Back to photos').fire('click')
-  grid(screen).children[1].querySelector('button').fire('click')
-  screen.buttonByKey('delete:' + b.id).fire('click')
-  const dialogB = screen.dialog.firstChild
+  assert.equal(viewerOf(screen), undefined, 'nothing to delete with before a photo is open')
+  const viewer = openPhoto(screen, a)
+  screen.buttonByKey('photo-menu:' + a.id).fire('click')
+  inSheet(screen, 'menu-delete:' + a.id).fire('click')
+  screen.button('Delete', screen.dialog).fire('click')
+  screen.button('Close', screen.dialog).fire('click')
+  assert.equal(screen.dialog.open, false)
+  screen.buttonByKey('viewer-after').fire('click')
+  assert.equal(screen.location.hash, '#photo=' + b.id)
+  assert.match(viewer.textContent, /The file of this photo is missing/)
   f.confirm(a, 'delete', 'deleted')
   await setImmediate()
+  assert.equal(screen.location.hash, '#photo=' + b.id, 'the photo somebody went on to stays')
+  screen.buttonByKey('delete:' + b.id).fire('click')
+  const question = screen.dialog.firstChild
   f.listError({ status: 503, error: 'try-again' })
   screen.tick(3000)
   await setImmediate()
-  assert.equal(screen.dialog.firstChild, dialogB)
+  assert.equal(screen.dialog.firstChild, question)
   assert.equal(screen.dialog.open, true)
-  assert.equal(screen.location.hash, '#photo=' + b.id)
-  screen.button('Delete photo', screen.dialog).fire('click')
+  screen.button('Delete', screen.dialog).fire('click')
   f.confirm(b, 'delete', 'deleted')
   await setImmediate()
   assert.equal(screen.dialog.open, false)
-  assert.equal(screen.location.hash, '')
+  assert.equal(screen.location.hash, '#photo=' + photo(3).id, 'and then the next one')
 })
 
-test('image retry replaces failed requests and Back and reload restore the filter and scroll', async () => {
+test('pictures that fail try again, and Back and reload restore the filter and the place', async () => {
   const a = photo(1, 'hidden')
   const b = photo(2, 'hidden')
-  const f = gallery([a, b])
+  const f = gallery([b, a])
   const { screen } = f
   await setImmediate()
-  assert.equal(screen.main.querySelectorAll('p').find(item => item.className === 'photo-count').textContent, '')
-  assert.match(grid(screen).textContent, /No photos are shown yet/)
-  screen.button('Hidden').fire('click')
-  assert.equal(screen.main.querySelectorAll('p').find(item => item.className === 'photo-count').textContent, '2 photos hidden')
-  const tile = grid(screen).children[0]
-  const failed = tile.querySelector('img')
-  failed.fire('error')
-  screen.button('Retry image').fire('click')
-  assert.notEqual(tile.querySelector('img'), failed)
+  assert.equal(photoCountText(screen), '2 photos, 2 hidden')
+  filterTo(screen, 'hidden')
+  assert.equal(photoCountText(screen), '2 photos')
+  const tile = grid(screen).children[1]
+  const image = tile.querySelector('img')
+  const { src } = image
+  image.src = ''
+  image.fire('error')
+  assert.ok(tile.classes.has('photo-broken'))
+  await screen.pass(2000)
+  assert.equal(image.src, src, 'by itself')
+  image.src = ''
+  image.fire('error')
+  screen.event('online')
+  assert.equal(image.src, src, 'and at once when the connection is back')
+  image.fire('load')
+  assert.equal(tile.classes.has('photo-broken'), false)
   screen.scroll(825)
-  tile.querySelector('button').fire('click')
-  assert.equal(screen.scrollY, 0)
-  const full = screen.main.querySelectorAll('section').find(item => item.className === 'photo-full stack')
-  const fullFailed = full.querySelector('img')
-  fullFailed.fire('error')
-  screen.button('Retry image', full).fire('click')
-  assert.notEqual(full.querySelector('img'), fullFailed)
+  const viewer = openPhoto(screen, a)
+  assert.equal(screen.main.inert, true, 'the page behind it is out of reach')
+  const full = viewer.querySelectorAll('img').find(item => item.className === 'viewer-full')
+  full.fire('error')
+  await screen.pass(2500)
+  full.src = ''
+  full.fire('error')
+  screen.buttonByKey('viewer-again').fire('click')
+  assert.equal(full.src, '/api/photos/' + a.id + '/full')
   screen.history.back()
+  assert.equal(viewerOf(screen), undefined)
+  assert.equal(screen.main.inert, false)
   assert.equal(screen.scrollY, 825)
   screen.event('pagehide')
-  const reloaded = gallery([a, b], { storage: screen.storage }).screen
+  const reloaded = gallery([b, a], { storage: screen.storage }).screen
   await setImmediate()
   assert.equal(reloaded.scrollY, 825)
-  assert.equal(toggle(reloaded, a).textContent, 'Restore')
+  assert.equal(photoCountText(reloaded), '2 photos')
 })
 
 test('background refresh clears inaccessible member tiles in place and removes all photos when access ends', async () => {
@@ -1386,16 +1485,19 @@ test('a member sees the empty message once every photo is gone, and new photos a
   const f = gallery([a], { role: { ...tablet, state: 'active' } })
   const { screen } = f
   await setImmediate()
+  const nothing = () => screen.main.querySelectorAll('div').find(item => item.className === 'photo-nothing')
+  assert.equal(nothing().hidden, true)
   f.library.delete(a.id)
   screen.tick(3000)
   await setImmediate()
-  assert.equal(grid(screen).children.length, 1)
-  assert.match(grid(screen).textContent, /No photos are shown yet/)
+  assert.equal(grid(screen).children.length, 0)
+  assert.equal(nothing().hidden, false)
+  assert.match(nothing().textContent, /No photos yet/)
   f.library.set(photo(2).id, photo(2))
   screen.tick(3000)
   await setImmediate()
   assert.ok(grid(screen).querySelector('img'))
-  assert.doesNotMatch(grid(screen).textContent, /No photos are shown yet/)
+  assert.equal(nothing().hidden, true)
 })
 
 test('after someone else changes a photo and changes it back, the next tap uses the new version', async () => {
@@ -1403,11 +1505,12 @@ test('after someone else changes a photo and changes it back, the next tap uses 
   const f = gallery([a, photo(2)])
   const { screen } = f
   await setImmediate()
+  openPhoto(screen, a)
   f.library.set(a.id, { ...a, version: 3 })
   screen.tick(3000)
   await setImmediate()
   toggle(screen, a).fire('click')
-  assert.equal(screen.calls.findLast(call => call.path === photoPath(a, 'hide')).data.version, 3)
+  assert.equal(screen.calls.at(-1).data.photos[0].version, 3)
 })
 
 test('the first photo load shows a retry and a later failed refresh keeps the last successful list', async () => {
@@ -1429,7 +1532,7 @@ test('the first photo load shows a retry and a later failed refresh keeps the la
   assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
 })
 
-test('a phone without a connection says so on Photos', async () => {
+test('a phone without a connection says so on Photos and on To check', async () => {
   const navigator = {}
   let down = false
   const p = page('/photos', path => {
@@ -1441,63 +1544,74 @@ test('a phone without a connection says so on Photos', async () => {
   }, new Map(), { navigator })
   await settled()
   const top = () => p.main.querySelectorAll('p').find(line => line.className?.includes('review-offline'))
+  p.tab('/check')
+  await settled()
   for (const [onLine, words] of [[false, 'This device isn’t connected. Check its Wi-Fi.'], [true, 'Can’t reach Hafa TV. Trying again…']]) {
     navigator.onLine = onLine
     down = true
-    await p.pass(16_000)
-    await settled()
-    assert.equal(feedback(p).textContent, words)
-    p.main.querySelectorAll('button').find(tab => tab.textContent.startsWith('From Immich')).fire('click')
-    await p.pass(16_000)
-    await settled()
+    for (const path of ['/photos', '/check']) {
+      p.tab(path)
+      await p.pass(16_000)
+      await settled()
+      assert.equal(p.strip.textContent, words)
+    }
     assert.equal(top().textContent, words)
     assert.equal(top().hidden, false)
   }
   down = false
   await p.pass(16_000)
   await settled()
-  assert.equal(feedback(p).textContent, '')
+  assert.equal(p.strip.textContent, '')
   assert.equal(top().hidden, true)
 })
 
-test('a hide without an answer keeps its line until the list has loaded', async () => {
-  const f = gallery([photo(1), photo(2)])
-  await setImmediate()
-  toggle(f.screen, photo(1)).fire('click')
-  f.listError({ status: 503, error: 'try-again' })
-  f.writes.get(photoPath(photo(1), 'hide')).reject(TypeError('Load failed'))
-  await settled()
-  await f.screen.pass(30_000)
-  assert.equal(feedback(f.screen).textContent, 'The change couldn’t be confirmed. Checking the list…')
-  f.listError(null)
-  await f.screen.pass(3000)
-  assert.equal(feedback(f.screen).textContent, 'The change couldn’t be confirmed. The list is up to date.')
-  await f.screen.pass(6000)
-  assert.equal(feedback(f.screen).textContent, '')
-})
-
-test('Undo stays on a hidden photo until the list is opened again', async () => {
+test('a hide without an answer says it may not have gone through, and trying again is the same change', async () => {
   const a = photo(1)
   const f = gallery([a, photo(2)])
   const { screen } = f
   await setImmediate()
+  openPhoto(screen, a)
+  toggle(screen, a).fire('click')
+  f.listError({ status: 503, error: 'try-again' })
+  f.writes.get(photoPath(a, 'hide')).reject(TypeError('Load failed'))
+  await settled()
+  assert.match(toastWords(screen), /This may not have gone through\. Try again\./)
+  assert.equal(screen.location.hash, '#photo=' + a.id, 'nobody is taken on to the next photo')
+  assert.equal(toggle(screen, a).textContent, 'Hide')
+})
+
+test('a hidden photo stays in its place, and can be brought back there long after Undo went', async () => {
+  const a = photo(1)
+  const f = gallery([photo(2), a])
+  const { screen } = f
+  await setImmediate()
+  openPhoto(screen, a)
   toggle(screen, a).fire('click')
   f.confirm(a, 'hide')
   await setImmediate()
-  screen.advance(600_000)
-  screen.tick(10_000)
-  screen.tick(3000)
-  await setImmediate()
-  assert.equal(toggle(screen, a).textContent, 'Undo')
+  assert.ok(screen.button('Undo', screen.notice))
+  await screen.pass(600_000)
+  assert.equal(screen.notice.querySelectorAll('button').length, 0)
+  closePhoto(screen)
+  assert.equal(grid(screen).children.length, 2)
+  openPhoto(screen, a)
+  assert.equal(toggle(screen, a).textContent, 'Bring back')
   toggle(screen, a).fire('click')
   assert.equal(f.writes.size, 2)
   f.confirm(a, 'restore')
   await setImmediate()
-  assert.equal(toggle(screen, a).textContent, 'Hide')
+  assert.match(toastWords(screen), /Photo brought back\./)
 })
 
-const uploadPickers = screen => screen.main.querySelectorAll('input').filter(input => input.type === 'file')
-const uploadRows = screen => screen.main.querySelectorAll('li').filter(item => item.className === 'upload-result')
+const uploadPickers = screen => screen.document.body.children.filter(input => input.type === 'file')
+const sendingStrip = screen => screen.buttonByKey('sending')
+// Each sent photo has its line in the list that the strip opens.
+function sendingList(screen) {
+  const open = () => screen.dialog.querySelectorAll('div').find(item => item.className === 'stack upload-results-panel')
+  if (!open()) sendingStrip(screen).fire('click')
+  return open()
+}
+const uploadRows = screen => sendingList(screen).querySelectorAll('li').filter(item => item.className === 'upload-result')
 const synthFile = (name, size = 1000, type = 'image/jpeg') => ({ name, size, type })
 
 function pickFiles(screen, files, retry = false) {
@@ -1509,10 +1623,10 @@ function pickFiles(screen, files, retry = false) {
 
 test('waiting list disables Show until the photo loads for 700 ms, stays off on error, and notes changes by others', async () => {
   const [w1, w2, w3] = [photo(1, 'waiting'), photo(2, 'waiting'), photo(3, 'waiting')]
-  const f = gallery([w1, w2])
+  const f = gallery([w1, w2], { path: '/check' })
   const { screen } = f
   await setImmediate()
-  screen.button('Waiting (2)').fire('click')
+  assert.equal(screen.button('Waiting (2)').attributes.get('aria-pressed'), 'true')
 
   const show1 = () => screen.main.querySelectorAll('[data-control]').find(el => el.dataset.control.startsWith('review:show:'))
   assert.equal(show1().disabled, true)
@@ -1597,7 +1711,7 @@ test('Choose file again opens the picker synchronously in the click, checks the 
   pickFiles(screen, [synthFile('picked-after-arrival.jpg')], true)
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /Photo 1/)
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
   assert.doesNotMatch(uploadRows(screen)[0].textContent, /picked-after-arrival\.jpg/)
   assert.equal(screen.uploads.length, 0)
 
@@ -1609,7 +1723,7 @@ test('Choose file again opens the picker synchronously in the click, checks the 
   pickFiles(screen, [synthFile('different-photo.jpg')], true)
   await setImmediate()
   assert.match(uploadRows(screen)[1].textContent, /Photo 2/)
-  assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[1].textContent, /Added/)
   assert.doesNotMatch(uploadRows(screen)[1].textContent, /different-photo\.jpg/)
   assert.equal(screen.uploads.length, 0)
 
@@ -1623,7 +1737,7 @@ test('Choose file again opens the picker synchronously in the click, checks the 
   assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id3)
   screen.uploads[0].respond(200, { photo: photo(3) })
   await setImmediate()
-  assert.match(uploadRows(screen)[2].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[2].textContent, /Added/)
 })
 
 test('receipt checks distinguish confirmed missing from unreachable before and after reload', async () => {
@@ -1646,27 +1760,28 @@ test('receipt checks distinguish confirmed missing from unreachable before and a
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
 
   // Receipt check that cannot reach the server keeps the lost-connection message.
-  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(screen.button('Check receipt', uploadRows(screen)[0]))
-  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+  assert.ok(screen.button('Check if it arrived', uploadRows(screen)[0]))
+  assert.ok(screen.button('Try again', uploadRows(screen)[0]))
 
   // Receipt check that confirms it was not received says so while the file is held.
   failChecks = false
-  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
-  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
-  assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check receipt'), false)
+  assert.ok(screen.button('Try again', uploadRows(screen)[0]))
+  assert.equal(uploadRows(screen)[0].querySelectorAll('button').some(b => b.textContent === 'Check if it arrived'), false)
 
   // Send the second photo, lose connection, and fail its receipt check so one row is missing and one is unknown.
-  screen.button('Continue uploads').fire('click')
+  sendingList(screen)
+  screen.button('Continue sending').fire('click')
   await setImmediate()
   screen.uploads[1].fail('error')
   await setImmediate()
   failChecks = true
-  screen.button('Check receipt', uploadRows(screen)[1]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[1]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
 
@@ -1686,12 +1801,12 @@ test('receipt checks distinguish confirmed missing from unreachable before and a
   assert.match(uploadRows(reloaded.screen)[0].textContent, /This photo didn’t arrive\. Choose it again\./)
   assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[0]))
   assert.match(uploadRows(reloaded.screen)[1].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]))
+  assert.ok(reloaded.screen.button('Check if it arrived', uploadRows(reloaded.screen)[1]))
   assert.ok(reloaded.screen.button('Choose file again', uploadRows(reloaded.screen)[1]))
 
-  // Once the server is reachable after reload, Check receipt updates row 1 to confirmed-missing wording.
+  // Once the server is reachable after reload, Check if it arrived updates row 1 to confirmed-missing wording.
   failChecks = false
-  reloaded.screen.button('Check receipt', uploadRows(reloaded.screen)[1]).fire('click')
+  reloaded.screen.button('Check if it arrived', uploadRows(reloaded.screen)[1]).fire('click')
   await setImmediate()
   assert.match(uploadRows(reloaded.screen)[1].textContent, /This photo didn’t arrive\. Choose it again\./)
 })
@@ -1743,13 +1858,14 @@ test('failed list check shows slow notice while upload progress moved in the las
   assert.equal(feedback(screen).textContent, 'Your connection is slow. Still sending…')
   screen.uploads[0].respond(200, { photo: photo(2) })
   await setImmediate()
-  assert.equal(feedback(screen).textContent, 'Can’t reach Hafa TV. Trying again…')
+  assert.equal(screen.strip.textContent, 'Can’t reach Hafa TV. Trying again…')
+  assert.equal(toastWords(screen), 'Photo added.')
 
   // When the list recovers, the notice clears completely.
   f.listError(null)
   screen.tick(3000)
   await setImmediate()
-  assert.equal(feedback(screen).textContent, '')
+  assert.equal(screen.strip.textContent, '')
 })
 
 test('an upload that keeps moving is never cut, and one that stops is given up after 90 seconds', async () => {
@@ -1776,7 +1892,7 @@ test('an upload that keeps moving is never cut, and one that stops is given up a
   await screen.pass(1_000)
   assert.equal(upload.aborted, true)
   assert.match(uploadRows(screen)[0].textContent, /Connection lost\. Hafa TV couldn’t confirm this photo\./)
-  assert.ok(screen.button('Retry', uploadRows(screen)[0]))
+  assert.ok(screen.button('Try again', uploadRows(screen)[0]))
 })
 
 test('a phone waking up lets waiting progress arrive before giving an upload up', async () => {
@@ -1823,7 +1939,7 @@ test('a photo that is being prepared gets two minutes, then its receipt is check
   await screen.pass(1_000)
   await setImmediate()
   assert.equal(first.aborted, true)
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
   assert.equal(screen.uploads.length, 2, 'the next photo goes on')
 
   // Leaving the page stops the one being sent.
@@ -1856,13 +1972,13 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   saved.push(savedFirst)
   receipts.set(firstId, { photo: savedFirst })
 
-  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  screen.button('Try again', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.equal(screen.uploads.length, 1, 'must not re-upload once the receipt confirms arrival')
   assert.equal(saved.length, 1)
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
 
-  // Case 2: Stall -> Check receipt says missing -> first upload then arrives -> Retry still saves only one photo.
+  // Case 2: Stall -> Check if it arrived says missing -> first upload then arrives -> Retry still saves only one photo.
   pickFiles(screen, [synthFile('late-arrival.jpg', 2000)])
   await setImmediate()
   assert.equal(screen.uploads.length, 2)
@@ -1873,7 +1989,7 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   await setImmediate()
   assert.equal(screen.uploads[1].aborted, true)
 
-  screen.button('Check receipt', uploadRows(screen)[0]).fire('click')
+  screen.button('Check if it arrived', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
 
@@ -1881,11 +1997,11 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   saved.push(savedSecond)
   receipts.set(secondId, { photo: savedSecond })
 
-  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  screen.button('Try again', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.equal(screen.uploads.length, 2, 'Retry checks the receipt again even after an earlier missing result')
   assert.equal(saved.length, 2)
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
 
   // Case 3: Stall -> did not arrive -> Retry reuses the exact same upload id so server idempotency applies.
   pickFiles(screen, [synthFile('resend-same-id.jpg', 2000)])
@@ -1898,13 +2014,13 @@ test('retry after a stall reuses the upload id and saves one photo when the firs
   await setImmediate()
   assert.equal(screen.uploads[2].aborted, true)
 
-  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  screen.button('Try again', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.equal(screen.uploads.length, 4)
   assert.equal(screen.uploads[3].path, thirdPath)
   screen.uploads[3].respond(200, { photo: photo(3) })
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
 })
 
 test('Choose file again handles visibilitychange recovery while the picker is open without dropping the choice or sending duplicates', async () => {
@@ -1944,7 +2060,7 @@ test('Choose file again handles visibilitychange recovery while the picker is op
   assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id2)
   screen.uploads[0].respond(200, { photo: photo(2) })
   await setImmediate()
-  assert.match(uploadRows(screen)[1].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[1].textContent, /Added/)
 
   // If recovery confirms arrival while the picker is open, the chosen file is neither sent nor named on the row.
   const id3 = 'f'.repeat(32)
@@ -1973,7 +2089,7 @@ test('Choose file again handles visibilitychange recovery while the picker is op
   await setImmediate()
   assert.equal(f2.screen.uploads.length, 0)
   assert.match(uploadRows(f2.screen)[0].textContent, /Photo 1/)
-  assert.match(uploadRows(f2.screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(f2.screen)[0].textContent, /Added/)
   assert.doesNotMatch(uploadRows(f2.screen)[0].textContent, /wrong-name\.jpg/)
 })
 
@@ -2002,7 +2118,7 @@ test('a photo chosen again is kept when its receipt check fails, and a photo tha
   screen.event('online')
   await setImmediate()
   assert.match(uploadRows(screen)[0].textContent, /This photo didn’t arrive\. Try again\./)
-  screen.button('Retry', uploadRows(screen)[0]).fire('click')
+  screen.button('Try again', uploadRows(screen)[0]).fire('click')
   await setImmediate()
   assert.equal(screen.uploads.length, 1)
   assert.equal(screen.uploads[0].path, '/api/photos/upload/' + id1)
@@ -2023,7 +2139,7 @@ test('a photo chosen again is kept when its receipt check fails, and a photo tha
   saved = true
   screen.event('online')
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
 })
 
 test('photos chosen while receipts are being checked are sent afterwards', async () => {
@@ -2061,7 +2177,7 @@ test('one unreachable receipt check stops the rest', async () => {
   assert.equal(uploadRows(screen).filter(row => /Connection lost/.test(row.textContent)).length, 3)
 })
 
-test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue uploads', async () => {
+test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting for a turn, then pause behind Continue sending', async () => {
   const f = gallery([])
   const { screen } = f
   await setImmediate()
@@ -2093,7 +2209,7 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
 
   screen.uploads[2].respond(200, { photo: photo(1) })
   await setImmediate()
-  assert.match(uploadRows(screen)[0].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[0].textContent, /Added/)
 
   // Photo 2 starts automatically and keeps receiving uploads-busy for 2 minutes.
   assert.equal(screen.uploads.length, 4)
@@ -2108,14 +2224,15 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
     await setImmediate()
     assert.equal(screen.uploads.at(-1).path, photo2Path)
   }
-  // One more 429 exhausts the 2-minute window and pauses behind Continue uploads.
+  // One more 429 exhausts the 2-minute window and pauses behind Continue sending.
   screen.uploads.at(-1).respond(429, { error: 'uploads-busy' })
   await setImmediate()
-  const continueBtn = screen.button('Continue uploads')
+  sendingList(screen)
+  const continueBtn = screen.button('Continue sending')
   assert.equal(continueBtn.hidden, false)
-  assert.match(uploadRows(screen)[2].textContent, /Ready to send/)
+  assert.match(uploadRows(screen)[2].textContent, /Not sent yet/)
 
-  // One tap on Continue uploads resumes Photo 2 and then sends Photo 3 automatically.
+  // One tap on Continue sending resumes Photo 2 and then sends Photo 3 automatically.
   continueBtn.fire('click')
   await setImmediate()
   assert.equal(screen.uploads.at(-1).path, photo2Path)
@@ -2124,7 +2241,7 @@ test('uploads-busy and slow-down wait 2, 4, 8, 15 s up to 2 minutes with Waiting
   assert.equal(screen.uploads.at(-1).file.name, 'three.jpg')
   screen.uploads.at(-1).respond(200, { photo: photo(3) })
   await setImmediate()
-  assert.match(uploadRows(screen)[2].textContent, /Received · Shown/)
+  assert.match(uploadRows(screen)[2].textContent, /Added/)
 })
 
 test('Sent again shows beside the photo state and clears when an owner acts', async () => {
@@ -2132,15 +2249,13 @@ test('Sent again shows beside the photo state and clears when an owner acts', as
   const f = gallery([a])
   const { screen } = f
   await setImmediate()
-  screen.button('Hidden').fire('click')
-  grid(screen).children[0].querySelector('button').fire('click')
-  const full = screen.main.querySelectorAll('section').find(item => item.className === 'photo-full stack')
-  assert.match(full.textContent, /Hidden · Sent again/)
-  screen.buttonByKey('change:' + a.id).fire('click')
+  const viewer = openPhoto(screen, a)
+  assert.match(viewer.textContent, /Hidden from the TV · Sent again/)
+  toggle(screen, a).fire('click')
   f.confirm(a, 'restore')
   await setImmediate()
-  assert.doesNotMatch(full.textContent, /Sent again/)
-  assert.match(full.textContent, /In today’s rotation/)
+  assert.doesNotMatch(viewer.textContent, /Sent again/)
+  assert.match(viewer.textContent, /Plays on the TV/)
 })
 
 test('500, 408 and unlisted 503 say Hafa TV had a problem while lost connections keep Connection lost', async () => {
@@ -2178,7 +2293,8 @@ test('adding photos during a paused batch keeps unsent photos and adds the new o
   await setImmediate()
   screen.uploads[1].fail('error')
   await setImmediate()
-  assert.equal(screen.button('Continue uploads').hidden, false)
+  sendingList(screen)
+  assert.equal(screen.button('Try all again').hidden, false)
 
   pickFiles(screen, [synthFile('d.jpg'), synthFile('e.jpg')])
   await setImmediate()
@@ -2206,6 +2322,7 @@ test('progress updates modify the active row in place so View photo keeps its bu
   screen.uploads[0].respond(200, { photo: p1 })
   await setImmediate()
 
+  sendingList(screen)
   const viewButton = screen.button('View photo')
   screen.uploads[1].progress(500, 2000)
   assert.equal(viewButton.isConnected, true)
@@ -3212,6 +3329,17 @@ function albumsHarness({
       }
       return albumListPayload()
     }
+    const many = /^\/api\/photos\/many\/(hide|restore)$/.exec(reqPath)
+    if (many) {
+      const changed = []
+      for (const { id } of data.photos) {
+        const target = currentPhotos.find(p => p.id === id)
+        target.state = many[1] === 'hide' ? 'hidden' : 'shown'
+        target.version += 1
+        changed.push({ id, state: target.state, version: target.version })
+      }
+      return { changed, already: [], failed: [] }
+    }
     const photoAction = /^\/api\/photos\/([0-9a-f]{32})\/(hide|restore|show|skip|reconsider|delete)$/.exec(reqPath)
     if (photoAction) {
       const target = currentPhotos.find(p => p.id === photoAction[1])
@@ -3486,7 +3614,7 @@ test('nothing-to-show asks, resends with allowEmpty and current version, and ask
   assert.equal(f.getAlbums().some(a => a.id === a1), false)
 })
 
-test('Photos page shows album counts, Not in an album filter, Isnt playing badge, single-photo Albums ticks, and restore/upload Add to album notes', async () => {
+test('Photos says what the TV plays, filters by album, shows a photo’s albums, and says what doesn’t play', async () => {
   const a1 = albumId(1)
   const a2 = albumId(2)
   const pPlaying = albumPhoto(1, 'shown', { albums: [a1] })
@@ -3498,59 +3626,74 @@ test('Photos page shows album counts, Not in an album filter, Isnt playing badge
     albums: [{ id: a1, name: 'Family', onTv: true }, { id: a2, name: 'Holiday', onTv: true }],
     photos: [pPlaying, pUnassigned, pHidden]
   })
+  const { screen } = f
   await setImmediate()
+  assert.equal(photoCountText(screen), '3 photos, 1 hidden. The TV plays Family and Holiday: 1 photo.')
 
-  // Counts line matches design note.
-  const countLine = f.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
-  assert.equal(countLine.textContent, '2 photos. The TV is showing Family and Holiday: 1 photo, all in rotation')
+  // A photo that isn't playing says so, to a screen reader in the grid and to everybody once it's open.
+  const label = item => screen.buttonByKey('open-photo:' + item.id).attributes.get('aria-label')
+  assert.match(label(pUnassigned), /isn’t playing/)
+  assert.doesNotMatch(label(pPlaying), /isn’t playing/)
 
-  // Unassigned shown photo shows "Isn’t playing" badge.
-  const tiles = grid(f.screen).children
-  assert.match(tiles[1].textContent, /Isn’t playing/)
-  assert.doesNotMatch(tiles[0].textContent, /Isn’t playing/)
+  filterTo(screen, 'unassigned')
+  assert.equal(grid(screen).children.length, 1)
+  assert.equal(photoCountText(screen), '1 photo')
+  assert.equal(screen.buttonByKey('photo-filter').attributes.get('aria-label'), 'Filter: Not in an album')
 
-  // "Not in an album" filter shows only pUnassigned.
-  f.screen.button('Not in an album').fire('click')
-  assert.equal(grid(f.screen).children.length, 1)
-  assert.equal(countLine.textContent, '1 photo not in an album')
-
-  // Open single photo view -> has inline "Albums" section with ticks.
-  grid(f.screen).children[0].querySelector('button').fire('click')
-  assert.equal(f.screen.location.hash, '#photo=' + pUnassigned.id)
-  assert.match(f.screen.main.textContent, /Isn’t playing/)
-  assert.ok(f.screen.buttonByKey('photo-album:' + a1))
-  assert.equal(f.screen.buttonByKey('photo-album:' + a1).attributes.get('aria-pressed'), 'false')
-  f.screen.buttonByKey('photo-album:' + a1).fire('click')
+  // Its albums, each with one tap in and one tap out.
+  const viewer = openPhoto(screen, pUnassigned)
+  assert.match(viewer.textContent, /Isn’t playing now/)
+  screen.buttonByKey('album:' + pUnassigned.id).fire('click')
+  assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'false')
+  inSheet(screen, 'pick-album:' + a1).fire('click')
   await setImmediate()
-  assert.equal(f.screen.calls.findLast(c => c.path === '/api/albums/' + a1 + '/photos').data.add[0], pUnassigned.id)
-  assert.equal(f.screen.buttonByKey('photo-album:' + a1).attributes.get('aria-pressed'), 'true')
-  f.screen.button('Back to photos').fire('click')
+  assert.deepEqual(screen.calls.findLast(c => c.path === '/api/albums/' + a1 + '/photos').data.add, [pUnassigned.id])
+  await settled()
+  assert.equal(screen.dialog.open, true, 'the sheet stays for a photo that goes into more than one album')
+  assert.equal(screen.location.hash, '#photo=' + pUnassigned.id, 'the photo stays open')
+  assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'true')
+  assert.match(inSheet(screen, 'pick-album:' + a1).textContent, /In this album/)
+  inSheet(screen, 'pick-album:' + a1).fire('click')
+  await setImmediate()
+  assert.deepEqual(screen.calls.findLast(c => c.path === '/api/albums/' + a1 + '/photos').data.remove, [pUnassigned.id])
+  await settled()
+  assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'false')
+  assert.equal(screen.button('Create and add', screen.dialog).disabled, false)
+  // Undo in the toast changes what the sheet says too.
+  screen.button('Undo', screen.notice).fire('click')
+  await settled()
+  assert.equal(inSheet(screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'true')
+  inSheet(screen, 'pick-album:' + a1).fire('click')
+  await settled()
+  screen.button('Done', screen.dialog).fire('click')
+  assert.equal(screen.dialog.open, false)
+  closePhoto(screen)
 
-  // Restore hidden photo (not in any chosen album) -> shows restore note with "Add to album" button.
-  f.screen.button('Hidden').fire('click')
-  toggle(f.screen, pHidden).fire('click')
+  // Bringing back a photo that no chosen album has says so, with the way to change that.
+  filterTo(screen, 'hidden')
+  openPhoto(screen, pHidden)
+  toggle(screen, pHidden).fire('click')
+  await settled()
+  assert.match(toastWords(screen), /Photo brought back\. It isn’t playing, because the TV is showing Family and Holiday\./)
+  screen.button('Add to album', screen.notice).fire('click')
+  inSheet(screen, 'pick-album:' + a1).fire('click')
   await setImmediate()
-  assert.match(feedback(f.screen).textContent, /Photo restored\. It isn’t playing, because the TV is showing Family and Holiday\./)
-  const addBtn = f.screen.button('Add to album', feedback(f.screen))
-  addBtn.fire('click')
-  assert.equal(f.screen.dialog.open, true)
-  f.screen.button('Family', f.screen.dialog).fire('click')
-  f.screen.button('Save', f.screen.dialog).fire('click')
-  await setImmediate()
-  assert.equal(f.screen.dialog.open, false)
+  assert.equal(screen.dialog.open, false)
   assert.ok(f.getPhotos().find(p => p.id === pHidden.id).albums.includes(a1))
+  if (viewerOf(screen)) closePhoto(screen)
 
-  // Owner upload in albums mode shows "Added. Not playing, because the TV is showing..." with Add to album.
-  f.screen.button('Shown').fire('click')
+  // So does a photo that was just sent.
+  filterTo(screen, 'all')
   const pNew = albumPhoto(99, 'shown', { albums: [], plays: false, inRotation: false })
-  pickFiles(f.screen, [synthFile('new-shot.jpg')])
+  pickFiles(screen, [synthFile('new-shot.jpg')])
   await setImmediate()
+  const row = () => uploadRows(screen)[0]
+  row()
   f.getPhotos().push(pNew)
-  f.screen.uploads[0].respond(200, { photo: { id: pNew.id, state: 'shown', version: 1 } })
+  screen.uploads[0].respond(200, { photo: { id: pNew.id, state: 'shown', version: 1 } })
   await setImmediate()
-  const row = uploadRows(f.screen)[0]
-  assert.match(row.textContent, /Added\. Not playing, because the TV is showing Family and Holiday\./)
-  assert.ok(f.screen.button('Add to album', row))
+  assert.match(row().textContent, /Added\. Not playing, because the TV is showing Family and Holiday\./)
+  assert.ok(screen.button('Add to album', row()))
 })
 
 test('members see no Albums tab, /albums tells them what an owner can turn on, and downgrade/removal clear owner controls', async () => {
@@ -3682,7 +3825,7 @@ test('Photos counts handle 150-photo rotation cap and zero playing link, and 50 
   })
   await setImmediate()
   const countLine = over150.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
-  assert.equal(countLine.textContent, '240 photos. The TV is showing Family and Holiday: 180 photos, 150 in today’s rotation')
+  assert.equal(countLine.textContent, '240 photos. The TV plays Family and Holiday: 180 photos, 150 of them today.')
 
   // Zero playing in albums mode shows "No photos are playing" with a link to /albums.
   const emptyPlaying = albumsHarness({
@@ -3746,7 +3889,7 @@ function reviewHarness({
   choice = { mode: 'all', version: 1 },
   albums = [],
   onRequest,
-  path: address = '/photos',
+  path: address = '/check',
   env = {}
 } = {}) {
   let sessionState = structuredClone(role)
@@ -4123,8 +4266,7 @@ test('Just now renders last 10 choices with exact texts, already-had cases, and 
   // Clicking "Add to album" opens the shared albums dialog and saves membership.
   f.screen.buttonByKey('recent:' + reviewUuid(5)).fire('click')
   assert.equal(f.screen.dialog.open, true)
-  f.screen.button('Family', f.screen.dialog).fire('click')
-  f.screen.button('Save', f.screen.dialog).fire('click')
+  inSheet(f.screen, 'pick-album:' + a1).fire('click')
   await setImmediate()
   assert.equal(f.screen.dialog.open, false)
   assert.ok(f.screen.calls.some(c => c.path === '/api/albums/' + a1 + '/photos' && c.data.add[0] === pNotPlaying.id))
@@ -4156,7 +4298,9 @@ test('Just now renders last 10 choices with exact texts, already-had cases, and 
   assert.equal(f.screen.button('Waiting (1)').attributes.get('aria-pressed'), 'true')
   f.screen.button('From Immich (1)').fire('click')
   f.screen.buttonByKey('recent:' + reviewUuid(21)).fire('click')
-  assert.equal(f.screen.button('Skipped').attributes.get('aria-pressed'), 'true')
+  await setImmediate()
+  assert.equal(f.screen.location.pathname, '/photos')
+  assert.equal(f.screen.buttonByKey('photo-filter').textContent, 'Skipped')
 })
 
 test('Skipped shows From Immich group 60 at a time, replaces broken thumbs with a plain tile, and Bring back returns items', async () => {
@@ -4170,7 +4314,7 @@ test('Skipped shows From Immich group 60 at a time, replaces broken thumbs with 
     ]
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
 
   const skippedSection = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
@@ -4200,6 +4344,7 @@ test('Skipped shows From Immich group 60 at a time, replaces broken thumbs with 
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/review/' + page1[0].id + '/back' && c.data.version === 2))
   assert.equal(tiles().length, 64)
+  await openFromImmich(f.screen)
   assert.ok(f.screen.button('From Immich (1)'))
 })
 
@@ -4487,6 +4632,7 @@ test('members see none of review, device removal mid-review clears screen, Immic
   // 3. Immich hanging (/api/review never resolves): Shown photos still load and work normally.
   const never = new Promise(() => {})
   const hanging = reviewHarness({
+    path: '/photos',
     photos: [albumPhoto(1, 'shown'), albumPhoto(2, 'shown')],
     onRequest(reqPath) {
       if (reqPath === '/api/review') return never
@@ -4727,7 +4873,7 @@ test('3-second polls with unchanged data never rebuild buttons, lists, or tiles 
   assert.equal(f.screen.document.activeElement, recentBtn1)
 
   // Also check Skipped tab keeps tile and Bring back button elements intact across refresh.
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   const backBtn = f.screen.buttonByKey('skipped-back:' + s1.id)
   backBtn.focus()
@@ -5007,25 +5153,6 @@ test('rework 1 (#3): album tick lists update rows in place on tick and 3 s refre
   await setImmediate()
   assert.equal(f.screen.buttonByKey('tick:' + albums[10].id), tickBtn)
   assert.equal(tickList.scrollTop, 240)
-
-  // 2. Single photo view album tick list on /
-  const pf = albumsHarness({ path: '/photos', albums, photos: [p1] })
-  await setImmediate()
-  grid(pf.screen).children[0].querySelector('button').fire('click')
-  const photoTick = pf.screen.buttonByKey('photo-album:' + albums[10].id)
-  const photoTickList = photoTick.parentElement
-  photoTickList.scrollTop = 180
-  photoTick.fire('click')
-  await setImmediate()
-  assert.equal(pf.screen.buttonByKey('photo-album:' + albums[10].id), photoTick)
-  assert.equal(photoTick.parentElement, photoTickList)
-  assert.equal(photoTickList.scrollTop, 180)
-  assert.equal(photoTick.attributes.get('aria-pressed'), 'true')
-
-  pf.screen.tick(3000)
-  await setImmediate()
-  assert.equal(pf.screen.buttonByKey('photo-album:' + albums[10].id), photoTick)
-  assert.equal(photoTickList.scrollTop, 180)
 })
 
 test('rework 1 (#4): 3 s refresh preserves focus in Albums list, detail, and picker, and restores by data-control when data changes', async () => {
@@ -5222,7 +5349,7 @@ test('rework 1 (#6): lost reply reconciles saved state across rename, TV choice,
   assert.equal(offlinePick.screen.buttonByKey('pick-save').disabled, true)
   assert.match(offlinePick.screen.main.textContent, /Tap photos to include/)
 
-  // 5. Add to album dialog lost reply where server DID commit -> re-read confirms and closes dialog.
+  // 5. Add to album dialog lost reply where server DID commit -> the sheet says so, and trying again finds it done.
   let loseAdd = true
   const af = albumsHarness({
     path: '/photos',
@@ -5238,15 +5365,19 @@ test('rework 1 (#6): lost reply reconciles saved state across rename, TV choice,
     }
   })
   await setImmediate()
-  af.screen.button('Hidden').fire('click')
-  toggle(af.screen, p2).fire('click')
-  await setImmediate()
-  af.screen.button('Add to album', feedback(af.screen)).fire('click')
-  af.screen.button('Family', af.screen.dialog).fire('click')
-  af.screen.button('Save', af.screen.dialog).fire('click')
-  await setImmediate()
-  assert.equal(af.screen.dialog.open, false)
-  assert.equal(af.screen.notice.textContent, 'Albums updated.')
+  openPhoto(af.screen, p2)
+  af.screen.buttonByKey('album:' + p2.id).fire('click')
+  inSheet(af.screen, 'pick-album:' + a1).fire('click')
+  await settled()
+  // Nobody knows yet, so the sheet stays. The same tap again finds it done.
+  assert.match(af.screen.dialog.textContent, /This may not have gone through/)
+  af.screen.tick(3000)
+  await settled()
+  inSheet(af.screen, 'pick-album:' + a1).fire('click')
+  await settled()
+  assert.doesNotMatch(af.screen.dialog.textContent, /This may not have gone through/)
+  assert.equal(inSheet(af.screen, 'pick-album:' + a1).attributes.get('aria-pressed'), 'true')
+  assert.equal(af.getPhotos().find(p => p.id === p2.id).albums.length, 1)
 })
 
 test('rework 1 (#7): old TV-choice draft stores baseVersion, warns with new choice on poll or reload, and blocks Apply until reviewed', async () => {
@@ -5421,7 +5552,7 @@ test('rework 1 (#10): stale choice-changed after allowEmpty retries without allo
   assert.deepEqual(calls.map(c => Boolean(c.data.allowEmpty)), [false, true, false])
 })
 
-test('rework 1 (#11): photo filed into an album by someone else under Not in an album is marked In an album with accurate count', async () => {
+test('rework 1 (#11): a photo somebody else files into an album keeps its place under Not in an album, marked, with accurate counts', async () => {
   const a1 = albumId(1)
   const p1 = albumPhoto(1, 'shown', { albums: [] })
   const p2 = albumPhoto(2, 'shown', { albums: [] })
@@ -5432,25 +5563,24 @@ test('rework 1 (#11): photo filed into an album by someone else under Not in an 
     photos: [p1, p2]
   })
   await setImmediate()
+  filterTo(f.screen, 'unassigned')
+  assert.equal(photoCountText(f.screen), '2 photos')
+  const tile = f.screen.buttonByKey('open-photo:' + p1.id)
+  const before = grid(f.screen).children
 
-  f.screen.button('Not in an album').fire('click')
-  const countLine = f.screen.main.querySelectorAll('p').find(p => p.className === 'photo-count')
-  assert.equal(countLine.textContent, '2 photos not in an album')
-
-  // Another owner files p1 into Family -> 3 s poll marks tile 1 "In an album" and updates count to 1.
   f.getPhotos().find(p => p.id === p1.id).albums.push(a1)
   f.screen.tick(3000)
   await setImmediate()
-  const tile1 = grid(f.screen).children[0]
-  assert.equal(tile1.classes.has('photo-moved'), true)
-  assert.match(tile1.textContent, /In an album/)
-  assert.equal(countLine.textContent, '1 photo not in an album')
+  assert.deepEqual(grid(f.screen).children, before)
+  assert.ok(tile.classes.has('photo-dim'))
+  assert.match(tile.attributes.get('aria-label'), /in an album/)
+  assert.equal(photoCountText(f.screen), '1 photo')
 
-  // File p2 as well -> count says 0 photos not in an album while moved tiles remain visible.
   f.getPhotos().find(p => p.id === p2.id).albums.push(a1)
   f.screen.tick(3000)
   await setImmediate()
-  assert.equal(countLine.textContent, '0 photos not in an album')
+  assert.deepEqual(grid(f.screen).children, before)
+  assert.equal(photoCountText(f.screen), '')
 })
 
 test('rework 1 (#12): Back from an album restores overview scroll position', async () => {
@@ -5491,52 +5621,34 @@ test('rework 1 (#13): an upload hidden later uses its current Hidden state inste
   f.screen.tick(3000)
   await setImmediate()
   const rowText = uploadRows(f.screen)[0].textContent
-  assert.match(rowText, /Received · Hidden/)
+  assert.match(rowText, /Hidden from the TV/)
   assert.doesNotMatch(rowText, /because the TV is showing/)
   assert.equal(uploadRows(f.screen)[0].querySelectorAll('button').some(b => b.textContent === 'Add to album'), false)
 })
 
-test('rework 1 (#14): cancelling the empty question in Add to album reports what was already saved', async () => {
-  const a1 = albumId(1)
-  const a2 = albumId(2)
-  const aOther = albumId(3)
-  const pTarget = albumPhoto(2, 'hidden', { albums: [a2], plays: false })
+test('rework 1 (#14): taking the last playing photo out of its album asks first, and Cancel leaves everything as it was', async () => {
+  const [a1, a2] = [albumId(1), albumId(2)]
+  const target = albumPhoto(2, 'shown', { albums: [a2] })
   const f = albumsHarness({
     path: '/photos',
     choice: { mode: 'albums', version: 2 },
-    albums: [
-      { id: a1, name: 'Archive', onTv: false },
-      { id: a2, name: 'Featured', onTv: false },
-      { id: aOther, name: 'Other', onTv: true }
-    ],
-    photos: [pTarget]
+    albums: [{ id: a1, name: 'Archive', onTv: false }, { id: a2, name: 'Featured', onTv: true }],
+    photos: [target]
   })
+  const { screen } = f
   await setImmediate()
-
-  // Restore pTarget (in Featured, while TV is showing Other) -> offers Add to album.
-  f.screen.button('Hidden').fire('click')
-  toggle(f.screen, pTarget).fire('click')
+  openPhoto(screen, target)
+  screen.buttonByKey('album:' + target.id).fire('click')
+  inSheet(screen, 'pick-album:' + a1).fire('click')
   await setImmediate()
-  const addBtn = f.screen.button('Add to album', feedback(f.screen))
-  // Open Add to album: pTarget is currently in Featured.
-  addBtn.fire('click')
-  assert.equal(f.screen.dialog.open, true)
-  // Meanwhile TV switches to Featured (so pTarget is now the sole playing photo).
-  f.getAlbums().find(a => a.id === aOther).onTv = false
-  f.getAlbums().find(a => a.id === a2).onTv = true
-  f.setChoice({ mode: 'albums', version: 3 })
-  // Owner adds Archive and removes Featured, then taps Save.
-  f.screen.button('Archive', f.screen.dialog).fire('click')
-  f.screen.button('Featured', f.screen.dialog).fire('click')
-  f.screen.button('Save', f.screen.dialog).fire('click')
+  assert.equal(toastWords(screen), 'Photo added to Archive.')
+  screen.buttonByKey('album:' + target.id).fire('click')
+  inSheet(screen, 'pick-album:' + a2).fire('click')
   await setImmediate()
-  // Add to Archive succeeded, removing from Featured triggered empty confirmation.
-  assert.equal(f.screen.dialog.open, true)
-  assert.match(f.screen.dialog.textContent, /No photos would play/)
-  f.screen.button('Cancel', f.screen.dialog).fire('click')
+  assert.match(screen.dialog.textContent, /No photos would play/)
+  screen.button('Cancel', screen.dialog).fire('click')
   await setImmediate()
-  assert.match(feedback(f.screen).textContent, /Added to Archive\./)
-  assert.match(feedback(f.screen).textContent, /Kept in Featured/)
+  assert.deepEqual(f.getPhotos()[0].albums, [a2, a1])
 })
 
 test('rework 1 (#15): single copy of empty confirmation and album-name list, and no dead ternary check', () => {
@@ -5764,7 +5876,7 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
     }
   })
   await setImmediate()
-  c.screen.button('Skipped').fire('click')
+  await openSkipped(c.screen)
   await setImmediate()
   c.screen.buttonByKey('review-skipped-more').fire('click')
   await setImmediate()
@@ -5784,8 +5896,6 @@ test('review rework 1 (#3): phone layout wrapper isolates sticky actions from Ju
     recent: [reviewItem(3, { state: 'skipped', version: 2 })]
   })
   await setImmediate()
-  assert.equal(f.screen.document.body.classes.has('review-immich-active'), false)
-
   f.screen.button('From Immich (2)').fire('click')
   assert.equal(f.screen.document.body.classes.has('review-immich-active'), true)
 
@@ -5805,12 +5915,13 @@ test('review rework 1 (#3): phone layout wrapper isolates sticky actions from Ju
   assert.ok(children.indexOf(recent) < children.indexOf(footerCheck.parentElement))
   assert.equal(footerCheck.parentElement.hidden, false)
 
-  // Leaving From Immich removes the body class so normal Photos heading returns.
-  f.screen.button('Skipped').fire('click')
+  // Leaving From Immich removes the body class, so the library has its heading.
+  await openSkipped(f.screen)
   assert.equal(f.screen.document.body.classes.has('review-immich-active'), false)
 
   const css = pageStyle('photos')
   assert.match(readFileSync(new URL('./public/photos-page.js', import.meta.url), 'utf8'), /heading photo-header/)
+  assert.match(readFileSync(new URL('./public/check-page.js', import.meta.url), 'utf8'), /heading photo-header/)
   assert.match(css, /body\.review-immich-active\s+\.photo-header/)
   assert.match(css, /\.review-actions\s*\{[^}]*position:\s*sticky/s)
   assert.match(css, /max-height:\s*460px/)
@@ -6104,7 +6215,7 @@ test('review rework 1 (#9): failed small thumbs in Just now and Skipped retry wh
   assert.equal(recentRow().querySelector('img'), undefined)
 
   // Switching to Skipped and failing its thumb, then switching back to From Immich retries Just now's failed thumb!
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   const skippedSec = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
   const firstTile = () => skippedSec.querySelectorAll('article')[0]
@@ -6112,26 +6223,26 @@ test('review rework 1 (#9): failed small thumbs in Just now and Skipped retry wh
   origSkippedImg.fire('error')
   assert.equal(firstTile().querySelector('img'), undefined)
 
-  f.screen.button('From Immich').fire('click')
+  await openFromImmich(f.screen)
   assert.ok(recentRow().querySelector('img'))
   assert.notEqual(recentRow().querySelector('img'), origRecentImg)
 
   // Returning to Skipped retries Skipped's failed thumb!
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   assert.ok(firstTile().querySelector('img'))
   assert.notEqual(firstTile().querySelector('img'), origSkippedImg)
 
   // Fail both again, then bring immich back to ok -> both retry!
   firstTile().querySelector('img').fire('error')
-  f.screen.button('From Immich').fire('click')
+  await openFromImmich(f.screen)
   recentRow().querySelector('img').fire('error')
   assert.equal(recentRow().querySelector('img'), undefined)
   f.setImmich('ok')
   f.screen.tick(3000)
   await setImmediate()
   assert.ok(recentRow().querySelector('img'))
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   assert.ok(firstTile().querySelector('img'))
 })
@@ -6151,7 +6262,7 @@ test('review rework 1 (#10): leaving Skipped preserves pages opened with Show mo
     }
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   f.screen.buttonByKey('review-skipped-more').fire('click')
   await setImmediate()
@@ -6159,9 +6270,9 @@ test('review rework 1 (#10): leaving Skipped preserves pages opened with Show mo
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
 
   // Leave Skipped, a new photo is skipped, return to Skipped -> page 2 MUST stay loaded (66 total)!
-  f.screen.button('From Immich').fire('click')
+  await openFromImmich(f.screen)
   returnNewHead = true
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   assert.equal(skippedSec.querySelectorAll('article').length, 66)
   assert.ok(f.screen.buttonByKey('skipped-back:' + newlySkipped.id))
@@ -6650,7 +6761,7 @@ test('review rework 2 (#7): Skipped drops first-page tiles another owner brought
     }
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   f.screen.buttonByKey('review-skipped-more').fire('click')
   await setImmediate()
@@ -6658,9 +6769,9 @@ test('review rework 2 (#7): Skipped drops first-page tiles another owner brought
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
 
   // Leave Skipped; another owner brings back page1[3]; return to Skipped.
-  f.screen.button('From Immich').fire('click')
+  await openFromImmich(f.screen)
   otherBroughtBack = true
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
 
   assert.equal(skippedSec.querySelectorAll('article').length, 64)
@@ -6682,7 +6793,7 @@ test('review rework 2 (#8): failed Bring back far down in Skipped reports on tha
     }
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   f.screen.buttonByKey('review-skipped-more').fire('click')
   await setImmediate()
@@ -7352,7 +7463,7 @@ test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<
   assert.doesNotMatch(f.screen.main.textContent, /Couldn’t confirm/)
 
   // 2) Switch to Skipped -> Bring back succeeds with lost reply (waiting #14, not in top-10 next).
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   f.screen.buttonByKey('skipped-back:' + undoneFromSkipped.id).fire('click')
   await setImmediate()
@@ -7537,8 +7648,8 @@ test('guard addition (#4): double clicking Create invite link with Owner chosen 
 test('guard addition (#5): double tapping Add photos opens the file picker only once', async () => {
   const f = gallery([photo(1, 'shown')])
   await setImmediate()
-  const addBtn = f.screen.button('Add photos')
-  const picker = f.screen.main.querySelector('input')
+  const addBtn = f.screen.buttonByKey('add-photos')
+  const picker = uploadPickers(f.screen)[0]
   assert.equal(picker.type, 'file')
 
   function tapAdd(timeStamp) {
@@ -8029,7 +8140,7 @@ test('last fixes (#4): time behind an open dialog does not count as viewing time
   const f = reviewHarness({
     next: [p1],
     recent: [recentAdded],
-    library: [{ id: 'a'.repeat(32), state: 'shown', version: 1, plays: false, inRotation: true, albums: [] }],
+    photos: [{ id: 'a'.repeat(32), state: 'shown', version: 1, plays: false, inRotation: true, albums: [] }],
     albums: [{ id: albumId(1), name: 'Family', onTv: true, count: 0 }],
     choice: { mode: 'albums', version: 1 }
   })
@@ -10112,7 +10223,7 @@ test('coming back to Skipped reloads the list even while the page is already che
     }
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   let release
   hold = new Promise(resolve => { release = resolve })
@@ -10140,12 +10251,12 @@ test('a Skipped list read before Bring back finished never puts the photo back',
     }
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
-  f.screen.button('From Immich').fire('click')
+  await openFromImmich(f.screen)
   let release
   hold = new Promise(resolve => { release = resolve })
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   f.screen.buttonByKey('skipped-back:' + a.id).fire('click')
   await setImmediate()
@@ -10172,11 +10283,11 @@ test('Show more still reaches every skipped photo after more than a page of new 
     }
   })
   await setImmediate()
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
-  f.screen.button('From Immich').fire('click')
+  await openFromImmich(f.screen)
   many = true
-  f.screen.button('Skipped').fire('click')
+  await openSkipped(f.screen)
   await setImmediate()
   f.screen.buttonByKey('review-skipped-more').fire('click')
   await setImmediate()
@@ -11544,8 +11655,8 @@ test('an owner uses a photo in games with the year from its date, edits it, and 
   const p = f.screen
   await settled()
   const { id } = f.getPhotos()[0]
-  p.buttonByKey('open-photo:' + id).click()
-  p.button('Use in games', p.main).click()
+  openMore(p, { id })
+  p.button('Use in games', p.dialog).click()
   assert.equal(p.dialog.open, true)
   const [name, year] = inputs(p)
   assert.equal(year.value, '2004')
@@ -11575,13 +11686,14 @@ test('an owner uses a photo in games with the year from its date, edits it, and 
   assert.deepEqual(f.requests, [{ id, action: 'games', data: { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 } }])
   assert.equal(p.dialog.open, false)
   assert.equal(p.notice.textContent, 'Added to the games.')
-  assert.match(p.main.textContent, /Lantern Cove · 1987Getting it ready for the games…/)
+  openMore(p, { id })
+  assert.match(p.dialog.textContent, /Lantern Cove · 1987Getting it ready for the games…/)
 
   f.getPhotos()[0].game.state = 'ready'
   p.tick(3000)
   await settled()
-  assert.match(p.main.textContent, /Lantern Cove · 1987In the games\./)
-  p.button('Edit', p.main).click()
+  assert.match(p.dialog.textContent, /Lantern Cove · 1987In the games\./, 'also while it’s open')
+  p.button('Edit', p.dialog).click()
   assert.deepEqual(inputs(p).map(input => input.value), ['Lantern Cove', '1987'])
   assert.equal(p.button('Place', p.dialog).getAttribute('aria-pressed'), 'true')
   p.button('Not sure', p.dialog).click()
@@ -11589,13 +11701,14 @@ test('an owner uses a photo in games with the year from its date, edits it, and 
   p.dialog.querySelector('form').fire('submit')
   await settled()
   assert.deepEqual(f.requests.at(-1).data, { version: 1, kind: 'place', name: 'Lantern Cove', year: null })
-  assert.match(p.main.textContent, /Lantern Cove · year not sure/)
+  openMore(p, { id })
+  assert.match(p.dialog.textContent, /Lantern Cove · year not sure/)
 
-  p.button('Take out of games', p.main).click()
+  p.button('Take out of games', p.dialog).click()
   await settled()
   assert.deepEqual(f.requests.at(-1), { id, action: 'games-remove', data: { version: 2 } })
   assert.equal(p.notice.textContent, 'Taken out of the games.')
-  assert.ok(p.button('Use in games', p.main))
+  assert.ok(p.button('Use in games', p.dialog))
 })
 
 test('several photos go into the games one after another', async () => {
@@ -11608,7 +11721,7 @@ test('several photos go into the games one after another', async () => {
   await settled()
   const ids = f.getPhotos().map(photo => photo.id)
   const image = () => p.dialog.querySelector('img').src
-  p.button('Photos for games', p.main).click()
+  openGamePhotos(p)
   assert.match(p.dialog.textContent, /1 person, 0 places, 0 events\. A game needs at least 4 different names of one kind\./)
   p.button('Go through 3 photos', p.dialog).click()
   assert.match(p.dialog.textContent, /3 to go\./)
@@ -11641,7 +11754,7 @@ test('several photos go into the games one after another', async () => {
   assert.equal(image(), '/api/photos/' + ids[1] + '/full')
   p.button('Done', p.dialog).click()
   assert.equal(p.dialog.open, false)
-  assert.equal(p.document.activeElement, p.button('Photos for games', p.main))
+  assert.equal(p.document.activeElement, p.buttonByKey('photo-filter'))
 })
 
 test('a lost reply is settled by trying again, and another owner’s change is never replaced unseen', async () => {
@@ -11657,8 +11770,8 @@ test('a lost reply is settled by trying again, and another owner’s change is n
   const p = f.screen
   await settled()
   const { id } = f.getPhotos()[0]
-  p.buttonByKey('open-photo:' + id).click()
-  p.button('Use in games', p.main).click()
+  openMore(p, { id })
+  p.button('Use in games', p.dialog).click()
   p.button('Event', p.dialog).click()
   inputs(p)[0].value = 'Kite Day'
   p.dialog.querySelector('form').fire('submit')
@@ -11670,7 +11783,8 @@ test('a lost reply is settled by trying again, and another owner’s change is n
   assert.equal(p.dialog.open, false)
   assert.equal(f.getPhotos()[0].game.version, 1)
 
-  p.button('Edit', p.main).click()
+  openMore(p, { id })
+  p.button('Edit', p.dialog).click()
   inputs(p)[0].value = 'Kite Morning'
   Object.assign(f.getPhotos()[0].game, { name: 'Boat Day', year: 1975, version: 2 })
   p.dialog.querySelector('form').fire('submit')
@@ -11683,10 +11797,11 @@ test('a lost reply is settled by trying again, and another owner’s change is n
   assert.equal(f.getPhotos()[0].game.name, 'Kite Morning')
 
   lose = true
-  p.button('Take out of games', p.main).click()
+  openMore(p, { id })
+  p.button('Take out of games', p.dialog).click()
   await settled()
-  assert.match(p.main.textContent, /Couldn’t confirm whether this was saved/)
-  p.button('Take out of games', p.main).click()
+  assert.match(p.dialog.textContent, /Couldn’t confirm whether this was saved/)
+  p.button('Take out of games', p.dialog).click()
   await settled()
   assert.equal(p.notice.textContent, 'Taken out of the games.')
 })
@@ -11696,15 +11811,15 @@ test('a hidden photo can only be taken out of the games', async () => {
   const f = gamesHarness([gamePhoto(1, { state: 'hidden', game }), gamePhoto(2)])
   const p = f.screen
   await settled()
-  p.button('Hidden').click()
-  p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
-  assert.match(p.main.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
-  assert.ok(p.button('Take out of games', p.main))
-  assert.equal(p.main.querySelectorAll('button').some(item => item.textContent === 'Edit'), false)
+  openMore(p, f.getPhotos()[0])
+  assert.match(p.dialog.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
+  assert.ok(p.button('Take out of games', p.dialog))
+  assert.equal(p.dialog.querySelectorAll('button').some(item => item.textContent === 'Edit'), false)
 
   // The same from the overview: nothing to fill in that couldn't be saved.
-  p.button('Back to photos', p.main).click()
-  p.button('Photos for games', p.main).click()
+  p.dialog.fire('cancel')
+  closePhoto(p)
+  openGamePhotos(p)
   p.dialog.querySelectorAll('button').find(item => item.className === 'game-photo-row').click()
   assert.match(p.dialog.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
   assert.deepEqual(inputs(p), [])
@@ -11722,7 +11837,7 @@ test('answers stay as they were sent while a photo is being saved', async () => 
   ], { onGames: ({ apply }) => reply.promise.then(apply) })
   const p = f.screen
   await settled()
-  p.button('Photos for games', p.main).click()
+  openGamePhotos(p)
   p.button('Go through 2 photos', p.dialog).click()
   p.button('Person', p.dialog).click()
   const [name, year] = inputs(p)
@@ -11750,9 +11865,12 @@ test('members, and a Hafa TV without a folder for games, see nothing about games
     const f = gamesHarness([albumPhoto(1)], options)
     const p = f.screen
     await settled()
-    assert.equal(p.button('Photos for games', p.main).hidden, true)
-    p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
-    const games = p.main.querySelectorAll('section').filter(item => !item.hidden && /games/i.test(item.textContent))
+    p.buttonByKey('photo-filter').click()
+    assert.doesNotMatch(p.dialog.textContent, /games/i)
+    p.dialog.fire('cancel')
+    openPhoto(p, f.getPhotos()[0])
+    p.buttonByKey('photo-menu:' + f.getPhotos()[0].id)?.click()
+    const games = p.document.body.querySelectorAll('section').filter(item => !item.hidden && /games/i.test(item.textContent))
     assert.deepEqual(games, [])
   }
 })
@@ -11761,8 +11879,8 @@ test('losing owner access while saving closes the dialog', async () => {
   const f = gamesHarness([gamePhoto(1)], { onGames: () => ({ status: 403, error: 'access-denied' }) })
   const p = f.screen
   await settled()
-  p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
-  p.button('Use in games', p.main).click()
+  openMore(p, f.getPhotos()[0])
+  p.button('Use in games', p.dialog).click()
   p.button('Person', p.dialog).click()
   inputs(p)[0].value = 'Captain Test'
   f.setSession({ ...owner, role: 'member' })
@@ -11785,16 +11903,16 @@ test('taking a photo out says so itself when the games couldn’t be updated, al
     })
     const p = f.screen
     await settled()
-    p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
-    p.button('Take out of games', p.main).focus()
-    p.button('Take out of games', p.main).click()
+    openMore(p, f.getPhotos()[0])
+    p.button('Take out of games', p.dialog).focus()
+    p.button('Take out of games', p.dialog).click()
     await settled()
     if (lose) {
-      p.button('Take out of games', p.main).click()
+      p.button('Take out of games', p.dialog).click()
       await settled()
     }
-    assert.equal(p.notice.textContent, 'Taken out, but the games couldn’t be updated. A game may still show it for up to 10 minutes.')
-    assert.equal(p.document.activeElement, p.button('Use in games', p.main))
+    assert.equal(toastWords(p), 'Taken out, but the games couldn’t be updated. A game may still show it for up to 10 minutes.')
+    assert.equal(p.document.activeElement, p.button('Use in games', p.dialog))
   }
 })
 
@@ -11803,13 +11921,14 @@ test('a reply that arrives after the page moved on opens nothing', async () => {
   const f = gamesHarness([gamePhoto(1)], { onGames: ({ apply }) => reply.promise.then(apply) })
   const p = f.screen
   await settled()
-  p.button('Photos for games', p.main).click()
+  openGamePhotos(p)
   p.button('Add 1 photo', p.dialog).click()
   p.button('Event', p.dialog).click()
   inputs(p)[0].value = 'Kite Day'
   p.dialog.querySelector('form').fire('submit')
-  p.main.replaceChildren()
-  p.dialog.close()
+  p.tab('/albums')
+  await settled()
+  assert.equal(p.dialog.open, false)
   reply.resolve()
   await settled()
   assert.equal(p.dialog.open, false)
@@ -11823,12 +11942,11 @@ test('the page says so when the games couldn’t be updated, and stops once they
   })
   const p = f.screen
   await settled()
-  const warning = p.main.querySelectorAll('p').find(line => /The games couldn’t be updated/.test(line.textContent))
-  assert.equal(warning.hidden, false)
+  assert.match(p.strip.textContent, /^The games couldn’t be updated\./)
   gamesBehind = false
   p.tick(3000)
   await settled()
-  assert.equal(warning.hidden, true)
+  assert.equal(p.strip.textContent, '')
 })
 
 // A small server for the photo tools: it keeps the photos and answers like the real one.
@@ -11860,6 +11978,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     if (data) numbers.push([path, number])
     if (path === '/api/session') return role
     if (path === '/api/review') return { immich: 'not-set-up', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: [] }
+    if (path === '/api/review/skipped') return { items: [], next: null }
     if (path === '/api/photos') {
       if (line.losesLists) throw new TypeError('offline')
       if (!can(role, 'photos')) return { shown: listOf('shown') }
@@ -11913,6 +12032,7 @@ function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}
     sentNumbers: path => numbers.filter(([sent]) => sent === path).map(([, number]) => number),
     async tap(control) { assert.ok(control, 'nothing to tap'); assert.ok(!control.disabled, 'disabled'); control.fire('click'); await settle() },
     key: key => screen.document.body.querySelectorAll('[data-control]').find(item => item.dataset.control === key),
+    async show(name) { await this.tap(this.key('photo-filter')); await this.tap(this.key('photo-filter:' + name)) },
     ask: label => screen.button(label, screen.dialog),
     tiles: () => grid(screen).children.map(tile => tile.dataset.photo),
     count: () => screen.document.body.querySelectorAll('p').find(item => item.className === 'photo-select-count').textContent,
@@ -11953,13 +12073,14 @@ test('choosing photos counts them, changes them in one request, and Undo puts ex
   await f.tap(f.key('selected:hide'))
   assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/hide', data: { photos: [{ id: c.id, version: 1 }, { id: a.id, version: 1 }] } })
   assert.equal(f.changes().length, 1)
-  assert.deepEqual(f.tiles(), before.filter(id => id !== a.id && id !== c.id))
+  assert.deepEqual(f.tiles(), before, 'hidden ones stay where they are')
+  assert.deepEqual([a, b, c].map(({ id }) => f.key('open-photo:' + id).classes.has('photo-dim')), [true, false, true])
   assert.equal(f.key('pick:' + b.id), undefined, 'choosing is over')
   assert.equal(toastWords(f.screen), '2 photos hidden.')
   await f.tap(f.screen.button('Undo', feedback(f.screen)))
   assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/restore', data: { photos: [{ id: c.id, version: 2 }, { id: a.id, version: 2 }], allowEmpty: true } })
   assert.deepEqual(f.tiles(), before, 'everything is where it was')
-  assert.equal(feedback(f.screen).textContent, '2 photos restored.')
+  assert.equal(toastWords(f.screen), '2 photos brought back.')
 })
 
 test('hiding more than 20 asks, deleting always does, and says what happens to photos from the library', async () => {
@@ -11973,7 +12094,7 @@ test('hiding more than 20 asks, deleting always does, and says what happens to p
   await f.select(...all.slice(2, 23))
   await f.tap(f.key('selected:hide'))
   assert.equal(f.changes().length, 2)
-  assert.match(f.screen.dialog.textContent, /Hide 21 photos\?.*restore them from Hidden/)
+  assert.match(f.screen.dialog.textContent, /Hide 21 photos\?.*bring them back any time/)
   await f.tap(f.ask('Cancel'))
   assert.equal(f.count(), '21 selected')
   await f.tap(f.key('select-all'))
@@ -12046,65 +12167,77 @@ test('without an answer the photos stay chosen, and nothing claims it worked', a
 test('Recently deleted shows the days left, brings back, and deletes for good only after asking', async () => {
   const f = photoTools([photo(9), ...[12, 1, 0].map((daysLeft, index) => ({ ...photo(index + 1, 'deleted'), was: index ? 'hidden' : 'shown', daysLeft, ...(index === 2 && { fromLibrary: true }) }))])
   await f.settle()
-  await f.tap(f.screen.button('Recently deleted'))
+  assert.equal(f.tiles().length, 1, 'deleted photos show nowhere else')
+  assert.equal(f.key('empty-deleted').hidden, true)
+  await f.show('deleted')
   const [, a, b, c] = [...f.library.values()]
-  assert.match(grid(f.screen).textContent, /12 days left/)
-  assert.match(grid(f.screen).textContent, /1 day left/)
-  assert.match(grid(f.screen).textContent, /Goes today/)
-  assert.equal(toggle(f.screen, b).textContent, 'Restore')
+  for (const [item, words] of [[a, '12 days left'], [b, '1 day left'], [c, 'Goes today']]) assert.equal(f.key('open-photo:' + item.id).textContent, words)
+  openPhoto(f.screen, b)
+  assert.match(viewerOf(f.screen).textContent, /Recently deleted · 1 day left/)
+  assert.equal(toggle(f.screen, b).textContent, 'Bring back')
   await f.tap(toggle(f.screen, b))
   assert.equal(b.state, 'hidden')
-  assert.equal(feedback(f.screen).textContent, 'Restored to Hidden, where it was before.')
-  await f.tap(toggle(f.screen, b))
+  assert.equal(toastWords(f.screen), 'Photo brought back. It’s in Hidden, as before.')
+  await f.tap(f.screen.button('Undo'))
   assert.equal(b.state, 'deleted', 'Undo deletes it again')
+  if (viewerOf(f.screen)) closePhoto(f.screen)
 
-  await f.tap(f.key('photo-menu:' + a.id))
-  assert.equal(f.key('menu-left:' + a.id), undefined, 'a deleted photo is not turned')
-  await f.tap(f.key('menu-remove:' + a.id))
+  openPhoto(f.screen, a)
+  assert.deepEqual(['turn:', 'photo-menu:', 'album:'].map(key => f.key(key + a.id)), [undefined, undefined, undefined], 'a deleted photo is not turned or filed')
+  await f.tap(f.key('remove:' + a.id))
   assert.match(f.screen.dialog.textContent, /Delete this photo for good\?This can’t be undone\./)
   assert.ok(f.library.has(a.id))
   await f.deleteForGood()
   assert.ok(!f.library.has(a.id))
-  assert.equal(feedback(f.screen).textContent, '1 photo deleted for good.')
-  assert.equal(f.screen.main.querySelectorAll('button').some(control => control.textContent === 'Undo' && control.parentElement === feedback(f.screen)), false)
+  assert.equal(toastWords(f.screen), 'Photo deleted for good.')
+  assert.equal(f.screen.notice.querySelectorAll('button').length, 0, 'and no Undo')
+  if (viewerOf(f.screen)) closePhoto(f.screen)
 
   await f.tap(f.key('empty-deleted'))
   assert.match(f.screen.dialog.textContent, /Delete 2 photos for good\?/)
   await f.deleteForGood()
   assert.deepEqual(f.changes().at(-1).data.photos.map(({ id }) => id).sort(), [b.id, c.id])
-  assert.match(grid(f.screen).textContent, /stay here for 30 days/)
+  assert.match(f.screen.main.textContent, /stay here for 30 days/)
   assert.equal(f.library.size, 1)
 })
 
-test('the menu on a photo does everything for that photo and says who added it', async () => {
+test('an open photo offers everything for it, and says who added it', async () => {
   const f = photoTools([{ ...photo(1), addedBy: 'Ana', fromLibrary: true }, photo(2), photo(3, 'hidden')], { albums: [{ id: 'a'.repeat(32), name: 'Beach' }] })
   await f.settle()
   const [a, b, c] = [...f.library.values()]
+  const viewer = openPhoto(f.screen, a)
+  assert.match(viewer.textContent, /Added by Ana from your photo library on 3 December 2026/)
+  assert.match(viewer.attributes.get('aria-label'), /Added by Ana/)
+  const offered = () => viewer.querySelectorAll('div').find(item => item.className === 'viewer-actions').children.map(item => item.textContent)
+  assert.deepEqual(offered(), ['Hide', 'Album', 'Turn', 'More'])
   await f.tap(f.key('photo-menu:' + a.id))
   assert.match(f.screen.dialog.textContent, /Added by Ana from your photo library on 3 December 2026/)
-  assert.deepEqual(['hide', 'album', 'left', 'right', 'delete'].map(key => !!f.key(`menu-${key}:${a.id}`)), [true, true, true, true, true])
+  assert.deepEqual(['left', 'delete'].map(key => !!f.key(`menu-${key}:${a.id}`)), [true, true])
   const link = f.key('download:' + a.id)
   assert.equal(link.href, '/api/photos/' + a.id + '/full')
   assert.match(link.download, /^hafa-tv-2026-12-03-.*\.jpg$/)
-  await f.tap(f.key('menu-right:' + a.id))
+  f.screen.dialog.fire('cancel')
+  await f.tap(f.key('turn:' + a.id))
   assert.deepEqual(f.changes().at(-1), { path: photoPath(a, 'turn'), data: { version: 1, to: 'right' } })
-  assert.equal(f.screen.dialog.open, false)
   assert.ok(grid(f.screen).querySelectorAll('img').some(image => image.src === '/api/photos/' + a.id + '/thumb?turned=1'), 'a turned picture has another address')
-  assert.match(feedback(f.screen).textContent, /The TV shows it this way too/)
+  assert.ok(viewer.querySelectorAll('img').some(image => image.src === '/api/photos/' + a.id + '/full?turned=1'))
+  assert.match(toastWords(f.screen), /The TV shows it this way too/)
 
-  await f.tap(f.key('photo-menu:' + b.id))
+  openMore(f.screen, b)
   await f.tap(f.key('menu-delete:' + b.id))
   assert.equal(f.screen.document.activeElement.textContent, 'Cancel')
-  await f.tap(f.ask('Delete photo'))
+  await f.tap(f.ask('Delete'))
   assert.equal(b.state, 'deleted')
-  assert.match(feedback(f.screen).textContent, /Photo moved to Recently deleted/)
-  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.equal(toastWords(f.screen), 'Photo moved to Recently deleted.')
+  await f.tap(f.screen.button('Undo'))
   assert.equal(b.state, 'shown')
+  assert.equal(f.screen.location.hash, '#photo=' + b.id)
+  closePhoto(f.screen)
 
-  await f.tap(f.screen.button('Hidden'))
-  await f.tap(f.key('photo-menu:' + c.id))
-  assert.equal(f.key('menu-hide:' + c.id), undefined)
-  await f.tap(f.key('menu-restore:' + c.id))
+  await f.show('hidden')
+  openPhoto(f.screen, c)
+  assert.deepEqual(offered(), ['Bring back', 'Album', 'Turn', 'More'])
+  await f.tap(f.key('change:' + c.id))
   assert.equal(c.state, 'shown')
 })
 
@@ -12134,7 +12267,7 @@ test('many photos go into an album, a new one too, and out again, each with Undo
   assert.match(f.screen.dialog.textContent, /No photos would play/)
   await f.tap(f.ask('Do it anyway'))
   assert.deepEqual(f.changes().at(-1).data, { add: [], remove: [b.id, a.id], allowEmpty: true, choiceVersion: 7 })
-  assert.equal(toastWords(f.screen), '1 photo removed from Beach.')
+  assert.equal(toastWords(f.screen), 'Photo removed from Beach.')
 })
 
 // The page asks four times before it says that no answer came.
@@ -12163,7 +12296,7 @@ test('a new album whose answer got lost is not made twice, and the photos go int
   const numbers = f.sentNumbers('/api/albums/create')
   assert.equal(numbers.length, 5)
   assert.equal(new Set(numbers).size, 1, 'the server knows it is the same album')
-  assert.equal(toastWords(f.screen), '1 photo added to Summer.')
+  assert.equal(toastWords(f.screen), 'Photo added to Summer.')
   assert.deepEqual(a.albums, [albums.find(({ name }) => name === 'Summer').id])
 })
 
@@ -12209,7 +12342,7 @@ test('a question can be closed while its change is on the way, and the page stil
     assert.equal(f.screen.dialog.open, false)
     if (works) f.line.losesAnswers = false
     await giveUp(f)
-    if (works) assert.equal(toastWords(f.screen), '1 photo moved to Recently deleted.')
+    if (works) assert.equal(toastWords(f.screen), 'Photo moved to Recently deleted.')
     else assert.match(f.screen.notice.textContent, /This may not have gone through\./)
   }
 })
@@ -12218,10 +12351,10 @@ test('an earlier line with Undo is away while photos are selected and while anot
   const f = photoTools(several(4))
   await f.settle()
   const [a, b] = [...f.library.values()]
-  // A single delete, as in the walk where this line left room for one row of photos.
-  await f.tap(f.key('photo-menu:' + a.id))
+  openMore(f.screen, a)
   await f.tap(f.key('menu-delete:' + a.id))
-  await f.tap(f.ask('Delete photo'))
+  await f.tap(f.ask('Delete'))
+  closePhoto(f.screen)
   const line = () => f.screen.notice.children.slice(1).map(child => child.textContent) // after its icon
   assert.deepEqual(line(), ['Photo moved to Recently deleted.', 'Undo'])
   await f.select(b)
@@ -12229,8 +12362,8 @@ test('an earlier line with Undo is away while photos are selected and while anot
   await f.tap(f.key('select-cancel'))
   assert.deepEqual(line(), ['Photo moved to Recently deleted.', 'Undo'], 'still time to undo it')
 
-  await f.tap(f.key('photo-menu:' + b.id))
-  await f.tap(f.key('menu-album:' + b.id))
+  openPhoto(f.screen, b)
+  await f.tap(f.key('album:' + b.id))
   f.screen.dialog.querySelector('input').value = 'Beach'
   let during
   f.answers.push(undefined, () => { during = line() })
@@ -12252,20 +12385,20 @@ test('the button that deletes for good is never where the finger just was, and w
     { width: small, finger: [0, 350, 200, 12], order: ['Delete for good', 'Cancel'], space: ['0px', '16px'] },
     { width: small, finger: [0, 600, 200, 46], order: ['Cancel', 'Delete for good'] }
   ]) {
-    for (const way of ['empty-deleted', 'menu', 'selected:remove']) {
+    for (const way of ['empty-deleted', 'remove', 'selected:remove']) {
       const f = photoTools([{ ...photo(1, 'deleted'), was: 'shown', daysLeft: 4 }, photo(2)])
       await f.settle()
-      await f.tap(f.screen.button('Recently deleted'))
+      await f.show('deleted')
       const [a] = [...f.library.values()]
-      if (way === 'menu') await f.tap(f.key('photo-menu:' + a.id))
+      if (way === 'remove') openPhoto(f.screen, a)
       if (way === 'selected:remove') await f.select(a)
       const { button } = f.screen
-      const opener = f.key(way === 'menu' ? 'menu-remove:' + a.id : way)
+      const opener = f.key(way === 'remove' ? 'remove:' + a.id : way)
       const rect = ([left, top, width, height]) => ({ left, top, width, height, right: left + width, bottom: top + height })
       const Element = Object.getPrototypeOf(opener)
       Object.defineProperty(Element, 'style', { get() { return this.ownStyle ??= {} } })
       Element.getBoundingClientRect = function () {
-        if (this === opener) return rect(this.isConnected && (way !== 'menu' || f.screen.dialog.open) ? finger : [0, 0, 0, 0])
+        if (this === opener) return rect(this.isConnected ? finger : [0, 0, 0, 0])
         const actions = this.parentElement
         const index = actions?.className === 'actions' && f.screen.dialog.contains(actions) ? actions.children.indexOf(this) : -1
         if (index < 0) return rect([0, 0, 0, 0])
@@ -12296,23 +12429,26 @@ test('no page asks to delete one photo at the address where an older server dele
   }
   const ways = {
     async menu(f, { id }) {
-      await f.tap(f.key('photo-menu:' + id))
+      openMore(f.screen, { id })
       await f.tap(f.key('menu-delete:' + id))
-      await f.tap(f.ask('Delete photo'))
+      await f.tap(f.ask('Delete'))
     },
-    async full(f, { id }) {
-      await f.tap(grid(f.screen).children.find(tile => tile.dataset.photo === id).querySelector('button'))
-      await f.tap(f.key('delete:' + id))
-      await f.tap(f.ask('Delete photo'))
+    async missing(f, photo) { // Its picture is gone, so Delete stands in the place of Hide.
+      photo.fileMissing = true
+      await f.screen.pass(3000)
+      openPhoto(f.screen, photo)
+      await f.tap(f.key('delete:' + photo.id))
+      await f.tap(f.ask('Delete'))
     },
     async undo(f, photo) {
       photo.state = 'deleted'
       photo.was = 'shown'
       await f.screen.pass(3000)
-      await f.tap(f.screen.button('Recently deleted'))
+      await f.show('deleted')
+      openPhoto(f.screen, photo)
       await f.tap(toggle(f.screen, photo))
       f.screen.calls.length = 0
-      await f.tap(toggle(f.screen, photo))
+      await f.tap(f.screen.button('Undo'))
     }
   }
   const old = () => ({ status: 404, error: 'not-found' }) // As the server from before many photos.
@@ -12332,7 +12468,7 @@ test('no page asks to delete one photo at the address where an older server dele
     const [b] = [...g.library.values()]
     g.answers.push(...(name === 'undo' ? [undefined] : []), old)
     await way(g, b)
-    assert.equal(feedback(g.screen).textContent, 'Hafa TV changed while this page was open. Reload the page and try again.', name)
+    assert.match(name === 'undo' ? toastWords(g.screen) : g.screen.dialog.textContent, /Hafa TV changed while this page was open\. Reload the page and try again\./, name)
     assert.ok(g.library.has(b.id))
   }
   // Somebody else was faster, or it's gone for good.
@@ -12341,25 +12477,26 @@ test('no page asks to delete one photo at the address where an older server dele
   const [a, b] = [...f.library.values()]
   f.answers.push(() => { a.state = 'deleted'; a.version++; a.daysLeft = 30 }, () => { f.library.delete(b.id) })
   await ways.menu(f, a)
-  assert.equal(feedback(f.screen).textContent, 'Someone already deleted this photo.')
+  assert.equal(toastWords(f.screen), 'Photo moved to Recently deleted.')
+  assert.equal(f.screen.notice.querySelectorAll('button').length, 0, 'not this person’s to undo')
   await ways.menu(f, b)
-  assert.equal(feedback(f.screen).textContent, 'This photo is no longer available.')
+  assert.equal(toastWords(f.screen), 'Couldn’t delete the photo. Someone deleted it for good.')
 })
 
 test('deleting one photo that turns out to be the last one playing asks again and says so', async () => {
   const f = photoTools(several(2))
   await f.settle()
   const [a, b] = [...f.library.values()]
-  await f.tap(f.key('photo-menu:' + a.id))
+  openMore(f.screen, a)
   await f.tap(f.key('menu-delete:' + a.id))
   assert.doesNotMatch(f.screen.dialog.textContent, /plain background/)
   f.answers.push(() => { b.state = 'hidden'; b.version++; return { status: 409, error: 'nothing-to-show' } })
-  await f.tap(f.ask('Delete photo'))
+  await f.tap(f.ask('Delete'))
   assert.equal(a.state, 'shown')
   assert.equal(f.screen.dialog.open, true)
   assert.equal(f.changes().at(-1).data.allowEmpty, undefined)
-  assert.match(f.screen.dialog.textContent, /the TV will show the plain background/)
-  await f.tap(f.ask('Delete photo'))
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  await f.tap(f.ask('Do it anyway'))
   assert.equal(f.changes().at(-1).data.allowEmpty, true)
   assert.equal(a.state, 'deleted')
   assert.equal(f.screen.dialog.open, false)
@@ -12371,13 +12508,12 @@ test('a turned photo shows the new way even when the list can’t be loaded afte
   const [a] = [...f.library.values()]
   const address = () => grid(f.screen).querySelectorAll('img').map(image => image.src).find(src => src.includes(a.id))
   f.line.losesLists = true
-  await f.tap(f.key('photo-menu:' + a.id))
+  openMore(f.screen, a)
   await f.tap(f.key('menu-left:' + a.id))
   assert.match(address(), /thumb\?turned=3$/)
   await f.screen.pass(12_000) // It gives up on the list.
   await f.settle()
-  await f.tap(f.key('photo-menu:' + a.id))
-  await f.tap(f.key('menu-right:' + a.id))
+  await f.tap(f.key('turn:' + a.id))
   assert.match(address(), /thumb$/)
 })
 
@@ -12390,12 +12526,12 @@ test('a member who may edit photos has all of it but Delete now and Empty, and a
   await f.tap(f.key('selected:delete'))
   await f.tap(f.ask('Delete'))
   assert.equal(a.state, 'deleted')
-  await f.tap(f.screen.button('Recently deleted'))
+  await f.show('deleted')
   assert.equal(f.key('empty-deleted').hidden, true)
-  await f.tap(f.key('photo-menu:' + gone.id))
-  assert.ok(f.key('menu-restore:' + gone.id))
-  assert.equal(f.key('menu-remove:' + gone.id), undefined)
-  await f.tap(f.ask('Close'))
+  openPhoto(f.screen, gone)
+  assert.equal(f.key('change:' + gone.id).textContent, 'Bring back')
+  assert.equal(f.key('remove:' + gone.id), undefined)
+  closePhoto(f.screen)
   await f.tap(f.key('select-photos'))
   assert.equal(f.key('selected:remove'), undefined)
   f.screen.event('keydown', { key: 'Escape' })
@@ -12418,15 +12554,18 @@ test('a member who may edit photos has all of it but Delete now and Empty, and a
   assert.equal(f.key('empty-deleted').hidden, true)
 
   // And without the switch the tools go away, also in the middle of choosing.
-  await f.tap(f.screen.button('Shown'))
+  await f.show('all')
   await f.select(b)
   role.rights = []
   f.screen.setAccess('member')
   await f.screen.pass(3000)
   await f.settle()
   assert.equal(f.key('pick:' + b.id), undefined)
-  assert.equal(f.key('photo-menu:' + b.id), undefined)
   assert.equal(f.key('select-photos').hidden, true)
+  openPhoto(f.screen, b)
+  assert.ok(f.key('download:' + b.id))
+  assert.equal(f.key('photo-menu:' + b.id), undefined)
+  assert.equal(f.key('change:' + b.id), undefined)
   assert.deepEqual(f.tiles().sort(), [...f.library.values()].filter(({ state }) => state === 'shown').map(({ id }) => id).sort())
 })
 
@@ -12469,35 +12608,38 @@ test('dragging sideways chooses everything on the way, and up and down stays scr
   f.library.set(late.id, late)
   await f.screen.pass(3000)
   await f.settle()
-  assert.ok(f.key('pick:' + late.id))
+  assert.equal(f.key('pick:' + late.id), undefined, 'nothing moves under the finger')
   f.screen.document.elementFromPoint = () => ({ closest: () => ({ dataset: { photo: late.id } }) })
   send('pointermove', 850, 300)
   assert.deepEqual(chosen(), [1, 3, 4, 5])
   send('pointerup', 850, 300)
   f.screen.event('keydown', { key: 'Escape' })
   assert.equal(f.key('pick:' + ids[0]), undefined)
+  await f.screen.pass(4000)
+  await f.settle()
+  assert.ok(f.key('open-photo:' + late.id), 'it comes once choosing is over')
 })
 
 test('the order turns around and is kept, and a member can look but not change', async () => {
   const f = photoTools(several(3, index => ({ added: 1_800_000_000_000 + index })))
   await f.settle()
   const newest = f.tiles()
-  const order = f.screen.main.querySelector('select')
-  order.value = 'oldest'
-  order.fire('change')
+  await f.tap(f.key('photo-filter'))
+  await f.tap(f.key('segment:oldest'))
   assert.deepEqual(f.tiles(), newest.toReversed())
   assert.equal([...f.screen.storage].find(([key]) => key.endsWith(':order'))[1], 'oldest')
 
   const m = photoTools(several(2), { role: { ...tablet, state: 'active' } })
   await m.settle()
   const [a] = [...m.library.values()]
-  assert.ok(m.screen.main.querySelector('select'))
-  assert.equal(m.key('photo-menu:' + a.id), undefined)
+  await m.tap(m.key('photo-filter'))
+  assert.ok(m.key('segment:oldest'))
+  assert.equal(m.key('photo-filter:hidden'), undefined)
+  m.screen.dialog.fire('cancel')
   assert.equal(m.key('select-photos').hidden, true)
   await m.tap(m.key('open-photo:' + a.id))
   assert.ok(m.key('download:' + a.id))
-  assert.equal(m.key('turn-left:' + a.id), undefined)
-  assert.equal(m.key('delete:' + a.id), undefined)
+  for (const key of ['change:', 'album:', 'turn:', 'photo-menu:', 'delete:']) assert.equal(m.key(key + a.id), undefined)
 })
 
 test('the way to the second address shows only when there is one, and the hint only until it is answered', async () => {
@@ -13134,23 +13276,27 @@ test('turning on photo editing on an open Photos page keeps the photos and the p
     assert.fail(path)
   })
   await answered()
-  const tile = p.main.querySelector('article')
-  const tabs = () => p.main.querySelectorAll('button').map(control => control.dataset.filter).filter(Boolean)
-  const hide = () => p.main.querySelectorAll('button').some(control => control.textContent === 'Hide')
-  assert.deepEqual([tabs(), hide()], [[], false])
+  const [tile] = grid(p).children
+  const rows = () => {
+    p.buttonByKey('photo-filter').fire('click')
+    const names = p.dialog.querySelectorAll('[data-control]').map(control => control.dataset.control).filter(name => name.startsWith('photo-filter:'))
+    p.dialog.fire('cancel')
+    return names
+  }
+  const tools = () => [!p.buttonByKey('select-photos').hidden, rows().includes('photo-filter:hidden')]
+  assert.deepEqual(tools(), [false, false])
   editing = true
   p.setAccess('member', 'photos')
   await p.pass(3000)
   await answered()
-  assert.equal(p.main.querySelector('article'), tile)
-  assert.equal(hide(), true)
-  assert.ok(tabs().includes('hidden') && tabs().includes('immich'))
+  assert.equal(grid(p).children[0], tile)
+  assert.deepEqual(tools(), [true, true])
   editing = false
   p.setAccess('member')
   await p.pass(3000)
   await answered()
-  assert.equal(p.main.querySelector('article'), tile)
-  assert.deepEqual([tabs(), hide()], [[], false])
+  assert.equal(grid(p).children[0], tile)
+  assert.deepEqual(tools(), [false, false])
   assert.equal(p.notice.textContent, 'An owner changed what you can do here. You can’t edit photos and albums any more.')
 })
 
@@ -13531,7 +13677,7 @@ test('TV theme: one tap saves, another device\'s change is said, and it goes awa
 })
 
 const gameMark = (name, more) => ({ kind: 'person', name, year: 1987, version: 7, state: 'ready', ...more })
-const gamesSection = f => f.screen.main.querySelectorAll('section').find(section => !section.hidden && /^Games/.test(section.textContent))
+const gamesSection = f => f.screen.document.body.querySelectorAll('section').find(section => !section.hidden && /^Games/.test(section.textContent))
 
 test('a member who may edit photos uses them in games, and nothing about games stays when the right is taken away', async () => {
   const role = { ...tablet, state: 'active', rights: ['photos'] }
@@ -13539,8 +13685,10 @@ test('a member who may edit photos uses them in games, and nothing about games s
   const [a, b] = [...f.library.values()]
   a.game = gameMark('Auntie Test')
   await f.settle()
-  assert.equal(f.screen.button('Photos for games').hidden, false)
-  await f.tap(f.key('open-photo:' + a.id))
+  await f.tap(f.key('photo-filter'))
+  assert.ok(f.key('game-photos'))
+  f.screen.dialog.fire('cancel')
+  openMore(f.screen, a)
   assert.match(gamesSection(f).textContent, /Auntie Test · 1987In the games\./)
   await f.tap(f.key('game-use'))
   f.answers.push(() => {
@@ -13552,28 +13700,29 @@ test('a member who may edit photos uses them in games, and nothing about games s
   f.screen.dialog.querySelector('form').fire('submit')
   await f.settle()
   assert.equal(f.screen.dialog.open, false)
-  assert.equal(f.screen.button('Photos for games').hidden, true)
+  assert.equal(viewerOf(f.screen), undefined)
   assert.equal(gamesSection(f), undefined)
   assert.doesNotMatch(f.screen.main.textContent, /Auntie Test/)
+  await f.tap(f.key('photo-filter'))
+  assert.equal(f.key('game-photos'), undefined)
   assert.ok(b)
 })
 
-test('a deleted photo is out of the games on the page too, and restoring it doesn’t say otherwise', async () => {
+test('a deleted photo is out of the games on the page too, and bringing it back doesn’t say otherwise', async () => {
   const f = photoTools(several(2, () => ({ plays: true, game: gameMark('Captain Test'), takenYear: null })))
   await f.settle()
   const [a] = [...f.library.values()]
-  await f.tap(f.key('open-photo:' + a.id))
-  assert.ok(gamesSection(f))
+  openMore(f.screen, a)
+  assert.match(gamesSection(f).textContent, /Captain Test/)
   f.line.losesLists = true // What the page says until it can ask for the list again.
-  await f.tap(f.key('delete:' + a.id))
-  await f.tap(f.ask('Delete photo'))
+  await f.tap(f.key('menu-delete:' + a.id))
+  await f.tap(f.ask('Delete'))
   assert.equal(a.state, 'deleted')
-  assert.equal(gamesSection(f), undefined)
-  await f.tap(f.key('change:' + a.id))
+  await f.tap(f.screen.button('Undo'))
   assert.equal(a.state, 'shown')
-  await f.tap(f.key('open-photo:' + a.id))
-  assert.equal(f.screen.main.querySelectorAll('img').at(-1).src, '/api/photos/' + a.id + '/full')
-  assert.equal(gamesSection(f), undefined)
+  assert.equal(f.screen.location.hash, '#photo=' + a.id)
+  openMore(f.screen, a)
+  assert.equal(gamesSection(f)?.textContent.includes('Captain Test') ?? false, false)
 })
 
 test('the question before deleting says when a photo leaves the games too', async () => {
@@ -13581,11 +13730,11 @@ test('the question before deleting says when a photo leaves the games too', asyn
   await f.settle()
   const all = [...f.library.values()]
   const said = () => f.screen.dialog.querySelectorAll('p').map(line => line.textContent).filter(text => /games/.test(text))
-  const one = 'It leaves the games too, and has to be chosen for them again if you restore it.'
+  const one = 'It leaves the games too, and has to be chosen for them again if you bring it back.'
   for (const [photos, text] of [
     [[all[0]], one], [[all[3]], null], [all.slice(3), null],
-    [all.slice(2, 4), 'The photo chosen for the games leaves those too, and has to be chosen again if you restore it.'],
-    [all.slice(0, 4), 'The 3 photos chosen for the games leave those too, and have to be chosen again if you restore them.']
+    [all.slice(2, 4), 'The photo chosen for the games leaves those too, and has to be chosen again if you bring it back.'],
+    [all.slice(0, 4), 'The 3 photos chosen for the games leave those too, and have to be chosen again if you bring them back.']
   ]) {
     await f.select(...photos)
     await f.tap(f.key('selected:delete'))
@@ -13595,13 +13744,13 @@ test('the question before deleting says when a photo leaves the games too', asyn
     f.screen.event('keydown', { key: 'Escape' })
     await f.settle()
   }
-  // From the photo's own page.
+  // From one photo.
   for (const [photo, text] of [[all[0], one], [all[4], null]]) {
-    await f.tap(f.key('open-photo:' + photo.id))
-    await f.tap(f.key('delete:' + photo.id))
+    openMore(f.screen, photo)
+    await f.tap(f.key('menu-delete:' + photo.id))
     assert.deepEqual(said(), text ? [text] : [])
     await f.tap(f.ask('Cancel'))
-    await f.tap(f.screen.button('Back to photos'))
+    closePhoto(f.screen)
   }
   assert.deepEqual(f.changes(), [])
 })
@@ -13610,7 +13759,7 @@ test('Photos for games shows a turned photo the way it’s turned', async () => 
   const f = photoTools(several(2, index => ({ plays: true, turned: index ? 3 : undefined, game: index ? gameMark('Captain Test') : null, takenYear: null })))
   await f.settle()
   const [, b] = [...f.library.values()]
-  await f.tap(f.screen.button('Photos for games'))
+  openGamePhotos(f.screen)
   const image = () => f.screen.dialog.querySelector('img').src
   assert.equal(image(), '/api/photos/' + b.id + '/thumb?turned=3')
   await f.tap(f.screen.dialog.querySelectorAll('button').find(item => item.className === 'game-photo-row'))
@@ -13710,7 +13859,7 @@ test('an old link to a photo still opens it', async () => {
   const f = framePage('/#photo=' + photo(2).id)
   await settle()
   assert.equal(f.p.location.pathname + f.p.location.hash, '/photos#photo=' + photo(2).id)
-  assert.ok(f.p.button('Back to photos', f.p.main))
+  assert.ok(viewerOf(f.p))
 })
 
 test('nothing private stays on any tab once the device is removed, and Back brings none of it back', async () => {
@@ -13852,13 +14001,13 @@ test('the toast has one place, keeps its Undo, and moves into an open sheet and 
   const f = photoTools([a, b])
   await f.settle()
   const { notice, dialog, document } = f.screen
-  await f.tap(f.key('photo-menu:' + a.id))
+  openMore(f.screen, a)
   await f.tap(f.key('menu-delete:' + a.id))
-  await f.tap(f.ask('Delete photo'))
+  await f.tap(f.ask('Delete'))
   assert.equal(notice.parentElement, document.body)
   assert.deepEqual([notice.dataset.tone, toastWords(f.screen)], ['info', 'Photo moved to Recently deleted.'])
   assert.ok(f.screen.button('Undo', notice))
-  await f.tap(f.key('photo-menu:' + b.id))
+  openMore(f.screen, b)
   assert.equal(notice.parentElement, dialog, 'behind a sheet nobody could tap Undo')
   await f.tap(dialog.children[1]) // Close
   assert.equal(notice.parentElement, document.body)
@@ -13908,6 +14057,369 @@ test('a sheet closes with its button, Escape and a tap beside it, gives the focu
   dialog.fire('input')
   beside()
   assert.equal(dialog.open, true, 'something was typed')
+})
+
+// --- Photos: the grid, one photo over the whole screen, and sending ---
+
+test('photos stand under the day they were added, in Guam’s time', async () => {
+  const { world } = page('/', () => ({ state: 'signed-out' }))
+  // A Wednesday, at one in the night in Guam. In London it's still Tuesday.
+  const now = Date.UTC(2026, 11, 15, 15)
+  const at = (day, hour = 12) => Date.UTC(2026, 11, day, hour - 10) // An hour in Guam.
+  const times = [now, at(16, 0), at(15, 23), at(14), at(13, 23), at(7), at(6, 23), at(1), Date.UTC(2026, 10, 3), Date.UTC(2025, 11, 3)]
+  const groups = world.photoGroups(times.map((added, index) => ({ id: index, added })), now)
+  assert.deepEqual(JSON.parse(JSON.stringify(groups.map(({ title, photos }) => [title, photos.map(({ id }) => id)]))), [
+    ['Today', [0, 1]], ['Yesterday', [2]], ['This week', [3]], ['Last week', [4, 5]], ['December', [6, 7]], ['November', [8]], ['December 2025', [9]]
+  ])
+  await settle()
+})
+
+test('a whole day is chosen at once, and Shift takes everything in between', async () => {
+  const f = photoTools(several(6, index => ({ added: Date.UTC(2020, index < 2 ? 1 : 2, 3 + index) })))
+  await f.settle()
+  assert.deepEqual(f.screen.main.querySelectorAll('h2').map(title => title.textContent), ['March 2020', 'February 2020'])
+  assert.equal(f.key('pick-group:2020-3').hidden, true)
+  await f.tap(f.key('select-photos'))
+  await f.tap(f.key('pick-group:2020-3'))
+  assert.equal(f.count(), '4 selected')
+  assert.equal(f.key('pick-group:2020-3').textContent, 'Select none')
+  await f.tap(f.key('pick-group:2020-3'))
+  assert.equal(f.count(), 'Tap photos to select them')
+  const ids = f.tiles()
+  f.key('pick:' + ids[1]).fire('click')
+  f.key('pick:' + ids[4]).fire('click', { shiftKey: true })
+  assert.equal(f.count(), '4 selected')
+})
+
+test('holding a photo begins choosing with it, and scrolling or a member’s finger doesn’t', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [first] = f.tiles()
+  const hold = (screen, id) => {
+    screen.document.elementFromPoint = () => ({ closest: () => ({ dataset: { photo: id } }) })
+    grid(screen).fire('pointerdown', { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 50, clientY: 300 })
+  }
+  const lift = screen => screen.event('pointerup', { pointerId: 1, pointerType: 'touch', clientX: 50, clientY: 300 })
+  hold(f.screen, first)
+  f.screen.event('pointermove', { pointerId: 1, pointerType: 'touch', clientX: 50, clientY: 340 })
+  await f.screen.pass(600)
+  assert.equal(f.key('pick:' + first), undefined, 'that was scrolling')
+  lift(f.screen)
+  hold(f.screen, first)
+  await f.screen.pass(450)
+  assert.equal(f.count(), '1 selected')
+  lift(f.screen)
+  f.key('pick:' + first).fire('click') // As a phone sends after a long press.
+  assert.equal(f.count(), '1 selected', 'letting go is not a tap')
+
+  const m = photoTools(several(3), { role: { ...tablet, state: 'active' } })
+  await m.settle()
+  hold(m.screen, m.tiles()[0])
+  await m.screen.pass(600)
+  assert.ok(m.key('open-photo:' + m.tiles()[0]))
+})
+
+test('a photo over the whole screen goes on by key, arrow and swipe, stops at the ends, and closes on Escape or a pull down', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const { screen } = f
+  const ids = f.tiles()
+  const viewer = openPhoto(screen, { id: ids[0] })
+  const at = () => ids.indexOf(screen.location.hash.slice('#photo='.length))
+  const entries = screen.history.length
+  assert.ok(f.key('viewer-before').disabled)
+  assert.match(viewer.textContent, /1 of 3/)
+  screen.event('keydown', { key: 'ArrowRight' })
+  assert.equal(at(), 1)
+  f.key('viewer-after').fire('click')
+  assert.equal(at(), 2)
+  screen.event('keydown', { key: 'ArrowRight' })
+  assert.equal(at(), 2, 'the last one')
+  assert.ok(f.key('viewer-after').disabled)
+  const stage = viewer.querySelectorAll('div').find(item => item.className === 'viewer-stage')
+  stage.clientWidth = 390
+  const swipe = (dx, dy, zoom) => {
+    const finger = { pointerId: 4, isPrimary: true, pointerType: 'touch' }
+    if (zoom) screen.world.window.visualViewport = { scale: 2 }
+    stage.fire('pointerdown', { ...finger, clientX: 200, clientY: 300 })
+    for (const part of [.3, 1]) screen.event('pointermove', { ...finger, clientX: 200 + dx * part, clientY: 300 + dy * part })
+    screen.advance(400)
+    screen.event('pointerup', { ...finger, type: 'pointerup', clientX: 200 + dx, clientY: 300 + dy })
+    delete screen.world.window.visualViewport
+  }
+  swipe(180, 10)
+  assert.equal(at(), 1)
+  swipe(-30, 5)
+  assert.equal(at(), 1, 'too short')
+  swipe(-180, 5, true)
+  assert.equal(at(), 1, 'moving around in a photo that’s zoomed in')
+  assert.equal(screen.history.length, entries, 'Back always goes to the grid')
+  swipe(5, 200)
+  assert.equal(viewerOf(screen), undefined)
+  assert.equal(screen.document.activeElement, f.key('open-photo:' + ids[1]), 'at the photo that was open last')
+  openPhoto(screen, { id: ids[1] })
+  screen.event('keydown', { key: 'Escape' })
+  assert.equal(viewerOf(screen), undefined)
+})
+
+test('nothing over the page stays when somebody goes to another tab or loses access', async () => {
+  const f = framePage('/photos')
+  const { p } = f
+  await settle()
+  openPhoto(p, photo(1))
+  p.history.back()
+  assert.equal(viewerOf(p), undefined)
+  openPhoto(p, photo(1))
+  await f.tab('/tv')
+  assert.equal(viewerOf(p), undefined)
+  assert.notEqual(p.main.inert, true)
+  await f.tab('/photos')
+  openPhoto(p, photo(2))
+  pickFiles(p, [synthFile('private.jpg')])
+  await settle()
+  assert.equal(sendingStrip(p).hidden, false)
+  f.gone = true
+  await p.pass(3000)
+  await settle()
+  assert.equal(viewerOf(p), undefined)
+  assert.equal(sendingStrip(p), undefined)
+  assert.equal(p.uploads[0].aborted, true)
+  assert.equal(p.document.body.querySelectorAll('img').length, 0)
+})
+
+test('sending goes on while another tab is open, in one line that opens the list, and says once how it ended', async () => {
+  const f = framePage('/photos')
+  const { p } = f
+  await settle()
+  assert.equal(sendingStrip(p).hidden, true)
+  pickFiles(p, [synthFile('one.jpg'), synthFile('two.jpg'), synthFile('old.jpg'), synthFile('clip.mov', 1000, 'video/quicktime')])
+  await settle()
+  await f.tab('/tv')
+  const line = () => sendingStrip(p).textContent
+  assert.equal(line(), 'Sending 1 of 4')
+  p.uploads[0].respond(200, { photo: photo(11) })
+  await settle()
+  assert.equal(line(), 'Sending 2 of 4')
+  p.uploads[1].respond(200, { photo: photo(12) })
+  await settle()
+  p.uploads[2].respond(200, { photo: photo(1) }) // It was there before.
+  await settle()
+  assert.equal(p.uploads.length, 3, 'a video isn’t sent')
+  assert.equal(line(), '1 photo needs a look')
+  assert.equal(sendingStrip(p).dataset.tone, 'problem')
+  assert.equal(p.location.pathname, '/tv')
+  assert.equal(toastWords(p), '2 photos added. 1 was already there.')
+  sendingStrip(p).fire('click')
+  assert.equal(p.location.pathname, '/photos')
+  assert.deepEqual(uploadRows(p).map(row => row.dataset.state), ['done', 'done', 'done', 'problem'])
+  assert.match(uploadRows(p)[2].textContent, /Already there/)
+  assert.match(uploadRows(p)[3].textContent, /Videos aren’t supported/)
+  assert.deepEqual(uploadRows(p)[3].querySelectorAll('button').map(control => control.textContent), ['Choose another photo'])
+})
+
+test('a member hears that somebody checks the photos first', async () => {
+  const f = framePage('/photos', { role: { ...tablet, state: 'active', rights: ['uploads'] } })
+  const { p } = f
+  await settle()
+  pickFiles(p, [synthFile('one.jpg'), synthFile('two.jpg')])
+  await settle()
+  for (const index of [0, 1]) {
+    p.uploads[index].respond(202, { message: 'Sent to be checked' })
+    await settle()
+  }
+  assert.equal(toastWords(p), '2 photos sent. Somebody checks them first.')
+  assert.equal(p.notice.querySelectorAll('button').length, 0)
+  assert.equal(sendingStrip(p).hidden, true)
+
+  // Also when an answer has the photo in it: choosing albums takes the photos right.
+  pickFiles(p, [synthFile('three.jpg')])
+  await settle()
+  p.uploads[2].respond(200, { photo: photo(41) })
+  await settle()
+  assert.equal(toastWords(p), 'Photo added.')
+  assert.equal(p.notice.querySelectorAll('button').length, 0)
+})
+
+test('photos sent straight into an album are filed together, from any page, and a problem keeps its own Try again', async () => {
+  const album = { id: albumId(1), name: 'Lantern walk' }
+  const filed = []
+  let refuse = true
+  const f = framePage('/tv', {
+    on(address, data) {
+      if (address !== '/api/albums/' + album.id + '/photos') return
+      if (refuse) { refuse = false; return { status: 503, error: 'try-again' } }
+      filed.push(data)
+      return { albums: [{ ...album, version: 1, photos: 2 }], choice: { mode: 'all', version: 1 }, ignored: 0, changed: data.add }
+    }
+  })
+  const { p } = f
+  await settle()
+  p.world.addPhotos({ album })
+  assert.equal(p.location.pathname, '/tv', 'nobody leaves the page')
+  assert.equal(uploadPickers(p)[0].clicks, 1, 'within the tap')
+  pickFiles(p, [synthFile('one.jpg'), synthFile('two.jpg')])
+  await settle()
+  for (const index of [0, 1]) {
+    p.uploads[index].respond(200, { photo: photo(21 + index) })
+    await settle()
+  }
+  assert.deepEqual(filed, [])
+  assert.equal(sendingStrip(p).textContent, '2 photos need a look')
+  assert.match(uploadRows(p)[0].textContent, /Added, but not to the album yet/)
+  p.button('Try again', uploadRows(p)[0]).fire('click')
+  await settle()
+  assert.deepEqual(filed, [{ add: [photo(21).id, photo(22).id], remove: [] }])
+  assert.match(uploadRows(p)[0].textContent, /Added to Lantern walk/)
+  assert.equal(toastWords(p), '2 photos added to Lantern walk.')
+  assert.equal(sendingStrip(p).hidden, true)
+})
+
+test('more than a hundred photos at once are refused in plain words, and nothing is sent', async () => {
+  const f = framePage('/photos')
+  await settle()
+  pickFiles(f.p, Array.from({ length: 101 }, (_, index) => synthFile(index + '.jpg')))
+  await settle()
+  assert.equal(toastWords(f.p), 'Choose up to 100 photos at a time.')
+  assert.equal(f.p.uploads.length, 0)
+})
+
+test('a skipped photo goes back to To check from the library', async () => {
+  const f = photoTools([photo(1), photo(2, 'skipped')])
+  await f.settle()
+  const skipped = [...f.library.values()][1]
+  f.answers.push(() => {
+    Object.assign(skipped, { state: 'waiting', version: 2 })
+    return { id: skipped.id, state: 'waiting', version: 2 }
+  })
+  await f.show('skipped')
+  assert.deepEqual(f.tiles(), [skipped.id])
+  openPhoto(f.screen, skipped)
+  assert.equal(toggle(f.screen, skipped).textContent, 'Move to check')
+  await f.tap(toggle(f.screen, skipped))
+  assert.deepEqual(f.changes(), [{ path: photoPath(skipped, 'reconsider'), data: { version: 1 } }])
+  assert.equal(toastWords(f.screen), 'Moved to To check.')
+  assert.equal(viewerOf(f.screen), undefined)
+})
+
+test('after a cut connection one tap sends everything again, and a list somebody is done with can be cleared', async () => {
+  const arrived = new Set()
+  const f = gallery([photo(1)], { receipt: id => arrived.has(id) ? { photo: photo(31) } : { received: false } })
+  const { screen } = f
+  await setImmediate()
+  pickFiles(screen, ['a.jpg', 'b.jpg', 'c.jpg', 'd.txt'].map(name => synthFile(name)))
+  await setImmediate()
+  screen.uploads[0].fail('error')
+  await setImmediate()
+  assert.equal(screen.uploads.length, 1, 'the rest waits')
+  assert.equal(sendingStrip(screen).textContent, 'Sending stopped · 4 to go')
+  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['problem', 'ready', 'ready', 'ready'])
+  assert.match(uploadRows(screen)[1].textContent, /Not sent yet/)
+  sendingList(screen)
+  screen.button('Try all again').fire('click')
+  await settled()
+  assert.notEqual(screen.uploads[1].path, screen.uploads[0].path, 'one photo that keeps failing never holds up the rest')
+  screen.uploads[1].fail('error')
+  await settled()
+  assert.equal(screen.uploads.length, 2, 'still cut: nothing else is tried')
+  arrived.add(screen.uploads[0].path.split('/').at(-1)) // The first one was there after all.
+  screen.button('Try all again').fire('click')
+  await settled()
+  screen.uploads[2].respond(200, { photo: photo(33) })
+  await settled()
+  screen.uploads[3].respond(415, { error: 'unsupported-photo' })
+  await settled()
+  assert.equal(screen.uploads[4].path, screen.uploads[1].path, 'sent again under its own number')
+  screen.uploads[4].respond(200, { photo: photo(32) })
+  await settled()
+  assert.equal(screen.uploads.length, 5)
+  assert.deepEqual(uploadRows(screen).map(row => row.dataset.state), ['done', 'done', 'done', 'problem'])
+  assert.equal(sendingStrip(screen).textContent, '1 photo needs a look')
+  screen.button('Clear the list').fire('click')
+  assert.equal(screen.dialog.open, false)
+  assert.equal(sendingStrip(screen).hidden, true)
+  assert.equal(JSON.parse(screen.storage.get('hafa-control:photos:owner:uploads')).some(row => row.phase === 'failed'), false)
+})
+
+// What the grid and the line above it say.
+const onGrid = screen => [photoCountText(screen), ...grid(screen).children.map(tile =>
+  [tile.attributes.get('aria-label'), tile.classes.has('photo-dim'), tile.textContent].join('|'))]
+
+test('a page that hears nothing changed looks and works as after a whole list, also after a change and a cut connection', async () => {
+  const walk = async oldServer => {
+    const [a, b, c] = [photo(1), photo(2), photo(3)].map(item => ({ ...item, onTV: false, inRotation: true }))
+    let cut = false
+    const env = { oldServer }
+    const f = gallery([c, b, a], { env })
+    const { screen } = f
+    const { fetch } = screen.world
+    screen.world.fetch = async (path, options) => {
+      if (cut && path === '/api/photos') throw new TypeError('Failed to fetch')
+      return fetch(path, options)
+    }
+    const seen = []
+    const look = async (ms = 3000) => {
+      await screen.pass(ms)
+      await settled()
+      seen.push([...onGrid(screen), screen.strip.textContent, toastWords(screen)])
+    }
+    await settled()
+    await look()
+    await look()
+    // Another photo is on the TV, and that's all.
+    f.library.set(a.id, { ...a, onTV: true })
+    await look()
+    // A change of this page is there at once, and the next answers don't take it back.
+    openPhoto(screen, b)
+    toggle(screen, b).fire('click')
+    await settled()
+    f.confirm(b, 'hide')
+    await settled()
+    if (viewerOf(screen)) closePhoto(screen)
+    await look()
+    await look()
+    await look()
+    // No connection for a while. The list stays, and nothing changed meanwhile.
+    cut = true
+    await look(8000)
+    cut = false
+    await look(8000)
+    await look()
+    // Somebody else changes something while there's none.
+    cut = true
+    await look(8000)
+    f.library.set(c.id, { ...c, state: 'hidden', version: 2 })
+    cut = false
+    await look(8000)
+    await look()
+    return { seen, lists: screen.lists }
+  }
+  const [marked, whole] = [await walk(false), await walk(true)]
+  assert.deepEqual(marked.seen, whole.seen)
+  assert.equal(whole.lists.length, 0)
+  assert.equal(marked.lists[0], 'first')
+  assert.equal(marked.lists.filter(kind => kind === 'first').length, 1, 'a cut connection doesn’t cost the list')
+  assert.equal(marked.lists.filter(kind => kind === 'whole').length, 2, 'one for each change')
+  assert.ok(marked.lists.filter(kind => kind === 'same').length > 8)
+  assert.match(marked.seen[2].join(), /on the TV now/)
+  assert.match(marked.seen[5].join(), /hidden/)
+})
+
+test('all screens share the kept list, and it goes when somebody’s rights change', async () => {
+  const f = framePage('/photos', { role: { ...tablet, state: 'active', rights: ['tv-apps', 'photos'] } })
+  const { p } = f
+  await settle()
+  await f.tab('/albums')
+  await settle()
+  assert.deepEqual([p.lists[0], new Set(p.lists.slice(1))], ['first', new Set(['same'])])
+  p.setAccess('member', 'tv-apps')
+  await p.pass(6000)
+  await settle()
+  await f.tab('/photos')
+  await p.pass(3000)
+  await settle()
+  const after = p.lists.slice(p.lists.indexOf('whole'))
+  assert.equal(after[1], 'first', 'the kept list went: ' + p.lists.join())
+  assert.equal(after.at(-1), 'same')
 })
 
 // --- Home ---

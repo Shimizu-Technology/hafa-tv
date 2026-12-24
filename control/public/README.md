@@ -11,7 +11,10 @@ in `index.html` if it's a style, and in the lists in `../control.test.mjs` and `
 | `control.js` | The frame: session, rights, the addresses and tabs, talking to the server, the sheet and the toast in use, the guard against double taps |
 | `parts.js` | The parts all screens share |
 | `home-page.js`, `live.js` | Home, and the picture of the TV that's also in the side column. Home's settings are sheets: `screen-settings.js` (message, theme, speed) and `tv-now.js` (the pause) |
-| `photos-page.js` | Photos and To check. With `photo-changes.js` (changing one or many, Undo), `photo-select.js` (choosing many), `upload-page.js` (sending), `review.js` (photos from the library), `game-photos.js` |
+| `photos-page.js` | The library. With `photo-changes.js` (changing one or many, Undo, albums), `upload-page.js` (sending, and its strip), `game-photos.js` |
+| `check-page.js`, `review.js` | To check: photos people sent, and photos from the family's library |
+| `photo-grid.js`, `photo-select.js`, `photo-viewer.js` | A grid of photos, the bar while choosing, one photo over the whole screen. Below is how to use them |
+| `photo-list.js`, `photo-icons.js` | `/api/photos` kept up to date, the messages of a screen of photos, and the icons only photos need |
 | `albums.js` | Albums, the album picker, what the TV plays |
 | `tv-page.js` | Remote. With `remote.js` (the keys, and turning the TV on or off from Home), `tv-shared.js` (also for Games), `tap-guard.js` (also for Games) |
 | `tv-now.js` | What the TV service says is on, opening an app, going back to the photos with the question before it, and the pause. Home and Remote each have one |
@@ -60,7 +63,8 @@ What's in the context, besides the parts:
 - `openModal(opener, content, { focus, discard })`, `closeModal(content)`, `setDialogBusy(on, content)`, and
   `showDialog` for a plain question with one button (`danger: true` when it takes something away).
 - `visit(address)`: go somewhere the way a link does. A plain `<a href>` works too.
-- `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos.
+- `photoSections()`: Library, Albums, To check. `addPhotos()`: straight to choosing photos. `addPhotos({ album: { id, name } })`
+  sends them straight into that album, and nobody leaves the page.
 - `tell({ list, review, joining })`, `news()`: what screens know for the numbers on the tabs, the live picture and Home.
   `news().toCheck` is the number of photos to check, and `undefined` until it's known whole. Use it, and add up nothing.
 - `openThisPhone(opener)`: the sheet with who this is and what they may do. On a laptop the side column opens it.
@@ -86,14 +90,68 @@ Home and Remote hear from the TV service (`tell({ tv })`), into what the page ma
 `emptyState` · `initial` · the toast · the sheet. Each has its options in a comment above it. Status strip: `strip(text)`
 from the context.
 
-Two things in `base.css` for anything fixed to the bottom: `--dock` is what the tabs take there (nearly nothing on a
-laptop), and a screen with its own bar sets `--raise`, so messages show above it. Every hidden screen is still in the
+Three things in `base.css` for anything fixed to the bottom: `--dock` is what the tabs take there (nearly nothing on a
+laptop), a screen with its own bar sets `--raise`, so messages show above it, and `--sending` is the strip while photos are
+being sent. Every hidden screen is still in the
 page, so a rule with `:has()` starts with `.screen:not([hidden])`.
+
+## A grid of photos (`photo-grid.js`)
+
+```js
+const grid = photoGrid({
+  node, button,
+  look: (photo, { number, moved }) => ({ src: photoImagePath(photo, 'thumb'), label: 'Photo ' + number, tag: photo.onTV ? 'On the TV' : null }),
+  onOpen: id => viewer.open(id), onChoosing: () => bar.render(), mayChoose: () => true
+})
+main.append(grid.element)
+grid.update([{ key: 'today', title: 'Today', photos }], { find: id => list.find(id) })
+```
+
+- `photoGroups(photos, Date.now())` in `photos-page.js` makes the groups by day. One group with an empty title has no line.
+- Call `update` as often as you like: it only touches what changed, and finds its own way for 1,500 photos. A photo that has
+  left the list keeps its place, so nothing moves under a finger. `look` hears `moved: true` for it and can dim it. The
+  list closes up with `update(groups, { settle: true })`: after something somebody did, and when the screen opens.
+- `look` gives `src` (nothing when the file is missing), `label` for a screen reader, `tag` for words in the corner,
+  `icon` (from `photo-icons.js`) for the middle, and `dim`.
+- Choosing: `begin()`, `stop()`, `chosen()` (ids, in the order of the list), `choose(ids, on)`. A long press begins it if
+  `mayChoose()` agrees. For a page where choosing is all there is, `begin({ stays: true, chosen: [ids] })`.
+  `photoSelectBar({ node, button, grid, chosen, actions, start })` is the bar that takes the place of the tabs. Append its
+  `bar` to the screen.
+- `focus(id)` brings a photo into view and gives it the focus. Call `remove()` in the screen's `stop()`.
+
+## One photo over the whole screen (`photo-viewer.js`)
+
+```js
+const viewer = photoViewer({
+  node, button, order: () => grid.ids(), find: id => list.find(id),
+  picture: (photo, size) => photo.fileMissing ? null : photoImagePath(photo, size),
+  words: photo => ({ state: photoState(photo), details: photoOrigin(photo), label: 'Photo' }),
+  actions: photo => [{ key: 'hide', icon: 'hide', text: 'Hide', onTap: (photo, control) => many.start('hide', [photo], control) }],
+  onClose(id) { grid.focus(id) }
+})
+```
+
+- It's its own address (`#photo=<id>`), so Back closes it. A screen with something else after the `#` gives its own
+  `address(id)` and `addressed()`, such as `#album=<id>&photo=<id>`.
+- The screen calls `follow()` from `onHashChange` and `onShow` once there's a list, `update()` whenever the list changed,
+  and `hide()` from `onHide` and `stop()`.
+- `leave(id)` goes on to the next photo, after hiding one or taking it out of an album. A photo that `find` no longer gives
+  is left by itself. `goTo(id)` is for Undo.
+- The buttons are made anew for every photo and have its id in `data-control`, so a double tap never changes two photos.
+
+`photoChanges()` in `photo-changes.js` does the changes themselves for both: `start(action, photos, control)`,
+`pickAlbum(photos, removing, control, { stay })` (`stay` keeps the sheet open, for one photo and several albums), `turn(photo, 'right')`, `menu(photo, control)`, with the questions, the Undo and the
+answer that got lost.
 
 ## How they travel
 
 Every file here has its line in `controlRoutes` (`../http.mjs`). The server packs them once at the start (Brotli or
 gzip, about a quarter of the size), and the browser keeps them but asks each time whether they changed.
+
+Of the answers about the family only `/api/photos` is packed, because it's large and asked for every few seconds. It also
+has a mark (`ETag`) for this person with these rights. `api('/api/photos')` sends the mark along, and an unchanged list
+costs a few hundred bytes. A screen notices nothing: it gets a list of its own each time, to change as it likes. What's
+on the TV isn't in the mark. It comes with every answer (`Hafa-On-TV`), and `api` puts it in the list as `onTV`.
 
 ## Tests
 

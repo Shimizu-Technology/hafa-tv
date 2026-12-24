@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
+import { gunzipSync } from 'node:zlib'
 import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { albumId, ask, configuration, makeFolders, oldLibrary, person, photoId, plainJpeg } from './photo-library.fixture.mjs'
 import { startControl } from './server.mjs'
@@ -307,6 +308,139 @@ test('what is on the TV now is a small answer, with only the photos somebody may
   assert.equal((await f.ask(f.ana, '/api/tv-choice', { version: made.choice.version, mode: 'albums', albums: [made.created] })).status, 200)
   assert.deepEqual((await now()).plays, { mode: 'albums', count: 1, albums: ['Beach days'] })
   assert.deepEqual((await now(f.kiko)).plays, { mode: 'albums', count: 1 })
+})
+
+// The list with a mark somebody has, the way the page asks.
+const askList = (f, someone, mark, more) => f.ask(someone, '/api/photos', undefined, { ...(mark && { 'If-None-Match': mark }), ...more })
+const markOf = async (f, someone) => (await askList(f, someone)).headers.etag
+
+test('who has the list of photos hears that nothing changed, and what is on the TV comes along without a new list', async t => {
+  const f = await library(t, { count: 8, stateOf: index => index < 6 ? 'shown' : 'hidden' })
+  const whole = await askList(f, f.ana)
+  const mark = whole.headers.etag
+  assert.match(mark, /^W\/"[\w-]{43}"$/)
+  const same = await askList(f, f.ana, mark)
+  assert.deepEqual([same.status, same.bytes.length], [304, 0])
+  for (const name of ['etag', 'cache-control', 'vary', 'hafa-access', 'hafa-on-tv', 'content-security-policy']) {
+    assert.equal(same.headers[name], whole.headers[name], name)
+  }
+  assert.deepEqual([whole.headers['cache-control'], whole.headers.vary, whole.headers['hafa-on-tv']], ['no-store', 'Accept-Encoding', ''])
+  assert.equal((await askList(f, f.ana, 'W/"something-else"')).status, 200)
+
+  const { setId } = parseManifest(readFileSync(join(f.publishedDir, 'manifest.json')))
+  const { shown } = whole.data
+  for (const photos of [[shown[0]], [shown[1], shown[2]]]) {
+    writeFileSync(join(f.statusDir, 'now.json'), serializeNowStatus({ setId, photos: photos.map(photo => photo.id), updatedAt: f.now() }), { mode: 0o640 })
+    const reply = await askList(f, f.ana, mark)
+    assert.deepEqual([reply.status, reply.headers['hafa-on-tv'].split(' ').filter(Boolean).sort()], [304, ids(photos)])
+    assert.deepEqual(ids((await f.list()).shown.filter(photo => photo.onTV)), ids(photos), 'a whole answer says it too')
+  }
+  f.advance(20_000)
+  const old = await askList(f, f.ana, mark)
+  assert.deepEqual([old.status, old.headers['hafa-on-tv']], [304, ''], 'the TV hasn’t said anything for a while')
+})
+
+test('every change to a photo, an album or who added it gives a new list', async t => {
+  const f = await library(t, { count: 12, stateOf: index => index < 8 ? 'shown' : ['hidden', 'waiting', 'skipped'][index % 3] })
+  let mark = await markOf(f, f.ana)
+  const changed = async what => {
+    const reply = await askList(f, f.ana, mark)
+    assert.equal(reply.status, 200, what)
+    assert.notEqual(reply.headers.etag, mark, what)
+    mark = reply.headers.etag
+    assert.equal((await askList(f, f.ana, mark)).status, 304, 'settled after: ' + what)
+    return reply.data
+  }
+  const act = async (what, path, data) => {
+    const reply = await f.ask(f.ana, path, data)
+    assert.equal(reply.status, 200, what)
+    return changed(what)
+  }
+  const some = (await f.list()).shown.slice(0, 2)
+  const refs = photos => ({ photos: photos.map(({ id, version }) => ({ id, version })) })
+  let list = await act('hide', '/api/photos/many/hide', refs(some))
+  list = await act('bring back', '/api/photos/many/restore', refs(list.hidden.filter(({ id }) => ids(some).includes(id))))
+  list = await act('delete', '/api/photos/many/delete', refs([list.shown[0]]))
+  assert.equal(list.deleted.length, 1)
+  await act('check', '/api/photos/' + list.waiting[0].id + '/show', { version: list.waiting[0].version })
+  const album = `/api/albums/${albumId(0)}/photos`
+  const without = list.shown.filter(photo => !photo.albums.includes(albumId(0)))
+  await act('into an album', album, { add: [without[0].id] })
+  await act('out of an album', album, { remove: [without[0].id] })
+  const { albums } = await f.list()
+  await act('another name for an album', `/api/albums/${albumId(0)}/rename`, { version: albums.find(({ id }) => id === albumId(0)).version, name: 'Lanterns' })
+  await act('another name for who added it', '/api/devices/rename', { id: f.ben.id, name: 'Benny' })
+  // The days left are in the mark: once a day the page hears of it.
+  f.advance(day + hour)
+  await until(async () => (await f.list()).deleted.every(photo => photo.daysLeft < 30), 'a day less')
+  assert.equal((await changed('a day less')).deleted[0].daysLeft, 29)
+})
+
+test('a mark is only good for the person it was given to, with the rights they had', async t => {
+  const f = await library(t, { count: 10, stateOf: index => index < 7 ? 'shown' : 'hidden' })
+  const lu = person('Lu', 'member')
+  const db = new DatabaseSync(join(f.state, 'control.sqlite'))
+  await f.stop()
+  db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen, rights) VALUES (?, ?, 'member', ?, 'active', ?, ?, 'uploads')")
+    .run(lu.id, lu.name, lu.tokenHash, f.now(), f.now())
+  db.close()
+  await f.start()
+  const people = [f.ana, f.ben, f.kiko, lu]
+  const replies = await Promise.all(people.map(someone => askList(f, someone)))
+  assert.deepEqual(replies[0].data, replies[1].data, 'two owners have the same list')
+  assert.deepEqual(replies[2].data, replies[3].data, 'and so do two members')
+  assert.equal(new Set(replies.map(reply => reply.headers.etag)).size, people.length, 'but never the same mark')
+  for (const [asking, someone] of people.entries()) {
+    for (const [given, { headers }] of replies.entries()) {
+      const reply = await askList(f, someone, headers.etag)
+      assert.equal(reply.status, asking === given ? 304 : 200, someone.name + ' with the mark of ' + people[given].name)
+      if (asking !== given) assert.deepEqual(reply.data, replies[asking].data)
+    }
+  }
+
+  // More rights and fewer: each time a whole list, for what they may do now.
+  const asMember = replies[2].headers.etag
+  await f.right(f.kiko, true)
+  const more = await askList(f, f.kiko, asMember)
+  assert.equal(more.status, 200)
+  assert.ok(more.data.hidden.length)
+  await f.right(f.kiko, false)
+  const fewer = await askList(f, f.kiko, more.headers.etag)
+  assert.equal(fewer.status, 200)
+  assert.deepEqual(Object.keys(fewer.data), ['shown'])
+  // Another right changes nothing in the list, and still gives a new mark.
+  assert.equal((await f.ask(f.ana, '/api/devices/right', { id: f.kiko.id, right: 'games', on: true })).status, 200)
+  assert.equal((await askList(f, f.kiko, fewer.headers.etag)).status, 200)
+
+  // Nobody gets an answer about the list without access, whatever mark they have.
+  const last = await markOf(f, f.kiko)
+  assert.equal((await f.ask(f.ana, '/api/devices/remove', { id: f.kiko.id })).status, 200)
+  for (const someone of [f.kiko, person('Stranger')]) {
+    const reply = await askList(f, someone, last)
+    assert.equal(reply.status, 403)
+    assert.deepEqual(['etag', 'hafa-on-tv', 'vary'].map(name => reply.headers[name]), [undefined, undefined, undefined])
+  }
+})
+
+test('the list of photos travels packed for a browser that takes gzip, and no other answer about the family does', async t => {
+  const f = await library(t, { count: 40 })
+  const plain = await askList(f, f.ana)
+  assert.equal(plain.headers['content-encoding'], undefined)
+  for (const [accepted, packed] of [['gzip, deflate, br', true], ['br;q=1, GZIP;q=0.5', true], ['br', false], ['gzip;q=0', false], ['identity', false]]) {
+    const reply = await askList(f, f.ana, null, { 'Accept-Encoding': accepted })
+    assert.equal(reply.headers['content-encoding'], packed ? 'gzip' : undefined, accepted)
+    assert.equal(Number(reply.headers['content-length']), reply.bytes.length)
+    assert.deepEqual([reply.headers.vary, reply.headers['cache-control'], reply.headers['content-type'], reply.headers.etag],
+      ['Accept-Encoding', 'no-store', 'application/json', plain.headers.etag], accepted)
+    assert.ok((packed ? gunzipSync(reply.bytes) : reply.bytes).equals(plain.bytes), accepted)
+    if (packed) assert.ok(reply.bytes.length < plain.bytes.length / 2)
+    assert.equal((await askList(f, f.ana, plain.headers.etag, { 'Accept-Encoding': accepted })).status, 304)
+  }
+  for (const path of ['/api/now', '/api/albums', '/api/devices', '/api/session']) {
+    const reply = await f.ask(f.ana, path, undefined, { 'Accept-Encoding': 'gzip, br' })
+    assert.equal(reply.status, 200, path)
+    assert.deepEqual(['content-encoding', 'vary', 'etag'].map(name => reply.headers[name]), [undefined, undefined, undefined], path)
+  }
 })
 
 test('a list that makes no sense is refused whole', async t => {

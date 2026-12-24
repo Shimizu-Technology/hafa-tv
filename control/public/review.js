@@ -2939,6 +2939,11 @@ export function reviewScreen({
     isLoading: () => !view.loaded && !view.loadError,
     hasSkippedItems: () => view.skippedItems.length > 0 || view.skippedLoading || Boolean(view.skippedError) || Boolean(view.skippedNotice),
     onVisibilityChange,
+    // Somebody came back to the page: pictures that didn't load get another try.
+    retryPictures() {
+      retryFailedThumbs()
+      retryFailedPictures()
+    },
     onDialogChange: onViewportChange,
     onOnline,
     stop

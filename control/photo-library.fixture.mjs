@@ -78,7 +78,8 @@ export async function ask(control, someone, path, data, headers) {
   const parts = []
   for await (const part of reply) parts.push(part)
   const bytes = Buffer.concat(parts)
-  return { status: reply.statusCode, bytes, data: reply.headers['content-type'] === 'application/json' ? JSON.parse(bytes) : null }
+  const readable = reply.headers['content-type'] === 'application/json' && !reply.headers['content-encoding']
+  return { status: reply.statusCode, headers: reply.headers, bytes, data: readable ? JSON.parse(bytes) : null }
 }
 
 const states = ['shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'shown', 'hidden', 'waiting', 'skipped']

@@ -1,5 +1,6 @@
 import { albumsScreen } from './albums.js'
 import { awayScreens } from './away.js'
+import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen } from './games-page.js'
 import { homeScreen } from './home-page.js'
@@ -7,7 +8,8 @@ import { liveCard, liveNews } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
 import { accessChange, mayDo } from './people.js'
-import { formatAlbumNameList, photosScreen } from './photos-page.js'
+import { formatAlbumNameList } from './photo-list.js'
+import { photosScreen } from './photos-page.js'
 import { accessLine, can, readAccessLine } from './rights.js'
 import { tvScreen } from './tv-page.js'
 
@@ -32,7 +34,7 @@ let answered = 0 // an answer that was overtaken by a later one doesn't bring ba
 const places = {
   '/': { make: homeScreen },
   '/photos': { make: photosScreen },
-  '/check': { screen: '/photos', tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
+  '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
   '/albums': { make: albumsScreen, tab: '/photos', need: 'photos', title: 'Albums', right: 'photos' },
   '/tv': { make: tvScreen, need: 'tv-apps', title: 'Remote', right: 'tv' },
   '/games': { make: gamesScreen, need: 'games', title: 'Games', right: 'games' },
@@ -142,12 +144,12 @@ function placeTrying() {
 // --- Talking to the server ---
 
 // An error without a status means no answer came, so a change may or may not have happened.
-async function ask(path, options, patience = 10_000) {
+async function ask(path, options, patience = 10_000, readReply = reply => reply.json()) {
   const request = ++asked
   let reply, value
   try {
     reply = await fetch(path, { ...options, signal: AbortSignal.timeout(patience) })
-    value = reply.status === 204 ? {} : await reply.json()
+    value = reply.status === 204 ? {} : await readReply(reply)
     if (reply.status === 408) throw Error('request-timeout')
   } catch (error) {
     const code = navigator.onLine === false ? 'offline' : 'unreachable'
@@ -158,8 +160,29 @@ async function ask(path, options, patience = 10_000) {
     answered = request
     followAccess(reply.headers.get('Hafa-Access'))
   }
-  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
+  if (!reply.ok && reply.status !== 304) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
   return value
+}
+
+// The list of photos is large, and an open page asks for it every few seconds. The server gives it a mark. Whoever asks
+// again with that mark hears whether anything changed, and only then gets a new list. The text is kept, not the list
+// itself, because screens put changes in theirs: so an unchanged list is exactly what a whole answer would have been.
+// What's on the TV changes with every photo, so that comes along each time.
+const LIST = '/api/photos'
+let keptList = null // { mark, text }
+
+function askList() {
+  const had = keptList
+  return ask(LIST, had && { headers: { 'If-None-Match': had.mark } }, undefined, async reply => {
+    if (!reply.ok && reply.status !== 304) return reply.json()
+    const text = reply.status === 304 ? had.text : await reply.text()
+    const list = JSON.parse(text)
+    const mark = reply.headers.get('ETag')
+    if (reply.status !== 304) keptList = mark ? { mark, text } : null
+    const onTV = reply.headers.get('Hafa-On-TV')?.split(' ')
+    if (onTV) for (const photo of list.shown) photo.onTV = onTV.includes(photo.id)
+    return list
+  })
 }
 
 function connectionBack(ms) {
@@ -177,7 +200,7 @@ const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
 // whether the change arrived. So each change has a number: the page sends it again with the same number,
 // and the server does it once and gives the same answer.
 async function api(path, data, number = changeNumber()) {
-  if (data === undefined) return ask(path)
+  if (data === undefined) return path === LIST ? askList() : ask(path)
   const change = {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
@@ -332,6 +355,7 @@ function saveDraft(key, value) {
 
 // An owner's drafts go when they stop being one. The rest goes with the device's access.
 function clearDrafts(person = null) {
+  keptList = null // It was for who this was, and what they could do.
   const kept = person ? ['albums:' + person.id + ':', ...(person.role === 'owner' ? ['owner:' + person.id + ':'] : [])] : []
   try {
     for (const key of Object.keys(sessionStorage)) {
@@ -486,9 +510,18 @@ function arrive() {
 }
 
 // Straight to choosing photos, from wherever somebody is. It has to happen within the tap, or the phone won't ask.
-function addPhotos() {
-  visit('/photos')
-  opened.get('/photos')?.screen.addPhotos()
+// With an album ({ id, name }) they go straight into it, and nobody leaves the page.
+function addPhotos({ album } = {}) {
+  if (!album) visit('/photos')
+  let slot = opened.get('/photos')
+  if (!slot) {
+    slot = { root: node('div', '', 'screen'), scroll: 0, strip: '' }
+    slot.root.hidden = true
+    main.append(slot.root)
+    opened.set('/photos', slot)
+    slot.screen = photosScreen(context(slot, '/photos'))
+  }
+  slot.screen.addPhotos(album)
 }
 
 // --- The tabs, and what they know ---
@@ -553,7 +586,6 @@ function renderNav() {
 // `failed` is why there's nothing newer for the live picture. The screens tell what they hear, and the frame asks for
 // what nobody else asks.
 let news = {}
-const LIST = '/api/photos'
 
 // Sent photos and photos from the library together. Half of it would be a wrong number, so until both are known
 // there's none (undefined).
@@ -596,12 +628,12 @@ async function pulse(now = false) {
   }
   pulsing = true
   try {
-    const listShows = showing('/photos') || showing('/albums') // They ask for it themselves.
+    const listShows = showing('/photos') || showing('/check') || showing('/albums') // They ask for it themselves.
     const numbers = slow && can(viewer, 'photos')
     await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST),
       answer => ({ ...liveNews.hear(answer), failed: null }))
     await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
-    await hear('/api/review', slow && can(viewer, 'photos') && !showing('/photos'),
+    await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
     await hear('/api/devices', slow && viewer.role === 'owner' && !showing('/devices'), ({ waiting }) => ({ joining: waiting.length }))
   } finally { pulsing = false }
