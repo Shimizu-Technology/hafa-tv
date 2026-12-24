@@ -40,7 +40,7 @@ Every game is chosen on the TV with the arrows and OK, as somebody with the remo
 node games/try/join.mjs --out ../all --push
 ```
 
-Joins the newest head of every open branch of the party games, in the order at the top of `join.mjs`, checks it out in a new folder and puts it on `integration/p7-all-games`. That branch is always built anew and never merged anywhere. When two branches change the same lines it stops and says which. `--settle` shows the lines, and a decision about them goes in `settled.mjs`. `--at <branch>=<commit>` takes that commit and not the newest one.
+Joins the newest head of every open branch of the party games, in the order at the top of `join.mjs`, checks it out in a new folder and puts it on `integration/p7-all-games`. Without `--push` it's built anew, which shows whether the branches still go together by themselves. With it the new heads are added to what is on that branch, and its history is never rewritten. It's never merged anywhere. When two branches change the same lines it stops and says which. `--settle` shows the lines, and a decision about them goes in `settled.mjs`. `--at <branch>=<commit>` takes that commit and not the newest one.
 
 ## Without a browser
 
