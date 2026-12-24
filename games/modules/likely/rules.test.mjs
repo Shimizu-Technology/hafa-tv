@@ -8,6 +8,7 @@ import { loadModules } from '../../modules.mjs'
 import { DEFAULT_AVATARS } from '../../packs.mjs'
 import { AWAY_MS, createRoom } from '../../room.mjs'
 import { makeKidsPack, mulberry32 } from '../../test-helpers.mjs'
+import { startTable } from '../../table.mjs'
 import * as rules from './rules.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -789,4 +790,22 @@ test('40 seeded games for each player count (3 to 8) always finish cleanly and l
   const inBand = lengths.filter(ms => ms >= 180_000 && ms <= 300_000).length
   const ratio = inBand / lengths.length
   assert.ok(ratio >= 0.95, `expected >= 95% in 3:00..5:00 band, got ${(ratio * 100).toFixed(1)}% (${inBand}/${lengths.length})`)
+})
+
+test('games/table.mjs playRandomly finishes cleanly across 3 to 8 players with locks, leaves, joins, and skips', async () => {
+  const folder = new URL('.', import.meta.url)
+  for (let players = 3; players <= 8; players++) {
+    for (let seed = 1; seed <= 10; seed++) {
+      const t = await startTable({ folder, players, seed, options: { questions: 'q5' }, little: seed % 3 === 0 ? ['p2'] : [] })
+      t.playRandomly(({ pick }) => ['vote', { pick: pick(8) }])
+      const tv = t.view()
+      assert.equal(tv.stage, 'results')
+      if (tv.endReason === 'completed') {
+        for (const s of tv.standings) {
+          assert.equal(s.place, null)
+          assert.ok(typeof s.note === 'string' && s.note.length > 0 && [...s.note].length <= MAX_NOTE_LETTERS)
+        }
+      }
+    }
+  }
 })
