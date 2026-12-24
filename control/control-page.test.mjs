@@ -2498,6 +2498,25 @@ test('TV recognizes its own post when only the reply was lost, and keeps the dra
   assert.doesNotMatch(f.screen.main.textContent, /Message is on the TV\./)
 })
 
+test('coming back never replaces a newer line on the TV page', async () => {
+  const f = tvPage({}, { onPost() { throw new TypeError('Load failed') } })
+  await setImmediate()
+  f.screen.advance(600)
+  type(f, 'Dinner at 6')
+  f.screen.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.match(f.screen.main.textContent, /Can’t reach Hafa TV/)
+  f.screen.advance(600)
+  type(f, '')
+  f.screen.main.querySelector('form').fire('submit')
+  f.screen.tick(3000)
+  await setImmediate()
+  const line = f.screen.main.querySelectorAll('p').find(item => item.textContent === 'Type a message before posting.')
+  assert.ok(line)
+  assert.ok(line.classes.has('inline-error'))
+  assert.doesNotMatch(f.screen.main.textContent, /Hafa TV is back/)
+})
+
 test('TV sends one post however many times Post is tapped', async () => {
   const f = tvPage({}, { onPost: () => new Promise(() => {}) })
   await setImmediate()
