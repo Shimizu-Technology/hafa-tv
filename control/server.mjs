@@ -380,10 +380,10 @@ export async function startControl(config, {
     const albums = albumStore(db, now, photos)
     tv = createTvClient(config, { now, report, ...tvOptions })
     games = createGamesClient(gamesConfig ?? {}, { now, report, ...gamesOptions })
-    const logTvEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
-    const tvStep = (action, check) => (data, identity) => {
+    const logEvent = db.prepare('INSERT INTO events(actor, action, created) VALUES (?, ?, ?)')
+    const loggedStep = (action, check) => (data, identity) => {
       const prepared = check(data, identity.id)
-      logTvEvent.run(identity.id, action, now())
+      logEvent.run(identity.id, action, now())
       return prepared
     }
     uploads = checkStartup('invalid-upload-storage', () => photoUploads(config, {
@@ -444,17 +444,14 @@ export async function startControl(config, {
       visibleReview: review.visible,
       readSettings: settings.readSettings, setSpeed: settings.setSpeed,
       setMessage: settings.setMessage, clearMessage: settings.clearMessage,
-      prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
-      prepareTvReturn: tvStep('tv-return', tv.prepareReturn),
-      prepareTvGame: tvStep('tv-game', tv.prepareGame),
-      prepareTvGo: tvStep('tv-go', tv.prepareGo),
-      prepareTvPause: tvStep('tv-pause', tv.preparePause),
-      prepareTvResume: tvStep('tv-resume', tv.prepareResume),
-      prepareGamesSet: tvStep('games-set', games.prepareSet),
-      prepareGamesStart: tvStep('games-start', games.prepareStage),
-      prepareGamesSkip: tvStep('games-skip', games.prepareStage),
-      prepareGamesRemove: tvStep('games-remove', games.prepareRemove),
-      prepareGamesEnd: tvStep('games-end', games.prepareStage)
+      prepareTvOpen: loggedStep('tv-open', tv.prepareOpen),
+      prepareTvReturn: loggedStep('tv-return', tv.prepareReturn),
+      prepareTvGame: loggedStep('tv-game', tv.prepareGame),
+      prepareTvGo: loggedStep('tv-go', tv.prepareGo),
+      prepareTvPause: loggedStep('tv-pause', tv.preparePause),
+      prepareTvResume: loggedStep('tv-resume', tv.prepareResume),
+      prepareGames: (command, data, identity) =>
+        loggedStep('games-' + command, value => games.prepare(command, value))(data, identity)
     })
     db.exec('COMMIT')
     try {

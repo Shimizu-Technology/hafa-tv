@@ -8,6 +8,7 @@ import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
+import { readGameIcons } from './game-icons.mjs'
 import { createGamesClient } from './games.mjs'
 import { createTvClient } from './tv.mjs'
 
@@ -41,9 +42,10 @@ const headers = {
 }
 
 function readAsset(file, type) {
-  const bytes = readFileSync(new URL(`./public/${file}`, import.meta.url))
-  return { method: 'GET', public: true, body: noBody, type, handler: () => bytes }
+  return publicAsset(readFileSync(new URL(`./public/${file}`, import.meta.url)), type)
 }
+
+const publicAsset = (bytes, type) => ({ method: 'GET', public: true, body: noBody, type, handler: () => bytes })
 
 function read(roles, handler) {
   return { method: 'GET', roles, body: noBody, type: json, handler }
@@ -78,6 +80,11 @@ const reviewChange = method => ({
   photoState: true
 })
 
+const gamesCommand = (roles, command) => ({
+  ...write(roles, ({ data, identity, store }) => store.prepareGames(command, data, identity)),
+  act: ({ prepared, games, recheck }, signal) => games.send(command, prepared, { signal, recheck })
+})
+
 const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
   readUpload(chunks, onCleanup, signal, identity)
 
@@ -93,10 +100,14 @@ export const controlRoutes = new Map(Object.entries({
   '/qr.js': readAsset('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readAsset('albums.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readAsset('games-page.js', 'text/javascript; charset=utf-8'),
+  '/tap-guard.js': readAsset('tap-guard.js', 'text/javascript; charset=utf-8'),
+  '/tv-shared.js': readAsset('tv-shared.js', 'text/javascript; charset=utf-8'),
   '/review.js': readAsset('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readAsset('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readAsset('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readAsset('control.css', 'text/css; charset=utf-8'),
+  ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
+    [`/game-icons/${id}.svg`, publicAsset(bytes, 'image/svg+xml; charset=utf-8')])),
   '/api/session': read(sessionRoles, ({ identity, gamesConfigured }) => {
     if (identity.state !== 'active') return identity
     const { id, name, role, state } = identity
@@ -238,32 +249,19 @@ export const controlRoutes = new Map(Object.entries({
     ...read(photoReaders, ({ identity, acted }) => ({
       configured: acted.configured,
       available: acted.available,
-      ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null }),
+      ...(acted.available ? { stateAge: acted.stateAge } : acted.outdated && { outdated: true }),
+      state: acted.state,
       guestUrl: acted.guestUrl,
       canManage: identity.role === 'owner'
     })),
     act: ({ games, recheck }, signal) => games.readState({ signal, recheck })
   },
-  '/api/games/set': {
-    ...write(photoReaders, ({ data, identity, store }) => store.prepareGamesSet(data, identity)),
-    act: ({ prepared, games, recheck }, signal) => games.set(prepared.key, prepared.value, { signal, recheck })
-  },
-  '/api/games/start': {
-    ...write(photoReaders, ({ data, identity, store }) => store.prepareGamesStart(data, identity)),
-    act: ({ prepared, games, recheck }, signal) => games.start(prepared.stage, { signal, recheck })
-  },
-  '/api/games/skip': {
-    ...write(owner, ({ data, identity, store }) => store.prepareGamesSkip(data, identity)),
-    act: ({ prepared, games, recheck }, signal) => games.skip(prepared.stage, { signal, recheck })
-  },
-  '/api/games/remove': {
-    ...write(owner, ({ data, identity, store }) => store.prepareGamesRemove(data, identity)),
-    act: ({ prepared, games, recheck }, signal) => games.remove(prepared.playerId, prepared.stage, { signal, recheck })
-  },
-  '/api/games/end': {
-    ...write(owner, ({ data, identity, store }) => store.prepareGamesEnd(data, identity)),
-    act: ({ prepared, games, recheck }, signal) => games.end(prepared.stage, { signal, recheck })
-  },
+  '/api/games/choose': gamesCommand(photoReaders, 'choose'),
+  '/api/games/set': gamesCommand(photoReaders, 'set'),
+  '/api/games/start': gamesCommand(photoReaders, 'start'),
+  '/api/games/skip': gamesCommand(owner, 'skip'),
+  '/api/games/remove': gamesCommand(owner, 'remove'),
+  '/api/games/end': gamesCommand(owner, 'end'),
   '/api/devices': read(owner, ({ store }) => store.overview()),
   '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id, data.name)),
   '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),

@@ -5,19 +5,14 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
-const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
-const gamesScript = readFileSync(new URL('./public/games-page.js', import.meta.url), 'utf8')
-const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8')
-const reviewScript = readFileSync(new URL('./public/review.js', import.meta.url), 'utf8')
-const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
-const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
-const script = albumsScript.replace('export function', 'function') +
-  gamesScript.replace('export function', 'function') +
-  qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
-  reviewScript.replace('export function', 'function') +
-  tvScript.replace('export function', 'function') +
-  uploadScript.replace('export function', 'function') +
-  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
+// Every page's script in one scope, as if it were one file.
+const script = [
+  'tap-guard', 'tv-shared', 'albums', 'games-page', 'qr', 'review', 'tv-page', 'upload-page', 'control'
+].map(name => readFileSync(new URL(`./public/${name}.js`, import.meta.url), 'utf8')
+  .replace(/^import [^']+'[^']+'\n/gm, '')
+  .replace(/^export (?=const|function)/gm, '')).join('\n')
+const [albumsScript, reviewScript] = ['albums', 'review']
+  .map(name => readFileSync(new URL(`./public/${name}.js`, import.meta.url), 'utf8'))
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
@@ -98,6 +93,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.parentElement = null
     }
     contains(element) { return element === this || this.children.some(child => child.contains(element)) }
+    closest(tag) { return this.tag === tag ? this : this.parentElement?.closest(tag) ?? null }
     querySelectorAll(selector) {
       const match = element => selector === element.tag || (selector === '[data-control]' && element.dataset.control)
       return this.children.flatMap(child => [...(match(child) ? [child] : []), ...child.querySelectorAll(selector)])
