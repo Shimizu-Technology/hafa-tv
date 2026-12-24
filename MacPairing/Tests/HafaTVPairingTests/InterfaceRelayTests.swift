@@ -3,8 +3,10 @@ import Foundation
 import Testing
 @testable import HafaTVPairing
 
-/// A plain TCP server on loopback that answers `ping` with `pong`, and counts its callers.
+/// A plain TCP server on loopback that answers `ping` with `pong`, `long` with a long answer after
+/// which it hangs up, and counts its callers.
 private final class Echo: @unchecked Sendable {
+    static let long = 600_000
     let port: Int
     private let fd: Int32
     private let lock = NSLock()
@@ -34,7 +36,18 @@ private final class Echo: @unchecked Sendable {
                 while true {
                     let got = read(call, &bytes, bytes.count)
                     guard got > 0 else { break }
-                    if String(decoding: bytes[0..<got], as: UTF8.self) == "ping" { _ = write(call, "pong", 4) }
+                    let asked = String(decoding: bytes[0..<got], as: UTF8.self)
+                    if asked == "ping" { _ = write(call, "pong", 4) }
+                    if asked == "long" {
+                        let answer = [UInt8](repeating: UInt8(ascii: "x"), count: Echo.long)
+                        var sent = 0
+                        while sent < answer.count {
+                            let wrote = answer[sent...].withUnsafeBytes { write(call, $0.baseAddress, $0.count) }
+                            guard wrote > 0 else { break }
+                            sent += wrote
+                        }
+                        break
+                    }
                 }
                 // The end arrived here while this direction is still open.
                 _ = write(call, "bye", 3)
@@ -103,6 +116,22 @@ struct InterfaceRelayTests {
             await relay.stop()
         }
         #expect(server.callers == 1)
+    }
+
+    /// The TV may hang up right after its answer, and then its connection is closed before the last
+    /// bytes went on to our side. They must still arrive.
+    @Test func theEndOfAnAnswerIsNeverLost() async throws {
+        let server = try Echo()
+        defer { server.stop() }
+        let connect = "CONNECT 127.0.0.1:\(server.port) HTTP/1.1\r\n\r\n"
+        let relay = InterfaceRelay(interface: "lo0") { ($0, $1) }
+        let port = try await relay.start()
+        for _ in 0..<40 {
+            #expect(await call(port, connect, then: "ping").hasSuffix("\r\n\r\npongbye"))
+            let long = await call(port, connect, then: "long")
+            #expect(long.hasSuffix("xbye") && long.utf8.count > Echo.long, "\(long.utf8.count)")
+        }
+        await relay.stop()
     }
 
     @Test func relayReachesNothingButATV() async throws {

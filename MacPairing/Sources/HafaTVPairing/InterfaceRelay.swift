@@ -94,7 +94,9 @@ private final class RelayedCall: @unchecked Sendable {
     private var tv: NWConnection?
     private var head = Data()
     private var open = false
-    private var finished = 0
+    /// Connections whose last bytes went on, and connections that are closed on both ends.
+    private var finished: Set<ObjectIdentifier> = []
+    private var closed: Set<ObjectIdentifier> = []
     private var over = false
 
     init(client: NWConnection, interface: String, route: @escaping Route) {
@@ -107,7 +109,8 @@ private final class RelayedCall: @unchecked Sendable {
         // The connections hold the call until it ends.
         client.stateUpdateHandler = { state in
             switch state {
-            case .failed, .cancelled: self.end()
+            case .failed: self.failed(self.client)
+            case .cancelled: self.end()
             default: break
             }
         }
@@ -168,8 +171,8 @@ private final class RelayedCall: @unchecked Sendable {
                     self.copy(from: tv, to: self.client)
                 })
             // Never another interface, and no waiting for this one: the caller has its own retries.
-            case .waiting: self.open ? self.end() : self.refuse("502 Bad Gateway")
-            case .failed, .cancelled: self.open ? self.end() : self.refuse("502 Bad Gateway")
+            case .waiting, .cancelled: self.open ? self.end() : self.refuse("502 Bad Gateway")
+            case .failed: self.open ? self.failed(tv) : self.refuse("502 Bad Gateway")
             default: break
             }
         }
@@ -179,19 +182,27 @@ private final class RelayedCall: @unchecked Sendable {
     private func copy(from source: NWConnection, to target: NWConnection) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, complete, error in
             guard !self.over else { return }
-            guard error == nil else { return self.end() }
-            // Pass the end on in its own direction. The other one may still have an answer to give.
-            let context: NWConnection.ContentContext = complete ? .finalMessage : .defaultMessage
-            target.send(content: data, contentContext: context, isComplete: complete, completion: .contentProcessed { error in
-                guard error == nil else { return self.end() }
-                if complete {
-                    self.finished += 1
-                    if self.finished == 2 { self.end() }
-                } else {
-                    self.copy(from: source, to: target)
-                }
-            })
+            let copied: @Sendable (NWError?) -> Void = { failure in
+                guard failure == nil else { return self.end() }
+                guard complete || error != nil else { return self.copy(from: source, to: target) }
+                // Pass the end on in its own direction. The other one may still have an answer to give.
+                // On its own: together with the last bytes, the system sometimes holds both back.
+                target.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { failure in
+                    self.finished.insert(ObjectIdentifier(source))
+                    if failure != nil || error != nil || self.finished.count == 2 ||
+                        self.closed.contains(ObjectIdentifier(source)) { self.end() }
+                })
+            }
+            guard let data, !data.isEmpty else { return copied(nil) }
+            target.send(content: data, completion: .contentProcessed(copied))
         }
+    }
+
+    /// A connection also counts as failed once both ends closed it, often before its last bytes went
+    /// on to the other side. So until those have gone on, the copying brings the end.
+    private func failed(_ connection: NWConnection) {
+        closed.insert(ObjectIdentifier(connection))
+        if !open || finished.contains(ObjectIdentifier(connection)) { end() }
     }
 
     private func refuse(_ status: String) {

@@ -84,18 +84,23 @@ private final class Subject {
 
     @Test func newTriesFromVizioHomeOnlyWhenWeOpenedIt() {
         func retry(_ recovery: Subject, _ screen: Screen = .home, spent: Bool = true, turn: Bool = false,
-                   paused: Bool = false, at now: TimeInterval) -> Bool {
-            recovery.value.shouldRetryFromHome(screen, triesSpent: spent, turnOpen: turn, paused: paused, at: now)
+                   busy: Bool = false, deciding: Bool = false, paused: Bool = false, at now: TimeInterval) -> Bool {
+            let look = look(screen, busy: busy, turn: turn, deciding: deciding, paused: paused)
+            return recovery.value.shouldRetryFromHome(look, triesSpent: spent, at: now)
         }
         let person = Subject()
         #expect(!retry(person, at: 1000))
+        #expect(!person.value.holdsLaunch(deciding: true))
 
         let ours = Subject()
         ours.recordSent(at: 0)
+        #expect(ours.value.holdsLaunch(deciding: true) && !ours.value.holdsLaunch(deciding: false))
         #expect(!retry(ours, at: 29))
         #expect(!retry(ours, spent: false, at: 40))
         #expect(!retry(ours, turn: true, at: 40))
         #expect(!retry(ours, paused: true, at: 40))
+        #expect(!retry(ours, busy: true, at: 40))
+        #expect(!retry(ours, deciding: true, at: 40))
         #expect(!retry(ours, .launcher, at: 40))
         #expect(retry(ours, at: 40))
         #expect(!retry(ours, at: 99))
