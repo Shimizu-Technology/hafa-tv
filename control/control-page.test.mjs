@@ -6,9 +6,11 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
+const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8')
 const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
 const script = albumsScript.replace('export function', 'function') +
+  qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
   tvScript.replace('export function', 'function') +
   uploadScript.replace('export function', 'function') +
   readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
@@ -75,6 +77,7 @@ function page(path, respond, storage = new Map()) {
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0] }
     setAttribute(name, value) { this.attributes.set(name, value) }
+    getAttribute(name) { return this.attributes.get(name) ?? null }
     removeAttribute(name) { this.attributes.delete(name) }
     addEventListener(name, callback) {
       const list = this.events.get(name) ?? []
@@ -116,7 +119,8 @@ function page(path, respond, storage = new Map()) {
     addEventListener: addWindowEvent,
     get activeElement() { return focused?.isConnected ? focused : body },
     querySelector: selector => ({ main, nav, dialog, '#notice': notice, '#reload': reload })[selector],
-    createElement: tag => new Element(tag)
+    createElement: tag => new Element(tag),
+    createElementNS: (_ns, tag) => new Element(tag)
   }
   const entries = [{ state: null, url: location.href }]
   const history = {
@@ -191,7 +195,7 @@ function page(path, respond, storage = new Map()) {
     return key
   }
   runInNewContext(script, {
-    document, location, history, navigator: {}, AbortSignal, performance: { now: () => elapsed },
+    document, location, history, navigator: {}, AbortSignal, TextEncoder, performance: { now: () => elapsed },
     crypto: { randomUUID }, XMLHttpRequest, queueMicrotask,
     window: {
       get scrollY() { return scrollY },
@@ -262,6 +266,7 @@ test('changing the join hash uses the newest invite and preserves the waiting an
   let sessions = 0
   const p = page('/join#old', path => {
     if (path === '/api/session') return sessions++ === 0 ? older.promise : { state: 'signed-out' }
+    if (path === '/api/join-preview') return { state: 'open', name: null }
     if (path === '/api/join-cookie') return {}
     if (path === '/api/join') return { state: 'waiting', code: '0123' }
     assert.fail(path)
@@ -390,6 +395,7 @@ test('after an owner invite the next one is for a member', async () => {
   select.value = 'owner'
   select.fire('change')
   for (let i = 0; i < 2; i++) {
+    if (i > 0) p.advance(600)
     p.button('Create invite link').parentElement.fire('submit')
     await setImmediate()
     await setImmediate()
@@ -462,13 +468,16 @@ test('refresh removes the share panel for used or expired invites and still offe
     invites = [invitation]
     form.fire('submit')
     await setImmediate()
-    const input = p.main.querySelector('input')
+    const input = p.main.querySelectorAll('input').find(el => el.readOnly)
     assert.equal(input.value, 'https://example.test/join#' + secret)
+    assert.ok(p.main.querySelector('svg'), outcome)
     assert.doesNotMatch(p.main.textContent, /This link can’t be shown again/)
     invites = []
+    p.advance(3000)
     p.tick(3000)
     await setImmediate()
-    assert.equal(p.main.querySelector('input'), undefined, outcome)
+    assert.equal(p.main.querySelectorAll('input').find(el => el.readOnly), undefined, outcome)
+    assert.equal(p.main.querySelector('svg'), undefined, outcome)
     assert.equal(input.isConnected, false, outcome)
     assert.match(p.main.textContent, /No open invites/, outcome)
   }
@@ -3460,6 +3469,7 @@ test('guard addition (#4): double clicking Create invite link with Owner chosen 
     'double click on Create invite link must create only one invite'
   )
   // After 700 ms, a deliberate second click works and creates a member invite.
+  p.advance(800)
   await clickCreate(1800, 1)
   assert.deepEqual(
     p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role),
@@ -3490,4 +3500,272 @@ test('guard addition (#5): double tapping Add photos opens the file picker only 
   // After 700 ms, tapping Add photos again opens it normally.
   tapAdd(1800)
   assert.equal(picker.clicks, 2)
+})
+
+test('share panel draws one inline SVG QR code with accessible label and exact mailto:/sms: links', async () => {
+  const trickySecret = "tok'en&1#2"
+  const trickyName = "Pat's & Sam's #1"
+  let invites = []
+  const p = page('/devices', (path, data) => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') return overview({ invites })
+    if (path === '/api/invites') {
+      const created = { id: 'inv-1', role: data.role, expires: invitation.expires, name: data.name ?? null, secret: trickySecret }
+      invites = [{ id: created.id, role: created.role, expires: created.expires, name: created.name }]
+      return created
+    }
+    assert.fail(path)
+  })
+  await setImmediate()
+
+  const nameInput = p.main.querySelectorAll('input').find(el => !el.readOnly)
+  nameInput.value = trickyName
+  nameInput.fire('input')
+  const select = p.main.querySelector('select')
+  select.value = 'owner'
+  select.fire('change')
+  p.main.querySelector('form').fire('submit')
+  await setImmediate()
+  await setImmediate()
+
+  // Inline SVG QR code: single path, white rect, black path, accessible name, no <img>
+  const svg = p.main.querySelector('svg')
+  assert.ok(svg, 'QR SVG rendered')
+  assert.equal(svg.getAttribute('role'), 'img')
+  assert.equal(svg.getAttribute('aria-label'), 'QR code for the invite link')
+  assert.equal(p.main.querySelectorAll('img').length, 0)
+  const paths = svg.querySelectorAll('path')
+  const rects = svg.querySelectorAll('rect')
+  assert.equal(paths.length, 1)
+  assert.equal(rects.length, 1)
+  assert.equal(rects[0].getAttribute('fill'), '#ffffff')
+  assert.equal(paths[0].getAttribute('fill'), '#000000')
+  assert.ok(paths[0].getAttribute('d').length > 20)
+
+  // Invite link input remains available and read-only
+  const linkInput = p.main.querySelectorAll('input').find(el => el.readOnly)
+  const expectedUrl = 'https://example.test/join#' + trickySecret
+  assert.equal(linkInput.value, expectedUrl)
+
+  // Exact mailto: and sms: links with apostrophe, &, and # encoded via encodeURIComponent
+  const expectedSubject = 'Join Hafa TV — ' + trickyName
+  const expectedBody = 'Open this on the home Wi-Fi, then press Ask to join: ' + expectedUrl +
+    '. It works once and lasts 24 hours. Keep using the same browser.'
+  const links = p.main.querySelectorAll('a')
+  const emailLink = links.find(a => a.textContent === 'Email')
+  const smsLink = links.find(a => a.textContent === 'Text message')
+  assert.ok(emailLink)
+  assert.ok(smsLink)
+  assert.equal(emailLink.href, 'mailto:?subject=' + encodeURIComponent(expectedSubject) + '&body=' + encodeURIComponent(expectedBody))
+  assert.equal(smsLink.href, 'sms:?&body=' + encodeURIComponent(expectedBody))
+  assert.ok(emailLink.href.includes('%26') && emailLink.href.includes('%23') && emailLink.href.includes("'"))
+  assert.ok(smsLink.href.includes('%26') && smsLink.href.includes('%23') && smsLink.href.includes("'"))
+  assert.ok(p.button('Copy link'))
+
+  // Open invites list shows "Name · Role"
+  assert.match(p.main.textContent, /Pat's & Sam's #1 · Owner/)
+  // Invite secret is never stored in sessionStorage
+  for (const value of p.storage.values()) {
+    assert.equal(String(value).includes(trickySecret), false)
+  }
+})
+
+test('QR code and invite link disappear after approval, cancel, expiry, replacement, and leaving the page', async () => {
+  let invites = []
+  let waitingList = []
+  let nextNum = 0
+  const p = page('/devices', (path, data) => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') return overview({ invites, waiting: waitingList })
+    if (path === '/api/invites') {
+      const n = ++nextNum
+      const item = { id: 'inv-' + n, role: data.role, expires: invitation.expires, name: data.name ?? null }
+      invites = [item, ...invites]
+      return { ...item, secret: 'synthetic-secret-' + n }
+    }
+    if (path === '/api/invites/cancel') {
+      invites = invites.filter(item => item.id !== data.id)
+      return {}
+    }
+    if (path === '/api/joins/confirm') {
+      waitingList = []
+      invites = []
+      return { id: 'new-dev' }
+    }
+    assert.fail(path)
+  })
+  await setImmediate()
+  const form = () => p.main.querySelector('form')
+  const qr = () => p.main.querySelector('svg')
+  const linkInput = () => p.main.querySelectorAll('input').find(el => el.readOnly)
+
+  // 1. Approval removes QR and link
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(qr())
+  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-1')
+  waitingList = [{ id: 'w1', name: "Pat's phone", role: 'member', code: '1234' }]
+  p.advance(3000)
+  p.tick(3000)
+  await setImmediate()
+  p.buttonByKey('review:w1').fire('click')
+  p.button('Codes match', p.dialog).fire('click')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR removed after approval')
+  assert.equal(linkInput(), undefined, 'link removed after approval')
+
+  // 2. Cancel removes QR and link immediately
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(qr())
+  p.buttonByKey('cancel:inv-2').fire('click')
+  p.dialog.querySelector('form').fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR removed after cancel')
+  assert.equal(linkInput(), undefined, 'link removed after cancel')
+
+  // 3. Expiry removes QR and link on refresh
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.ok(qr())
+  invites = []
+  p.advance(3000)
+  p.tick(3000)
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR removed after expiry')
+  assert.equal(linkInput(), undefined, 'link removed after expiry')
+
+  // 4. Replacement by a new invite replaces the QR code and link
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  const firstPath = qr().querySelector('path').getAttribute('d')
+  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-4')
+  p.advance(600)
+  form().fire('submit')
+  await setImmediate()
+  await setImmediate()
+  const secondPath = qr().querySelector('path').getAttribute('d')
+  assert.notEqual(secondPath, firstPath, 'replacement invite draws a new QR path')
+  assert.equal(linkInput().value, 'https://example.test/join#synthetic-secret-5')
+  assert.equal(p.main.querySelectorAll('svg').length, 1)
+
+  // 5. Leaving the page (pagehide + persisted pageshow) clears QR and link
+  p.event('pagehide')
+  assert.equal(qr(), undefined, 'QR removed on pagehide')
+  assert.equal(linkInput(), undefined, 'link removed on pagehide')
+  p.event('pageshow', { persisted: true })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(qr(), undefined, 'QR does not return after persisted pageshow')
+  assert.equal(linkInput(), undefined, 'link does not return after persisted pageshow')
+})
+
+test('Create invite link holds button until reply and ignores double presses for 600 ms after reply', async () => {
+  let pendingReply = Promise.withResolvers()
+  const p = page('/devices', path => {
+    if (path === '/api/session') return owner
+    if (path === '/api/devices') return overview()
+    if (path === '/api/invites') return pendingReply.promise
+    assert.fail(path)
+  })
+  await setImmediate()
+  const select = p.main.querySelector('select')
+  select.value = 'owner'
+  select.fire('change')
+  const createBtn = p.button('Create invite link')
+  const form = createBtn.parentElement
+
+  // Press 1: starts request and disables button
+  form.fire('submit')
+  assert.equal(createBtn.disabled, true, 'button held disabled while request is in flight')
+  // Press 2 while request is still in flight (after 900 ms slow reply wait)
+  p.advance(900)
+  form.fire('submit')
+  assert.equal(p.calls.filter(c => c.path === '/api/invites').length, 1)
+
+  // Reply arrives at t = 900
+  pendingReply.resolve({ id: 'inv-1', role: 'owner', expires: invitation.expires, name: null, secret })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(createBtn.disabled, false)
+  assert.equal(select.value, 'member')
+
+  // Presses within 600 ms after the reply (even after a slow 900 ms reply!) are ignored
+  p.advance(200)
+  form.fire('submit')
+  p.advance(399)
+  form.fire('submit')
+  await setImmediate()
+  assert.deepEqual(p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role), ['owner'])
+
+  // At 600 ms after the reply, a deliberate press creates the next invite
+  p.advance(1)
+  pendingReply = Promise.withResolvers()
+  pendingReply.resolve({ id: 'inv-2', role: 'member', expires: invitation.expires, name: null, secret: 'second' })
+  form.fire('submit')
+  await setImmediate()
+  await setImmediate()
+  assert.deepEqual(p.calls.filter(c => c.path === '/api/invites').map(c => c.data.role), ['owner', 'member'])
+})
+
+test('join page pre-fills the invite name, allows editing, and shows browser-only bookmark guidance', async () => {
+  const p = page('/join#named-secret', path => {
+    if (path === '/api/session') return { state: 'signed-out' }
+    if (path === '/api/join-preview') return { state: 'open', name: "Pat's phone" }
+    if (path === '/api/join-cookie') return {}
+    if (path === '/api/join') return { state: 'waiting', code: '2468' }
+    assert.fail(path)
+  })
+  await setImmediate()
+  await setImmediate()
+  assert.match(p.main.textContent, /This works in this browser only\. Bookmark the page after you're approved\./)
+  const input = p.main.querySelector('input')
+  assert.equal(input.value, "Pat's phone")
+
+  // Recipient can change the pre-filled name before submitting
+  input.value = "Pat's work phone"
+  input.fire('input')
+  p.main.querySelector('form').fire('submit')
+  await setImmediate()
+  assert.deepEqual(p.calls.at(-1), { path: '/api/join', data: { secret: 'named-secret', name: "Pat's work phone" } })
+})
+
+test('join page does not overwrite what the person already typed when join-preview arrives late', async () => {
+  const preview = Promise.withResolvers()
+  const p = page('/join#late-secret', path => {
+    if (path === '/api/session') return { state: 'signed-out' }
+    if (path === '/api/join-preview') return preview.promise
+    assert.fail(path)
+  })
+  await setImmediate()
+  const input = p.main.querySelector('input')
+  input.value = 'Custom device'
+  input.fire('input')
+  preview.resolve({ state: 'open', name: "Pat's phone" })
+  await setImmediate()
+  assert.equal(input.value, 'Custom device')
+})
+
+test('member cannot open Devices or see the invite form', async () => {
+  const member = { id: 'member', name: 'Test tablet', role: 'member', state: 'active' }
+  const p = page('/devices', path => {
+    if (path === '/api/session') return member
+    if (path === '/api/photos') return { shown: [], choice: { mode: 'all' } }
+    assert.fail(path)
+  })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(p.location.pathname, '/')
+  assert.equal(p.main.querySelector('h1').textContent, 'Photos')
+  assert.equal(p.nav.querySelectorAll('a').find(a => a.pathname === '/devices').hidden, true)
+  assert.equal(p.calls.some(c => c.path === '/api/invites'), false)
 })

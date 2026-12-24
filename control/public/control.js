@@ -1,4 +1,5 @@
 import { albumsScreen } from './albums.js'
+import { qrSvg } from './qr.js'
 import { tvScreen } from './tv-page.js'
 import { uploadPanel } from './upload-page.js'
 
@@ -195,7 +196,10 @@ function clearInvite(error) {
 function joinForm(secret, generation) {
   const form = node('form')
   const draft = 'join:name'
+  const saved = readDraft(draft)
   const { wrapper, input } = inputWithDraft('Name this device', draft)
+  let touched = saved !== null && saved !== ''
+  input.addEventListener('input', () => { touched = true })
   const error = status()
   form.append(wrapper)
   submit(form, 'Ask to join', error, async () => {
@@ -225,7 +229,14 @@ function joinForm(secret, generation) {
       terminal(failure.message)
     }
   })
-  showEntry('Join Hafa TV', node('p', 'Ask for access on this phone or computer.'), form)
+  showEntry('Join Hafa TV',
+    node('p', 'Ask for access on this phone or computer.'),
+    node('p', "This works in this browser only. Bookmark the page after you're approved.", 'details'),
+    form)
+  void api('/api/join-preview', { secret }).then(info => {
+    if (generation !== screenGeneration || touched || input.value) return
+    if (info?.name) input.value = info.name
+  }).catch(() => {})
 }
 
 function terminal(state) {
@@ -1573,8 +1584,27 @@ function syncTrackedUploads(view) {
 const roleName = role => role === 'owner' ? 'Owner' : 'Member'
 const ownerDraft = item => 'owner:' + viewer.id + ':' + item
 
+function inviteShareLinks(link, name) {
+  const subject = name ? 'Join Hafa TV — ' + name : 'Join Hafa TV'
+  const body = 'Open this on the home Wi-Fi, then press Ask to join: ' + link +
+    '. It works once and lasts 24 hours. Keep using the same browser.'
+  return {
+    mailto: 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body),
+    sms: 'sms:?&body=' + encodeURIComponent(body)
+  }
+}
+
 function inviteForm() {
   const form = node('form')
+  const nameDraft = ownerDraft('invite-name')
+  const nameWrapper = node('label', 'Who is it for?')
+  const nameInput = node('input')
+  nameInput.maxLength = 64
+  nameInput.autocomplete = 'off'
+  nameInput.placeholder = 'Optional'
+  nameInput.value = readDraft(nameDraft) ?? ''
+  nameInput.addEventListener('input', () => saveDraft(nameDraft, nameInput.value))
+  nameWrapper.append(nameInput)
   const label = node('label', '', 'access-field')
   const labelText = node('span', 'Access')
   labelText.id = 'invite-access-label'
@@ -1597,34 +1627,61 @@ function inviteForm() {
   }
   select.addEventListener('change', explain)
   explain()
-  form.append(label, explanation)
+  form.append(nameWrapper, label, explanation)
   const error = status()
-  submit(form, 'Create invite link', error, async () => {
-    const generation = screenGeneration
-    const invitation = await api('/api/invites', { role: select.value })
-    if (generation !== screenGeneration) return
-    select.value = 'member' // The next invite shouldn't make an owner by accident.
-    saveDraft(draft, select.value)
-    explain()
-    inviteLink = { id: invitation.id, url: location.origin + '/join#' + invitation.secret }
-    devicesView.share.replaceChildren(sharePanel())
-    if (!dialog.open && (document.activeElement === document.body || form.contains(document.activeElement))) {
-      devicesView.share.querySelector('input').focus()
-    }
-    notify('Invite link created.')
-    await refresh()
+  const control = node('button', 'Create invite link', 'primary')
+  control.type = 'submit'
+  control.dataset.singleTap = ''
+  form.append(control, error)
+  let cooldownUntil = -Infinity
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    if (control.disabled || performance.now() < cooldownUntil) return
+    void run(control, error, async () => {
+      const generation = screenGeneration
+      const rawName = nameInput.value
+      const payload = rawName ? { role: select.value, name: rawName } : { role: select.value }
+      const invitation = await api('/api/invites', payload)
+      cooldownUntil = performance.now() + 600
+      if (generation !== screenGeneration) return
+      select.value = 'member' // The next invite shouldn't make an owner by accident.
+      saveDraft(draft, select.value)
+      explain()
+      nameInput.value = ''
+      saveDraft(nameDraft, null)
+      inviteLink = {
+        id: invitation.id,
+        url: location.origin + '/join#' + invitation.secret,
+        name: invitation.name ?? null
+      }
+      devicesView.share.replaceChildren(sharePanel())
+      if (!dialog.open && (document.activeElement === document.body || form.contains(document.activeElement))) {
+        const linkInput = devicesView.share.querySelector('input')
+        linkInput.focus()
+        linkInput.setSelectionRange?.(0, 0)
+      }
+      notify('Invite link created.')
+      await refresh()
+    })
   })
   return form
 }
 
 function sharePanel() {
+  const link = inviteLink.url
+  const name = inviteLink.name
+  const qrWrap = node('div', '', 'invite-qr')
+  try {
+    qrWrap.append(qrSvg(link, { label: 'QR code for the invite link' }))
+  } catch {
+    // Keep the link and share actions available if a host address exceeds QR capacity.
+  }
   const label = node('label', 'Invite link')
   const input = node('input')
   input.readOnly = true
-  input.value = inviteLink.url
+  input.value = link
   label.append(input)
   const actions = node('div', '', 'actions')
-  const link = inviteLink.url
   actions.append(button('Copy link', async () => {
     try {
       await navigator.clipboard.writeText(link)
@@ -1635,6 +1692,12 @@ function sharePanel() {
       notify('Select and copy the invite link.')
     }
   }, 'primary'))
+  const { mailto, sms } = inviteShareLinks(link, name)
+  const email = node('a', 'Email', 'button-link')
+  email.href = mailto
+  const smsLink = node('a', 'Text message', 'button-link')
+  smsLink.href = sms
+  actions.append(email, smsLink)
   if (navigator.share) actions.append(button('Share link', async () => {
     try {
       await navigator.share({ title: 'Join Hafa TV', url: link })
@@ -1642,8 +1705,11 @@ function sharePanel() {
       if (error.name !== 'AbortError') notify('Sharing is unavailable. Copy the link instead.')
     }
   }))
-  const result = box(label, actions)
-  result.classList.add('invite-link')
+  const details = box(label, actions)
+  details.classList.add('invite-share-details')
+  const result = node('div', '', 'invite-link')
+  if (qrWrap.childElementCount) result.append(qrWrap)
+  result.append(details)
   return result
 }
 
@@ -1860,7 +1926,8 @@ const deviceSections = [
   ['invites', 'Open invites', 'No open invites.', item => {
     const expires = new Date(item.expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
     const recovery = inviteLink?.id === item.id ? '' : '. This link can’t be shown again. If you lost it, cancel this invite and make a new one.'
-    return row(roleName(item.role) + ' invite', 'Expires ' + expires + recovery,
+    const title = item.name ? item.name + ' · ' + roleName(item.role) : roleName(item.role) + ' invite'
+    return row(title, 'Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
           await api('/api/invites/cancel', { id: item.id })
@@ -1966,6 +2033,7 @@ async function load(message) {
   tvView?.stop()
   albumsView?.stop()
   devicesView = photosView = tvView = albumsView = null
+  inviteLink = null
   nav.hidden = true
   if (dialog.open) dialog.close()
   main.setAttribute('aria-busy', 'true')
@@ -2065,6 +2133,11 @@ window.addEventListener('online', () => {
   if (albumsView) void albumsView.refresh()
 })
 window.addEventListener('pagehide', () => {
+  if (devicesView) {
+    devicesView.share.replaceChildren()
+    main.replaceChildren()
+  }
+  inviteLink = null
   if (photosView) {
     savePhotoPosition(photosView)
     clearReviewReady(photosView)
