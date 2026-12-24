@@ -10,6 +10,7 @@ const HINT_MS = 2_500
 const SIZE = { width: 260, height: 190 } // of the picture. phone.css says how big it's shown.
 
 let root, ctx, parts, slot, view, face, hint, stops
+let touched = false // In this wave. Until then the basket catches nothing, and it's pale here and on the TV.
 
 const el = (tag, className, text = '') => ctx.el(tag, className, text)
 
@@ -74,6 +75,7 @@ function follow(pad) {
   const down = ev => {
     box = pad.getBoundingClientRect()
     clearTimeout(hint)
+    touched = true
     move(ev)
     say()
   }
@@ -99,12 +101,13 @@ function say() {
   if (!parts) return
   const words = {
     ready: 'This is your basket!',
-    play: held() ? '' : 'Slide your thumb!',
+    play: held() ? '' : touched ? 'Slide your thumb!' : 'Touch here to play!',
     tally: 'Look at the TV!',
     count: view.first ? 'You have the most!' : 'You caught',
     titles: 'Your title',
   }[view.step]
   if (parts.words.textContent !== words) parts.words.textContent = words
+  parts.pad.classList.toggle('is-waiting', view.step === 'play' && !touched)
 }
 
 function fillCard() {
@@ -140,6 +143,7 @@ export default {
       face.onload = () => { if (parts) drawMe() }
     }
     const { pad } = parts
+    if (before !== view.step && view.step === 'play') touched = held()
     pad.classList.remove('is-ready', 'is-play', 'is-tally', 'is-count', 'is-titles')
     pad.classList.add(`is-${view.step}`)
     fillCard()

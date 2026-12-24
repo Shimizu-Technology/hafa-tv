@@ -184,8 +184,8 @@ test('two baskets under one coconut: the nearer middle, then the one with fewer,
   const who = (ax, bx, caught = [0, 0], more = 0) => {
     const round = open(pair)
     round.run(WAIT_STEPS + more)
-    Object.assign(round.baskets[0], { x: ax, caught: caught[0] })
-    Object.assign(round.baskets[1], { x: bx, caught: caught[1] })
+    Object.assign(round.baskets[0], { x: ax, caught: caught[0], playing: true })
+    Object.assign(round.baskets[1], { x: bx, caught: caught[1], playing: true })
     drop(round.world, KINDS.coconut, 480)
     round.run(FALLS)
     return round.baskets.findIndex(({ caught: n }, i) => n > caught[i])
@@ -199,11 +199,11 @@ test('two baskets under one coconut: the nearer middle, then the one with fewer,
 
 test('for yourself, two middles that are nearly as near: the one with fewer in the whole game gets it', () => {
   const most = asNearOf(2)
-  const who = (ax, bx, totals, { play = 'solo', kind = KINDS.coconut } = {}) => {
+  const who = (ax, bx, totals, { play = 'solo', kind = KINDS.coconut, busy = true } = {}) => {
     const round = open(pair, { play, wave: 2, totals: { a: totals[0], b: totals[1] } })
     round.run(WAIT_STEPS)
-    round.baskets[0].x = ax
-    round.baskets[1].x = bx
+    Object.assign(round.baskets[0], { x: ax, playing: true, movedAt: Infinity })
+    Object.assign(round.baskets[1], { x: bx, playing: true, movedAt: busy ? Infinity : 0 })
     drop(round.world, kind, 480)
     round.run(FALLS)
     return round.baskets.findIndex(({ caught, crabs }) => caught + crabs > 0)
@@ -214,6 +214,7 @@ test('for yourself, two middles that are nearly as near: the one with fewer in t
   assert.equal(who(480, 480 + most, [20, 30]), 0)
   assert.equal(who(476, 487, [20, 20]), 0, 'as many: the nearer one')
   assert.equal(who(476, 487, [30, 20]), 1)
+  assert.equal(who(476, 487, [30, 20], { busy: false }), 0, 'nobody is helped who just sits there')
   assert.equal(who(476, 487, [30, 20], { kind: KINDS.crab }), 0, 'a crab only looks who is nearer')
   assert.equal(who(476, 487, [30, 20], { play: 'together' }), 0, 'and together it is the nearer one, always')
   for (let players = 2; players <= 8; players++) {
@@ -335,6 +336,105 @@ test('the stars: at 40%, 70% and all of a full canoe, and a star is never lost',
   assert.deepEqual([0, 0.38, 0.41, 0.71, 1, 0.5].map(starsAt), [0, 0, 1, 2, 3, 3])
 })
 
+test('a basket catches nothing until its thumb first comes down in the wave, and asks for nothing', () => {
+  const round = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+  const only = (...ids) => id => (ids.includes(id) ? to({ a: 200, b: 480, c: 760 }[id]) : nobody)
+  const pale = () => round.baskets.map((_, i) => (frame(round.world, 0)[1][i * 3 + 1] & 16) > 0)
+  assert.deepEqual(pale(), [true, true, true])
+  round.run(WAIT_STEPS, only('a'))
+  const before = frame(round.world, 0)[4][1]
+  assert.deepEqual(pale(), [false, true, true])
+  for (const x of [200, 480]) drop(round.world, KINDS.coconut, x)
+  round.baskets[1].x = 480
+  drop(round.world, KINDS.crab, 480)
+  round.run(FALLS, only()) // A thumb that has been there and is gone again still catches.
+  assert.deepEqual(round.baskets.map(({ caught, crabs }) => caught + crabs), [1, 0, 0])
+  round.run(5 * 30, only('a'))
+  const [, goal] = frame(round.world, 0)[4]
+  assert.ok(goal < before * 0.95, `${goal} of ${before}`)
+  drop(round.world, KINDS.coconut, 480)
+  round.run(FALLS, only('a', 'b'))
+  assert.equal(round.baskets[1].caught, 1, 'and from then on it does')
+  assert.ok(frame(round.world, 0)[4][1] > goal, 'and it counts')
+  while (over(round.world) === null) round.run(1, only('a'))
+  const { needed } = over(round.world)
+  const all = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+  while (over(all.world) === null) all.run(1, only('a', 'b', 'c'))
+  assert.ok(needed < over(all.world).needed * 0.7)
+})
+
+test('nobody touches their phone: no star, no points, no gulls, and the wave ends as always', () => {
+  for (const players of [1, 5, 8]) {
+    const round = open(eight.slice(0, players), { quiet: false, wave: 3 })
+    while (over(round.world) === null) round.run(1)
+    assert.ok(round.world.step > WAIT_STEPS + PLAY_STEPS)
+    assert.deepEqual([over(round.world).stars, over(round.world).needed], [0, 0])
+    assert.ok(over(round.world).players.every(({ caught, crabs }) => caught + crabs === 0))
+  }
+})
+
+test('for yourself, golden ones come down near the one with the least who plays, and crabs go for the leader', () => {
+  const near = { golden: { a: 0, b: 0, c: 0 }, crab: { a: 0, b: 0, c: 0 } }
+  const at = { a: 160, b: 480, c: 800 }
+  for (let seed = 1; seed <= 60; seed++) {
+    // c has the least, but only sits there. b plays, with fewer than a.
+    const round = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }], { play: 'solo', wave: 2, seed, totals: { a: 40, b: 20, c: 10 } })
+    round.run(WAIT_STEPS - 30, id => to(at[id]))
+    for (let n = 0; n < 200; n++) {
+      if (n % 10 === 0) Object.assign(round.world, { nextCoconut: 0, gold: 1, nextGull: 0, gulls: [] })
+      // Two of them never stop moving a little.
+      round.run(1, id => to(at[id] + (id === 'c' ? 0 : n % 20 < 10 ? 25 : -25)))
+      for (const { drop: x } of round.world.gulls) {
+        if (n % 10 === 0) for (const id of 'abc') near.crab[id] += Math.abs(x - at[id]) < 90 ? 1 : 0
+      }
+      const newest = round.world.things.at(-1)
+      if (newest?.kind === KINDS.golden && newest.age === 1 && newest.way === 0) for (const id of 'abc') near.golden[id] += Math.abs(newest.x - at[id]) < 90 ? 1 : 0
+    }
+  }
+  assert.ok(near.golden.b > 3 * near.golden.a && near.golden.b > 3 * near.golden.c, JSON.stringify(near.golden))
+  assert.ok(near.crab.a > 2 * near.crab.b && near.crab.a > 2 * near.crab.c, JSON.stringify(near.crab))
+})
+
+// How full the canoe gets in whole games, for each number of players: standing still is no way to fill it.
+test('together, steering fills the canoe: a thumb that never moves gets about one star, people who play two or three', () => {
+  const games = Math.min(100, Math.max(12, GAMES / 4))
+  const stars = (kinds, seed) => {
+    const seats = seatsOf(kinds.map((kind, i) => ({ id: `p${i}`, little: kind === 'little' })))
+    const random = mulberry32(seed)
+    const people = kinds.map(typeName => ({ typeName, pick: n => Math.floor(random() * n), knows: () => random() < 0.75 }))
+    let { state } = start({ seats, options: { waves: 'three', play: 'together' }, now: 0 })
+    while (state.step !== 'titles') {
+      let outcome
+      if (state.step === 'play') {
+        const made = world(state, { random })
+        const first = made.baskets.map(({ x }) => to(x))
+        const thumbs = {}
+        while (over(made) === null) {
+          if (made.step % 2 === 0) {
+            const now = frame(made, made.step)
+            seats.forEach(({ id }, i) => {
+              thumbs[id] = kinds[i] === 'holds' ? first[i] : { ...bot.steer({ frame: now, state, id, me: people[i] }), held: true, away: false }
+            })
+          }
+          step(made, thumbs, random)
+        }
+        outcome = over(made)
+      }
+      state = advance(state, { seats, now: 0, outcome }).state
+    }
+    return state.stars
+  }
+  const mean = kinds => Array.from({ length: games }, (_, seed) => stars(kinds, seed + 1)).reduce((sum, n) => sum + n, 0) / games
+  for (const players of [2, 5, 8]) {
+    const [holds, normal, good] = ['holds', 'normal', 'good'].map(kind => mean(new Array(players).fill(kind)))
+    const all = `${players}: ${say([holds, normal, good])}`
+    assert.ok(holds > 0.7 && holds < 1.3, all)
+    assert.ok(normal >= 2 && normal < 2.6 && good >= 2, all)
+  }
+  assert.ok(mean(['little', 'little', 'little', 'normal', 'normal']) >= 2)
+  assert.ok(mean(['slow']) >= 1, 'somebody slow, alone')
+})
+
 test('a full canoe grows with who plays, less for a little one, and not with the time', () => {
   const goal = players => tv(open(players).state, { seats: seatsOf(players) }).goal
   const people = n => Array.from({ length: n }, (_, i) => ({ id: `p${i}` }))
@@ -342,7 +442,7 @@ test('a full canoe grows with who plays, less for a little one, and not with the
   assert.ok(goal([{ id: 'a' }, { id: 'b', little: true }]) < goal(pair))
   const round = open(pair)
   const all = new Set()
-  while (over(round.world) === null) all.add(frame(round.run(1).world, 0)[4][1])
+  while (over(round.world) === null) all.add(frame(round.run(1, () => to(480)).world, 0)[4][1])
   assert.equal(all.size, 1, [...all].join())
 })
 

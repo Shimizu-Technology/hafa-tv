@@ -29,7 +29,7 @@ export default {
   length: [150, 195],
   slide: true, // The pad gives the place across it.
 
-  // To the coconut that's worth the run and that nobody else is already under. A look, a moment to react, a move.
+  // To the coconut that's worth the run and that nobody else is already under. A pale basket (2 or 16) catches nothing. A look, a moment to react, a move.
   steer({ frame, state, id, me }) {
     const baskets = frame[1]
     const mine = state.baskets.findIndex(basket => basket.id === id)
@@ -42,7 +42,7 @@ export default {
         if (thing.kind === KINDS.giant) return 1000 // Everybody goes for it.
         const far = Math.abs(thing.at - x)
         if (thing.kind === KINDS.crab || thing.left > ahead || far / 14 > thing.left + 6) return -1
-        const others = state.baskets.filter((_, i) => i !== mine && Math.abs(baskets[i * 3] - thing.at) < Math.min(far, 60)).length
+        const others = state.baskets.filter((_, i) => i !== mine && !(baskets[i * 3 + 1] & 18) && Math.abs(baskets[i * 3] - thing.at) < Math.min(far, 60)).length
         return (thing.kind === KINDS.golden ? 900 : 500) - far - others * 260 - thing.left * 3
       }
       const best = all.map(thing => ({ thing, good: worth(thing) })).filter(({ good }) => good > 0).sort((a, b) => b.good - a.good)[0]

@@ -52,6 +52,11 @@
   height: auto;
 }
 
+/* Nobody has touched it yet in this wave, so it doesn't catch anything. */
+.game-coconut .is-waiting .coconut-basket {
+  opacity: 0.55;
+}
+
 .game-coconut .coconut-way {
   position: absolute;
   top: 52%;

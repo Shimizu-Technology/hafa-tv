@@ -124,7 +124,8 @@
     c.lineWidth = 7
     c.strokeStyle = INK
     c.stroke()
-    if (face) c.drawImage(face, -32, -50, 64, 64)
+    var size = Math.min(64, half * 1.7)
+    if (face) c.drawImage(face, -size / 2, 14 - size, size, size)
     else {
       c.fillStyle = CREAM
       for (var side = -1; side <= 1; side += 2) {
@@ -198,6 +199,7 @@
   var STAR_WORDS = ['On to the next wave!', 'One star!', 'Two stars!', 'Three stars!']
   var STAR_WORDS_LAST = ['Off it sails!', 'One star!', 'Two stars!', 'A full canoe!']
   var NAMES_MS = 2500
+  var WOBBLE_MS = 300
   var TALLY_MS = 2700 // TALLY_MS in rules.mjs less 900
   var FILES = ['coconut.svg', 'golden.svg', 'crab.svg', 'gull.svg', 'palm.svg', 'bow.svg']
   var COCONUT = 0
@@ -212,9 +214,9 @@
 
   var still // Somebody asked for less movement.
   var ctx, view, g, stage, cover, wordsEl, clockEl, shoutEl
-  var files, faces, avatars, beach, things, shadow, sprites, tags, names, spritesKey, pops
+  var files, faces, avatars, beach, things, shadow, sprites, tags, names, spritesKey, pops, touchTag, touchWords
   var boat, boatKey, seats, sums
-  var clock, startedAt, wobbles, flying, sparks, giantSeen, starsSeen, coverKey, timers, demo
+  var clock, startedAt, wobbles, spots, flying, sparks, giantSeen, starsSeen, coverKey, timers, demo
 
   function mount(to, tools) {
     ctx = tools
@@ -247,6 +249,8 @@
     s.fillStyle = 'rgba(26,35,50,0.28)'
     oval(s, 40, 10, 38, 9)
     s.fill()
+    touchTag = phoneToTouch()
+    touchWords = null
     files = {}
     for (var i = 0; i < FILES.length; i++) loadFile(FILES[i])
     makePictures()
@@ -345,6 +349,7 @@
     clock = null
     startedAt = 0
     wobbles = [] // When each basket last caught something.
+    spots = [] // Where each one is on the screen.
     flying = []
     sparks = []
     seats = []
@@ -403,6 +408,7 @@
     spritesKey = key.join()
     sprites = []
     names = []
+    pops = {}
     for (i = 0; i < view.baskets.length; i++) {
       sprites.push([])
       names.push(wordsOf(shorten(nameOf(i)), 23, 210, 38))
@@ -438,9 +444,40 @@
     return canvas
   }
 
-  function popOf(text) {
-    if (!pops[text]) pops[text] = wordsOf(text, 32, 240, 48, GOLD)
-    return pops[text]
+  // What a basket just got, in its colour and with its animal: baskets may lie over each other.
+  function popOf(text, i) {
+    if (!pops[text + i]) {
+      var canvas = wordsOf(text, 32, 240, 48, PAINTS[view.baskets[i].slot].light)
+      var face = faceOf(view.baskets[i].id)
+      if (face) canvas.getContext('2d').drawImage(face, 120 - canvas.half - 40, 4, 40, 40)
+      pops[text + i] = canvas
+    }
+    return pops[text + i]
+  }
+
+  // A phone and where to touch it, on a basket that nobody has moved yet in this wave.
+  function phoneToTouch() {
+    var canvas = newCanvas(68, 40)
+    var c = canvas.getContext('2d')
+    box(c, 21, 0, 26, 40, 6, INK)
+    box(c, 24, 4, 20, 32, 3, '#ffffff')
+    c.fillStyle = c.strokeStyle = '#c72646'
+    dot(c, 34, 22, 4)
+    c.lineWidth = 2
+    c.beginPath()
+    c.arc(34, 22, 8, 0, Math.PI * 2)
+    c.stroke()
+    return canvas
+  }
+
+  function wordsToTouch() {
+    if (!touchWords) {
+      touchWords = newCanvas(150, 60)
+      var c = touchWords.getContext('2d')
+      c.drawImage(wordsOf('Touch your', 21, 150, 32), 0, 0)
+      c.drawImage(wordsOf('phone', 21, 150, 32), 0, 24)
+    }
+    return touchWords
   }
 
   // --- The canoe ---
@@ -570,22 +607,29 @@
       if (kind <= 2 || kind === 7) {
         wobbles[who] = now
         if (EXTRAS >= 2 && !still && view.together && flying.length < 8) flying.push({ kind: kind === 1 || kind === 7 ? GOLDEN : COCONUT, x: x, at: now })
-        if (kind === 1) spark(x, '+5', now)
-        if (kind === 2) spark(x, 'Saved!', now)
-        if (kind === 7) spark(numbers[1][who * 3], '+' + GIANT_WORTH, now)
+        if (kind === 1) spark(who, '+5', now)
+        if (kind === 2) spark(who, 'Saved!', now)
+        if (kind === 7) spark(who, '+' + GIANT_WORTH, now)
         ctx.sound(kind === 0 ? 'pop' : kind === 2 ? 'good' : 'gold')
       } else if (kind === 3) {
-        spark(x, 'Ouch!', now)
+        spark(who, 'Ouch!', now)
         ctx.sound('oops')
       } else if (kind === 4) ctx.sound('bump')
       else if (kind === 6 && EXTRAS >= 1) sparks.push({ crab: true, x: x, at: now })
     }
   }
 
-  function spark(x, text, now) {
+  // One at a time for each basket, and above a neighbor's when they'd cover each other.
+  function spark(who, text, now) {
     if (EXTRAS < 2 && text !== 'Ouch!') return
+    var row = 0
+    for (var i = sparks.length - 1; i >= 0; i--) {
+      if (sparks[i].crab) continue
+      if (sparks[i].who === who) sparks.splice(i, 1)
+      else if (now - sparks[i].at < 800 && Math.abs(spots[sparks[i].who] - spots[who]) < 130) row = Math.max(row, (sparks[i].row + 1) % 3)
+    }
     if (sparks.length >= 8) sparks.shift()
-    sparks.push({ text: text, x: Math.max(90, Math.min(870, x)), at: now })
+    sparks.push({ text: text, who: who, row: row, at: now })
   }
 
   function tellTime(next, numbers) {
@@ -632,10 +676,11 @@
     g.drawImage(beach, 0, 0)
     drawGulls(from[3], steps, now)
     if (EXTRAS >= 1) drawShadows(from[2], steps)
-    // Whoever is tipped over lies on top, so everybody sees it.
-    for (var pass = 0; pass < 2; pass++) {
-      for (i = 0; i < view.baskets.length; i++) if ((to[1][i * 3 + 1] & 1) === pass) drawPlayer(i, from[1], to[1], mix, now)
+    // Wide ones behind, whoever just caught something in front of them, and whoever is tipped over on top.
+    for (var layer = 0; layer < 5; layer++) {
+      for (i = 0; i < view.baskets.length; i++) if (layerOf(i, to[1], now) === layer) drawPlayer(i, from[1], to[1], mix, now)
     }
+    drawNames(to[1], now)
     drawThings(from[2], steps, now)
     g.drawImage(boat, 0, 454)
     drawFlying(now, from[4])
@@ -657,16 +702,23 @@
     starsSeen = numbers[2]
   }
 
+  function layerOf(i, baskets, now) {
+    var state = baskets[i * 3 + 1]
+    if (state & 1) return 4
+    if (wobbles[i] && now - wobbles[i] < WOBBLE_MS) return 3
+    return state & 18 ? 0 : state & 8 ? 1 : 2
+  }
+
   function drawPlayer(i, from, to, mix, now) {
     var at = i * 3
-    var x = from[at] + (to[at] - from[at]) * mix
+    var x = spots[i] = from[at] + (to[at] - from[at]) * mix
     var state = to[at + 1]
     var lean = Math.max(-0.16, Math.min(0.16, (to[at] - from[at]) * 0.006))
     // Wide and low for a moment, like jelly.
-    var since = wobbles[i] ? (now - wobbles[i]) / 300 : 1
+    var since = wobbles[i] ? (now - wobbles[i]) / WOBBLE_MS : 1
     var squash = since < 1 && !still ? Math.sin(since * Math.PI * 3) * (1 - since) * 0.16 : 0
     var tipped = state & 1
-    if (state & 2) g.globalAlpha = 0.4
+    if (state & 18) g.globalAlpha = state & 2 ? 0.4 : 0.6
     g.save()
     if (tipped) {
       g.translate(x, SAND - 38)
@@ -680,27 +732,41 @@
       g.translate(0, RIM - SAND)
     }
     g.drawImage(spriteOf(i, state & 8 ? 1 : 0), -SPRITE_WIDE / 2, -SPRITE_RIM)
-    if (!tipped) g.drawImage(tagOf(i, to[at + 2]), -34, 20)
+    if (!tipped) g.drawImage((state & 18) === 16 ? touchTag : tagOf(i, to[at + 2]), -34, 20)
     g.restore()
     g.globalAlpha = 1
     if (tipped) g.drawImage(things[CRAB], x - 78, SAND - 88 - (still ? 0 : Math.abs(Math.sin(now / 130)) * 8), 64, 64)
-    if (EXTRAS >= 1 && !(state & 2) && (clock[0] === 0 || now - startedAt < NAMES_MS)) {
-      var inside = Math.max(names[i].half + 4, Math.min(956 - names[i].half, x))
-      g.drawImage(names[i], inside - 105, rowOf(i, to) ? 290 : 314)
+  }
+
+  // Above the baskets: the names until everybody has found their own, and then what to do for whoever hasn't touched
+  // their phone. Where baskets stand close together they go on lines above each other, and never over another one.
+  function drawNames(baskets, now) {
+    var naming = EXTRAS >= 1 && (clock[0] === 0 || now - startedAt < NAMES_MS)
+    var lines = [[], [], [], []]
+    for (var i = 0; i < view.baskets.length; i++) {
+      var state = baskets[i * 3 + 1]
+      if (state & 2 || (!naming && !(state & 16))) continue
+      var half = naming ? names[i].half : 62
+      var x = Math.max(half + 4, Math.min(956 - half, spots[i]))
+      for (var row = 0; row < lines.length; row++) {
+        if (!isFree(lines[row], x - half, x + half)) continue
+        lines[row].push([x - half, x + half])
+        if (naming) g.drawImage(names[i], x - 105, 314 - row * 27)
+        else g.drawImage(wordsToTouch(), x - 75, 290 - row * 50)
+        break
+      }
     }
   }
 
-  // Names of neighbors are on two lines.
-  function rowOf(i, baskets) {
-    var before = 0
-    for (var n = 0; n < view.baskets.length; n++) {
-      if (baskets[n * 3] < baskets[i * 3] || (baskets[n * 3] === baskets[i * 3] && n < i)) before++
-    }
-    return before % 2
+  function isFree(line, left, right) {
+    for (var i = 0; i < line.length; i++) if (left < line[i][1] && right > line[i][0]) return false
+    return true
   }
 
-  // How many, on the front of the basket. Painted again only when it changes.
-  function tagOf(i, count) {
+  // How many, on the front of the basket: for yourself with the waves before, as the star counts them. Painted again
+  // only when it changes.
+  function tagOf(i, caught) {
+    var count = caught < 0 || view.together ? caught : view.had[i] + caught
     if (!tags[i] || tags[i].count !== count) {
       tags[i] = wordsOf(count < 0 ? '?' : String(count), 30, 68, 40)
       tags[i].count = count
@@ -779,7 +845,7 @@
       } else {
         var out = 1 - (1 - part) * (1 - part)
         g.globalAlpha = part < 0.6 ? 1 : (1 - part) / 0.4
-        g.drawImage(popOf(sparks[i].text), sparks[i].x - 120, 318 - (still ? 0 : out * 34))
+        g.drawImage(popOf(sparks[i].text, sparks[i].who), Math.max(90, Math.min(870, spots[sparks[i].who])) - 120, 312 - sparks[i].row * 38 - (still ? 0 : out * 30))
       }
     }
     g.globalAlpha = 1

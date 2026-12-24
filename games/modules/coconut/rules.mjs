@@ -197,7 +197,7 @@ const goalOf = (state, seats) =>
 
 export const tv = (state, { seats }) => ({
   step: state.step,
-  half: halfOf(state.baskets.length),
+  half: halfOf(state.baskets.length, state.together),
   together: state.together,
   baskets: state.baskets.map(({ id, slot }) => ({ id, slot })),
   wave: state.wave,
@@ -253,7 +253,8 @@ const REMEMBER_STEPS = 31 // `frame` is never asked for changes older than one s
 
 const SPEED = 16 // pixels a step
 const TIPPED_SPEED = 0.4
-const halfOf = baskets => (baskets <= 3 ? 50 : baskets <= 5 ? 46 : 42) // a basket's half
+// A basket's half. Together they're narrower in a big group, or eight that stand still would cover the beach.
+const halfOf = (baskets, together) => (together ? Math.min(50, 54 - 3 * baskets) : baskets <= 3 ? 50 : baskets <= 5 ? 46 : 42)
 const LITTLE = 1.4
 export const LITTLE_SOLO = 1.6 // Wider still for yourself, where a little one plays against the others.
 // For yourself, two middles this close to each other under a coconut are as near, and the one with fewer so far gets it.
@@ -261,6 +262,9 @@ export const LITTLE_SOLO = 1.6 // Wider still for yourself, where a little one p
 // Measured with mixed players: the best one of 5 to 8 wins about twice an equal share, and it was four to six times.
 export const asNearOf = players => (players <= 4 ? 10 : 18)
 const HELP = 0.8 // how many golden ones come down close to whoever has the least, for yourself
+const HELP_STEPS = 3 * STEPS // Help is for people who play: a thumb that hasn't moved its basket for this long gets none.
+const gapsOf = players => (players <= 2 ? 0.5 : 1) // Together, how many coconuts come down where no basket is, so somebody has to go there.
+const LATE = 5 * STEPS // Whoever hasn't touched their phone this long into the wave isn't expected in it any more.
 const HUNT = 0.8 // and how many crabs go to whoever has the most
 const TIP_STEPS = 2 * STEPS
 const SAFE_STEPS = 45 // After a crab nobody gets the next one at once.
@@ -295,11 +299,11 @@ export const MOST_GULLS = 3
 // gulls: steps between two gulls                      rain: how many are golden while it rains
 // need:  what a full canoe asks of one player for this wave
 const LEVELS = {
-  easy: { fall: 66, pace: 42, gulls: 7 * STEPS, rain: 0.2, need: 34 },
-  middle: { fall: 56, pace: 36, gulls: 4.5 * STEPS, rain: 0.24, need: 40 },
-  fast: { fall: 48, pace: 32, gulls: 3.6 * STEPS, rain: 0.24, need: 43 },
-  last: { fall: 48, pace: 32, gulls: 3.6 * STEPS, rain: 0.5, need: 50 },
-  only: { fall: 56, pace: 36, gulls: 4 * STEPS, rain: 0.5, need: 45 },
+  easy: { fall: 66, pace: 42, gulls: 7 * STEPS, rain: 0.2, need: 31 },
+  middle: { fall: 56, pace: 36, gulls: 4.5 * STEPS, rain: 0.24, need: 36 },
+  fast: { fall: 48, pace: 32, gulls: 3.6 * STEPS, rain: 0.24, need: 39 },
+  last: { fall: 48, pace: 32, gulls: 3.6 * STEPS, rain: 0.5, need: 45 },
+  only: { fall: 56, pace: 36, gulls: 4 * STEPS, rain: 0.5, need: 42 },
 }
 const CROWD = 0.72 // Eight players get about four and a half times as many as one.
 const CROWD_GULLS = 0.35
@@ -308,8 +312,8 @@ const RAIN = 0.6
 export const GULL_SPEED = 7
 
 // How much more than one player 0, 1, 2 to 8 of them catch: measured with bots, so that a full canoe is as hard for eight.
-const CROWD_NEED = [0, 1, 1.96, 2.83, 3.65, 4.42, 5, 5.65, 6.2]
-const LITTLE_NEED = 0.8
+const CROWD_NEED = [0, 1, 2.09, 3.01, 3.9, 4.75, 5.42, 6.02, 6.55]
+const LITTLE_NEED = 0.9
 function needOf(baskets, level) {
   const people = baskets.reduce((sum, { little }) => sum + (little ? LITTLE_NEED : 1), 0)
   const whole = Math.floor(people)
@@ -327,7 +331,7 @@ export function world(state, { random }) {
     [places[i], places[j]] = [places[j], places[i]]
   }
   const level = state.levels[state.wave - 1]
-  const half = halfOf(state.baskets.length)
+  const half = halfOf(state.baskets.length, state.together)
   return {
     step: 0,
     level,
@@ -343,7 +347,7 @@ export function world(state, { random }) {
     baskets: state.baskets.map(({ id, little }, i) => ({
       id, little, half: Math.round(half * (!little ? 1 : state.together ? LITTLE : LITTLE_SOLO)),
       x: Math.round(MIDDLE - REACH + (places[i] + 0.5) * REACH * 2 / state.baskets.length), dx: 0,
-      earlier: state.totals[id] ?? 0, held: false, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
+      earlier: state.totals[id] ?? 0, held: false, movedAt: -HELP_STEPS, playing: false, gone: false, tipped: 0, safe: 0, from: null, steps: 0,
       caught: 0, golden: 0, saves: 0, reach: 0, rain: 0, quick: 0, close: 0, crabs: 0,
     })),
     things: [], // { kind, x, way, age }. way is 0 when falling, and otherwise the pixels a step of a bounce.
@@ -351,6 +355,7 @@ export function world(state, { random }) {
     giantAt: state.wave === state.levels.length ? WAIT_STEPS + PLAY_STEPS - 45 : null,
     nextCoconut: WAIT_STEPS + 1,
     nextGull: WAIT_STEPS + (level === 'easy' ? 10 : 5) * STEPS,
+    gold: random(), // At 1 the next one is golden.
     first: true,
     events: [], // [step, event, basket, x]
   }
@@ -359,16 +364,19 @@ export function world(state, { random }) {
 const playLeft = world => WAIT_STEPS + PLAY_STEPS - world.step
 const inRain = world => playLeft(world) <= RAIN_STEPS
 const here = world => world.baskets.filter(basket => !basket.gone)
+// A basket catches nothing and asks for nothing until its thumb first comes down in this wave.
+const playing = world => here(world).filter(basket => basket.playing)
+const isBusy = (world, { movedAt }) => world.step - movedAt < HELP_STEPS
 // Together it's this wave that counts, for yourself the whole game.
 const sofar = (world, { caught, earlier }) => (world.together ? caught : caught + earlier)
 const note = (world, event, who, x) => world.events.push([world.step, event, who, Math.round(x)])
 
 export function step(world, inputs, random) {
   world.step += 1
-  for (const basket of world.baskets) slide(basket, inputs[basket.id])
+  for (const basket of world.baskets) slide(basket, inputs[basket.id], world.step)
   const left = playLeft(world)
   if (left < PLAY_STEPS) {
-    if (left >= 0) world.asked += needOf(here(world), world.level) / PLAY_STEPS
+    if (left >= 0) world.asked += needOf(playing(world), world.level) / PLAY_STEPS
     if (left > 0) {
       dropCoconuts(world, random)
       sendGulls(world, random)
@@ -383,14 +391,16 @@ export function step(world, inputs, random) {
 }
 
 const loadOf = world => world.baskets.reduce((sum, { caught }) => sum + caught, world.load)
-// When someone leaves, this wave's rest and the next ones ask for less from then on.
+// When someone leaves, this wave's rest and the next ones ask for less from then on. Someone who doesn't touch their
+// phone counts in the next waves, but not in this one.
 function goalNow(world) {
   const people = here(world)
-  const rest = needOf(people, world.level) * Math.max(0, Math.min(PLAY_STEPS, playLeft(world))) / PLAY_STEPS
+  const expected = world.step < WAIT_STEPS + LATE ? people : playing(world)
+  const rest = needOf(expected, world.level) * Math.max(0, Math.min(PLAY_STEPS, playLeft(world))) / PLAY_STEPS
   return Math.max(1, world.needed + world.asked + rest + needOfAll(people, world.later))
 }
 
-function slide(basket, thumb) {
+function slide(basket, thumb, step) {
   // Nobody there any more: the basket stays where it is and catches nothing. What it caught stays in the canoe.
   basket.gone = !thumb || thumb.away
   basket.held = !basket.gone && thumb.held
@@ -398,12 +408,14 @@ function slide(basket, thumb) {
   basket.tipped = Math.max(0, basket.tipped - 1)
   let wish = 0
   if (basket.held) {
+    basket.playing = true
     const goal = MIDDLE + REACH * Math.max(-1, Math.min(1, thumb.x / FULL_SLIDE))
     const speed = SPEED * (basket.tipped > 0 ? TIPPED_SPEED : 1)
     wish = Math.max(-speed, Math.min(speed, (goal - basket.x) * 0.4))
   }
   basket.dx += (wish - basket.dx) * 0.6
   if (Math.abs(basket.dx) < 0.3) basket.dx = 0
+  if (basket.held && Math.abs(basket.dx) >= 2) basket.movedAt = step
   // Where this run began, for the longest one that ended in a catch.
   if (basket.from === null || Math.abs(basket.dx) < 2 || Math.sign(basket.dx) !== Math.sign(basket.x - basket.from || basket.dx)) basket.from = basket.x
   basket.x = Math.max(MIDDLE - REACH, Math.min(MIDDLE + REACH, basket.x + basket.dx))
@@ -418,24 +430,35 @@ function dropCoconuts(world, random) {
   }
   if (world.step < world.nextCoconut) return
   const rain = inRain(world)
-  const people = Math.max(1, here(world).length)
+  const people = Math.max(1, playing(world).length)
   world.nextCoconut = world.step + Math.max(4, Math.round(LEVELS[world.level].pace / people ** CROWD * (rain ? RAIN : 1) * (0.75 + random() * 0.5)))
   if (world.things.length >= MOST_THINGS) return
   // Not right beside the last ones, so there's something to run for.
   const places = []
-  for (let i = 0; i < 12 && places.length < 4; i++) {
+  for (let i = 0; i < 30 && places.length < 8; i++) {
     const x = Math.round(62 + random() * (WIDTH - 124))
     if (world.things.every(thing => thing.way !== 0 || thing.age >= 24 || Math.abs(thing.x - x) >= 74)) places.push(x)
   }
   if (places.length === 0) return
-  const kind = random() < (rain ? LEVELS[world.level].rain : GOLDEN) ? KINDS.golden : KINDS.coconut
-  const x = kind === KINDS.golden && !world.together ? helpfulPlace(world, places, random) : places[0]
+  // As many golden ones in every game, so the stars are not a matter of luck.
+  world.gold += (rain ? LEVELS[world.level].rain : GOLDEN) * (0.5 + random())
+  const kind = world.gold >= 1 ? KINDS.golden : KINDS.coconut
+  if (kind === KINDS.golden) world.gold -= 1
+  const x = world.together ? emptyPlace(world, places, random) : kind === KINDS.golden ? helpfulPlace(world, places, random) : places[0]
   world.things.push({ kind, x, way: 0, age: 0 })
+}
+
+// Of these places the one that's furthest from every basket. Eight baskets that stand still would catch most of it otherwise.
+function emptyPlace(world, places, random) {
+  const people = playing(world)
+  if (people.length === 0 || random() > gapsOf(people.length)) return places[0]
+  const free = at => Math.min(...people.map(({ x, half }) => Math.abs(x - at) - half))
+  return places.reduce((best, at) => (free(at) > free(best) ? at : best))
 }
 
 // For yourself, many golden ones come down close to whoever has the least so far.
 function helpfulPlace(world, places, random) {
-  const least = here(world).sort((a, b) => sofar(world, a) - sofar(world, b))[0]
+  const least = playing(world).filter(basket => isBusy(world, basket)).sort((a, b) => sofar(world, a) - sofar(world, b))[0]
   if (!least || random() > HELP) return places[0]
   return Math.round(Math.max(62, Math.min(WIDTH - 62, least.x + (random() - 0.5) * 120)))
 }
@@ -443,7 +466,7 @@ function helpfulPlace(world, places, random) {
 // A gull comes by with a grumpy crab and lets it go over somebody, or anywhere. Never over a little player.
 function sendGulls(world, random) {
   if (world.step < world.nextGull || world.gulls.length >= MOST_GULLS || playLeft(world) < RAIN_STEPS + 2 * STEPS) return
-  const people = here(world)
+  const people = playing(world)
   if (people.length === 0) return
   world.nextGull = world.step + Math.round(LEVELS[world.level].gulls / people.length ** CROWD_GULLS * (0.7 + random() * 0.6))
   const others = people.filter(({ little }) => !little)
@@ -508,12 +531,13 @@ function take(world, { kind, x, way }) {
   const far = i => Math.round(Math.abs(world.baskets[i].x - x))
   const under = world.baskets.map((_, i) => i)
     .filter(i => {
-      const { gone, tipped, safe, half } = world.baskets[i]
-      return !gone && tipped === 0 && !(crab && safe > 0) && far(i) <= half + (kind === KINDS.giant ? 30 : 0)
+      const { gone, playing, tipped, safe, half } = world.baskets[i]
+      return !gone && playing && tipped === 0 && !(crab && safe > 0) && far(i) <= half + (kind === KINDS.giant ? 30 : 0)
     })
-  const asNear = Math.min(...under.map(far)) + (crab ? 0 : world.asNear)
+  const least = Math.min(...under.map(far))
+  const asNear = i => far(i) === least || (!crab && far(i) <= least + world.asNear && isBusy(world, world.baskets[i]))
   const has = i => sofar(world, world.baskets[i])
-  const [who] = under.filter(i => far(i) <= asNear).sort((a, b) => has(a) - has(b) || far(a) - far(b) || turn(a) - turn(b))
+  const [who] = under.filter(asNear).sort((a, b) => has(a) - has(b) || far(a) - far(b) || turn(a) - turn(b))
   if (who === undefined) return false
   const basket = world.baskets[who]
   if (kind === KINDS.giant) {
@@ -545,7 +569,7 @@ function take(world, { kind, x, way }) {
 // [[what's on: 0 wait, 1 play, 2 the last ones; its seconds left; the step],
 //  [x, state, caught, for each basket], [kind, x, way, age, for each thing in the air], [x, way, has a crab, for each gull],
 //  [in the canoe, a full canoe, stars], [event, basket or -1, x, for each new one]]
-// A basket's state adds up 1 tipped, 2 gone, 4 thumb down and 8 a wide one. For yourself, nobody is told the counts
+// A basket's state adds up 1 tipped, 2 gone, 4 thumb down, 8 a wide one and 16 not touched yet. For yourself, nobody is told the counts
 // in the rain: they're -1, and nothing is in the canoe.
 export function frame(world, since) {
   const waiting = world.step < WAIT_STEPS
@@ -553,8 +577,8 @@ export function frame(world, since) {
   const secret = !world.together && !waiting && inRain(world)
   return [
     [waiting ? 0 : left > 0 ? 1 : 2, waiting ? Math.ceil((WAIT_STEPS - world.step) / STEPS) : Math.max(0, Math.ceil(left / STEPS)), world.step],
-    world.baskets.flatMap(({ x, tipped, gone, held, half, caught }) => [
-      Math.round(x), (tipped > 0 ? 1 : 0) + (gone ? 2 : 0) + (held ? 4 : 0) + (half > world.half ? 8 : 0), secret ? -1 : caught,
+    world.baskets.flatMap(({ x, tipped, gone, held, half, playing, caught }) => [
+      Math.round(x), (tipped > 0 ? 1 : 0) + (gone ? 2 : 0) + (held ? 4 : 0) + (half > world.half ? 8 : 0) + (playing ? 0 : 16), secret ? -1 : caught,
     ]),
     world.things.flatMap(({ kind, x, way, age }) => [kind, x, way, age]),
     world.gulls.flatMap(({ x, way, full }) => [x, way, full ? 1 : 0]),
