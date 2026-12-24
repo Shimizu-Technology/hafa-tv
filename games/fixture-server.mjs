@@ -32,6 +32,7 @@ export async function startFixtureServer({
   publicDir = PUBLIC_DIR,
   screenDir = SCREEN_DIR,
   moduleDirs,
+  photos,
   howToMs = 0,
 } = {}) {
   const content = loadContent()
@@ -55,7 +56,7 @@ export async function startFixtureServer({
 
   let lastRoom = null
   function makeRoomAndMeta() {
-    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used, howToMs })
+    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used, photos, howToMs })
     lastRoom = room
     const code = room.getState().code
     const address = `${guestUrl}/`

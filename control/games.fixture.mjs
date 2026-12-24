@@ -79,9 +79,9 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
         },
         chosen: fake.chosen,
         options: game(fake.chosen).options.filter(option => option.values.length > 1).map(option => ({ ...option, value: valueOf(fake.chosen, option) })),
-        games: list.map(({ id, title, group, min, max, missing }) => {
+        games: list.map(({ id, title, group, min, max, missing, short }) => {
           const why = missing ?? (present < min ? 'players' : null)
-          return { id, title, group, min, max, ok: !why, why }
+          return { id, title, group, min, max, ok: !why, why, ...(short ? { short } : {}) }
         })
       })
     },

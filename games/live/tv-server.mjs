@@ -46,11 +46,12 @@ export function call(origin, path, { method = 'POST', body, headers = {}, agent 
       headers: { Host: host, ...(method === 'POST' ? { Origin: origin } : {}), ...(bytes ? { 'Content-Type': 'application/json', 'Content-Length': bytes.length } : {}), ...headers },
     }, res => {
       if (/event-stream/.test(res.headers['content-type'])) return resolve(res)
-      let text = ''
-      res.setEncoding('utf8').on('data', chunk => { text += chunk }).on('end', () => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk)).on('end', () => {
+        const bytes = Buffer.concat(chunks)
         let data = null
-        try { data = JSON.parse(text) } catch { /* not JSON */ }
-        resolve({ status: res.statusCode, headers: res.headers, data })
+        try { data = JSON.parse(bytes) } catch { /* not JSON */ }
+        resolve({ status: res.statusCode, headers: res.headers, data, bytes })
       })
     })
     req.on('error', reject)
@@ -58,7 +59,7 @@ export function call(origin, path, { method = 'POST', body, headers = {}, agent 
   })
 }
 
-export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_DIR] } = {}) {
+export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_DIR], config = {}, options = {} } = {}) {
   const top = mkdtempSync(join(tmpdir(), 'hl-'))
   makeTls(join(top, 'tls'))
   mkdirSync(join(top, 's'), { mode: 0o750 })
@@ -75,8 +76,8 @@ export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_D
   chmodSync(socketPath, 0o660)
   const games = await startGames({
     screen: 'tv', name: HOST, interface: process.platform === 'darwin' ? 'lo0' : 'lo', tlsDirectory: join(top, 'tls'),
-    tlsUid: process.geteuid(), tlsGid: process.getegid(), socketPath, guestPort: 0, screenPort: 0,
-  }, { allowedPeer: peer => peer === '127.0.0.1', moduleDirs, socketReconnectMs: 25, watchIntervalMs: 0, report })
+    tlsUid: process.geteuid(), tlsGid: process.getegid(), socketPath, guestPort: 0, screenPort: 0, ...config,
+  }, { allowedPeer: peer => peer === '127.0.0.1', moduleDirs, socketReconnectMs: 25, watchIntervalMs: 0, report, ...options })
   await until(() => daemon, 'the daemon')
   const tell = message => daemon.write(`${JSON.stringify({ attempt: ATTEMPT, ...message })}\n`)
   tell({ type: 'open', tv: '127.0.0.1' })

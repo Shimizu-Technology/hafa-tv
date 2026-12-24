@@ -284,6 +284,10 @@ test('a game state must have exactly the agreed keys, and nothing secret can rid
     'a grey card with no reason': state => { Object.assign(state.games[0], { ok: false, why: null }) },
     'a reason on a ready card': state => { state.games[0].why = 'photos' },
     'an unknown reason': state => { Object.assign(state.games[0], { ok: false, why: 'mood' }) },
+    'how many photos for a game that has enough': state => { state.games[0].short = { more: 1, what: '1 more photo' } },
+    'no more photos': state => { Object.assign(state.games[0], { ok: false, why: 'photos', short: { more: 0, what: 'photos' } }) },
+    'half of what is missing': state => { Object.assign(state.games[0], { ok: false, why: 'photos', short: { more: 1 } }) },
+    'a name beside what is missing': state => { Object.assign(state.games[0], { ok: false, why: 'photos', short: { more: 1, what: '1 more photo', names: [] } }) },
     'the same game twice': state => { state.games[1].id = state.games[0].id },
     'a game with an odd id': state => { state.games[0].id = '__proto__' },
     'a chosen game nobody listed': state => { state.chosen = 'chess' },
@@ -300,6 +304,15 @@ test('a game state must have exactly the agreed keys, and nothing secret can rid
   // A version this page doesn't speak may hold anything at all.
   assert.throws(() => parseGameState({ v: 3, everything: 'new' }), { message: 'games-outdated' })
   for (const v of ['2', null, 2.5]) assert.throws(() => parseGameState({ ...good, v }), /invalid-game-state/)
+})
+
+test('a game that needs photos may say how many more', () => {
+  const state = playingState()
+  const short = { more: 2, what: 'photos of 2 more people' }
+  Object.assign(state.games[0], { ok: false, why: 'photos' })
+  assert.equal(Object.hasOwn(parseGameState(state).games[0], 'short'), false)
+  state.games[0].short = short
+  assert.deepEqual(parseGameState(state).games[0].short, short)
 })
 
 test('results come in the order of their places, also when points say otherwise, and a server without places still works', () => {
