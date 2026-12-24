@@ -2998,6 +2998,15 @@ test('kept photos still go at once when the page is hidden, frozen, asleep for l
   }
 })
 
+test('a choice that worked never says that the connection was lost', async () => {
+  const { b, says } = await reconnecting()
+  b.press('ArrowRight')
+  b.press('Enter')
+  await b.until(() => b.elements.status.textContent.includes('choice verified'))
+  assert.match(says(), /^Test ended/)
+  assert.doesNotMatch(says(), /Connection lost/)
+})
+
 test('only the TV service page waits, and an unconfirmed Jellyfin still asks for Home', async () => {
   const plain = await reconnecting({ comesBack: false })
   plain.hangs()

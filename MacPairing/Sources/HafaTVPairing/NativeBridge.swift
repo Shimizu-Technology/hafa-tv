@@ -728,7 +728,7 @@ package actor NativeBridgeHost {
                 if baseline?.attempt == op.attempt { baseline = nil }
                 if let turnGate, let handle = inFlightTileHandle {
                     inFlightTileHandle = nil
-                    _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                    _ = await turnGate.refuse(for: handle, reason: .cancelled, beforeHanding: true)
                 }
             }
 
@@ -921,7 +921,7 @@ package actor NativeBridgeHost {
                 return
             }
             guard let self else {
-                _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                _ = await turnGate.refuse(for: handle, reason: .cancelled, beforeHanding: true)
                 return
             }
             if let checkpoint = self.gatedCurrentCheckpoint { await checkpoint(.afterTake) }
@@ -988,18 +988,18 @@ package actor NativeBridgeHost {
         if case .failed(.forgetRequired) = read { noteRejection() }
 
         guard state == .running, active?.seq == seq else {
-            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled) }
+            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled, beforeHanding: true) }
             return
         }
         let cancelled = active?.task.isCancelled == true
         active = nil
         if cancelled {
-            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled) }
+            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled, beforeHanding: true) }
             if read?.endsSession == true { await beginShutdown(reason: .parentStop) }
             return
         }
         guard let turnGate, let handle, let read else {
-            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled) }
+            if let turnGate, let handle { _ = await turnGate.refuse(for: handle, reason: .cancelled, beforeHanding: true) }
             refusals.append(.busy)
             sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
             return
@@ -1021,7 +1021,7 @@ package actor NativeBridgeHost {
             }
             guard notExpired, fresh, let runtime = exactRuntime else {
                 let reason: TurnRefusalReason = (!notExpired || !fresh) ? .timedOut : .changed
-                _ = await turnGate.refuse(for: handle, reason: reason)
+                _ = await turnGate.refuse(for: handle, reason: reason, beforeHanding: true)
                 sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
                 return
             }
@@ -1030,7 +1030,7 @@ package actor NativeBridgeHost {
             guard state == .running, connected,
                   snap.activeTurn?.handle == handle,
                   snap.activeTurn?.step == .sending(saved: true) else {
-                _ = await turnGate.refuse(for: handle, reason: .timedOut)
+                _ = await turnGate.refuse(for: handle, reason: .timedOut, beforeHanding: true)
                 sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: false))
                 return
             }
@@ -1057,13 +1057,13 @@ package actor NativeBridgeHost {
             armExternalTileTimer(for: handle, delay: delay)
 
         case .failed(let reason):
-            _ = await turnGate.refuse(for: handle, reason: .failed)
+            _ = await turnGate.refuse(for: handle, reason: .failed, beforeHanding: true)
             let ended = CurrentAppRead.failed(reason).endsSession
             sendControl(.currentResult(seq: seq, generation: generation, status: .failed, ended: ended))
             if ended { await beginShutdown(reason: .sessionEnded) }
 
         case .pairingRejected:
-            _ = await turnGate.refuse(for: handle, reason: .failed)
+            _ = await turnGate.refuse(for: handle, reason: .failed, beforeHanding: true)
             sendControl(.currentResult(seq: seq, generation: generation, status: .pairingRejected, ended: true))
             await beginShutdown(reason: .sessionEnded)
         }
@@ -1313,7 +1313,7 @@ package actor NativeBridgeHost {
         let task = Task { [weak self] in
             if let turnGate {
                 if let handle = inFlightToRefuse {
-                    _ = await turnGate.refuse(for: handle, reason: .cancelled)
+                    _ = await turnGate.refuse(for: handle, reason: .cancelled, beforeHanding: true)
                 }
                 if let external = externalTileToMark {
                     _ = await turnGate.markExternalSend(for: external.handle, confirmationWindow: external.remaining)

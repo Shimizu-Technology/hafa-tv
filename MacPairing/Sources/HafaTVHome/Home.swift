@@ -56,7 +56,9 @@ struct Home {
             if command == .run { try redirectLog(settings.stateDir) }
             let config = try Configuration(settings, assets: root.appendingPathComponent("assets"))
             switch command {
-            case .validate: try config.validate(); print("Configuration valid.")
+            case .validate:
+                if let warning = try config.validate() { FileHandle.standardError.write(Data((warning + "\n").utf8)) }
+                print("Configuration valid.")
             case .pause(let minutes): try config.pause(minutes); print("Takeover paused for \(minutes) minutes.")
             case .resume: try config.state.remove("Pause.json"); print("Pause cleared.")
             case .status:

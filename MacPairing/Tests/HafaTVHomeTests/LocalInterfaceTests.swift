@@ -86,6 +86,16 @@ private final class Folder {
         #expect(throws: HomeError.self) { try config.localAddress() }
     }
 
+    /// The installer stops when `validate` fails, and a cable may be out just then.
+    @Test func aCheckWhileTheInterfaceIsDownOnlyWarns() throws {
+        let folder = try Folder(review: review(#""frontendInterface":"en7""#))
+        let down = try folder.configuration(["localInterface": "en7"])
+        #expect(try down.validate(node: "/usr/bin/true")?.contains("localInterface") == true)
+        #expect(throws: HomeError.self, "the rest is still checked") { try down.validate(node: "/usr/bin/false") }
+        let up = try folder.configuration(["localInterface": "en7"]) { _ in "10.0.0.10" }
+        #expect(try up.validate(node: "/usr/bin/true") == nil)
+    }
+
     @Test func reviewMustNameTheSameInterface() throws {
         let wrong = [#""frontendInterface":"en8""#, #""frontendAddress":"10.0.0.10""#,
                      #""frontendInterface":"en7","frontendInterface":"en7""#,

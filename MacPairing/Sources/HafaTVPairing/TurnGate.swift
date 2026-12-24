@@ -119,17 +119,21 @@ package struct TurnFile: Codable, Equatable, Sendable {
     /// still read as the launcher address, so the address alone never proves whose page it is.
     /// Files from before this field have none.
     package let launcherPage: Bool?
+    /// Whether the TV is on Vizio Home because we opened it for a lost page, and nobody used it since.
+    package let leftOnHome: Bool?
 
     package init(
         version: Int = Self.currentVersion,
         turn: TurnRecord?,
         lastPhoneAction: PhoneActionRecord?,
-        launcherPage: Bool? = nil
+        launcherPage: Bool? = nil,
+        leftOnHome: Bool? = nil
     ) {
         self.version = version
         self.turn = turn
         self.lastPhoneAction = lastPhoneAction
         self.launcherPage = launcherPage
+        self.leftOnHome = leftOnHome
     }
 
     /// Whose page a launcher address is after a restart. An open tile turn may have released Jellyfin;
@@ -202,6 +206,7 @@ package struct TurnRecovery: Equatable, Sendable {
     package let powerOnReopenBlocked: Bool
     package let lastTurnNumber: UInt64
     package let launcherPage: Bool
+    package let leftOnHome: Bool
 }
 
 /// Read-only view of an active turn.
@@ -225,6 +230,7 @@ package struct TurnGateSnapshot: Equatable, Sendable {
     package let powerOnReopenBlocked: Bool
     package let recoveryKind: TurnRecovery.Kind
     package let launcherPage: Bool
+    package let leftOnHome: Bool
 }
 
 private final class TaskTimerHandle: TurnTimerHandle, @unchecked Sendable {
@@ -278,6 +284,7 @@ package actor TurnGate {
     private var automaticResetCount: UInt64 = 0
     private var powerOnReopenBlocked: Bool
     private var launcherPage: Bool
+    private var leftOnHome: Bool
     private var automaticRefusalCooldownUntil: ContinuousClock.Instant?
     private var restartHoldUntil: ContinuousClock.Instant?
     private let recoveryKind: TurnRecovery.Kind
@@ -305,7 +312,7 @@ package actor TurnGate {
         TurnRecovery(
             kind: .unreadable, restartHoldUntil: now + TurnLimits.restartHold,
             lastTurn: nil, lastPhoneAction: nil,
-            spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0, launcherPage: false
+            spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0, launcherPage: false, leftOnHome: false
         )
     }
 
@@ -322,7 +329,7 @@ package actor TurnGate {
         guard let bytes else {
             return TurnRecovery(
                 kind: .missing, restartHoldUntil: nil, lastTurn: nil, lastPhoneAction: nil,
-                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0, launcherPage: false
+                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0, launcherPage: false, leftOnHome: false
             )
         }
         guard let file = TurnFile.decoded(from: bytes) else { return unreadableRecovery(now: now) }
@@ -330,7 +337,7 @@ package actor TurnGate {
             return TurnRecovery(
                 kind: .closed, restartHoldUntil: nil, lastTurn: file.turn, lastPhoneAction: file.lastPhoneAction,
                 spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: file.turn?.turnNumber ?? 0,
-                launcherPage: file.recoveredLauncherPage
+                launcherPage: file.recoveredLauncherPage, leftOnHome: file.leftOnHome ?? false
             )
         }
 
@@ -353,7 +360,8 @@ package actor TurnGate {
             kind: .open(turn), restartHoldUntil: now + TurnLimits.restartHold,
             lastTurn: closedTurn, lastPhoneAction: recoveredPhone,
             spentAutomaticTries: spentTries, powerOnReopenBlocked: turn.kind == .powerOnReopen,
-            lastTurnNumber: turn.turnNumber, launcherPage: file.recoveredLauncherPage
+            lastTurnNumber: turn.turnNumber, launcherPage: file.recoveredLauncherPage,
+            leftOnHome: file.leftOnHome ?? false
         )
     }
 
@@ -379,6 +387,7 @@ package actor TurnGate {
         self.powerOnReopenBlocked = recovery.powerOnReopenBlocked
         self.turnNumber = recovery.lastTurnNumber
         self.launcherPage = recovery.launcherPage
+        self.leftOnHome = recovery.leftOnHome
     }
 
     /// Attempts to take the single open turn. Refuses immediately without queueing.
@@ -646,8 +655,12 @@ package actor TurnGate {
 
     /// Refuses or cancels a turn before send. If a pass was already claimed, cancelling came too late:
     /// the turn becomes `sent` and this method returns `false`.
+    /// `beforeHanding` says that a tile's reading never reached the page, so the page can't have
+    /// opened Jellyfin with it. Without it, a tile that began sending counts as left.
     @discardableResult
-    package func refuse(for handle: TurnHandle, reason: TurnRefusalReason = .refused) -> Bool {
+    package func refuse(
+        for handle: TurnHandle, reason: TurnRefusalReason = .refused, beforeHanding: Bool = false
+    ) -> Bool {
         reconcileClaimIfNeeded()
         guard let current = active, current.handle == handle else { return false }
         switch current.step {
@@ -660,7 +673,7 @@ package actor TurnGate {
                     return false
                 }
             }
-            closeActive(outcome: .notSent, reason: reason)
+            closeActive(outcome: .notSent, reason: reason, beforeHanding: beforeHanding)
             return true
         }
     }
@@ -677,6 +690,15 @@ package actor TurnGate {
         automaticRefusalCooldownUntil = nil
         powerOnReopenBlocked = false
         automaticResetCount &+= 1
+    }
+
+    /// Keeps for the next start whose Vizio Home is on the TV. An open turn takes it along when it closes,
+    /// because a save of its own could replace the one that turn waits for.
+    package func noteLeftOnHome(_ value: Bool) {
+        guard value != leftOnHome, !shutDown else { return }
+        leftOnHome = value
+        guard active == nil, !storageBlocked else { return }
+        _ = enqueueCurrentFile(turnNumber: lastTurn?.turnNumber ?? 0, turnID: lastTurn?.id)
     }
 
     /// Jellyfin and a game open from our page and can keep its address.
@@ -717,7 +739,8 @@ package actor TurnGate {
             automaticResetCount: automaticResetCount,
             powerOnReopenBlocked: powerOnReopenBlocked,
             recoveryKind: recoveryKind,
-            launcherPage: launcherPage
+            launcherPage: launcherPage,
+            leftOnHome: leftOnHome
         )
     }
 
@@ -859,13 +882,19 @@ package actor TurnGate {
         closeActive(outcome: .unconfirmed, reason: nil)
     }
 
-    private func closeActive(outcome: TurnOutcome, reason: TurnRefusalReason?, persist: Bool = true) {
+    private func closeActive(
+        outcome: TurnOutcome, reason: TurnRefusalReason?, persist: Bool = true, beforeHanding: Bool = false
+    ) {
         guard let current = active else { return }
         cancelTurnTimer()
         active = nil
 
-        // `notSent` means a tile or game released nothing: the TV still shows the page from before.
-        if outcome == .notSent, current.step != .taken, Self.leavesLauncherPage(current.handle.kind) {
+        // `notSent` alone doesn't mean that a tile released nothing: once the page has its reading it
+        // may open Jellyfin by itself, and a late or failed mark still closes the turn as `notSent`.
+        // A wrong "left" leaves our page waiting for Home. A wrong "ours" would close a film.
+        if outcome == .notSent, current.step != .taken, Self.leavesLauncherPage(current.handle.kind),
+           beforeHanding || current.pass != nil || current.step == .sending(saved: false)
+               || current.handle.kind != .tile {
             launcherPage = current.launcherPageBefore
         }
 
@@ -970,7 +999,8 @@ package actor TurnGate {
         } else {
             persistedTurn = lastTurn
         }
-        return TurnFile(turn: persistedTurn, lastPhoneAction: lastPhoneAction, launcherPage: launcherPage)
+        return TurnFile(turn: persistedTurn, lastPhoneAction: lastPhoneAction, launcherPage: launcherPage,
+                        leftOnHome: leftOnHome)
     }
 
     private func enqueueCurrentFile(turnNumber number: UInt64, turnID: String?) -> UInt64 {

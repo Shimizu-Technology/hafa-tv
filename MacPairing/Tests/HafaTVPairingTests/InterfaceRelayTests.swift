@@ -126,10 +126,23 @@ struct InterfaceRelayTests {
         let connect = "CONNECT 127.0.0.1:\(server.port) HTTP/1.1\r\n\r\n"
         let relay = InterfaceRelay(interface: "lo0") { ($0, $1) }
         let port = try await relay.start()
+        let established = "HTTP/1.1 200 Connection Established\r\n\r\n"
         for _ in 0..<40 {
-            try #require(await call(port, connect, then: "ping").hasSuffix("\r\n\r\npongbye"))
+            try #require(await call(port, connect, then: "ping") == established + "pongbye")
             let long = await call(port, connect, then: "long")
-            try #require(long.hasSuffix("xbye") && long.utf8.count > Echo.long, "\(long.utf8.count)")
+            try #require(long == established + String(repeating: "x", count: Echo.long) + "bye", "\(long.utf8.count)")
+        }
+        await relay.stop()
+    }
+
+    /// Giving up on the TV's side must not cut off the answer that says so.
+    @Test func aRefusedCallAlwaysGetsItsAnswer() async throws {
+        // Loopback has no way to this address, so the dial fails or waits.
+        let relay = InterfaceRelay(interface: "lo0") { _, _ in ("192.0.2.1", 9) }
+        let port = try await relay.start()
+        for round in 0..<200 {
+            let answer = await call(port, "CONNECT 192.0.2.1:9 HTTP/1.1\r\n\r\n")
+            try #require(answer == "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "\(round): \(answer)")
         }
         await relay.stop()
     }
