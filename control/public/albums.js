@@ -80,7 +80,7 @@ export function albumsScreen({
     },
     start(action, photos, opener) {
       if (action === 'take-out') many.file(findAlbum(at.album), photos, true, opener)
-      else if (action === 'add-to-album') many.pickAlbum(photos, false, opener)
+      else if (action === 'add-to-album') many.pickAlbum(photos, false, opener, { stay: photos.length === 1 })
       else many.start(action, action === 'hide' ? photos.filter(({ state }) => state === 'shown') : photos, opener)
     }
   })

@@ -4350,6 +4350,26 @@ test('a swipe does what the button does, by the same rules', async () => {
   assert.equal(onStage(screen), photoPath(s3, 'full'))
 })
 
+test('a swipe that began on one photo never decides the next one', async () => {
+  const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
+  const f = reviewHarness({ photos: [albumPhoto(1, 'shown'), s1, s2, s3] })
+  await settled()
+  const { screen } = f
+  const stage = reviewSection(screen).querySelectorAll('div').find(div => div.className === 'review-stage')
+  const at = x => ({ pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: x, clientY: 300, target: {} })
+  lookAt(f)
+  reviewPreloadImgs(screen)[0].fire('load')
+  stage.fire('pointerdown', at(100))
+  stage.fire('pointermove', at(200))
+  await tapCheck(f, 'review-skip') // With the other hand, or the keyboard.
+  assert.equal(onStage(screen), photoPath(s2, 'full'))
+  f.wait(1500)
+  stage.fire('pointermove', at(300))
+  stage.fire('pointerup', at(300))
+  await settled()
+  assert.deepEqual(decisions(screen), [photoPath(s1, 'skip')])
+})
+
 test('Undo in To check brings the latest photo back to the stage, from both places, one after the other', async () => {
   const s1 = albumPhoto(21, 'waiting')
   const l1 = reviewItem(1)
