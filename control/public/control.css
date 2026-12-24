@@ -41,7 +41,10 @@ header { min-height: 76px; display: flex; flex-wrap: wrap; align-items: center; 
 nav, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 nav { max-width: 100%; }
 nav a { border-radius: 9px; padding: 10px; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; font-weight: 650; text-decoration: none; color: var(--muted); white-space: nowrap; }
-@media (max-width: 560px) { nav { gap: 4px; } }
+@media (max-width: 560px) {
+  nav { gap: 4px; }
+  nav a { padding-inline: min(10px, 2.8vw); } /* An owner’s four fit in one row on the smallest phone. */
+}
 nav a[aria-current] { color: var(--ink); background: var(--wash); }
 main { margin-top: clamp(24px, 5vw, 56px); }
 h1, h2, p { margin: 0; overflow-wrap: anywhere; }
@@ -72,7 +75,7 @@ button:disabled { cursor: wait; opacity: .67; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 :is(h1, h2, h3, h4, h5, h6)[tabindex="-1"]:focus { outline: none; }
 .inline-error { color: var(--danger); }
-.code { display: inline-block; max-width: 100%; padding: 14px min(20px, 5vw); font-size: min(2.15rem, 19vw); overflow-wrap: anywhere; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .16em; color: var(--accent); background: var(--wash); border-radius: 12px; width: fit-content; }
+.code { display: inline-block; max-width: 100%; padding: 14px min(20px, 5vw); font-size: min(2.15rem, 18vw); overflow-wrap: anywhere; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .16em; color: var(--accent); background: var(--wash); border-radius: 12px; width: fit-content; }
 .rows { padding: 0; margin: 0; list-style: none; }
 .rows li { border-top: 1px solid var(--line); padding: 14px 0; }
 .rows li:last-child { padding-bottom: 0; }
@@ -125,7 +128,7 @@ button:disabled { cursor: wait; opacity: .67; }
 }
 .invite-share-details { min-width: 0; }
 .heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+dialog { width: min(calc(100% - 32px), 460px); max-width: none; max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
 dialog::backdrop { background: #1020189c; }
 .trying {
   position: fixed; z-index: 2; inset-inline: 12px; top: calc(10px + env(safe-area-inset-top));
