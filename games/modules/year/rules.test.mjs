@@ -21,6 +21,7 @@ import {
   GUESS_MS,
   LITTLE_MAX_POINTS,
   SHOW_MS,
+  SLIDE_MS,
   checkPhotos,
   computeWheelRange,
   currentYearOf,
@@ -109,6 +110,7 @@ async function startYear(opts = {}) {
   }
   const view = id => room.view(id ? { role: 'player', tokenHash: token(id) } : { role: 'tv' }, now)
   const skip = () => run({ type: 'operator-skip', stage: room.getState().stageNumber })
+  const hostSkip = (id = 'p1', stage = room.getState().stageNumber) => run({ type: 'skip', tokenHash: token(id), stage })
   const lock = id => run({ type: 'disconnect', tokenHash: token(id) })
   const unlock = id => run({ type: 'connect', tokenHash: token(id) })
   const leave = id => run({ type: 'leave', tokenHash: token(id) })
@@ -119,7 +121,7 @@ async function startYear(opts = {}) {
   if (!started.ok) throw new Error(`Could not start: ${started.code}`)
 
   return {
-    room, act, view, wait, waitForDeadline, skip, join, leave, lock, unlock, setLittle,
+    room, act, view, wait, waitForDeadline, skip, hostSkip, join, leave, lock, unlock, setLittle,
     now: () => now,
     tv: () => view().panel,
     phone: id => view(id).panel,
@@ -132,18 +134,18 @@ async function startYear(opts = {}) {
 
 function assertNoSecretsBeforeReveal(t, lastReply = null) {
   const st = t.state()
-  if (!st || st.step !== 'guess') return
+  if (!st || (st.step !== 'guess' && st.step !== 'slide')) return
   const current = st.deck[st.round - 1]
   const tvJson = JSON.stringify(t.tv())
   assert.equal(tvJson.includes(String(current.year)), false, `TV view leaked true year ${current.year}: ${tvJson}`)
   assert.equal(tvJson.includes(current.name), false, `TV view leaked caption ${current.name}`)
-  assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"maxYear"/.test(tvJson), false, `TV view leaked secret field: ${tvJson}`)
+  assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"points"|"maxYear"/.test(tvJson), false, `TV view leaked secret field: ${tvJson}`)
   for (const id of t.players()) {
     const pv = t.phone(id)
     if (pv === null) continue
     const pJson = JSON.stringify(pv)
     assert.equal(/"photoId"|"photoStep"/.test(pJson), false, `Phone ${id} received photoId!`)
-    assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"maxYear"/.test(pJson), false, `Phone ${id} leaked secret field: ${pJson}`)
+    assert.equal(/"year"|"caption"|"guesses"|"closestIds"|"points"|"mine"|"maxYear"/.test(pJson), false, `Phone ${id} leaked secret field: ${pJson}`)
     assert.equal(pJson.includes(String(current.year)), false, `Phone ${id} leaked true year ${current.year}: ${pJson}`)
     assert.equal(pJson.includes(current.name), false, `Phone ${id} leaked caption ${current.name}`)
   }
@@ -242,6 +244,8 @@ test('leaver: a player who guesses exact then leaves does not steal closest from
   assert.equal(t.tv().step, 'guess')
   t.act('p3', 'guess', { year: far2 })     // 10 years off
 
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
   assert.equal(t.tv().step, 'show')
   assert.equal(t.tv().guesses.some(g => g.id === 'p1'), false)
   assert.equal(t.phone('p2').closestIds.includes('p1'), false)
@@ -361,6 +365,8 @@ test('little flag is re-read at the start of each round, not frozen from round 1
   const y1 = t.state().deck[0].year
   t.act('p1', 'guess', { year: y1 })
   t.act('p2', 'guess', { year: y1 })
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
   t.waitForDeadline() // show -> photo 2
   assert.equal(t.phone('p2').band, true)
 
@@ -370,6 +376,8 @@ test('little flag is re-read at the start of each round, not frozen from round 1
   const y2 = t.state().deck[1].year
   t.act('p1', 'guess', { year: y2 })
   t.act('p2', 'guess', { year: y2 })
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
   t.waitForDeadline() // show -> photo 3
   assert.equal(t.phone('p2').band, false)
 })
@@ -383,19 +391,23 @@ test('away players are excluded from next round when others are present, but a s
   t.wait(11_000) // > AWAY_MS (10 s): p2 is now away
   const y1 = t.state().deck[0].year
   t.act('p1', 'guess', { year: y1 }) // p1 finishes round 1 immediately (p2 away, not waited for)
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
   assert.equal(t.tv().step, 'show')
   t.waitForDeadline() // show -> photo 2: p2 is still away, p1 is present
   assert.equal(t.tv().step, 'guess')
   assert.equal(t.phone('p2'), null, 'Away player must not be put in round 2 while p1 is present')
   assert.notEqual(t.phone('p1'), null)
 
-  // Solo player locks phone during the 12 s reveal and comes back right after photo 2 starts
+  // Solo player locks phone during the reveal and comes back right after photo 2 starts
   const solo = await startYear({ players: 1, seed: 10, options: { photos: 'four' } })
   solo.act('p1', 'guess', { year: solo.state().deck[0].year })
+  assert.equal(solo.tv().step, 'slide')
+  solo.waitForDeadline() // slide -> show
   assert.equal(solo.tv().step, 'show')
   solo.lock('p1')
   solo.waitForDeadline() // 10 s AWAY_MS fires first -> p1 becomes away during reveal
-  solo.waitForDeadline() // 2 s later SHOW_MS (12 s) fires -> photo 2 starts while p1 is away
+  solo.waitForDeadline() // 0.5 s later SHOW_MS (10.5 s) fires -> photo 2 starts while p1 is away
   assert.equal(solo.tv().step, 'guess')
   solo.unlock('p1') // p1 unlocks right as photo 2 starts -> NOT shut out!
   assert.notEqual(solo.phone('p1'), null, 'Solo player returning after reveal must not see You are in next')
@@ -446,6 +458,8 @@ test('little player: server aligns unaligned guesses to 5-year band, caps points
   assert.equal(r2.reply.guessOffset, bandStart - minYear, 'Server must align Little guess to band start')
   t.act('p1', 'guess', { year: trueYear }) // normal player guesses exact -> 5 pts
 
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
   assert.equal(t.tv().step, 'show')
   assert.equal(JSON.stringify(t.tv()).includes('little'), false)
   assert.equal(JSON.stringify(t.tv()).includes('band'), false)
@@ -470,6 +484,8 @@ test('long photo captions are trimmed to at most 80 letters with ellipsis', asyn
   while (t.status() === 'playing') {
     if (t.tv().step === 'guess') {
       t.act('p1', 'guess', { year: t.state().deck[t.state().round - 1].year })
+    } else if (t.tv().step === 'slide') {
+      t.waitForDeadline()
     } else {
       const cap = t.tv().caption
       assert.ok([...cap].length <= 80, `Caption length ${[...cap].length} exceeded 80`)
@@ -568,6 +584,8 @@ test('solo play scores purely by distance with closest only within 3 years; mult
   const y = solo.state().deck[0].year
   const farYear = y - 10 >= solo.state().minYear ? y - 10 : Math.min(solo.state().maxYear, y + 10)
   solo.act('p1', 'guess', { year: farYear })
+  assert.equal(solo.tv().step, 'slide')
+  solo.waitForDeadline() // slide -> show
   assert.equal(solo.tv().step, 'show')
   assert.equal(solo.tv().solo, true)
   assert.equal(solo.phone('p1').solo, true)
@@ -629,6 +647,8 @@ test('evening memory (used) avoids repeating photos in the next game and finishe
   // Early end (e.g. everyone away for 30 s) calls finished(state, { seats, early: true }) and gets a moment
   const t = await startYear({ players: 1, seed: 30, options: { photos: 'four' } })
   t.act('p1', 'guess', { year: t.state().deck[0].year })
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
   assert.equal(t.tv().step, 'show')
   t.waitForDeadline() // show -> photo 2
   t.lock('p1')
@@ -668,6 +688,11 @@ test('full game: starts straight on Photo 1 (no duplicate intro) -> guess -> sho
       const r3 = t.act('p3', 'guess', { year: trueYear - 5 })
       assert.equal(r3.ok, true)
 
+      assert.equal(t.tv().step, 'slide')
+      assert.equal(t.tv().durationMs, SLIDE_MS)
+      assertNoSecretsBeforeReveal(t)
+      t.waitForDeadline()
+
       assert.equal(t.tv().step, 'show')
       assert.equal(t.tv().durationMs, SHOW_MS)
       assert.equal(t.tv().year, trueYear)
@@ -704,6 +729,9 @@ test('true year is in no byte before reveal even when oldest is multiple of 5, p
       assert.equal(p1View.minYear + p1View.span, 2026)
 
       t.act('p2', 'guess', { year: current.year - 1 })
+      assert.equal(t.tv().step, 'slide')
+      assertNoSecretsBeforeReveal(t)
+      t.waitForDeadline()
       assert.equal(t.tv().step, 'show')
       t.waitForDeadline()
     }
@@ -764,6 +792,8 @@ test('photo filtering and current-photo removal during guess and show', async ()
   const firstPhoto = t2.state().deck[0]
   t2.act('p1', 'guess', { year: firstPhoto.year })
   t2.act('p2', 'guess', { year: firstPhoto.year })
+  assert.equal(t2.tv().step, 'slide')
+  t2.waitForDeadline()
   assert.equal(t2.tv().step, 'show')
   const resShow = onPhotosChanged(t2.state(), { seats, photos: pool.filter(p => p.id !== firstPhoto.id), now: t2.now(), random: mulberry32(11) })
   assert.equal(resShow.window, true)
@@ -787,8 +817,11 @@ test('latecomers, action validation, stale stage, idempotent replay, and 8-playe
   assert.deepEqual(t.act('p1', 'guess', { year: y1 }, stage1), first)
   assert.equal(t.act('p1', 'guess', { year: y1 - 1 }, stage1).code, 'already')
   t.act('p2', 'guess', { year: y1 - 2 })
-  assert.equal(t.tv().step, 'show')
+  assert.equal(t.tv().step, 'slide')
   assert.equal(t.act('p1', 'guess', { year: y1 - 2 }, stage1).code, 'stale-stage')
+  assert.equal(t.act('p1', 'guess', { year: y1 - 2 }).code, 'not-now')
+  t.waitForDeadline()
+  assert.equal(t.tv().step, 'show')
   assert.equal(t.act('p1', 'guess', { year: y1 - 2 }).code, 'not-now')
 
   t.waitForDeadline()
@@ -802,10 +835,93 @@ test('latecomers, action validation, stale stage, idempotent replay, and 8-playe
   }))
   const full = await startYear({ players: 8, seed: 6, options: { photos: 'six' }, names, photos: longPhotos })
   for (const id of full.players()) full.act(id, 'guess', { year: 2010 })
+  assert.equal(full.tv().step, 'slide')
+  assert.ok(Buffer.byteLength(JSON.stringify(full.tv()), 'utf8') <= MAX_VIEW_BYTES)
+  full.waitForDeadline()
+  assert.equal(full.tv().step, 'show')
   assert.ok(Buffer.byteLength(JSON.stringify(full.tv()), 'utf8') <= MAX_VIEW_BYTES)
   for (const id of full.players()) {
     assert.ok(Buffer.byteLength(JSON.stringify(full.phone(id)), 'utf8') <= MAX_VIEW_BYTES)
   }
+})
+
+// ---- Slide-before-reveal secrecy: NO answer, round points, or changed totals until the pin stops
+
+test('before the pin stops (slide): no TV or player view contains answer, round points, or changed totals — including after reload and after Skip during slide', async () => {
+  const t = await startYear({ players: 3, seed: 14, options: { photos: 'four' } })
+
+  // Finish Round 1 so players enter Round 2 with non-zero prior totals (p1=5, p2=3, p3=0)
+  const y1 = t.state().deck[0].year
+  t.act('p1', 'guess', { year: y1 })
+  t.act('p2', 'guess', { year: Math.max(t.state().minYear, y1 - 2) })
+  t.act('p3', 'guess', { year: Math.max(t.state().minYear, y1 - 8) })
+  assert.equal(t.tv().step, 'slide')
+  t.waitForDeadline() // slide -> show
+  assert.equal(t.tv().step, 'show')
+  const scoresBeforeR2 = t.scores()
+  assert.equal(scoresBeforeR2.p1, 5)
+  assert.equal(scoresBeforeR2.p2, 3)
+  t.waitForDeadline() // show -> Round 2 guess
+
+  // Round 2: everyone guesses (p1 exact -> would score +5, p2 1 off -> would score +4)
+  assert.equal(t.tv().step, 'guess')
+  const guessStage = t.view().stageNumber
+  const cur = t.state().deck[1]
+  t.act('p1', 'guess', { year: cur.year })
+  t.act('p2', 'guess', { year: cur.year > t.state().minYear ? cur.year - 1 : cur.year + 1 })
+  t.act('p3', 'guess', { year: t.state().minYear })
+
+  // Pin is now sliding! Helper checks EVERY full room view (TV + all 3 players) for zero leaks & unchanged totals.
+  const assertCleanSlide = label => {
+    assert.equal(t.tv().step, 'slide', `${label}: TV must be on slide`)
+    assertNoSecretsBeforeReveal(t)
+    assert.deepEqual(t.scores(), scoresBeforeR2, `${label}: totals changed before pin stopped!`)
+    const tvFull = t.view()
+    assert.equal(JSON.stringify(tvFull.panel).includes(String(cur.year)), false, `${label}: TV panel leaked true year`)
+    assert.equal(JSON.stringify(tvFull.panel).includes(cur.name), false, `${label}: TV panel leaked caption`)
+    for (const p of tvFull.players) {
+      assert.equal(p.score, scoresBeforeR2[p.id], `${label}: TV player ${p.id} total changed during slide`)
+    }
+    for (const id of t.players()) {
+      const pFull = t.view(id)
+      assert.equal(pFull.panel.step, 'slide', `${label}: phone ${id} must be on slide`)
+      assert.equal(pFull.canSkip, false, `${label}: Skip must not be offered during slide`)
+      assert.equal(pFull.you.score, scoresBeforeR2[id], `${label}: phone ${id} own total changed during slide`)
+      for (const p of pFull.players) {
+        assert.equal(p.score, scoresBeforeR2[p.id], `${label}: phone ${id} saw ${p.id} total change during slide`)
+      }
+      const pJson = JSON.stringify(pFull.panel)
+      assert.equal(pJson.includes(String(cur.year)), false, `${label}: phone ${id} panel leaked true year`)
+      assert.equal(pJson.includes(cur.name), false, `${label}: phone ${id} panel leaked caption`)
+      assert.equal(/"year"|"caption"|"points"|"closestIds"|"mine"|"diff"/.test(pJson), false, `${label}: phone ${id} leaked reveal field`)
+    }
+  }
+
+  // 1) Immediately as slide starts
+  assertCleanSlide('slide-start')
+
+  // 2) Mid-slide after a simulated reload (700 ms in, fresh room.view calls for TV and every player)
+  t.wait(700)
+  assertCleanSlide('after-reload-mid-slide')
+
+  // 3) After Skip during the slide (operator-skip, host skip, AND stale-stage skip from guess)
+  assert.equal(t.skip().ok, false)
+  assert.equal(t.hostSkip('p1').ok, false)
+  assert.equal(t.hostSkip('p1', guessStage).ok, false)
+  assertCleanSlide('after-skip-during-slide')
+
+  // 4) Pin stops (SLIDE_MS ends): year, caption, round points, and updated totals ALL arrive together!
+  t.waitForDeadline()
+  assert.equal(t.tv().step, 'show')
+  assert.equal(t.tv().year, cur.year)
+  assert.equal(t.tv().caption, cur.name)
+  assert.equal(t.tv().points.p1, 5)
+  assert.equal(t.tv().points.p2, 4)
+  assert.equal(t.scores().p1, scoresBeforeR2.p1 + 5)
+  assert.equal(t.scores().p2, scoresBeforeR2.p2 + 4)
+  assert.equal(t.view('p1').you.score, scoresBeforeR2.p1 + 5)
+  assert.equal(t.phone('p1').year, cur.year)
+  assert.equal(t.phone('p1').mine.points, 5)
 })
 
 // ---- Panel logic tests (DOM-free mock): phone auto-lock + TV timeline scaling & grouping
@@ -894,19 +1010,27 @@ test('phone panel: touching the wheel shows auto-use message, sends dialled year
   assert.equal(root.findAll('year-wait-chip')[0].classList.contains('is-done'), true)
   assert.equal(root.findAll('year-wait-chip')[1].classList.contains('is-done'), false)
 
-  // Reveal holds the big year back (~1.45 s) until the pin arrives on TV
+  // During `slide`, phone renders "Watch the TV!" / "••••" with NO answer or points in the view
   phonePanel.update({
-    stageNumber: 3, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
+    stageNumber: 3, step: 'slide', durationMs: SLIDE_MS, timeLeftMs: SLIDE_MS,
+    minYear: 1990, span: 36, band: false, players,
+  })
+  assert.equal(root.findAll('year-reveal-year')[0].textContent, '••••')
+  assert.equal(root.findAll('year-reveal-kicker')[0].textContent, 'Watch the TV!')
+
+  // Once `show` arrives, phone renders the true year and points immediately
+  phonePanel.update({
+    stageNumber: 4, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
     year: 2015, caption: 'Beach Sunset', skipped: false, solo: false,
     mine: { year: 2015, bandEnd: 2015, diff: 0, points: 5, closest: true },
     closestIds: ['p1'], players,
   })
-  assert.equal(root.findAll('year-reveal-year')[0].textContent, '••••')
-  assert.equal(root.findAll('year-reveal-kicker')[0].textContent, 'Watch the TV!')
+  assert.equal(root.findAll('year-reveal-year')[0].textContent, '2015')
+  assert.equal(root.findAll('year-reveal-kicker')[0].textContent, 'The year was')
   phonePanel.unmount()
 })
 
-test('TV panel: colorSlot drives pin color, photo retries on error, Fresh photo badge shows, and reveal holds year back', async () => {
+test('TV panel: colorSlot drives pin color, photo retries on error, Fresh photo badge shows, and slide hides answer until show', async () => {
   const screenSrc = readFileSync(new URL('./screen.js', import.meta.url), 'utf8')
   let panel = null
   const sandbox = {
@@ -934,13 +1058,14 @@ test('TV panel: colorSlot drives pin color, photo retries on error, Fresh photo 
   panel.mount(root, ctx)
 
   // 1) Guess stage: Fresh photo badge + failed photo retries after ~550 ms
+  const players = [
+    { id: 'p2', name: 'P2', avatar: 'avatar-02', colorSlot: 5 },
+    { id: 'p3', name: 'P3', avatar: 'avatar-03', colorSlot: 7 },
+  ]
   panel.update({
     stageNumber: 2, step: 'guess', durationMs: GUESS_MS, timeLeftMs: GUESS_MS,
     photoId: 'ph-a7k2', photoStep: 4, freshPhoto: true, done: [], totalPlayers: 2,
-    players: [
-      { id: 'p2', name: 'P2', avatar: 'avatar-02', colorSlot: 5 },
-      { id: 'p3', name: 'P3', avatar: 'avatar-03', colorSlot: 7 },
-    ],
+    players,
   })
   assert.equal(root.findAll('year-fresh-pill')[0].textContent, 'Fresh photo')
   assert.equal(photoRequests, 1)
@@ -950,13 +1075,26 @@ test('TV panel: colorSlot drives pin color, photo retries on error, Fresh photo 
   await new Promise(resolve => setTimeout(resolve, 650))
   assert.equal(photoRequests, 2, 'Failed photo must be retried after ~0.5 s while still showing')
 
-  // 2) Show stage: pin color comes from player.colorSlot (NOT list index) + big year held back initially
-  const players = [
-    { id: 'p2', name: 'P2', avatar: 'avatar-02', colorSlot: 5 },
-    { id: 'p3', name: 'P3', avatar: 'avatar-03', colorSlot: 7 },
-  ]
+  // 2) Slide stage: renders players' picks with colorSlot borders, sliding "????" pin, "••••", and zero points
   panel.update({
-    stageNumber: 3, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
+    stageNumber: 3, step: 'slide', durationMs: SLIDE_MS, timeLeftMs: SLIDE_MS,
+    photoId: 'ph-a7k2', photoStep: 4, minYear: 1995, span: 31, players,
+    picks: [
+      { id: 'p2', offset: 24 }, // 2019
+      { id: 'p3', offset: 15 }, // 2010
+    ],
+  })
+  assert.equal(root.findAll('year-show-year')[0].textContent, '••••')
+  assert.equal(root.findAll('year-true-year')[0].textContent, '????')
+  assert.equal(root.findAll('year-pin-pts').length, 0)
+  // colorSlot 5 -> #F0489A (index 5 of SLOT_COLORS), colorSlot 7 -> #AD6306 (index 7), NOT index 0/1!
+  const pinCards = root.findAll('year-pin-card')
+  assert.equal(pinCards[0].style.borderColor, '#AD6306')
+  assert.equal(pinCards[1].style.borderColor, '#F0489A')
+
+  // 3) Show stage: pin lands on true year with points immediately
+  panel.update({
+    stageNumber: 4, step: 'show', durationMs: SHOW_MS, timeLeftMs: SHOW_MS,
     photoId: 'ph-a7k2', photoStep: 4, minYear: 1995, span: 31, year: 2020, caption: 'Harbor Pier',
     skipped: false, solo: false, players,
     guesses: [
@@ -965,13 +1103,9 @@ test('TV panel: colorSlot drives pin color, photo retries on error, Fresh photo 
     ],
     points: { p2: 4 },
   })
-  // Held back immediately at reveal start (non-reduced motion)
-  assert.equal(root.findAll('year-show-year')[0].textContent, '••••')
-  assert.equal(root.findAll('year-true-year')[0].textContent, '????')
-  // colorSlot 5 -> #F0489A (index 5 of SLOT_COLORS), colorSlot 7 -> #AD6306 (index 7), NOT index 0/1!
-  const pinCards = root.findAll('year-pin-card')
-  assert.equal(pinCards[0].style.borderColor, '#AD6306')
-  assert.equal(pinCards[1].style.borderColor, '#F0489A')
+  assert.equal(root.findAll('year-show-year')[0].textContent, '2020')
+  assert.equal(root.findAll('year-true-year')[0].textContent, '2020')
+  assert.equal(root.findAll('year-pin-pts')[0].textContent, '+4')
   panel.unmount()
 })
 
@@ -1066,8 +1200,18 @@ test('40 seeded games for each player count (1 to 8) always end, score accuratel
         assert.ok(++steps < 5_000, `Stuck at players=${players} seed=${seed}`)
         assertNoSecretsBeforeReveal(t)
         const st = t.state()
-        if (st.step === 'show') {
+        if (st.step === 'slide' || st.step === 'show') {
+          const beforeScores = t.scores()
+          const prevStage = t.view().stageNumber
           t.waitForDeadline()
+          if (t.status() === 'playing' && t.view().stageNumber !== prevStage && t.state()?.step === 'show') {
+            const expected = bot.points(t.state())
+            const afterScores = t.scores()
+            for (const id of t.players()) {
+              const delta = (afterScores[id] ?? 0) - (beforeScores[id] ?? 0)
+              assert.equal(delta, expected[id] ?? 0, `Score mismatch for ${id} at players=${players} seed=${seed}`)
+            }
+          }
           continue
         }
         const beforeScores = t.scores()

@@ -411,6 +411,18 @@
   color: #1a2332;
 }
 
+@keyframes year-pin-scan {
+  0% { transform: translateX(-28vw); }
+  55% { transform: translateX(26vw); }
+  100% { transform: translateX(-14vw); }
+}
+
+@keyframes year-pin-land {
+  0% { transform: scale(0.9); }
+  60% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
 .game-year .year-true-pin {
   position: absolute;
   top: 0;
@@ -420,7 +432,15 @@
   text-align: center;
   z-index: 3;
   pointer-events: none;
-  transition: transform 1250ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.game-year .year-true-pin.is-sliding {
+  animation: year-pin-scan 1500ms cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+
+.game-year .year-true-pin.is-landed .year-true-flag,
+.game-year .year-show-year.is-landed {
+  animation: year-pin-land 280ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 .game-year .year-true-flag {
@@ -480,9 +500,10 @@
 @media (prefers-reduced-motion: reduce) {
   .game-year .year-pin,
   .game-year .year-true-pin,
-  .game-year .year-show-caption,
-  .game-year .year-show-winner,
-  .game-year .year-pin-pts {
+  .game-year .year-true-pin.is-sliding,
+  .game-year .year-true-pin.is-landed .year-true-flag,
+  .game-year .year-show-year.is-landed {
     transition: none;
+    animation: none;
   }
 }

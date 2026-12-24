@@ -2,7 +2,7 @@
 // Closest wins!
 //
 // The room shows its own how-to before the game, so Guess the Year starts straight on Photo 1:
-// [guess (25 s) -> show (12 s)] x N -> over.
+// [guess (25 s) -> slide (1.5 s, suspense with no answer or points) -> show (10.5 s)] x N -> over.
 //
 // Calendar year contract:
 // - `server.mjs` runs on a monotonic uptime clock, so the server passes the real calendar year as
@@ -23,7 +23,8 @@ import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
 
 export const PHOTO_COUNTS = Object.freeze({ four: 4, six: 6, ten: 10 })
 export const GUESS_MS = 25_000
-export const SHOW_MS = 12_000
+export const SLIDE_MS = 1_500
+export const SHOW_MS = 10_500
 export const BAND_SIZE = 5
 export const LITTLE_MAX_POINTS = 3
 export const SOLO_CLOSE_DIFF = 3
@@ -316,6 +317,21 @@ function startRound(state, seats, now, replaced = false) {
   }
 }
 
+function startSlide(state, now) {
+  return {
+    state: {
+      ...state,
+      step: 'slide',
+      roundPoints: {},
+      closestIds: [],
+      skipped: false,
+      replaced: false,
+      dueAt: now + SLIDE_MS,
+    },
+    window: true,
+  }
+}
+
 function showRound(state, now) {
   const current = state.deck[state.round - 1]
   const solo = state.players.length === 1
@@ -355,7 +371,8 @@ export function advance(state, { seats, now, random, photos: livePhotos, year })
   const base = Array.isArray(livePhotos) ? reconcilePhotos(state, livePhotos, seats, year, now, random) : { state }
   if (base.window || base.state.step === 'over') return base
   const cur = base.state
-  if (cur.step === 'guess') return showRound(cur, now)
+  if (cur.step === 'guess') return startSlide(cur, now)
+  if (cur.step === 'slide') return showRound(cur, now)
   if (cur.step === 'show') {
     if (cur.round >= cur.deck.length) return { state: { ...cur, step: 'over', dueAt: null } }
     return startRound(cur, seats, now, false)
@@ -380,7 +397,7 @@ export function act(state, { seats, player, action, now }) {
   const next = { ...state, guesses: { ...state.guesses, [player.id]: picked } }
   const reply = { locked: true, guessOffset }
   if (allDone(seats, next.players, id => Object.hasOwn(next.guesses, id))) {
-    return { ...showRound(next, now), reply }
+    return { ...startSlide(next, now), reply }
   }
   return { state: next, reply }
 }
@@ -396,13 +413,13 @@ export function seat(state, { seats, player, change, now }) {
     return { state: next }
   }
   if (change === 'left' || change === 'removed') {
-    if (next.step === 'guess') {
+    if (next.step === 'guess' || next.step === 'slide') {
       const players = next.players.filter(id => id !== player.id)
       const guesses = { ...next.guesses }
       delete guesses[player.id]
       next = { ...next, players, guesses }
-      if (allDone(seats, next.players, id => Object.hasOwn(next.guesses, id))) {
-        return showRound(next, now)
+      if (next.step === 'guess' && allDone(seats, next.players, id => Object.hasOwn(next.guesses, id))) {
+        return startSlide(next, now)
       }
       return { state: next }
     }
@@ -410,7 +427,7 @@ export function seat(state, { seats, player, change, now }) {
   }
   if (change === 'away' && next.step === 'guess') {
     if (allDone(seats, next.players, id => Object.hasOwn(next.guesses, id))) {
-      return showRound(next, now)
+      return startSlide(next, now)
     }
   }
   return { state: next }
@@ -507,7 +524,7 @@ function pillOf(state) {
   return `Photo ${Math.min(Math.max(1, state.round), Math.max(1, state.deck.length))} of ${state.deck.length}`
 }
 
-// What the TV sees. Photo IDs go ONLY here, never to phones. True year and caption stay hidden until `show`.
+// What the TV sees. Photo IDs go ONLY here, never to phones. True year, caption, and round points stay hidden until `show`.
 export function tv(state) {
   const span = state.maxYear - state.minYear
   const current = state.deck[state.round - 1]
@@ -523,6 +540,24 @@ export function tv(state) {
       done: Object.keys(state.guesses),
       totalPlayers: state.players.length,
       ...(state.replaced ? { freshPhoto: true } : {}),
+    }
+  }
+  if (state.step === 'slide') {
+    // Picks are encoded as offsets from `minYear` (using each player's own midpoint, never the true year)
+    // so neither the answer nor any player's exact guess ever puts the true year on the wire before `show`.
+    const picks = Object.entries(state.guesses).map(([id, g]) => ({
+      id,
+      offset: Math.floor((g.year + g.bandEnd) / 2) - state.minYear,
+    }))
+    return {
+      pill: pillOf(state),
+      step: 'slide',
+      durationMs: SLIDE_MS,
+      photoId: current.id,
+      photoStep: 4,
+      minYear: state.minYear,
+      span,
+      picks,
     }
   }
   if (state.step === 'show') {
@@ -577,6 +612,16 @@ export function phone(state, { player }) {
       lockedCount: Object.keys(state.guesses).length,
       totalCount: state.players.length,
       ...(state.replaced ? { freshPhoto: true } : {}),
+    }
+  }
+  if (state.step === 'slide') {
+    return {
+      pill: pillOf(state),
+      step: 'slide',
+      durationMs: SLIDE_MS,
+      minYear: state.minYear,
+      span,
+      band,
     }
   }
   if (state.step === 'show') {

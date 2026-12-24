@@ -5,7 +5,6 @@
 const BAND_SIZE = 5
 const AUTO_LOCK_BEFORE_END_MS = 1_000
 const URGENT_WINDOW_MS = 5_000
-const REVEAL_HOLD_MS = 1_450
 
 const SLOT_COLORS = [
   '#C72646', '#1294F0', '#B58E00', '#7149F5',
@@ -22,7 +21,6 @@ let scrollSyncRaf = null
 let scrollEndTimer = null
 let autoLockTimer = null
 let urgentTimer = null
-let revealTimer = null
 
 function clearHold() {
   if (holdTimer !== null) {
@@ -52,10 +50,6 @@ function clearTimers() {
   if (urgentTimer !== null) {
     clearTimeout(urgentTimer)
     urgentTimer = null
-  }
-  if (revealTimer !== null) {
-    clearTimeout(revealTimer)
-    revealTimer = null
   }
 }
 
@@ -89,14 +83,6 @@ function snapChoice(value, choices) {
     }
   }
   return best
-}
-
-function shouldHoldReveal(view) {
-  if (view.skipped || prefersReducedMotion()) return false
-  if (typeof view.timeLeftMs === 'number' && typeof view.durationMs === 'number') {
-    if (view.timeLeftMs < view.durationMs - 1_600) return false
-  }
-  return true
 }
 
 function renderWaitStrip(container, view) {
@@ -451,79 +437,71 @@ function drawGuess(view) {
   applyLockedUi(locked)
 }
 
-function drawShow(view) {
-  const holdBack = shouldHoldReveal(view)
+function drawSlide() {
   const card = ctx.el('section', 'year-card year-reveal')
-  const kicker = ctx.el('p', 'year-reveal-kicker',
-    view.skipped ? 'Round skipped' : (holdBack ? 'Watch the TV!' : 'The year was'))
-  const yearEl = ctx.el('h1', holdBack ? 'year-reveal-year is-pending' : 'year-reveal-year',
-    holdBack ? '••••' : String(view.year))
-  const captionEl = ctx.el('p', holdBack ? 'year-reveal-caption is-hidden' : 'year-reveal-caption', view.caption || '')
+  card.append(
+    ctx.el('p', 'year-reveal-kicker', 'Watch the TV!'),
+    ctx.el('h1', 'year-reveal-year is-pending', '••••'),
+  )
+  const box = ctx.el('div', 'year-outcome')
+  box.append(
+    ctx.el('p', 'year-outcome-main', 'Here it comes…'),
+    ctx.el('p', 'year-outcome-sub', 'See who came closest on the TV'),
+  )
+  const status = ctx.el('p', 'year-status', 'Sliding to the year…')
+  status.setAttribute('role', 'status')
+  card.append(box, status)
+  parts = { step: 'slide', status }
+  root.append(card)
+}
+
+function drawShow(view) {
+  const card = ctx.el('section', 'year-card year-reveal')
+  card.append(
+    ctx.el('p', 'year-reveal-kicker', view.skipped ? 'Round skipped' : 'The year was'),
+    ctx.el('h1', 'year-reveal-year', String(view.year)),
+  )
+  if (view.caption) card.append(ctx.el('p', 'year-reveal-caption', view.caption))
 
   const box = ctx.el('div', 'year-outcome')
-  const status = ctx.el('p', 'year-status', holdBack ? 'Sliding to the year…' : 'Watch the timeline on the TV!')
-  status.setAttribute('role', 'status')
-
-  function fillOutcome() {
-    box.replaceChildren()
-    box.className = 'year-outcome'
-    if (view.skipped) {
-      box.append(ctx.el('p', 'year-outcome-main', 'No points this round'))
-    } else if (!view.mine) {
-      box.append(ctx.el('p', 'year-outcome-main', 'No guess locked in'))
-      box.append(ctx.el('p', 'year-outcome-sub', 'Get ready for the next photo!'))
-    } else {
-      const pickedText = view.mine.bandEnd && view.mine.bandEnd !== view.mine.year
-        ? `${view.mine.year}–${view.mine.bandEnd}`
-        : String(view.mine.year)
-      const diffText = view.mine.diff === 0
-        ? 'Exact match!'
-        : `${view.mine.diff} year${view.mine.diff === 1 ? '' : 's'} off`
-      if (view.mine.closest) {
-        box.classList.add('is-closest')
-        const badgeText = view.mine.diff === 0
-          ? 'Spot on!'
-          : (view.solo ? 'Close!' : 'Closest!')
-        box.append(ctx.el('span', 'year-closest-tag', badgeText))
-      }
-      const ptsText = view.mine.points > 0
-        ? `+${view.mine.points} pt${view.mine.points === 1 ? '' : 's'}`
-        : (view.solo ? 'Tricky one!' : '0 pts')
-      box.append(ctx.el('p', 'year-outcome-main', ptsText))
-      box.append(ctx.el('p', 'year-outcome-sub', `You picked ${pickedText} · ${diffText}`))
-    }
-  }
-
-  if (holdBack) {
-    box.append(ctx.el('p', 'year-outcome-main', 'Here it comes…'))
-    box.append(ctx.el('p', 'year-outcome-sub', 'See who came closest on the TV'))
+  if (view.skipped) {
+    box.append(ctx.el('p', 'year-outcome-main', 'No points this round'))
+  } else if (!view.mine) {
+    box.append(ctx.el('p', 'year-outcome-main', 'No guess locked in'))
+    box.append(ctx.el('p', 'year-outcome-sub', 'Get ready for the next photo!'))
   } else {
-    fillOutcome()
+    const pickedText = view.mine.bandEnd && view.mine.bandEnd !== view.mine.year
+      ? `${view.mine.year}–${view.mine.bandEnd}`
+      : String(view.mine.year)
+    const diffText = view.mine.diff === 0
+      ? 'Exact match!'
+      : `${view.mine.diff} year${view.mine.diff === 1 ? '' : 's'} off`
+    if (view.mine.closest) {
+      box.classList.add('is-closest')
+      const badgeText = view.mine.diff === 0
+        ? 'Spot on!'
+        : (view.solo ? 'Close!' : 'Closest!')
+      box.append(ctx.el('span', 'year-closest-tag', badgeText))
+    }
+    const ptsText = view.mine.points > 0
+      ? `+${view.mine.points} pt${view.mine.points === 1 ? '' : 's'}`
+      : (view.solo ? 'Tricky one!' : '0 pts')
+    box.append(ctx.el('p', 'year-outcome-main', ptsText))
+    box.append(ctx.el('p', 'year-outcome-sub', `You picked ${pickedText} · ${diffText}`))
   }
 
-  card.append(kicker, yearEl)
-  if (view.caption) card.append(captionEl)
+  const status = ctx.el('p', 'year-status', 'Watch the timeline on the TV!')
+  status.setAttribute('role', 'status')
   card.append(box, status)
   parts = { step: 'show', status }
   root.append(card)
-
-  if (holdBack) {
-    revealTimer = setTimeout(() => {
-      revealTimer = null
-      kicker.textContent = 'The year was'
-      yearEl.textContent = String(view.year)
-      yearEl.className = 'year-reveal-year'
-      captionEl.className = 'year-reveal-caption'
-      fillOutcome()
-      status.textContent = 'Watch the timeline on the TV!'
-    }, REVEAL_HOLD_MS)
-  }
 }
 
 function draw(view) {
   clearTimers()
   root.replaceChildren()
   if (view.step === 'guess') drawGuess(view)
+  else if (view.step === 'slide') drawSlide()
   else drawShow(view)
 }
 
