@@ -252,8 +252,7 @@ const card = ({ text, hidden }) => (hidden ? { hidden: true } : { text })
 function common(state) {
   return {
     phase: state.phase,
-    q: state.q + 1,
-    total: state.questions.length,
+    pill: `Question ${state.q + 1} of ${state.questions.length}`,
     double: isLast(state),
     question: question(state).text,
   }
@@ -262,7 +261,7 @@ function common(state) {
 function shownStep(state, seats) {
   const { card: n, beat } = state.steps[state.step]
   const { text, by, real } = state.cards[n]
-  const view = { beat, fell: here(fellFor(state, n), seats) }
+  const view = { n: state.step, beat, fell: here(fellFor(state, n), seats) }
   if (beat === 'drum') return { beat, fell: [] }
   if (beat === 'fell') return { ...view, text }
   if (beat === 'writer') return { ...view, text, by: here(by, seats), ours: by.length === 0 }
@@ -274,13 +273,12 @@ const hereOnly = (gains, seats) => Object.fromEntries(Object.entries(gains).filt
 export function tv(state, { seats }) {
   const view = common(state)
   if (state.phase === 'write') {
-    return { ...view, durationMs: state.times.write, who: here(state.who, seats), done: here(Object.keys(state.written), seats) }
+    return { ...view, durationMs: state.times.write, done: here(Object.keys(state.written), seats) }
   }
   if (state.phase === 'choose') {
     return {
       ...view,
       durationMs: state.times.choose,
-      who: here(state.who, seats),
       done: here(Object.keys(state.votes), seats),
       cards: state.cards.map(card),
     }
@@ -290,9 +288,9 @@ export function tv(state, { seats }) {
 }
 
 export function phone(state, { seats, player }) {
-  const { id, crown } = player
+  const { id } = player
   if (!state.who.includes(id)) return null
-  const view = { ...common(state), crown }
+  const view = common(state)
   const waiting = done => state.who.filter(other => !Object.hasOwn(done, other) && seats.some(seat => seat.id === other && !seat.away))
   if (state.phase === 'write') {
     const mine = Object.hasOwn(state.written, id) ? shown(state.written[id]) : null
@@ -317,7 +315,7 @@ export function phone(state, { seats, player }) {
     return {
       ...view,
       step: { ...step, mine, ...(gains ? { gain: gains[id] ?? 0 } : {}) },
-      ...(crown && beat !== 'drum' && beat !== 'real' ? { canHide: n } : {}),
+      ...(player.crown && beat !== 'drum' && beat !== 'real' ? { canHide: n } : {}),
     }
   }
   return { ...view, gain: state.gains[id] ?? 0 }

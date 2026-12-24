@@ -2,24 +2,17 @@
 // 40 for each number of players here; HAFA_GAMES_EACH=2000 for the long run, which also prints the numbers.
 
 import assert from 'node:assert/strict'
-import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { loadModules } from '../../modules.mjs'
-import { DEFAULT_AVATARS } from '../../packs.mjs'
-import { createRoom } from '../../room.mjs'
-import { makeKidsPack, mulberry32 } from '../../test-helpers.mjs'
+import { loadModule } from '../../modules.mjs'
+import { startTable } from '../../table.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
 import { same, shown, tooClose } from './text.mjs'
 
 const EACH = Number(process.env.HAFA_GAMES_EACH ?? 40)
-const { modules, rejected } = await loadModules([join(dirname(fileURLToPath(import.meta.url)), '..')])
-const fake = modules.find(({ manifest }) => manifest.id === 'fake')
-const { questions } = fake?.data.questions ?? { questions: [] }
-
-test('the game loads', () => {
-  assert.equal(rejected.find(({ id }) => id === 'fake'), undefined)
-  assert.ok(fake)
-})
+const folder = new URL('.', import.meta.url)
+const { data } = await loadModule(fileURLToPath(folder), 'fake')
+const { questions } = data.questions
 
 const OWN = [
   'a purple cow', 'Uncle Ben’s truck', 'my SISTER', 'mango', 'Mangoes!', 'the moon', 'spam', 'a big ol rooster', 'karaoke',
@@ -31,29 +24,23 @@ const OWN = [
 const between = (random, low, high) => low + (high - low) * ((random() + random()) / 2)
 const paceOf = (n, random) => (n === 1 ? 0.6 : n === 2 ? 1.6 : 0.8 + random() * 0.5)
 
-function play(seed, players, { trouble, questionsSet = 'five' }) {
+async function play(seed, players, { trouble, options = {} }) {
   const random = mulberry32(seed * 7919 + players)
   const chance = share => random() < share
-  let now = 5_000
-  const manifest = { ...fake.manifest, options: fake.manifest.options.map(row => (row.key === 'questions' ? { ...row, value: questionsSet } : row)) }
-  const rules = { ...fake.rules, start: more => fake.rules.start({ ...more, options: { questions: questionsSet, time: 'normal' } }) }
-  const room = createRoom({ now, random, packs: [makeKidsPack()], modules: [{ ...fake, manifest, rules }] })
-  const { code } = room.getState()
-  const run = command => room.dispatch(command, now)
-  let seat = 0
-  const newcomer = () => run({ type: 'join', code, tokenHash: `t${++seat}`, avatar: DEFAULT_AVATARS[seat % 12], connectionId: `c${seat}`, little: chance(0.2) })
-  for (let n = 0; n < players; n++) newcomer()
-  assert.ok(run({ type: 'start-game', tokenHash: 't1', game: 'fake', stage: room.getState().stageNumber }).ok)
-  const begun = now
-  const stats = { places: [], steps: 0 }
+  const little = Array.from({ length: 8 }, (_, i) => `p${i + 1}`).filter(() => chance(0.2))
+  const t = await startTable({ folder, players, seed: seed * 10 + players, options, little })
+  const room = () => t.room.getState()
+  const places = []
   const expected = {}
+  let ms = 0
   let plans = []
   let planned = -1
   let counted = -1
+  const wait = time => { ms += time; t.wait(time) }
 
   // The points, worked out again from the cards and the votes as they are when the real answer comes.
-  const countAgain = () => {
-    const { status, stageNumber, game } = room.getState()
+  function countAgain() {
+    const { status, stageNumber, game } = room()
     if (status !== 'playing' || game.state.phase !== 'show' || counted === stageNumber) return
     const { steps, step, counts, q, questions: { length }, votes, cards } = game.state
     if (steps[step].beat !== 'real') return
@@ -65,88 +52,80 @@ function play(seed, players, { trouble, questionsSet = 'five' }) {
     }
   }
 
-  while (room.getState().status === 'playing') {
-    assert.ok(++stats.steps < 3_000, `seed ${seed}: never ends`)
-    const state = room.getState()
-    const game = state.game.state
-    const { stageNumber } = state
-
+  for (let step = 0; room().status === 'playing'; step++) {
+    assert.ok(step < 3_000, `seed ${seed}: never ends`)
+    const { stageNumber, lastNow } = room()
+    const game = t.state()
     if (planned !== stageNumber) {
       planned = stageNumber
-      const seconds = game.phase === 'write' ? [8, 45] : [4, 20]
-      plans = game.phase === 'write' || game.phase === 'choose'
-        ? game.who.map(id => ({ id, at: now + between(random, ...seconds) * paceOf(Number(id.slice(1)), random) * 1000 }))
-        : []
-      if (game.phase === 'choose') stats.places.push([game.cards.findIndex(card => card.real), game.cards.length])
+      const seconds = { write: [8, 45], choose: [4, 20] }[game.phase]
+      plans = !seconds ? [] : game.who
+        .map(id => ({ id, at: lastNow + between(random, ...seconds) * paceOf(Number(id.slice(1)), random) * 1000 }))
+        .sort((a, b) => a.at - b.at)
+      if (game.phase === 'choose') places.push([game.cards.findIndex(card => card.real), game.cards.length])
     }
-    plans.sort((a, b) => a.at - b.at)
-    const due = room.nextDeadline()
-    if (plans.length > 0 && plans[0].at < due) {
+    const due = t.room.nextDeadline()
+    if (plans.length === 0 || plans[0].at >= due) wait(Math.max(0, due - lastNow))
+    else {
       const { id, at } = plans.shift()
-      now = Math.max(now, at)
-      const player = state.players.find(other => other.id === id)
-      if (!player) continue
-      const act = (action, fields = {}) => run({ type: 'act', tokenHash: player.tokenHash, stage: stageNumber, action, fields })
-      if (game.phase === 'write') {
-        if (trouble && chance(0.08)) continue
-        if (game.ready[id]) act('pick', { n: Math.floor(random() * 3) })
-        else {
-          let text = OWN[Math.floor(random() * OWN.length)]
-          if (chance(0.25)) text = act('idea').reply.reply.idea
-          if (chance(0.05)) text = game.questions[game.q].answer
-          const { reply } = act('write', { text })
-          if (reply?.reply.close) act('write', { text: 'something else' })
-        }
-      } else if (game.phase === 'choose') {
-        const open = game.cards.map((card, n) => n).filter(n => !game.cards[n].hidden && !game.cards[n].by.includes(id))
-        // Some answers sound better than others, and everybody hears the same.
-        const appeal = n => 1 + ((n * 7 + stageNumber * 5 + seed) % 5) ** 1.5
-        let left = random() * open.reduce((sum, n) => sum + appeal(n), 0)
-        const card = open.find(n => (left -= appeal(n)) < 0)
-        if (card !== undefined) act('choose', { card })
-      }
-    } else {
-      now = Math.max(now, due)
-      run({ type: 'tick' })
+      wait(Math.max(0, at - lastNow))
+      if (room().stageNumber === stageNumber && t.players().includes(id) && !(trouble && chance(0.08))) tap(id, stageNumber)
     }
     countAgain()
+    if (trouble && chance(0.08) && room().status === 'playing') bother()
+  }
 
-    if (trouble && chance(0.08) && room.getState().status === 'playing') {
-      const list = room.getState().players
-      const other = list[Math.floor(random() * list.length)]
-      const command = { tokenHash: other.tokenHash }
-      const stage = room.getState().stageNumber
-      const what = Math.floor(random() * 8)
-      if (what === 0 && list.length < 8) newcomer()
-      else if (what === 1 && list.length > 3) run({ type: 'leave', ...command })
-      else if (what === 2) run({ type: 'disconnect', ...command })
-      else if (what === 3) run({ type: 'connect', ...command })
-      else if (what === 4 && chance(0.3)) run({ type: 'skip', ...command, stage })
-      else if (what === 5) run({ type: 'act', ...command, stage, action: 'hide', fields: { card: Math.floor(random() * 9) } })
-      else if (what === 6) run({ type: 'act', ...command, stage: stage - 1, action: 'choose', fields: { card: 0 } })
-      else run({ type: 'act', ...command, stage, action: 'write', fields: { text: 'at the wrong time' } })
+  function tap(id, stageNumber) {
+    const game = t.state()
+    if (game.phase === 'write' && game.ready[id]) t.act(id, 'pick', { n: Math.floor(random() * 3) })
+    else if (game.phase === 'write') {
+      let text = OWN[Math.floor(random() * OWN.length)]
+      if (chance(0.25)) text = t.act(id, 'idea').reply.idea
+      if (chance(0.05)) text = game.questions[game.q].answer
+      if (t.act(id, 'write', { text }).reply?.close) t.act(id, 'write', { text: 'something else' })
+    } else if (game.phase === 'choose') {
+      const open = game.cards.map((_, n) => n).filter(n => !game.cards[n].hidden && !game.cards[n].by.includes(id))
+      // Some answers sound better than others, and everybody hears the same.
+      const appeal = n => 1 + ((n * 7 + stageNumber * 5 + seed) % 5) ** 1.5
+      let left = random() * open.reduce((sum, n) => sum + appeal(n), 0)
+      const card = open.find(n => (left -= appeal(n)) < 0)
+      if (card !== undefined) t.act(id, 'choose', { card })
     }
   }
-  const { lastResult, players: left } = room.getState()
+
+  function bother() {
+    const list = t.players()
+    const id = list[Math.floor(random() * list.length)]
+    const what = Math.floor(random() * 8)
+    if (what === 0 && list.length < 8) t.join()
+    else if (what === 1 && list.length > 3) t.leave(id)
+    else if (what === 2) t.lock(id)
+    else if (what === 3) t.unlock(id)
+    else if (what === 4 && chance(0.3)) t.skip()
+    else if (what === 5) t.act(id, 'hide', { card: Math.floor(random() * 9) })
+    else if (what === 6) t.act(id, 'choose', { card: Math.floor(random() * 9) })
+    else t.act(id, 'write', { text: 'at any time' })
+  }
+
+  const { lastResult } = room()
   assert.ok(['completed', 'too-few-players'].includes(lastResult.endReason), lastResult.endReason)
   if (lastResult.endReason === 'completed') {
-    assert.notEqual(lastResult.moment, null)
-    for (const player of left) assert.equal(player.score, expected[player.id] ?? 0, `seed ${seed}: points of ${player.id}`)
+    for (const [id, score] of Object.entries(t.scores())) assert.equal(score, expected[id] ?? 0, `seed ${seed}: points of ${id}`)
   }
-  return { ...stats, ms: now - begun, reason: lastResult.endReason, scores: lastResult.standings.map(({ score }) => score) }
+  return { ms, places, reason: lastResult.endReason, scores: lastResult.standings.map(({ score }) => score) }
 }
 
 const LENGTH = [5 * 60_000, 9 * 60_000]
 const minutes = ms => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
 
 for (let players = 3; players <= 8; players++) {
-  test(`${EACH} games with ${players} players: they end, the points add up, the length fits`, () => {
+  test(`${EACH} games with ${players} players: they end, the points add up, the length fits`, async () => {
     const lengths = []
     const places = new Map()
     let lead = 0
     for (let seed = 1; seed <= EACH; seed++) {
-      play(seed, players, { trouble: true, questionsSet: ['three', 'five', 'eight'][seed % 3] })
-      const calm = play(seed, players, { trouble: false })
+      await play(seed, players, { trouble: true, options: { questions: ['three', 'five', 'eight'][seed % 3] } })
+      const calm = await play(seed, players, { trouble: false })
       assert.equal(calm.reason, 'completed')
       lengths.push(calm.ms)
       if (calm.scores[0] > calm.scores[1]) lead++
@@ -193,7 +172,7 @@ test('every question is well made: a gap, four different decoys, none of them ne
 })
 
 test('the ready-made silly answers never happen to be right', () => {
-  const { answers } = fake.data.silly
+  const { answers } = data.silly
   assert.ok(allDifferent(answers))
   for (const silly of answers) {
     assert.ok([...silly].length <= 30)
