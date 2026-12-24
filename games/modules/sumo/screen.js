@@ -148,14 +148,14 @@
   var EFFECT_MS = 450
   var FONT = 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
   var POSES = ['idle', 'dash', 'dizzy']
-  var still = root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-  var ctx, view, g, ground, art, faces, avatars, sprites, spritesKey, names, plusOne, hint, waveSprite
+  var ctx, still, view, g, ground, art, faces, avatars, sprites, spritesKey, names, plusOne, hint, waveSprite
   var stage, cover, coverKey, shoutEl, demo
   var island, clock, playedAt, effects, falls, hops, offNow, winners, groundKey
 
   function mount(to, tools) {
     ctx = tools
+    still = ctx.reducedMotion
     stage = ctx.el('div', 'sumo-stage')
     to.appendChild(stage)
     g = ctx.canvas(stage)
@@ -591,8 +591,8 @@
 
   // --- The live round ---
 
+  // Also in the middle of a round. All the rest is in every frame, and a new round has cleared the old one.
   function scene(all) {
-    clearRound()
     island = all.island
   }
 

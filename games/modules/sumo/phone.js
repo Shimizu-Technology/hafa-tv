@@ -10,7 +10,6 @@ const { COLOURS, makeCrab } = window.HafaSumoArt
 const HINT_MS = 2_500
 const COUNTDOWN_MS = 3_000 // On the TV the crabs only hop until then, and that costs nothing.
 const LEAN = 60
-const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
 let root, ctx, parts, slot, view, art, hint, playFrom
 
@@ -57,7 +56,7 @@ function drawMe() {
 // The crab goes with the thumb a little.
 function lean(pad, crab) {
   let from = null
-  const to = (x, y) => { crab.style.transform = calm ? '' : `translate(${x * 16}px, ${y * 12}px) rotate(${x * 9}deg)` }
+  const to = (x, y) => { crab.style.transform = ctx.reducedMotion ? '' : `translate(${x * 16}px, ${y * 12}px) rotate(${x * 9}deg)` }
   pad.addEventListener('pointerdown', ev => {
     from = { x: ev.clientX, y: ev.clientY }
     clearTimeout(hint)
@@ -82,7 +81,7 @@ function lean(pad, crab) {
 // The button empties and fills up again for as long as the crab needs.
 function bumped() {
   if (view.step !== 'play' || parts.resting?.playState === 'running') return
-  if (!calm) parts.crab.animate([{ scale: 1 }, { scale: '1.12 0.8' }, { scale: 1.22 }, { scale: 1 }], { duration: 320, easing: 'ease-out' })
+  if (!ctx.reducedMotion) parts.crab.animate([{ scale: 1 }, { scale: '1.12 0.8' }, { scale: 1.22 }, { scale: 1 }], { duration: 320, easing: 'ease-out' })
   if (performance.now() - playFrom < COUNTDOWN_MS) return
   parts.resting = parts.refill.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: view.againMs, easing: 'linear' })
 }

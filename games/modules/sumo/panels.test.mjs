@@ -56,7 +56,6 @@ function makePage() {
   const art = () => ({ complete: true, naturalWidth: 256 })
   page.window = {
     document: { createElement: tag => new Element(tag) },
-    matchMedia: () => ({ matches: false }),
     performance: { now: () => page.now },
     requestAnimationFrame: run => page.frames.push(run),
     cancelAnimationFrame: () => { page.frames = [] },
@@ -65,7 +64,7 @@ function makePage() {
   page.root = new Element('div')
   page.ctx = {
     el: (tag, className, text) => new Element(tag, className, text),
-    art, buzz() {}, name: player => player.name, sounds: [],
+    art, reducedMotion: false, buzz() {}, name: player => player.name, sounds: [],
     sound(name) { assert.equal(typeof name, 'string'); this.sounds.push(name) },
     canvas(parent) {
       const canvas = new Element('canvas')
@@ -83,8 +82,9 @@ const view = (t, id) => {
   return panel && { ...panel, players: players.map((player, i) => ({ ...player, name: i ? `Name ${i}` : 'Wwwwwwwwwwwwwwwwwwww' })), stageNumber, you }
 }
 
-async function openTV() {
+async function openTV(more = {}) {
   const page = makePage()
+  Object.assign(page.ctx, more)
   let panel
   page.window.HafaGames = { add: (id, made) => { assert.equal(id, 'sumo'); panel = made } }
   runInNewContext(readFileSync(new URL('./screen.js', import.meta.url), 'utf8'), page.window)
@@ -135,6 +135,25 @@ test('the TV through a whole game of eight: every state is there, and never too 
   for (const name of ['tick', 'go', 'dash', 'bump', 'fall', 'splash', 'gold', 'win']) assert.ok(page.ctx.sounds.includes(name), name)
 })
 
+test('the line is cut in the middle of a round: the TV goes on without starting its words again', async () => {
+  for (const reducedMotion of [false, true]) {
+    const table = await startTable({ folder: new URL('.', import.meta.url), players: 3 })
+    const { page, panel } = await openTV({ reducedMotion })
+    table.waitForDeadline()
+    panel.update(view(table))
+    playLiveRound(table, () => null, { onStep(tick, round) {
+      if (tick > 200) return
+      page.now += 33
+      const scene = JSON.parse(round.scene().json)
+      if (tick === 1 || tick === 150) panel.scene(scene.s)
+      panel.frame(scene.f)
+      panel.draw(scene.f, scene.f, 0)
+    } })
+    assert.equal(page.ctx.sounds.filter(name => name === 'go').length, 1)
+    assert.equal(page.ctx.sounds.filter(name => name === 'tick').length, 3)
+  }
+})
+
 test('the TV names who is being waited for, and says when there is an extra round', async () => {
   const table = await startTable({ folder: new URL('.', import.meta.url), players: 2 })
   const { panel, says } = await openTV()
@@ -162,8 +181,7 @@ test('the phone: its crab, the words for each state, and the button that fills u
   const page = makePage()
   const { window } = page
   const before = { window: globalThis.window, document: globalThis.document }
-  const { requestAnimationFrame, cancelAnimationFrame, matchMedia } = window
-  Object.assign(globalThis, { window, document: window.document, requestAnimationFrame, cancelAnimationFrame, matchMedia })
+  Object.assign(globalThis, { window, document: window.document })
   t.after(() => Object.assign(globalThis, before))
   const { default: panel } = await import('./phone.js')
   const says = text => page.root.textContent.includes(text)

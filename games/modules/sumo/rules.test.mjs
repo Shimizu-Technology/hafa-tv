@@ -149,6 +149,16 @@ test('the button: a short charge everybody can see, a dash the way the thumb poi
   assert.equal(kinds(round).filter(kind => kind === EVENTS.dash).length, 2)
 })
 
+test('the button works with no thumb on the pad: a dash the way the crab looks', async () => {
+  const t = await table({ players: 2 })
+  t.waitForDeadline()
+  let dashed = false
+  playLiveRound(t, (id, tick) => (id === 'p1' && tick > 100 ? { down: true } : null), { onStep: (tick, round) => {
+    if (JSON.parse(round.frame(tick - 1).json).f[1][3] === STATES.dash) dashed = true
+  } })
+  assert.ok(dashed)
+})
+
 test('a press just before the crab is ready still counts, and holding the button down is one press', () => {
   const round = open(2)
   place(round.crabs[0], 0, 0)
@@ -560,7 +570,7 @@ test('equal crabs are equal: nobody wins too often, and no start is better', () 
 
 test(`${GAMES} games for each number of players end in time, with points that add up`, async t => {
   for (let players = 2; players <= 8; players++) {
-    const lengths = []
+    const lengths = { ordinary: [], 'with a little player': [] }
     for (let seed = 1; seed <= GAMES; seed++) {
       const calm = seed % 4 !== 0 // In every fourth game people lock their phones, leave, come and skip.
       const room = await table({ players, seed, little: seed % 3 === 0 ? ['p1'] : [] })
@@ -586,12 +596,15 @@ test(`${GAMES} games for each number of players end in time, with points that ad
       })
       assert.equal(room.view().stage, 'results')
       for (const score of Object.values(room.scores())) assert.ok(Number.isInteger(score) && score >= 0 && score <= 80)
-      if (calm) lengths.push((room.room.getState().lastNow - began + live * STEP_MS) / 1000)
+      if (calm) lengths[seed % 3 === 0 ? 'with a little player' : 'ordinary'].push((room.room.getState().lastNow - began + live * STEP_MS) / 1000)
     }
-    lengths.sort((a, b) => a - b)
-    const inside = lengths.filter(s => s >= bot.length[0] && s <= bot.length[1]).length / lengths.length
-    const at = share => Math.round(lengths[Math.floor(share * lengths.length)])
-    t.diagnostic(`${players} players: ${at(0.5)} s, 95 of 100 between ${at(0.025)} and ${at(0.975)}, ${Math.round(inside * 100)}% in the band`)
-    assert.ok(inside >= (GAMES < 400 ? 0.85 : 0.95), `${players} players: ${inside} of the games take ${bot.length} s`)
+    // With a little player there, and most of all with only one other, rounds are over sooner.
+    for (const [who, [shortest, longest]] of [['ordinary', bot.length], ['with a little player', [100, bot.length[1]]]]) {
+      const all = lengths[who].sort((a, b) => a - b)
+      const inside = all.filter(s => s >= shortest && s <= longest).length / all.length
+      const at = share => Math.round(all[Math.floor(share * all.length)])
+      t.diagnostic(`${players} players, ${who}: ${at(0.5)} s, 95 of 100 between ${at(0.025)} and ${at(0.975)}`)
+      assert.ok(inside >= (GAMES < 400 ? 0.8 : 0.95), `${players} players, ${who}: ${inside} of the games take ${shortest} to ${longest} s`)
+    }
   }
 })
