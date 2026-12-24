@@ -434,6 +434,7 @@
     c.strokeText(text, width / 2, height / 2 + 1)
     c.fillStyle = colour || '#ffffff'
     c.fillText(text, width / 2, height / 2 + 1)
+    canvas.half = Math.min(width, c.measureText(text).width + high / 3) / 2
     return canvas
   }
 
@@ -647,7 +648,7 @@
   }
 
   function tellLoad(numbers) {
-    var words = numbers[0] + ' of ' + numbers[1]
+    var words = numbers[0] + ' of ' + numbers[1] + ' coconuts'
     if (wordsEl.textContent !== words) wordsEl.textContent = words
     if (starsSeen !== null && numbers[2] > starsSeen) {
       shout(STAR_WORDS_LAST[numbers[2]], 'is-word is-short is-high')
@@ -683,7 +684,10 @@
     g.restore()
     g.globalAlpha = 1
     if (tipped) g.drawImage(things[CRAB], x - 78, SAND - 88 - (still ? 0 : Math.abs(Math.sin(now / 130)) * 8), 64, 64)
-    if (EXTRAS >= 1 && !(state & 2) && (clock[0] === 0 || now - startedAt < NAMES_MS)) g.drawImage(names[i], x - 105, rowOf(i, to) ? 290 : 314)
+    if (EXTRAS >= 1 && !(state & 2) && (clock[0] === 0 || now - startedAt < NAMES_MS)) {
+      var inside = Math.max(names[i].half + 4, Math.min(956 - names[i].half, x))
+      g.drawImage(names[i], inside - 105, rowOf(i, to) ? 290 : 314)
+    }
   }
 
   // Names of neighbors are on two lines.
@@ -851,7 +855,7 @@
     picture.setAttribute('role', 'img')
     picture.setAttribute('aria-label', 'Slide your thumb on the phone and your basket goes to the same place')
     cover.appendChild(picture)
-    var row = ctx.el('div', 'coconut-people')
+    var row = ctx.el('div', 'coconut-people' + (people().length > 5 ? ' is-many' : ''))
     var here = people()
     for (var n = 0; n < here.length; n++) {
       var card = ctx.el('div', 'coconut-who')
@@ -956,7 +960,7 @@
       cover.appendChild(ctx.el('div', 'coconut-goal', view.step === 'count' ? STAR_WORDS[view.stars] : 'Into the canoe!'))
       cover.appendChild(bigCanoe(go))
     } else cover.appendChild(ctx.el('div', 'coconut-goal is-line', view.step === 'count' ? whoLeads(here, most) : 'Who has the most?'))
-    var row = ctx.el('div', view.together ? 'coconut-people' : 'coconut-people is-piles')
+    var row = ctx.el('div', 'coconut-people' + (here.length > 5 ? ' is-many' : '') + (view.together ? '' : ' is-piles'))
     for (n = 0; n < here.length; n++) row.appendChild(countOf(here[n], most, grow, go))
     cover.appendChild(row)
     if (view.step === 'count') ctx.sound(view.together && view.stars === 0 ? 'good' : 'win')
