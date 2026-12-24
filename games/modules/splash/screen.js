@@ -220,6 +220,7 @@
   // --- The TV ---
 
   var CELL = 15
+  var NEXT = [[0, 0.01], [1, 0], [0, 1], [1, 1], [-1, 1]]
   var SPRITE = 120
   var CRAB = 0.86 // How big a crab is in the picture, of its 100.
   var CRAB_FIELDS = 4
@@ -383,6 +384,7 @@
     }
     if (view.step === 'ready') showReady()
     if (view.step === 'fill' || view.step === 'count') showBuckets()
+    if (view.step === 'count' && (!before || before.stageNumber !== view.stageNumber)) ctx.sound('win')
     stage.parentNode.className = stage.parentNode.className.replace(/ is-\w+/g, '') + ' is-' + view.step
   }
 
@@ -539,15 +541,21 @@
     }
     if (view.step !== 'count') return
     var all = cover.querySelectorAll('.splash-bucket')
+    var top = 0
+    for (i = 0; i < view.players.length; i++) top = Math.max(top, view.players[i].score)
     for (var n = 0; n < all.length; n++) {
       i = Number(all[n].getAttribute('data-crab'))
       var player = playerOf(i)
       all[n].className = view.shares[i] === most && most > 0 ? 'splash-bucket is-first' : 'splash-bucket'
       if (!player) continue
       all[n].querySelector('.splash-points').textContent = '+' + view.points[player.id]
-      if (view.round > 1) all[n].querySelector('.splash-total').textContent = player.score + ' in all'
+      if (view.round === 1) continue
+      // Whoever wins the last round may not be the one who wins the game.
+      var wins = view.double && top > 0 && player.score === top
+      var total = all[n].querySelector('.splash-total')
+      total.textContent = wins ? 'Wins: ' + top : player.score + ' in all'
+      total.className = wins ? 'splash-total is-top' : 'splash-total'
     }
-    ctx.sound('win')
   }
 
   function bucket(i, most) {
@@ -598,11 +606,24 @@
   // Also in the middle of a round, so only the floor starts again.
   function scene(all) {
     clearFloor()
+    var wide = all.columns
+    floor.lineWidth = 23
+    floor.lineCap = 'round'
+    // A thick line from each cell to its neighbours of the same paint, so slanted and round edges stay smooth.
     for (var i = 0; i < all.floor.length; i++) {
-      var who = Number(all.floor.charAt(i))
-      if (who === 0) continue
-      floor.fillStyle = paints[view.crabs[who - 1].slot]
-      dot(floor, (i % all.columns + 0.5) * CELL, (Math.floor(i / all.columns) + 0.5) * CELL, 12)
+      var who = all.floor.charAt(i)
+      if (who === '0') continue
+      var x = i % wide
+      var y = Math.floor(i / wide)
+      floor.strokeStyle = paints[view.crabs[who - 1].slot]
+      floor.beginPath()
+      for (var n = 0; n < NEXT.length; n++) {
+        var way = NEXT[n]
+        if (n > 0 && (x + way[0] < 0 || x + way[0] >= wide || all.floor.charAt(i + way[1] * wide + way[0]) !== who)) continue
+        floor.moveTo((x + 0.5) * CELL, (y + 0.5) * CELL)
+        floor.lineTo((x + way[0] + 0.5) * CELL, (y + way[1] + 0.5) * CELL)
+      }
+      floor.stroke()
     }
   }
 
@@ -710,10 +731,13 @@
     drawBar()
   }
 
+  // A crab can walk right up to the wall, and there all of it stays in the picture.
+  function inside(at, size, edge) { return Math.max(edge, Math.min(size - edge, at)) }
+
   function drawPlayer(i, from, to, mix, now, named) {
     var at = i * CRAB_FIELDS
-    var x = from[at] + (to[at] - from[at]) * mix
-    var y = from[at + 1] + (to[at + 1] - from[at + 1]) * mix
+    var x = inside(from[at] + (to[at] - from[at]) * mix, 960, 50)
+    var y = inside(from[at + 1] + (to[at + 1] - from[at + 1]) * mix, 540, 50)
     var state = to[at + 3]
     var moving = Math.abs(to[at] - from[at]) + Math.abs(to[at + 1] - from[at + 1]) > 1
     var waiting = clock[0] === 0
@@ -734,8 +758,8 @@
     var high = SPRITE * (1 - squash)
     g.drawImage(sprite, x - wide / 2, y + SPRITE / 2 - high - hop, wide, high)
     g.globalAlpha = 1
-    if (state & 1) g.drawImage(tokens[0], x + 18, y - 58, 34, 34)
-    if (state & 2) g.drawImage(tokens[1], x - 52, y - 58, 34, 34)
+    if (state & 1) g.drawImage(tokens[0], x + 16, Math.max(0, y - 58), 34, 34)
+    if (state & 2) g.drawImage(tokens[1], x - 50, Math.max(0, y - 58), 34, 34)
     if (to[at + 2] >= 0 && clock[0] < 2) drawArrow(x, y, to[at + 2] * Math.PI / 18)
     if (named && !(state & 4)) g.drawImage(names[i], x - 110, y > 470 ? y - 86 : y + 42)
   }

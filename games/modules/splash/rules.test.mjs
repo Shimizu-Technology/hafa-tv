@@ -233,6 +233,9 @@ test('"Stop!" stops everybody, and nothing is painted after it', () => {
   const round = open(pair)
   round.run(WAIT_STEPS + PLAY_STEPS, () => go(1, 0))
   assert.deepEqual(frame(round.world, round.world.step)[0], [2, 0])
+  // Both stand at the wall on the right, and the floor to their left is bare.
+  round.world.floor.fill(0)
+  round.world.crabs.forEach(crab => { crab.cells = 0 })
   const cells = round.world.crabs.map(crab => crab.cells)
   round.run(44, () => go(-1, 0))
   assert.equal(over(round.world), null)
@@ -269,6 +272,63 @@ test('someone leaves: the crab stops, the paint stays, and nobody bumps into it'
   assert.equal(t.scores().p2, undefined)
   t.waitForDeadline()
   assert.deepEqual(t.tv().crabs.map(({ id }) => id), ['p1', 'p3'])
+})
+
+test('a crab whose player left paints no more, not even where it stands', () => {
+  const round = open(pair)
+  const [a, b] = round.world.crabs
+  round.run(WAIT_STEPS)
+  place(a, 480, 270)
+  place(b, 200, 270)
+  round.run(1, id => go(id === 'a' ? 1 : -1, 0))
+  assert.equal(cellAt(round.world, 480, 270), 1)
+  const { cells } = a
+  place(b, 380, 270)
+  round.run(60, id => (id === 'a' ? null : go(1, 0)))
+  assert.ok(b.x > 600, String(b.x))
+  assert.equal(cellAt(round.world, 480, 270), 2, 'someone else can paint over it')
+  assert.ok(a.cells < cells / 2)
+})
+
+test('a phone that locks just before a round is in that round all the same, and plays on when it is back', async () => {
+  const t = await table({ players: 3 })
+  t.waitForDeadline()
+  const { slot } = t.phone('p2')
+  // Locked four seconds before the end of a round, back twenty seconds later.
+  playLiveRound(t, wander(8), { onStep(tick) {
+    if (tick === WAIT_STEPS + PLAY_STEPS - 120) t.lock('p2')
+    if (tick === WAIT_STEPS + PLAY_STEPS) t.wait(4_000)
+  } })
+  while (t.tv().step !== 'play') t.waitForDeadline()
+  assert.equal(t.tv().pill, 'Round 2 of 3')
+  assert.equal(t.room.getState().players[1].away, true)
+  assert.deepEqual(t.tv().crabs.map(({ id }) => id), ['p1', 'p2', 'p3'])
+  const before = t.scores().p2
+  const back = 250
+  let at
+  const { cells } = playLiveRound(t, wander(9), { onStep(tick, round) {
+    const crab = JSON.parse(round.frame(tick).json).f[1].slice(4, 8)
+    if (tick === 1) at = crab
+    if (tick <= back) assert.deepEqual(crab, at, 'it waits')
+    if (tick === back) {
+      assert.equal(crab[3], 4)
+      t.unlock('p2')
+      assert.deepEqual([t.phone('p2').step, t.phone('p2').slot], ['play', slot])
+    }
+    if (tick === back + 60) assert.ok(crab[3] !== 4 && Math.hypot(crab[0] - at[0], crab[1] - at[1]) > 20, `${at} ${crab}`)
+  } })
+  assert.ok(cells[1] > 0)
+  t.waitForDeadline()
+  assert.equal(t.scores().p2, before + Math.round(cells[1] * 100 / CELLS))
+})
+
+test('someone whose only company is away gets two crabs to play against as well', async () => {
+  const t = await table({ players: 2 })
+  t.lock('p2')
+  t.waitForDeadline()
+  playLiveRound(t, wander(4))
+  while (t.tv().step !== 'play') t.waitForDeadline()
+  assert.deepEqual(t.tv().crabs.map(({ id }) => id), ['p1', 'p2', null, null])
 })
 
 test('a locked phone keeps its crab and colour. After a while the crab waits, and it goes on when they are back', async () => {
@@ -375,7 +435,7 @@ test('a little player paints a wider line, and the TV is not told who that is', 
     round.run(60, () => go(1, 0))
     return round.world.crabs[0].cells
   }
-  assert.ok(line(true) > line(false) * 1.2)
+  assert.ok(line(true) > line(false), `${line(true)} ${line(false)}`)
   const t = await table({ players: 2, little: ['p2'] })
   assert.ok(!JSON.stringify(t.tv()).includes('little'))
 })
@@ -402,6 +462,41 @@ test('equal crabs are equal: nobody wins too often, and no start is better', () 
     }
     assert.ok(Math.max(...wins) < rounds / players * (rounds < 400 ? 2.5 : 2), `${players}: ${wins}`)
     assert.ok(share.every(n => Math.abs(n - 1) < off), `${players}: ${share}`)
+  }
+})
+
+// How many rounds the first crab wins, as times an equal share. The others steer as the tests' crabs do, and so does
+// the first, unless it has a thumb of its own.
+function shareOfWins(rounds, crabs, { little = false, thumb = null } = {}) {
+  let wins = 0
+  for (let seed = 1; seed <= rounds; seed++) {
+    const round = open(Array.from({ length: crabs }, (_, i) => ({ id: `p${i}`, little: little && i === 0 })), { seed: seed * 7919 })
+    const thumbs = {}
+    while (over(round.world) === null) {
+      if (round.world.step % 6 === 0) {
+        round.world.crabs.forEach((crab, i) => { thumbs[crab.id] = (i === 0 && thumb) || think(round.world, i, round.random, 0.9) })
+      }
+      step(round.world, thumbs, round.random)
+    }
+    const { cells } = over(round.world)
+    const most = Math.max(...cells)
+    if (cells[0] === most) wins += 1 / cells.filter(n => n === most).length
+  }
+  return wins / rounds * crabs
+}
+
+// Each limit is more than four standard deviations from what it really is: 1.19, 1.26 and 1.25.
+test('a little player who steers like everybody wins a bit more often, and never most of the time', () => {
+  for (const [crabs, rounds, most] of [[2, 1700, 1.3], [3, 1100, 1.5], [8, 2800, 1.5]]) {
+    const share = shareOfWins(rounds, crabs, { little: true })
+    assert.ok(share >= 1 && share <= most, `${crabs} crabs: ${share} times an equal share`)
+  }
+})
+
+test('a phone nobody touches does not win more than its share', () => {
+  for (const crabs of [2, 8]) {
+    const share = shareOfWins(200, crabs, { thumb: nobody })
+    assert.ok(share <= 1, `${crabs} crabs: ${share} times an equal share`)
   }
 })
 

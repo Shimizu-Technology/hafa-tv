@@ -22,15 +22,14 @@ export const start = ({ seats, options, now }) => ({
   }, seats),
 })
 
-// Who's in the next round, and in which colour.
+// Who's in the next round, and in which colour. Also whoever is away right now: their crab waits for them.
 function withPlayers(state, seats) {
   const slots = Object.fromEntries(seats.filter(({ id }) => id in state.slots).map(({ id }) => [id, state.slots[id]]))
   for (const { id } of seats) slots[id] ??= SLOTS.find(slot => !Object.values(slots).includes(slot))
-  const playing = whoPlays(seats)
   const little = littleOnes(seats)
-  const crabs = playing.map(id => ({ id, slot: slots[id], little: little.includes(id) }))
+  const crabs = seats.map(({ id }) => ({ id, slot: slots[id], little: little.includes(id) }))
   const free = SLOTS.filter(slot => !Object.values(slots).includes(slot))
-  if (playing.length < 2) for (let i = 0; i < BOTS && i < free.length; i++) crabs.push({ id: null, slot: free[i], little: false })
+  if (whoPlays(seats).length < 2) for (let i = 0; i < BOTS && i < free.length; i++) crabs.push({ id: null, slot: free[i], little: false })
   return { ...state, slots, crabs }
 }
 
@@ -64,7 +63,7 @@ function count(state, now) {
   const points = pointsOf(state)
   const totals = { ...state.totals }
   for (const [id, n] of Object.entries(points)) totals[id] = (totals[id] ?? 0) + n
-  const alone = Object.keys(points).length < 2 && state.alone
+  const alone = Object.values(points).filter(n => n > 0).length < 2 && state.alone
   const best = Math.max(state.best, ...state.shares.filter((_, i) => state.crabs[i].id !== null))
   return {
     state: { ...state, step: 'count', totals, before: isLast(state) ? state.totals : null, alone, best, dueAt: now + COUNT_MS },
@@ -168,7 +167,7 @@ const KNOCK = 7
 const KNOCK_LITTLE = 2.5
 const brushOf = crabs => (crabs <= 3 ? 34 : crabs <= 5 ? 30 : 27)
 const WIDE = 1.6
-const LITTLE = 1.35
+const LITTLE = 1.05 // With the softer bumps that is a quarter more rounds won, with the same steering.
 const SPLAT = 88
 const SPLAT_RUSH = 100
 const POWER_STEPS = 6 * STEPS

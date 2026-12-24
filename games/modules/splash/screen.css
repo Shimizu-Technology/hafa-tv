@@ -246,6 +246,15 @@
   font-weight: 700;
 }
 
+.game-splash .splash-total.is-top {
+  padding: 0 0.9vw;
+  border-radius: 1.7vh;
+  background: #ffd13b;
+  color: #1a2332;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
 .game-splash .splash-bucket.is-first .splash-pail {
   border-color: #ffd13b;
 }

@@ -81,6 +81,11 @@ test('steering, the TV drawing the round again after its line was cut, and the b
 
   // The room counts the round, and the TV shows the buckets before anybody's phone shows a number.
   const stage = room().stageNumber
+  await tv.run(`(() => {
+    const { play } = HafaSound
+    window.wins = 0
+    HafaSound.play = name => { if (name === 'win') window.wins += 1; play(name) }
+  })()`)
   assert.ok(server.hub.dispatch({ type: 'world', stage, outcome: { cells: [1200, 600] } }).ok)
   await tv.until(`document.querySelectorAll('.splash-pail').length === 2`)
   await phone.until(says('Look at the TV!'))
@@ -93,6 +98,18 @@ test('steering, the TV drawing the round again after its line was cut, and the b
 
   // The next round starts by itself, with a clean floor.
   await tv.until(`document.querySelector('.splash-cover').hidden && document.getElementById('round-pill').textContent === 'Round 2 of 3'`)
+
+  // Ben wins the last round and the crown the game. The TV marks both, and plays the win once, whatever else happens.
+  const points = `document.querySelector('.splash-bucket.is-first .splash-points')?.textContent`
+  assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: { cells: [1200, 600] } }).ok)
+  await tv.until(`document.getElementById('round-pill').textContent === 'Last round: double!'`, 'the last round', 20_000)
+  await tv.run('window.wins = 0')
+  assert.ok(server.hub.dispatch({ type: 'world', stage: room().stageNumber, outcome: { cells: [600, 900] } }).ok)
+  await tv.until(`${points} === '+78'`, 'the last points', 20_000)
+  assert.ok(server.hub.dispatch({ type: 'set-name', tokenHash: crown.tokenHash, name: 'Mia' }).ok)
+  assert.deepEqual(await tv.run(`[...document.querySelectorAll('.splash-total')].map(el => el.textContent + (el.className.includes('is-top') ? ' *' : ''))`), ['Wins: 156 *', '130 in all'])
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.equal(await tv.run('window.wins'), 1)
   assert.ok(other)
   assert.deepEqual([await tv.run('pageErrors'), await phone.run('pageErrors')], [[], []])
 })
