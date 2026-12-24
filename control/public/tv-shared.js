@@ -45,6 +45,12 @@ export function tvRefusedText(why) {
   if (why === 'gamesDown') return "Games aren't ready. Try again in a minute."
   if (why === 'notLive') return 'Press Home on the TV remote first.'
   if (why === 'tooSoon') return 'Wait a moment and try again.'
+  // "Show on the TV now" (/api/tv/show) adds these.
+  if (why === 'notShowing') return "Hafa TV isn't showing photos right now."
+  if (why === 'photoHidden') return "This photo is hidden, so it can't go on the TV."
+  if (why === 'photoDeleted') return 'This photo was deleted.'
+  if (why === 'photoWaiting') return "This photo hasn't been checked yet."
+  if (why === 'photoMissing') return "This photo's file is missing. Send it again."
   return ''
 }
 

@@ -247,6 +247,19 @@
     }
     loadIcons(key, response.headers.get('X-Hafa-Icons'))
   }
+  // After the key, so a request that comes with a new key loads under it. Decoration for the photos:
+  // a fault here never ends them, and an answer without a request ends one on screen.
+  function applyShow(reply, sentMono, sentWall) {
+    if (!backdrop || typeof backdrop.show !== 'function') return
+    var nowMono = performance.now(), nowWall = Date.now()
+    var show = reply && reply.home && reply.home.show
+    var fresh = isFinite(sentMono) && isFinite(sentWall) && isFinite(nowMono) && isFinite(nowWall) &&
+      nowMono >= sentMono && nowMono < sentMono + PHOTO_LEASE && nowWall >= sentWall && nowWall < sentWall + PHOTO_LEASE
+    try {
+      if (fresh && show && typeof show === 'object' && !Array.isArray(show)) backdrop.show(show.ticket, show.left)
+      else backdrop.show(null)
+    } catch (_) {}
+  }
   function request(path, body) {
     var options = {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -406,6 +419,7 @@
       if (reply.state === 'active' && (event === 'pulse' || event === 'move' || (gamesDestination && event === 'Games'))) {
         if (publishedPhotos) applyHome(reply, result.sentMono, result.sentWall)
         applyPhotos(result.response, result.sentMono, result.sentWall)
+        if (publishedPhotos) applyShow(reply, result.sentMono, result.sentWall)
       }
       if (gamesDestination && reply.state === 'active') {
         applyGames(reply.games)

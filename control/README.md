@@ -284,6 +284,45 @@ send 300 keys a minute. Key presses aren't in the event log.
 It works the same away from home. When the icons on Hafa TV have faded, the first key
 only brings them back, as with the TV's remote.
 
+### Show on the TV now
+
+Whoever has **Control the TV** can put one photo on the TV at once: `POST /api/tv/show`
+with `{ photo }`. The photo fades in within about three seconds, stays 30 seconds
+(`SHOW_MS` in `published-manifest.mjs`), or as long as the other photos when they stay
+longer (a minute at most), and then the slideshow goes on where it was.
+The photo the TV had loaded ahead stays in the round, and the one shown counts as shown.
+
+The answer is `{ sent: { request, photo, state, age } }` or `{ refused }`. A refusal never
+waits for later:
+
+| `refused` | Why |
+| --- | --- |
+| `off`, `otherInput`, `unreachable`, `needsPairing`, `busy` | What the TV service says |
+| `notLive` | Something else is on the TV. The page can offer **Back to Hafa TV** |
+| `notShowing` | Hafa TV is on, but its photos aren't playing (no recent `now.json`) |
+| `photoHidden`, `photoDeleted`, `photoWaiting`, `photoMissing` | The photo may not be on the TV now |
+
+A member who can't see hidden photos gets 404 for a hidden or deleted one. Without an
+answer from the TV service it's 503 `tv-unavailable`. `GET /api/tv/showing` gives the
+last request as `{ show: null | { request, photo, state, age } }`. `state` is `sent`, then
+`on` only once the TV's own `now.json` lists the photo, and `over` when it no longer does.
+A request that no TV took within 15 seconds is `missed`. Asking again for the same
+photo while it's sent or on is the same request. Another photo replaces it.
+
+The request travels in the published manifest, as `show: { photo, request, at }`. The
+photos and their order stay the same, so the TV keeps its key and nothing blinks. A
+photo that doesn't play (other albums are chosen) still may be asked for. Its file is
+copied into the published `photos` folder for the request, and the clean-up keeps it
+only while the request is in the manifest. The request leaves the manifest after
+80 seconds, when it's missed, when another one replaces it, and in the same change
+that hides, deletes or turns the photo. It's only in memory, so a restart takes it out.
+
+The TV takes a request only within 5 seconds of `at`, only when it was made after the
+TV host started, once, and not from a manifest written before its clock stepped back.
+Anything else, and the slideshow goes on as it was. An older TV ignores the field, and
+the request ends as `missed`. An older control server never writes it. `now.json` and
+the TV socket are unchanged, so both mixes play photos as before.
+
 ## Games
 
 Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`
