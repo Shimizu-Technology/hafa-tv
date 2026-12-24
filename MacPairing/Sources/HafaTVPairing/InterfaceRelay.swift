@@ -94,6 +94,7 @@ private final class RelayedCall: @unchecked Sendable {
     private var tv: NWConnection?
     private var head = Data()
     private var open = false
+    private var refused = false
     /// Connections whose last bytes went on, and connections that are closed on both ends.
     private var finished: Set<ObjectIdentifier> = []
     private var closed: Set<ObjectIdentifier> = []
@@ -160,6 +161,9 @@ private final class RelayedCall: @unchecked Sendable {
         let tv = NWConnection(host: .ipv4(ip), port: endpoint, using: parameters)
         self.tv = tv
         tv.stateUpdateHandler = { state in
+            // Its end must not end the client, whose answer isn't out yet. Taking the handler away is not
+            // enough: a state that was already on its way, like a second `waiting`, still gets here.
+            guard !self.refused else { return }
             switch state {
             case .ready:
                 guard !self.open, !self.over else { return }
@@ -208,7 +212,7 @@ private final class RelayedCall: @unchecked Sendable {
     private func refuse(_ status: String) {
         guard !over, !open else { return }
         open = true
-        // Its end must not end the client: the answer below isn't out yet.
+        refused = true
         tv?.stateUpdateHandler = nil
         tv?.cancel()
         client.send(content: Data("HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),

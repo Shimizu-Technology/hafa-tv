@@ -145,6 +145,18 @@ struct InterfaceRelayTests {
             try #require(answer == "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "\(round): \(answer)")
         }
         await relay.stop()
+
+        // An interface without a way there says so more than once, and many calls make it say it late.
+        let other = InterfaceRelay(interface: try otherInterface()) { _, _ in ("127.0.0.1", 9) }
+        let otherPort = try await other.start()
+        for round in 0..<40 {
+            let answers = await withTaskGroup(of: String.self, returning: [String].self) { calls in
+                for _ in 0..<30 { calls.addTask { await call(otherPort, "CONNECT 192.0.2.1:9 HTTP/1.1\r\n\r\n") } }
+                return await calls.reduce(into: []) { $0.append($1) }
+            }
+            try #require(answers.allSatisfy { $0.hasPrefix("HTTP/1.1 502 ") }, "\(round): \(Set(answers))")
+        }
+        await other.stop()
     }
 
     @Test func relayReachesNothingButATV() async throws {
