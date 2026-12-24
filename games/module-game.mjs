@@ -31,7 +31,7 @@
 //              points?: { p1: 2 },    added once by the room. Points for someone who left are dropped
 //              window?: true,         a new stage or a fresh prompt: taps from the one before no longer count
 //              reply?: {...},         act only: just for the player who acted, at most 512 bytes
-//              used?: ['q12'] }       ids not to use again in this room, each up to 40 letters. The next
+//              used?: ['q12'] }       ids not to use again this evening, each up to 40 letters. The next
 //                                     game's `start` gets them back as `used`, the oldest first
 //   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
 //   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
@@ -44,7 +44,8 @@
 //   - Every command goes in this order: due deadlines, who's asking, the stage number, the fields, `act`.
 //     The same action again after a lost reply gets the same reply and never reaches `act`.
 //   - It holds the points, equal scores share a place, and the standings are fixed when the results appear.
-//   - It keeps the last 300 `used` ids of each game until the room closes, in memory, and sends them nowhere.
+//   - It keeps the last 300 `used` ids of each game and hands them to the next room, in memory only, until
+//     the game has used nothing for 12 hours. They are in no view, answer or log.
 //   - Skip ends the round without points and always starts a new stage.
 //   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
 //   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
@@ -63,6 +64,7 @@ export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
 export const MAX_NOTE_LETTERS = 40
 export const MAX_USED = 300
+export const USED_MS = 12 * 60 * 60_000
 const MAX_USED_LETTERS = 40
 export const SHORT_OF_PLAYERS_MS = 30_000
 export const REFUSALS = Object.freeze(['not-now', 'not-you', 'already', 'bad-choice', 'unknown'])
@@ -163,6 +165,9 @@ export function moduleGame({ manifest, rules, data = {} }) {
   }
 
   function end(state, reason, message, events, { moment = null, standings: given = null } = {}) {
+    if (given !== null && new Set(given.map(entry => entry.id)).size < given.length) {
+      throw new TypeError(`${id}: standings name a player twice`)
+    }
     const byPoints = computeStandings(state.players, state.hostId)
     let standings = byPoints
     if (given !== null) {
@@ -194,12 +199,18 @@ export function moduleGame({ manifest, rules, data = {} }) {
   const tooFew = (state, events) =>
     end(state, 'too-few-players', `${title} needs ${min} player${min === 1 ? '' : 's'}.`, events)
 
-  function remember(state, ids) {
+  // state.used is { [game id]: { ids, at } }, and `at` is when the game last used something.
+  function usedBefore(state, now) {
+    const mine = state.used[id]
+    return mine && now - mine.at < USED_MS ? mine.ids : Object.freeze([])
+  }
+
+  function remember(state, ids, now) {
     if (!Array.isArray(ids) || !ids.every(one => typeof one === 'string' && one !== '' && one.length <= MAX_USED_LETTERS)) {
       throw new TypeError(`${id}: used must list ids of 1 to ${MAX_USED_LETTERS} letters`)
     }
-    const all = [...new Set([...(state.used[id] ?? []).filter(one => !ids.includes(one)), ...ids])]
-    return { ...state.used, [id]: Object.freeze(all.slice(-MAX_USED)) }
+    const all = [...new Set([...usedBefore(state, now).filter(one => !ids.includes(one)), ...ids])]
+    return { ...state.used, [id]: Object.freeze({ ids: Object.freeze(all.slice(-MAX_USED)), at: now }) }
   }
 
   // The one place where what a rule returned becomes the room's new state.
@@ -217,7 +228,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
         : player))
     }
     const game = { ...state.game, state: plain(result.state, `${id}: state`) }
-    let next = { ...state, players, game, ...(result.used === undefined ? {} : { used: remember(state, result.used) }) }
+    let next = { ...state, players, game, ...(result.used === undefined ? {} : { used: remember(state, result.used, now) }) }
     const over = rules.finished(game.state)
     if (over !== null && !isObject(over)) throw new TypeError(`${id}: finished must return null or { moment, standings }`)
     if (over !== null) return end(next, 'completed', null, events, over)
@@ -258,7 +269,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
     start(state, options, now, random, events) {
       const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null }
       const result = rules.start({
-        seats: seatsOf(state), options, data, used: state.used[id] ?? Object.freeze([]), now, random,
+        seats: seatsOf(state), options, data, used: usedBefore(state, now), now, random,
       })
       return apply({ ...state, game }, result, now, events, { fresh: true })
     },

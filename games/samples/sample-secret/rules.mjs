@@ -19,15 +19,16 @@ export const actions = {
 
 export function start({ seats, options, data, used, now, random }) {
   const rounds = options.rounds === 'one' ? 1 : 2
-  const left = data.words.filter(word => !used.includes(word)) // Not a word from an earlier game this evening.
-  const words = shuffle(left.length < rounds ? data.words : left, random).slice(0, rounds)
-  return { state: startRound({ words, round: 0, time: options.time }, seats, now, random), used: words }
+  // First the words nobody has seen this evening. With too few left, the list starts again from the oldest.
+  const fresh = shuffle(data.words.filter(word => !used.includes(word)), random)
+  const words = [...fresh, ...used].slice(0, rounds)
+  return startRound({ words, round: 0, time: options.time }, seats, now, random)
 }
 
 function startRound({ words, round, time }, seats, now, random) {
   const players = whoPlays(seats)
   const extra = littleOnes(seats).length > 0 ? LITTLE_EXTRA_MS : 0
-  return {
+  const state = {
     words, time, round: round + 1, step: 'write',
     players,
     knower: shuffle(players, random)[0] ?? null,
@@ -36,6 +37,7 @@ function startRound({ words, round, time }, seats, now, random) {
     votes: {}, // player id -> index in entries
     dueAt: now + WRITE_MS[time] + extra,
   }
+  return { state, window: true, used: [words[round]] } // Used once it's shown, so an early end wastes none.
 }
 
 export const deadline = state => state.dueAt
@@ -44,7 +46,7 @@ export function advance(state, { seats, now, random }) {
   if (state.step === 'write') return startVote(state, now, random)
   if (state.step === 'vote') return showWord(state, now)
   if (state.round === state.words.length) return { state: { ...state, step: 'over', dueAt: null } }
-  return { state: startRound(state, seats, now, random), window: true }
+  return startRound(state, seats, now, random)
 }
 
 function startVote(state, now, random) {

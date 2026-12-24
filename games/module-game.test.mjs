@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { createRoom } from './room.mjs'
-import { MAX_REPLY_BYTES, MAX_USED, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS } from './module-game.mjs'
+import { MAX_REPLY_BYTES, MAX_USED, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS, USED_MS } from './module-game.mjs'
 import { allDone, whoPlays } from './rounds.mjs'
 import { makeKidsPack, mulberry32 } from './test-helpers.mjs'
 
@@ -41,10 +41,9 @@ function next(state, seats, now) {
 
 const manifestOf = (id, min = 1) => ({ id, title: 'Sides', players: { min, max: 8 }, options: [], needs: [] })
 
-function table({ rules = {}, players = 3, min = 1, onProblem } = {}) {
-  let now = 1_000
+function table({ rules = {}, players = 3, min = 1, onProblem, now = 1_000, used } = {}) {
   const room = createRoom({
-    now, random: mulberry32(7), packs: [makeKidsPack()], onProblem,
+    now, random: mulberry32(7), packs: [makeKidsPack()], onProblem, used,
     modules: [{ manifest: manifestOf('sides', min), rules: { ...sides, ...rules }, data: {} }],
   })
   const { code } = room.getState()
@@ -302,7 +301,7 @@ test('a rule that breaks the contract throws, and its state is frozen', () => {
   assert.throws(() => playing({ rules: { act: () => ({ refuse: 'whatever' }) } }).act(1, 'hurry'), TypeError)
 })
 
-test('a game remembers what it used until the room closes, and no screen hears of it', () => {
+test('a game remembers what it used, in the next room too, and no screen hears of it', () => {
   const given = []
   const t = table({ rules: {
     start: more => { given.push(more.used); return { ...sides.start(more), used: [`first-${given.length}`] } },
@@ -321,14 +320,34 @@ test('a game remembers what it used until the room closes, and no screen hears o
   // The oldest first. One used again counts as new.
   assert.deepEqual(given, [[], ['later', 'first-1']])
   assert.ok(Object.isFrozen(given[1]))
-  assert.deepEqual(t.room.getState().used, { sides: ['first-2', 'later', 'first-1'] })
+  assert.deepEqual(t.room.getState().used.sides.ids, ['first-2', 'later', 'first-1'])
   assert.doesNotMatch(JSON.stringify([t.tv(), t.phone(1), t.phone(2)]), /first-|later|used/)
   t.run({ type: 'close', reason: 'over' })
-  assert.deepEqual(t.room.getState().used, {})
+  assert.doesNotMatch(JSON.stringify([t.tv(), t.phone(1)]), /first-|later|used/)
+  const { used } = t.room.getState()
+
+  // Until 12 hours after it last used something.
+  const nextRoom = now => {
+    const u = playing({ used, now, rules: { start: more => { given.push(more.used); return { ...sides.start(more), used: ['new'] } } } })
+    return [given.at(-1), u.room.getState().used.sides.ids]
+  }
+  const old = ['first-2', 'later', 'first-1']
+  assert.deepEqual(nextRoom(used.sides.at + USED_MS - 1), [old, [...old, 'new']])
+  assert.deepEqual(nextRoom(used.sides.at + USED_MS), [[], ['new']])
 
   const many = Array.from({ length: MAX_USED + 5 }, (_, i) => `q${i}`)
   const u = playing({ rules: { start: more => ({ ...sides.start(more), used: many }) } })
-  assert.deepEqual(u.room.getState().used.sides, many.slice(5))
+  assert.deepEqual(u.room.getState().used.sides.ids, many.slice(5))
+})
+
+test('standings that name a player twice are refused', () => {
+  const twice = { finished: s => (s.q > 1 ? { moment: { text: 'Twice' }, standings: [{ id: 'p1', place: 1 }, { id: 'p1', place: 2 }] } : null) }
+  assert.throws(() => playing({ rules: twice }).wait(10_000), TypeError)
+  const problems = []
+  const t = playing({ rules: twice, onProblem: (id, error) => problems.push(error.message) })
+  t.wait(10_000)
+  assert.deepEqual(problems, ['sides: standings name a player twice'])
+  assert.deepEqual([t.tv().endReason, t.tv().standings.map(({ id }) => id)], ['problem', ['p1', 'p2', 'p3']])
 })
 
 test('in the real server a broken game ends with the scores so far and the room lives on', () => {
