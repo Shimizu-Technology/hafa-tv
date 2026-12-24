@@ -73,7 +73,12 @@ private actor LivingRoom {
 
     /// Gives the answer as JSON.
     @discardableResult
-    func ask(_ op: String, _ fields: [String: Any] = [:]) async throws -> String {
+    func ask(_ op: String, _ fields: [String: any Sendable] = [:]) async throws -> String {
+        try await ask(op, plain: fields)
+    }
+
+    @discardableResult
+    private func ask(_ op: String, plain fields: [String: Any]) async throws -> String {
         last += 1
         let id = last
         var line = try JSONSerialization.data(withJSONObject: fields.merging(["id": id, "op": op]) { $1 })
@@ -100,7 +105,7 @@ private actor LivingRoom {
         guard let value = (try JSONSerialization.jsonObject(with: body) as? [String: Any])?["VALUE"] as? [String: Any],
               let app = value["APP_ID"] as? String else { throw JourneyError(description: "Not an app launch") }
         sent.append(app == "17" ? value["MESSAGE"] as? String ?? "" : app)
-        try await ask("launch", ["value": value])
+        try await ask("launch", plain: ["value": value])
     }
 
     func stop() {
