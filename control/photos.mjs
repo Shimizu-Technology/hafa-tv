@@ -244,8 +244,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       return false
     }
   }
-  // The 30 days count only while the server runs, with a clock nobody can set. The Mac's own clock
-  // may jump by a year, and that must never remove a photo early.
+  // The 30 days count while the server is on, the Mac's sleep included, with a clock nobody can set.
+  // The Mac's own clock may jump by a year, and that must never remove a photo early.
   let counted = ran()
   const notCounted = () => ran() - counted
   const validFiles = file => validAsset(fullName(file)) && validAsset(thumbName(file))

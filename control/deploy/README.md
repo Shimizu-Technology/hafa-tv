@@ -71,6 +71,8 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 
 **Another interface for the control page.** The page can use a different interface from the TV service, for example Wi-Fi when the cable is slow. Set `CONTROL_INTERFACE` in this installer's settings and `HAFA_CONTROL_IFACE` in the keeper's settings to the same name, run the keeper once, then run `network`. The TV service isn't touched. Without `HAFA_CONTROL_IFACE` both names follow the TV service's interface.
 
+**The second address.** Optional, for using the page away from home. See "The second address, with Tailscale" below.
+
 **The first owner.** After `network`:
 
 ```sh
@@ -109,13 +111,83 @@ sudo "$installer" update-page
 - After a power cut in the middle, run `rollback-page`. The TV service isn't affected.
 - If it says the TV service's job file differs, compare `MacPairing/deploy/com.shimizu.hafa-tv-home.plist` with the one in `/Library/LaunchDaemons`. No step installs that file. Put the right one in place by hand. The TV service reads it the next time it's loaded.
 
+## The second address, with Tailscale
+
+The page can have a second name that works wherever a phone has Tailscale on. It needs no route, port forwarding or Funnel: the page listens on this Mac's own Tailscale address, and Tailscale brings the phone there. Phones on the home Wi-Fi keep using the first name with Tailscale off. The TV service isn't involved, whichever interface it listens on.
+
+Before you start: Tailscale is installed and connected on this Mac, the installed control server knows the setting (`update-page` from this version or a later one), and your Tailscale access rules let the family's phones reach port 8755 on this Mac. The second name sits in the same DNS zone as the first, and isn't the TV's or the first page's name. The page still asks every device to join. Being on Tailscale alone opens nothing.
+
+1. **The certificate and the DNS name.** The keeper runs as `agent`, by itself every 15 minutes. Put the current one in place, with `release` as in "Prepare a release":
+
+   ```sh
+   state=/Users/agent/.local/share/hafa-tv-home
+   sudo -u agent test -e "$state/bin/dns-cert-keeper.sh.previous" ||
+     sudo -u agent cp -p "$state/bin/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh.previous"
+   sudo -u agent install -m 700 "$release/MacPairing/deploy/dns-cert-keeper.sh" "$state/bin/dns-cert-keeper.sh"
+   ```
+
+   Its settings are in `$state/secrets/cloudflare.env`. Add one line with your second name. The file must stay `agent`'s own, with mode 0600, or the keeper refuses it:
+
+   ```sh
+   sudo -u agent nano "$state/secrets/cloudflare.env"
+   ```
+
+   ```sh
+   HAFA_CONTROL_AWAY_HOST=control-away.example.test
+   ```
+
+   Run it once and read its log. Don't start the script by hand: from another account it stops without a word. The certificate can take a few minutes, so repeat the second line until the log says how it went:
+
+   ```sh
+   sudo launchctl kickstart system/com.shimizu.hafa-tv-dns-cert
+   sudo tail -20 "$state/logs/dns-cert.log"
+   ```
+
+   It should say `control: adding the away host to the certificate`, `control: installed combined certificate` and `away: created A record`. The home name works all the while. If the certificate for both names is refused, the page has no second address until a later run gets it. The home name never waits for it: when its own certificate is due, the keeper gets one for the home name alone.
+
+   The way back: take the `HAFA_CONTROL_AWAY_HOST` line out of `cloudflare.env` again, then put the keeper from before in place. It's used from the next run on:
+
+   ```sh
+   state=/Users/agent/.local/share/hafa-tv-home
+   sudo -u agent install -m 700 "$state/bin/dns-cert-keeper.sh.previous" "$state/bin/dns-cert-keeper.sh"
+   ```
+
+2. **The page.** Add `CONTROL_AWAY_HOST`, with the same name, to this installer's settings, and run `sudo "$installer" network`. The page is away for a few seconds and the TV service isn't touched. While that line is there, the installer of an older release stops with `unknown setting`, also for `rollback`. Use this release's installer, or take the line out first.
+3. **Does it listen?** `sudo tail -20 /private/var/log/hafa-control.log` shows `controlAwayOpened`. The other words are explained in `control/README.md`.
+4. **Does each address answer only for its own name?** Check from this Mac. Set the first three lines to your names and to the `CONTROL_INTERFACE` in this installer's settings, then paste the whole block. Each line prints what came back and what it should be. If a value is missing, it says which one and stops:
+
+   ```sh
+   (
+     home=control.example.test
+     away=control-away.example.test
+     interface=en0
+     tailscale=$(whence -p tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+     tailnet=$("$tailscale" ip -4)
+     lan=$(ipconfig getifaddr "$interface")
+     : "${home:?is empty}" "${away:?is empty}" "${tailnet:?is empty, so Tailscale is not connected}" "${lan:?is empty, so this is the wrong interface}"
+     ask() { curl -sS -o /dev/null -w "got %{http_code}, should be $1\n" --resolve "$2:8755:$3" "https://$2:8755/"; }
+     ask 200 "$away" "$tailnet"
+     ask 421 "$home" "$tailnet"
+     ask 421 "$away" "$lan"
+     ask 200 "$home" "$lan"
+   )
+   ```
+
+5. Check it from a phone that's already signed in at home. Turn Tailscale on, open Devices, tap "Open the away page", and say yes to the question with this device's name. Then turn Wi-Fi off and reload. Turn Tailscale off and reload: now it must not open.
+
+If a phone can't find the second name but step 4 works, its network may drop DNS answers with private addresses. Set a public DNS server in Tailscale's DNS settings, or allow the zone in the router.
+
+If Tailscale stops on this Mac, only the second address goes. It comes back by itself, also with another address. If Tailscale is off and another VPN on this Mac uses the same address range (`100.64.0.0/10`), the page and the keeper can take that VPN for Tailscale. The keeper then corrects the DNS record on its next run, within 15 minutes.
+
+**Take it out.** First make sure every owner can still get in at home. Run `control devices`, with the `control` line from "The first owner". Each owner's `signedInAt` must include `home`. An owner who only has `away` opens the second address and taps "Open the home page", at home. Ask the owners to open the home page once before you go on. Then remove `CONTROL_AWAY_HOST` and run `network`, remove `HAFA_CONTROL_AWAY_HOST` from the keeper's settings, and delete the second name's DNS record. The certificate keeps the second name until it's renewed, which does no harm. Sign-ins made there stop working, and the ones at home stay.
+
 ## Go back
 
 **Cancel the open invites first**, on the page under Devices, Open invites. This goes for `rollback` and `rollback-page` when the version you go back to is from before the switches for each member (#125). That version doesn't know the switches. If it approves an invite, the next update gives that person part of Control the TV (opening apps, going back to Hafa TV and messages), even if the invite had it off. If the page can't be reached, don't approve anybody until you've updated again, or check each new person under Devices after the update.
 
 The people already there keep their switches for the next update. Until then every member can do what members could before, so somebody with Control the TV off can open apps again.
 
-`rollback` undoes the last `switch` or `update`. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
+`rollback` undoes the last `switch` or `update`. With `CONTROL_AWAY_HOST` in the settings, run it with this release's installer, or take that line out first. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
 
 - After `switch`, the TV service from before the control page comes back. Its photo folder is empty, so it shows no photos.
 - After `update`, both services return to the version before it. The TV shows the published photos, without anything hidden since.
@@ -169,7 +241,7 @@ Then run `folders`, `private` and `stage`. Never do this after the first `switch
 There's no script for this. In order:
 
 1. Get the TV service off the published photos. If the last change was `switch`, run `rollback`. Otherwise stop the TV service, remove `publishedDir`, `publishedOwner`, `sharedGroup` and `statusDir` from its `config.json`, and start it. Its status should say `host=listening`.
-2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record.
+2. Take `HAFA_CONTROL_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the control page's DNS record, and the second name's if there is one.
 3. `sudo launchctl bootout system/com.shimizu.hafa-control`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-control.plist`.
 4. Delete `/usr/local/lib/hafa-control` and anything beside it that starts with that name, `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-control-install` and `/private/var/log/hafa-control.log`.
 5. `sudo dscl . -delete /Users/_hafacontrol` and `sudo dscl . -delete /Groups/_hafashare`.
