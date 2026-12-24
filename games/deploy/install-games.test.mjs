@@ -635,9 +635,9 @@ describe('versions', base, () => {
     const files = []
     mac.walk(mac.gamesCode, path => lstatSync(path).isDirectory() || files.push(path.slice(mac.gamesCode.length + 1)))
     const inside = folder => files.filter(name => name.startsWith(folder + '/')).map(name => name.slice(folder.length + 1)).sort()
-    // The last five are the reader of the family photos and what that imports.
+    // Then how Photo Reveal compares names, and the reader of the family photos with what that imports.
     assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs', 'worked',
-      'games-photos.mjs', 'home.cjs', 'photos.mjs', 'published-manifest.mjs', 'published.mjs'].sort())
+      'game-names.mjs', 'games-photos.mjs', 'home.cjs', 'photos.mjs', 'published-manifest.mjs', 'published.mjs'].sort())
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
       assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
     }
