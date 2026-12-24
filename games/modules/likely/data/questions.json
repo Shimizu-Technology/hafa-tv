@@ -1,0 +1,182 @@
+[
+  {
+    "id": "snack-hider",
+    "text": "Who's most likely to hide the best snacks for later?",
+    "title": "Snack Hider",
+    "kids": true
+  },
+  {
+    "id": "puppy-whisperer",
+    "text": "Who's most likely to make friends with a stray dog?",
+    "title": "Puppy Whisperer",
+    "kids": true
+  },
+  {
+    "id": "movie-napper",
+    "text": "Who's most likely to fall asleep during movie night?",
+    "title": "Movie Napper",
+    "kids": true
+  },
+  {
+    "id": "sandcastle-boss",
+    "text": "Who's most likely to build the biggest sandcastle?",
+    "title": "Sandcastle Boss",
+    "kids": true
+  },
+  {
+    "id": "giggle-champ",
+    "text": "Who's most likely to laugh first in a staring contest?",
+    "title": "Giggle Champ",
+    "kids": true
+  },
+  {
+    "id": "living-room-star",
+    "text": "Who's most likely to sing at the top of their lungs?",
+    "title": "Living Room Star",
+    "kids": true
+  },
+  {
+    "id": "sock-rebel",
+    "text": "Who's most likely to accidentally wear mismatched socks?",
+    "title": "Sock Rebel",
+    "kids": true
+  },
+  {
+    "id": "sweet-tooth",
+    "text": "Who's most likely to eat dessert before dinner?",
+    "title": "Sweet Tooth",
+    "kids": true
+  },
+  {
+    "id": "rainbow-spotter",
+    "text": "Who's most likely to spot a rainbow first?",
+    "title": "Rainbow Spotter",
+    "kids": true
+  },
+  {
+    "id": "joke-captain",
+    "text": "Who's most likely to tell the silliest joke at dinner?",
+    "title": "Joke Captain",
+    "kids": true
+  },
+  {
+    "id": "water-bug",
+    "text": "Who's most likely to stay in the pool until sunset?",
+    "title": "Water Bug",
+    "kids": true
+  },
+  {
+    "id": "dance-inventor",
+    "text": "Who's most likely to invent a brand-new dance move?",
+    "title": "Dance Inventor",
+    "kids": true
+  },
+  {
+    "id": "early-bird",
+    "text": "Who's most likely to wake up earliest on a holiday?",
+    "title": "Early Bird",
+    "kids": true
+  },
+  {
+    "id": "fry-sharer",
+    "text": "Who's most likely to share their last french fry?",
+    "title": "Fry Sharer",
+    "kids": true
+  },
+  {
+    "id": "turtle-keeper",
+    "text": "Who's most likely to adopt a pet turtle on a whim?",
+    "title": "Turtle Keeper",
+    "kids": true
+  },
+  {
+    "id": "overpacker",
+    "text": "Who's most likely to pack ten outfits for a two-day trip?",
+    "title": "Overpacker",
+    "kids": false
+  },
+  {
+    "id": "key-detective",
+    "text": "Who's most likely to lose their keys while holding them?",
+    "title": "Key Detective",
+    "kids": false
+  },
+  {
+    "id": "feast-maker",
+    "text": "Who's most likely to cook enough food for twenty people?",
+    "title": "Feast Maker",
+    "kids": false
+  },
+  {
+    "id": "right-on-time",
+    "text": "Who's most likely to arrive ten minutes early everywhere?",
+    "title": "Right On Time",
+    "kids": false
+  },
+  {
+    "id": "mystery-walker",
+    "text": "Who's most likely to forget why they walked into a room?",
+    "title": "Mystery Walker",
+    "kids": false
+  },
+  {
+    "id": "lucky-guesser",
+    "text": "Who's most likely to win a trivia night by pure luck?",
+    "title": "Lucky Guesser",
+    "kids": false
+  },
+  {
+    "id": "storyteller",
+    "text": "Who's most likely to turn a five-minute story into an epic?",
+    "title": "Storyteller",
+    "kids": false
+  },
+  {
+    "id": "slow-texter",
+    "text": "Who's most likely to text back three days later?",
+    "title": "Slow Texter",
+    "kids": false
+  },
+  {
+    "id": "tape-engineer",
+    "text": "Who's most likely to fix something with tape and hope?",
+    "title": "Tape Engineer",
+    "kids": false
+  },
+  {
+    "id": "leftover-pro",
+    "text": "Who's most likely to bring leftovers home from every party?",
+    "title": "Leftover Pro",
+    "kids": false
+  },
+  {
+    "id": "bold-builder",
+    "text": "Who's most likely to read the instructions after building it?",
+    "title": "Bold Builder",
+    "kids": false
+  },
+  {
+    "id": "chat-spark",
+    "text": "Who's most likely to keep every group chat alive?",
+    "title": "Chat Spark",
+    "kids": false
+  },
+  {
+    "id": "trip-planner",
+    "text": "Who's most likely to plan an entire road trip to the minute?",
+    "title": "Trip Planner",
+    "kids": false
+  },
+  {
+    "id": "super-fan",
+    "text": "Who's most likely to cheer the loudest at a game?",
+    "title": "Super Fan",
+    "kids": false
+  },
+  {
+    "id": "photo-director",
+    "text": "Who's most likely to take twenty tries to get one group photo?",
+    "title": "Photo Director",
+    "kids": false
+  }
+]

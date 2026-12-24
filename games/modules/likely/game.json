@@ -1,0 +1,27 @@
+{
+  "id": "likely",
+  "title": "Who's Most Likely To",
+  "group": "grown",
+  "players": {
+    "min": 3,
+    "max": 8
+  },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "questions",
+      "label": "Questions",
+      "value": "q8",
+      "values": [
+        { "value": "q5", "label": "5" },
+        { "value": "q8", "label": "8" },
+        { "value": "q12", "label": "12" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "turns",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["data/questions.json"]
+}
