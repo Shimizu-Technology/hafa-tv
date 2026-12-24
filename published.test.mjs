@@ -2983,6 +2983,32 @@ test('a slow answer just before the page gives up goes on as if nothing happened
   assert.equal(b.shown()[0], b.images.at(-1))
 })
 
+test('a photo that was dropped while it was decoding never counts as ready', async () => {
+  const decoders = []
+  const b = browserHarness({
+    comesBack: true, decode: () => new Promise(resolve => decoders.push(resolve)),
+    onEvent: async () => ({ key: '1'.repeat(32), count: 3 })
+  })
+  await b.activate()
+  b.images[0].onload()
+  decoders.shift()()
+  await b.until(() => b.shown().length === 1)
+  await b.heartbeat(2000)
+  b.images[1].onload()
+  b.advance(1800)
+  b.jump(6500) // Past the photo lease with no timer in between, and before the page gives up.
+  decoders.shift()()
+  await Promise.resolve()
+  assert.equal(b.layers.length, 1, 'the page keeps only what it shows')
+  await b.heartbeat(200)
+  await b.until(() => b.images.length === 3)
+  for (let i = 0; i < 6; i++) await b.heartbeat(2000)
+  assert.equal(b.shown()[0], b.images[0], 'the photo stays until the next one is really there')
+  b.images[2].onload()
+  decoders.shift()()
+  await b.until(() => b.shown()[0] === b.images[2])
+})
+
 test('kept photos still go at once when the page is hidden, frozen, asleep for long or the clock steps back', async () => {
   const ways = {
     hidden(b) { b.document.hidden = true; b.emit('visibilitychange') },

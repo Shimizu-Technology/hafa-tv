@@ -359,13 +359,14 @@
         if (next !== image) return
         clearTimeout(deadline)
         image.onload = image.onerror = null
-        if (key !== imageKey || !alive()) {
+        // Looking at the lease can start keeping the photos, and that drops this one.
+        if (key !== imageKey || !alive() || next !== image) {
           next = null
           discard(image)
           return
         }
         try { frame(image, host) } catch (_) { return failed() }
-        if (key !== imageKey || !alive()) {
+        if (key !== imageKey || !alive() || next !== image) {
           next = null
           discard(image)
           return
