@@ -64,7 +64,9 @@ export function tvSet(shown, guamDate, limit = MAX_PHOTOS) {
   return [...newest, ...daily.slice(0, limit - newest.length).map(([, id]) => id)]
 }
 
-export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, { readSettings, maxPhotos, ran = () => performance.now() } = {}) {
+export function photoStore(db, { state, publishedDir, sharedGid, statusDir, statusUid }, now, checkpoint, {
+  readSettings, maxPhotos, ran = () => performance.now(), photoGone = () => {}
+} = {}) {
   createPhotoTables(db)
   createAlbumTables(db)
   const select = db.prepare('SELECT id, state, version FROM photos WHERE id = ?')
@@ -221,6 +223,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (to === 'deleted') noteDeleted.run(id, state, time, -Math.ceil(notCounted()))
       else forgetDeleted.run(id)
     }
+    // A hidden photo keeps its place in the games and rests. Deleting ends it, so if the photo comes
+    // back, somebody chooses it for the games again.
+    if (to !== 'hidden') photoGone(id)
     event.run(actor, action, id, time)
     changed = true
   }
@@ -586,6 +591,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     uploadReceipt(id, identity) {
       return uploads.receipt(id, identity) ?? { received: false }
     },
+    photoFile: fileOf,
+    photoPath: id => join(assets, fullName(fileOf(id))),
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)

@@ -303,6 +303,8 @@ test('what a device may do is the same at both addresses, and a change counts at
         ['/api/photos/many/remove', { photos: [] }, role === 'owner'],
         ...['hide', 'restore', 'delete', 'undelete'].map(action => [`/api/photos/${noPhoto}/${action}`, { version: 1 }, may('photos')]),
         [`/api/photos/${noPhoto}/turn`, { version: 1, to: 'left' }, may('photos')],
+        [`/api/photos/${noPhoto}/games`, { version: 0, kind: 'person', name: 'Test', year: null }, may('photos')],
+        [`/api/photos/${noPhoto}/games-remove`, { version: 1 }, may('photos')],
         ['/api/settings', undefined, may('tv')],
         ['/api/devices', undefined, role === 'owner'],
         ['/api/invites', { role: 'owner' }, role === 'owner'],

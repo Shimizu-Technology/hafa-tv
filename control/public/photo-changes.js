@@ -39,6 +39,15 @@ const thesePhotos = count => count === 1 ? 'this photo' : photosText(count)
 const photosText = count => count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos'
 export const daysLeftText = days => days < 1 ? 'Goes today' : days === 1 ? '1 day left' : days + ' days left'
 
+// For the question before deleting. A photo only has `game` while it's chosen for the games.
+export function leavesGamesText(photos) {
+  const chosen = photos.filter(photo => photo.game).length
+  if (!chosen) return null
+  if (photos.length === 1) return 'It leaves the games too, and has to be chosen for them again if you restore it.'
+  const [which, leave, have, it] = chosen === 1 ? ['The photo', 'leaves', 'has', 'it'] : ['The ' + chosen + ' photos', 'leave', 'have', 'them']
+  return which + ' chosen for the games ' + leave + ' those too, and ' + have + ' to be chosen again if you restore ' + it + '.'
+}
+
 const photoFullDate = new Intl.DateTimeFormat('en-GB', {
   day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Pacific/Guam'
 })
@@ -291,6 +300,7 @@ export function photoChanges({
           library && (count === 1 ? STAYS_IN_LIBRARY
             : library === count ? 'This only removes them from Hafa TV. They stay in your photo library.'
               : library + (library === 1 ? ' of them stays' : ' of them stay') + ' in your photo library. This only removes ' + (library === 1 ? 'it' : 'them') + ' from Hafa TV.'),
+          leavesGamesText(photos),
           empties && PLAIN_BACKGROUND
         ]
       },

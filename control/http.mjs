@@ -117,6 +117,7 @@ export const controlRoutes = new Map(Object.entries({
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/game-photos.js': readCode('game-photos.js', 'text/javascript; charset=utf-8'),
   '/photo-changes.js': readCode('photo-changes.js', 'text/javascript; charset=utf-8'),
   '/photo-select.js': readCode('photo-select.js', 'text/javascript; charset=utf-8'),
   '/people.js': readCode('people.js', 'text/javascript; charset=utf-8'),
@@ -184,6 +185,14 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/photos/:id/games': {
+    ...write('photos', ({ id, data, identity, store }) => store.useInGames(id, data, identity.id)),
+    param: PHOTO_ID, photoState: true, visible: photoAccess
+  },
+  '/api/photos/:id/games-remove': {
+    ...write('photos', ({ id, data, identity, store }) => store.stopUsingInGames(id, data.version, identity.id)),
+    param: PHOTO_ID, photoState: true, visible: photoAccess, allowWhileUpdating: true
+  },
   '/api/photos/:id/undelete': photoChange('undelete'),
   '/api/photos/:id/turn': {
     ...write('photos', ({ id, data, identity, prepared, store }) =>
@@ -920,7 +929,8 @@ export function controlHTTP({
         identity = store.identity(session.hash)
         authorize(route, identity)
       }
-      if (photoRoute) photoReady()
+      // Something taken off the TV or out of the games is gone already, so say so.
+      if (photoRoute && !route.allowWhileUpdating) photoReady()
       // Both reads and serialization are synchronous after this check.
       const context = {
         identity, session, store, data, id, query, place, otherAddress,

@@ -4,6 +4,7 @@ import { constants, lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { anonymousInput } from './photo-files.mjs'
+import { GAME_PHOTO_SIDES } from '../games-photos.mjs'
 import { isJpeg } from '../photos.mjs'
 
 export const MAX_INPUT_BYTES = 40 * 1024 * 1024
@@ -549,7 +550,7 @@ export function createConverter({
   let closePromise = null
   const queue = []
 
-  async function executeJob(inputPath, job) {
+  async function executeJob(inputPath, job, games) {
     let jobDir, stagedInput
     try {
       if (job.cancelled) return { ok: false, reason: 'closed' }
@@ -575,8 +576,8 @@ export function createConverter({
       if (job.cancelled) return { ok: false, reason: 'closed' }
 
       const jobInput = join(jobDir, `in-${tag}`)
-      const jobPhoto = join(jobDir, `photo-${tag}.jpg`)
-      const jobThumb = join(jobDir, `thumb-${tag}.jpg`)
+      const names = games ? GAME_PHOTO_SIDES.map((_, step) => `game-${step}`) : ['photo', 'thumb']
+      const outputs = names.map(name => join(jobDir, `${name}-${tag}.jpg`))
 
       const received = typeof inputPath !== 'string' && useAnonymousInput ? inputPath : null
       if (!received) {
@@ -586,15 +587,20 @@ export function createConverter({
         stagedInput = staged.input
       }
       const input = received ?? stagedInput
-      const run = await runTool(toolPath, [input ? '--input-fd' : jobInput, jobPhoto, jobThumb], timeoutMs, job, input)
+      const args = [...(games ? ['--games'] : []), input ? '--input-fd' : jobInput, ...outputs]
+      const run = await runTool(toolPath, args, timeoutMs, job, input)
       if (!run.ok) return run
 
       if (job.cancelled) return { ok: false, reason: 'closed' }
 
-      const photoRead = await readSafeOutput(jobPhoto, maxPhotoBytes)
-      if (!photoRead.ok) return photoRead
-      const thumbRead = await readSafeOutput(jobThumb, maxPhotoBytes)
-      if (!thumbRead.ok) return thumbRead
+      const reads = []
+      for (const output of outputs) {
+        const read = await readSafeOutput(output, maxPhotoBytes)
+        if (!read.ok) return read
+        reads.push(read)
+      }
+      if (games) return { ok: true, pictures: reads.map(({ data }) => data) }
+      const [photoRead, thumbRead] = reads
 
       const photoCheck = checkJpegOutput(photoRead.data, {
         maxBytes: maxPhotoBytes,
@@ -637,7 +643,7 @@ export function createConverter({
     job.done = (async () => {
       let result
       try {
-        result = await executeJob(item.inputPath, job)
+        result = await executeJob(item.inputPath, job, item.games)
       } catch {
         result = { ok: false, reason: job.cancelled ? 'closed' : 'converter_failed' }
       }
@@ -656,7 +662,7 @@ export function createConverter({
     if (job.child) hardKill(job.child)
   }
 
-  function convert(inputPath, { signal } = {}) {
+  function convert(inputPath, { signal, games = false } = {}) {
     if (closed || signal?.aborted) {
       return Promise.resolve({ ok: false, reason: 'closed' })
     }
@@ -664,7 +670,7 @@ export function createConverter({
       return Promise.resolve({ ok: false, reason: 'queue_full' })
     }
     return new Promise(resolve => {
-      const item = { inputPath, finish(result) {
+      const item = { inputPath, games, finish(result) {
         signal?.removeEventListener('abort', cancel)
         resolve(result)
       } }
@@ -702,5 +708,8 @@ export function createConverter({
     return { running, queued: queue.length, maxQueue, closed }
   }
 
-  return { convert, close, stats }
+  // The same photo in the games' five sizes, smallest first. The caller checks the pictures.
+  const convertForGames = (inputPath, options) => convert(inputPath, { ...options, games: true })
+
+  return { convert, convertForGames, close, stats }
 }
