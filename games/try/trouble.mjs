@@ -396,7 +396,7 @@ async function standsStill(context, watch) {
 // Somebody takes the photo on the TV out of the games, before the reveal. Ten seconds is what the family is told.
 async function photoHidden({ check, isOn, room, tv, album, say }) {
   const panelNow = () => room.view({ role: 'tv' }).panel
-  const src = () => tv.page.evaluate(() => performance.getEntriesByType('resource').map(({ name }) => name).filter(name => name.includes('/photos/')).at(-1) ?? null)
+  const src = () => tv.page.evaluate(() => performance.getEntriesByType('resource').filter(({ initiatorType }) => initiatorType === 'img').map(({ name }) => name).filter(name => name.includes('/photos/')).at(-1) ?? null)
   const guessing = panel => (panel?.photoId && (panel.phase ?? panel.step) !== 'reveal' ? panel.photoId : null)
   const photoId = album && await until(() => !isOn() || guessing(panelNow()), 'a photo to guess', TURN_MS).catch(() => null)
   if (!photoId || !isOn()) return check('a photo is taken away before its reveal', false, photoId ? LONGER : 'this game shows none')
