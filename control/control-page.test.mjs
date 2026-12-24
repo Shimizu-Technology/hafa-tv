@@ -6623,6 +6623,73 @@ test('Undo stays in the banner when it can be tried again', async () => {
   }
 })
 
+test('a lost Undo keeps the focus on Undo, so a second Enter never skips another photo', async () => {
+  for (const recheck of ['answers', 'lost']) {
+    const [a, b] = [reviewItem(1), reviewItem(2)]
+    let lost = false
+    const f = reviewHarness({
+      next: [a, b],
+      onRequest(reqPath, _data, h) {
+        if (reqPath === '/api/review/' + a.id + '/skip') {
+          h.setWaiting([b])
+          h.setRowState(a.id, { state: 'approving', version: 2, mine: false, waiting: false })
+          return { status: 409, error: 'review-changed', current: { ...a, state: 'approving', version: 2, photo: null, mine: false } }
+        }
+        if (reqPath === '/api/review/' + a.id + '/back') {
+          lost = recheck === 'lost'
+          throw new TypeError('Load failed')
+        }
+        if (lost && reqPath.startsWith('/api/review?')) throw new TypeError('Load failed')
+      }
+    })
+    await setImmediate()
+    f.screen.button('From Immich (2)').fire('click')
+    f.wait(700)
+    f.screen.buttonByKey('review-skip').fire('click')
+    await setImmediate()
+    f.wait(700)
+    for (const press of [1, 2]) {
+      const undo = f.screen.buttonByKey('review-banner-action')
+      if (press === 1) undo.focus()
+      assert.equal(f.screen.document.activeElement, undo, recheck + ' press ' + press)
+      f.screen.document.activeElement.fire('click')
+      await setImmediate()
+      await setImmediate()
+    }
+    assert.equal(f.screen.document.activeElement, f.screen.buttonByKey('review-banner-action'), recheck)
+    assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + a.id + '/back').length, 2, recheck)
+    assert.deepEqual(f.screen.calls.filter(c => c.path === '/api/review/' + b.id + '/skip'), [], recheck)
+  }
+})
+
+test('Hide can be tried again when its reply is lost and someone else approved the photo', async () => {
+  const [a, b] = [reviewItem(1), reviewItem(2)]
+  const photo = { id: 'f'.repeat(32), state: 'shown', version: 1 }
+  const f = reviewHarness({
+    next: [a, b],
+    onRequest(reqPath, _data, h) {
+      if (reqPath === '/api/review/' + a.id + '/skip') {
+        h.setWaiting([b])
+        return { status: 409, error: 'review-changed', current: { ...a, state: 'approved', version: 2, photo, mine: false } }
+      }
+      if (reqPath === '/api/photos/' + photo.id + '/hide') throw new TypeError('Load failed')
+    }
+  })
+  await setImmediate()
+  f.screen.button('From Immich (2)').fire('click')
+  f.wait(700)
+  f.screen.buttonByKey('review-skip').fire('click')
+  await setImmediate()
+  assert.equal(f.screen.buttonByKey('review-banner-action').textContent, 'Hide')
+  for (const press of [1, 2]) {
+    f.screen.buttonByKey('review-banner-action').fire('click')
+    await setImmediate()
+    await setImmediate()
+    assert.equal(f.screen.buttonByKey('review-banner-action')?.textContent, 'Hide', 'press ' + press)
+  }
+  assert.equal(f.screen.calls.filter(c => c.path === '/api/photos/' + photo.id + '/hide').length, 2)
+})
+
 test('Refresh in Skipped reloads the list even while the page is already checking', async () => {
   const [a, b] = [1, 2].map(n => reviewItem(n, { state: 'skipped', version: 2 }))
   let listed = [a]
