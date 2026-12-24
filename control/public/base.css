@@ -67,6 +67,7 @@
   --dock: var(--tabs);
   --side: 0px;
   --raise: 0px; /* What a screen keeps for its own bar above that. */
+  --sending: 0px; /* And the strip while photos are being sent (photos.css). */
 }
 
 @media (prefers-color-scheme: dark) {
@@ -336,7 +337,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 /* --- Messages: one toast above the tabs, and one quiet line for what stays wrong --- */
 
 #notice:not(:empty, .sr-only) {
-  position: fixed; z-index: 5; bottom: calc(var(--dock) + var(--raise) + var(--s3)); left: calc(var(--side) + var(--s3)); right: var(--s3);
+  position: fixed; z-index: 5; bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s3)); left: calc(var(--side) + var(--s3)); right: var(--s3);
   display: flex; align-items: center; gap: var(--s2) var(--s3); width: fit-content; max-width: min(520px, calc(100vw - var(--side) - 2 * var(--s3)));
   min-height: var(--touch); margin-inline: auto; padding: var(--s2) var(--s4) var(--s2) var(--s3);
   border-radius: var(--r-control); background: var(--inverse); color: var(--on-inverse); box-shadow: var(--shadow);
@@ -353,16 +354,16 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .toast-shade { position: fixed; z-index: 5; pointer-events: auto; }
 
 .strip {
-  position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--raise) + var(--s2)); left: calc(var(--side) + var(--s3)); right: var(--s3);
+  position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2)); left: calc(var(--side) + var(--s3)); right: var(--s3);
   width: fit-content; max-width: calc(100vw - var(--side) - 2 * var(--s3)); margin-inline: auto; padding: 6px var(--s3);
   border-radius: var(--r-small); background: var(--warn-soft); color: var(--warn); font-size: var(--small); font-weight: 600; line-height: 1.4;
   text-align: center; pointer-events: none;
 }
 .strip:empty { display: none; }
 /* Sending again, while the line above says there's no connection. */
-.strip:not(:empty) ~ .trying { bottom: calc(var(--dock) + var(--raise) + var(--s2) + 2.4rem); }
+.strip:not(:empty) ~ .trying { bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2) + 2.4rem); }
 /* A toast and a line that stays are never on top of each other. */
-body:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { bottom: calc(var(--dock) + var(--raise) + var(--s2) + 2.6rem); }
+body:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { bottom: calc(var(--dock) + var(--raise) + var(--sending) + var(--s2) + 2.6rem); }
 
 /* --- The sheet: from the bottom on a phone, in the middle on a laptop --- */
 

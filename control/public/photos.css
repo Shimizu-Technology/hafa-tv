@@ -1,56 +1,134 @@
-/* Photos: the library, one photo, choosing many, sending, and To check (photos-page.js, photo-changes.js, photo-select.js,
-   upload-page.js, game-photos.js, review.js). */
+/* Photos: the library, one photo over the whole screen, choosing many, sending, and To check (photos-page.js, photo-*.js,
+   upload-page.js, game-photos.js, check-page.js, review.js). */
 
 /* --- The library --- */
 
-.photo-tabs {
-  flex-wrap: nowrap; gap: 6px; margin: 0 calc(-1 * var(--gutter)); padding: 3px var(--gutter); overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: var(--gutter);
+.photo-quiet { padding-inline: var(--s3); background: none; color: var(--accent); }
+.photo-away { visibility: hidden; }
+.photo-header .actions { flex-wrap: nowrap; }
+button.photo-add { width: var(--touch); min-height: var(--touch); padding: 0; border-radius: 50%; }
+.photo-add span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 40em) {
+  button.photo-add { width: auto; padding-inline: var(--s4) var(--s5); border-radius: var(--r-pill); }
+  button.photo-add span { position: static; width: auto; height: auto; clip-path: none; }
 }
-.photo-tabs::-webkit-scrollbar { display: none; }
-.photo-tabs button { flex: none; scroll-snap-align: start; padding-inline: var(--s3); border-radius: var(--r-pill); }
-.photo-tabs button[aria-pressed="true"] { background: var(--ink); color: var(--page); box-shadow: none; }
+.photo-tools { display: flex; align-items: center; gap: var(--s2) var(--s3); min-height: var(--touch); margin-bottom: var(--s2); }
+.photo-tools .photo-count { flex: 1 1 auto; min-width: 0; font-size: var(--small); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.photo-tools button { flex: none; max-width: 55%; border-radius: var(--r-pill); padding-inline: var(--s3) var(--s4); overflow-wrap: anywhere; }
+.photo-filter .icon { width: 20px; height: 20px; }
+.photo-recovery { justify-items: start; margin-top: var(--s3); }
+.photo-recovery:empty { display: none; }
 
-.photo-count, .photo-recovery { margin-top: var(--s3); }
-.photo-recovery:empty, .photo-count:empty:not(:has(+ .photo-grid > .photo-tile)) { display: none; }
-.photo-count { min-height: 1.5em; }
-.photo-recovery { justify-items: start; }
+/* --- The grid of photos (photo-grid.js), edge to edge --- */
 
-.photo-list-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); min-height: var(--touch); margin-top: var(--s2); }
-.photo-list-tools select { width: auto; min-height: var(--touch); padding-block: var(--s2); border-color: transparent; background-color: transparent; padding-left: 0; font-size: var(--body); font-weight: 600; }
-.photo-select-hidden { visibility: hidden; }
-
-.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(140px, 42vw, 170px)), 1fr)); gap: var(--s3); }
-.photo-grid > .panel { grid-column: 1 / -1; justify-items: start; margin-top: var(--s3); }
-.photo-tile { position: relative; min-width: 0; }
-.photo-tile[aria-hidden="true"] { visibility: hidden; }
-.photo-tile[aria-hidden="true"]::before { content: ''; display: block; aspect-ratio: 1; }
-.photo-tile[aria-hidden="true"].photo-owned::before { margin-bottom: 49px; }
-.photo-tile:focus:not(:focus-visible) { outline: none; }
-.photo-frame { aspect-ratio: 1; }
-.photo-moved .photo-frame img { opacity: .48; }
-.photo-open { display: block; position: relative; width: 100%; padding: 0; aspect-ratio: 1; border-radius: var(--r-control); background: var(--sunken); overflow: hidden; }
-.photo-open img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.photo-live, .photo-out { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 3px var(--s2); border-radius: var(--r-pill); background: var(--surface); color: var(--ink); font-size: var(--small); font-weight: 600; }
-.photo-live { background: var(--photo-shade); color: var(--on-photo); }
-.photo-actions:not(:empty) { margin-top: 5px; gap: var(--s1); min-height: var(--touch); }
-main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: var(--touch); margin-top: 5px; }
-.photo-actions span { padding-inline: 5px; color: var(--dim); font-size: var(--small); font-weight: 600; }
-.photo-actions button:not(.primary) { padding-inline: var(--s2); background: none; }
-.photo-actions [aria-disabled="true"] { cursor: wait; color: var(--dim); }
-.photo-actions .photo-more { display: grid; place-items: center; min-width: var(--touch); margin-left: auto; padding: 0; color: var(--dim); }
-.photo-frame .photo-retry { width: 100%; height: 100%; background: var(--sunken); }
+.photo-wall { margin-inline: calc(-1 * var(--gutter)); outline: none; overflow-anchor: none; }
+.photo-group + .photo-group { margin-top: var(--s5); }
+.photo-group-line { display: flex; align-items: center; justify-content: space-between; gap: var(--s1) var(--s3); min-height: var(--touch); padding-inline: var(--gutter); }
+.photo-group-line h2 { font-size: var(--large); font-weight: 600; }
+.photo-group-count { color: var(--dim); font-size: var(--small); font-variant-numeric: tabular-nums; }
+.photo-group-all { margin-right: calc(-1 * var(--s3)); padding-inline: var(--s3); background: none; color: var(--accent); }
+.photo-squares { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
+@media (min-width: 34em) { .photo-squares { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (min-width: 52.5em) {
+  .photo-wall { margin-inline: 0; }
+  .photo-group-line { padding-inline: 0; }
+  .photo-squares { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); border-radius: var(--r-control); }
+}
+.photo-square, .photo-square[aria-pressed="true"] {
+  position: relative; display: block; width: 100%; min-height: 0; padding: 0; aspect-ratio: 1; overflow: hidden; border-radius: 0; background: var(--sunken); box-shadow: none;
+  content-visibility: auto; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.photo-square:active:not(:disabled) { transform: none; }
+.photo-square[aria-hidden="true"] { visibility: hidden; }
+.photo-square:focus-visible { outline-offset: -4px; outline-color: var(--on-photo); box-shadow: inset 0 0 0 7px var(--focus); }
+.photo-square img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; transition: opacity var(--quick) var(--ease), transform var(--quick) var(--ease); }
+.photo-dim img { opacity: .38; }
+.photo-broken img { visibility: hidden; }
+.photo-tag {
+  position: absolute; left: 5px; bottom: 5px; max-width: calc(100% - 10px); padding: 2px var(--s2); border-radius: var(--r-pill);
+  background: var(--photo-shade); color: var(--on-photo); font-size: var(--small); font-weight: 600; line-height: 1.35;
+}
+.photo-sign { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink); }
+.photo-sign .photo-icon { width: 28px; height: 28px; }
 .photo-icon { flex: none; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.photo-more .photo-icon { stroke-width: 3.2; }
 
-/* --- One photo, and its "…" --- */
+/* Choosing: a ring at the corner of every photo, and a tick in the ones that are chosen. */
+.photo-choosing .photo-square[aria-pressed]::before {
+  content: ''; position: absolute; z-index: 1; top: 6px; right: 6px; width: 26px; height: 26px; border: 2px solid var(--on-photo); border-radius: 50%; background: var(--photo-shade);
+}
+.photo-choosing .photo-square[aria-pressed="true"]::before { background: var(--accent); border-color: var(--on-accent); }
+.photo-choosing .photo-square[aria-pressed="true"]::after {
+  content: ''; position: absolute; z-index: 1; top: 11px; right: 15px; width: 8px; height: 13px; border: solid var(--on-accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
+}
+.photo-choosing .photo-square[aria-pressed="true"] img { transform: scale(.86); }
+.photo-choosing .photo-square[aria-pressed="true"] { background: var(--accent-soft); }
 
-.photo-full { margin-top: var(--s3); }
-.photo-full-bar { align-items: center; }
-.photo-image { display: grid; place-items: center; min-height: min(66vh, 760px); border-radius: var(--r-control); background: var(--sunken); }
-.photo-full img { display: block; width: 100%; height: min(66vh, 760px); object-fit: contain; border-radius: var(--r-control); background: var(--sunken); }
-.photo-full-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); max-width: 520px; }
-.photo-full-tools > * { flex-direction: column; gap: var(--s1); min-height: 60px; padding: var(--s2) var(--s1); font-size: var(--small); }
-.photo-full-albums { margin-top: var(--s3); max-width: 680px; }
+/* --- One photo over the whole screen (photo-viewer.js), always dark --- */
+
+.viewer {
+  position: fixed; z-index: 4; inset: 0; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); overflow: hidden; outline: none;
+  background: var(--shade); color: var(--on-photo); animation: fade var(--quick) var(--ease);
+  --focus: #fff; --sunken: #ffffff1f; --ink: var(--on-photo); --dim: #ffffffc4;
+}
+.viewer-stage { grid-area: 1 / 1 / 4 / 2; position: relative; overflow: hidden; touch-action: pinch-zoom; user-select: none; -webkit-user-select: none; }
+.viewer-stage.viewer-zoomed { touch-action: auto; }
+.viewer-track { position: absolute; inset: calc(64px + env(safe-area-inset-top, 0px)) 0 calc(84px + var(--safe)); }
+.viewer-moving { transition: transform var(--slide) var(--ease); }
+.viewer-slide { position: absolute; inset: 0; }
+.viewer-slide[data-place="-1"] { left: -100%; right: 100%; }
+.viewer-slide[data-place="1"] { left: 100%; right: -100%; }
+.viewer-slide img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; -webkit-touch-callout: default; }
+.viewer-full { opacity: 0; }
+.viewer-loaded .viewer-full { opacity: 1; }
+.viewer-loaded .viewer-small { visibility: hidden; }
+.viewer-missing { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s6); color: var(--dim); text-align: center; }
+.viewer-again { position: absolute; left: 50%; bottom: var(--s4); transform: translateX(-50%); background: var(--photo-shade); }
+
+.viewer-top {
+  grid-area: 1 / 1; position: relative; display: flex; align-items: center; gap: var(--s3); min-height: 64px;
+  padding: env(safe-area-inset-top, 0px) max(var(--s4), env(safe-area-inset-right, 0px)) 0 max(var(--s2), env(safe-area-inset-left, 0px));
+}
+.viewer-round { flex: none; width: var(--touch); padding: 0; border-radius: 50%; background: var(--sunken); }
+.viewer-round:disabled { cursor: default; opacity: .35; }
+.viewer-words { display: grid; flex: 1 1 auto; min-width: 0; }
+.viewer-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-words strong { font-size: var(--body); }
+.viewer-words > :empty { display: none; }
+.viewer-count { flex: none; color: var(--dim); font-size: var(--small); font-variant-numeric: tabular-nums; }
+
+/* On a phone the arrows lie at the foot of the photo, where a thumb is. */
+.viewer-arrow { position: absolute; z-index: 1; bottom: calc(92px + var(--safe)); background: var(--photo-shade); }
+.viewer-before { left: var(--s2); }
+.viewer-after { right: var(--s2); }
+
+.viewer-actions {
+  grid-area: 3 / 1; position: relative; display: flex; justify-content: center; gap: var(--s1); min-height: 84px;
+  padding: var(--s2) max(var(--s2), env(safe-area-inset-right, 0px)) calc(var(--s3) + var(--safe)) max(var(--s2), env(safe-area-inset-left, 0px));
+}
+.viewer-action { flex: 1 1 0; flex-direction: column; gap: var(--s1); min-width: 0; max-width: 112px; min-height: 60px; padding: var(--s1); background: none; color: var(--on-photo); font-size: var(--small); overflow-wrap: anywhere; }
+.viewer-action[aria-disabled="true"] { cursor: wait; opacity: .6; }
+[data-control^="photo-menu:"] .photo-icon { stroke-width: 3.4; }
+/* What's said shows above the actions, and in the middle, because the photo lies over the side column. */
+body:has(> .viewer) { --raise: calc(84px + var(--safe) - var(--dock)); }
+body:has(> .viewer) > :is(#notice:not(:empty, .sr-only), .strip) { z-index: 5; left: var(--s3); }
+
+@media (min-width: 52.5em) {
+  .viewer-arrow { bottom: 50%; width: 52px; height: 52px; transform: translateY(50%); }
+  .viewer-before { left: var(--s5); }
+  .viewer-after { right: var(--s5); }
+  .viewer-track { inset-inline: 92px; }
+}
+/* A phone on its side: the actions stand beside the photo. */
+@media (max-height: 28.75em) and (min-width: 34em) {
+  .viewer-track { inset: calc(var(--s2) + env(safe-area-inset-top, 0px)) calc(104px + env(safe-area-inset-right, 0px)) calc(var(--s2) + var(--safe)) 0; }
+  .viewer-actions { inset: 0 0 0 auto; position: absolute; flex-direction: column; justify-content: center; width: calc(96px + env(safe-area-inset-right, 0px)); padding-block: var(--s1); }
+  .viewer-action { flex: 0 1 auto; min-height: var(--touch); width: 100%; }
+  .viewer-top { width: calc(100% - 104px - env(safe-area-inset-right, 0px)); }
+  .viewer-arrow { bottom: var(--s2); width: var(--touch); height: var(--touch); transform: none; }
+  .viewer-after { right: calc(112px + env(safe-area-inset-right, 0px)); }
+}
+
+/* --- The "…" of a photo, the albums it can go into, and what couldn't be changed --- */
 
 .photo-menu { display: grid; gap: var(--s4); }
 .photo-menu-top { display: flex; align-items: center; gap: var(--s3); padding-right: 44px; }
@@ -61,60 +139,91 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: var(
 .photo-menu-list { display: grid; margin-inline: calc(-1 * var(--s3)); }
 .photo-menu-list > * { justify-content: flex-start; gap: var(--s3); min-height: var(--action); padding-inline: var(--s3); background: none; font-size: var(--large); font-weight: 500; text-align: left; }
 .photo-menu-list > :not(.danger) .photo-icon { color: var(--dim); }
-.photo-menu-close { width: 100%; }
 
 .photo-left-out li { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) 0; }
 .photo-left-out { max-height: min(46vh, 340px); overflow-y: auto; }
 dialog .album-tick-list { max-height: min(38vh, 420px); }
 dialog .album-tick-meta { flex: 0 1 auto; max-width: 45%; white-space: normal; text-align: right; }
 .photo-new-album { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s2); }
+.photo-menu-games:empty, .photo-menu-games[hidden] { display: none; }
+.photo-menu-games { padding-top: var(--s4); border-top: 1px solid var(--hairline); }
+.photo-menu-games h2 { min-height: 0; font-size: var(--large); }
 
-/* --- Choosing many --- */
+/* --- Choosing many: the bar lies over the tabs, because choosing comes before going anywhere else --- */
 
-.photo-selecting .photo-actions { visibility: hidden; }
-.photo-pick, .photo-pick[aria-pressed="true"] {
-  position: absolute; inset: 0 0 auto; width: 100%; min-height: 0; padding: 0; aspect-ratio: 1; border-radius: var(--r-control); background: none;
-  touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
-}
-.photo-pick[aria-pressed="true"] { box-shadow: inset 0 0 0 4px var(--accent); }
-.photo-pick-check {
-  position: absolute; top: var(--s2); right: var(--s2); width: 28px; height: 28px; border-radius: 50%;
-  border: 2px solid var(--on-photo); background: var(--photo-shade);
-}
-.photo-pick[aria-pressed="true"] .photo-pick-check { background: var(--accent); border-color: var(--on-accent); }
-.photo-pick[aria-pressed="true"] .photo-pick-check::after {
-  content: ''; position: absolute; left: 8px; top: 3px; width: 7px; height: 13px;
-  border: solid var(--on-accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
-}
-.photo-picked .photo-frame img { opacity: .72; }
-/* It lies over the tabs, because choosing comes before going anywhere else. */
 .photo-select-bar {
-  position: fixed; z-index: 4; inset: auto 0 0 var(--side); padding: var(--s2) max(var(--s3), calc((100vw - var(--side) - 760px) / 2)) calc(var(--s3) + var(--safe));
-  background: var(--surface); box-shadow: 0 -1px 0 var(--hairline), var(--shadow);
+  position: fixed; z-index: 4; inset: auto 0 0; padding: var(--s1) max(var(--s2), env(safe-area-inset-right, 0px)) calc(var(--s2) + var(--safe)) max(var(--s2), env(safe-area-inset-left, 0px));
+  background: var(--surface); box-shadow: 0 -1px 0 var(--hairline), var(--shadow); animation: sheet-up var(--quick) var(--ease);
 }
-.photo-select-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s2); }
-.photo-select-top button { padding-inline: var(--s1); background: none; color: var(--accent); white-space: nowrap; }
-.photo-select-top button:first-child { justify-content: flex-start; }
-.photo-select-top button:last-child { justify-content: flex-end; min-width: 6.4rem; }
-.photo-select-count { flex: 1 1 5rem; min-width: 0; color: var(--ink); font-weight: 600; line-height: 1.25; text-align: center; }
-.photo-select-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: var(--s2); margin-top: 6px; }
-.photo-select-actions button { padding-inline: 6px; }
-.photo-select-actions button:disabled { cursor: default; opacity: .5; }
-main:has(> .screen:not([hidden]) > .photo-select-bar:not([hidden])) { padding-bottom: 260px; }
-body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: calc(174px - var(--dock) + var(--safe)); }
-@media (min-width: 40em) {
-  body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: calc(118px - var(--dock) + var(--safe)); }
+.photo-select-top { display: flex; align-items: center; gap: var(--s2); }
+.photo-select-top button { background: none; }
+.photo-select-cancel { flex: none; width: var(--touch); padding: 0; }
+.photo-select-all { flex: none; min-width: 6.6rem; padding-inline: var(--s2); color: var(--accent); }
+.photo-select-count { flex: 1 1 auto; min-width: 0; color: var(--ink); font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.photo-select-actions { display: flex; gap: var(--s1); }
+.photo-select-actions button { flex: 1 1 0; flex-direction: column; justify-content: flex-start; gap: var(--s1); min-width: 0; min-height: 64px; padding: var(--s2) var(--s1); background: none; font-size: var(--small); line-height: 1.2; }
+.photo-select-actions button:disabled { cursor: default; opacity: .4; }
+.screen:has(> .photo-select-bar:not([hidden])) { padding-bottom: var(--s8); }
+body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: calc(124px + var(--safe) - var(--dock)); }
+@media (min-width: 52.5em) {
+  .photo-select-bar {
+    inset: auto var(--gutter) calc(var(--s5) + var(--safe)) calc(var(--side) + var(--gutter)); display: flex; align-items: center; gap: var(--s4); width: fit-content; max-width: calc(100vw - var(--side) - 2 * var(--gutter));
+    margin-inline: auto; padding: var(--s1) var(--s2); border-radius: var(--r-card); background: var(--inverse); color: var(--on-inverse); box-shadow: var(--shadow); animation-name: sheet-in;
+    --ink: var(--on-inverse); --accent: var(--on-inverse); --sunken: color-mix(in srgb, var(--inverse), var(--on-inverse) 14%); --focus: var(--on-inverse);
+  }
+  .photo-select-bar .danger { color: inherit; }
+  .photo-select-count { min-width: 6.5rem; }
+  .photo-select-actions button { flex: none; flex-direction: row; align-items: center; min-height: var(--touch); padding: var(--s2) var(--s3); font-size: var(--body); }
+  body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: calc(76px + var(--safe) - var(--dock)); }
 }
 
-/* --- Sending --- */
+/* --- Sending: a quiet strip above the tabs, on every tab, and its list in the sheet --- */
 
-.upload-results-panel { margin-block: var(--s3); }
-.upload-notice:empty, .upload-results:empty { display: none; }
-.upload-results { margin: 0; padding: 0; list-style: none; }
-.upload-result { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: var(--s3) 0; overflow-wrap: anywhere; }
+.sending {
+  position: fixed; z-index: 2; bottom: calc(var(--dock) + var(--raise) + var(--s2)); left: calc(var(--side) + var(--s3)); right: var(--s3);
+  justify-content: flex-start; width: auto; max-width: 400px; margin-inline: auto; padding: var(--s2) var(--s4) var(--s2) var(--s3); overflow: hidden;
+  border-radius: var(--r-control); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline), var(--shadow); font-variant-numeric: tabular-nums;
+}
+.sending-icon { display: grid; color: var(--accent); }
+.sending[data-tone="problem"] { background: var(--warn-soft); color: var(--warn); }
+.sending[data-tone="problem"] .sending-icon { color: inherit; }
+.sending-words { flex: 1 1 auto; min-width: 0; text-align: left; }
+.sending > .icon { width: 18px; height: 18px; }
+.sending-bar { position: absolute; inset: auto 0 0; height: 3px; background: var(--accent); transform: scaleX(0); transform-origin: left; transition: transform var(--slide) linear; }
+/* Everything else at the bottom makes room for it. */
+body:has(> .sending:not([hidden])) { --sending: calc(var(--touch) + var(--s2)); }
+main:has(~ .sending:not([hidden])) .screen { padding-bottom: calc(var(--touch) + var(--s4)); }
+
+.upload-results { display: grid; margin: 0; padding: 0; list-style: none; }
+.upload-results:empty { display: none; }
+.upload-result { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 2px var(--s3); align-content: center; min-height: 64px; padding: var(--s2) 0; overflow-wrap: anywhere; }
 .upload-result + .upload-result { border-top: 1px solid var(--hairline); }
-.upload-result button { justify-self: start; }
-.upload-result progress { width: 100%; accent-color: var(--accent); }
+.upload-result > * { grid-column: 2; }
+.upload-result p { font-size: var(--small); }
+.upload-result[data-state="problem"] p { color: var(--bad); }
+.upload-result button { justify-self: start; margin-top: var(--s1); }
+.upload-result progress { width: 100%; height: 4px; margin-top: var(--s1); accent-color: var(--accent); }
+.upload-picture { grid-column: 1; grid-row: 1 / span 4; display: grid; place-items: center; align-self: start; width: 48px; height: 48px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); color: var(--dim); }
+.upload-picture img { width: 100%; height: 100%; object-fit: cover; }
+.upload-result[data-state="done"] .upload-picture { color: var(--good); }
+.upload-result[data-state="problem"] .upload-picture { color: var(--bad); }
+
+/* --- What Albums and To check still use of the earlier grid. It goes when they have the new one. --- */
+
+.photo-tabs { gap: 6px; margin-bottom: var(--s3); }
+.photo-tabs button { padding-inline: var(--s3); border-radius: var(--r-pill); }
+.photo-tabs button[aria-pressed="true"] { background: var(--ink); color: var(--page); box-shadow: none; }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(140px, 42vw, 170px)), 1fr)); gap: var(--s3); }
+.photo-grid > .panel { grid-column: 1 / -1; justify-items: start; margin-top: var(--s3); }
+.photo-tile { position: relative; min-width: 0; }
+.photo-tile:focus:not(:focus-visible) { outline: none; }
+.photo-frame { aspect-ratio: 1; }
+.photo-open { display: block; position: relative; width: 100%; padding: 0; aspect-ratio: 1; border-radius: var(--r-control); background: var(--sunken); overflow: hidden; }
+.photo-open img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.photo-out { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 3px var(--s2); border-radius: var(--r-pill); background: var(--surface); color: var(--ink); font-size: var(--small); font-weight: 600; }
+.photo-actions:not(:empty) { margin-top: 5px; gap: var(--s1); min-height: var(--touch); }
+.photo-actions button:not(.primary) { padding-inline: var(--s2); background: none; }
+.photo-image { display: grid; place-items: center; min-height: min(66vh, 760px); border-radius: var(--r-control); background: var(--sunken); }
 
 /* --- Photos for the games --- */
 
@@ -136,7 +245,6 @@ body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: cal
 .photo-review-grid .photo-actions { gap: var(--s3); margin-top: var(--s3); }
 .photo-review-grid .photo-actions button { min-width: 128px; min-height: var(--action); padding-inline: var(--s6); font-size: var(--large); }
 .photo-review-grid .photo-actions button:not(.primary) { background: var(--sunken); }
-.photo-resend { padding: 6px 0; }
 
 /* --- To check: photos from the family's library --- */
 
@@ -365,3 +473,4 @@ body:has(.screen:not([hidden]) > .photo-select-bar:not([hidden])) { --raise: cal
     gap: 10px;
   }
 }
+

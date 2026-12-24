@@ -1,11 +1,13 @@
-// What people can do with their photos: the "…" menu, the questions before a big step,
-// and changing many photos in one go, with Undo and a list of what didn't work.
+// What people can do with their photos, one or many in one go: the questions before a big step, Undo, a list of what
+// didn't work, the albums they go into, and the "…" of a photo.
+
+import { photoIcon } from './photo-icons.js'
 
 const PHOTO_CHANGES = {
   hide: { busy: 'Hiding', done: 'hidden', verb: 'hide', undo: 'restore', from: ['shown'] },
-  restore: { busy: 'Restoring', done: 'restored', verb: 'restore', undo: 'hide', from: ['hidden'] },
+  restore: { busy: 'Bringing back', done: 'brought back', verb: 'bring back', undo: 'hide', from: ['hidden'] },
   delete: { busy: 'Deleting', done: 'moved to Recently deleted', verb: 'delete', undo: 'undelete', from: ['shown', 'hidden', 'waiting', 'skipped'] },
-  undelete: { busy: 'Restoring', done: 'restored', verb: 'restore', undo: 'delete', from: ['deleted'] },
+  undelete: { busy: 'Bringing back', done: 'brought back', verb: 'bring back', undo: 'delete', from: ['deleted'] },
   remove: { busy: 'Deleting', done: 'deleted for good', verb: 'delete for good', from: ['deleted'] }
 }
 const HIDE_WITHOUT_ASKING = 20
@@ -13,39 +15,18 @@ const SECOND_TAP = 1000 // For this long after a "for good" question opens, its 
 const PLAIN_BACKGROUND = 'No other photo is playing, so the TV will show the plain background.'
 const STAYS_IN_LIBRARY = 'This only removes it from Hafa TV. It stays in your photo library.'
 
-const PHOTO_ICONS = {
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
-  hide: 'M3 3l18 18M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 8.5 4 10 7a15 15 0 0 1-3 4M6.5 6.6A15 15 0 0 0 2 12c1.5 3 5 7 10 7a9.5 9.5 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2',
-  restore: 'M4 9h10a6 6 0 0 1 0 12H9M4 9l4-4M4 9l4 4',
-  album: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6',
-  left: 'M4 5v5h5M4.5 10a8 8 0 1 1-.3 5',
-  right: 'M20 5v5h-5M19.5 10a8 8 0 1 0 .3 5',
-  download: 'M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14',
-  delete: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5'
-}
-
-export function photoIcon(name) {
-  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  icon.setAttribute('viewBox', '0 0 24 24')
-  icon.setAttribute('class', 'photo-icon')
-  icon.setAttribute('aria-hidden', 'true')
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  line.setAttribute('d', PHOTO_ICONS[name])
-  icon.append(line)
-  return icon
-}
-
 const thesePhotos = count => count === 1 ? 'this photo' : photosText(count)
 const photosText = count => count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos'
+const photosDone = count => count === 1 ? 'Photo' : photosText(count)
 export const daysLeftText = days => days < 1 ? 'Goes today' : days === 1 ? '1 day left' : days + ' days left'
 
 // For the question before deleting. A photo only has `game` while it's chosen for the games.
 export function leavesGamesText(photos) {
   const chosen = photos.filter(photo => photo.game).length
   if (!chosen) return null
-  if (photos.length === 1) return 'It leaves the games too, and has to be chosen for them again if you restore it.'
+  if (photos.length === 1) return 'It leaves the games too, and has to be chosen for them again if you bring it back.'
   const [which, leave, have, it] = chosen === 1 ? ['The photo', 'leaves', 'has', 'it'] : ['The ' + chosen + ' photos', 'leave', 'have', 'them']
-  return which + ' chosen for the games ' + leave + ' those too, and ' + have + ' to be chosen again if you restore ' + it + '.'
+  return which + ' chosen for the games ' + leave + ' those too, and ' + have + ' to be chosen again if you bring ' + it + ' back.'
 }
 
 const photoFullDate = new Intl.DateTimeFormat('en-GB', {
@@ -55,6 +36,14 @@ const photoFullDate = new Intl.DateTimeFormat('en-GB', {
 export function photoOrigin(photo) {
   return 'Added' + (photo.addedBy ? ' by ' + photo.addedBy : '') + (photo.fromLibrary ? ' from your photo library' : '') +
     ' on ' + photoFullDate.format(photo.added ?? 0)
+}
+
+// What a photo is for the TV, in a few words.
+export function photoState(photo) {
+  const state = photo.state === 'waiting' ? 'Waiting to be checked' : photo.state === 'skipped' ? 'Skipped' : photo.state === 'hidden' ? 'Hidden from the TV'
+    : photo.state === 'deleted' ? 'Recently deleted · ' + daysLeftText(photo.daysLeft).toLowerCase() : photo.fileMissing ? 'File missing' : photo.onTV ? 'On the TV now'
+      : photo.plays === false ? 'Isn’t playing now' : photo.inRotation ? 'Plays on the TV' : 'Plays on another day'
+  return photo.sentAgain ? state + ' · Sent again' : state
 }
 
 export const photoImagePath = (photo, size) => '/api/photos/' + photo.id + '/' + size + (photo.turned ? '?turned=' + photo.turned : '')
@@ -68,11 +57,12 @@ export function photoDownload(node, photo) {
   return link
 }
 
-// `now()` gives the page's current photos and album choice, `applied` puts an answer on the page,
-// `say` shows a line at the bottom with an optional button.
+// `now()` gives the page's current photos and album choice, and `say` shows a line at the bottom with an optional button.
+// `applied(results, { settle, albums, action, undoing })` puts an answer on the page. With `settle` something was done, so
+// choosing is over. `onBusy(text, ids)` hears what's on its way, and null when it's done.
 export function photoChanges({
-  node, button, status, box, api, run, notify, problem, changeNumber, now, isCurrent, mayRemoveForGood, openModal, closeModal,
-  confirmEmptyTv, applied, say, reload, onAccessLost, onBusy, changeOne, askDeleteOne, addOneToAlbum
+  node, button, status, box, api, run, notify, problem, changeNumber, now, isCurrent, mayEdit = isCurrent, mayRemoveForGood, openModal, closeModal,
+  confirmEmptyTv, applied, say, reload, onAccessLost, onBusy
 }) {
   let busy = false
   const find = id => now().photos.find(photo => photo.id === id)
@@ -110,9 +100,9 @@ export function photoChanges({
     else if (error.reason) notify(problemText(error))
   }
 
-  function setBusy(text) {
+  function setBusy(text, photos = [], action) {
     busy = text !== null
-    onBusy(text)
+    onBusy(text, photos.map(({ id }) => id), action)
   }
 
   // Runs a change from an open question. Closing it meanwhile is fine: the change goes on, and `run` still says a problem.
@@ -238,8 +228,9 @@ export function photoChanges({
     const all = hidden === changed.length
     const back = !hidden ? '' : ' ' + (all ? (hidden === 1 ? 'It’s' : 'They’re') : hidden + ' of them ' + (hidden === 1 ? 'is' : 'are')) +
       ' in Hidden, as before.'
-    const out = photos.filter(photo => ids.has(photo.id) && photo.state === 'shown' && photo.plays === false && !photo.fileMissing).length
-    if (!out) return back
+    const there = photos.filter(photo => ids.has(photo.id) && photo.state === 'shown' && !photo.fileMissing)
+    const out = there.filter(photo => photo.plays === false).length
+    if (!out) return back + (there.length === 1 && changed.length === 1 && !there[0].inRotation ? ' It takes its turn on the TV another day.' : '')
     return back + ' ' + (out === changed.length ? (out === 1 ? 'It isn’t' : 'They aren’t') : out + ' of them ' + (out === 1 ? 'isn’t' : 'aren’t')) +
       ' playing, because ' + (showing ? 'the TV is showing ' + showing + '.' : 'no chosen album is playing.')
   }
@@ -247,7 +238,7 @@ export function photoChanges({
   // Sends one request for all of them. Sending it again is safe: what's already done counts as done.
   async function send(action, photos, opener, { allowEmpty = false, undoing = false, close } = {}) {
     const words = PHOTO_CHANGES[action]
-    setBusy(words.busy + ' ' + photosText(photos.length) + '…')
+    setBusy(words.busy + ' ' + photosText(photos.length) + '…', photos, action)
     let reply
     try {
       reply = await change('/api/photos/many/' + action, {
@@ -257,14 +248,15 @@ export function photoChanges({
     if (!isCurrent()) return
     const { changed, already, failed } = reply
     const done = changed.length + already.length
-    applied([...changed, ...already, ...failed].map(photo => photo.state ? photo : { ...photo, state: 'gone' }), done > 0)
+    applied([...changed, ...already, ...failed].map(photo => photo.state ? photo : { ...photo, state: 'gone' }), { settle: done > 0, action, undoing })
     close?.()
     const undo = words.undo && changed.length && !undoing && {
       label: 'Undo', onClick: () => void changeMany(words.undo, changed, null, { allowEmpty: true, undoing: true })
     }
-    const text = done ? photosText(done) + ' ' + words.done + '.' : ''
+    const text = done ? photosDone(done) + ' ' + words.done + '.' : ''
     if (text) say(text, undo || null)
-    if (failed.length) showLeftOut(opener, action, failed, done)
+    if (photos.length === 1 && failed.length) say('Couldn’t ' + words.verb + ' the photo. ' + reasonLeftOut(failed[0], action))
+    else if (failed.length) showLeftOut(opener, action, failed, done)
     await reload()
     if (isCurrent() && done && ['restore', 'undelete'].includes(action)) {
       const more = whereRestored(changed)
@@ -291,12 +283,12 @@ export function photoChanges({
     const questions = {
       hide: (count > HIDE_WITHOUT_ASKING || empties) && {
         title: 'Hide ' + thesePhotos(count) + '?', label: 'Hide', danger: false,
-        lines: [(count === 1 ? 'It leaves' : 'They leave') + ' the TV now. You can restore ' + (count === 1 ? 'it' : 'them') + ' from Hidden.', empties && PLAIN_BACKGROUND]
+        lines: [(count === 1 ? 'It leaves' : 'They leave') + ' the TV now. You can bring ' + (count === 1 ? 'it' : 'them') + ' back any time.', empties && PLAIN_BACKGROUND]
       },
       delete: {
         title: 'Delete ' + thesePhotos(count) + '?', label: 'Delete',
         lines: [
-          (count === 1 ? 'It leaves' : 'They leave') + ' the TV and albums now, and ' + (count === 1 ? 'stays' : 'stay') + ' in Recently deleted for 30 days. Until then you can restore ' + (count === 1 ? 'it.' : 'them.'),
+          (count === 1 ? 'It leaves' : 'They leave') + ' the TV and albums now, and ' + (count === 1 ? 'stays' : 'stay') + ' in Recently deleted for 30 days. Until then you can bring ' + (count === 1 ? 'it' : 'them') + ' back.',
           library && (count === 1 ? STAYS_IN_LIBRARY
             : library === count ? 'This only removes them from Hafa TV. They stay in your photo library.'
               : library + (library === 1 ? ' of them stays' : ' of them stay') + ' in your photo library. This only removes ' + (library === 1 ? 'it' : 'them') + ' from Hafa TV.'),
@@ -324,7 +316,7 @@ export function photoChanges({
 
   async function changeAlbum(album, photos, removing, opener, { allowEmpty, choiceVersion, undoing = false, close } = {}) {
     const ids = photos.map(({ id }) => id)
-    setBusy((removing ? 'Removing ' : 'Adding ') + photosText(ids.length) + '…')
+    setBusy((removing ? 'Removing ' : 'Adding ') + photosText(ids.length) + '…', photos, 'album')
     let reply
     try {
       reply = await change('/api/albums/' + album.id + '/photos', {
@@ -334,10 +326,10 @@ export function photoChanges({
     if (!isCurrent()) return
     const changed = (reply.changed ?? ids).map(id => ({ id }))
     const there = ids.length - changed.length - reply.ignored
-    applied([], true, { ...reply, album: album.id, removing, changed: changed.map(({ id }) => id) })
+    applied([], { settle: true, undoing, albums: { ...reply, album: album.id, removing, changed: changed.map(({ id }) => id) } })
     close?.()
     const parts = []
-    if (changed.length) parts.push(photosText(changed.length) + (removing ? ' removed from ' : ' added to ') + album.name + '.')
+    if (changed.length) parts.push(photosDone(changed.length) + (removing ? ' removed from ' : ' added to ') + album.name + '.')
     if (there > 0 && !undoing && !removing) parts.push(there + (there === 1 ? ' was' : ' were') + ' already there.')
     if (reply.ignored) parts.push(photosText(reply.ignored) + (reply.ignored === 1 ? ' isn’t' : ' aren’t') + ' there any more.')
     say(parts.join(' ') || 'Nothing to change.', changed.length && !undoing ? {
@@ -367,25 +359,28 @@ export function photoChanges({
 
   function pickAlbum(photos, removing, opener) {
     if (busy || !photos.length) return
-    const heading = node('h2', removing ? 'Remove ' + photosText(photos.length) + ' from…' : 'Add ' + photosText(photos.length) + ' to…')
+    const one = photos.length === 1 // For one photo it also shows where it is, and takes it out again.
+    const heading = node('h2', one ? 'Albums for this photo' : removing ? 'Remove ' + photosText(photos.length) + ' from…' : 'Add ' + photosText(photos.length) + ' to…')
     heading.id = 'dialog-title'
     const error = status()
     const list = node('div', '', 'album-tick-list')
     const cancel = button('Cancel', () => closeModal(content))
     const controls = []
-    const act = (control, label, step) => runFrom(content, {
-      control, label, busyLabel: removing ? 'Removing…' : 'Adding…', cancel, others: controls.filter(other => other !== control), error
+    const act = (control, label, step, leaving = removing) => runFrom(content, {
+      control, label, busyLabel: leaving ? 'Removing…' : 'Adding…', cancel, others: controls.filter(other => other !== control), error
     }, step)
     for (const album of now().albums) {
       const inside = photos.filter(photo => photo.albums?.includes(album.id)).length
       if (removing && !inside) continue
       const meta = node('span', '', 'album-tick-meta')
-      const control = button('', () => act(control, meta, close => albumStep(album, photos, removing, opener, { close })), 'album-tick')
+      const leaves = one ? inside === 1 : removing
+      const control = button('', () => act(control, meta, close => albumStep(album, photos, leaves, opener, { close }), leaves), 'album-tick')
       control.dataset.control = 'pick-album:' + album.id
-      const full = !removing && inside === photos.length
+      const full = !leaves && inside === photos.length
       if (full) control.dataset.full = ''
       control.disabled = full
-      meta.textContent = removing ? photosText(inside) : full ? 'Already there' : inside ? inside + ' already there' : ''
+      if (one) control.setAttribute('aria-pressed', String(leaves))
+      meta.textContent = one ? (leaves ? 'In this album' : '') : removing ? photosText(inside) : full ? 'Already there' : inside ? inside + ' already there' : ''
       control.append(node('span', album.name, 'album-tick-name'), meta)
       controls.push(control)
       list.append(control)
@@ -440,19 +435,19 @@ export function photoChanges({
 
   async function turn(photo, to) {
     if (busy) return
-    setBusy('')
+    setBusy('', [photo], 'turn')
     say('Turning the photo…')
     try {
       const result = await change('/api/photos/' + photo.id + '/turn', { version: photo.version, to })
       if (!isCurrent()) return
       const turned = ((photo.turned ?? 0) + (to === 'right' ? 1 : 3)) % 4 || undefined
-      applied([{ ...result, turned }], false)
+      applied([{ ...result, turned }])
       await reload()
       if (isCurrent()) say(photo.state === 'shown' ? 'Photo turned. The TV shows it this way too.' : 'Photo turned.')
     } catch (error) {
       if (!isCurrent()) return tellProblem(error)
       if (error.message === 'access-denied') return onAccessLost()
-      if (error.current) applied([error.current], false)
+      if (error.current) applied([error.current])
       if (error.status === 409) {
         say('Someone else changed this photo just now. Try again.')
         await reload()
@@ -460,20 +455,9 @@ export function photoChanges({
     } finally { setBusy(null) }
   }
 
-  function turnButtons(photo) {
-    return ['left', 'right'].map(to => {
-      const control = button('', () => {
-        const current = find(photo.id)
-        if (current) void turn(current, to)
-      })
-      control.dataset.control = 'turn-' + to + ':' + photo.id
-      control.append(photoIcon(to), node('span', 'Turn ' + to))
-      return control
-    })
-  }
-
-  function menu(photo, description, opener) {
-    const heading = node('h2', description[0].toUpperCase() + description.slice(1).split(',')[0])
+  // The "…" of a photo: who added it, and what isn't needed every day. `more` are parts for its end.
+  function menu(photo, opener, ...more) {
+    const heading = node('h2', photoState(photo))
     heading.id = 'dialog-title'
     const info = node('div', '', 'photo-menu-info')
     info.append(heading, node('p', photoOrigin(photo) + '.', 'details'))
@@ -501,28 +485,21 @@ export function photoChanges({
       list.append(control)
     }
     const { state } = photo
-    if (state === 'shown' && !photo.fileMissing) item('hide', 'hide', 'Hide', current => changeOne(current, 'hide'))
-    if (state === 'hidden' && !photo.fileMissing) item('restore', 'restore', 'Restore', current => changeOne(current, 'restore'))
-    if (state === 'deleted') item('restore', 'restore', 'Restore', current => changeOne(current, 'undelete'))
-    if ((state === 'shown' || state === 'hidden') && now().albums) {
-      item('album', 'album', 'Add to album', current => now().albums.length ? addOneToAlbum(current, opener) : pickAlbum([current], false, opener))
-    }
     if (!photo.fileMissing) {
-      if (state !== 'deleted') {
+      if (mayEdit() && state !== 'deleted') {
+        if (state === 'waiting' || state === 'skipped') item('right', 'right', 'Turn right', current => void turn(current, 'right'))
         item('left', 'left', 'Turn left', current => void turn(current, 'left'))
-        item('right', 'right', 'Turn right', current => void turn(current, 'right'))
       }
       const download = photoDownload(node, photo)
       download.addEventListener('click', () => closeModal(content))
       list.append(download)
     }
-    if (state !== 'deleted') item('delete', 'delete', 'Delete', current => askDeleteOne(current, opener), 'danger')
-    else if (mayRemoveForGood()) item('remove', 'delete', 'Delete now', (current, tapped) => start('remove', [current], opener, tapped), 'danger')
-    const close = button('Close', () => closeModal(content), 'photo-menu-close')
+    if (mayEdit() && state !== 'deleted') item('delete', 'delete', 'Delete', current => start('delete', [current], opener), 'danger')
+    else if (state === 'deleted' && mayRemoveForGood()) item('remove', 'delete', 'Delete for good', (current, tapped) => start('remove', [current], opener, tapped), 'danger')
     const content = node('div', '', 'photo-menu')
-    content.append(top, list, close)
-    openModal(opener, content, { focus: () => close.focus() })
+    content.append(top, list, ...more)
+    openModal(opener, content, { focus: () => list.firstChild?.focus({ preventScroll: true }) })
   }
 
-  return { start, pickAlbum, menu, turnButtons, leavesNothingPlaying, isBusy: () => busy }
+  return { start, pickAlbum, menu, turn: (photo, to) => void turn(photo, to), leavesNothingPlaying, isBusy: () => busy }
 }

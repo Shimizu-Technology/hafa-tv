@@ -50,18 +50,12 @@ function gameNameCounts(marks) {
  * `photos()` gives the latest list, `find(id)` one photo in it, and `refresh()` reads the list again.
  */
 export function gamePhotosPanel({
-  node, box, button, api, notify, photos, find, refresh, openModal, closeModal, setDialogBusy, onAccessLost
+  node, box, button, api, notify, photos, find, refresh, openModal, closeModal, setDialogBusy, isCurrent, onBehind, onAccessLost
 }) {
   const skipped = new Set()
   let lastKind = null
 
-  const start = button('Photos for games', () => openOverview(start))
-  start.dataset.control = 'game-photos'
-  start.hidden = true
-
-  const warning = node('p', 'The games couldn’t be updated. A photo or name you just changed, hid or took out may still show in a game for up to 10 minutes.', 'inline-error')
-  warning.setAttribute('role', 'status')
-  warning.hidden = true
+  let behindNow = false // The games couldn't be updated, so they may still show what just changed.
 
   const marked = () => photos().filter(photo => photo.game)
   const next = () => photos().filter(photo =>
@@ -91,15 +85,18 @@ export function gamePhotosPanel({
   // A reply that says what was asked for is already true counts as done: the first one got lost.
   async function send(id, action, data, done) {
     const saved = (game, behind) => {
-      if (behind) warning.hidden = false
+      if (behind) {
+        behindNow = true
+        onBehind()
+      }
       return { game, behind }
     }
     try {
       const { game, gamesBehind } = await api('/api/photos/' + id + '/' + action, data)
-      if (!start.isConnected) return { gone: true } // The page went on to something else meanwhile.
+      if (!isCurrent()) return { gone: true } // The page went on to something else meanwhile.
       return saved(game, gamesBehind)
     } catch (error) {
-      if (!start.isConnected) return { gone: true }
+      if (!isCurrent()) return { gone: true }
       if (error.message === 'game-photo-changed' && done(error.current)) return saved(error.current, error.gamesBehind)
       if (error.message === 'access-denied') {
         await onAccessLost()
@@ -436,12 +433,14 @@ export function gamePhotosPanel({
   }
 
   return {
-    start,
-    warning,
     render,
-    renderStart(behind) {
-      start.hidden = !photos().some(photo => photo.game !== undefined)
-      warning.hidden = !behind
+    open: openOverview,
+    isAvailable: () => photos().some(photo => photo.game !== undefined),
+    isBehind: () => behindNow,
+    follow(behind) {
+      if (behindNow === Boolean(behind)) return
+      behindNow = Boolean(behind)
+      onBehind()
     }
   }
 }

@@ -1,3 +1,8 @@
+import { icon } from './parts.js'
+import { photoIcon } from './photo-icons.js'
+import { photoImagePath } from './photo-changes.js'
+
+const MOST_AT_ONCE = 100
 const reasons = {
   'body-too-large': 'This file is over 40 MB.',
   'unsupported-photo': 'Choose a JPEG, HEIC, PNG or WebP photo. Videos aren’t supported.',
@@ -27,7 +32,10 @@ const wakeGrace = 30_000
 const slowNoticeWindow = 20_000
 const validPhases = new Set(['queued', 'unknown', 'missing', 'failed', 'received'])
 const videoExtension = /\.(?:mov|mp4|m4v|webm|avi|mkv|3gp|3g2|mts|m2ts|wmv|flv|ogv)$/i
-const states = { shown: 'Shown', hidden: 'Hidden', waiting: 'Waiting', skipped: 'Skipped', deleted: 'Deleted' }
+const receivedWords = {
+  shown: 'Added', hidden: 'Already there, and hidden from the TV', waiting: 'Waiting to be checked',
+  skipped: 'Already there, and skipped', deleted: 'Received. This photo has since been deleted.'
+}
 
 function isVideo(file) {
   const type = typeof file?.type === 'string' ? file.type.toLowerCase() : ''
@@ -114,18 +122,30 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
   return { result, abort }
 }
 
-export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, albumContext, addToAlbum, onSendingChange }) {
+// Sending photos: one after another, on whatever tab somebody is meanwhile. A quiet strip above the tabs says how far it
+// is, and opens the list, where each photo has its own line, its own problem and its own Try again.
+//   openList(content, opener)  opens the list in the sheet
+//   say(text, action)          the toast at the end
+//   known()                    the ids that are there now, to tell which ones were sent twice
+//   describe(photo)            what a sent photo is by now: { state, notPlaying, showing }
+//   chooseAlbum(photos, opener)  "Add to album" for what was just sent
+export function uploadPanel({
+  node, button, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, describe, chooseAlbum, onSendingChange, openList, say, known, albums,
+  onAlbums, onAccessLost
+}) {
   let entries
   try { entries = JSON.parse(readDraft(key)) } catch { /* Start a new list. */ }
   if (!Array.isArray(entries)) entries = []
-  entries = entries.filter(row => /^[0-9a-f]{32}$/.test(row?.id)).slice(0, 30)
+  entries = entries.filter(row => /^[0-9a-f]{32}$/.test(row?.id)).slice(0, MOST_AT_ONCE)
   for (const row of entries) {
+    if (/^[0-9a-f]{32}$/.test(row.album)) row.album = { id: row.album }
+    else delete row.album
     if (row.phase === 'sending' || !validPhases.has(row.phase)) row.phase = 'unknown'
+    row.told = row.phase === 'received'
   }
   let busy = false
   let paused = false
   let stopped = false
-  let visible = true
   let abort
   let cancelWait
   let activeSend = false
@@ -133,27 +153,39 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   let slowTimer
   let activeWork
   let recovering = false
+  let album = null // Where the photos that are being chosen go: { id, name }
   const rowViews = new Map()
   const picker = node('input')
   picker.type = 'file'
-  picker.multiple = true
+    picker.multiple = true
   picker.hidden = true
   const retryPicker = node('input')
   retryPicker.type = 'file'
   retryPicker.hidden = true
   let retryRow
-  const add = button('Add photos', () => picker.click(), 'primary')
-  add.dataset.singleTap = ''
+  let before = new Set() // The photos that were there when these were chosen.
   const continueButton = button('Continue uploads', () => {
     paused = false
     void resume()
-  })
-  const notice = node('p', '', 'upload-notice')
-  notice.setAttribute('role', 'status')
+  }, 'primary')
+  const title = node('h2', 'Adding photos')
+  title.id = 'dialog-title'
   const results = node('ol', '', 'upload-results')
   results.setAttribute('aria-label', 'Upload results')
-  const wrapper = panel(picker, retryPicker, notice, continueButton, results)
-  wrapper.classList.add('upload-results-panel')
+  const wrapper = node('div', '', 'stack upload-results-panel')
+  wrapper.append(title, continueButton, results)
+
+  const stripWords = node('span', '', 'sending-words')
+  const stripBar = node('span', '', 'sending-bar')
+  const stripIcon = node('span', '', 'sending-icon')
+  const more = icon('up')
+  const strip = button('', () => openList(wrapper, strip), 'sending')
+  strip.dataset.control = 'sending'
+  strip.append(stripIcon, stripWords, more, stripBar)
+  strip.hidden = true
+  const announced = node('p', '', 'sr-only')
+  announced.setAttribute('role', 'status')
+  document.body.append(strip, picker, retryPicker, announced)
 
   function sendingSlow() {
     return activeSend && lastProgress !== null && performance.now() - lastProgress < slowNoticeWindow
@@ -182,13 +214,37 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
 
   function persist() {
     // Browser storage holds only opaque receipt IDs and status, scoped to this device and tab.
-    const draft = entries.map(({ id, phase, error, receipt }) => ({ id, phase, error, receipt: receipt && !receipt.photo ? receipt : undefined }))
+    const draft = entries.map(({ id, phase, error, receipt, album, filed }) =>
+      ({ id, phase, error, receipt: receipt && !receipt.photo ? receipt : undefined, album: album && !filed ? album.id : undefined }))
     saveDraft(key, JSON.stringify(draft))
   }
 
-  function updateVisibility() {
-    add.hidden = !visible
-    wrapper.hidden = !visible || (!entries.length && !notice.textContent)
+  const needsHelp = row => ['unknown', 'missing', 'failed'].includes(row.phase) || (row.phase === 'queued' && (!row.file || (paused && !busy))) || Boolean(row.albumProblem)
+
+  // "Sending 3 of 12", or how many need somebody. When all went well it goes, and the toast says so.
+  function renderStrip() {
+    const waiting = entries.filter(row => row.phase === 'sending' || (row.phase === 'queued' && row.file && !paused))
+    const problems = entries.filter(needsHelp)
+    const sending = waiting.length > 0 && !recovering
+    const active = entries.find(row => row.phase === 'sending')
+    strip.hidden = !sending && !problems.length
+    if (strip.hidden) return
+    const tone = sending ? 'sending' : 'problem'
+    if (strip.dataset.tone !== tone) {
+      strip.dataset.tone = tone
+      stripIcon.replaceChildren(sending ? photoIcon('send') : icon('alert'))
+    }
+    const at = entries.length - waiting.length + 1
+    const text = sending
+      ? (active?.waiting ? 'Waiting for a turn…' : 'Sending ' + Math.min(at, entries.length) + ' of ' + entries.length) + (problems.length ? ' · ' + problems.length + (problems.length === 1 ? ' problem' : ' problems') : '')
+      : problems.length === 1 ? '1 photo needs a look' : problems.length + ' photos need a look'
+    if (stripWords.textContent !== text) {
+      stripWords.textContent = text
+      strip.setAttribute('aria-label', text + '. Open the list')
+    }
+    const part = active?.total ? Math.min(1, (active.loaded ?? 0) / active.total) : 0
+    stripBar.hidden = !sending
+    stripBar.style.transform = 'scaleX(' + ((entries.length - waiting.length + part * .95) / entries.length).toFixed(3) + ')'
   }
 
   function sendingStatus(row) {
@@ -199,6 +255,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   }
 
   function updateProgress(row) {
+    renderStrip()
     const view = rowViews.get(row.id)
     if (!view) {
       render()
@@ -221,9 +278,8 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
 
   function render() {
     const active = document.activeElement?.dataset.uploadRow
-    add.disabled = busy
+    renderStrip()
     continueButton.hidden = busy || !entries.some(row => row.phase === 'queued' && row.file)
-    updateVisibility()
     rowViews.clear()
     results.replaceChildren()
     for (const [index, row] of entries.entries()) {
@@ -232,16 +288,31 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       const item = node('li', '', 'upload-result')
       const line = node('p')
       line.setAttribute('role', 'status')
-      const photoInfo = row.phase === 'received' && canEdit() && row.receipt?.photo && row.receipt.photo.state === 'shown'
-        ? albumContext?.(row.receipt.photo) : null
+      const photo = row.receipt?.photo
+      const state = row.phase === 'received' && !row.albumProblem && photo?.state !== 'deleted' ? 'done' : row.phase === 'sending' ? 'sending' : needsHelp(row) ? 'problem' : 'ready'
+      item.dataset.state = state
+      const picture = node('span', '', 'upload-picture')
+      if (photo && canEdit() && photo.state !== 'deleted') {
+        const image = node('img')
+        image.alt = ''
+        image.loading = 'lazy'
+        image.src = photoImagePath(photo, 'thumb')
+        picture.append(image)
+      } else picture.append(state === 'problem' ? icon('alert') : state === 'done' ? icon('check') : icon('photos'))
+      item.append(picture)
+      const photoInfo = row.phase === 'received' && row.receipt?.photo ? describe(row.receipt.photo) : null
+      if (photoInfo) row.receipt.photo.state = photoInfo.state
+      row.described = JSON.stringify(photoInfo)
       const receivedMessage = row.receipt?.message ?? (row.receipt?.photo
         ? (row.receipt.photo.state === 'deleted' ? 'Received. This photo has since been deleted.'
           : photoInfo?.notPlaying
             ? 'Added. Not playing' + (photoInfo.showing ? ', because the TV is showing ' + photoInfo.showing + '.' : ', because no chosen album is playing.')
-            : 'Received · ' + states[row.receipt.photo.state])
+            : row.albumProblem ? 'Added, but not to the album yet. ' + row.albumProblem
+              : photo.state === 'shown' && row.already ? 'Already there'
+                : photo.state === 'shown' && row.album ? 'Added to ' + albumName(row.album) : receivedWords[photo.state])
         : 'Received')
       const message = {
-        queued: row.file ? (reasons[row.error] ?? 'Ready to send') : 'Not sent. Choose the file again.',
+        queued: row.file ? (reasons[row.error] ?? 'Next in line') : 'Not sent. Choose the file again.',
         sending: sendingStatus(row),
         unknown: 'Connection lost. Hafa TV couldn’t confirm this photo.',
         missing: row.file || row.picked ? 'This photo didn’t arrive. Try again.' : 'This photo didn’t arrive. Choose it again.',
@@ -271,7 +342,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       }
       if (!busy && row.phase === 'unknown') action('Check receipt', () => void recover([row]))
       if (!busy && (row.phase === 'failed' || row.phase === 'unknown' || row.phase === 'missing' || (row.phase === 'queued' && !row.file))) {
-        if ((row.file || row.picked) && !needsReplacement.has(row.error)) action('Retry', () => void retry(row))
+        if ((row.file || row.picked) && !needsReplacement.has(row.error)) action('Try again', () => void retry(row))
         else action(needsReplacement.has(row.error) ? 'Choose another photo' : 'Choose file again', () => {
           if (stopped || busy) return
           retryRow = row
@@ -279,9 +350,8 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
         }, { singleTap: true })
       }
       if (canEdit() && row.receipt?.photo && row.receipt.photo.state !== 'deleted') {
-        if (photoInfo?.notPlaying && addToAlbum) {
-          action('Add to album', opener => addToAlbum(row.receipt.photo, opener))
-        }
+        if (row.albumProblem && !busy) action('Try again', () => void run(fileInAlbums))
+        else if (photoInfo?.notPlaying) action('Add to album', opener => chooseAlbum([row.receipt.photo], opener))
         action('View photo', () => openPhoto(row.receipt.photo))
       }
       results.append(item)
@@ -355,6 +425,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       if (status >= 200 && status < 300 && (data.message || data.photo)) {
         row.phase = 'received'
         row.receipt = data
+        row.already = before.has(data.photo?.id) || entries.some(other => other !== row && data.photo && other.receipt?.photo?.id === data.photo.id)
         row.name = row.file.name
         row.file = null
         void refresh()
@@ -418,11 +489,13 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     busy = true
     recovering = isRecovery
     render()
-    const promise = work().finally(() => {
+    const promise = work().then(fileInAlbums).finally(() => {
       busy = false
       recovering = false
       activeWork = undefined
-      if (!stopped) render()
+      if (stopped) return
+      render()
+      tellEnd()
     })
     activeWork = promise
     return promise
@@ -442,6 +515,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       }
       row.phase = 'received'
       row.receipt = result
+      row.already = false
       row.name = row.file?.name ?? row.name
       row.file = null
       row.picked = null
@@ -469,12 +543,75 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     }, { isRecovery: true })
   }
 
+  const albumName = ({ id, name }) => name ?? albums().find(other => other.id === id)?.name ?? 'the album'
+
+  // Photos that were sent straight into an album go into it together, once they're all here.
+  async function fileInAlbums() {
+    const rows = entries.filter(row => row.phase === 'received' && row.receipt?.photo && row.album && !row.filed)
+    for (const id of new Set(rows.map(row => row.album.id))) {
+      if (stopped || !canEdit()) return
+      const group = rows.filter(row => row.album.id === id)
+      try {
+        const reply = await api('/api/albums/' + id + '/photos', { add: group.map(row => row.receipt.photo.id), remove: [] })
+        if (stopped) return
+        for (const row of group) {
+          row.filed = true
+          row.albumProblem = ''
+        }
+        onAlbums(reply)
+      } catch (error) {
+        if (stopped) return
+        if (error.message === 'access-denied') return onAccessLost()
+        for (const row of group) row.albumProblem = error.message === 'not-found' ? 'That album is no longer there.' : 'Try again.'
+      }
+      persist()
+    }
+  }
+
+  // Says once how it ended, for the photos that arrived since the last time.
+  function tellEnd() {
+    if (entries.some(row => row.phase === 'queued' && row.file && !paused)) return
+    const rows = entries.filter(row => row.phase === 'received' && !row.told && !row.albumProblem)
+    for (const row of rows) row.told = true
+    if (!rows.length || !recentlyChosen) return
+    const count = (number, one, many) => number === 1 ? one : number.toLocaleString('en') + many
+    const sent = rows.filter(row => !row.receipt.photo)
+    if (sent.length) {
+      const check = sent[0].receipt.message === 'Sent to be checked'
+      return say(count(sent.length, 'Photo', ' photos') + (check ? ' sent. Somebody checks ' + (sent.length === 1 ? 'it' : 'them') + ' first.'
+        : ' received. New photos go straight to Hafa TV.'), null, 'good')
+    }
+    const already = rows.filter(row => row.already)
+    const fresh = rows.filter(row => !row.already)
+    const filed = rows.filter(row => row.filed)
+    const hidden = rows.filter(row => row.receipt.photo.state === 'hidden').length
+    const out = fresh.map(row => describe(row.receipt.photo)).filter(info => info?.notPlaying)
+    const parts = []
+    if (filed.length === rows.length) parts.push(count(filed.length, 'Photo', ' photos') + ' added to ' + albumName(filed[0].album) + '.')
+    else if (fresh.length) parts.push(count(fresh.length, 'Photo', ' photos') + ' added.')
+    if (already.length && filed.length !== rows.length) {
+      parts.push(!fresh.length ? (already.length === 1 ? 'This photo was already there.' : 'These photos were already there.')
+        : already.length === 1 ? '1 was already there.' : already.length + ' were already there.')
+    }
+    if (hidden) parts.push(rows.length === 1 ? 'It’s hidden from the TV.' : hidden + (hidden === 1 ? ' is' : ' are') + ' hidden from the TV.')
+    if (out.length && !filed.length) {
+      parts.push((out.length === rows.length ? (out.length === 1 ? 'It isn’t' : 'They aren’t') : out.length + (out.length === 1 ? ' isn’t' : ' aren’t')) + ' playing, because ' +
+        (out[0].showing ? 'the TV is showing ' + out[0].showing + '.' : 'no chosen album is playing.'))
+    }
+    const photos = rows.map(row => row.receipt.photo).filter(({ state }) => state === 'shown')
+    say(parts.join(' '), canEdit() && photos.length && !filed.length
+      ? { label: 'Add to album', onClick: opener => chooseAlbum(photos, opener) } : null, 'good')
+  }
+  let recentlyChosen = false // After a reload nobody waits to hear how an earlier sending ended.
+
   // A photo can still be saved after a check said it hadn't arrived, so those are asked about again.
   function unsettled() {
-    return entries.filter(row => row.phase === 'unknown' || row.phase === 'missing')
+    return entries.filter(row => row.phase === 'unknown' || row.phase === 'missing' ||
+      (row.phase === 'received' && row.album && !row.filed && !row.receipt))
   }
 
   function retry(row) {
+    recentlyChosen = true
     return run(async () => {
       if (row.picked || row.phase === 'unknown' || row.phase === 'missing' || row.error === 'server-error') {
         const outcome = await check(row)
@@ -494,11 +631,11 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
 
   function resume() {
     if (document.visibilityState !== 'visible') return
-    const waiting = entries.filter(row => row.phase === 'queued' && row.file)
-    if (waiting.length) {
+    const next = () => entries.find(row => row.phase === 'queued' && row.file)
+    if (next()) {
       if (paused) return
       return run(async () => {
-        for (const row of waiting) {
+        for (let row = next(); row; row = next()) { // More may be added meanwhile.
           if (stopped || document.visibilityState !== 'visible') break
           if (!(await send(row))) {
             if (document.visibilityState === 'visible') paused = true
@@ -519,22 +656,23 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   picker.addEventListener('change', async () => {
     const files = Array.from(picker.files)
     picker.value = ''
-    if (!files.length || !(await afterRecovery())) return
+    const into = album
+    if (!files.length) return
+    if (recovering) await activeWork
+    if (stopped) return
     const unsent = entries.filter(row => row.phase === 'queued' && row.file)
-    const limit = unsent.length ? 30 - unsent.length : 30
-    if (files.length > limit) {
-      notice.textContent = 'Choose up to 30 photos at a time.'
-      render()
-      return
-    }
-    notice.textContent = ''
+    const limit = MOST_AT_ONCE - unsent.length
+    if (files.length > limit) return say('Choose up to ' + MOST_AT_ONCE + ' photos at a time.')
     retryRow = undefined
-    const added = files.map(file => ({ id: crypto.randomUUID().replaceAll('-', ''), file, phase: 'queued' }))
-    if (unsent.length) {
+    recentlyChosen = true
+    const added = files.map(file => ({ id: crypto.randomUUID().replaceAll('-', ''), file, phase: 'queued', ...(into && { album: into }) }))
+    announced.textContent = 'Sending ' + (files.length === 1 ? '1 photo' : files.length + ' photos') + '.'
+    if (!busy) before = known()
+    if (unsent.length || busy) {
       let kept = [...entries]
-      while (kept.length + added.length > 30) {
+      while (kept.length + added.length > MOST_AT_ONCE) {
         const drop = kept.findIndex(row => row.phase === 'received')
-        const fallback = drop !== -1 ? drop : kept.findIndex(row => !(row.phase === 'queued' && row.file))
+        const fallback = drop !== -1 ? drop : kept.findIndex(row => row.phase !== 'sending' && !(row.phase === 'queued' && row.file))
         if (fallback === -1) break
         kept.splice(fallback, 1)
       }
@@ -544,7 +682,8 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
     }
     paused = false
     persist()
-    void resume()
+    if (busy) render()
+    else void resume()
   })
 
   retryPicker.addEventListener('change', async () => {
@@ -562,11 +701,15 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
   render()
   void recover(unsettled())
   return {
-    add, wrapper, resume, render, sendingSlow,
-    choose() { if (!add.disabled) picker.click() },
-    show(value) {
-      visible = value
-      updateVisibility()
+    wrapper, resume, render, sendingSlow,
+    // A newer list is here. Only what reads differently now is made again.
+    sync() {
+      if (entries.some(row => row.phase === 'received' && row.receipt?.photo && row.described !== JSON.stringify(describe(row.receipt.photo)))) render()
+    },
+    // Straight to the phone's photos. It has to happen within the tap. With an album ({ id, name }) they go into it.
+    choose(into = null) {
+      album = into
+      picker.click()
     },
     stop() {
       stopped = true
@@ -574,6 +717,7 @@ export function uploadPanel({ node, button, panel, api, readDraft, saveDraft, ke
       persist()
       abort?.()
       cancelWait?.()
+      for (const element of [strip, picker, retryPicker, announced]) element.remove()
     }
   }
 }

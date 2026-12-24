@@ -1,0 +1,378 @@
+import { icon } from './parts.js'
+import { photoIcon } from './photo-icons.js'
+
+const SWIPE_STARTS = 8
+const SWIPE_FAR = .28 // This much of the width, or a flick, goes on to the next photo.
+const SWIPE_FLICK = .35 // Pixels in a millisecond.
+const PULL_FAR = 110
+const SLIDE_MS = 240 // As --slide in base.css.
+const NEIGHBOURS_AFTER_MS = 700
+const FULL_AGAIN_MS = 2500
+
+// One photo over the whole screen, and the way to the ones beside it: a swipe, the arrows, or the keys. Pinching
+// zooms, as anywhere in the browser. It has an address, so Back closes it. README.md shows how to use it.
+//   order()          the ids to walk through, asked when it opens
+//   find(id)         the photo as it is now, or nothing when it shouldn't show (any more)
+//   picture(photo, size)  its address, for 'thumb' and 'full', or nothing when the file is missing
+//   words(photo)     { state, details, label }: two lines at the top, and what a screen reader hears
+//   actions(photo)   [{ key, icon, text, label, onTap(photo, control), danger, busy }], at most five. With `link()` it's the
+//                    link that gives, such as a download.
+//   address(id)      the part after # for a photo, or '' for none. addressed() reads it back.
+//   onClose(id)      it closed, and this one was last
+export function photoViewer({
+  node, button, order, find, picture, words, actions, onClose = () => {}, onMove = () => {},
+  address = id => id ? '#photo=' + id : '',
+  addressed = () => /^#photo=([0-9a-f]{32})$/.exec(location.hash)?.[1] ?? null
+}) {
+  const element = node('section', '', 'viewer')
+  element.setAttribute('role', 'dialog')
+  element.setAttribute('aria-modal', 'true')
+  element.tabIndex = -1
+  const track = node('div', '', 'viewer-track')
+  const stage = node('div', '', 'viewer-stage')
+  stage.append(track)
+  const back = iconButton('viewer-back', 'left', 'Back to photos', close)
+  const state = node('strong')
+  const details = node('span', '', 'details')
+  const lines = node('div', '', 'viewer-words')
+  lines.append(state, details)
+  const count = node('span', '', 'viewer-count')
+  const top = node('div', '', 'viewer-top')
+  top.append(back, lines, count)
+  const before = iconButton('viewer-before', 'left', 'Previous photo', () => go(-1), 'viewer-arrow viewer-before')
+  const after = iconButton('viewer-after', 'right', 'Next photo', () => go(1), 'viewer-arrow viewer-after')
+  const row = node('div', '', 'viewer-actions')
+  const said = node('p', '', 'sr-only')
+  said.setAttribute('role', 'status')
+  element.append(stage, top, before, after, row, said)
+
+  let current = null
+  let ids = []
+  let slides = [] // Before, this one, after: { id, src, element, full }
+  let drawn = ''
+  let swipe = null
+  let settling = null
+  let covered = []
+  let neighboursTimer
+
+  function iconButton(key, name, label, onTap, className = '') {
+    const control = button('', onTap, ('viewer-round ' + className).trim())
+    control.dataset.control = key
+    control.setAttribute('aria-label', label)
+    control.append(icon(name))
+    return control
+  }
+
+  // --- The pictures ---
+
+  function makeSlide(id) {
+    const photo = find(id)
+    const slide = { id, src: picture(photo, 'full'), element: node('div', '', 'viewer-slide'), full: null, timer: null }
+    if (!slide.src) {
+      slide.element.append(node('p', 'The file of this photo is missing.', 'viewer-missing'))
+      return slide
+    }
+    const small = node('img', '', 'viewer-small')
+    small.alt = ''
+    small.draggable = false
+    small.src = picture(photo, 'thumb')
+    slide.element.append(small)
+    return slide
+  }
+
+  function loadFull(slide) {
+    if (!slide?.src || slide.full) return
+    let tries = 0
+    const full = slide.full = node('img', '', 'viewer-full')
+    full.alt = words(find(slide.id) ?? {}).label ?? 'Photo'
+    full.decoding = 'async'
+    full.draggable = false
+    const again = button('Try again', () => {
+      again.remove()
+      tries = 0
+      full.src = slide.src
+      element.focus({ preventScroll: true })
+    }, 'viewer-again')
+    again.dataset.control = 'viewer-again'
+    full.addEventListener('load', () => {
+      again.remove()
+      slide.element.classList.toggle('viewer-loaded', true)
+      if (slide.id === current) loadNeighbours()
+    })
+    full.addEventListener('error', () => {
+      if (!slides.includes(slide)) return
+      if (tries++ < 1) slide.timer = setTimeout(() => { if (slides.includes(slide)) full.src = slide.src }, FULL_AGAIN_MS)
+      else slide.element.append(again)
+    })
+    slide.element.append(full)
+    full.src = slide.src
+  }
+
+  function loadNeighbours() {
+    clearTimeout(neighboursTimer)
+    for (const slide of slides) loadFull(slide)
+  }
+
+  // Keeps the pictures that are still wanted, so nothing flickers.
+  function place() {
+    const wanted = [beside(-1), current, beside(1)]
+    const old = slides
+    slides = wanted.map(id => {
+      if (!id) return null
+      const same = old.find(slide => slide?.id === id && slide.src === picture(find(id), 'full'))
+      return same ?? makeSlide(id)
+    })
+    for (const slide of old) if (slide && !slides.includes(slide)) clearTimeout(slide.timer)
+    slides.forEach((slide, index) => { if (slide) slide.element.dataset.place = String(index - 1) })
+    slides.forEach((slide, index) => slide?.element.setAttribute('aria-hidden', String(index !== 1)))
+    const elements = slides.filter(Boolean).map(slide => slide.element)
+    if (elements.length !== track.childElementCount || elements.some((item, index) => track.children[index] !== item)) track.replaceChildren(...elements)
+    loadFull(slides[1])
+    clearTimeout(neighboursTimer)
+    neighboursTimer = setTimeout(loadNeighbours, NEIGHBOURS_AFTER_MS)
+  }
+
+  // --- Which one ---
+
+  function beside(step, from = current) {
+    for (let index = ids.indexOf(from) + step; index >= 0 && index < ids.length; index += step) if (find(ids[index])) return ids[index]
+    return null
+  }
+
+  function setAddress(id) {
+    history.replaceState(history.state?.photo ? { photo: id } : null, '', location.pathname + address(id))
+  }
+
+  function show(id) {
+    current = id
+    drawn = ''
+    place()
+    render()
+    onMove(id)
+  }
+
+  function render() {
+    const photo = find(current)
+    const about = words(photo)
+    const shown = ids.filter(id => find(id))
+    const offered = actions(photo)
+    const next = JSON.stringify([about, shown.indexOf(current), shown.length, offered.map(({ onTap, link, ...rest }) => rest)])
+    if (drawn === next) return
+    const moved = drawn === ''
+    drawn = next
+    state.textContent = about.state ?? ''
+    details.textContent = about.details ?? ''
+    count.textContent = shown.length > 1 ? (shown.indexOf(current) + 1).toLocaleString('en') + ' of ' + shown.length.toLocaleString('en') : ''
+    before.disabled = !beside(-1)
+    after.disabled = !beside(1)
+    before.hidden = after.hidden = shown.length < 2
+    element.setAttribute('aria-label', about.label)
+    if (moved) said.textContent = about.label + (count.textContent ? ', ' + count.textContent : '')
+    const active = row.contains(document.activeElement) && document.activeElement.dataset.control?.split(':')[0]
+    // Made anew for every photo, so the second tap of a double tap never reaches the next one.
+    row.replaceChildren(...offered.map(({ key, icon: name, text, label, danger, busy, link }) => {
+      if (link) {
+        const control = link()
+        control.classList.toggle('viewer-action', true)
+        return control
+      }
+      const control = button('', () => {
+        const latest = find(photo.id)
+        const action = latest && !busy && actions(latest).find(item => item.key === key)
+        action?.onTap(latest, control)
+      }, 'viewer-action' + (danger ? ' danger' : ''))
+      control.dataset.control = key + ':' + photo.id
+      if (label) control.setAttribute('aria-label', label)
+      if (busy) control.setAttribute('aria-disabled', 'true')
+      control.append(photoIcon(name), node('span', text))
+      return control
+    }))
+    if (active) {
+      const controls = Array.from(row.children)
+      ;(controls.find(control => control.dataset.control.split(':')[0] === active) ?? element).focus({ preventScroll: true })
+    }
+  }
+
+  // The list or a photo changed. When the one that shows is gone, the next one takes its place.
+  function update() {
+    if (current === null) return
+    if (!find(current)) return leave(current)
+    if (settling) return
+    place()
+    render()
+  }
+
+  // Done with this photo: on to the next one, or the one before it at the end.
+  function leave(id) {
+    if (id !== current) return
+    finishSlide()
+    if (id !== current) return
+    if (beside(1)) go(1)
+    else if (beside(-1)) go(-1)
+    else if (!find(id)) close()
+  }
+
+  const calm = () => window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+
+  function go(step) {
+    finishSlide()
+    const id = beside(step)
+    if (!id) return moveTrack(0, true)
+    const done = () => {
+      clearTimeout(settling?.timer)
+      settling = null
+      moveTrack(0, false)
+      setAddress(id)
+      show(id)
+    }
+    if (calm() || !slides[step + 1]) return done()
+    settling = { done, timer: setTimeout(done, SLIDE_MS) }
+    moveTrack(-step * 100, true, '%')
+  }
+
+  // A tap or a swipe while the last one still moves: that one is there at once.
+  function finishSlide() { settling?.done() }
+
+  function moveTrack(across, smooth, unit = 'px') {
+    track.classList.toggle('viewer-moving', smooth)
+    track.style.transform = across ? 'translate3d(' + across + unit + ', 0, 0)' : ''
+  }
+
+  // --- Swiping. Down closes. ---
+
+  const zoomed = () => (window.visualViewport?.scale ?? 1) > 1.01
+  function followZoom() { stage.classList.toggle('viewer-zoomed', zoomed()) }
+
+  stage.addEventListener('pointerdown', event => {
+    if (event.isPrimary === false) return endSwipe(false)
+    if (event.pointerType === 'mouse' || zoomed() || event.target?.closest?.('button')) return
+    finishSlide()
+    swipe = { pointer: event.pointerId, x: event.clientX, y: event.clientY, dx: 0, dy: 0, way: null, trail: [[performance.now(), 0, 0]] }
+  })
+  function moved(event) {
+    if (!swipe || event.pointerId !== swipe.pointer) return
+    swipe.dx = event.clientX - swipe.x
+    swipe.dy = event.clientY - swipe.y
+    if (!swipe.way) {
+      if (Math.max(Math.abs(swipe.dx), Math.abs(swipe.dy)) < SWIPE_STARTS) return
+      swipe.way = Math.abs(swipe.dx) > Math.abs(swipe.dy) ? 'across' : swipe.dy > 0 ? 'down' : 'none'
+    }
+    swipe.trail = [...swipe.trail.slice(-4), [performance.now(), swipe.dx, swipe.dy]]
+    if (swipe.way === 'across') {
+      const end = !beside(swipe.dx > 0 ? -1 : 1)
+      moveTrack(end ? swipe.dx / 3 : swipe.dx, false)
+    } else if (swipe.way === 'down') {
+      const down = Math.max(0, swipe.dy)
+      track.classList.toggle('viewer-moving', false)
+      track.style.transform = 'translate3d(' + swipe.dx + 'px, ' + down + 'px, 0) scale(' + Math.max(.7, 1 - down / 1400) + ')'
+      element.style.background = 'color-mix(in srgb, var(--shade) ' + Math.max(20, 100 - down / 4) + '%, transparent)'
+    }
+  }
+  function speed([time, across, down]) {
+    const ms = Math.max(1, performance.now() - time)
+    return { across: (swipe.dx - across) / ms, down: (swipe.dy - down) / ms }
+  }
+  function endSwipe(counts) {
+    if (!swipe) return
+    const { way, dx, dy, trail } = swipe
+    const fast = speed(trail[0])
+    swipe = null
+    element.style.background = ''
+    if (way === 'across') {
+      const far = counts && (Math.abs(dx) > stage.clientWidth * SWIPE_FAR || (Math.abs(fast.across) > SWIPE_FLICK && fast.across * dx > 0))
+      if (far) go(dx > 0 ? -1 : 1)
+      else moveTrack(0, true)
+    } else if (way === 'down') {
+      if (counts && (dy > PULL_FAR || (fast.down > SWIPE_FLICK * 1.5 && dy > 30))) {
+        close()
+        track.style.transform = ''
+      } else moveTrack(0, true)
+    }
+  }
+  const released = event => { if (event.pointerId === swipe?.pointer) endSwipe(event.type !== 'pointercancel') }
+
+  function key(event) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || document.querySelector('dialog')?.open) return
+    if (event.key === 'Escape') close()
+    else if (event.key === 'ArrowLeft') go(-1)
+    else if (event.key === 'ArrowRight') go(1)
+    // These would scroll the page behind it.
+    else if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key) && !(event.key === ' ' && !event.target?.closest?.('button, a'))) return
+    event.preventDefault()
+  }
+  element.addEventListener('wheel', event => { if (!event.ctrlKey) event.preventDefault() }, { passive: false })
+
+  // --- Opening and closing ---
+
+  const listeners = [['pointermove', moved], ['pointerup', released], ['pointercancel', released], ['keydown', key]]
+
+  function raise(id) {
+    const fresh = order()
+    ids = fresh.includes(id) ? fresh : [id]
+    if (current === null) {
+      document.body.append(element)
+      covered = [document.querySelector('main'), document.querySelector('nav')].filter(Boolean)
+      for (const other of covered) other.inert = true
+      for (const [name, listener] of listeners) document.addEventListener(name, listener)
+      window.visualViewport?.addEventListener('resize', followZoom)
+    }
+    show(id)
+    element.focus({ preventScroll: true })
+  }
+
+  function open(id) {
+    if (!find(id)) return
+    history.pushState({ photo: id }, '', location.pathname + address(id))
+    raise(id)
+  }
+
+  function lower() {
+    if (current === null) return
+    const last = current
+    clearTimeout(settling?.timer)
+    clearTimeout(neighboursTimer)
+    for (const slide of slides) clearTimeout(slide?.timer)
+    current = settling = swipe = null
+    slides = []
+    track.replaceChildren()
+    moveTrack(0, false)
+    element.style.background = ''
+    for (const other of covered) other.inert = false
+    for (const [name, listener] of listeners) document.removeEventListener(name, listener)
+    window.visualViewport?.removeEventListener('resize', followZoom)
+    element.remove()
+    onClose(last)
+  }
+
+  function close() {
+    if (current === null) return
+    if (history.state?.photo && addressed()) return history.back() // follow() does the rest.
+    history.replaceState(null, '', location.pathname + address(null))
+    lower()
+  }
+
+  // Makes it fit the address: after Back, a link to a photo, or a reload. Call it once there are photos to find.
+  function follow() {
+    const id = addressed()
+    if (id === current) return
+    if (!id) return lower()
+    if (find(id)) return raise(id)
+    history.replaceState(null, '', location.pathname + address(null))
+    lower()
+  }
+
+  return {
+    element, open, close, follow, update, leave, hide: lower, isOpen: () => current !== null, current: () => current,
+    goTo(id) {
+      if (current === null || id === current || !find(id)) return
+      finishSlide()
+      setAddress(id)
+      show(id)
+    },
+    // After a sheet over it closes: the same button, or the photo.
+    focus(key) {
+      const controls = Array.from(row.children)
+      ;(controls.find(control => control.dataset.control === key) ?? element).focus({ preventScroll: true })
+    }
+  }
+}

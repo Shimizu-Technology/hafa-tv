@@ -1,5 +1,6 @@
 import { albumsScreen } from './albums.js'
 import { awayScreens } from './away.js'
+import { checkScreen } from './check-page.js'
 import { entryScreens } from './entry.js'
 import { gamesScreen } from './games-page.js'
 import { homeScreen } from './home-page.js'
@@ -7,7 +8,8 @@ import { liveCard, liveNews } from './live.js'
 import { box, button, icon, initial, isVisible, listCard, listRow, node, panel, segments, sheets, toaster } from './parts.js'
 import { peopleScreen } from './people-page.js'
 import { accessChange, accessSummary, roleName } from './people.js'
-import { formatAlbumNameList, photosScreen } from './photos-page.js'
+import { formatAlbumNameList } from './photo-list.js'
+import { photosScreen } from './photos-page.js'
 import { accessLine, can, readAccessLine } from './rights.js'
 import { tvScreen } from './tv-page.js'
 
@@ -32,7 +34,7 @@ let answered = 0 // an answer that was overtaken by a later one doesn't bring ba
 const places = {
   '/': { make: homeScreen },
   '/photos': { make: photosScreen },
-  '/check': { screen: '/photos', tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
+  '/check': { make: checkScreen, tab: '/photos', need: 'photos', title: 'To check', right: 'photos' },
   '/albums': { make: albumsScreen, tab: '/photos', need: 'photos', title: 'Albums', right: 'photos' },
   '/tv': { make: tvScreen, need: 'tv-apps', title: 'Remote', right: 'tv' },
   '/games': { make: gamesScreen, need: 'games', title: 'Games', right: 'games' },
@@ -486,9 +488,18 @@ function arrive() {
 }
 
 // Straight to choosing photos, from wherever somebody is. It has to happen within the tap, or the phone won't ask.
-function addPhotos() {
-  visit('/photos')
-  opened.get('/photos')?.screen.addPhotos()
+// With an album ({ id, name }) they go straight into it, and nobody leaves the page.
+function addPhotos({ album } = {}) {
+  if (!album) visit('/photos')
+  let slot = opened.get('/photos')
+  if (!slot) {
+    slot = { root: node('div', '', 'screen'), scroll: 0, strip: '' }
+    slot.root.hidden = true
+    main.append(slot.root)
+    opened.set('/photos', slot)
+    slot.screen = photosScreen(context(slot, '/photos'))
+  }
+  slot.screen.addPhotos(album)
 }
 
 // --- The tabs, and what they know ---
@@ -596,12 +607,12 @@ async function pulse(now = false) {
   }
   pulsing = true
   try {
-    const listShows = showing('/photos') || showing('/albums') // They ask for it themselves.
+    const listShows = showing('/photos') || showing('/check') || showing('/albums') // They ask for it themselves.
     const numbers = slow && can(viewer, 'photos')
     await hear(liveNews.path, (picture || (numbers && liveNews.path === LIST)) && !(listShows && liveNews.path === LIST),
       answer => ({ ...liveNews.hear(answer), failed: null }))
     await hear(LIST, numbers && !listShows && liveNews.path !== LIST, list => ({ list }))
-    await hear('/api/review', slow && can(viewer, 'photos') && !showing('/photos'),
+    await hear('/api/review', slow && can(viewer, 'photos') && !showing('/check'),
       ({ immich, waiting }) => ({ review: immich === 'not-set-up' ? 0 : waiting ?? 0 }))
     await hear('/api/devices', slow && viewer.role === 'owner' && !showing('/devices'), ({ waiting }) => ({ joining: waiting.length }))
   } finally { pulsing = false }

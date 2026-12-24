@@ -1,5 +1,5 @@
 import { photoImagePath } from './photo-changes.js'
-import { showingAlbumsText } from './photos-page.js'
+import { showingAlbumsText } from './photo-list.js'
 
 // Where the live picture gets its news. The frame asks this address again and again while the picture shows (`pulse`
 // in control.js), and keeps what `hear` makes of the answer for all screens. `playing` reads it back.

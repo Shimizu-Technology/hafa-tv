@@ -14,7 +14,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('review')
 const script = [
-  'rights', 'people', 'parts', 'live', 'home-page', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'people', 'parts', 'live', 'home-page', 'photos-page', 'people-page', 'entry', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'tv-page', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -249,7 +249,8 @@ function page(path, respond, storage = new Map(), env = {}) {
     get innerWidth() { return env.viewport?.width ?? 0 },
     get innerHeight() { return env.viewport?.height ?? 0 },
     ...(env.visualViewport ? { visualViewport: env.visualViewport } : {}),
-    ...(env.laptop ? { matchMedia: query => ({ matches: query.includes('min-width'), addEventListener() {} }) } : {}),
+    // Nothing moves unless a test asks for it, so the next photo of the viewer is there at once.
+    matchMedia: query => ({ matches: query.includes('min-width') ? Boolean(env.laptop) : query.includes('reduced-motion') && !env.motion, addEventListener() {} }),
     scrollTo(x, y) { scrollY = y ?? x.top },
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent
