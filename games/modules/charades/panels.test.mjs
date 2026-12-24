@@ -66,6 +66,23 @@ async function until(check, what) {
   throw new Error(`waited for ${what}`)
 }
 
+async function joinPhone(server, page, avatarIndex) {
+  const before = server.getRoom().getState().players.length
+  await page.until(`document.querySelectorAll('.avatar-tile').length > ${avatarIndex}`, 'avatar tiles')
+  await page.run(`document.querySelectorAll('.avatar-tile')[${avatarIndex}].click()`)
+  await until(() => {
+    const players = server.getRoom().getState().players
+    return players.length > before && players[before].connected
+  }, 'phone joined and connected')
+  await page.until(`document.querySelectorAll('.avatar-tile').length === 0`, 'phone left join picker')
+}
+
+function startCharades(server) {
+  assert.ok(server.hub.dispatch({ type: 'choose', game: 'charades' }).ok, 'choose charades')
+  const { stageNumber } = server.getRoom().getState()
+  assert.ok(server.hub.dispatch({ type: 'operator-start', game: 'charades', stage: stageNumber }).ok, 'operator-start charades')
+}
+
 function fastForward(server, totalMs) {
   let remaining = totalMs
   while (remaining > 0) {
@@ -181,20 +198,14 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
     const p1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
     const p2 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
 
-    await p1.until(says('Pick your animal'))
-    await p1.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-    await p1.until(says('Play Picture Match-Up'))
-
-    await p2.until(says('Pick your animal'))
-    await p2.run(`document.querySelectorAll('.avatar-tile')[1].click()`)
-    await p2.until(says('Waiting for the crown player'))
+    await joinPhone(server, p1, 0)
+    await joinPhone(server, p2, 1)
 
     // Mark p2 as Little player.
     const players = server.getRoom().getState().players
     server.hub.dispatch({ type: 'set-little', tokenHash: players[0].tokenHash, targetPlayerId: players[1].id, little: true })
 
-    await p1.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
-    await p1.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+    startCharades(server)
     await tv.until(says('Get ready'))
     await p1.until(says('Your turn'))
     await p2.until(says('is up next'))
@@ -220,8 +231,7 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
 
     // Latecomer joins mid-turn -> sees "You're in next".
     const p3 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-    await p3.until(says('Pick your animal'))
-    await p3.run(`document.querySelectorAll('.avatar-tile')[2].click()`)
+    await joinPhone(server, p3, 2)
     await p3.until(says("You're in next"))
 
     // Let the 3 s 2-player Undo window commit the point before skipping to Turn 2!
@@ -266,19 +276,14 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
 
     const tv1080 = await browser.page({ width: 1920, height: 1080, url: `${server.screenUrl}/` })
     const narrow = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-    await narrow.until(says('Pick your animal'))
-    await narrow.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-    await narrow.until(says('Play Picture Match-Up'))
+    await joinPhone(server, narrow, 0)
 
     const land = await browser.page({ width: 667, height: 375, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-    await land.until(says('Pick your animal'))
-    await land.run(`document.querySelectorAll('.avatar-tile')[1].click()`)
-    await land.until(says('Waiting for the crown player'))
+    await joinPhone(server, land, 1)
 
     for (const name of ['Tala', 'Niko', 'Sora', 'Pia', 'Riku', 'AlexandriaXX']) server.addBotPlayer({ name })
 
-    await narrow.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
-    await narrow.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+    startCharades(server)
     await tv1080.until(says('Get ready'))
     fastForward(server, 5_000)
     await narrow.until(says('GOT IT!'))
@@ -329,17 +334,12 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     const p1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
     const p2 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
 
-    await p1.until(says('Pick your animal'))
-    await p1.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-    await p1.until(says('Play Picture Match-Up'))
-    await p2.until(says('Pick your animal'))
-    await p2.run(`document.querySelectorAll('.avatar-tile')[1].click()`)
-    await p2.until(says('Waiting for the crown player'))
+    await joinPhone(server, p1, 0)
+    await joinPhone(server, p2, 1)
     server.addBotPlayer({ name: 'Tala' })
 
-    await p1.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
     const startAt = Date.now()
-    await p1.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+    startCharades(server)
     await tv.until(says('Get ready'))
 
     // #7: TV clock in ready MUST show a digit, and TV how-to has a moving picture!
@@ -496,13 +496,11 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     t.after(() => server.close())
 
     const p1 = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-    await p1.until(says('Pick your animal'))
-    await p1.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-    await p1.until(says('Play Picture Match-Up'))
+    await joinPhone(server, p1, 0)
     server.addBotPlayer({ name: 'Mila' })
 
-    await p1.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
-    await p1.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+    startCharades(server)
+    await p1.until(says('Your turn'))
     fastForward(server, 5_000)
     await p1.until(says('GOT IT!'))
     await p1.run(`document.querySelector('.ch-btn-got').click()`)
@@ -566,14 +564,12 @@ test('review #3: Little actor and 5/8-player pick fit with zero clipping at ever
     const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(w + h), restartDelayMs: null })
     try {
       const p = await browser.page({ width: w, height: h, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-      await p.until(says('Pick your animal'))
-      await p.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-      await p.until(says('Play Picture Match-Up'))
+      await joinPhone(server, p, 0)
       server.addBotPlayer({ name: 'Mila' })
       const p1 = server.getRoom().getState().players[0]
       server.hub.dispatch({ type: 'set-little', tokenHash: p1.tokenHash, targetPlayerId: p1.id, little: true })
-      await p.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
-      await p.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+      startCharades(server)
+      await p.until(says('Your turn'))
       fastForward(server, 5_000)
       await p.until(says('GOT IT!'))
       // Reveal the Little picture so the image is rendered at full size!
@@ -590,13 +586,11 @@ test('review #3: Little actor and 5/8-player pick fit with zero clipping at ever
     const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(w * 10 + players), restartDelayMs: null })
     try {
       const p = await browser.page({ width: w, height: h, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-      await p.until(says('Pick your animal'))
-      await p.run(`document.querySelectorAll('.avatar-tile')[0].click()`)
-      await p.until(says('Play Picture Match-Up'))
+      await joinPhone(server, p, 0)
       const botNames = ['Mila', 'Tala', 'Niko', 'Sora', 'Pia', 'Riku', 'AlexandriaXX']
       for (let i = 0; i < players - 1; i++) server.addBotPlayer({ name: botNames[i] })
-      await p.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
-      await p.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
+      startCharades(server)
+      await p.until(says('Your turn'))
       fastForward(server, 5_000)
       await p.until(says('GOT IT!'))
       await p.run(`document.querySelector('.ch-btn-got').click()`)
