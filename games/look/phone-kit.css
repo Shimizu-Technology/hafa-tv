@@ -156,6 +156,21 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
+.k-swatch-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--k-player, #c72646);
+  color: var(--k-player-ink, #ffffff);
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1;
+}
+
 .k-card-light .k-swatch {
   border-color: var(--k-ink-dark, #1a2332);
 }
@@ -306,7 +321,7 @@
   flex: 1 1 auto;
   min-width: 0;
   text-align: left;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .k-btn-kid-play {
@@ -627,14 +642,20 @@
 .k-score-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 10px 10px;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.07);
   border: 2px solid rgba(255, 255, 255, 0.12);
   min-width: 0;
   transition: transform var(--k-dur-mid, 220ms) var(--k-ease-out, ease-out),
               opacity var(--k-dur-mid, 220ms) ease;
+}
+
+.k-score-row .k-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
 }
 
 .k-score-row.k-is-first {
@@ -701,12 +722,26 @@
   white-space: nowrap;
 }
 
+.k-score-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.k-score-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .k-score-delta {
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
   background: var(--k-gold, #ffd13b);
   color: var(--k-ink-dark, #1a2332);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -714,12 +749,12 @@
 }
 
 .k-score-tick {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--k-good, #43c667);
   color: #ffffff;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 900;
   display: inline-flex;
   align-items: center;
@@ -728,8 +763,9 @@
 }
 
 .k-score-points {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 900;
+  line-height: 1.1;
   color: var(--k-accent, #9ff3dc);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -938,6 +974,21 @@
 @media (max-width: 360px) {
   .k-phone-stage {
     padding: 10px 10px 16px;
+  }
+  .k-score-row {
+    gap: 6px;
+    padding: 8px 8px;
+  }
+  .k-score-rank {
+    min-width: 22px;
+    font-size: 14px;
+  }
+  .k-score-avatar {
+    width: 30px;
+    height: 30px;
+  }
+  .k-score-points {
+    font-size: 15px;
   }
   .k-pad {
     width: 156px;

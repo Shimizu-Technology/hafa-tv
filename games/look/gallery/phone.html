@@ -181,8 +181,7 @@
     for (const p of PLAYER_COLORS) {
       const seg = document.createElement('div')
       seg.className = `k-player-${p.slot} k-pattern-${p.slot}`
-      seg.style.color = p.ink
-      seg.textContent = String(p.slot)
+      seg.innerHTML = `<span class="k-swatch-num">${p.slot}</span>`
       strip.appendChild(seg)
 
       for (const grid of [darkGrid, lightGrid]) {
@@ -190,7 +189,7 @@
         item.className = 'gal-swatch-item'
         item.innerHTML =
           `<div class="k-row">` +
-            `<span class="k-swatch k-player-${p.slot} k-pattern-${p.slot}">${p.slot}</span>` +
+            `<span class="k-swatch k-player-${p.slot} k-pattern-${p.slot}"><span class="k-swatch-num">${p.slot}</span></span>` +
             `<img class="k-player-avatar" src="../../art/${p.sampleAvatar}.svg" alt="">` +
           `</div>` +
           `<span class="gal-swatch-name">${p.name}</span>` +
@@ -220,15 +219,21 @@
           (r.away ? ' k-is-away' : '')
         div.innerHTML =
           `<span class="k-score-rank">#${idx + 1}</span>` +
-          `<span class="k-swatch k-pattern-${p.slot}" aria-label="${p.name} ${p.pattern}">${p.slot}</span>` +
+          `<span class="k-swatch k-pattern-${p.slot}" aria-label="${p.name} ${p.pattern}"><span class="k-swatch-num">${p.slot}</span></span>` +
           `<img class="k-score-avatar" src="../../art/${r.avatar}.svg" alt="">` +
           `<div class="k-score-info">` +
             `<span class="k-score-name"></span>` +
             `<span class="k-score-meta"></span>` +
           `</div>` +
-          (r.delta ? `<span class="k-score-delta">${r.delta}</span>` : '') +
-          (r.done ? `<span class="k-score-tick" aria-label="Done">&#10003;</span>` : '') +
-          `<span class="k-score-points">${r.pts}</span>`
+          `<div class="k-score-right">` +
+            `<span class="k-score-points">${r.pts}</span>` +
+            ((r.delta || r.done)
+              ? `<span class="k-score-sub">` +
+                  (r.delta ? `<span class="k-score-delta">${r.delta}</span>` : '') +
+                  (r.done ? `<span class="k-score-tick" aria-label="Done">&#10003;</span>` : '') +
+                `</span>`
+              : '') +
+          `</div>`
         div.querySelector('.k-score-name').textContent = r.name
         div.querySelector('.k-score-meta').textContent = r.meta
         scoreList.appendChild(div)

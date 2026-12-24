@@ -23,7 +23,8 @@
     .swatch-card { padding: 12px 8px; border-radius: 16px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
     .swatch-card.on-dark { background: #08131c; border: 1.5px solid rgba(255,255,255,0.14); }
     .swatch-card.on-white { background: #ffffff; color: #1a2332; border: 1.5px solid rgba(26,35,50,0.16); }
-    .swatch-box { width: 76px; height: 54px; border-radius: 12px; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 900; }
+    .swatch-box { width: 82px; height: 56px; border-radius: 12px; border: 2.5px solid #ffffff; display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 900; }
+    .swatch-pill { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 999px; font-size: 14px; font-weight: 900; }
     .on-white .swatch-box { border-color: #1a2332; }
     .meta { font-size: 11px; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; }
     .cvd-table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -43,6 +44,7 @@
     .dual-pair { display: flex; gap: 8px; }
     .dual-bg { width: 96px; height: 96px; padding: 6px; border-radius: 12px; display: flex; align-items: center; justify-content: center; }
     .dual-bg.d { background: #08131c; border: 1px solid rgba(255,255,255,0.15); }
+    .dual-bg.s { background: #f2c58d; border: 1px solid rgba(26,35,50,0.18); }
     .dual-bg.w { background: #fffdf8; border: 1px solid rgba(26,35,50,0.15); }
     .dual-bg img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .recolor-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
@@ -55,6 +57,7 @@
     .island-demo { position: relative; width: 220px; height: 220px; }
     .island-demo img.base { width: 100%; height: 100%; display: block; }
     .island-demo .crab-on { position: absolute; width: 58px; height: 58px; }
+    .island-demo .crab-on svg { width: 100%; height: 100%; display: block; }
     .icons-120 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
     .icons-300 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
     .icon-card { padding: 12px; border-radius: 18px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
@@ -155,7 +158,7 @@
         const card = document.createElement('div')
         card.className = `swatch-card ${cls}`
         card.innerHTML =
-          `<div class="swatch-box k-player-${p.slot} k-pattern-${p.slot}" style="color:${p.ink}">${p.slot}</div>` +
+          `<div class="swatch-box k-player-${p.slot} k-pattern-${p.slot}"><span class="swatch-pill" style="background:${p.hex};color:${p.ink}">${p.slot}</span></div>` +
           `<img src="../../art/${p.sampleAvatar}.svg" alt="" style="width:44px;height:44px;">` +
           `<div class="meta"><strong>${p.name}</strong><br>${p.hex}<br>${p.patternLabel}<br>${bgNote} · ink ${cInk}:1</div>`
         el.appendChild(card)
@@ -245,10 +248,20 @@
         ctx.fillStyle = simHex
         ctx.fillRect(idx * sw, 0, sw, canvas.height)
         drawPatternOnCtx(ctx, p.pattern, idx * sw, 0, sw, canvas.height, p.ink)
+        // Clean solid pill behind label so text stays legible across every pattern
+        const labelText = `${p.slot} ${p.name}`
+        ctx.font = '900 15px -apple-system, Helvetica, Arial, sans-serif'
+        const tw = ctx.measureText(labelText).width
+        const pw = Math.min(sw - 10, tw + 16)
+        const px = idx * sw + (sw - pw) / 2
+        const py = 23
+        ctx.fillStyle = simHex
+        ctx.beginPath()
+        ctx.roundRect(px, py, pw, 26, 13)
+        ctx.fill()
         ctx.fillStyle = p.ink
-        ctx.font = '900 18px -apple-system, Helvetica, Arial, sans-serif'
         ctx.textAlign = 'center'
-        ctx.fillText(`${p.slot} ${p.name}`, idx * sw + sw / 2, 43)
+        ctx.fillText(labelText, idx * sw + sw / 2, 41)
       })
       row.appendChild(lbl)
       row.appendChild(canvas)
@@ -282,7 +295,7 @@
       tile.className = 'tile dark'
       tile.innerHTML =
         `<div class="dual-pair">` +
-          `<div class="dual-bg d"><img src="../sprites/${s}.svg" alt="${s}"></div>` +
+          `<div class="dual-bg ${s === 'palm-shadow' ? 's' : 'd'}"><img src="../sprites/${s}.svg" alt="${s}"></div>` +
           `<div class="dual-bg w"><img src="../sprites/${s}.svg" alt="${s}"></div>` +
         `</div>` +
         `<span class="tile-name">${s}</span>`

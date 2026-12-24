@@ -222,12 +222,12 @@
 .k-pattern-diamonds {
   background-color: var(--k-player, #7149f5);
   background-image:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.48) 25%, transparent 25%),
-    linear-gradient(225deg, rgba(255, 255, 255, 0.48) 25%, transparent 25%),
-    linear-gradient(45deg, rgba(255, 255, 255, 0.48) 25%, transparent 25%),
-    linear-gradient(315deg, rgba(255, 255, 255, 0.48) 25%, transparent 25%);
-  background-position: 9px 0, 9px 0, 0 0, 0 0;
-  background-size: 18px 18px;
+    linear-gradient(135deg, rgba(255, 255, 255, 0.52) 25%, transparent 25%),
+    linear-gradient(225deg, rgba(255, 255, 255, 0.52) 25%, transparent 25%),
+    linear-gradient(315deg, rgba(255, 255, 255, 0.52) 25%, transparent 25%),
+    linear-gradient(45deg, rgba(255, 255, 255, 0.52) 25%, transparent 25%);
+  background-position: 0 0, 10px 0, 10px -10px, 0 10px;
+  background-size: 20px 20px;
 }
 
 /* 5 · Chevrons (Lagoon) */

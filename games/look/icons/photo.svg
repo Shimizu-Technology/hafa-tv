@@ -1,18 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <g stroke="#1A2332" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="24" y="34" width="208" height="188" rx="22" fill="#FFFDF8"/>
-    <rect x="42" y="52" width="172" height="132" rx="12" fill="#C2E8FF" stroke-width="7"/>
-    <circle cx="88" cy="92" r="22" fill="#FFD13B" stroke-width="7"/>
-    <path d="M44 166 L94 118 L138 158 L168 128 L212 166 L212 182 L44 182 Z" fill="#43C667" stroke-width="7"/>
-    <rect x="42" y="52" width="86" height="66" rx="8" fill="#54687E" stroke-width="7"/>
-    <rect x="128" y="118" width="86" height="66" rx="8" fill="#54687E" stroke-width="7"/>
-    <g transform="rotate(14 178 78)">
-      <rect x="136" y="42" width="84" height="66" rx="10" fill="#9FF3DC" stroke-width="8"/>
-      <path d="M154 74 L202 74 M178 58 L178 90" fill="none" stroke="#1A2332" stroke-width="6"/>
+    <rect x="24" y="34" width="208" height="190" rx="22" fill="#FFFDF8"/>
+    <rect x="40" y="50" width="176" height="134" rx="12" fill="#C2E8FF" stroke-width="7"/>
+    <circle cx="164" cy="86" r="22" fill="#FFD13B" stroke-width="7"/>
+    <path d="M42 164 L96 114 L142 154 L172 126 L214 164 L214 182 L42 182 Z" fill="#43C667" stroke-width="7"/>
+    <rect x="40" y="50" width="88" height="67" fill="#54687E" stroke-width="7"/>
+    <rect x="128" y="117" width="88" height="67" fill="#54687E" stroke-width="7"/>
+    <path d="M128 50 L216 50 L216 117 L128 117 Z" fill="none" stroke="#1A2332" stroke-width="6"/>
+    <g transform="rotate(20 202 58)">
+      <rect x="150" y="20" width="76" height="58" rx="10" fill="#9FF3DC" stroke-width="8"/>
     </g>
-    <rect x="42" y="52" width="172" height="132" rx="12" fill="none" stroke-width="8"/>
-    <circle cx="88" cy="202" r="6" fill="#1A2332" stroke="none"/>
-    <circle cx="128" cy="202" r="6" fill="#1A2332" stroke="none"/>
-    <circle cx="168" cy="202" r="6" fill="#1A2332" stroke="none"/>
+    <path d="M108 78 L113 92 L127 97 L113 102 L108 116 L103 102 L89 97 L103 92 Z" fill="#FFD13B" stroke-width="5"/>
+    <rect x="40" y="50" width="176" height="134" rx="12" fill="none" stroke-width="8"/>
+    <circle cx="92" cy="204" r="6" fill="#1A2332" stroke="none"/>
+    <circle cx="128" cy="204" r="6" fill="#1A2332" stroke="none"/>
+    <circle cx="164" cy="204" r="6" fill="#1A2332" stroke="none"/>
   </g>
 </svg>

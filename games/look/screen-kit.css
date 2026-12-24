@@ -161,6 +161,21 @@
   flex-shrink: 0;
 }
 
+.k-tv .k-swatch-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--k-player, #c72646);
+  color: var(--k-player-ink, #ffffff);
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1;
+}
+
 .k-tv-card-light .k-swatch {
   border-color: var(--k-ink-dark, #1a2332);
 }
@@ -534,9 +549,22 @@
   text-overflow: ellipsis;
 }
 
+.k-tv .k-score-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+
+.k-tv .k-score-sub {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+}
+
 .k-tv .k-score-delta {
-  padding: 5px 14px;
-  margin-right: 14px;
+  padding: 3px 12px;
+  margin-right: 8px;
   border-radius: 999px;
   background: var(--k-gold, #ffd13b);
   color: var(--k-ink-dark, #1a2332);
@@ -548,9 +576,8 @@
 }
 
 .k-tv .k-score-tick {
-  width: 40px;
-  height: 40px;
-  margin-right: 14px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   background: var(--k-good, #43c667);
   color: #ffffff;
@@ -565,6 +592,7 @@
 .k-tv .k-score-points {
   font-size: 32px;
   font-weight: 900;
+  line-height: 1.1;
   color: var(--k-accent, #9ff3dc);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

@@ -66,6 +66,12 @@
   text-align: center;
 }
 
+@media (max-width: 360px) {
+  .gal-swatch-item {
+    width: 48%;
+  }
+}
+
 .k-card-light .gal-swatch-item,
 .k-tv-card-light .gal-swatch-item {
   background: #ffffff;

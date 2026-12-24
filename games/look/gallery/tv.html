@@ -178,20 +178,19 @@
         p = PLAYERS[i];
         el = document.createElement('div');
         el.className = 'k-player-' + p.slot + ' k-pattern-' + p.slot;
-        el.style.color = p.ink;
-        el.textContent = String(p.slot);
+        el.innerHTML = '<span class="k-swatch-num">' + p.slot + '</span>';
         strip.appendChild(el);
 
         el = document.createElement('div');
         el.className = 'k-player-chip k-player-' + p.slot;
-        el.innerHTML = '<span class="k-swatch k-pattern-' + p.slot + '" style="margin-right:10px;">' + p.slot + '</span>' +
+        el.innerHTML = '<span class="k-swatch k-pattern-' + p.slot + '" style="margin-right:10px;"><span class="k-swatch-num">' + p.slot + '</span></span>' +
           '<img class="k-player-avatar" src="../../art/' + p.avatar + '.svg" alt="">' +
           '<span class="k-player-name">' + p.name + ' · ' + p.pattern + '</span>';
         chips.appendChild(el);
 
         el = document.createElement('div');
         el.className = 'gal-swatch-item';
-        el.innerHTML = '<span class="k-swatch k-player-' + p.slot + ' k-pattern-' + p.slot + '">' + p.slot + '</span>' +
+        el.innerHTML = '<span class="k-swatch k-player-' + p.slot + ' k-pattern-' + p.slot + '"><span class="k-swatch-num">' + p.slot + '</span></span>' +
           '<span class="gal-swatch-name">' + p.name + '</span>' +
           '<span class="gal-swatch-pat">' + p.pattern + '</span>';
         light.appendChild(el);
@@ -226,12 +225,18 @@
             (r.first ? ' k-is-first' : '') + (r.away ? ' k-is-away' : '');
           row.innerHTML =
             '<span class="k-score-rank">#' + (j + 1) + '</span>' +
-            '<span class="k-swatch k-pattern-' + r.slot + '">' + r.slot + '</span>' +
+            '<span class="k-swatch k-pattern-' + r.slot + '"><span class="k-swatch-num">' + r.slot + '</span></span>' +
             '<img class="k-score-avatar" src="../../art/' + r.avatar + '.svg" alt="">' +
             '<div class="k-score-info"><div class="k-score-name"></div><div class="k-score-meta"></div></div>' +
-            (r.delta ? '<span class="k-score-delta">' + r.delta + '</span>' : '') +
-            (r.done ? '<span class="k-score-tick">&#10003;</span>' : '') +
-            '<span class="k-score-points">' + r.pts + '</span>';
+            '<div class="k-score-right">' +
+              '<span class="k-score-points">' + r.pts + '</span>' +
+              ((r.delta || r.done)
+                ? '<span class="k-score-sub">' +
+                    (r.delta ? '<span class="k-score-delta">' + r.delta + '</span>' : '') +
+                    (r.done ? '<span class="k-score-tick">&#10003;</span>' : '') +
+                  '</span>'
+                : '') +
+            '</div>';
           row.querySelector('.k-score-name').textContent = r.name;
           row.querySelector('.k-score-meta').textContent = r.meta;
           scoresEl.appendChild(row);
