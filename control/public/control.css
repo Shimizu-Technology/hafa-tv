@@ -314,7 +314,7 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .remote { gap: 14px; }
 .remote-key {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 60px;
-  border-radius: 14px; background: var(--wash); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  padding-inline: 6px; border-radius: 14px; background: var(--wash); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   transition: transform .1s ease-out, background-color .1s ease-out;
 }
 .remote-key.primary { background: var(--accent); }
@@ -322,7 +322,7 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .remote-key.primary:active:not([aria-disabled="true"]) { background: var(--accent); }
 .remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 .remote-icon { width: 26px; height: 26px; flex: none; }
-.remote-label { overflow-wrap: anywhere; }
+.remote-label { overflow-wrap: break-word; min-width: 0; }
 .remote-top, .remote-steps, .remote-sound {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px;
 }
@@ -343,6 +343,10 @@ main:has(.photo-tabs button) .photo-tile .photo-actions:empty { min-height: 46px
 .remote-sound .remote-label { font-size: .9rem; }
 .remote-feedback {
   display: grid; align-content: center; min-height: 2.8em; font-weight: 600; line-height: 1.4; text-align: center; color: var(--ink);
+}
+@media (max-height: 640px) { /* The arrows and the volume fit on a small phone together. */
+  .remote-pad { grid-template-rows: 60px 64px 60px; }
+  .remote-sound .remote-key { min-height: 64px; }
 }
 @media (min-width: 640px) {
   .remote-keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 14px 28px; }
