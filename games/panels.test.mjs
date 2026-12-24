@@ -345,6 +345,7 @@ for (const [who, reduce, old] of [['someone who asked for less movement', true],
       if (old) await page.run('void (window.matchMedia = undefined)')
     }
     await press('Secret Clue')
+    await press('Play Secret Clue')
     for (const page of [phone, tv]) {
       await page.until('window.kept', 'the panel')
       assert.equal(await page.run('kept.reducedMotion'), reduce && !old)
