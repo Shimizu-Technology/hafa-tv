@@ -254,7 +254,9 @@ const FOOT = 40 // One of the steps in a title.
 
 export const KINDS = { coconut: 0, golden: 1, crab: 2, giant: 3 }
 const WORTH = [1, 5, 0]
-const GIANT = 40 // The very last thing, for yourself. Together it's 5 for every basket that's under it.
+// The very last thing. For yourself it's one prize for the nearest: with 10 it changes who wins in at most about a third
+// of the games between equal players, with 40 in more than half. Together it's 5 for every basket that's under it.
+export const GIANT = 10
 const GIANT_EACH = 5
 export const EVENTS = { caught: 0, golden: 1, saved: 2, tipped: 3, bounced: 4, lost: 5, landed: 6, giant: 7 }
 

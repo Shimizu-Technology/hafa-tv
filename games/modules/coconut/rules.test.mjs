@@ -8,7 +8,7 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import bot from './bot.test.mjs'
 import {
-  EVENTS, KINDS, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, finished, frame, heightOf, over, skip, start, step, tv, world,
+  EVENTS, GIANT, KINDS, MOST_GULLS, MOST_THINGS, PLAY_STEPS, RAIN_STEPS, STAR_MARKS, WAIT_STEPS, advance, finished, frame, heightOf, over, skip, start, step, tv, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.COCONUT_GAMES ?? 40) // for each number of players
@@ -268,7 +268,7 @@ test('the last nine seconds: it rains, and no more gulls come', () => {
   assert.ok(count(PLAY_STEPS - RAIN_STEPS + 1) > count(300) * 1.4)
 })
 
-test('the giant one ends the last wave: 5 for everybody under it together, 40 for the nearest for yourself', () => {
+test('the giant one ends the last wave: 5 for everybody under it together, 10 for the nearest for yourself', () => {
   const end = play => {
     const round = open([{ id: 'a' }, { id: 'b' }, { id: 'c' }], { play, wave: 3 })
     round.run(WAIT_STEPS)
@@ -280,7 +280,7 @@ test('the giant one ends the last wave: 5 for everybody under it together, 40 fo
     return round.baskets.map(({ caught }) => caught)
   }
   assert.deepEqual(end('together'), [5, 5, 0])
-  assert.deepEqual(end('solo'), [40, 0, 0])
+  assert.deepEqual(end('solo'), [10, 0, 0])
   for (const wave of [1, 2]) assert.equal(world(open(pair, { wave }).state, { random: () => 0.5 }).giantAt, null)
 })
 
@@ -510,7 +510,9 @@ test('the busiest moment fits in a frame: eight baskets, the air full, and every
 
 test('the TV draws everything where the rules have it', async () => {
   const window = {}
-  vm.runInNewContext(await readFile(new URL('screen.js', import.meta.url), 'utf8'), { window })
+  const code = await readFile(new URL('screen.js', import.meta.url), 'utf8')
+  assert.ok(code.includes(`GIANT_WORTH = ${GIANT} `), 'and says what the giant one is worth')
+  vm.runInNewContext(code, { window })
   for (const fall of [48, 66]) {
     for (const kind of Object.values(KINDS)) {
       for (const way of [0, 3]) {
