@@ -75,6 +75,9 @@ STATE="$ROOT/Library/Application Support/HafaControl"
 STAGING="$ROOT/Library/Application Support/HafaControl-staging"
 SHARED="$ROOT/Library/Application Support/HafaTVShared"
 PUBLISHED=$SHARED/published
+GAME_PHOTOS=$SHARED/games-photos # Photos for the games. The games installer makes it, the control server fills it.
+GAMES_USER=_hafagames
+GAMES_GROUP=_hafagamectl
 LOG=$ROOT/private/var/log/hafa-control.log
 NODE=$ROOT/opt/homebrew/bin/node
 CONTROL_JOB=com.shimizu.hafa-control
@@ -206,6 +209,7 @@ cannot() { ! as "$1" test "$2" "$3" || die "$1 must not have access to $3 (test 
 CONTROL_HOST= CONTROL_AWAY_HOST= CONTROL_INTERFACE= CONTROL_UID= SHARED_GID= SHOWN_DIR= HIDDEN_DIR=
 HAFA_CONTROL_IMMICH= HAFA_CONTROL_IMMICH_FROM=
 HAFA_CONTROL_GAMES= HAFA_CONTROL_GAMES_DIR= HAFA_CONTROL_GAMES_UID= HAFA_CONTROL_GAMES_GID=
+HAFA_CONTROL_GAME_PHOTOS= HAFA_CONTROL_GAME_PHOTOS_GID=
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -220,6 +224,7 @@ load_config() {
       ''|'#'*) ;;
       CONTROL_HOST|CONTROL_AWAY_HOST|CONTROL_INTERFACE|CONTROL_UID|SHARED_GID|SHOWN_DIR|HIDDEN_DIR|\
       HAFA_CONTROL_IMMICH|HAFA_CONTROL_IMMICH_FROM|\
+      HAFA_CONTROL_GAME_PHOTOS|HAFA_CONTROL_GAME_PHOTOS_GID|\
       HAFA_CONTROL_GAMES|HAFA_CONTROL_GAMES_DIR|HAFA_CONTROL_GAMES_UID|HAFA_CONTROL_GAMES_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
@@ -247,6 +252,11 @@ load_config() {
     setting HAFA_CONTROL_GAMES_DIR '/Library/Application Support/HafaTVShared/games-control'
     setting HAFA_CONTROL_GAMES_UID '[2-4][0-9][0-9]'
     setting HAFA_CONTROL_GAMES_GID '[2-4][0-9][0-9]'
+  fi
+  if [ -n "$HAFA_CONTROL_GAME_PHOTOS$HAFA_CONTROL_GAME_PHOTOS_GID" ]; then
+    setting HAFA_CONTROL_GAME_PHOTOS '/Library/Application Support/HafaTVShared/games-photos'
+    setting HAFA_CONTROL_GAME_PHOTOS_GID '[2-4][0-9][0-9]'
+    [ "$HAFA_CONTROL_GAME_PHOTOS_GID" != "$SHARED_GID" ] || die "HAFA_CONTROL_GAME_PHOTOS_GID is the group of the TV's photos. The game account must not be in it."
   fi
   SHOWN=$ROOT$SHOWN_DIR
   HIDDEN=$ROOT$HIDDEN_DIR
@@ -352,6 +362,26 @@ ready() { # Everything 'account', 'folders' and 'code' set up is still as it sho
     cannot "$TV_USER" -r "$path"
     cannot "$TV_USER" -x "$path"
   done
+  [ -z "$HAFA_CONTROL_GAME_PHOTOS" ] || game_photos_ready
+}
+
+game_photos_ready() { # The control server writes this folder, the game server reads it, and nobody else opens it.
+  local now path wanted="$CONTROL_UID $HAFA_CONTROL_GAME_PHOTOS_GID 750 Directory" fix="Run 'folders' of the games installer."
+  now=$(stat -f '%u %g %Lp %HT' "$GAME_PHOTOS") || die "$GAME_PHOTOS is missing. $fix"
+  [ "$now" = "$wanted" ] || die "$GAME_PHOTOS is '$now'. It should be '$wanted'. $fix"
+  [ -z "$(ls -lde "$GAME_PHOTOS" | sed -n '/^ [0-9]*: /p')" ] || die "$GAME_PHOTOS has access rules. It should have none. $fix"
+  now=$(attribute "/Groups/$GAMES_GROUP" PrimaryGroupID)
+  [ "$now" = "$HAFA_CONTROL_GAME_PHOTOS_GID" ] || die "HAFA_CONTROL_GAME_PHOTOS_GID isn't the ID of $GAMES_GROUP (${now:-none})."
+  [ -z "$(attribute "/Groups/$GAMES_GROUP" NestedGroups)" ] || die "$GAMES_GROUP should hold no other group."
+  now=$(attribute "/Groups/$GAMES_GROUP" GroupMembership | tr ' ' '\n' | awk 'NF' | LC_ALL=C sort | tr '\n' ' ')
+  [ "$now" = "$CONTROL_USER $GAMES_USER " ] || die "$GAMES_GROUP should hold exactly $CONTROL_USER and $GAMES_USER. It holds: $now"
+  can "$CONTROL_USER" -w "$GAME_PHOTOS"
+  for path in -r -x; do
+    can "$GAMES_USER" "$path" "$GAME_PHOTOS"
+    cannot "$GAMES_USER" "$path" "$PUBLISHED" # The rest of the photos stay out of the games' reach.
+    cannot "$TV_USER" "$path" "$GAME_PHOTOS"
+  done
+  cannot "$GAMES_USER" -w "$GAME_PHOTOS"
 }
 
 # --- Versions ---------------------------------------------------------------
@@ -535,9 +565,11 @@ control_answers() { # private|network
   curl -fsS -o /dev/null --max-time 5 --resolve "$CONTROL_HOST:8755:$address" "https://$CONTROL_HOST:8755/" 2>/dev/null
 }
 
-knows_games() { # The installed server reads all four games settings, and its launchd template has them.
+knows_games() { knows HAFA_CONTROL_GAMES HAFA_CONTROL_GAMES_DIR HAFA_CONTROL_GAMES_UID HAFA_CONTROL_GAMES_GID; }
+knows_game_photos() { knows HAFA_CONTROL_GAME_PHOTOS HAFA_CONTROL_GAME_PHOTOS_GID; }
+knows() { # NAME... The installed server reads all of these settings, and its launchd template has them.
   local name
-  for name in HAFA_CONTROL_GAMES HAFA_CONTROL_GAMES_DIR HAFA_CONTROL_GAMES_UID HAFA_CONTROL_GAMES_GID; do
+  for name in "$@"; do
     grep -Eq "^[^/]*env\.$name([^A-Z_]|\$)" "$CODE"/control/*.mjs || return 1
     grep -q "<key>$name</key>" "$CODE/$CONTROL_JOB.plist.tmpl" || return 1
   done
@@ -553,6 +585,12 @@ write_plist() { # private|network
     leave_out+=(-e '/HAFA_CONTROL_GAMES/d')
     echo "This version of the control server doesn't know the games settings yet, so they're left out of the job."
   fi
+  if [ -z "$HAFA_CONTROL_GAME_PHOTOS" ]; then
+    leave_out+=(-e '/HAFA_CONTROL_GAME_PHOTOS/d')
+  elif ! knows_game_photos; then
+    leave_out+=(-e '/HAFA_CONTROL_GAME_PHOTOS/d')
+    echo "This version of the control server doesn't know the photos for the games yet, so they're left out of the job."
+  fi
   [ -n "$CONTROL_AWAY_HOST" ] || leave_out+=(-e '/HAFA_CONTROL_AWAY_NAME/d')
   [ -z "$CONTROL_AWAY_HOST" ] || grep -q '@AWAY_NAME@' "$CODE/$CONTROL_JOB.plist.tmpl" ||
     echo "The installed control page is older than its second address, so CONTROL_AWAY_HOST does nothing yet."
@@ -562,6 +600,7 @@ write_plist() { # private|network
     -e "s|@IMMICH@|$HAFA_CONTROL_IMMICH|" -e "s|@IMMICH_FROM@|$HAFA_CONTROL_IMMICH_FROM|" \
     -e "s|@GAMES@|$HAFA_CONTROL_GAMES|" -e "s|@GAMES_DIR@|$ROOT$HAFA_CONTROL_GAMES_DIR|" \
     -e "s|@GAMES_UID@|$HAFA_CONTROL_GAMES_UID|" -e "s|@GAMES_GID@|$HAFA_CONTROL_GAMES_GID|" \
+    -e "s|@GAME_PHOTOS@|$ROOT$HAFA_CONTROL_GAME_PHOTOS|" -e "s|@GAME_PHOTOS_GID@|$HAFA_CONTROL_GAME_PHOTOS_GID|" \
     "$CODE/$CONTROL_JOB.plist.tmpl" > "$new"
   ! grep '@[A-Z_]*@' "$new" || die "The launchd template has a name this script doesn't fill in."
   plutil -lint "$new" >/dev/null || die "The launchd file is not valid."
@@ -570,10 +609,20 @@ write_plist() { # private|network
   mv "$new" "$CONTROL_PLIST"
 }
 
-start_control() { # private|network
+# A server that looks after the photos for the games takes a hidden one out within seconds. When the one that's
+# about to start doesn't, nothing may stay behind. The family's choices are in the control server's own database,
+# and a later version that knows them fills the folder again. The old server has to be stopped, or it would too.
+empty_unused_game_photos() {
+  if [ -n "$HAFA_CONTROL_GAME_PHOTOS" ] && knows_game_photos; then return; fi
+  control find "$GAME_PHOTOS" -mindepth 1 -delete ||
+    warn "Couldn't empty $GAME_PHOTOS. The games stop using what's in it within 10 minutes. Empty it by hand."
+}
+
+start_control() { # private|network. The old one has stopped.
   root_path "${CONTROL_PLIST%/*}"
   run control "$NODE" --no-warnings -e "require('node:sqlite'); import(process.argv[1])" "$CODE/control/server.mjs"
   run write_plist "$1"
+  [ ! -d "$GAME_PHOTOS" ] || run empty_unused_game_photos
   run launchctl bootstrap system "$CONTROL_PLIST"
   # The first start publishes every photo before it answers: about 15 s for 1,000.
   wait_for 180 "The control server doesn't answer. See why: sudo tail -20 $LOG" control_answers "$1"

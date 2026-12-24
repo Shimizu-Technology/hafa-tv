@@ -82,7 +82,7 @@ control first-owner     # open the link on the owner's device and tap "Ask to jo
 control confirm CODE    # after comparing the code on that device
 ```
 
-**The phone games.** Four optional lines in the settings file put the Games page in touch with the game server. When to add them, and how to take them out, is in `games/deploy/README.md`, under "Tell the control service".
+**The phone games.** Four optional lines in the settings file put the Games page in touch with the game server. When to add them, and how to take them out, is in `games/deploy/README.md`, under "Tell the control service". Two more lines let the games use photos that the family chose for them. See "Family photos in the games" there.
 
 ## Update both services
 
@@ -196,6 +196,8 @@ The people already there keep their switches for the next update. Until then eve
 - If the step was stopped before it replaced anything, the version in place starts again.
 
 Rolling back to a version from before albums ignores any album choice and publishes every shown photo. Before rolling back past albums, hide anything that mustn't play.
+
+Photos for the games: when the version you go back to doesn't look after them, their folder is emptied before it starts. The choices stay in the database for the next update. Use this release's installer, because an older one doesn't do this (`games/deploy/README.md`, "Family photos in the games").
 
 The old photo folder is always left empty. Anything found in it is set aside in a dated `photos-archive-…` folder beside it.
 

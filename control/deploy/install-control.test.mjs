@@ -216,6 +216,173 @@ describe('the phone games settings', base, () => {
   })
 })
 
+describe('the photos for the games', base, () => {
+  const names = ['HAFA_CONTROL_GAME_PHOTOS', 'HAFA_CONTROL_GAME_PHOTOS_GID']
+  const folder = '/Library/Application Support/HafaTVShared/games-photos'
+  const settings = Object.fromEntries(names.map((name, i) => [name, [folder, '372'][i]]))
+  const job = mac => mac.jobs['com.shimizu.hafa-control']
+  const given = mac => names.map(name => job(mac).env[name])
+  const files = mac => readdirSync(mac.gamePhotos)
+  const on = mac => [mac.root + folder, '372']
+  const off = [undefined, undefined]
+
+  // The control page in use, with photos for the games.
+  async function playing(t, version = 'one') {
+    const mac = await FakeMac.create(t)
+    mac.release(version, { games: names })
+    await mac.setup(...live)
+    mac.gamesInstalled()
+    mac.configure(settings)
+    const { text } = await works(mac, 'network')
+    assert.doesNotMatch(text, /left out/)
+    assert.deepEqual(given(mac), on(mac))
+    assert.ok(job(mac).groups.includes(372))
+    assert.equal(files(mac).length, 2)
+    return mac
+  }
+  // The folder was emptied while no server ran, so nothing could fill it again. The choices stay where they are.
+  function emptied(mac) {
+    assert.deepEqual(files(mac), [])
+    const at = what => mac.calls.findLastIndex(({ name, args }) => what.test(name + ' ' + args.join(' ')))
+    const empty = at(/^find .*games-photos -mindepth 1 -delete$/)
+    assert.ok(at(/^launchctl bootout .*hafa-control$/) < empty && empty < at(/^launchctl bootstrap .*hafa-control/), 'between the stop and the start')
+    assert.equal(mac.calls[empty].user, '_hafacontrol')
+    assert.ok(existsSync(mac.path('Library/Application Support/HafaControl/control.sqlite')))
+    assert.ok(mac.controlRuns())
+  }
+
+  test('without the setting, nothing asks for the folder, and the job is the same', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: names })
+    await mac.setup(...live)
+    assert.deepEqual(given(mac), off)
+    assert.ok(!mac.calls.some(({ args }) => args.join(' ').includes('games-photos')))
+    assert.ok(!existsSync(join(mac.shared, 'games-photos')))
+  })
+
+  test('are kept by a new version that looks after them, and by going back to one', async t => {
+    const mac = await playing(t)
+    await works(mac, 'verify')
+    for (const [step, prepare] of [['private'], ['network'], ['update', 'release'], ['rollback'], ['update-page', 'pageRelease'], ['rollback-page']]) {
+      if (prepare) mac[prepare]('two', { games: names })
+      await works(mac, step)
+      assert.deepEqual(given(mac), on(mac), step)
+      assert.equal(files(mac).length, 2, step)
+      assert.ok(!mac.calls.some(({ name, args }) => name === 'find' && args.includes('-delete') && args[0].endsWith('games-photos')), step)
+    }
+  })
+
+  test('are gone when the server that is about to start does not look after them, whichever step it is', async t => {
+    const says = /doesn't know the photos for the games yet, so they're left out/
+    const mac = await playing(t)
+    // An older release, with 'update-page' and with 'update', and back.
+    mac.pageRelease('zero')
+    const plan = await works(mac, 'update-page', { dry: true })
+    assert.match(plan.text, /^\+ empty_unused_game_photos$/m)
+    assert.equal(files(mac).length, 2)
+    assert.match((await works(mac, 'update-page')).text, says)
+    assert.deepEqual(given(mac), off)
+    emptied(mac)
+    await works(mac, 'rollback-page')
+    assert.equal(files(mac).length, 2, 'back with a version that knows them')
+    mac.release('zero')
+    assert.match((await works(mac, 'update')).text, says)
+    emptied(mac)
+    await works(mac, 'rollback')
+    assert.equal(files(mac).length, 2)
+
+    // Going back from the first version that knows them.
+    const first = await FakeMac.create(t)
+    await first.setup(...live)
+    first.gamesInstalled()
+    for (const [release, step, back] of [['pageRelease', 'update-page', 'rollback-page'], ['release', 'update', 'rollback']]) {
+      first.configure(settings)
+      first[release]('two', { games: names })
+      await works(first, step)
+      assert.equal(files(first).length, 2, step)
+      await works(first, back)
+      assert.deepEqual(given(first), off)
+      emptied(first)
+    }
+  })
+
+  test('are gone when a new page does not start and the one from before comes back by itself', async t => {
+    const mac = await FakeMac.create(t)
+    await mac.setup(...live)
+    mac.gamesInstalled()
+    mac.configure(settings)
+    mac.pageRelease('two', { games: names, control: 'crashes' })
+    // It wrote some before it crashed.
+    mac.write(join(mac.gamePhotos, 'list.json'), 'for the games', 0o640)
+    await fails(mac, 'update-page', /The control page from before is running again/)
+    assert.equal(job(mac).version, 'one')
+    emptied(mac)
+  })
+
+  test('are gone once the feature is switched off, and are back when it is on again', async t => {
+    const mac = await playing(t)
+    mac.configure()
+    await works(mac, 'network')
+    assert.deepEqual(given(mac), off)
+    emptied(mac)
+    mac.configure(settings)
+    await works(mac, 'network')
+    assert.equal(files(mac).length, 2)
+  })
+
+  test('a folder that cannot be emptied is said, and the page still starts', async t => {
+    const mac = await playing(t)
+    mac.configure()
+    mac.owners.set(mac.key(mac.gamePhotos), { uid: 0, gid: 0 })
+    const { text } = await works(mac, 'network')
+    assert.match(text, /Couldn't empty .*games-photos\. .*Empty it by hand/)
+    assert.ok(mac.controlRuns())
+  })
+
+  test('verify and every start notice a wrong folder, group or access', async t => {
+    const mac = await playing(t)
+    const group = mac.records['/Groups/_hafagamectl']
+    const dir = mac.gamePhotos
+    const owner = { uid: 360, gid: 372 }
+    const wrong = [
+      [() => chmodSync(dir, 0o755), () => chmodSync(dir, 0o750), /games-photos is '360 372 755 Directory'/],
+      [() => chmodSync(dir, 0o770), () => chmodSync(dir, 0o750), /games-photos is '360 372 770 Directory'/],
+      [() => mac.owners.set(mac.key(dir), { uid: 370, gid: 372 }), () => mac.owners.set(mac.key(dir), owner), /games-photos is '370 372/],
+      [() => mac.owners.set(mac.key(dir), { uid: 360, gid: sharedGid }), () => mac.owners.set(mac.key(dir), owner), /games-photos is '360 361/],
+      [() => mac.acls.set(mac.key(dir), ['0: user:agent allow list']), () => mac.acls.clear(), /games-photos has access rules/],
+      [() => { group.GroupMembership += ' agent' }, () => { group.GroupMembership = '_hafacontrol _hafagames' }, /_hafagamectl should hold exactly _hafacontrol and _hafagames/],
+      [() => { group.NestedGroups = guid('staff') }, () => { delete group.NestedGroups }, /_hafagamectl should hold no other group/],
+      [() => { group.PrimaryGroupID = '373' }, () => { group.PrimaryGroupID = '372' }, /isn't the ID of _hafagamectl/],
+      // The directory lists members by ID too. That alone lets the game account into the TV's photos.
+      [() => { mac.records['/Groups/_hafashare'].GroupMembers += ' ' + guid('_hafagames') }, () => {}, /_hafagames must not have access to .*published/],
+    ]
+    for (const [spoil, mend, reason] of wrong) {
+      spoil()
+      await fails(mac, 'verify', reason)
+      await fails(mac, 'network', reason)
+      assert.equal(mac.changes, 0)
+      mend()
+    }
+    const without = await playing(t)
+    rmSync(without.gamePhotos, { recursive: true })
+    await fails(without, 'verify', /games-photos is missing\. Run 'folders' of the games installer/)
+  })
+
+  test('refuses one of the two settings, or a wrong one, before changing anything', async t => {
+    const mac = await FakeMac.create(t)
+    mac.release('one', { games: names })
+    await mac.setup(...live)
+    for (const [name, value, reason = new RegExp(name + ' is missing or wrong')] of [
+      [names[0], undefined], [names[1], undefined], [names[0], folder + '/'], [names[0], folder.replace('games-photos', 'published')], [names[0], '/tmp'],
+      [names[1], '501'], [names[1], 'auto'], [names[1], String(sharedGid), /The game account must not be in it/],
+    ]) {
+      mac.configure({ ...settings, [name]: value })
+      await fails(mac, 'network', reason)
+      assert.equal(mac.changes, 0, `${name}=${value}`)
+    }
+  })
+})
+
 describe('settings and accounts', base, () => {
   test('refuses to run without sudo, or with an unknown step or option', () => {
     const run = (args, env = {}) => spawnSync('/bin/bash', [script, ...args], { env, encoding: 'utf8' })

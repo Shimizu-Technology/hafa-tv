@@ -208,7 +208,9 @@ can't be removed or emptied either, or while pictures that should be gone can't 
 removed, do the page and the reply to a change say that a game may still show a photo. If only the folder's mode or
 group is wrong, nothing new is written, but files of hidden photos are still removed.
 
-`games-photos.mjs` in the repository root has the reader for the game server.
+`games-photos.mjs` in the repository root has the reader, which the game server uses (`games/README.md`,
+"Family photos"). The installers make the folder and set it up: `games/deploy/README.md`,
+"Family photos in the games".
 
 ## Immich photo review
 

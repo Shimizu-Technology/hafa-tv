@@ -189,7 +189,7 @@ export class FakeMac {
   }
 
   // A root-owned copy of a release. The TV program does what `tv` says: works or crashes.
-  // `games` lists the games settings its control server reads.
+  // `games` lists the settings about games that its control server reads.
   release(version, { tv = 'works', control = 'works', games = [] } = {}) {
     const dir = this.source = this.path('usr/local/src/hafa-tv')
     rmSync(dir, { recursive: true, force: true })
@@ -249,7 +249,7 @@ export class FakeMac {
     this.owners = new Map() // Linux reuses the numbers of deleted files.
     const agents = this.path('Users/agent')
     const controls = [this.path('Library/Application Support/HafaControl'), this.path('Library/Application Support/HafaControl-staging'),
-      join(this.shared ?? '/none', 'published')]
+      join(this.shared ?? '/none', 'published'), join(this.shared ?? '/none', 'games-photos')]
     const visit = (path, isFolder, folderGid) => {
       const key = this.key(path)
       let owner = before.get(key)
@@ -475,6 +475,7 @@ export class FakeMac {
     for (const [label, job] of Object.entries(this.jobs)) {
       if (job.stopping !== undefined && --job.stopping === 0) this.stopNow(label)
     }
+    this.fillGamePhotos()
     this.tick()
     return {}
   }
@@ -628,6 +629,25 @@ export class FakeMac {
     job.running = true
     this.write(join(job.env.HAFA_CONTROL_STATE, 'control.sqlite'), 'database', 0o600)
     this.publish()
+    this.fillGamePhotos()
+  }
+
+  // What the games installer's 'account' and 'folders' leave for the control service.
+  gamesInstalled() {
+    this.records['/Users/_hafagames'] = { UniqueID: '370', PrimaryGroupID: '371', GeneratedUID: guid('_hafagames') }
+    this.records['/Groups/_hafagamectl'] = { PrimaryGroupID: '372', GroupMembership: '_hafacontrol _hafagames' }
+    const dir = this.gamePhotos = join(this.shared, 'games-photos')
+    mkdirSync(dir)
+    chmodSync(dir, 0o750)
+    this.owners.set(this.key(dir), { uid: ids._hafacontrol, gid: 372 })
+  }
+
+  // The real server does this when it starts and every few seconds, so also when somebody emptied the folder.
+  fillGamePhotos() {
+    const { running, env } = this.jobs[controlJob]
+    if (!running || !env?.HAFA_CONTROL_GAME_PHOTOS) return
+    for (const name of ['list.json', '0123456789abcdef0123456789abcdef-4.jpg']) this.write(join(env.HAFA_CONTROL_GAME_PHOTOS, name), 'for the games', 0o640)
+    this.sweep()
   }
 
   publish() {

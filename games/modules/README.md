@@ -55,6 +55,16 @@ Both are `{ mount(root, ctx), update(view), unmount() }`. `update` gets what `tv
 - Every CSS rule starts with `.game-<id>`.
 - The TV's browser is old. In `screen.js` use `var` and `function`, no arrow functions or template strings, and end with `HafaGames.add('<id>', { mount: …, update: …, unmount: … })`. In `screen.css` no `gap`, `inset` or `position: fixed`, sizes in `vw` and `vh`, and no text under `1.25vw`.
 
+## Family photos
+
+A game that plays with the photos the family chose says `"needs": ["photos"]` in `game.json`. `games/modules/photo/` and `games/modules/year/` are the two there are.
+
+- `start` and `advance` also get `photos`, a list of `{ id, kind, name, year }`, and `year`, the calendar year it is now. `kind` is `person`, `place` or `event`, and a photo's `year` is a number or `null`.
+- `rules.mjs` exports three more functions. `checkPhotos(photos, year)` says whether the game can start with these. When it can't, `photosNeeded(photos, year)` returns `{ more, what }`, such as `{ more: 1, what: '1 more photo with a year' }`, and every screen says `what`. `photos(state, { seats, photos, year, now, random })` is asked whenever the list changes: a photo that isn't in it any more must be gone from both views.
+- `tv` returns `photoId` and `photoStep`, from 0, a blur, to 4, sharp. Only that one picture can be loaded, and only by the TV. The panel gets it with `ctx.photo(photoId, photoStep)`. The `photoId` a panel sees is a random one for this round.
+- **`phone` never returns `photoId`, `photoStep`, or a name or year that's still to be guessed**, except as one of the choices. `tv` doesn't return the answer before it's shown either.
+- `node games/try/play.mjs <id>` plays it in real pages with drawn pictures and made-up names. `--trouble photo-hidden` takes a photo away in the middle.
+
 ## Live games
 
 A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samples/dots/`. Everything above holds, and `rules.mjs` exports five more functions. A live round is a **world** that runs beside the room, 30 steps a second:
