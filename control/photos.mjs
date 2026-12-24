@@ -387,8 +387,10 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     const from = new Map(owner ? origins.all().map(row => [row.id, row]) : [])
     const marked = photos => visible(photos).map(photo => {
       const { source, name } = from.get(photo.id) ?? {}
+      const turned = turnOf.get(photo.id)?.quarters
       return {
         ...photo,
+        ...(turned && { turned }),
         ...(resent.has(photo.id) && { sentAgain: true }),
         ...(name && { addedBy: name }),
         ...(source === 'immich' && { fromLibrary: true })

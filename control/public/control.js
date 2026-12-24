@@ -1,4 +1,8 @@
 import { albumsScreen } from './albums.js'
+import {
+  daysLeftText, photoChanges, photoDownload, photoIcon, photoImagePath, photoOrigin
+} from './photo-changes.js'
+import { photoSelection } from './photo-select.js'
 import { qrSvg } from './qr.js'
 import { reviewScreen } from './review.js'
 import { tvScreen } from './tv-page.js'
@@ -385,10 +389,15 @@ function showingAlbumsText(data) {
   return names.length ? formatAlbumNameList(names) : null
 }
 
+const photoStates = ['shown', 'hidden', 'waiting', 'skipped', 'deleted']
+
 function allPhotos(data) {
   if (!data) return []
-  return [...(data.shown ?? []), ...(data.hidden ?? []), ...(data.waiting ?? []), ...(data.skipped ?? [])]
+  return photoStates.flatMap(state => data[state] ?? [])
 }
+
+const mayEditPhotos = () => viewer.role === 'owner'
+const mayRemoveForGood = () => viewer.role === 'owner'
 
 function confirmEmptyTvAction(opener, {
   stale = false,
@@ -848,20 +857,22 @@ function photos() {
   const tabs = node('div', '', 'actions photo-tabs')
   const grid = node('div', '', 'photo-grid')
   const count = node('p', '', 'photo-count')
-  const collection = box(count, grid)
+  const tools = node('div', '', 'photo-list-tools')
+  const collection = box(count, tools, grid)
   const full = node('section', '', 'photo-full stack')
   const key = 'photos:' + viewer.id + ':'
   const filter = readDraft(key + 'filter')
   const view = {
-    heading, refreshButton, loading, recovery, feedback, tabs, grid, count, collection, full, key,
-    filter: viewer.role === 'owner' && ['unassigned', 'hidden', 'immich', 'waiting', 'skipped'].includes(filter) ? filter : 'shown',
+    heading, refreshButton, loading, recovery, feedback, tabs, grid, count, tools, collection, full, key,
+    filter: viewer.role === 'owner' && ['unassigned', 'hidden', 'immich', 'waiting', 'skipped', 'deleted'].includes(filter) ? filter : 'shown',
     position: Number(readDraft(key + 'scroll')) || 0, sequence: 0, epoch: 0,
     tiles: new Map(), changes: new Map(), pending: new Map(), albumPending: new Set(),
     trackedUploads: new Map(),
     review: { id: null, ready: false, timer: null, image: null },
     waitingShown: null, ownWaitingAction: null,
-    reviewPanel: null
+    reviewPanel: null, order: readDraft(key + 'order') === 'oldest' ? 'oldest' : 'newest', nextNumber: 1
   }
+  mountPhotoTools(view, tools)
   view.uploads = uploadPanel({
     node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
     refresh: () => refreshPhotos(view), role: () => viewer.role,
@@ -914,15 +925,115 @@ function photos() {
   actions.append(refreshButton, view.uploads.add)
   header.append(heading, actions)
   if (view.reviewPanel) {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, feedback)
+    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, view.reviewPanel.wrapper, collection, full, view.selection.bar, feedback)
   } else {
-    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, feedback)
+    main.replaceChildren(header, view.uploads.wrapper, tabs, loading, recovery, collection, full, view.selection.bar, feedback)
   }
   enterScreen(heading)
   void refreshPhotos(view)
   poll = setInterval(() => {
     if (document.visibilityState === 'visible') void refreshPhotos(view)
   }, 3000)
+}
+
+// The order of the list, "Select", and for Recently deleted also "Empty".
+function mountPhotoTools(view, tools) {
+  const order = node('select')
+  order.setAttribute('aria-label', 'Order')
+  for (const [value, label] of [['newest', 'Newest first'], ['oldest', 'Oldest first']]) {
+    const option = node('option', label)
+    option.value = value
+    order.append(option)
+  }
+  order.value = view.order
+  order.addEventListener('change', () => {
+    view.order = order.value
+    saveDraft(view.key + 'order', view.order)
+    resetPhotoGrid(view)
+    renderPhotos(view)
+  })
+  view.orderField = node('div', '', 'access-field')
+  view.orderField.append(order)
+  view.emptyButton = rowButton('empty-deleted', 'Empty', opener => {
+    view.many.start('remove', view.data.deleted, opener)
+  }, 'danger')
+  view.emptyButton.setAttribute('aria-label', 'Empty Recently deleted')
+  view.selectButton = rowButton('select-photos', 'Select', () => view.selection.begin())
+  tools.append(view.orderField, view.emptyButton, view.selectButton)
+  tools.hidden = true
+
+  view.many = photoChanges({
+    node, button, box, api, openModal, closeModal, setDialogBusy, mayRemoveForGood,
+    now: () => ({ photos: allPhotos(view.data), albums: view.data?.albums, showing: showingAlbumsText(view.data) }),
+    isCurrent: () => view === photosView && mayEditPhotos(),
+    confirmEmptyTv: confirmEmptyTvAction,
+    applied: (results, settle, albums) => applyPhotoChanges(view, results, settle, albums),
+    say: (text, action) => photoMessage(view, text, undefined, action),
+    reload: () => refreshPhotos(view, 'change'),
+    onAccessLost: reloadPhotoAccess,
+    onBusy: text => {
+      if (view.selection.isOn()) view.selection.setWorking(text)
+      else if (text && !dialog.open) photoMessage(view, text)
+    },
+    changeOne: (photo, action) => void changePhoto(view, photo, action),
+    askDeleteOne: (photo, opener) => confirmPhotoDelete(view, photo, opener),
+    addOneToAlbum: (photo, opener) => openAddToAlbum(view, photo, opener)
+  })
+  view.selection = photoSelection({
+    node, button, grid: view.grid, tiles: view.tiles,
+    listed: () => listedPhotos(view), getAlbums: () => view.data?.albums ?? [],
+    actions: () => selectedActions(view),
+    start(action, photos, opener) {
+      if (action === 'add-to-album' || action === 'remove-from-album') view.many.pickAlbum(photos, action === 'remove-from-album', opener)
+      else view.many.start(action, photos, opener)
+    },
+    onChange() {
+      if (view !== photosView) return
+      view.selectButton.classList.toggle('photo-select-hidden', view.selection.isOn())
+      view.selectButton.disabled = view.selection.isOn()
+      if (!view.selection.isOn() && !dialog.open) view.selectButton.focus({ preventScroll: true })
+    }
+  })
+}
+
+function selectedActions(view) {
+  if (view.filter === 'deleted') {
+    return [{ key: 'undelete', label: 'Restore' }, ...(mayRemoveForGood() ? [{ key: 'remove', label: 'Delete now', className: 'danger' }] : [])]
+  }
+  return [
+    view.filter === 'hidden' ? { key: 'restore', label: 'Restore' } : { key: 'hide', label: 'Hide' },
+    ...(view.data?.albums ? [{ key: 'add-to-album', label: 'Add to album' }] : []),
+    ...(view.data?.albums && view.filter !== 'unassigned' ? [{ key: 'remove-from-album', label: 'Remove from album' }] : []),
+    { key: 'delete', label: 'Delete', className: 'danger' }
+  ]
+}
+
+// The photos in the open list, in the order they show.
+function listedPhotos(view) {
+  if (!view.data) return []
+  const photos = view.filter === 'unassigned'
+    ? view.data.shown.filter(photo => Array.isArray(photo.albums) && photo.albums.length === 0)
+    : view.data[view.filter] ?? view.data.shown
+  return view.order === 'oldest' && ['shown', 'unassigned', 'hidden'].includes(view.filter) ? [...photos].reverse() : photos
+}
+
+function applyPhotoChanges(view, results, settle, albums) {
+  updatePhotos(view, results)
+  if (albums) {
+    view.data.choice = albums.choice
+    view.data.albums = albums.albums
+    const changed = new Set(albums.changed)
+    for (const photo of allPhotos(view.data)) {
+      if (!changed.has(photo.id)) continue
+      const others = (photo.albums ?? []).filter(id => id !== albums.album)
+      photo.albums = albums.removing ? others : [...others, albums.album]
+    }
+  }
+  if (settle) {
+    view.settle = true
+    view.selection.finish()
+  }
+  renderPhotos(view)
 }
 
 function renderPhotoMessage(view) {
@@ -1015,6 +1126,7 @@ function resetPhotoGrid(view) {
   view.changes.clear()
   view.tiles.clear()
   view.grid.replaceChildren()
+  view.nextNumber = 1
   view.empty = null
   delete view.full.dataset.actions
   photoMessage(view, '')
@@ -1022,6 +1134,7 @@ function resetPhotoGrid(view) {
 
 function filterPhotos(view, filter) {
   if (filter === view.filter) return
+  view.selection.stop()
   view.filter = filter
   view.waitingShown = null
   view.ownWaitingAction = null
@@ -1053,10 +1166,12 @@ function imageFor(photo, thumbnail, description, open, onImage) {
     if (thumbnail) {
       control.dataset.control = 'open-photo:' + photo.id
       const notPlaying = photo.state === 'shown' && photo.plays === false
+      const daysLeft = photo.state === 'deleted' && daysLeftText(photo.daysLeft)
       control.setAttribute('aria-label', 'Open ' + description +
-        (photo.onTV ? ', on TV now' : notPlaying ? ', isn’t playing' : ''))
+        (photo.onTV ? ', on TV now' : notPlaying ? ', isn’t playing' : daysLeft ? ', ' + daysLeft.toLowerCase() : ''))
       control.append(image)
-      if (photo.onTV) control.append(node('span', 'On TV now', 'photo-live'))
+      if (daysLeft) control.append(node('span', daysLeft, 'photo-out'))
+      else if (photo.onTV) control.append(node('span', 'On TV now', 'photo-live'))
       else if (notPlaying) control.append(node('span', 'Isn’t playing', 'photo-out'))
       else if (photo.state === 'shown' && !photo.inRotation) control.append(node('span', 'Outside rotation', 'photo-out'))
     }
@@ -1075,7 +1190,7 @@ function imageFor(photo, thumbnail, description, open, onImage) {
       control.focus({ preventScroll: true })
     }
     onImage?.(image)
-    image.src = '/api/photos/' + photo.id + (thumbnail ? '/thumb' : '/full')
+    image.src = photoImagePath(photo, thumbnail ? 'thumb' : 'full')
   }
 
   request()
@@ -1087,22 +1202,39 @@ function findPhoto(view, id) {
 }
 
 function updatePhoto(view, result) {
-  const current = findPhoto(view, result.id)
-  if (!current || result.version < current.version) return
-  if (current.state === result.state) {
-    Object.assign(current, result)
-    if (!result.sentAgain) delete current.sentAgain
-    return
-  }
-  const from = view.data[current.state]
-  from.splice(from.indexOf(current), 1)
-  if (view.data[result.state]) {
-    const to = view.data[result.state]
+  updatePhotos(view, [result])
+}
+
+// Puts the server's answer about these photos on the page. A state without a list takes the photo off it.
+function updatePhotos(view, results) {
+  const known = new Map(allPhotos(view.data).map(photo => [photo.id, photo]))
+  const leaving = new Set()
+  const arriving = new Map()
+  for (const result of results) {
+    const current = known.get(result.id)
+    if (!current || result.version < current.version) continue
+    if (current.state === result.state) {
+      Object.assign(current, result)
+      if (!result.sentAgain) delete current.sentAgain
+      continue
+    }
+    leaving.add(current)
+    if (!view.data[result.state]) continue
     const updated = { ...current, ...result, inRotation: result.state === 'shown' && !current.fileMissing, onTV: false }
     if (!result.sentAgain) delete updated.sentAgain
-    to.unshift(updated)
-    const direction = ['waiting', 'skipped'].includes(result.state) ? 1 : -1
-    to.sort((a, b) => direction * (a.added - b.added || a.id.localeCompare(b.id)))
+    if (result.state === 'deleted') updated.daysLeft ??= 30
+    else delete updated.daysLeft
+    arriving.set(result.state, [...(arriving.get(result.state) ?? []), updated])
+  }
+  if (!leaving.size) return
+  for (const state of photoStates) {
+    if (!view.data[state]) continue
+    const kept = view.data[state].filter(photo => !leaving.has(photo))
+    const added = arriving.get(state) ?? []
+    const direction = ['waiting', 'skipped'].includes(state) ? 1 : -1
+    view.data[state] = [...added, ...kept]
+    // Recently deleted has the latest deletion first.
+    if (added.length && state !== 'deleted') view.data[state].sort((a, b) => direction * (a.added - b.added || a.id.localeCompare(b.id)))
   }
 }
 
@@ -1113,6 +1245,20 @@ const photoDate = new Intl.DateTimeFormat('en-GB', {
 function describePhoto(photo, number) {
   return 'photo ' + number + ', added ' + photoDate.format(photo.added ?? 0)
 }
+
+function photoMenuButton(view, photo, description) {
+  const control = rowButton('photo-menu:' + photo.id, '', opener => {
+    const current = findPhoto(view, photo.id)
+    if (current) view.many.menu(current, description, opener)
+  }, 'photo-more')
+  control.append(photoIcon('more'))
+  control.setAttribute('aria-label', 'More for ' + description)
+  control.setAttribute('aria-haspopup', 'dialog')
+  return control
+}
+
+const changingLabels = { hide: 'Hiding…', restore: 'Restoring…', undelete: 'Restoring…' }
+const stateLabels = { hidden: 'Hidden', shown: 'Shown', deleted: 'Deleted', waiting: 'Waiting', skipped: 'Skipped' }
 
 function photoActions(view, photo, description, full) {
   const actions = node('div', '', 'actions photo-actions')
@@ -1127,39 +1273,44 @@ function photoActions(view, photo, description, full) {
       control.disabled = !!pending || (action === 'show' && !canShowWaiting(view, photo))
       actions.append(control)
     }
+    if (photo.state === 'skipped') actions.append(photoMenuButton(view, photo, description))
     return actions
   }
   const expectedState = view.filter === 'unassigned' ? 'shown' : view.filter
   const inAlbum = view.filter === 'unassigned' && photo.state === 'shown' && Array.isArray(photo.albums) && photo.albums.length > 0
   const moved = photo.state !== expectedState || inAlbum
   const undo = view.changes.has(photo.id)
-  const action = photo.state === 'hidden' ? 'restore' : 'hide'
+  const action = photo.state === 'deleted' ? 'undelete' : undo && view.filter === 'deleted' ? 'delete' : photo.state === 'hidden' ? 'restore' : 'hide'
   if (pending && pending !== 'delete') {
-    const busy = rowButton('change:' + photo.id, pending === 'hide' ? 'Hiding…' : 'Restoring…',
+    const busy = rowButton('change:' + photo.id, changingLabels[pending] ?? 'Changing…',
       () => photoMessage(view, 'This change is still in progress.'))
     busy.setAttribute('aria-disabled', 'true')
     busy.setAttribute('aria-label', busy.textContent + ' ' + description)
     actions.append(busy)
   } else if (moved || undo) {
     if (moved) {
-      const state = node('span', inAlbum ? 'In an album' : (photo.state === 'hidden' ? 'Hidden' : 'Shown'))
+      const state = node('span', inAlbum ? 'In an album' : stateLabels[photo.state])
       state.setAttribute('role', 'status')
       actions.append(state)
     }
     if (undo) {
       const control = rowButton('change:' + photo.id, 'Undo', () => void changePhoto(view, photo, action, { undo: true }))
-      control.setAttribute('aria-label', 'Undo ' + (action === 'restore' ? 'hide' : 'restore') + ' for ' + description)
+      control.setAttribute('aria-label', 'Undo ' + ({ restore: 'hide', undelete: 'delete' }[action] ?? 'restore') + ' for ' + description)
       actions.append(control)
     }
-  } else if (!photo.fileMissing) {
+  } else if (!photo.fileMissing || photo.state === 'deleted') {
     const label = action === 'hide' ? 'Hide' : 'Restore'
     const control = rowButton('change:' + photo.id, label, () => void changePhoto(view, photo, action))
     control.setAttribute('aria-label', label + ' ' + description)
     actions.append(control)
   }
-  if (full) {
-    const remove = rowButton('delete:' + photo.id, 'Delete…', opener => confirmPhotoDelete(view, photo, opener), 'danger')
-    remove.setAttribute('aria-label', 'Delete ' + description)
+  if (!full) {
+    if (!pending && !moved && !undo) actions.append(photoMenuButton(view, photo, description))
+  } else if (photo.state !== 'deleted' || mayRemoveForGood()) {
+    const forGood = photo.state === 'deleted'
+    const remove = rowButton('delete:' + photo.id, forGood ? 'Delete now…' : 'Delete…',
+      opener => forGood ? view.many.start('remove', [photo], opener) : confirmPhotoDelete(view, photo, opener), 'danger')
+    remove.setAttribute('aria-label', (forGood ? 'Delete now: ' : 'Delete ') + description)
     actions.append(remove)
   }
   return actions
@@ -1174,15 +1325,13 @@ function confirmPhotoDelete(view, photo, opener) {
   heading.id = 'dialog-title'
   const cancel = button('Cancel', dismissDialog)
   const actions = node('div', '', 'actions')
-  const content = box(heading, node('p', 'This permanently removes the photo from Hafa TV.'), actions)
+  const lines = ['It leaves the TV and albums now, and stays in Recently deleted for 30 days. Until then you can restore it.']
+  if (photo.fromLibrary) lines.push('This only removes it from Hafa TV. It stays in your photo library.')
+  if (view.many.leavesNothingPlaying([photo])) lines.push('No other photo is playing, so the TV will show the plain background.')
+  const content = box(heading, ...lines.map(line => node('p', line)), actions)
   const confirm = button('Delete photo', () => void changePhoto(view, photo, 'delete', { content, confirm }), 'danger')
   actions.append(cancel, confirm)
-  dialogOpener = opener
-  discardDialogDraft = undefined
-  dialog.replaceChildren(content)
-  dialog.showModal()
-  notifyDialogChange()
-  cancel.focus()
+  openModal(opener, content, { focus: () => cancel.focus() })
 }
 
 async function changePhoto(view, photo, action, { undo = false, content, confirm } = {}) {
@@ -1211,8 +1360,9 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     closeOrigin()
     if (photo.state === 'waiting') view.ownWaitingAction = photo.id
     updatePhoto(view, result)
+    if (action === 'delete' && photoFragment() === photo.id) history.replaceState(null, '', location.pathname)
     view.changes.delete(photo.id)
-    if (!undo && ['hide', 'restore'].includes(action) && view.epoch === epoch &&
+    if (!undo && ['hide', 'restore', 'delete', 'undelete'].includes(action) && view.epoch === epoch &&
         findPhoto(view, photo.id)?.version === result.version) {
       view.changes.set(photo.id, result.version)
     }
@@ -1230,17 +1380,18 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
       const current = findPhoto(view, photo.id)
       if (current) {
         const version = current.version
-        photoMessage(view, action === 'hide' && current.state === 'hidden' ? 'This photo is already hidden.' : 'This photo has changed.',
+        photoMessage(view, action === 'hide' && current.state === 'hidden' ? 'This photo is already hidden.'
+          : current.state === 'deleted' ? 'Someone already deleted this photo.' : 'This photo has changed.',
           () => findPhoto(view, photo.id)?.version === version)
       }
     } else if (error.status === 429) photoMessage(view, 'Wait a moment and try again.')
     else if (error.message === 'not-found') {
       if (photo.state === 'waiting') view.ownWaitingAction = photo.id
-      updatePhoto(view, { id: photo.id, state: 'deleted' })
+      updatePhoto(view, { id: photo.id, state: 'gone' })
       photoMessage(view, 'This photo is no longer available.')
     } else if (error.message === 'photo-change-failed') {
       photoMessage(view, { hide: 'Couldn’t hide it. Try again.', restore: 'Couldn’t restore it. Try again.',
-        delete: 'Couldn’t delete it. Try again.' }[action] ?? 'Couldn’t update this photo. Try again.')
+        undelete: 'Couldn’t restore it. Try again.', delete: 'Couldn’t delete it. Try again.' }[action] ?? 'Couldn’t update this photo. Try again.')
     } else {
       photoMessage(view, 'The change couldn’t be confirmed. Checking the list…')
       view.message.checking = true
@@ -1253,7 +1404,17 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
     }
   }
   const data = await refreshPhotos(view, 'change')
+  if (view !== photosView) return
   const updated = data && findPhoto(view, photo.id)
+  if (result && action === 'delete' && !undo && findPhoto(view, photo.id)?.version === result.version) {
+    photoMessage(view, 'Photo moved to Recently deleted.', () => findPhoto(view, photo.id)?.version === result.version, {
+      label: 'Undo', onClick: () => void changePhoto(view, { ...photo, ...result }, 'undelete', { undo: true })
+    })
+  }
+  if (result && data && action === 'hide' && !data.shown.some(item => item.plays !== false && !item.fileMissing)) {
+    photoMessage(view, 'Photo hidden. No photo is playing now, so the TV shows the plain background.')
+  }
+  if (updated && action === 'undelete' && result?.state === 'hidden') photoMessage(view, 'Restored to Hidden, where it was before.')
   if (updated && result?.state === 'shown' && updated.version === result.version) {
     if (updated.plays === false) {
       const showing = showingAlbumsText(data)
@@ -1272,7 +1433,7 @@ async function changePhoto(view, photo, action, { undo = false, content, confirm
 function renderPhotoActions(view, parent, photo, description, full) {
   const inAlbum = view.filter === 'unassigned' && photo.state === 'shown' && Array.isArray(photo.albums) && photo.albums.length > 0
   const key = JSON.stringify([photo.id, photo.state, photo.version, photo.fileMissing, viewer.role, view.pending.get(photo.id),
-    view.changes.has(photo.id), view.filter, inAlbum, description, canShowWaiting(view, photo)])
+    view.changes.has(photo.id), view.filter, inAlbum, photo.daysLeft === undefined, description, canShowWaiting(view, photo)])
   if (parent.dataset.actions === key) return
   parent.dataset.actions = key
   const active = parent.contains(document.activeElement) && document.activeElement.dataset.control
@@ -1283,6 +1444,16 @@ function renderPhotoActions(view, parent, photo, description, full) {
     const control = target ?? fallback
     control.focus({ preventScroll: true })
   }
+}
+
+function renderPhotoFullTools(view, photo) {
+  const turns = mayEditPhotos() && !photo.fileMissing && photo.state !== 'deleted'
+  const key = [photo.id, photo.fileMissing, turns, photo.turned].join()
+  if (view.fullTools.dataset.tools === key) return
+  view.fullTools.dataset.tools = key
+  const active = view.fullTools.contains(document.activeElement) && document.activeElement.dataset.control
+  view.fullTools.replaceChildren(...(turns ? view.many.turnButtons(photo) : []), ...(photo.fileMissing ? [] : [photoDownload(node, photo)]))
+  if (active && !dialog.open) findControl(view.fullTools, active)?.focus({ preventScroll: true })
 }
 
 function renderPhotoFullAlbums(view, photo) {
@@ -1374,9 +1545,8 @@ function renderPhotoFullAlbums(view, photo) {
 function renderPhotos(view, navigate = false) {
   if (!view.data) return
   const selected = photoFragment()
-  const { shown, hidden, waiting, skipped } = view.data
-  const unassigned = shown.filter(item => Array.isArray(item.albums) && item.albums.length === 0)
-  const photos = view.filter === 'unassigned' ? unassigned : (view.data[view.filter] ?? shown)
+  const { shown, hidden, waiting, skipped, deleted } = view.data
+  const photos = listedPhotos(view)
   const expectedState = view.filter === 'unassigned' ? 'shown' : view.filter
   const reviewing = view.filter === 'waiting' || view.filter === 'skipped'
   const visible = new Map(allPhotos(view.data).map(item => [item.id, item]))
@@ -1390,6 +1560,7 @@ function renderPhotos(view, navigate = false) {
     tabs.push(['hidden', 'Hidden'])
     if (view.reviewPanel) tabs.push(['immich', 'From Immich'])
     if (waiting && skipped) tabs.push(['waiting', 'Waiting'], ['skipped', 'Skipped'])
+    if (deleted) tabs.push(['deleted', 'Recently deleted'])
     for (const [key, label] of tabs) {
       const tab = button(label, () => filterPhotos(view, key))
       tab.dataset.filter = key
@@ -1414,6 +1585,10 @@ function renderPhotos(view, navigate = false) {
   }
   view.uploads.show(!photo)
 
+  view.tools.hidden = !!photo || !photos.length || ['immich', 'waiting', 'skipped'].includes(view.filter)
+  view.orderField.hidden = view.filter === 'deleted'
+  view.emptyButton.hidden = view.filter !== 'deleted' || !mayRemoveForGood()
+  view.selectButton.hidden = !mayEditPhotos()
   const inImmich = !photo && view.filter === 'immich' && Boolean(view.reviewPanel)
   const returning = !view.full.hidden && !photo
   view.collection.hidden = !!photo || inImmich
@@ -1436,28 +1611,32 @@ function renderPhotos(view, navigate = false) {
       bar.append(view.back, view.fullActions)
       view.fullImage = node('div')
       view.fullStatus = node('p')
+      view.fullTools = node('div', '', 'photo-full-tools')
+      view.fullOrigin = node('p', '', 'details')
       view.fullAlbums = node('section', '', 'panel stack photo-full-albums')
       view.fullAlbumsList = null
       view.fullAlbumsRows = null
-      view.full.replaceChildren(bar, view.fullImage, view.fullStatus, view.fullAlbums)
+      view.full.replaceChildren(bar, view.fullImage, view.fullTools, view.fullStatus, view.fullOrigin, view.fullAlbums)
       if (navigate || view.position !== null) {
         window.scrollTo(0, 0)
         view.back.focus()
         view.position = null
       }
     }
-    const fullImageKey = photo.id + ':' + String(!!photo.fileMissing) + ':' + (photo.state === 'waiting')
+    const fullImageKey = photo.id + ':' + String(!!photo.fileMissing) + ':' + (photo.state === 'waiting') + ':' + (photo.turned ?? '')
     if (view.fullImage.dataset.missing !== fullImageKey) {
       view.fullImage.dataset.missing = fullImageKey
       const watch = photo.state === 'waiting' ? img => watchReviewImage(view, photo, img) : undefined
       view.fullImage.replaceChildren(imageFor(photo, false, description, undefined, watch))
     }
     const stateText = photo.state === 'waiting' ? 'Waiting for review' : photo.state === 'skipped' ? 'Skipped' :
-      photo.state === 'hidden' ? 'Hidden' : photo.fileMissing ? '' : photo.onTV ? 'On TV now' :
+      photo.state === 'hidden' ? 'Hidden' : photo.state === 'deleted' ? 'Recently deleted. ' + daysLeftText(photo.daysLeft) + '.' : photo.fileMissing ? '' : photo.onTV ? 'On TV now' :
       photo.plays === false ? 'Isn’t playing' :
       photo.inRotation ? 'In today’s rotation' : 'Outside today’s rotation'
     view.fullStatus.textContent = photo.sentAgain ? (stateText ? stateText + ' · Sent again' : 'Sent again') : stateText
+    if (view.fullOrigin.textContent !== photoOrigin(photo)) view.fullOrigin.textContent = photoOrigin(photo)
     renderPhotoActions(view, view.fullActions, photo, description, true)
+    renderPhotoFullTools(view, photo)
     renderPhotoFullAlbums(view, photo)
   } else {
     view.full.replaceChildren()
@@ -1472,6 +1651,9 @@ function renderPhotos(view, navigate = false) {
   if (view.filter === 'unassigned') {
     delete view.count.dataset.emptyLink
     view.count.textContent = !photos.length ? (view.tiles.size ? '0 photos not in an album' : '') : count + ' not in an album'
+  } else if (view.filter === 'deleted') {
+    delete view.count.dataset.emptyLink
+    view.count.textContent = !photos.length ? '' : count + '. Each one is deleted for good when its days run out.'
   } else if (view.filter !== 'shown') {
     delete view.count.dataset.emptyLink
     view.count.textContent = !photos.length ? '' : count + ' ' + view.filter
@@ -1499,6 +1681,16 @@ function renderPhotos(view, navigate = false) {
       : count + (rotation === shown.length ? ', all in rotation' : ', ' + rotation + ' in today’s rotation')
   }
 
+  if (view.settle) {
+    // After a change to many photos the list closes up. Otherwise every photo keeps its place.
+    const listed = new Set(photos.map(item => item.id))
+    for (const [id, tile] of view.tiles) {
+      if (listed.has(id)) continue
+      tile.entry.remove()
+      view.tiles.delete(id)
+      view.changes.delete(id)
+    }
+  }
   if (view.tiles.size && ![...view.tiles.keys()].some(id => visible.has(id))) {
     // Every photo that was here is gone, so there's nothing left to keep in place.
     if (view.grid.contains(document.activeElement) && !dialog.open) view.refreshButton.focus({ preventScroll: true })
@@ -1541,12 +1733,18 @@ function renderPhotos(view, navigate = false) {
     if (view.tiles.has(item.id)) continue
     const entry = node('article', '', 'photo-tile')
     entry.tabIndex = -1
+    entry.dataset.photo = item.id
     entry.classList.toggle('photo-owned', viewer.role === 'owner')
     const media = node('div')
     const controls = node('div')
     entry.append(media, controls)
-    view.tiles.set(item.id, { entry, media, controls, number: view.tiles.size + 1 })
+    view.tiles.set(item.id, { entry, media, controls, number: view.nextNumber++ })
     view.grid.append(entry)
+  }
+  if (view.settle) {
+    view.settle = false
+    const entries = displayed.map(item => view.tiles.get(item.id).entry)
+    if (entries.some((entry, index) => view.grid.children[index] !== entry)) view.grid.replaceChildren(...entries)
   }
   for (const [id, tile] of view.tiles) {
     const item = visible.get(id)
@@ -1566,8 +1764,8 @@ function renderPhotos(view, navigate = false) {
     entry.classList.toggle('photo-owned', viewer.role === 'owner')
     const inAlbum = view.filter === 'unassigned' && item.state === 'shown' && Array.isArray(item.albums) && item.albums.length > 0
     entry.classList.toggle('photo-moved', item.state !== expectedState || inAlbum)
-    const description = describePhoto(item, number)
-    const signature = JSON.stringify([item.state, item.onTV, item.plays, item.inRotation, item.fileMissing, reviewing])
+    const description = tile.label = describePhoto(item, number)
+    const signature = JSON.stringify([item.state, item.onTV, item.plays, item.inRotation, item.fileMissing, item.turned, item.daysLeft, reviewing])
     if (media.dataset.image !== signature) {
       media.dataset.image = signature
       const focused = media.contains(document.activeElement)
@@ -1590,7 +1788,8 @@ function renderPhotos(view, navigate = false) {
     const text = {
       hidden: 'No hidden photos.', shown: 'No photos are shown yet.',
       unassigned: 'Every shown photo is in an album.',
-      waiting: 'No photos are waiting to be reviewed.', skipped: 'No skipped photos.'
+      waiting: 'No photos are waiting to be reviewed.', skipped: 'No skipped photos.',
+      deleted: 'Nothing here. Photos you delete stay here for 30 days, in case you want them back.'
     }[view.filter]
     view.empty = panel(node('p', text))
     view.grid.append(view.empty)
@@ -1598,6 +1797,7 @@ function renderPhotos(view, navigate = false) {
     view.empty.remove()
     view.empty = null
   }
+  view.selection.render()
 
   if (!photo && (returning || navigate || view.position !== null)) {
     window.scrollTo(0, view.position ?? (Number(readDraft(view.key + 'scroll')) || 0))
@@ -1634,6 +1834,7 @@ async function refreshPhotos(view, mode = 'background') {
       view.uploads.render()
       renderNav()
       clearOwnerDrafts()
+      view.selection.finish()
       view.filter = 'shown'
       saveDraft(view.key + 'filter', null)
       view.tabs.replaceChildren()
@@ -1995,7 +2196,10 @@ function closeDialog() {
       main.querySelector('h1')?.focus({ preventScroll: true })
     }
   } else if (photosView) {
-    if (!focusNearestControl(main, key, photosView.refreshButton)) {
+    // A photo that changed has other buttons now. Stay on it, or on Select after changing many.
+    const tile = photosView.tiles.get(/:([0-9a-f]{32})$/.exec(key ?? '')?.[1])?.entry
+    const near = [tile, photosView.selectButton].find(control => control?.isConnected && !control.disabled && isVisible(control))
+    if (!focusNearestControl(main, key, near ?? photosView.refreshButton)) {
       photosView.refreshButton.focus({ preventScroll: true })
     }
   } else {
@@ -2184,6 +2388,7 @@ async function load(message) {
   clearReviewReady(photosView)
   photosView?.uploads.stop()
   photosView?.reviewPanel?.stop()
+  photosView?.selection.remove()
   tvView?.stop()
   albumsView?.stop()
   devicesView = photosView = tvView = albumsView = null
@@ -2309,6 +2514,7 @@ window.addEventListener('pagehide', () => {
     clearReviewReady(photosView)
     photosView.uploads.stop()
     photosView.reviewPanel?.stop()
+    photosView.selection.remove()
     main.replaceChildren()
   }
   if (tvView) {

@@ -169,6 +169,8 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/control.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/qr.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/albums.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/photo-changes.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
+    '/photo-select.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/review.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/tv-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
     '/upload-page.js': { method: 'GET', status: [200, 200, 200, 200, 200, 200] },
@@ -188,6 +190,7 @@ test('every HTTP route across anonymous, waiting, declined, removed, member and 
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
+    '/api/photos/:id/undelete': { method: 'POST', body: { version: 1 }, status: [403, 403, 403, 403, 403, 404] },
     '/api/photos/:id/turn': { method: 'POST', body: { version: 1, to: 'left' }, status: [403, 403, 403, 403, 403, 404] },
     ...Object.fromEntries(['hide', 'restore', 'delete', 'undelete', 'remove'].map(action => ['/api/photos/many/' + action,
       { method: 'POST', body: { photos: [{ id: syntheticPhotoId(0), version: 1 }] }, status: [403, 403, 403, 403, 403, 200] }])),
@@ -1652,7 +1655,7 @@ test('hide publishes immediately, stale changes return current state, and a dele
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/photo-changes.js', '/photo-select.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -3294,6 +3297,7 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos/:id/skip',
     '/api/photos/:id/thumb',
     '/api/photos/:id/turn',
+    '/api/photos/:id/undelete',
     '/api/photos/many/delete',
     '/api/photos/many/hide',
     '/api/photos/many/remove',

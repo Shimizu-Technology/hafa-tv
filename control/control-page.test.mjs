@@ -6,16 +6,19 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 const albumsScript = readFileSync(new URL('./public/albums.js', import.meta.url), 'utf8')
+const changesScript = readFileSync(new URL('./public/photo-changes.js', import.meta.url), 'utf8')
+const selectScript = readFileSync(new URL('./public/photo-select.js', import.meta.url), 'utf8')
 const qrScript = readFileSync(new URL('./public/qr.js', import.meta.url), 'utf8')
 const reviewScript = readFileSync(new URL('./public/review.js', import.meta.url), 'utf8')
 const tvScript = readFileSync(new URL('./public/tv-page.js', import.meta.url), 'utf8')
 const uploadScript = readFileSync(new URL('./public/upload-page.js', import.meta.url), 'utf8')
 const script = albumsScript.replace('export function', 'function') +
+  (changesScript + selectScript).replace(/\bexport\s+(?=const|function)/g, '') +
   qrScript.replace(/\bexport\s+(?=const|function)/g, '') +
   reviewScript.replace('export function', 'function') +
   tvScript.replace('export function', 'function') +
   uploadScript.replace('export function', 'function') +
-  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^\n]+\n)+/, '')
+  readFileSync(new URL('./public/control.js', import.meta.url), 'utf8').replace(/^(?:import [^']+'[^']+'\n)+/, '')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member' }
 const waiting = { ...tablet, id: 'waiting', code: '0123' }
@@ -74,6 +77,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     }
     append(...children) {
       for (const child of children) {
+        child.remove()
         child.parentElement = this
         this.children.push(child)
       }
@@ -84,6 +88,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.append(...children)
     }
     remove() {
+      if (!this.parentElement) return
       this.parentElement.children = this.parentElement.children.filter(child => child !== this)
       this.parentElement = null
     }
@@ -244,6 +249,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     setTimeout: timer,
     setInterval: (callback, ms) => timer(callback, ms, true),
     clearTimeout: key => timers.delete(key),
+    requestAnimationFrame: callback => timer(callback, 16), cancelAnimationFrame: key => timers.delete(key),
     fetch: async (path, options) => {
       const data = options.body && JSON.parse(options.body)
       calls.push({ path, data })
@@ -9437,4 +9443,349 @@ test('Show more still reaches every skipped photo after more than a page of new 
   const section = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
   assert.equal(section.querySelectorAll('article').length, 66)
   assert.ok(f.screen.buttonByKey('skipped-back:' + fresh[60].id))
+})
+
+// A small server for the photo tools: it keeps the photos and answers like the real one.
+function photoTools(items, { role = owner, albums = [], mode = 'all' } = {}) {
+  const library = new Map(items.map(item => [item.id, { albums: [], ...item }]))
+  const answers = [] // What the next changes get instead: an error, or a function that runs first.
+  const listOf = state => [...library.values()].filter(item => item.state === state)
+    .sort((a, b) => b.added - a.added || (a.id < b.id ? 1 : -1))
+  const albumList = () => albums.map(album => ({ onTv: false, version: 1, ...album,
+    photos: [...library.values()].filter(item => item.albums.includes(album.id)).length }))
+  const goes = { hide: ['shown', 'hidden'], restore: ['hidden', 'shown'], delete: [null, 'deleted'], undelete: ['deleted', null], remove: ['deleted', 'gone'] }
+  function move(action, { id, version }) {
+    const item = library.get(id)
+    const [from, to] = goes[action]
+    if (!item) return action === 'remove' ? ['already', { id }] : ['failed', { id }]
+    const answer = () => ({ id, state: item.state, version: item.version })
+    if (item.state === to) return ['already', answer()]
+    if (item.version !== version || (from && item.state !== from)) return ['failed', answer()]
+    if (action === 'remove') { library.delete(id); return ['changed', { id }] }
+    if (action === 'delete') Object.assign(item, { was: item.state, daysLeft: 30 })
+    item.state = to ?? item.was
+    item.version++
+    return ['changed', answer()]
+  }
+  const screen = page('/', (path, data) => {
+    if (path === '/api/session') return role
+    if (path === '/api/review') return { immich: 'not-set-up', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: [] }
+    if (path === '/api/photos') {
+      if (role.role !== 'owner') return { shown: listOf('shown') }
+      return Object.fromEntries([...['shown', 'hidden', 'waiting', 'skipped', 'deleted'].map(state => [state, listOf(state)]),
+        ['albums', albumList()], ['choice', { mode, version: 4 }]])
+    }
+    const answer = answers.shift()
+    const special = typeof answer === 'function' ? answer(path, data) : answer
+    if (special) return special
+    const many = /^\/api\/photos\/many\/(\w+)$/.exec(path)
+    if (many) {
+      const reply = { changed: [], already: [], failed: [] }
+      for (const item of data.photos) { const [list, value] = move(many[1], item); reply[list].push(value) }
+      return reply
+    }
+    if (path === '/api/albums/create') {
+      albums.push({ id: albums.length.toString(16).padStart(32, 'c'), name: data.name })
+      return { albums: albumList(), choice: { mode, version: 4 } }
+    }
+    const album = /^\/api\/albums\/(\w+)\/photos$/.exec(path)?.[1]
+    if (album) {
+      const changed = []
+      for (const id of data.add) if (!library.get(id).albums.includes(album)) { library.get(id).albums.push(album); changed.push(id) }
+      for (const id of data.remove) if (library.get(id).albums.includes(album)) {
+        library.get(id).albums = library.get(id).albums.filter(other => other !== album)
+        changed.push(id)
+      }
+      return { albums: albumList(), choice: { mode, version: 4 }, ignored: 0, changed }
+    }
+    const [, id, action] = /^\/api\/photos\/(\w{32})\/(\w+)$/.exec(path)
+    if (action === 'turn') {
+      const item = library.get(id)
+      item.turned = ((item.turned ?? 0) + (data.to === 'right' ? 1 : 3)) % 4 || undefined
+      item.version++
+      return { id, state: item.state, version: item.version }
+    }
+    const [list, value] = move(action, { id, version: data.version })
+    return list === 'changed' ? value : { status: 409, error: 'photo-changed', current: value }
+  })
+  const settle = async () => { for (let i = 0; i < 8; i++) await setImmediate() }
+  return {
+    screen, library, answers, settle,
+    changes: () => screen.calls.filter(call => call.data),
+    async tap(control) { assert.ok(control, 'nothing to tap'); assert.ok(!control.disabled, 'disabled'); control.fire('click'); await settle() },
+    key: key => screen.document.body.querySelectorAll('[data-control]').find(item => item.dataset.control === key),
+    ask: label => screen.button(label, screen.dialog),
+    tiles: () => grid(screen).children.map(tile => tile.dataset.photo),
+    count: () => screen.document.body.querySelectorAll('p').find(item => item.className === 'photo-select-count').textContent,
+    async select(...photos) {
+      await this.tap(this.key('select-photos'))
+      for (const { id } of photos) await this.tap(this.key('pick:' + id))
+    }
+  }
+}
+const several = (count, more) => Array.from({ length: count }, (_, index) => ({ ...photo(index + 1), ...more?.(index) }))
+
+test('choosing photos counts them, changes them in one request, and Undo puts exactly those back', async () => {
+  const f = photoTools(several(5))
+  await f.settle()
+  const [a, b, c] = [...f.library.values()]
+  const before = f.tiles()
+  assert.equal(f.key('pick:' + a.id), undefined)
+  await f.select(a, c)
+  assert.equal(f.count(), '2 selected')
+  assert.equal(f.key('pick:' + a.id).attributes.get('aria-pressed'), 'true')
+  assert.equal(f.key('pick:' + b.id).attributes.get('aria-pressed'), 'false')
+  assert.match(f.key('pick:' + a.id).attributes.get('aria-label'), /^Photo \d, added 3 December$/)
+  await f.tap(f.key('pick:' + a.id))
+  assert.equal(f.count(), '1 selected')
+  await f.tap(f.key('select-all'))
+  assert.equal(f.count(), '5 selected')
+  await f.tap(f.key('select-all'))
+  assert.equal(f.count(), 'Tap photos to select them')
+  assert.ok(f.key('selected:hide').disabled)
+  await f.tap(f.key('pick:' + a.id))
+  await f.tap(f.key('pick:' + c.id))
+  await f.tap(f.key('selected:hide'))
+  assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/hide', data: { photos: [{ id: c.id, version: 1 }, { id: a.id, version: 1 }] } })
+  assert.equal(f.changes().length, 1)
+  assert.deepEqual(f.tiles(), before.filter(id => id !== a.id && id !== c.id))
+  assert.equal(f.key('pick:' + b.id), undefined, 'choosing is over')
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos hidden.')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/restore', data: { photos: [{ id: c.id, version: 2 }, { id: a.id, version: 2 }], allowEmpty: true } })
+  assert.deepEqual(f.tiles(), before, 'everything is where it was')
+  assert.equal(feedback(f.screen).textContent, '2 photos restored.')
+})
+
+test('hiding more than 20 asks, deleting always does, and says what happens to photos from the library', async () => {
+  const f = photoTools(several(30, index => ({ ...(index < 2 && { fromLibrary: true }) })))
+  await f.settle()
+  const all = [...f.library.values()]
+  await f.select(...all.slice(2, 22))
+  await f.tap(f.key('selected:hide'))
+  assert.equal(f.changes().length, 1, '20 go at once')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  await f.select(...all.slice(2, 23))
+  await f.tap(f.key('selected:hide'))
+  assert.equal(f.changes().length, 2)
+  assert.match(f.screen.dialog.textContent, /Hide 21 photos\?.*restore them from Hidden/)
+  await f.tap(f.ask('Cancel'))
+  assert.equal(f.count(), '21 selected')
+  await f.tap(f.key('select-all'))
+  await f.tap(f.key('selected:hide'))
+  assert.match(f.screen.dialog.textContent, /TV will show the plain background/)
+  await f.tap(f.ask('Cancel'))
+  await f.tap(f.key('select-all'))
+
+  await f.tap(f.key('pick:' + all[0].id))
+  await f.tap(f.key('selected:delete'))
+  assert.match(f.screen.dialog.textContent, /Delete this photo\?.*Recently deleted for 30 days.*This only removes it from Hafa TV\. It stays in your photo library\./)
+  await f.tap(f.ask('Cancel'))
+  await f.tap(f.key('pick:' + all[5].id))
+  await f.tap(f.key('selected:delete'))
+  assert.match(f.screen.dialog.textContent, /Delete 2 photos\?.*1 of them stays in your photo library/)
+  assert.equal(f.changes().length, 2)
+  await f.tap(f.ask('Delete'))
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.library.get(all[0].id).state, 'deleted')
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos moved to Recently deleted.')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.equal(f.library.get(all[0].id).state, 'shown')
+})
+
+test('photos somebody else changed meanwhile are listed, and can be tried again', async () => {
+  const f = photoTools(several(4))
+  await f.settle()
+  const [a, b, c, d] = [...f.library.values()]
+  await f.select(a, b, c, d)
+  f.answers.push(() => { b.version++; f.library.delete(c.id); d.state = 'deleted'; d.version++; d.daysLeft = 30 })
+  await f.tap(f.key('selected:hide'))
+  await f.tap(f.ask('Hide'))
+  assert.match(f.screen.dialog.textContent, /Couldn’t hide 3 photos.*The other photo was hidden\./)
+  const lines = f.screen.dialog.querySelectorAll('li').map(line => line.textContent).sort()
+  assert.deepEqual(lines, ['Someone deleted it for good.', 'Someone deleted it. It’s in Recently deleted.', 'Someone else changed it just now.'])
+  await f.tap(f.ask('Try again'))
+  assert.deepEqual(f.changes().at(-1).data.photos, [{ id: b.id, version: 2 }])
+})
+
+test('when nothing would be left on the TV the server asks too, and saying yes sends it again', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await f.select(a)
+  f.answers.push({ status: 409, error: 'nothing-to-show' })
+  await f.tap(f.key('selected:hide'))
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  assert.equal(a.state, 'shown')
+  await f.tap(f.ask('Do it anyway'))
+  assert.deepEqual(f.changes().at(-1).data, { photos: [{ id: a.id, version: 1 }], allowEmpty: true })
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(a.state, 'hidden')
+})
+
+test('without an answer the photos stay chosen, and nothing claims it worked', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await f.select(a, b)
+  f.answers.push(() => { throw new TypeError('offline') })
+  await f.tap(f.key('selected:hide'))
+  await f.screen.pass(4000)
+  await f.settle()
+  if (a.state === 'shown') { // Until the page repeats a change by itself.
+    assert.match(feedback(f.screen).textContent, /may not have gone through/)
+    assert.equal(f.count(), '2 selected')
+    await f.tap(f.key('selected:hide'))
+  }
+  assert.deepEqual([a.state, b.state], ['hidden', 'hidden'])
+})
+
+test('Recently deleted shows the days left, brings back, and deletes for good only after asking', async () => {
+  const f = photoTools([photo(9), ...[12, 1, 0].map((daysLeft, index) => ({ ...photo(index + 1, 'deleted'), was: index ? 'hidden' : 'shown', daysLeft, ...(index === 2 && { fromLibrary: true }) }))])
+  await f.settle()
+  await f.tap(f.screen.button('Recently deleted'))
+  const [, a, b, c] = [...f.library.values()]
+  assert.match(grid(f.screen).textContent, /12 days left/)
+  assert.match(grid(f.screen).textContent, /1 day left/)
+  assert.match(grid(f.screen).textContent, /Goes today/)
+  assert.equal(toggle(f.screen, b).textContent, 'Restore')
+  await f.tap(toggle(f.screen, b))
+  assert.equal(b.state, 'hidden')
+  assert.equal(feedback(f.screen).textContent, 'Restored to Hidden, where it was before.')
+  await f.tap(toggle(f.screen, b))
+  assert.equal(b.state, 'deleted', 'Undo deletes it again')
+
+  await f.tap(f.key('photo-menu:' + a.id))
+  assert.equal(f.key('menu-left:' + a.id), undefined, 'a deleted photo is not turned')
+  await f.tap(f.key('menu-remove:' + a.id))
+  assert.match(f.screen.dialog.textContent, /Delete this photo for good\?This can’t be undone\./)
+  assert.ok(f.library.has(a.id))
+  await f.tap(f.ask('Delete for good'))
+  assert.ok(!f.library.has(a.id))
+  assert.equal(feedback(f.screen).textContent, '1 photo deleted for good.')
+  assert.equal(f.screen.main.querySelectorAll('button').some(control => control.textContent === 'Undo' && control.parentElement === feedback(f.screen)), false)
+
+  await f.tap(f.key('empty-deleted'))
+  assert.match(f.screen.dialog.textContent, /Delete 2 photos for good\?/)
+  await f.tap(f.ask('Delete for good'))
+  assert.deepEqual(f.changes().at(-1).data.photos.map(({ id }) => id).sort(), [b.id, c.id])
+  assert.match(grid(f.screen).textContent, /stay here for 30 days/)
+  assert.equal(f.library.size, 1)
+})
+
+test('the menu on a photo does everything for that photo and says who added it', async () => {
+  const f = photoTools([{ ...photo(1), addedBy: 'Ana', fromLibrary: true }, photo(2), photo(3, 'hidden')], { albums: [{ id: 'a'.repeat(32), name: 'Beach' }] })
+  await f.settle()
+  const [a, b, c] = [...f.library.values()]
+  await f.tap(f.key('photo-menu:' + a.id))
+  assert.match(f.screen.dialog.textContent, /Added by Ana from your photo library on 3 December 2026/)
+  assert.deepEqual(['hide', 'album', 'left', 'right', 'delete'].map(key => !!f.key(`menu-${key}:${a.id}`)), [true, true, true, true, true])
+  const link = f.key('download:' + a.id)
+  assert.equal(link.href, '/api/photos/' + a.id + '/full')
+  assert.match(link.download, /^hafa-tv-2026-12-03-.*\.jpg$/)
+  await f.tap(f.key('menu-right:' + a.id))
+  assert.deepEqual(f.changes().at(-1), { path: photoPath(a, 'turn'), data: { version: 1, to: 'right' } })
+  assert.equal(f.screen.dialog.open, false)
+  assert.ok(grid(f.screen).querySelectorAll('img').some(image => image.src === '/api/photos/' + a.id + '/thumb?turned=1'), 'a turned picture has another address')
+  assert.match(feedback(f.screen).textContent, /The TV shows it this way too/)
+
+  await f.tap(f.key('photo-menu:' + b.id))
+  await f.tap(f.key('menu-delete:' + b.id))
+  assert.equal(f.screen.document.activeElement.textContent, 'Cancel')
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(b.state, 'deleted')
+  assert.match(feedback(f.screen).textContent, /Photo moved to Recently deleted/)
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.equal(b.state, 'shown')
+
+  await f.tap(f.screen.button('Hidden'))
+  await f.tap(f.key('photo-menu:' + c.id))
+  assert.equal(f.key('menu-hide:' + c.id), undefined)
+  await f.tap(f.key('menu-restore:' + c.id))
+  assert.equal(c.state, 'shown')
+})
+
+test('many photos go into an album, a new one too, and out again, each with Undo', async () => {
+  const beach = { id: 'a'.repeat(32), name: 'Beach' }
+  const f = photoTools(several(3, index => ({ albums: index ? [] : [beach.id] })), { albums: [beach] })
+  await f.settle()
+  const [a, b, c] = [...f.library.values()]
+  await f.select(b, c)
+  assert.ok(f.key('selected:remove-from-album').disabled, 'none of them is in an album')
+  await f.tap(f.key('pick:' + a.id))
+  await f.tap(f.key('selected:add-to-album'))
+  await f.tap(f.key('pick-album:' + beach.id))
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos added to Beach. 1 was already there.')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.deepEqual([a, b, c].map(item => item.albums.length), [1, 0, 0], 'the one that was there before stays')
+
+  await f.select(a, b)
+  await f.tap(f.key('selected:add-to-album'))
+  f.screen.dialog.querySelector('input').value = 'Summer'
+  await f.tap(f.ask('Create and add'))
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos added to Summer.')
+  await f.select(a, b)
+  await f.tap(f.key('selected:remove-from-album'))
+  f.answers.push({ status: 409, error: 'nothing-to-show', current: { choice: { mode: 'albums', version: 7 }, albums: [] } })
+  await f.tap(f.key('pick-album:' + beach.id))
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  await f.tap(f.ask('Do it anyway'))
+  assert.deepEqual(f.changes().at(-1).data, { add: [], remove: [b.id, a.id], allowEmpty: true, choiceVersion: 7 })
+  assert.equal(feedback(f.screen).firstChild.textContent, '1 photo removed from Beach.')
+})
+
+test('dragging sideways chooses everything on the way, and up and down stays scrolling', async () => {
+  const f = photoTools(several(8))
+  await f.settle()
+  await f.tap(f.key('select-photos'))
+  const ids = f.tiles()
+  f.screen.document.elementFromPoint = x => ({ closest: () => ({ dataset: { photo: ids[Math.floor(x / 100)] } }) })
+  const send = (name, x, y, more) => {
+    const detail = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: x, clientY: y, ...more }
+    if (name === 'pointerdown') grid(f.screen).fire(name, detail)
+    else f.screen.event(name, detail)
+  }
+  const chosen = () => ids.map((id, index) => f.key('pick:' + id).attributes.get('aria-pressed') === 'true' ? index : null).filter(index => index !== null)
+  send('pointerdown', 150, 300)
+  send('pointermove', 152, 340)
+  send('pointercancel', 152, 340)
+  assert.deepEqual(chosen(), [])
+  send('pointerdown', 150, 300)
+  send('pointermove', 180, 300)
+  send('pointermove', 550, 300)
+  assert.deepEqual(chosen(), [1, 2, 3, 4, 5])
+  send('pointermove', 350, 300)
+  assert.deepEqual(chosen(), [1, 2, 3], 'going back lets go again')
+  send('pointerup', 350, 300)
+  f.key('pick:' + ids[3]).fire('click')
+  assert.deepEqual(chosen(), [1, 2, 3], 'letting go is not a tap')
+  await f.screen.pass(1)
+  send('pointerdown', 250, 300)
+  send('pointermove', 280, 300)
+  send('pointerup', 280, 300)
+  assert.deepEqual(chosen(), [1, 3], 'starting on a chosen photo takes photos out')
+  f.screen.event('keydown', { key: 'Escape' })
+  assert.equal(f.key('pick:' + ids[0]), undefined)
+})
+
+test('the order turns around and is kept, and a member can look but not change', async () => {
+  const f = photoTools(several(3, index => ({ added: 1_800_000_000_000 + index })))
+  await f.settle()
+  const newest = f.tiles()
+  const order = f.screen.main.querySelector('select')
+  order.value = 'oldest'
+  order.fire('change')
+  assert.deepEqual(f.tiles(), newest.toReversed())
+  assert.equal([...f.screen.storage].find(([key]) => key.endsWith(':order'))[1], 'oldest')
+
+  const m = photoTools(several(2), { role: { ...tablet, state: 'active' } })
+  await m.settle()
+  const [a] = [...m.library.values()]
+  assert.ok(m.screen.main.querySelector('select'))
+  assert.equal(m.key('photo-menu:' + a.id), undefined)
+  assert.equal(m.key('select-photos').hidden, true)
+  await m.tap(m.key('open-photo:' + a.id))
+  assert.ok(m.key('download:' + a.id))
+  assert.equal(m.key('turn-left:' + a.id), undefined)
+  assert.equal(m.key('delete:' + a.id), undefined)
 })

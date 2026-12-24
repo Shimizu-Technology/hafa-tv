@@ -63,7 +63,8 @@ function write(roles, handler) {
 const photoAccess = ({ id, identity, store }) => store.visiblePhoto(id, identity)
 const photoImage = thumbnail => ({
   ...read(photoReaders, ({ id, store }) => store.photoBytes(id, thumbnail)),
-  type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess, photoState: true
+  type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess, photoState: true,
+  query: { turned: /[1-3]/ } // Only there to give a turned picture an address of its own.
 })
 const photoChange = action => ({
   ...write(rolesThatMay('edit'), ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
@@ -103,6 +104,8 @@ export const controlRoutes = new Map(Object.entries({
   '/control.js': readCode('control.js', 'text/javascript; charset=utf-8'),
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
+  '/photo-changes.js': readCode('photo-changes.js', 'text/javascript; charset=utf-8'),
+  '/photo-select.js': readCode('photo-select.js', 'text/javascript; charset=utf-8'),
   '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
@@ -143,6 +146,7 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
+  '/api/photos/:id/undelete': photoChange('undelete'),
   '/api/photos/:id/turn': {
     ...write(rolesThatMay('edit'), ({ id, data, identity, prepared, store }) =>
       store.turnPhoto(id, data.version, prepared, identity.id)),
