@@ -1549,13 +1549,10 @@ private final class FloodHandle: @unchecked Sendable {
 
     // Always more waiting than one round takes.
     let going = OSAllocatedUnfairLock(initialState: true)
-    let done = DispatchGroup()
-    for _ in 0..<4 {
-        DispatchQueue.global().async(group: done) {
-            while going.withLock({ $0 }) { _ = try? FakeGameServer(socketPath: sandbox.socketPath) }
-        }
+    let floods = (0..<4).map { _ in
+        Task.detached { while going.withLock({ $0 }) { _ = try? FakeGameServer(socketPath: sandbox.socketPath) } }
     }
-    defer { going.withLock { $0 = false }; done.wait() }
+    defer { going.withLock { $0 = false } }
     try await Task.sleep(for: .milliseconds(100))
 
     for _ in 0..<20 {
@@ -1568,4 +1565,6 @@ private final class FloodHandle: @unchecked Sendable {
     let started = ContinuousClock.now
     link.stop()
     #expect(ContinuousClock.now - started < .milliseconds(500))
+    going.withLock { $0 = false }
+    for flood in floods { await flood.value }
 }
