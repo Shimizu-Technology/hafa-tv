@@ -199,21 +199,15 @@
       }
     }
     if (winners.length === 0 && standings.length > 0) winners.push(standings[0])
-    const youWon = Boolean(youId && winners.some(w => w.id === youId))
+    const firstScore = standings.length > 0 ? standings[0].score : null
+    const allFirst = winners.length > 0 && winners.every(w => (w.place !== undefined ? w.place === 1 : (firstScore !== null && w.score === firstScore)))
+    const youWon = Boolean(youId && allFirst && winners.some(w => w.id === youId))
     const names = winners.map(w => w.name || avatarLabel(w.avatar))
-    let title = 'Game finished'
-    if (youWon && names.length === 1) {
-      title = 'You won!'
-    } else if (youWon && names.length === 2) {
-      const other = winners.find(w => w.id !== youId)
-      title = 'You & ' + (other ? (other.name || avatarLabel(other.avatar)) : names[1]) + ' tied for 1st!'
-    } else if (names.length === 1) {
-      title = names[0] + ' won!'
-    } else if (names.length === 2) {
-      title = names[0] + ' & ' + names[1] + ' tied for 1st!'
-    } else if (names.length > 2) {
-      title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
-    }
+    const whoList = names.length === 1
+      ? names[0]
+      : (names.length === 2
+        ? (names[0] + ' & ' + names[1])
+        : (names.length > 2 ? (names.slice(0, 2).join(', ') + ' +' + (names.length - 2)) : ''))
 
     let rawReason = ''
     if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
@@ -223,10 +217,30 @@
       rawReason = top.note || (String(top.score || 0) + (top.score === 1 ? ' point' : ' points'))
     }
 
+    let title = 'Game finished'
+    if (allFirst) {
+      if (youWon && names.length === 1) {
+        title = 'You won!'
+      } else if (youWon && names.length === 2) {
+        const other = winners.find(w => w.id !== youId)
+        title = 'You & ' + (other ? (other.name || avatarLabel(other.avatar)) : names[1]) + ' tied for 1st!'
+      } else if (names.length === 1) {
+        title = names[0] + ' won!'
+      } else if (names.length === 2) {
+        title = names[0] + ' & ' + names[1] + ' tied for 1st!'
+      } else if (names.length > 2) {
+        title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
+      }
+    } else if (whoList) {
+      title = rawReason ? (whoList + ': ' + rawReason) : whoList
+    }
+
     // Attribute the winner's line explicitly when another player won so nobody in 4th place reads it as their own.
     let reason = rawReason
     if (rawReason && winners.length > 0 && !youWon) {
-      if (names.length === 1) {
+      if (!allFirst) {
+        reason = whoList + ': ' + rawReason
+      } else if (names.length === 1) {
         reason = names[0] + ' won: ' + rawReason
       } else if (names.length === 2) {
         reason = names[0] + ' & ' + names[1] + ' tied: ' + rawReason
@@ -1988,6 +2002,7 @@
     return stage
   }
 
+  let switchSubSeq = 0
   function makeSwitchRow({ label, sub, checked, pending, ariaLabel, onToggle }) {
     const btn = el('button', 'little-switch' + (checked ? ' is-on' : '') + (pending ? ' is-pending' : ''))
     btn.type = 'button'
@@ -2001,6 +2016,12 @@
     textCol.appendChild(titleEl)
     const subEl = el('span', 'little-switch-sub', sub || '')
     subEl.hidden = !sub
+    if (sub) {
+      switchSubSeq += 1
+      const subId = 'little-switch-sub-' + switchSubSeq
+      subEl.id = subId
+      btn.setAttribute('aria-describedby', subId)
+    }
     textCol.appendChild(subEl)
 
     const track = el('span', 'switch-track')
@@ -3202,6 +3223,7 @@
     replayBtn.append(iconWrap, replayLabel)
     replayBtn.addEventListener('click', () => {
       if (nowMono() - screenEnteredAt < RESULTS_GUARD_MS) return
+      if (!mountedPhoneResults.game) return
       requestStart(mountedPhoneResults.game, mountedPhoneResults.stage)
     })
     const anotherBtn = el('button', 'btn btn-secondary results-another-btn', 'Another game')
@@ -3210,7 +3232,7 @@
       state.resultsChoosingOpen = true
       syncPhoneResults(state.view)
       mountedCrownWall.wallGroups.scrollIntoView({ block: 'start' }) // It opens below the screen.
-      wallSlot.querySelector('.is-chosen').focus({ preventScroll: true })
+      wallSlot.querySelector('.is-chosen')?.focus({ preventScroll: true })
     })
     const row = el('div', 'results-dock-row')
     row.append(replayBtn, anotherBtn)
@@ -3350,19 +3372,19 @@
     ui.guestFooter.hidden = Boolean(you.isHost)
 
     if (you.isHost) {
-      const playedGame = setup.games.find(g => g.id === view.game)
+      const playedGame = setup.games.find(g => g.id === view.game) || null
       const startingNow = state.pendingStartStage === view.stageNumber
       const settling = (nowMono() - screenEnteredAt) < RESULTS_GUARD_MS
       ui.stage = view.stageNumber
       ui.game = playedGame
-      ui.replayBtn.disabled = !playedGame.ok || startingNow || settling
+      ui.replayBtn.disabled = !playedGame || !playedGame.ok || startingNow || settling
       ui.replayLabel.textContent = startingNow ? 'Starting\u2026' : 'Play again'
       let rStatus = ''
       let rErr = false
       if (state.startFeedback) {
         rStatus = state.startFeedback
         rErr = state.startFeedbackError
-      } else if (!playedGame.ok) {
+      } else if (playedGame && !playedGame.ok) {
         rStatus = whyNotText(playedGame)
       }
       ui.replayStatus.textContent = rStatus

@@ -162,7 +162,7 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.doesNotMatch(Screen.roomFullCopy({ status: 'results', seatsMax: 8 }), /Take turns!/)
   assert.match(Screen.roomFullCopy({ status: 'playing', seatsMax: 8 }), /Take turns!/)
 
-  // Results winner line handles ties and no-points games cleanly
+  // Results winner line handles ties, non-first-place moments (never "tied"), and no-points games cleanly
   const tied = Screen.resultsWinnerLine({
     standings: [
       { id: 'p1', name: 'Guadalupe-12', avatar: 'avatar-01', place: 1, score: 300 },
@@ -170,6 +170,16 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
     ],
   })
   assert.equal(tied.title, 'Guadalupe-12 & WWWWWWWWWWWW tied for 1st!')
+  const mixedMoment = Screen.resultsWinnerLine({
+    standings: [
+      { id: 'p1', name: 'Lion', avatar: 'avatar-01', place: 1, score: 300 },
+      { id: 'p2', name: 'Bear', avatar: 'avatar-02', place: 2, score: 200 },
+      { id: 'p3', name: 'Frog', avatar: 'avatar-06', place: 3, score: 100 },
+    ],
+    moment: { text: 'Everyone finished fast!', ids: ['p1', 'p2', 'p3'] },
+  })
+  assert.doesNotMatch(`${mixedMoment.title} ${mixedMoment.reason}`, /\btied\b/i)
+  assert.equal(mixedMoment.title, 'Lion, Bear +1: Everyone finished fast!')
   const noPts = Screen.resultsWinnerLine({
     standings: [
       { id: 'p1', name: 'Tala', avatar: 'avatar-01', place: null, score: null, note: 'Snack captain' },
@@ -649,6 +659,92 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     })()`)
     assert.deepEqual(audit.badText, [], `${w}x${h} text < 24px`)
     assert.deepEqual(audit.badBounds, [], `${w}x${h} text outside 5% safe zone`)
+
+    // Player strip names & corner QR at BOTH 720p and 1080p: 2, 5, and 8 players with 12-char names.
+    // Free width used for few players; shrink down to 18px (720p) / 27px (1080p) before wrapping; zero ellipsis; corner QR scaled 1.5x at 1080p.
+    {
+      const stripServer = await startFixtureServer({
+        moduleDirs: [twelveDir],
+        random: mulberry32(99 + h),
+        restartDelayMs: null,
+        manualClock: true,
+        howToMs: 0,
+      })
+      t.after(() => stripServer.close())
+      const stripPage = await browser.page({ width: w, height: h, url: `${stripServer.screenUrl}/` })
+      await stripPage.until(`document.getElementById('stage') !== null`)
+      await stripPage.run(`(() => {
+        const stage = document.getElementById('stage')
+        stage.classList.add('tv-mode')
+        const endBtn = document.getElementById('end-game-btn')
+        if (endBtn) endBtn.hidden = true
+      })()`)
+      await stripPage.until(`document.querySelectorAll('.tv-wall-tile').length === 12`)
+      const stripNames = ['Guadalupe-12', 'WWWWWWWWWWWW', 'Maximilian W', 'ChristopherM', 'BartholomewJ', 'Kamehameha-9', 'Constantine8', 'Alexandria-7']
+      const stripBots = []
+      stripBots.push(stripServer.addBotPlayer({ name: stripNames[0] }))
+      stripBots.push(stripServer.addBotPlayer({ name: stripNames[1] }))
+      await stripPage.until(`document.querySelectorAll('.tv-roster-chip').length === 2`)
+      stripServer.hub.dispatch({ type: 'choose', game: 'match' })
+      stripServer.hub.dispatch({ type: 'operator-start', game: 'match', stage: stripServer.getRoom().getState().stageNumber })
+      await stripPage.until(`document.querySelectorAll('.strip-player').length === 2`)
+
+      // Corner QR scaled 1.5x at 1080p and whole real pixels at both sizes
+      const cqr = await stripPage.run(`(() => {
+        const frame = document.querySelector('.corner-qr-frame')
+        const canvas = document.querySelector('.corner-qr-canvas')
+        const cr = canvas ? canvas.getBoundingClientRect() : null
+        return {
+          frameW: frame ? Math.round(frame.getBoundingClientRect().width) : 0,
+          attrW: canvas ? canvas.width : 0,
+          rectW: cr ? cr.width : 0,
+        }
+      })()`)
+      assert.ok(cqr.frameW >= (h === 720 ? 145 : 220), `${w}x${h} corner QR frame width ${cqr.frameW}px`)
+      assert.ok(cqr.attrW > 0 && Math.abs(cqr.rectW - cqr.attrW) < 0.5, `${w}x${h} corner QR whole pixels (attr=${cqr.attrW}, rect=${cqr.rectW})`)
+
+      const checkStrip = async (count) => {
+        const res = await stripPage.run(`(() => [...document.querySelectorAll('.strip-name')].map(el => {
+          const cs = getComputedStyle(el)
+          return {
+            text: el.textContent,
+            fs: parseFloat(cs.fontSize),
+            ellipsis: cs.textOverflow === 'ellipsis',
+            overflowX: el.scrollWidth > el.clientWidth + 1,
+          }
+        }))()`)
+        assert.equal(res.length, count, `${w}x${h} strip count=${count}`)
+        const minExpected = h === 720 ? 18 : 27
+        const fullExpected = h === 720 ? 24 : 36
+        for (const item of res) {
+          assert.equal(item.ellipsis, false, `${w}x${h} n=${count} "${item.text}" must not use ellipsis`)
+          assert.equal(item.overflowX, false, `${w}x${h} n=${count} "${item.text}" must not clip horizontally`)
+          assert.ok(item.fs >= minExpected - 0.5, `${w}x${h} n=${count} "${item.text}" font ${item.fs}px < ${minExpected}px`)
+        }
+        if (count === 2) {
+          for (const item of res) {
+            assert.ok(item.fs >= fullExpected - 0.5, `${w}x${h} n=2 "${item.text}" should use free width at ${fullExpected}px, got ${item.fs}px`)
+          }
+        }
+      }
+
+      // 2 players (Get ready), then advance to question + verify ✓ badge >= 20px, then add to 5 and 8 players!
+      await checkStrip(2)
+      stripServer.advanceTime(3_500)
+      await stripPage.until(`document.querySelector('.prompt-card') !== null`)
+      const stQ = stripServer.getRoom().getState()
+      const rightIdx = stQ.game.question.answerIndex
+      stripServer.botDispatch(stripBots[0], { type: 'answer', stage: stQ.stageNumber, choice: rightIdx })
+      await stripPage.until(`document.querySelector('.strip-tick') !== null`)
+      const tickFs = await stripPage.run(`parseFloat(getComputedStyle(document.querySelector('.strip-tick')).fontSize)`)
+      assert.ok(tickFs >= (h === 720 ? 20 : 28), `${w}x${h} strip tick ${tickFs}px`)
+      for (let i = 2; i < 5; i++) stripBots.push(stripServer.addBotPlayer({ name: stripNames[i] }))
+      await stripPage.until(`document.querySelectorAll('.strip-player').length === 5`)
+      await checkStrip(5)
+      for (let i = 5; i < 8; i++) stripBots.push(stripServer.addBotPlayer({ name: stripNames[i] }))
+      await stripPage.until(`document.querySelectorAll('.strip-player').length === 8`)
+      await checkStrip(8)
+    }
 
     if (h === 720) {
       // Focus stability across rapid joins & remote picks

@@ -1193,9 +1193,10 @@ body.playing-locked .phone-root {
 }
 
 .mini-standing-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.2;
   text-align: left;
 }
 

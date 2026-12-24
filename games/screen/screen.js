@@ -406,16 +406,15 @@
     for (i = 0; i < winners.length; i++) {
       names.push(playerDisplayName(winners[i]))
     }
-    var title = ''
-    if (names.length === 1) {
-      title = names[0] + ' won!'
-    } else if (names.length === 2) {
-      title = names[0] + ' & ' + names[1] + ' tied for 1st!'
-    } else if (names.length > 2) {
-      title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
-    } else {
-      title = 'Game finished'
-    }
+    var firstScore = standings.length > 0 ? standings[0].score : null
+    var allFirst = winners.length > 0 && winners.every(function (w) {
+      return w.place !== undefined ? w.place === 1 : (firstScore !== null && w.score === firstScore)
+    })
+    var whoList = names.length === 1
+      ? names[0]
+      : (names.length === 2
+        ? (names[0] + ' & ' + names[1])
+        : (names.length > 2 ? (names.slice(0, 2).join(', ') + ' +' + (names.length - 2)) : ''))
     var reason = ''
     if (view && view.moment && typeof view.moment.text === 'string' && view.moment.text.length > 0) {
       reason = view.moment.text
@@ -428,6 +427,19 @@
       }
     } else if (view && view.endMessage) {
       reason = view.endMessage
+    }
+    var title = ''
+    if (names.length === 1 && allFirst) {
+      title = names[0] + ' won!'
+    } else if (names.length === 2 && allFirst) {
+      title = names[0] + ' & ' + names[1] + ' tied for 1st!'
+    } else if (names.length > 2 && allFirst) {
+      title = names.slice(0, 2).join(', ') + ' +' + (names.length - 2) + ' tied!'
+    } else if (whoList) {
+      title = reason ? (whoList + ': ' + reason) : whoList
+      reason = ''
+    } else {
+      title = 'Game finished'
     }
     return { title: title, reason: reason, winners: winners }
   }
@@ -510,6 +522,18 @@
     return list
   }
 
+  function effectiveCssZoom(el) {
+    var z = 1
+    if (typeof getComputedStyle !== 'function') return z
+    var node = el
+    while (node && node.nodeType === 1) {
+      var val = parseFloat(getComputedStyle(node).zoom)
+      if (val > 0 && isFinite(val)) z *= val
+      node = node.parentNode
+    }
+    return z
+  }
+
   function renderQrToCanvas(canvas, qrRows, targetPx) {
     if (!canvas || !qrRows || !qrRows.length) return
     var ctx = canvas.getContext && canvas.getContext('2d')
@@ -528,15 +552,13 @@
         pad = (parseFloat(pcs.paddingLeft) || 0) + (parseFloat(pcs.paddingRight) || 0)
       }
       var cssInner = Math.max(1, parent.clientWidth - pad)
-      var rectW = parent.getBoundingClientRect ? parent.getBoundingClientRect().width : 0
-      if (rectW > 0 && parent.clientWidth > 0) {
-        var detected = rectW / parent.clientWidth
-        if (detected > 0.5 && detected < 4) zoom = detected
-      }
+      var detected = effectiveCssZoom(parent)
+      if (detected > 0.5 && detected < 4) zoom = detected
       realBox = Math.floor(cssInner * zoom)
     }
     if (!realBox) realBox = canvas.width || 240
-    // Whole REAL pixels per square even when an ancestor has CSS zoom (e.g. 1.5x at 1080p).
+    // Whole REAL pixels per square even when an ancestor has CSS zoom (e.g. 1.5x at 1080p),
+    // computed from ancestor zoom styles so older Chromium browsers match current ones.
     var scale = Math.max(1, Math.floor(realBox / total))
     var realSize = total * scale
     if (canvas.width !== realSize || canvas.height !== realSize) {
@@ -1333,11 +1355,15 @@
             var done = (marks && marks.done) || []
             var points = (marks && marks.points) || {}
             var players = (currentView && currentView.players) || []
-            return buildPlayerStrip({
+            var node = buildPlayerStrip({
               players: players,
               playerProgress: players.map(function (p) { return { playerId: p.id, done: done.indexOf(p.id) !== -1 } }),
               roundPoints: players.map(function (p) { return { playerId: p.id, points: points[p.id] || 0 } })
             }, true)
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(function () { fitStripNames(node) })
+            }
+            return node
           }
         }
       },
@@ -1429,10 +1455,11 @@
       if (refs.addrEl.textContent !== addrText) {
         refs.addrEl.textContent = addrText
       }
-      var frameRectW = (refs.canvas && refs.canvas.parentNode && refs.canvas.parentNode.getBoundingClientRect)
-        ? Math.round(refs.canvas.parentNode.getBoundingClientRect().width)
+      var parentEl = refs.canvas && refs.canvas.parentNode
+      var frameRealW = parentEl && parentEl.clientWidth > 0
+        ? Math.round(parentEl.clientWidth * effectiveCssZoom(parentEl))
         : 0
-      var qrKey = (roomInfo && roomInfo.qr ? String(roomInfo.code || '') + ':' + roomInfo.qr.length + ':' + frameRectW : '')
+      var qrKey = (roomInfo && roomInfo.qr ? String(roomInfo.code || '') + ':' + roomInfo.qr.length + ':' + frameRealW : '')
       if (roomInfo && roomInfo.qr && refs.lastQrKey !== qrKey) {
         refs.lastQrKey = qrKey
         renderQrToCanvas(refs.canvas, roomInfo.qr)
@@ -1524,6 +1551,34 @@
         }
       }
       return map
+    }
+
+    function fitStripNames(strip) {
+      if (!strip || !strip.querySelectorAll) return
+      var vw = (typeof window !== 'undefined' && window.innerWidth) || 1280
+      var scale = vw >= 1600 ? 1.5 : 1
+      var maxPx = Math.round(24 * scale)
+      var minPx = Math.round(18 * scale)
+      var nodes = strip.querySelectorAll('.strip-name')
+      for (var i = 0; i < nodes.length; i++) {
+        var elNode = nodes[i]
+        elNode.className = 'strip-name'
+        elNode.style.fontSize = maxPx + 'px'
+        if (!elNode.clientWidth) continue
+        var fs = maxPx
+        while (fs > minPx && elNode.scrollWidth > elNode.clientWidth + 1) {
+          fs -= 1
+          elNode.style.fontSize = fs + 'px'
+        }
+        if (elNode.scrollWidth > elNode.clientWidth + 1) {
+          // Only after shrinking to the minimum size (18px at 720p / 27px at 1080p), wrap to 2 lines:
+          // break at a hyphen or space first, else anywhere.
+          elNode.className = 'strip-name is-wrap'
+          if (elNode.scrollWidth > elNode.clientWidth + 1) {
+            elNode.className = 'strip-name is-wrap is-wrap-any'
+          }
+        }
+      }
     }
 
     function buildPlayerStrip(view, showRevealPoints) {
@@ -2480,8 +2535,10 @@
       activeCountdownEl = numEl
       center.appendChild(numEl)
       layout.appendChild(center)
-      layout.appendChild(buildPlayerStrip(view, false))
+      var strip = buildPlayerStrip(view, false)
+      layout.appendChild(strip)
       screenRoot.appendChild(layout)
+      fitStripNames(strip)
       setTimerSync(view.timeLeftMs, view.durationMs || 3000)
     }
 
@@ -2515,8 +2572,10 @@
       }
 
       layout.appendChild(center)
-      layout.appendChild(buildPlayerStrip(view, isReveal))
+      var strip = buildPlayerStrip(view, isReveal)
+      layout.appendChild(strip)
       screenRoot.appendChild(layout)
+      fitStripNames(strip)
       setTimerSync(view.timeLeftMs, view.durationMs || (isReveal ? 4000 : 30000))
     }
 
@@ -2538,8 +2597,10 @@
         center.appendChild(el('div', 'draw-ready-name', playerDisplayName(drawer)))
       }
       layout.appendChild(center)
-      layout.appendChild(buildPlayerStrip(view, false))
+      var strip = buildPlayerStrip(view, false)
+      layout.appendChild(strip)
       screenRoot.appendChild(layout)
+      fitStripNames(strip)
       setTimerSync(view.timeLeftMs, view.durationMs || 5000)
     }
 

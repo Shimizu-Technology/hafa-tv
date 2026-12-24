@@ -168,24 +168,27 @@ body {
   flex-direction: column;
 }
 
-/* Corner QR during play (12vw, hidden when room full) */
+/* Corner QR during play (720p base px, scaled 1.5x at 1080p, hidden when room full) */
 .corner-qr {
   position: absolute;
-  top: 9.5vh;
-  right: 2.6vw;
+  top: 68px;
+  right: 34px;
   z-index: 6;
-  width: 12vw;
+  width: 154px;
   text-align: center;
   pointer-events: none;
 }
 
 .corner-qr-frame {
-  width: 12vw;
-  height: 12vw;
+  width: 154px;
+  height: 154px;
   background: #ffffff;
-  border-radius: 1vw;
-  padding: 0.45vw;
-  box-shadow: 0 1.2vh 3vh rgba(0, 0, 0, 0.45);
+  border-radius: 13px;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 9px 22px rgba(0, 0, 0, 0.45);
 }
 
 .corner-qr-canvas {
@@ -196,23 +199,23 @@ body {
 }
 
 .corner-qr-code {
-  margin-top: 0.65vh;
-  padding: 0.35vh 0.6vw;
-  border-radius: 0.6vw;
+  margin-top: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
   background: rgba(8, 19, 28, 0.82);
-  border: 0.12vw solid rgba(159, 243, 220, 0.35);
+  border: 2px solid rgba(159, 243, 220, 0.35);
   color: #9ff3dc;
-  font-size: 1.55vw;
+  font-size: 24px;
   font-weight: 800;
-  letter-spacing: 0.22em;
-  text-indent: 0.22em;
+  letter-spacing: 0.2em;
+  text-indent: 0.2em;
 }
 
 .corner-qr-hint {
-  margin-top: 0.55vh;
-  font-size: 0.95vw;
+  margin-top: 4px;
+  font-size: 24px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.16;
   color: rgba(255, 255, 255, 0.84);
 }
 
@@ -609,6 +612,7 @@ body {
 
 /* Bottom player strip (Match-Up + Countdown + Draw Ready) */
 .player-strip {
+  width: 100%;
   display: flex;
   justify-content: center;
   align-items: stretch;
@@ -618,10 +622,11 @@ body {
 
 .strip-player {
   position: relative;
-  flex: 0 1 11vw;
+  flex: 1 1 0;
   min-width: 0;
-  margin: 0 0.45vw;
-  padding: 1.1vh 0.6vw;
+  max-width: 26vw;
+  margin: 0 0.4vw;
+  padding: 0.9vh 0.5vw;
   border-radius: 1.3vw;
   background: rgba(18, 44, 64, 0.88);
   border: 0.15vw solid rgba(255, 255, 255, 0.14);
@@ -660,14 +665,27 @@ body {
 }
 
 .strip-name {
-  margin-top: 0.55vh;
+  margin-top: 0.45vh;
+  width: 100%;
   max-width: 100%;
-  font-size: 1.15vw;
+  font-size: 24px;
   font-weight: 700;
+  line-height: 1.1;
   color: #ffffff;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.strip-name.is-wrap {
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.strip-name.is-wrap-any {
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .strip-score {
@@ -681,14 +699,15 @@ body {
   position: absolute;
   top: -1.1vh;
   right: -0.4vw;
-  width: 3.4vh;
-  height: 3.4vh;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: #43c667;
-  border: 0.28vh solid #08131c;
+  border: 3px solid #08131c;
   color: #ffffff;
-  font-size: 2vh;
+  font-size: 20px;
   font-weight: 900;
+  line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1431,13 +1450,13 @@ body {
 }
 
 .stage.tv-mode .corner-qr {
-  top: 12.5vh;
-  right: 5vw;
+  top: 90px;
+  right: 64px;
 }
 
 .stage.tv-mode .corner-qr-hint {
-  font-size: 1.28vw;
-  line-height: 1.18;
+  font-size: 24px;
+  line-height: 1.16;
 }
 
 .stage.tv-mode .wifi-note {
@@ -1469,30 +1488,29 @@ body {
 }
 
 .stage.tv-mode .prompt-card {
-  width: 46vh;
-  height: 46vh;
+  width: 44vh;
+  height: 44vh;
 }
 
 .stage.tv-mode .strip-player {
-  padding: 0.9vh 0.5vw;
+  padding: 0.8vh 0.45vw;
 }
 
 .stage.tv-mode .strip-avatar {
-  width: 4.8vw;
-  height: 4.8vw;
-  max-width: 7.2vh;
-  max-height: 7.2vh;
+  width: 4.5vw;
+  height: 4.5vw;
+  max-width: 6.4vh;
+  max-height: 6.4vh;
 }
 
-.stage.tv-mode .strip-name,
 .stage.tv-mode .strip-score {
   font-size: 1.28vw;
 }
 
 .stage.tv-mode .strip-tick {
-  width: 3.6vh;
-  height: 3.6vh;
-  font-size: 2.3vh;
+  width: 34px;
+  height: 34px;
+  font-size: 22px;
 }
 
 .stage.tv-mode .strip-points {
@@ -2799,7 +2817,6 @@ body {
   font-size: 24px;
 }
 
-.stage.tv-mode .strip-name,
 .stage.tv-mode .strip-score,
 .stage.tv-mode .strip-points,
 .stage.tv-mode .strip-away,
@@ -2826,7 +2843,7 @@ body {
   line-height: 32px;
 }
 
-/* 1920x1080: exact 1.5x scale of the 720p shared screens (lobby, settings, how-to, results).
+/* 1920x1080: exact 1.5x scale of the 720p shared screens (lobby, settings, how-to, results, corner QR).
  * Individual game panels handle 1080p themselves. */
 @media (min-width: 1600px) {
   .brand,
@@ -2837,9 +2854,16 @@ body {
   .reconnect-banner {
     font-size: 36px;
   }
+  .strip-tick,
+  .stage.tv-mode .strip-tick {
+    width: 46px;
+    height: 46px;
+    font-size: 30px;
+  }
   .tv-lobby-layout,
   .howto-layout,
-  .results-layout {
+  .results-layout,
+  .corner-qr {
     zoom: 1.5;
   }
 }

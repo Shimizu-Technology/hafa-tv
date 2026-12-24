@@ -51,6 +51,14 @@ async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {
   async function join(place) {
     const page = await browser.page({ width, height, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
     await page.until(onScreen('avatar-pick'))
+    if (place === 0) {
+      const desc = await page.run(`(() => {
+        const sw = document.querySelector('.little-switch[role="switch"]')
+        const id = sw && sw.getAttribute('aria-describedby')
+        return id ? (document.getElementById(id)?.textContent || '') : ''
+      })()`)
+      assert.equal(desc, 'Gentle help for young kids')
+    }
     await page.run(WATCH)
     await page.run(`document.querySelectorAll('.avatar-tile')[${place}].click()`)
     await page.until(onScreen('lobby'))
@@ -102,6 +110,19 @@ test('what the phone reads from the server: the chosen game, who has the crown, 
   assert.equal(first.youWon, true)
   assert.equal(first.title, 'You won!')
   assert.equal(first.reason, 'Fooled 4, found 3 real answers!')
+
+  // "tied" only when all named players really are in first place.
+  const mixed = resultsWinnerLine({
+    you: { id: 'p4', avatar: 'avatar-06' },
+    standings: [
+      { id: 'p1', name: 'Lion', avatar: 'avatar-01', place: 1, score: 12 },
+      { id: 'p2', name: 'Bear', avatar: 'avatar-02', place: 2, score: 8 },
+      { id: 'p4', name: 'Frog', avatar: 'avatar-06', place: 3, score: 3 },
+    ],
+    moment: { text: 'Fastest answers!', ids: ['p1', 'p2', 'p4'] },
+  })
+  assert.doesNotMatch(`${mixed.title} ${mixed.reason}`, /\btied\b/i)
+  assert.equal(mixed.reason, 'Lion, Bear +1: Fastest answers!')
 })
 
 test('the crown phone chooses a game and its settings, and every phone shows what the server says', { timeout: 90_000 }, async t => {
