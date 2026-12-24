@@ -79,6 +79,7 @@
   // no-store request at the instant the viewer should see the next frame.
   var PHOTO_TIMING = { rotate: 8000, fade: 1200 }
   var LEASE_CHECK = 250
+  var REST_AFTER = 10000
   var FORBIDDEN_MESSAGE_CHARS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
   function codePointLength(text) {
     var count = 0
@@ -148,6 +149,23 @@
     var front = null, next = null, retiring = null, ready = false, shownAt = null
     var rotation = null, deadline, retry, cleanup, leaseTimer = null
     var msgLease = null, msgLastMono = 0, msgLastWall = 0, msgTimer = null
+    var resting = false, restTimer = null, wakingKey = false, choosing = false
+    // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
+    // Only opacity changes, so focus and what a screen reader finds stay where they are.
+    // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
+    function awake() {
+      var faded = resting
+      resting = false
+      try {
+        clearTimeout(restTimer)
+        if (faded) root.className = ''
+        if (root && front && !choosing) restTimer = setTimeout(rest, REST_AFTER)
+      } catch (_) {}
+    }
+    function rest() {
+      root.className = 'resting'
+      resting = true
+    }
     function endedBody() {
       return /(^| )ended( |$)/.test(document.body && document.body.className || '')
     }
@@ -171,6 +189,7 @@
       front = next = retiring = rotation = key = lease = leaseTimer = shownAt = null
       lastMono = lastWall = 0
       ready = false
+      awake() // Without a photo there is nothing to uncover.
     }
     function clearMessage() {
       clearTimeout(msgTimer)
@@ -273,6 +292,7 @@
       shownAt = monotonic()
       layer(front).style.transitionDuration = (retiring ? fade : 0) + 'ms'
       layer(front).className = front.portrait ? 'portrait on' : 'on'
+      if (!retiring) awake() // The first photo starts the countdown.
       if (count === 1) return
       scheduleRotation(shownKey)
       if (!retiring) return preload()
@@ -467,6 +487,18 @@
         if (stopped) return
         clearMessage()
       },
+      // Any key starts the countdown again. True means this key only brought the tiles back,
+      // and so do the repeats while it is held down.
+      wake: function (repeat) {
+        wakingKey = resting || !!repeat && wakingKey
+        awake()
+        return wakingKey
+      },
+      // A choice is under way. It ends with the page, so the tiles stay from here on.
+      hold: function () {
+        choosing = true
+        awake()
+      },
       end: stop
     }
   }
@@ -532,6 +564,8 @@
     'September', 'October', 'November', 'December']
   var dateLine = document.getElementById('date')
   var greeting = document.getElementById('greeting')
+  var restClock = document.getElementById('rest-clock')
+  var restDate = document.getElementById('rest-date')
   var themeEl = document.getElementById('theme')
   var theme = null, drawn = 'none' // No theme until this session says so.
   function decorate() {
@@ -544,9 +578,12 @@
     decorate()
     var now = new Date(Date.now() + 10 * 3600000)
     var h = now.getUTCHours()
-    document.getElementById('clock').textContent = (h % 12 || 12) + ':' +
-      ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
-    if (dateLine) dateLine.textContent = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
+    var time = (h % 12 || 12) + ':' + ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
+    var date = days[now.getUTCDay()] + ', ' + months[now.getUTCMonth()] + ' ' + now.getUTCDate()
+    document.getElementById('clock').textContent = time
+    if (dateLine) dateLine.textContent = date
+    if (restClock) restClock.textContent = time
+    if (restDate) restDate.textContent = date
     if (greeting) greeting.textContent = drawn === 'christmas' ? 'Merry Christmas' : greet(h)
   }
   tick()

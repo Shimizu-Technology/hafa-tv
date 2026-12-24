@@ -112,6 +112,11 @@
   function clearMessage() {
     if (backdrop && typeof backdrop.clearMessage === 'function') backdrop.clearMessage()
   }
+  // Asked for every key. True when the tiles had faded off the photo, so this one only brings them back.
+  // Decoration only: after a fault in the fade a key does what it always did.
+  function wakes(repeat) {
+    try { return !!backdrop && typeof backdrop.wake === 'function' && backdrop.wake(repeat) } catch (_) { return false }
+  }
   function applyHome(reply, sentMono, sentWall) {
     var nowMono = performance.now(), nowWall = Date.now()
     if (!isFinite(sentMono) || !isFinite(sentWall) || !isFinite(nowMono) || !isFinite(nowWall) ||
@@ -308,6 +313,7 @@
     input = performance.now()
     if (!session.tiles[index].enabled) return describe(index)
     selected = names[index]
+    try { if (backdrop && typeof backdrop.hold === 'function') backdrop.hold() } catch (_) {}
     if (focused) focused.textContent = ''
     if (launcher) choiceRequest = new AbortController()
     clearTimeout(pulse)
@@ -316,6 +322,7 @@
     send(selected)
   }
   document.addEventListener('keydown', function (e) {
+    var woke = wakes(e.repeat)
     // Unattended: Back stays on Hafa TV. Home still reaches Vizio Home, the
     // remote's Input and Menu keys still reach inputs and settings.
     if (unattended && active && !selected &&
@@ -331,13 +338,14 @@
     if (arrow && live() && active && !selected) {
       moved = true
       input = performance.now()
-      return // home.cjs handles grid movement locally
+      // A waking arrow is input like any other. It only doesn't move.
+      if (!woke) return // home.cjs handles grid movement locally
     }
     e.preventDefault()
     e.stopImmediatePropagation()
     if (enter && !held && !e.repeat) {
       held = true
-      choose()
+      if (!woke) choose()
     }
   }, true)
   document.addEventListener('keyup', function (e) {
@@ -350,7 +358,7 @@
   window.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   function bind(button, index) {
     button.onclick = function () {
-      if (!live() || !active || selected || held) return
+      if (!live() || !active || selected || held || wakes()) return
       button.focus()
       choose()
     }

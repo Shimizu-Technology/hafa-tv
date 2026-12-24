@@ -1205,7 +1205,7 @@ test('stalled manifest and photo reads time out without piling up, ignore late r
 
 // --- 5. Page (home.cjs + grid.cjs) fake-clock lease and rotation tests ---
 
-function browserHarness({ rotate = 8000, decode = null, onEvent = null, published = true, random = () => 0 } = {}) {
+function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice = null, published = true, random = () => 0 } = {}) {
   const names = ['Jellyfin', 'YouTube', 'Disney+', 'Netflix', 'Hulu', 'Spotify', 'Peacock']
   const tiles = names.map(name => ({ name, enabled: true, reason: '' }))
   const origin = 'https://tv.example.test:8754'
@@ -1221,6 +1221,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
   const rootAttrs = published ? { 'data-published-photos': 'true' } : {}
   const elements = {
     clock: {}, status: {}, check: {}, focused: {}, message: { textContent: '' },
+    'rest-clock': {}, 'rest-date': {}, date: {},
     'proof-trial': { getAttribute: name => rootAttrs[name] ?? null },
     backdrop: backdropHost
   }
@@ -1264,6 +1265,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
       events.push(event)
       challenge = 'c' + events.length
       if (names.includes(event)) {
+        await onChoice?.()
         return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'simulated' }) }
       }
       if (event === 'focus') {
@@ -1336,9 +1338,10 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, publishe
     }
   }
   function emit(type, props = {}) {
-    let stopped = false
-    const ev = { ...props, preventDefault() {}, stopImmediatePropagation() { stopped = true } }
+    let stopped = false, prevented = false
+    const ev = { ...props, preventDefault() { prevented = true }, stopImmediatePropagation() { stopped = true } }
     for (const fn of handlers[type] || []) { fn(ev); if (stopped) break }
+    return stopped || prevented
   }
   return {
     window: win, images, layers, events, buttons, document, elements,
@@ -2937,4 +2940,196 @@ test('a theme that fails costs nothing else: the session, the message and the ph
   assert(asked >= 2)
   assert.equal(b.elements.message.textContent, 'Hello')
   assert.equal(b.images.length, 1)
+})
+
+// --- The tiles fade off the photo when nobody uses the remote ---
+
+const resting = b => b.elements['proof-trial'].className === 'resting'
+async function pass(b, ms) { for (let t = 0; t < ms; t += 2000) await b.heartbeat(2000) }
+// A matched session with its first photo on screen, `idle` milliseconds after that photo appeared.
+async function withPhoto(options = {}, idle = 0) {
+  const b = browserHarness({ onEvent: () => ({ key: 'a'.repeat(32), count: 1 }), ...options })
+  await b.activate()
+  b.images[0].onload()
+  await pass(b, idle)
+  return b
+}
+
+test('ten seconds without a key fade the tiles while a photo shows, and any key brings them back', async () => {
+  const home = { seconds: 8, message: { text: 'Dinner at 6', left: 60000 } }
+  const b = await withPhoto({ onEvent: () => ({ key: 'a'.repeat(32), count: 3, home }) }, 8000)
+  assert.equal(resting(b), false)
+  assert.equal(b.emit('keydown', { key: 'AudioVolumeUp' }), false)
+  await pass(b, 8000)
+  assert.equal(resting(b), false, 'a key starts the ten seconds again')
+  await pass(b, 2000)
+  assert.equal(resting(b), true)
+  const next = b.images.at(-1)
+  next.onload()
+  assert.equal(b.shown()[0], next)
+  assert.equal(resting(b), true, 'the next photo leaves them away')
+  assert.equal(b.elements.message.textContent, 'Dinner at 6')
+  assert.equal(b.document.activeElement, b.buttons[0], 'focus stays where it was')
+  assert.match(b.elements['rest-clock'].textContent, /^\d+:\d\d [AP]M$/)
+  assert.equal(b.elements['rest-clock'].textContent, b.elements.clock.textContent)
+  assert.equal(b.elements['rest-date'].textContent, b.elements.date.textContent)
+
+  // Keys the page has nothing to do with wake it and go on to the TV as always.
+  for (const key of ['Home', 'Backspace', 'AudioVolumeUp', 'BrowserHome']) {
+    assert.equal(resting(b), true)
+    assert.equal(b.emit('keydown', { key }), false, key + ' stays untouched')
+    assert.equal(resting(b), false, key + ' wakes it')
+    await pass(b, 10000)
+  }
+})
+
+test('the first key only wakes: no move, no choice, also while it is held down', async () => {
+  const b = await withPhoto({}, 10000)
+  for (const repeat of [false, true, true]) assert.equal(b.emit('keydown', { key: 'ArrowRight', repeat }), true)
+  b.emit('keyup', { key: 'ArrowRight' })
+  assert.equal(resting(b), false)
+  assert.equal(b.document.activeElement, b.buttons[0])
+  b.press('ArrowRight')
+  assert.equal(b.document.activeElement, b.buttons[1], 'the next arrow moves')
+  b.emit('keydown', { key: 'ArrowRight', repeat: true })
+  assert.equal(b.document.activeElement, b.buttons[2], 'and a held one keeps moving')
+
+  await pass(b, 10000)
+  assert.equal(resting(b), true)
+  b.buttons[4].onclick()
+  assert.equal(resting(b), false, 'a click on a tile nobody sees only wakes too')
+  assert.equal(b.document.activeElement, b.buttons[2])
+
+  await pass(b, 10000)
+  assert.equal(resting(b), true)
+  // Some remotes repeat a held OK without marking it as a repeat.
+  for (let i = 0; i < 3; i++) assert.equal(b.emit('keydown', { key: 'Enter' }), true)
+  b.emit('keyup', { key: 'Enter' })
+  assert.equal(resting(b), false)
+  assert.equal(b.elements.status.textContent, 'Press OK to test Disney+.')
+  await pass(b, 4000)
+  assert.deepEqual(b.events.filter(event => !['focus', 'pulse', 'move'].includes(event)), [])
+  b.press('Enter')
+  await b.until(() => b.events.at(-1) === 'Disney+')
+})
+
+test('the tiles stay while there is something to say or do', async () => {
+  // No photos at all, then a photo, then none again.
+  let count = 0
+  const b = browserHarness({ onEvent: () => ({ key: 'a'.repeat(32), count }) })
+  await b.activate()
+  await pass(b, 30000)
+  assert.equal(resting(b), false, 'nothing to uncover without a photo')
+  count = 1
+  await b.heartbeat(2000)
+  await pass(b, 12000)
+  assert.equal(resting(b), false, 'a photo still loading is no photo')
+  b.images[0].onload()
+  await pass(b, 8000)
+  assert.equal(resting(b), false, 'the ten seconds start with the photo')
+  await pass(b, 2000)
+  assert.equal(resting(b), true)
+  count = 0
+  await b.heartbeat(2000)
+  assert.equal(b.shown().length, 0)
+  assert.equal(resting(b), false, 'they come back when the photo goes')
+
+  // Leaving for an app, a sleeping TV and an ended session all show "press Home".
+  for (const leave of [c => c.emit('pagehide'), c => { c.document.hidden = true; c.emit('visibilitychange') }, c => c.jump(9000)]) {
+    const c = await withPhoto({}, 10000)
+    assert.equal(resting(c), true)
+    leave(c)
+    c.advance(2000)
+    assert.equal(resting(c), false)
+    assert.match(c.elements.status.textContent, /Press Home/)
+    c.document.hidden = false
+    c.emit('pageshow')
+    c.advance(20000)
+    assert.equal(resting(c), false)
+  }
+})
+
+test('the tiles stay while a choice is under way', async () => {
+  // Without photo leases a photo can stay up longer than ten seconds after OK: a slow heartbeat first, then the choice.
+  let slow = false, answer
+  const wait = () => new Promise(resolve => { answer = resolve })
+  const b = await withPhoto({ published: false, onChoice: wait, onEvent: async () => {
+    if (slow) await wait()
+    return { key: 'a'.repeat(32), count: 1 }
+  } }, 2000)
+  slow = true
+  b.advance(2000)
+  await b.until(() => answer)
+  b.press('Enter')
+  b.advance(6000)
+  answer()
+  await b.until(() => b.events.at(-1) === 'Jellyfin')
+  b.advance(7000)
+  assert.equal(b.shown().length, 1, 'the photo is still there')
+  assert.equal(b.elements.status.textContent, 'Checking Jellyfin…')
+  assert.equal(resting(b), false)
+})
+
+test('fading sends nothing, and the session ends exactly when it would have', async () => {
+  // An attended session ends five minutes after the last arrow. That is counted from the start here.
+  async function lasts(key, limit) {
+    const b = await withPhoto({}, 100000)
+    assert.equal(resting(b), true)
+    const before = b.events.length
+    if (key) b.press(key)
+    await pass(b, 4000)
+    const sent = b.events.slice(before)
+    while (b.time + 2000 < limit) await b.heartbeat(2000)
+    b.advance(limit - b.time - 1)
+    assert.match(b.elements.status.textContent, /Press OK/)
+    b.advance(1)
+    assert.match(b.elements.status.textContent, /expired/)
+    return sent
+  }
+  assert.deepEqual(await lasts(null, 300000), ['pulse', 'pulse'])
+  assert.deepEqual(await lasts('Enter', 300000), ['pulse', 'pulse'], 'a waking OK tells the host nothing')
+  assert.deepEqual(await lasts('ArrowRight', 100500 + 300000), ['move', 'pulse'], 'a waking arrow is input as before')
+})
+
+test('a fade that fails costs nothing else: the photos, the keys, the choice and the ending go on', async () => {
+  // The page itself fails when the tiles should come back.
+  const b = browserHarness({ onEvent: () => ({ key: 'a'.repeat(32), count: 3 }) })
+  let name = '', failed = 0
+  Object.defineProperty(b.elements['proof-trial'], 'className', {
+    get: () => name, set(value) { if (!value) { failed += 1; throw new Error('synthetic') } name = value }
+  })
+  await b.activate()
+  b.images[0].onload()
+  await pass(b, 10000)
+  assert.equal(name, 'resting')
+  b.press('ArrowRight')
+  b.press('ArrowRight')
+  assert.equal(b.document.activeElement, b.buttons[1], 'the first key wakes, the next one moves')
+  const next = b.images.at(-1)
+  next.onload()
+  assert.equal(b.shown()[0], next, 'the next photo still comes')
+  await pass(b, 10000)
+  b.emit('pagehide')
+  assert.equal(failed, 2)
+  assert.equal(b.layers.length, 0, 'the ending still takes the photo away')
+  assert.match(b.elements.status.textContent, /Press Home/)
+
+  // The home screen fails when the grid asks it.
+  const c = await withPhoto()
+  c.window.hafaBackdrop.wake = c.window.hafaBackdrop.hold = () => { throw new Error('synthetic') }
+  c.press('ArrowRight')
+  assert.equal(c.document.activeElement, c.buttons[1])
+  c.press('Enter')
+  await c.until(() => c.elements.status.textContent.includes('YouTube choice verified'))
+})
+
+test('the fade moves only opacity and brings no CSS filter with it', () => {
+  const html = readFileSync(new URL('./home.html', import.meta.url), 'utf8')
+  assert.doesNotMatch(html, /backdrop-filter|blur\(/)
+  const rules = [...html.matchAll(/([^{}]*(?:\.resting|#rest)[^{}]*)\{([^{}]*)\}/g)]
+  assert.ok(rules.length >= 5)
+  for (const [, , body] of rules) {
+    assert.doesNotMatch(body, /filter|animation|will-change/)
+    for (const [, value] of body.matchAll(/transition:([^;}]*)/g)) assert.match(value, /^(?:opacity [\d.]+s ease|none)$/)
+  }
 })
