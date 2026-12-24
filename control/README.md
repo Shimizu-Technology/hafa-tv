@@ -158,3 +158,11 @@ provides automatic-return pause and resume controls. Which of these a member get
 depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
 that the TV service isn't answering while home screen messages and slideshow
 speed keep working.
+
+When the TV service lists `remoteKeys` (see the main README), a device with
+**Control the TV** also gets the TV's own remote: power, volume, mute, Home, Back,
+arrows, OK and input. Only the listed keys show, and while the TV is off only
+**Turn on the TV**. Holding a volume key repeats it, and each step waits for the
+answer to the one before. A key is never sent again by itself. If an answer gets
+lost, the page says so and leaves the next press to the person. One device may
+send 300 keys a minute. Key presses aren't in the event log.

@@ -294,6 +294,22 @@ account and group names):
   "statusDir": "/path/to/shared/status"
 ```
 
+Optional keys for the control page's TV screen. List only what this TV does:
+
+```json
+  "phoneActions": ["return", "YouTube", "Netflix"],
+  "remoteKeys": ["powerOn", "powerOff", "volumeUp", "volumeDown", "mute", "home", "back",
+                 "up", "down", "left", "right", "ok", "input"]
+```
+
+- `remoteKeys` puts a remote on that screen for whoever may control the TV. Each
+  key is sent once over the paired connection. Try every key on your own TV and
+  leave out the ones it doesn't take. Without the setting there is no remote.
+  One wrong or repeated name turns the whole list off, and the status then says
+  `remoteKeys=ignored`. Update the control page before you add the setting, since
+  an older control page doesn't know it and shows the TV service as not answering.
+- After `powerOn` from the page a pause ends, and Hafa TV opens. If the TV comes
+  on with another input or app, the service opens Vizio Home once to get there.
 - A Mac with both a cable and Wi-Fi can use one of them by name. Replace
   `localAddress` with `"localInterface": "en1"`, and `frontendAddress` in the
   review file with `"frontendInterface": "en1"`. Both must have the same name.
