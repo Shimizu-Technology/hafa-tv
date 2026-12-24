@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M178 198 C206 174 232 174 238 194 C220 206 208 212 198 212 C210 222 216 234 200 240 C180 236 170 218 178 198 Z" fill="#9FF3DC"/>
+    <path d="M44 82 C34 128 48 164 82 164 L142 164 C172 164 182 128 168 82 C156 38 134 22 108 22 C78 22 56 42 44 82 Z" fill="#EF4B4C"/>
+    <path d="M78 148 C78 196 102 228 148 228 C168 228 184 218 190 202 C170 198 152 190 142 172 C138 162 136 154 136 148 Z" fill="#43C667"/>
+    <path d="M94 176 C104 186 116 186 126 176 M116 202 C126 212 138 212 148 202" fill="none" stroke="#9FF3DC" stroke-width="7"/>
+    <path d="M84 122 C66 132 54 128 42 114" fill="none" stroke="#1A2332" stroke-width="20"/>
+    <path d="M84 122 C66 132 54 128 42 114" fill="none" stroke="#F2C58D" stroke-width="9"/>
+    <path d="M132 122 C152 130 168 122 180 106" fill="none" stroke="#1A2332" stroke-width="20"/>
+    <path d="M132 122 C152 130 168 122 180 106" fill="none" stroke="#F2C58D" stroke-width="9"/>
+    <rect x="82" y="108" width="52" height="44" rx="14" fill="#F2C58D"/>
+    <circle cx="95" cy="136" r="12" fill="#9B6BFF" stroke-width="6"/>
+    <circle cx="121" cy="136" r="12" fill="#9B6BFF" stroke-width="6"/>
+    <circle cx="108" cy="76" r="40" fill="#F2C58D"/>
+    <path d="M68 70 C80 42 110 34 132 50 C140 56 146 64 148 74 C136 60 116 54 96 58 C84 60 76 66 68 70 Z" fill="#EF4B4C"/>
+    <circle cx="93" cy="78" r="7" fill="#1A2332" stroke="none"/>
+    <circle cx="91" cy="75" r="2.4" fill="#FFFFFF" stroke="none"/>
+    <circle cx="123" cy="78" r="7" fill="#1A2332" stroke="none"/>
+    <circle cx="121" cy="75" r="2.4" fill="#FFFFFF" stroke="none"/>
+    <circle cx="82" cy="90" r="6" fill="#FF9BB3" stroke="none"/>
+    <circle cx="134" cy="90" r="6" fill="#FF9BB3" stroke="none"/>
+    <path d="M98 94 C104 102 112 102 118 94" fill="none" stroke-width="5"/>
+    <circle cx="146" cy="50" r="12" fill="#FFD13B" stroke-width="6"/>
+  </g>
+</svg>
