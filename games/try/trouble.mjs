@@ -73,7 +73,9 @@ async function away(context, { ms, locked }) {
 async function reload(context) {
   const { room, check, say, isOn } = context
   const phone = someone(context)
-  for (const when of ['before an answer', 'right after an answer']) {
+  for (const when of ['before an answer', 'right after an answer', 'with points']) {
+    // The last one once there's something to lose. A short game may not get that far.
+    if (when === 'with points' && !await until(() => scoreOf(phone) > 0 || !isOn(), 'points', 60_000).then(isOn, () => false)) return
     const turn = await until(() => !isOn() ? 'over' : context.turnOf(phone), 'something to do', 60_000)
     if (turn === 'over') return check(`a reload ${when}`, false, 'the game was over before that')
     await rest(phone)
@@ -117,16 +119,16 @@ async function secondTab(context) {
     const said = await until(async () => (await old.evaluate(() => document.querySelector('[data-screen]').getAttribute('data-screen'))) === 'replaced', 'it', 5_000).then(() => true, () => false)
     check('the old tab says the game is in another tab', said)
 
-    // The same tap once more: from the old tab by hand, and in the new one if it still asks for it.
+    // The same tap once more, as a page sends it when the answer got lost: from the old tab, then from the new one.
     const before = commands.length
-    const answers = await old.evaluate(async body => {
-      const post = (path, more) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ connection: body.connection, ...more }) })
+    const send = (from, stage) => from.evaluate(async ([old, body]) => {
+      const connection = old ?? JSON.parse(window.__try.connection).connection
+      const post = (path, more) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ connection, ...more }) })
       return [(await post('/api/do', body)).status, (await post('/api/here')).status]
-    }, { connection, stage: stageNow(room), ...doing.command })
-    check('the old tab controls nothing', answers.every(answer => answer === 409) && commands.slice(before).every(({ changed }) => !changed), `the server answered ${answers}`)
-    const again = context.turnOf(phone)
-    if (again && stageNow(room) === stage) await again.press().catch(() => {})
-    await pause(800)
+    }, [from === old ? connection : null, { stage, ...doing.command }])
+    const answers = await send(old, stageNow(room))
+    check('the old tab controls nothing', answers.every(answer => answer === 409) && !commands.slice(before).some(({ who, changed }) => who === phone.id && changed), `the server answered ${answers}`)
+    await send(phone.page, stage)
     const same = commands.slice(from).filter(({ who, stage: at, action, type, changed }) =>
       who === phone.id && at === stage && (action ?? type) === doing.action && changed)
     const once = same.filter(({ fields }) => JSON.stringify(fields) === JSON.stringify(same[0].fields))

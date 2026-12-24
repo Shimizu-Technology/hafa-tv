@@ -15,9 +15,33 @@ npm install --prefix ~/.cache/hafa-tv-try playwright-core@1.64.1
 ~/.cache/hafa-tv-try/node_modules/.bin/playwright-core install chromium webkit
 ```
 
+## Without a browser
+
+```
+node games/try/simulate.mjs sample-secret --games 2000
+```
+
+Two thousand games for every number of players, on a clock that jumps. It checks that every game ends, is never stuck, takes as long as it should, gives the right points and tells nobody a secret, and shows how often each seat and each type of person wins (1 is what luck would give). A problem comes with the number that plays that one game again. `try.test.mjs` plays 40 of each game in every test run.
+
+## Trouble
+
+`play.mjs <game> --trouble lock`, or `all`, or some of them with commas. Each is one game with one thing going wrong, and a pass or a fail for each thing that must hold:
+
+| | |
+|---|---|
+| `lock` | a phone is locked for 20 s |
+| `off-wifi` | a phone is off the Wi-Fi for 30 s |
+| `reload` | a phone is reloaded: before an answer, right after one, and with points |
+| `second-tab` | the game is opened in a second tab with a tap on its way. The old tab controls nothing and the tap counts once |
+| `leaver` | somebody closes the page, and somebody is taken out from the Control page |
+| `latecomer` | somebody comes in the middle |
+| `tv-stops-reading` | the TV stays signed in but takes nothing out of its stream until the next round. It never goes back or stays on something old |
+
+Give a short game more rounds with `--set`, or it's over before they're back.
+
 ## Teaching the bots your game
 
-Without help the bots tap anything they can. To make them play properly, put `bot.test.mjs` in your game's folder. (It ends in `.test.mjs` because the loader leaves those files alone: they're never served and never installed.) Copy `games/try/bots/sample-secret.mjs`. It exports one object:
+Without help the bots tap anything they can. To make them play properly, put `bot.test.mjs` in your game's folder. The loader refuses files it doesn't know, except tests, so this name keeps the bot from ever being served or installed. `node --test` opens it too, so it must do nothing by itself: only export. Copy `games/try/bots/sample-secret.mjs`:
 
 | | |
 |---|---|
@@ -27,5 +51,7 @@ Without help the bots tap anything they can. To make them play properly, put `bo
 | `look(view)` | Optional: a name for the stage on the TV, for the pictures. `view.step` when you leave it out |
 | `points(state)` | Optional: right after a round is shown, the points it should have given, worked out again from scratch. Null at any other time |
 | `length` | Optional: `[shortest, longest]` in seconds, the band 95 of 100 games must be in |
+
+A live game has `steer({ view, state, scene, frame, id, me })` instead of `choose` and `press`: where this player's thumb is now, as `{ x, y, down }` from -1 to 1, or null for no thumb. `scene` and `frame` are what the TV got last. `button` is the selector of the second button, and `slide: true` goes with a pad that slides. Copy `games/try/bots/dots.mjs`.
 
 People come in five types: normal, good, slow, wanders (puts the phone down now and then) and little (a little player). `--types good,slow,little` seats them in that order.

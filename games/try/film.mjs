@@ -68,7 +68,7 @@ export function startFilm(screens, folder) {
     if (screen.webkit) { // It can't send pictures by itself, so it's asked twice a second.
       const loop = (async () => {
         while (rolling) {
-          await screen.page.screenshot({ type: 'jpeg', quality: 70, scale: 'css', timeout: 5_000 }).then(bytes => keep(reel, bytes), () => {})
+          await screen.page.screenshot({ type: 'jpeg', quality: 70, scale: 'css', caret: 'initial', timeout: 5_000 }).then(bytes => keep(reel, bytes), () => {})
           await new Promise(resolve => setTimeout(resolve, 500))
         }
       })()
@@ -111,7 +111,9 @@ export function startFilm(screens, folder) {
         return list
       })
       if (lists.length !== screens.length) throw new Error('A screen sent no pictures, so there is no film')
-      await run('ffmpeg', ['-y', '-loglevel', 'error', ...lists.flatMap(list => ['-f', 'concat', '-safe', '0', '-i', list]),
+      // A page now and then sends a picture of another size. Without -reinit_filter 0 every screen that
+      // isn't changing goes blank then.
+      await run('ffmpeg', ['-y', '-loglevel', 'error', ...lists.flatMap(list => ['-reinit_filter', '0', '-f', 'concat', '-safe', '0', '-i', list]),
         '-filter_complex', overlay(layout(screens.length - 1)), '-map', `[on${screens.length}]`, '-t', String((endedAt - startedAt) / 1_000),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', to], { maxBuffer: 1 << 24 })
       rmSync(folder, { recursive: true, force: true })

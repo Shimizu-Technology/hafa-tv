@@ -134,8 +134,10 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
       const page = await context.newPage()
       page.on('pageerror', error => screen.errors.push(String(error.message ?? error)))
       page.on('console', message => {
-        // Failed requests are counted by their answers below. A cut line isn't the page's fault.
-        if (message.type() === 'error' && !/Failed to load resource|EventSource|net::ERR|WebSocket/.test(message.text())) screen.errors.push(message.text())
+        // Failed requests are counted by their answers below. A cut line isn't the page's fault, and
+        // Playwright adds a style of its own to take a picture in WebKit.
+        if (webkit && message.text().startsWith('Refused to apply a stylesheet')) return
+        if (message.type() === 'error' && !/^(Failed to load resource|WebSocket)|^[^\n]*net::ERR/.test(message.text())) screen.errors.push(message.text())
       })
       page.on('response', response => {
         if (response.request().method() !== 'POST' || !response.url().endsWith('/api/do')) return

@@ -67,7 +67,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
 
   const checks = []
   const check = (name, pass, detail = '') => {
-    checks.push({ name, pass: Boolean(pass), detail })
+    checks.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
     if (!pass) say(`  ✗ ${name}: ${detail}`)
   }
   const problems = [] // What people ran into: a button that wasn't there, a tap that did nothing.
@@ -109,6 +109,12 @@ export async function playGame(gameId, options, closers, say = () => {}) {
           if (due && old && seat.score - old.score !== (due[seat.id] ?? 0)) {
             badPoints.add(`at stage ${after.stageNumber} ${seat.id} should get ${due[seat.id] ?? 0} and got ${seat.score - old.score}`)
           }
+        }
+      }
+      if (['connect', 'disconnect'].includes(command.type) && after.stageNumber === before.stageNumber) {
+        for (const seat of after.players) {
+          const old = before.players.find(({ id }) => id === seat.id)
+          if (old && seat.score !== old.score) badPoints.add(`${seat.id} went from ${old.score} to ${seat.score} on ${command.type}`)
         }
       }
       if (before.status === 'playing' && after.status === 'results') over = { at: Date.now(), reason: after.lastResult.endReason }
@@ -193,7 +199,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
       const same = () => room.getState().stageNumber === stage
       if (!same()) return
       const shots = await Promise.all(screens.filter(({ gone }) => !gone).map(screen =>
-        screen.page.screenshot({ timeout: 8_000, animations: 'allow' }).then(bytes => [screen, bytes], () => null)))
+        screen.page.screenshot({ timeout: 8_000, animations: 'allow', caret: 'initial' }).then(bytes => [screen, bytes], () => null)))
       if (!same() || shots.includes(null)) return // Some screens were already on the next one.
       taken.set(label, count + 1)
       const name = `${String(stage).padStart(3, '0')}-${label}`
@@ -408,10 +414,10 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   }
   if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
 
-  if (bot.points) check('the points add up', badPoints.size === 0, [...badPoints].slice(0, 4).join('; '))
+  if (bot.points || badPoints.size > 0) check('the points add up', badPoints.size === 0, [...badPoints].slice(0, 4).join('; '))
 
   const logs = await Promise.all(screens.map(screen => screen.log()))
-  const errors = screens.flatMap(screen => screen.errors.map(text => `${screen.name}: ${text}`))
+  const errors = screens.flatMap(screen => screen.errors.map(text => `${screen.name}: ${text.split('\n')[0]}`))
   check('no page had an error', errors.length === 0, [...new Set(errors)].slice(0, 5).join('; '))
   const trouble500 = server.reports.filter(report => /Problem|Oversized|Rejected|Failed/.test(report))
   check('the server had no trouble', trouble500.length === 0, trouble500.join(', '))
@@ -523,7 +529,7 @@ async function main() {
         slow: Number(values.slow), drops: Number(values.drops), tv: values.tv.split('x').map(Number), everyStage: values['every-stage'],
         types: values.types.split(',').filter(Boolean), set: Object.fromEntries(values.set.map(pair => pair.split('='))),
         browsers: { chromium, webkit },
-      }, closers, line => console.log(line))
+      }, closers, line => { if (!stopping) console.log(line) })
       await closeAll(closers)
       for (const { name, pass, detail } of numbers.checks) console.log(`${pass ? 'pass' : 'FAIL'}  ${name}${pass || !detail ? '' : `: ${detail}`}`)
       console.log(`${numbers.seconds} s, load ${numbers.load[0]}${folder ? `, everything is in ${folder}` : ''}`)
@@ -531,6 +537,7 @@ async function main() {
     }
     await stop(failed ? 1 : 0)
   } catch (error) {
+    if (stopping) return // Everything is being closed under the game's feet.
     console.error(error instanceof NoPlaywright || error instanceof BadSetting ? error.message : error)
     await stop(1)
   }
