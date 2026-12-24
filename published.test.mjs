@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { webcrypto } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +16,7 @@ import {
   normalizeMessageText, parseManifest, parseNowStatus,
   serializeManifest, serializeNowStatus, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from './published-manifest.mjs'
-import { createNowStatusWriter, createPublishedReader } from './published.mjs'
+import { createNowStatusWriter, createPhotoOrder, createPublishedReader, PHOTO_ORDER_FILENAME } from './published.mjs'
 import { createPublishedFixture, syntheticJpeg, syntheticPhotoId } from './published.fixture.mjs'
 import { gridHandler, PHOTO_GRACE } from './proof.mjs'
 
@@ -632,7 +632,7 @@ test('status writer keeps at most one write in progress and one pending and neve
 
 function hostHarness(t, {
   photos = [ID1, ID2], wrapReader, withStatus = true, customStatus,
-  onSubmit, manifestTimeoutMs, photoTimeoutMs, schedule, cancel
+  onSubmit, manifestTimeoutMs, photoTimeoutMs, schedule, cancel, order
 } = {}) {
   const fx = createPublishedFixture({ photos, withStatus })
   t.after(() => fx.cleanup())
@@ -650,7 +650,8 @@ function hostHarness(t, {
     comparison: () => 'abcdabcdabcd'
   }
   const baseReader = createPublishedReader({ dir: fx.dir, ownerUid: fx.ownerUid, groupGid: fx.groupGid })
-  const published = wrapReader ? wrapReader(baseReader, fx) : baseReader
+  const reader = wrapReader ? wrapReader(baseReader, fx) : baseReader
+  const published = order ? { ...reader, order } : reader
   const nowStatus = customStatus !== undefined
     ? customStatus
     : withStatus
@@ -1920,7 +1921,9 @@ test('unattended favorites-operator with publishedDir ignores legacy photosDir, 
   const img = await http('/photos/' + key1 + '/0', { method: 'GET' })
   assert.equal(img.code, 200)
   const nowPath = join(fx.statusDir, NOW_FILENAME)
-  await until(() => existsSync(nowPath) && parseNowStatus(readFileSync(nowPath))?.photos?.[0] === ID1)
+  const first = [ID1, ID2].find(id => img.data.equals(syntheticJpeg(id)))
+  assert.ok(first, 'one of the two photos was served')
+  await until(() => existsSync(nowPath) && parseNowStatus(readFileSync(nowPath))?.photos?.[0] === first)
 
   // Remove the photo live -> old key fails immediately, next heartbeat gets new key and count 1.
   fx.publish([ID2], { prune: true })
@@ -1958,6 +1961,12 @@ test('unattended favorites-operator with publishedDir ignores legacy photosDir, 
   assert.equal(exit, 0)
   await until(() => !existsSync(nowPath))
   assert.ok(tick === null || typeof tick === 'function')
+
+  // The round is kept for the next child, in the private state directory.
+  // It is on disk before the child reports its end, so nothing needs to wait for it here.
+  const orderPath = join(dir, PHOTO_ORDER_FILENAME)
+  assert.deepEqual(JSON.parse(readFileSync(orderPath)).shown, [...new Set([first, ID2])])
+  assert.equal(statSync(orderPath).mode & 0o7777, 0o600)
 })
 
 // --- 7. Speed and message (p4.08 part 1) host, page, clock-jump and mixed-version tests ---
@@ -2488,4 +2497,409 @@ test('page message lifecycle: expiry, host down, late reply, fade continuity, hi
   for (const [id, tm] of [...timers]) if (tm.at <= mono && timers.delete(id)) tm.fn()
   await waitOld(() => keyCalls.length === 1)
   assert.deepEqual(keyCalls[0], [K1, 2], 'pre-update page accepts active reply with home field and keeps showing photos')
+})
+
+// --- 8. Every photo before any repeats ---
+
+const idsOf = (count, from = 1) => Array.from({ length: count }, (_, i) => syntheticPhotoId(from + i))
+const sorted = ids => [...ids].sort()
+
+// One page load through the real page and host. Returns the photos that reached the screen, in
+// order. `loaded` also collects the ones the page only loaded ahead. Photos change about every 8
+// seconds, so visits end 4 seconds into one: a photo counts once it has finished fading in.
+async function visit(h, ms, { loaded = [], session = 'sess-' + Math.random(), during } = {}) {
+  h.session = session
+  const base = h.now
+  const b = browserHarness({
+    // Never in step with the two-second heartbeat, which the harness finds by its timer.
+    rotate: 8050,
+    random: Math.random,
+    onEvent: (name, key) => { h.now = base + b.time; return h.event(name, key) }
+  })
+  const screen = []
+  let done = 0
+  const settle = async () => {
+    for (; done < b.images.length; done++) {
+      const image = b.images[done]
+      const [, , key, index] = image.src.split('/')
+      const reply = await h.photo(key, index)
+      if (reply.status !== 200) { image.onerror(); continue }
+      image.id = h.fx.photos.find(id => reply.body.equals(syntheticJpeg(id)))
+      loaded.push(image.id)
+      image.onload()
+    }
+    const front = b.shown().at(-1)
+    if (front && front !== screen.last) { screen.last = front; screen.push(front.id) }
+  }
+  await b.activate()
+  await settle()
+  for (let at = 0; at < ms; at += 2000) {
+    await during?.(at, b)
+    await b.heartbeat()
+    await settle()
+  }
+  h.now = base + b.time + PHOTO_GRACE + 1000
+  return [...screen]
+}
+
+test('many short sessions show every photo once before any repeats', async t => {
+  const ids = idsOf(40)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  const screen = [], loaded = []
+  while (screen.length < ids.length) screen.push(...await visit(h, 4000 + 8000 * (screen.length % 4), { loaded }))
+  assert.deepEqual(sorted(screen.slice(0, 40)), sorted(ids))
+  // A photo that was only loaded ahead when the app opened is not lost. It shows later in the round.
+  assert.ok(loaded.length > screen.length)
+})
+
+test('a new round starts inside one session and the photos just shown wait their turn', async t => {
+  const ids = idsOf(12)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  const screen = await visit(h, 8000 * 26)
+  assert.ok(screen.length >= 24)
+  assert.deepEqual(sorted(screen.slice(0, 12)), sorted(ids))
+  assert.deepEqual(sorted(screen.slice(12, 24)), sorted(ids))
+  assert.notDeepEqual(screen.slice(0, 12), screen.slice(12, 24))
+  for (let i = 0; i < screen.length; i++) {
+    assert.equal(screen.slice(i + 1, i + 7).includes(screen[i]), false, 'at least six others come between repeats')
+  }
+})
+
+test('a lapsed photo lease continues the round, with or without a new key', async t => {
+  const ids = idsOf(30)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  const loaded = []
+  let lapsed
+  const screen = await visit(h, 8000 * 20, {
+    loaded,
+    during: (at, b) => {
+      // The page's lease runs out a little before the host's own ten seconds.
+      if (at === 30000) { b.jump(6500); lapsed = loaded.at(-1) }
+      // The page is frozen and drops its key.
+      if (at === 60000) { b.emit('freeze'); assert.equal(b.layers.length, 0) }
+      // The host lets the key go.
+      if (at === 90000) h.serve.close()
+    }
+  })
+  assert.ok(screen.length > 15)
+  assert.equal(new Set(screen).size, screen.length)
+  // The photo loaded ahead was dropped by the page, so it stays in the round.
+  while (screen.length < ids.length) screen.push(...await visit(h, 20000, { loaded }))
+  assert.deepEqual(sorted(screen.slice(0, ids.length)), sorted(ids))
+  assert.ok(loaded.filter(id => id === lapsed).length >= 2)
+})
+
+test('added photos join the round, removed ones are never picked, and shown ones stay shown', async t => {
+  const ids = idsOf(20), added = idsOf(5, 100)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  const before = await visit(h, 8000 * 8 + 4000)
+  const gone = [before[0], ids.find(id => !before.includes(id))]
+  const next = [...ids.filter(id => !gone.includes(id)), ...added]
+  h.fx.publish(next, { prune: true })
+  const after = []
+  const rest = next.filter(id => !before.includes(id))
+  while (after.length < rest.length) after.push(...await visit(h, 8000 * 3 + 4000))
+  assert.deepEqual(sorted(after.slice(0, rest.length)), sorted(rest))
+
+  // A removed photo that comes back mid-round was already shown.
+  const order = createPhotoOrder()
+  order.shown(ID1)
+  assert.equal(order.next([ID2]), ID2)
+  for (let i = 0; i < 20; i++) assert.equal(order.next([ID1, ID2]), ID2)
+})
+
+test('two overlapping sessions share one round', async t => {
+  const ids = idsOf(24)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  const served = []
+  const take = async (key, i) => {
+    const reply = await h.photo(key, i)
+    if (reply.status === 200) served.push(ids.find(id => reply.body.equals(syntheticJpeg(id))))
+    return reply.status
+  }
+  h.session = 'a'
+  const a = await h.event('pulse')
+  assert.equal(await take(a.key, 0), 200)
+  assert.equal(await take(a.key, 1), 200)
+  assert.equal(await take(a.key, 2), 200)
+  const ahead = served.pop()
+  h.session = 'b'
+  const b = await h.event('pulse')
+  for (let i = 0; i < 22; i++) {
+    assert.equal(await take(a.key, i), 404, 'the replaced page gets nothing')
+    assert.equal(await take(b.key, i), 200)
+  }
+  assert.deepEqual(sorted(served), sorted(ids))
+  assert.ok(served.includes(ahead), 'the photo the first page never showed is still in the round')
+})
+
+test('an unreadable photo gets one more try and never holds up the round', async t => {
+  const ids = idsOf(8)
+  const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+  const path = join(h.fx.photosDir, ids[3] + '.jpg')
+  writeFileSync(path, 'damaged')
+  const screen = []
+  while (screen.length < 7) screen.push(...await visit(h, 20000))
+  assert.deepEqual(sorted(screen.slice(0, 7)), sorted(ids.filter(id => id !== ids[3])))
+  h.fx.publish(ids)
+  while (screen.length < 15) screen.push(...await visit(h, 20000))
+  assert.ok(screen.includes(ids[3]), 'shown once it can be read')
+})
+
+test('the first photos of a new round are not the last ones of the old round', () => {
+  for (const [count, rest] of [[1000, 50], [60, 30], [5, 2], [2, 1], [1, 0]]) {
+    const ids = idsOf(count), order = createPhotoOrder()
+    const picks = []
+    for (let i = 0; i < 3 * count; i++) { picks.push(order.next(ids)); order.shown(picks.at(-1)) }
+    for (let round = 0; round < 3; round++) {
+      assert.equal(new Set(picks.slice(round * count, (round + 1) * count)).size, count)
+    }
+    const last = new Map()
+    picks.forEach((id, i) => {
+      if (last.has(id)) assert.ok(i - last.get(id) > rest, `${count} photos: ${i - last.get(id)} apart`)
+      last.set(id, i)
+    })
+  }
+})
+
+test('the round survives a restart in a private, bounded file of photo IDs', async t => {
+  const dir = tempDir(t), ids = idsOf(30), path = join(dir, PHOTO_ORDER_FILENAME)
+  const screen = []
+  for (let restart = 0; screen.length < 30; restart++) {
+    const order = createPhotoOrder({ dir })
+    await order.flush(30000)
+    for (let i = 0; i < 7; i++) { const id = order.next(ids); order.shown(id); screen.push(id); await order.flush(30000) }
+  }
+  assert.deepEqual(sorted(screen.slice(0, 30)), sorted(ids))
+  assert.equal(statSync(path).mode & 0o7777, 0o600)
+  const saved = JSON.parse(readFileSync(path))
+  assert.deepEqual(Object.keys(saved), ['v', 'shown', 'resting'])
+  assert.ok([...saved.shown, ...saved.resting].every(id => ids.includes(id)))
+
+  // The photos resting from the last round still rest after a restart.
+  assert.ok(saved.resting.length === 15 && saved.shown.length === 5)
+  const order = createPhotoOrder({ dir })
+  await order.flush(30000)
+  const held = saved.resting.slice(5)
+  for (let i = 0; i < 200; i++) assert.equal(held.includes(order.next(ids)), false)
+})
+
+test('a missing, damaged, unsafe, stalled or unwritable order file never stops photos', async t => {
+  const ids = idsOf(6)
+  const plays = async order => {
+    const picks = []
+    for (let i = 0; i < 6; i++) { picks.push(order.next(ids)); order.shown(picks.at(-1)) }
+    assert.deepEqual(sorted(picks), sorted(ids))
+  }
+  const good = JSON.stringify({ v: 1, shown: ids.slice(0, 5), resting: [] })
+  const cases = {
+    damaged: path => writeFileSync(path, '{"v":1,"shown":[', { mode: 0o600 }),
+    wrongIds: path => writeFileSync(path, JSON.stringify({ v: 1, shown: ['../x'], resting: [] }), { mode: 0o600 }),
+    huge: path => writeFileSync(path, ' '.repeat(300 * 1024) + good, { mode: 0o600 }),
+    readable: path => { writeFileSync(path, good); chmodSync(path, 0o644) },
+    symlink: path => { writeFileSync(path + '.real', good, { mode: 0o600 }); symlinkSync(path + '.real', path) },
+    hardLink: path => { writeFileSync(path + '.real', good, { mode: 0o600 }); linkSync(path + '.real', path) },
+    otherVersion: path => writeFileSync(path, good.replace('"v":1', '"v":2'), { mode: 0o600 })
+  }
+  for (const [name, prepare] of Object.entries(cases)) {
+    const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+    prepare(path)
+    const order = createPhotoOrder({ dir })
+    await order.flush(30000)
+    await plays(order)
+    await order.flush(30000)
+    assert.deepEqual(sorted(JSON.parse(readFileSync(path)).shown), sorted(ids), name + ' is replaced')
+    assert.equal(statSync(path).mode & 0o7777, 0o600, name)
+  }
+
+  // Directories it must not or cannot use. Photos play and nothing is written.
+  const open = tempDir(t)
+  chmodSync(open, 0o755)
+  const taken = tempDir(t)
+  mkdirSync(join(taken, PHOTO_ORDER_FILENAME))
+  for (const dir of [open, taken, join(open, 'missing'), 'relative', undefined]) {
+    const order = createPhotoOrder({ dir })
+    await plays(order)
+    await order.flush(30000)
+  }
+  assert.equal(existsSync(join(open, PHOTO_ORDER_FILENAME)), false)
+
+  // A disk that never answers.
+  await plays(createPhotoOrder({ dir: tempDir(t), fs: { ...fsPromises, realpath: () => new Promise(() => {}) } }))
+
+  // Marks reach the disk in batches, not once per photo.
+  const timers = []
+  let writes = 0
+  const batched = createPhotoOrder({
+    dir: tempDir(t), schedule: fn => { timers.push(fn); return timers.length }, cancel() {},
+    fs: { ...fsPromises, rename: (...args) => { writes++; return fsPromises.rename(...args) } }
+  })
+  await plays(batched)
+  assert.equal(timers.length, 1)
+  await timers[0]()
+  assert.equal(writes, 1)
+})
+
+test('what is remembered stays bounded and keeps the current photos', async t => {
+  const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+  const current = idsOf(MAX_PHOTOS), removed = idsOf(MAX_PHOTOS, 100000)
+  // The largest file it accepts, mostly photos since removed.
+  writeFileSync(path, JSON.stringify({ v: 1, shown: [...idsOf(2000, 200000), ...current.slice(0, 10), ...removed.slice(10)], resting: idsOf(400, 300000) }), { mode: 0o600 })
+  const order = createPhotoOrder({ dir })
+  await order.flush(30000)
+  order.shown(current[10])
+  await order.flush(30000)
+  let saved = JSON.parse(readFileSync(path))
+  assert.equal(saved.shown.length, MAX_PHOTOS)
+  assert.equal(saved.resting.length, 50)
+
+  // Choosing forgets the removed ones, never the current ones shown this round.
+  const picked = order.next(current)
+  assert.equal(current.indexOf(picked) > 10, true)
+  order.shown(picked)
+  await order.flush(30000)
+  saved = JSON.parse(readFileSync(path))
+  assert.deepEqual(saved.shown, [...current.slice(1, 11), picked])
+  assert.ok(statSync(path).size <= 256 * 1024)
+})
+
+test('an empty set leaves the round alone', () => {
+  const order = createPhotoOrder()
+  order.shown(ID1)
+  assert.equal(order.next([]), undefined)
+  for (let i = 0; i < 20; i++) assert.equal(order.next([ID1, ID2]), ID2)
+})
+
+test('the same address asked again gives the same photo, and two at once never share one', async t => {
+  const h = hostHarness(t, { photos: [ID1, ID2, ID3], order: createPhotoOrder() })
+  const idOf = reply => h.fx.photos.find(id => reply.body?.equals(syntheticJpeg(id)))
+  const { key } = await h.event('pulse')
+  const first = idOf(await h.photo(key, 0))
+  const second = idOf(await h.photo(key, 1))
+  assert.notEqual(second, first)
+  assert.equal(idOf(await h.photo(key, 1)), second)
+  assert.deepEqual((await h.readNow()).photos, [first, second], 'the photo on screen is still listed')
+  const third = idOf(await h.photo(key, 2))
+  assert.deepEqual(sorted([first, second, third]), sorted([ID1, ID2, ID3]))
+
+  // An address whose photo could not be read gets another one.
+  const bad = hostHarness(t, { photos: [ID1, ID2], order: createPhotoOrder({ random: () => 0 }) })
+  writeFileSync(join(bad.fx.photosDir, ID1 + '.jpg'), 'damaged')
+  const retry = await bad.event('pulse')
+  assert.equal((await bad.photo(retry.key, 0)).status, 404)
+  assert.equal(idOf(await bad.photo(retry.key, 0)), ID2)
+
+  for (let i = 0; i < 30; i++) {
+    const two = hostHarness(t, { photos: [ID1, ID2], order: createPhotoOrder() })
+    const grant = await two.event('pulse')
+    const both = await Promise.all([two.photo(grant.key, 0), two.photo(grant.key, 1)])
+    assert.deepEqual(both.map(reply => reply.status), [200, 200])
+    assert.equal(both[0].body.equals(both[1].body), false)
+  }
+})
+
+test('overlapping, failed and stuck saves never damage the order file or hold up a stop', async t => {
+  const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+  const read = () => JSON.parse(readFileSync(path)).shown
+
+  // One writer pauses just before its rename while another saves.
+  let resume, paused
+  const reached = new Promise(resolve => { paused = resolve })
+  const slow = createPhotoOrder({ dir, fs: { ...fsPromises, async rename(...args) {
+    paused()
+    await new Promise(resolve => { resume = resolve })
+    return fsPromises.rename(...args)
+  } } })
+  slow.shown(ID1)
+  const saving = slow.flush(30000)
+  await reached
+  const other = createPhotoOrder({ dir })
+  other.shown(ID2)
+  await other.flush(30000)
+  assert.deepEqual(read(), [ID2])
+  resume()
+  await saving
+  assert.deepEqual(read(), [ID1])
+  assert.deepEqual(readdirSync(dir), [PHOTO_ORDER_FILENAME])
+
+  // A full disk leaves nothing behind, keeps the old file and is tried again later.
+  const timers = []
+  let full = true
+  const order = createPhotoOrder({
+    dir, schedule: fn => { timers.push(fn); return timers.length }, cancel() {},
+    fs: { ...fsPromises, async rename(...args) {
+      if (full) throw Object.assign(Error(), { code: 'ENOSPC' })
+      return fsPromises.rename(...args)
+    } }
+  })
+  await order.flush(30000)
+  order.shown(ID3)
+  await timers[0]()
+  assert.deepEqual(read(), [ID1])
+  assert.deepEqual(readdirSync(dir), [PHOTO_ORDER_FILENAME])
+  assert.equal(timers.length, 2, 'one later try')
+  full = false
+  await timers[1]()
+  assert.deepEqual(read(), [ID1, ID3])
+
+  // Two stops at once write once and leave no timer.
+  order.shown(ID2)
+  const before = timers.length
+  await Promise.all([order.flush(30000), order.flush(30000)])
+  assert.deepEqual(read(), [ID1, ID3, ID2])
+  assert.equal(timers.length, before)
+
+  // A disk that never answers.
+  const stuck = createPhotoOrder({ dir, fs: { ...fsPromises, rename: () => new Promise(() => {}) } })
+  stuck.shown(ID1)
+  const began = performance.now()
+  await stuck.flush()
+  assert.ok(performance.now() - began >= 990)
+})
+
+test('the order file is used only when the account owns it and its real directory', async t => {
+  const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+  writeFileSync(path, JSON.stringify({ v: 1, shown: [ID1, ID2], resting: [] }), { mode: 0o600 })
+  // With the saved round only ID3 is left. Without it any of the three can come first.
+  const firsts = async options => {
+    const order = createPhotoOrder({ dir, random: () => 0, ...options })
+    await order.flush(30000)
+    return order.next([ID1, ID2, ID3])
+  }
+  assert.equal(await firsts(), ID3)
+
+  const foreign = kind => ({ ...fsPromises, async open(...args) {
+    const handle = await fsPromises.open(...args)
+    const stat = await handle.stat()
+    if (kind === (stat.isDirectory() ? 'directory' : 'file')) {
+      stat.uid++
+      handle.stat = async () => stat
+    }
+    return handle
+  } })
+  assert.equal(await firsts({ fs: foreign('directory') }), ID1)
+  assert.equal(await firsts({ fs: foreign('file') }), ID1)
+
+  const link = join(tempDir(t), 'state')
+  symlinkSync(dir, link)
+  assert.equal(await firsts({ dir: link }), ID1)
+})
+
+test('photos shown before a slow read of the order file count, as the most recent', async t => {
+  const dir = tempDir(t), path = join(dir, PHOTO_ORDER_FILENAME)
+  const ids = idsOf(4)
+  writeFileSync(path, JSON.stringify({ v: 1, shown: ids.slice(0, 3), resting: [] }), { mode: 0o600 })
+  let answer
+  const order = createPhotoOrder({ dir, random: () => 0, fs: { ...fsPromises, async realpath(value) {
+    if (!answer) await new Promise(resolve => { answer = resolve })
+    return fsPromises.realpath(value)
+  } } })
+  assert.equal(order.next(ids), ids[0], 'photos do not wait')
+  order.shown(ids[0])
+  order.shown(ids[3])
+  answer()
+  await order.flush(30000)
+  assert.deepEqual(JSON.parse(readFileSync(path)).shown, [ids[1], ids[2], ids[0], ids[3]])
+  // The two shown last rest at the start of the next round.
+  assert.equal(order.next(ids), ids[1])
 })
