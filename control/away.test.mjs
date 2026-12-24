@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { followAddress, inTailscaleRange, tailscaleAddress } from './away.mjs'
+import { switches } from './public/rights.js'
 import { startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
 
@@ -119,8 +120,8 @@ async function fixture(t, { config, address = () => '127.0.0.1', beforeReply } =
     phone.id = (await adminCommand(control.socket, ['confirm', joined.data.code])).data.id
     return phone
   }
-  async function invited(host, place, role = 'member') {
-    const invite = (await host.ask(place, '/api/invites', { role })).data
+  async function invited(host, place, role = 'member', rights) {
+    const invite = (await host.ask(place, '/api/invites', { role, rights })).data
     const phone = browser()
     await phone.ask(place, '/api/join-cookie', {})
     const { data } = await phone.ask(place, '/api/join', { secret: invite.secret, name: 'Test tablet' })
@@ -219,7 +220,7 @@ test('an invite works only at the address it was made for, and says which that i
 test('the link signs in the same device, once, at the other address only, for two minutes', async t => {
   const f = await fixture(t)
   const phone = await f.owner()
-  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', state: 'active', place: 'home' })
+  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active', place: 'home' })
   assert.deepEqual(await phone.session('away'), { state: 'signed-out', place: 'away' })
   assert.deepEqual(await f.browser().session('home'), { state: 'signed-out' }, 'a stranger at home hears nothing about it')
 
@@ -278,6 +279,45 @@ test('removing a device ends it at both addresses, and ends its link', async t =
     assert.equal((await tablet.ask(place, '/api/photos')).status, 403)
   }
   assert.equal((await f.browser().cross(link)).data.error, 'link-finished')
+})
+
+test('what a device may do is the same at both addresses, and a change counts at both at once', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  // An invite made away from home brings its switches along, and so does the link home.
+  const tablet = await f.invited(phone, 'away', 'member', ['uploads'])
+  assert.equal((await tablet.cross((await tablet.ask('away', '/api/crossing', {})).data.link)).status, 200)
+  const check = async (role, rights) => {
+    const may = right => role === 'owner' || rights.includes(right)
+    for (const place of ['home', 'away']) {
+      const now = await tablet.session(place)
+      assert.deepEqual([now.id, now.role, role === 'owner' || now.rights], [tablet.id, role, role === 'owner' || rights], place)
+      for (const [path, body, allowed] of [
+        ['/api/photos', undefined, true],
+        ['/api/albums', undefined, may('photos')],
+        ['/api/settings', undefined, may('tv')],
+        ['/api/devices', undefined, role === 'owner'],
+        ['/api/invites', { role: 'owner' }, role === 'owner'],
+        ['/api/devices/right', { id: tablet.id, right: 'photos', on: true }, role === 'owner']
+      ]) {
+        const { status, data } = await tablet.ask(place, path, body)
+        assert.equal(status === 403 && data.error === 'access-denied', !allowed, `${place}${path} as ${role} with ${rights}`)
+      }
+    }
+  }
+  const change = async (place, path, body) => assert.equal((await phone.ask(place, path, { id: tablet.id, ...body })).status, 200)
+  await check('member', ['uploads'])
+  await change('home', '/api/devices/right', { right: 'photos', on: true })
+  await check('member', ['photos', 'uploads'])
+  await change('away', '/api/devices/right', { right: 'photos', on: false })
+  await check('member', ['uploads'])
+  await change('away', '/api/devices/role', { role: 'owner' })
+  await check('owner')
+  await change('home', '/api/devices/role', { role: 'member' })
+  await change('home', '/api/devices/right', { right: 'tv', on: false })
+  assert.equal((await tablet.ask('away', '/api/settings')).status, 403)
+  assert.equal((await tablet.ask('home', '/api/settings')).status, 403)
 })
 
 test('crossing again moves the sign-in to the newest browser and leaves nobody waiting', async t => {
@@ -490,7 +530,7 @@ test('no second address while the home interface is itself a Tailscale one', asy
 test('without a second name nothing about it shows', async t => {
   const f = await fixture(t, { config: { awayName: undefined } })
   const phone = await f.owner()
-  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', state: 'active' })
+  assert.deepEqual(await phone.session('home'), { id: phone.id, name: 'Test owner', role: 'owner', rights: [...switches], state: 'active' })
   assert.equal((await phone.ask('home', '/api/crossing', {})).status, 404)
   assert.equal(f.control.awayOrigin(), null)
   assert.deepEqual(f.reports, [])

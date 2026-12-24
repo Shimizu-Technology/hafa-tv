@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { can, earlierTv, rightNames, switches, withRight } from './public/rights.js'
 
 const day = 86_400_000
 export const token = () => randomBytes(32).toString('base64url')
@@ -39,6 +40,19 @@ function optionalName(value) {
   return requireName(trimmed)
 }
 
+const parseRights = text => rightNames.filter(name => text.split(' ').includes(name))
+const formatRights = rights => rights.join(' ')
+const everySwitch = formatRights(switches)
+
+// What an invite turns on. New members start with every switch on.
+function invitedRights(value) {
+  if (value === undefined) return everySwitch
+  if (!Array.isArray(value) || value.some((right, index) => !switches.includes(right) || value.indexOf(right) !== index)) {
+    throw new ControlError(400, 'invalid-right')
+  }
+  return formatRights(switches.filter(right => value.includes(right)))
+}
+
 export function deviceStore(db, now, nextCode = randomInt) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS devices (
@@ -46,7 +60,8 @@ export function deviceStore(db, now, nextCode = randomInt) {
       role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
       token_hash TEXT UNIQUE NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('active', 'removed')),
-      created INTEGER NOT NULL, last_seen INTEGER NOT NULL
+      created INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+      rights TEXT NOT NULL DEFAULT '${earlierTv}'
     ) STRICT;
     CREATE TABLE IF NOT EXISTS invites (
       id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL,
@@ -55,7 +70,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
       target_device TEXT REFERENCES devices(id), inviter TEXT REFERENCES devices(id),
       created INTEGER NOT NULL, expires INTEGER NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('open', 'used', 'cancelled')),
-      name TEXT
+      name TEXT, rights TEXT NOT NULL DEFAULT '${earlierTv}'
     ) STRICT;
     CREATE TABLE IF NOT EXISTS joins (
       id TEXT PRIMARY KEY, invite TEXT NOT NULL REFERENCES invites(id),
@@ -80,9 +95,22 @@ export function deviceStore(db, now, nextCode = randomInt) {
     db.exec('ALTER TABLE invites ADD COLUMN name TEXT')
   }
 
-  const byToken = db.prepare('SELECT id, name, role, state, last_seen FROM devices WHERE token_hash = ?1 ' +
+  // The default gives members from before the switches, and anyone an older version adds after
+  // a rollback, exactly what they could do then. An owner's rights only count once they become
+  // a member, who starts with every switch on.
+  for (const table of ['devices', 'invites']) {
+    if (db.prepare(`PRAGMA table_info(${table})`).all().some(col => col.name === 'rights')) continue
+    db.exec(`
+      ALTER TABLE ${table} ADD COLUMN rights TEXT NOT NULL DEFAULT '${earlierTv}';
+      UPDATE ${table} SET rights = '${everySwitch}' WHERE role = 'owner';
+    `)
+  }
+
+  const withRights = row => row && { ...row, rights: parseRights(row.rights) }
+  const byToken = db.prepare('SELECT id, name, role, state, last_seen, rights FROM devices WHERE token_hash = ?1 ' +
     'OR id = (SELECT device FROM other_sign_ins WHERE token_hash = ?1)')
-  const activeById = db.prepare("SELECT id, role FROM devices WHERE id = ? AND state = 'active'")
+  const selectActive = db.prepare("SELECT id, role, rights FROM devices WHERE id = ? AND state = 'active'")
+  const activeById = id => withRights(selectActive.get(id))
   const bySecret = db.prepare('SELECT * FROM invites WHERE secret_hash = ?')
   const lookupInvite = (secret, place) => isToken(secret) ? bySecret.get(hashFor(place, secret)) : null
   const byInviteId = db.prepare('SELECT * FROM invites WHERE id = ?')
@@ -106,7 +134,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
   function identity(tokenHash) {
     if (!tokenHash) return { state: 'signed-out' }
     const device = byToken.get(tokenHash)
-    if (device) return device.state === 'active' ? device : { state: 'removed' }
+    if (device) return device.state === 'active' ? withRights(device) : { state: 'removed' }
     const join = latestJoin.get(tokenHash)
     // A device's sign-in moved to another browser: this one isn't declined, it's just not signed in.
     if (!join || join.state === 'approved') return { state: 'signed-out' }
@@ -121,7 +149,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
     if (!invite) return 'invalid-invite'
     if (invite.state !== 'open') return invite.state
     if (invite.expires <= now()) return 'expired'
-    if (invite.purpose === 'normal' && activeById.get(invite.inviter)?.role !== 'owner') return 'cancelled'
+    if (invite.purpose === 'normal' && activeById(invite.inviter)?.role !== 'owner') return 'cancelled'
     return 'open'
   }
 
@@ -146,30 +174,45 @@ export function deviceStore(db, now, nextCode = randomInt) {
     }
   }
 
-  function createInvite(role, purpose, inviter = null, target = null, name = null, place = 'home') {
+  function createInvite(role, purpose, { inviter = null, target = null, name = null, rights = everySwitch, place = 'home' } = {}) {
     if (!isRole(role)) throw new ControlError(400, 'invalid-role')
     const secret = token()
     const id = randomUUID()
     const created = now()
     db.prepare(`
-      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state, name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
-    `).run(id, hashFor(place, secret), role, purpose, target, inviter, created, created + day, name)
+      INSERT INTO invites (id, secret_hash, role, purpose, target_device, inviter, created, expires, state, name, rights)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+    `).run(id, hashFor(place, secret), role, purpose, target, inviter, created, created + day, name, rights)
     return { id, secret, expires: created + day, name }
   }
 
-  function remove(id, actor) {
-    const device = activeById.get(id)
+  function requireActive(id) {
+    const device = activeById(id)
     if (!device) throw new ControlError(404, 'device-unavailable')
-    if (device.role === 'owner' && activeOwners.all().length <= 1) {
-      throw new ControlError(409, 'last-owner')
-    }
-    db.prepare("UPDATE devices SET state = 'removed' WHERE id = ?").run(id)
+    return device
+  }
+
+  function requireAnotherOwner(device) {
+    if (device.role === 'owner' && activeOwners.all().length <= 1) throw new ControlError(409, 'last-owner')
+  }
+
+  function cancelInvitesFrom(id) {
     for (const invite of db.prepare("SELECT id FROM invites WHERE inviter = ? AND state = 'open'").all(id)) {
       cancel(invite.id)
     }
+  }
+
+  function remove(id, actor) {
+    requireAnotherOwner(requireActive(id))
+    db.prepare("UPDATE devices SET state = 'removed' WHERE id = ?").run(id)
+    cancelInvitesFrom(id)
     cancelInvalidHostInvites()
     event(actor, 'device-removed', id)
+  }
+
+  function accessOf(id) {
+    const { role, rights } = activeById(id)
+    return { id, role, rights }
   }
 
   function approve(join, invite, name, actor) {
@@ -179,9 +222,9 @@ export function deviceStore(db, now, nextCode = randomInt) {
     db.prepare("UPDATE joins SET state = 'approved' WHERE id = ?").run(join.id)
     decline.run(invite.id)
     db.prepare(`
-      INSERT INTO devices (id, name, role, token_hash, state, created, last_seen)
-      VALUES (?, ?, ?, ?, 'active', ?, ?)
-    `).run(id, name, invite.role, join.token_hash, time, time)
+      INSERT INTO devices (id, name, role, token_hash, state, created, last_seen, rights)
+      VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+    `).run(id, name, invite.role, join.token_hash, time, time, invite.rights)
     if (invite.role === 'owner') cancelInvalidHostInvites()
     event(actor, 'device-approved', id)
     return { id }
@@ -189,9 +232,9 @@ export function deviceStore(db, now, nextCode = randomInt) {
 
   function devices() {
     return db.prepare(`
-      SELECT id, name, role, created, last_seen AS lastSeen FROM devices
+      SELECT id, name, role, rights, created, last_seen AS lastSeen FROM devices
       WHERE state = 'active' ORDER BY created, id
-    `).all()
+    `).all().map(withRights)
   }
 
   // For the operator, before the second address is taken out: who could still get in at home?
@@ -209,7 +252,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
   function crossing(secret, place) {
     if (!isToken(secret)) return null
     const found = crossings.get(hashFor(place, secret))
-    return found && found.expires > now() && activeById.get(found.device) ? found.device : null
+    return found && found.expires > now() && activeById(found.device) ? found.device : null
   }
 
   // One address only. The device stays, and can come back with a link from where it's still signed in.
@@ -287,19 +330,19 @@ export function deviceStore(db, now, nextCode = randomInt) {
     overview() {
       const time = now()
       const invites = db.prepare(`
-        SELECT invites.id, invites.role, invites.expires, invites.name, invites.secret_hash FROM invites
+        SELECT invites.id, invites.role, invites.rights, invites.expires, invites.name, invites.secret_hash FROM invites
         JOIN devices ON devices.id = invites.inviter
         WHERE invites.purpose = 'normal' AND invites.state = 'open'
           AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
         ORDER BY invites.created DESC, invites.id
-      `).all(time).map(({ secret_hash, ...invite }) => ({ ...invite, place: placeOf(secret_hash) }))
+      `).all(time).map(({ secret_hash, ...invite }) => ({ ...withRights(invite), place: placeOf(secret_hash) }))
       const waiting = db.prepare(`
-        SELECT joins.id, joins.name, joins.code, invites.role FROM joins
+        SELECT joins.id, joins.name, joins.code, invites.role, invites.rights FROM joins
         JOIN invites ON invites.id = joins.invite JOIN devices ON devices.id = invites.inviter
         WHERE joins.state = 'waiting' AND invites.purpose = 'normal' AND invites.state = 'open'
           AND invites.expires > ? AND devices.state = 'active' AND devices.role = 'owner'
         ORDER BY joins.created, joins.id
-      `).all(time)
+      `).all(time).map(withRights)
       return { devices: devices(), invites, waiting }
     },
     join(secret, rawName, tokenHash) {
@@ -336,8 +379,8 @@ export function deviceStore(db, now, nextCode = randomInt) {
         .run(randomUUID(), invite.id, tokenHash, name, code, now())
       return { state: 'waiting', code }
     },
-    createInvite(role, actor, rawName, place) {
-      return createInvite(role, 'normal', actor, null, optionalName(rawName), place)
+    createInvite(role, actor, rawName, rights, place) {
+      return createInvite(role, 'normal', { inviter: actor, name: optionalName(rawName), rights: invitedRights(rights), place })
     },
     cancelInvite(id) {
       const invite = byInviteId.get(id)
@@ -358,7 +401,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
       return approve(join, invite, requireName(name), actor)
     },
     rename(id, rawName, actor) {
-      if (!activeById.get(id)) throw new ControlError(404, 'device-unavailable')
+      requireActive(id)
       db.prepare('UPDATE devices SET name = ? WHERE id = ?').run(requireName(rawName), id)
       event(actor, 'device-renamed', id)
       return {}
@@ -366,6 +409,31 @@ export function deviceStore(db, now, nextCode = randomInt) {
     remove(id, actor) {
       remove(id, actor)
       return {}
+    },
+    // Asked again for work that takes a while, such as an approved photo that is still being fetched.
+    mayNow: (id, need) => can(activeById(id), need),
+    setRole(id, role, actor) {
+      if (!isRole(role)) throw new ControlError(400, 'invalid-role')
+      const device = requireActive(id)
+      if (device.role !== role) {
+        requireAnotherOwner(device)
+        db.prepare('UPDATE devices SET role = ? WHERE id = ?').run(role, id)
+        if (role === 'member') cancelInvitesFrom(id)
+        cancelInvalidHostInvites()
+        event(actor, 'device-made-' + role, id)
+      }
+      return accessOf(id)
+    },
+    setRight(id, right, on, actor) {
+      if (!rightNames.includes(right) || typeof on !== 'boolean') throw new ControlError(400, 'invalid-right')
+      const device = requireActive(id)
+      if (device.role === 'owner') throw new ControlError(409, 'already-owner')
+      const rights = formatRights(withRight(device.rights, right, on))
+      if (rights !== formatRights(device.rights)) {
+        db.prepare('UPDATE devices SET rights = ? WHERE id = ?').run(rights, id)
+        event(actor, `device-${right}-${on ? 'on' : 'off'}`, id)
+      }
+      return accessOf(id)
     },
     hostInvite(purpose, target = null) {
       const owners = activeOwners.all()
@@ -375,7 +443,7 @@ export function deviceStore(db, now, nextCode = randomInt) {
       }
       const earlier = db.prepare("SELECT id FROM invites WHERE purpose <> 'normal' AND state = 'open'").all()
       for (const { id } of earlier) cancel(id)
-      return createInvite('owner', purpose, null, target)
+      return createInvite('owner', purpose, { target })
     },
     hostConfirm(code) {
       const join = db.prepare("SELECT * FROM joins WHERE code = ? AND state = 'waiting'").get(code)
