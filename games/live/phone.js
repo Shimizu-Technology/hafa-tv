@@ -1,7 +1,7 @@
 /* A thumb on a phone, on its way to the TV. The shell gives a live game's panel this as `ctx.input`:
  *
  *   pad(surface, { slide?, button?, look? })   steer anywhere on `surface`. The centre is where the thumb lands
- *   steer(x, y), lift(), press(down)           the same from anything else, such as tilt. -1 to 1, y down
+ *   steer(x, y), lift(), press(down)           the same from anything else. -1 to 1, y down
  *   reply()                                    how long the server took to answer lately, in ms, or null
  *
  * One request at a time, the newest thumb only, at most 20 a second, again every 200 ms while held, and at
@@ -32,13 +32,15 @@
     let timer = null
     let reply = null
 
+    const held = () => x !== null || button % 2 === 1
+
     // A new tab and a new round both start the server's count of presses again, so start here too.
     function look() {
       const next = aim()
       if (next && (!target || next.connection !== target.connection || next.round !== target.round)) {
         target = next
         button = 0
-        changed = true
+        if (x !== null) changed = true
       }
       return next
     }
@@ -47,8 +49,7 @@
       if (sending) return
       clearTimer(timer)
       timer = null
-      const held = x !== null || button % 2 === 1
-      if (!changed && !held) return
+      if (!changed && !held()) return
       const gap = urgent ? 0 : changed && !failed ? SEND_GAP_MS : REPEAT_MS
       const wait = lastSentAt + gap - now()
       if (wait > 0) timer = setTimer(send, wait)
@@ -58,7 +59,10 @@
     function send() {
       timer = null
       if (!look()) {
-        failed = true // Not connected: look again soon.
+        // Not connected, or the round is over. A thumb still down looks again soon; letting go needs no telling,
+        // because the server lets go by itself.
+        changed = held()
+        failed = true
         urgent = false
         lastSentAt = now()
         plan()
@@ -149,6 +153,7 @@
       const finger = fingers.get(id)
       if (!finger || id !== [...fingers.keys()].pop()) return
       if (slide) {
+        if (box.width <= 0) return
         const across = ((x - box.left) / box.width * 2 - 1) * 1.15 // Both ends are easy to reach.
         draw({ x, y }, 0, 0)
         thumb.steer(across, 0)
@@ -200,6 +205,7 @@
     // No scroll, zoom, magnifier or selection while steering.
     on(surface, 'touchstart gesturestart', ev => { if (ev.cancelable) ev.preventDefault() }, { passive: false })
 
+    let releaseButton = () => {}
     if (button) {
       let holder = null
       const press = (id, down) => {
@@ -221,11 +227,13 @@
         press(null, true)
         press(null, false)
       })
-      stops.push(() => press(null, false))
-      on(window, 'blur pagehide', () => press(null, false))
+      releaseButton = () => press(null, false)
     }
 
-    const everything = () => letGo(() => true)
+    const everything = () => {
+      letGo(() => true)
+      releaseButton()
+    }
     on(window, 'blur pagehide', everything)
     on(document, 'visibilitychange', () => { if (document.hidden) everything() })
     on(window, 'resize orientationchange', () => {
@@ -269,53 +277,6 @@
     }
   }
 
-  // The phone as a steering wheel, held flat, upright or sideways. Only ever an extra: the pad works without it.
-  function createTilt({ steer, lift }) {
-    const FULL_TURN = Math.sin(25 * Math.PI / 180)
-    let stop = () => {}
-
-    function read({ beta, gamma }) {
-      if (beta === null || gamma === null) return null
-      const turn = Math.PI / 180
-      const right = Math.cos(beta * turn) * Math.sin(gamma * turn) // How far the right edge is down,
-      const top = Math.sin(beta * turn) // and how far the top edge is up.
-      const angle = (screen.orientation ? screen.orientation.angle : window.orientation || 0) % 360
-      return { 0: right, 90: top, 180: -right, 270: -top, '-90': -top }[angle]
-    }
-
-    return {
-      possible: typeof DeviceOrientationEvent !== 'undefined',
-      // Call it from a tap: an iPhone asks for permission. True once the phone really answers.
-      async start() {
-        stop()
-        try {
-          const ask = DeviceOrientationEvent.requestPermission
-          if (ask && await ask.call(DeviceOrientationEvent) !== 'granted') return false
-        } catch { return false }
-        return new Promise(done => {
-          let answered = false
-          const onTilt = ev => {
-            const side = read(ev)
-            if (side === null || side === undefined) return
-            answered = true
-            done(true)
-            steer(side / FULL_TURN, 0)
-          }
-          window.addEventListener('deviceorientation', onTilt)
-          const timer = setTimeout(() => { if (!answered) stop() }, 1000)
-          stop = () => {
-            stop = () => {}
-            clearTimeout(timer)
-            window.removeEventListener('deviceorientation', onTilt)
-            lift()
-            done(false)
-          }
-        })
-      },
-      stop: () => stop(),
-    }
-  }
-
-  root.HafaInput = { GIVE_UP_MS, createThumb, createInput, createTilt }
+  root.HafaInput = { GIVE_UP_MS, createThumb, createInput }
   if (typeof module === 'object' && module.exports) module.exports = root.HafaInput
 }(typeof window !== 'undefined' ? window : globalThis))

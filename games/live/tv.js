@@ -1,8 +1,9 @@
 /* Draws a live round on the TV (old-browser-safe style). It gets `scene` and `frame` from the server and calls
  * the game's panel, which has three functions besides mount, update and unmount:
  *
- *   scene(everything)      a new round, or the TV's connection came back: start the picture again from this
- *   frame(numbers)         once for every frame, in order, when its moment comes: put its changes in
+ *   scene(everything)      a new round, the connection came back, or a crowded moment: start the picture from this
+ *   frame(numbers)         once for every frame, in order, when its moment comes: put its changes in. After a
+ *                          scene too, with the changes since the last frame, which that scene already has
  *   draw(from, to, mix)    every time the TV paints. The picture is between two frames, `mix` from 0 to 1
  *
  * It paints a little behind the newest frame, just enough that the next one is there in time. The signed
@@ -15,7 +16,6 @@
   var LEAST_DELAY_MS = 70 // Frames are one or two steps apart, so this is one frame and a little.
   var MOST_DELAY_MS = 150
   var LOST_MS = 250 // Further off than this isn't jitter: the server or the network stopped for a while.
-  var MAX_WAITING = 600
 
   function createPlayer(options) {
     var raf = options.raf
@@ -23,9 +23,8 @@
     var now = options.now
     var panel = null
     var stage = null // The round on the screen, from the view. null when nothing is being played.
-    var whole = null // The scene this round started from, until it's shown.
-    var from = null
-    var waiting = []
+    var from = null // The last frame shown.
+    var waiting = [] // Frames, and scenes: those have `s`. The first of a round is always a scene.
     var newest = 0
     var base = 0 // When step 0 would have arrived, by the way frames have been arriving.
     var first = 0 // The same, for the frame that arrived soonest.
@@ -36,7 +35,6 @@
     var paints = []
 
     function reset() {
-      whole = null
       from = null
       waiting = []
       if (loop !== null) cancel(loop)
@@ -57,17 +55,20 @@
       newest = step
     }
 
+    function show(next) {
+      if (next.s !== undefined) panel.scene(next.s)
+      if (panel.frame) panel.frame(next.f)
+      from = next
+    }
+
     function paint() {
       loop = null
       if (!panel || stage === null) return
       var at = now()
-      if (whole) {
-        panel.scene(whole.s)
-        from = { t: whole.t, f: whole.f }
-        head = whole.t
-        whole = null
+      if (!from) {
+        show(waiting.shift())
+        head = from.t
       }
-      if (!from) return
       var passed = paintedAt ? Math.min(at - paintedAt, 1000) : 0
       paintedAt = at
       paints.push(passed)
@@ -82,10 +83,7 @@
       else delay = Math.max(LEAST_DELAY_MS, delay - passed / 500)
       head = Math.max(head, Math.min(next, newest))
 
-      while (waiting.length > 0 && waiting[0].t <= head) {
-        from = waiting.shift()
-        if (panel.frame) panel.frame(from.f)
-      }
+      while (waiting.length > 0 && waiting[0].t <= head) show(waiting.shift())
       var to = waiting[0] || from
       panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t))
       loop = raf(run)
@@ -100,8 +98,17 @@
       }
     }
 
+    function started() { return from !== null || waiting.length > 0 }
+
     function start() {
-      if (loop === null && panel && stage !== null && (whole || from)) loop = raf(run)
+      if (loop === null && panel && stage !== null && started()) loop = raf(run)
+    }
+
+    function take(data) {
+      if (data.t <= newest) return
+      arrived(data.t, now())
+      waiting.push(data)
+      start()
     }
 
     return {
@@ -121,20 +128,19 @@
       },
       scene: function (data) {
         if (!data || data.r !== stage) return
-        reset()
-        whole = data
+        if (started()) {
+          take(data)
+          return
+        }
         newest = data.t
         base = first = now() - data.t * STEP_MS
         delay = LEAST_DELAY_MS
         paintedAt = 0
+        waiting.push(data)
         start()
       },
       frame: function (data) {
-        if (!data || data.r !== stage || (!whole && !from) || data.t <= newest) return
-        arrived(data.t, now())
-        waiting.push(data)
-        if (waiting.length > MAX_WAITING) waiting.shift()
-        start()
+        if (data && data.r === stage && started()) take(data)
       },
       // For the test game: how smooth it is, and how old the picture is counted from the quickest frame.
       stats: function () {

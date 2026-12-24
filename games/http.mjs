@@ -116,6 +116,10 @@ export const PANEL_HOST = Object.freeze({
   bytes: readFileSync(join(MODULE_DIR, 'panel-host.js')),
 })
 
+// The pictures in games/art/ are in the public repo and the same for everyone, so a phone may keep them
+// for an evening. Nothing else is kept: everything a home adds has its own answer, with `no-store`.
+const KEEP_ART = 'private, max-age=14400'
+
 export function loadGuestAssets({ publicDir, art, modules = [] }) {
   const assets = new Map()
   const files = [
@@ -130,8 +134,9 @@ export function loadGuestAssets({ publicDir, art, modules = [] }) {
   if (art) {
     for (const [key, svg] of art) {
       const bytes = Buffer.isBuffer(svg) ? svg : Buffer.from(svg, 'utf8')
-      assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes })
+      assets.set(`/art/${key}.svg`, { type: 'image/svg+xml; charset=utf-8', bytes, cache: KEEP_ART })
     }
+    assets.set('/art/list.json', { type: JSON_TYPE, bytes: Buffer.from(JSON.stringify([...art.keys()])) })
   }
   assets.set('/panel-host.js', PANEL_HOST)
   return addModuleFiles(assets, modules, 'phone')
@@ -402,7 +407,7 @@ export function createGuestHandler({
       if (asset) {
         if (req.method !== 'GET') throw new HttpError(405, 'method-denied')
         checkNoBody(req)
-        res.writeHead(200, { 'Content-Type': asset.type })
+        res.writeHead(200, { 'Content-Type': asset.type, ...(asset.cache ? { 'Cache-Control': asset.cache } : {}) })
         res.end(asset.bytes)
         return { isStream: false }
       }

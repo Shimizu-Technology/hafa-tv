@@ -14,6 +14,7 @@ export const FRAMES_PER_SECOND = 20
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
+export const MAX_STEP_MS = 500
 export const MAX_FRAME_BYTES = 1024
 export const MAX_SCENE_BYTES = 32 * 1024
 export const MAX_FRAME_GAP_STEPS = STEPS_PER_SECOND // Longer than this since the TV's last frame: a scene instead.
@@ -53,20 +54,21 @@ export function openRound(roomState, seed) {
     return text
   }
 
-  // Everything, as the JSON the TV gets.
-  function scene() {
+  // Everything, as the JSON the TV gets. With the numbers of the frame it stands in for, or of one with no changes.
+  function scene(frameNumbers = numbers(tick)) {
     const text = JSON.stringify(live.scene(world))
     if (text === undefined || sizeOf(text) > MAX_SCENE_BYTES) {
       throw new RangeError(`a live scene is ${sizeOf(text)} bytes, more than ${MAX_SCENE_BYTES}`)
     }
-    return { event: 'scene', json: wrap(`"f":${numbers(tick)},"s":${text}`) }
+    return { event: 'scene', json: wrap(`"f":${frameNumbers},"s":${text}`) }
   }
 
   // What changed after step `since`. When that's too much for a frame, everything instead: the TV missed a lot, or
   // the game drew more than it may. A family's game goes on, and in a test play.mjs stops.
   function frame(since) {
     const text = numbers(since)
-    return sizeOf(text) <= MAX_FRAME_BYTES ? { event: 'frame', json: wrap(`"f":${text}`) } : scene()
+    const json = wrap(`"f":${text}`)
+    return sizeOf(json) <= MAX_FRAME_BYTES ? { event: 'frame', json } : scene(text)
   }
 
   return {
@@ -101,16 +103,17 @@ export function createSlots() {
       slots.set(id, { connection, n, x, y, button, at: time, presses: same ? old.presses : 0 })
       return null
     },
-    // Every seat in the room is in the answer. A seat that isn't there has left.
+    // Every seat in the room is in the answer. A seat that isn't there has left. No thumb is longer than 1.
     read(seats, time) {
       const inputs = {}
       for (const { id, away } of seats) {
         const slot = slots.get(id)
         const fresh = slot !== undefined && time - slot.at < HANDS_OFF_MS
         const held = fresh && slot.x !== null
+        const size = held ? Math.max(100, Math.hypot(slot.x, slot.y)) : 100
         inputs[id] = {
-          x: held ? slot.x / 100 : 0,
-          y: held ? slot.y / 100 : 0,
+          x: held ? slot.x / size : 0,
+          y: held ? slot.y / size : 0,
           held,
           button: fresh && slot.button % 2 === 1,
           pressed: fresh && pressesIn(slot.button) > slot.presses,
@@ -211,7 +214,15 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
     nextStepAt += due * STEP_MS
     let outcome = null
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
+      const began = now()
       outcome = round.step(slots.read(room.getState().players, time))
+      const took = now() - began
+      if (took > MAX_STEP_MS) throw new Error(`a live step took ${Math.round(took)} ms`)
+      if (took >= STEP_MS) {
+        // Too slow to catch up. The rest of the server gets a turn first, and the round goes on slower.
+        nextStepAt = now() + STEP_MS
+        break
+      }
     }
     const frames = Math.floor(round.tick * FRAMES_PER_SECOND / STEPS_PER_SECOND)
     if (frames > framesDue || outcome !== null) show(time)

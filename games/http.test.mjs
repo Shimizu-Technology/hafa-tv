@@ -11,7 +11,9 @@ import {
   MAX_BODY_BYTES,
   createGuestHandler,
   generateToken,
+  loadGuestAssets,
 } from './http.mjs'
+import { DEFAULT_PUBLIC_DIR } from './server.mjs'
 
 const content = loadContent()
 const ORIGIN = new URL('https://games.example.test:8756')
@@ -28,7 +30,7 @@ function createAssets() {
   return assets
 }
 
-function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.10' } = {}) {
+function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.10', assets = createAssets() } = {}) {
   let time = 10_000
   let connSeq = 0
   const random = mulberry32(7)
@@ -40,7 +42,7 @@ function makeFixture({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     nextConnectionId: () => `c-${++connSeq}`,
     getOrigin: () => ORIGIN,
     allowedPeer,
-    assets: createAssets(),
+    assets,
   })
 
   async function call(path, opts = {}) {
@@ -385,4 +387,15 @@ test('phone sending any operator command or set-up key is refused (400) and chan
   assert.equal(f.room.getState().stageNumber, initialStage)
   assert.equal(f.room.getState().status, 'lobby')
   assert.equal(f.room.getState().players.length, 1)
+})
+
+test('a phone may keep the shared pictures and nothing else', async () => {
+  const module = { files: { phone: [['/games/demo/boat.svg', { type: 'image/svg+xml; charset=utf-8', bytes: Buffer.from('<svg/>') }]] } }
+  const f = makeFixture({ assets: loadGuestAssets({ publicDir: DEFAULT_PUBLIC_DIR, art: content.art, modules: [module] }) })
+  assert.equal((await f.call('/art/dog.svg')).headers['cache-control'], 'private, max-age=14400')
+  const list = await f.call('/art/list.json')
+  assert.deepEqual(JSON.parse(list.text), [...content.art.keys()])
+  for (const path of ['/art/list.json', '/art/nope.svg', '/', '/app.js', '/games/demo/boat.svg', '/api/session']) {
+    assert.equal((await f.call(path)).headers['cache-control'], 'no-store', path)
+  }
 })
