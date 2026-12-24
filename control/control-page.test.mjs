@@ -401,6 +401,58 @@ test('successful writes stay successful if the refresh fails, and unfocused retr
   assert.equal(p.calls.filter(call => call.path === '/api/devices/rename').length, 1)
 })
 
+test('a page that opened before the saved sign-in was ready signs in by itself', async () => {
+  let state = 'signed-out'
+  let asked = 0
+  const open = () => {
+    asked = 0
+    return page('/devices', path => {
+      if (path === '/api/devices') return overview()
+      assert.equal(path, '/api/session')
+      asked++
+      return state === 'active' ? owner : { state }
+    })
+  }
+  const heading = p => p.main.querySelector('h1').textContent
+  const settle = async () => { for (let i = 0; i < 4; i++) await setImmediate() }
+
+  let p = open()
+  await settle()
+  assert.equal(heading(p), 'Ask to join Hafa TV')
+  state = 'active'
+  await p.pass(1000)
+  await settle()
+  assert.equal(heading(p), 'Devices')
+
+  // Somebody who really is signed out isn't asked about for ever.
+  state = 'signed-out'
+  p = open()
+  await settle()
+  await p.pass(60_000)
+  await settle()
+  assert.equal(asked, 3)
+  p.button('Check again').fire('click')
+  await settle()
+  assert.equal(asked, 4)
+  assert.match(p.main.textContent, /isn’t signed in here/)
+
+  // Coming back to the page looks again.
+  state = 'active'
+  p.event('visibilitychange')
+  await settle()
+  assert.equal(heading(p), 'Devices')
+
+  // A page that was left doesn't.
+  state = 'signed-out'
+  p = open()
+  await settle()
+  p.event('pagehide')
+  await p.pass(60_000)
+  p.event('visibilitychange')
+  await settle()
+  assert.equal(asked, 1)
+})
+
 test('a read that drops is tried again quietly, and a change never is', async () => {
   let drops = 0
   let reads = 0
