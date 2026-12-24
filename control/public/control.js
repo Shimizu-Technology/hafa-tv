@@ -1842,6 +1842,10 @@ function closeDialog() {
         .find(control => !control.disabled && isVisible(control))
       ;(any ?? main.querySelector('h1'))?.focus({ preventScroll: true })
     }
+  } else if (tvView) {
+    if (!focusNearestControl(main, key, tvView.fallbackFocus?.())) {
+      main.querySelector('h1')?.focus({ preventScroll: true })
+    }
   } else if (photosView) {
     if (!focusNearestControl(main, key, photosView.refreshButton)) {
       photosView.refreshButton.focus({ preventScroll: true })
@@ -2088,7 +2092,7 @@ async function load(message) {
       } else if (location.pathname === '/tv') {
         tvView = tvScreen({
           main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-          viewer,
+          viewer, openModal, closeModal, setDialogBusy,
           onRoleChange(role) {
             viewer.role = role
             renderNav()
@@ -2120,6 +2124,7 @@ async function load(message) {
 window.addEventListener('hashchange', () => {
   if (location.pathname === '/join') void load()
   else if (albumsView) albumsView.onHashChange()
+  else if (tvView) tvView.onHashChange?.()
   else if (photosView) {
     if (!photoFragment()) resetPhotoGrid(photosView)
     renderPhotos(photosView, true)
