@@ -2473,6 +2473,7 @@ async function load(message) {
     }
     clearDrafts()
     setInviteLink(null)
+    notify('') // It was about what this device could do until now.
     if (viewer.state === 'waiting') {
       if (inviteSecret) clearInvite()
       waiting(viewer, generation)
