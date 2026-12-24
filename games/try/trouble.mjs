@@ -7,6 +7,7 @@
 import { pause, until } from './server.mjs'
 
 const LET_IN_MS = 240_000 // In some games a latecomer waits for the next word, and the word before it can take minutes.
+const TURN_MS = 150_000 // Where one acts at a time, the crown may well go first.
 const FLASH_MS = 250 // As long as the design lets a live game freeze.
 const LOST = ['', 'loading', 'code-entry', 'avatar-pick', 'replaced', 'closed', 'removed']
 
@@ -20,6 +21,14 @@ async function rest(phone) {
 
 // Not the crown, and nobody who is slow to begin with.
 const someone = ({ phones }) => phones[Math.min(1, phones.length - 1)]
+
+// The same, but whoever has something to do first: in some games that's one player at a time. Null when it's over.
+async function someoneBusy(context, fits = () => true) {
+  const { phones, isOn, turnOf } = context
+  const others = phones.length > 1 ? phones.slice(1) : phones
+  const next = () => others.find(phone => !phone.gone && fits(phone) && turnOf(phone))
+  return until(() => (isOn() ? next() : 'over'), 'something to do', TURN_MS).then(found => (found === 'over' ? null : found))
+}
 
 // Is this screen showing what's on now, and no "Reconnecting"? Returns what is wrong, or null.
 async function whatIsWrong(screen, room) {
@@ -42,18 +51,25 @@ async function comesBack({ check, room }, screen, seconds) {
 }
 
 // After coming back, the next thing this player is asked for must work: a tap, or a thumb in a live round.
-async function playsOn({ check, isOn, didSince }, phone) {
+// Only a minute with something to do counts: it may be somebody else's turn now.
+async function playsOn({ check, isOn, didSince, turnOf }, phone) {
   const since = Date.now()
+  let asked = 0
+  let last = since
   phone.busy = false
-  const worked = await until(() => !isOn() || didSince(phone, since), 'a tap', 60_000).then(() => isOn(), () => false)
-  if (worked) check(`${phone.name} can play on`, true)
-  else if (isOn()) check(`${phone.name} can play on`, false, 'nothing they pressed was taken for a minute')
+  while (isOn() && asked < 60_000) {
+    if (didSince(phone, since)) return check(`${phone.name} can play on`, true)
+    await pause(40)
+    const now = Date.now()
+    if (turnOf(phone)) asked += now - last
+    last = now
+  }
+  if (isOn()) check(`${phone.name} can play on`, false, 'nothing they pressed was taken for a minute')
 }
 
 async function away(context, { ms, locked }) {
   const { room, check, say, isOn } = context
-  const phone = someone(context)
-  await until(() => context.turnOf(phone) || !isOn(), 'something to do')
+  const phone = await someoneBusy(context) ?? someone(context)
   await rest(phone)
   const [before, score, id] = [context.progress(), scoreOf(phone), phone.id]
   const lock = on => phone.page.evaluate(value => window.__try.lock(value), on)
@@ -74,12 +90,11 @@ async function away(context, { ms, locked }) {
 
 async function reload(context) {
   const { room, check, say, isOn } = context
-  const phone = someone(context)
   for (const when of context.isLive ? ['in a round', 'with points'] : ['before an answer', 'right after an answer', 'with points']) {
     // The last one once there's something to lose. A short game may not get that far.
-    if (when === 'with points' && !await until(() => scoreOf(phone) > 0 || !isOn(), 'points', 60_000).then(isOn, () => false)) return
-    const turn = await until(() => !isOn() ? 'over' : context.turnOf(phone), 'something to do', 60_000)
-    if (turn === 'over') return check(`a reload ${when}`, false, 'the game was over before that')
+    const points = when === 'with points'
+    const phone = await someoneBusy(context, points ? one => scoreOf(one) > 0 : undefined).catch(error => { if (!points) throw error })
+    if (!phone) return points || check(`a reload ${when}`, false, 'the game was over before that')
     await rest(phone)
     const next = context.turnOf(phone)
     if (when === 'right after an answer' && next) await next.press().catch(() => {})
@@ -97,10 +112,9 @@ async function reload(context) {
 async function secondTab(context) {
   if (context.isLive) return secondTabLive(context)
   const { room, check, say, isOn, commands, film } = context
-  const phone = someone(context)
   for (const [when, waitMs] of [['just before', 0], ['while', 1_500]]) {
-    const turn = await until(() => !isOn() ? 'over' : context.turnOf(phone), 'something to do', 60_000)
-    if (turn === 'over') return check(`a tap ${when} another tab opens`, false, 'the game was over before that')
+    const phone = await someoneBusy(context)
+    if (!phone) return check(`a tap ${when} another tab opens`, false, 'the game was over before that')
     await rest(phone)
     const doing = context.turnOf(phone)
     if (!doing) { phone.busy = false; continue }
