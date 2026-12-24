@@ -11736,6 +11736,8 @@ test('a deleted photo is out of the games on the page too, and restoring it does
   assert.equal(gamesSection(f), undefined)
   await f.tap(f.key('change:' + a.id))
   assert.equal(a.state, 'shown')
+  await f.tap(f.key('open-photo:' + a.id))
+  assert.equal(f.screen.main.querySelectorAll('img').at(-1).src, '/api/photos/' + a.id + '/full')
   assert.equal(gamesSection(f), undefined)
 })
 
