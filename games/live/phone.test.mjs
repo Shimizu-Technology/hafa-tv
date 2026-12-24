@@ -1,0 +1,212 @@
+// The thumb's half of the live path, with a clock moved by hand, and then the pad in a real page.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { startFixtureServer } from '../fixture-server.mjs'
+import { SAMPLES_DIR } from '../modules.mjs'
+import { openBrowser } from '../test-browser.mjs'
+import './phone.js'
+
+const { createThumb } = globalThis.HafaInput
+
+function hand({ answer = 10 } = {}) {
+  let time = 0
+  let timers = []
+  const sent = []
+  const h = {
+    sent, answer, target: { connection: 'a', round: 1 },
+    pass(ms) {
+      for (const end = time + ms; ;) {
+        const next = timers.filter(timer => timer.at <= end).sort((a, b) => a.at - b.at)[0]
+        if (!next) { time = end; return h.settle() }
+        timers = timers.filter(timer => timer !== next)
+        time = Math.max(time, next.at)
+        next.run()
+      }
+    },
+    settle: async () => { for (let i = 0; i < 5; i++) await null },
+    async passSlowly(ms) { for (let i = 0; i < ms; i += 5) await h.pass(5) },
+  }
+  const setTimer = (run, ms) => { const timer = { at: time + ms, run }; timers.push(timer); return timer }
+  h.thumb = createThumb({
+    now: () => time, setTimer, clearTimer: timer => { timers = timers.filter(other => other !== timer) },
+    aim: () => h.target,
+    post: body => {
+      const request = { at: time, ...body, open: true }
+      sent.push(request)
+      assert.equal(sent.filter(({ open }) => open).length, 1, 'one request at a time')
+      return new Promise(done => setTimer(() => {
+        request.open = false
+        done(h.reply ?? { ok: true, status: 200 })
+      }, h.answer))
+    },
+  })
+  return h
+}
+
+test('a moving thumb sends at most 20 a second, the newest only, with rising numbers', async () => {
+  const h = hand()
+  for (let i = 0; i < 200; i++) {
+    h.thumb.steer(i / 200, 0)
+    await h.passSlowly(5)
+  }
+  assert.ok(h.sent.length >= 18 && h.sent.length <= 21, `${h.sent.length} in a second`)
+  for (let i = 1; i < h.sent.length; i++) {
+    assert.ok(h.sent[i].at - h.sent[i - 1].at >= 50)
+    assert.ok(h.sent[i].n > h.sent[i - 1].n && h.sent[i].x > h.sent[i - 1].x)
+  }
+  assert.ok(JSON.stringify({ ...h.sent[0], connection: 'f'.repeat(32), round: 99_999, n: 999_999, x: -100, y: -100, button: 9_999 }).length < 256)
+})
+
+test('a held thumb repeats every 200 ms, letting go is sent at once, and then it is quiet', async () => {
+  const h = hand()
+  h.thumb.steer(1, 0)
+  await h.passSlowly(1_010)
+  assert.deepEqual(h.sent.map(({ at }) => at), [0, 200, 400, 600, 800, 1000])
+  await h.passSlowly(10)
+  h.thumb.steer(0.5, 0.5)
+  h.thumb.lift()
+  await h.passSlowly(20)
+  const last = h.sent.at(-1)
+  assert.deepEqual([last.x, last.y], [null, null])
+  assert.ok(last.at - 1_020 <= 10, `sent at ${last.at}`)
+  const { length } = h.sent
+  await h.passSlowly(2_000)
+  assert.equal(h.sent.length, length)
+})
+
+test('after a slow or lost answer the newest goes next, and letting go is never lost', async () => {
+  const h = hand({ answer: 400 })
+  h.reply = { ok: false, status: 0 } // What the page's own 400 ms limit gives.
+  h.thumb.steer(1, 0)
+  await h.passSlowly(100)
+  h.thumb.steer(0, 1)
+  h.thumb.steer(-1, 0)
+  await h.passSlowly(310)
+  assert.deepEqual(h.sent.map(({ x }) => x), [100, -100])
+  h.thumb.lift()
+  await h.passSlowly(1_000)
+  assert.deepEqual(h.sent.at(-1).x, null)
+  assert.ok(h.sent.length >= 4, 'it tries again until an answer comes')
+  h.reply = { ok: true, status: 200 }
+  await h.passSlowly(1_000)
+  const { length } = h.sent
+  await h.passSlowly(1_000)
+  assert.equal(h.sent.length, length)
+})
+
+test('quick presses are counted, and a new round or tab starts the count again without a press', async () => {
+  const h = hand()
+  h.thumb.press(true)
+  h.thumb.press(false)
+  h.thumb.press(true)
+  h.thumb.press(false)
+  await h.passSlowly(100)
+  assert.equal(h.sent.at(-1).button, 4)
+
+  h.thumb.press(true)
+  h.thumb.steer(0, 1)
+  await h.passSlowly(100)
+  assert.equal(h.sent.at(-1).button, 5)
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  await h.passSlowly(60)
+  assert.deepEqual([h.sent.at(-1).round, h.sent.at(-1).button, h.sent.at(-1).y], [2, 0, 100])
+  h.thumb.press(false)
+  h.thumb.press(true)
+  await h.passSlowly(100)
+  assert.equal(h.sent.at(-1).button, 1)
+
+  h.target = null // Reconnecting: nothing is sent, and the thumb steers on after it.
+  const { length } = h.sent
+  await h.passSlowly(1_000)
+  assert.equal(h.sent.length, length)
+  h.target = { connection: 'b', round: 2 }
+  await h.passSlowly(250)
+  assert.deepEqual([h.sent.at(-1).connection, h.sent.at(-1).button, h.sent.at(-1).y], ['b', 0, 100])
+})
+
+test('the pad in a real page: a clear centre, a second finger, a turned phone, a lost touch end, a call', { timeout: 60_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
+  t.after(() => server.close())
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/` })
+  await page.until('window.HafaInput')
+  const state = await page.run(`(async () => {
+    const sent = []
+    const frame = () => new Promise(done => setTimeout(done, 70))
+    document.body.innerHTML = '<div id="pad" style="position:fixed;left:0;right:0;bottom:0;height:400px"></div><button id="b" style="position:fixed;top:0;height:60px">Dash</button>'
+    const pad = document.getElementById('pad')
+    const b = document.getElementById('b')
+    const aim = () => ({ connection: 'a', round: 1 })
+    const post = async body => { sent.push(body); return { ok: true, status: 200 } }
+    let buzzes = 0
+    const input = HafaInput.createInput({ now: () => performance.now(), aim, post, buzz: () => { buzzes += 1 } })
+    input.pad(pad, { button: b })
+    const fire = (to, type, id, x, y, more) => to.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 1, clientX: x, clientY: y, bubbles: true, cancelable: true, ...more }))
+    const last = async () => { await frame(); await frame(); const { x, y, button } = sent.at(-1); return [x, y, button] }
+    const out = {}
+
+    fire(pad, 'pointerdown', 1, 60, 700)
+    out.landed = await last()
+    out.heldAtOnce = pad.classList.contains('is-held')
+    fire(pad, 'pointermove', 1, 120, 700)
+    out.right = await last()
+    fire(pad, 'pointermove', 1, 320, 700)
+    fire(pad, 'pointermove', 1, 290, 700)
+    out.turnedBack = await last() // The centre came along: 30 px back from full right is half.
+    fire(pad, 'pointerdown', 2, 300, 600)
+    fire(pad, 'pointermove', 2, 300, 540)
+    out.second = await last()
+    fire(pad, 'pointerup', 2, 300, 540)
+    fire(pad, 'pointermove', 1, 200, 700)
+    out.firstAgain = await last()
+    fire(pad, 'pointerup', 1, 200, 700)
+    out.up = await last()
+
+    fire(pad, 'pointerdown', 1, 200, 600)
+    fire(pad, 'pointermove', 1, 260, 600)
+    window.dispatchEvent(new Event('orientationchange'))
+    out.turned = await last()
+    fire(pad, 'pointermove', 1, 100, 700)
+    fire(pad, 'pointermove', 1, 100, 760)
+    out.afterTurn = await last()
+
+    fire(pad, 'pointerdown', 1, 200, 600) // The end of the touch before never came.
+    fire(pad, 'pointermove', 1, 140, 600)
+    fire(pad, 'pointercancel', 1, 140, 600)
+    out.cancelled = await last()
+
+    fire(pad, 'pointerdown', 1, 200, 600)
+    fire(pad, 'pointermove', 1, 140, 600)
+    fire(b, 'pointerdown', 2, 10, 10)
+    out.both = await last()
+    window.dispatchEvent(new Event('blur')) // A call.
+    out.call = await last()
+
+    const touch = new Event('touchstart', { bubbles: true, cancelable: true })
+    pad.dispatchEvent(touch)
+    out.noScroll = touch.defaultPrevented && getComputedStyle(pad).touchAction === 'none' && getComputedStyle(pad).userSelect === 'none'
+    fire(pad, 'pointerdown', 1, 200, 600)
+    fire(pad, 'pointermove', 1, 140, 600)
+    input.stop()
+    out.stopped = await last()
+    out.clean = pad.children.length
+    out.buzzed = buzzes > 3
+
+    input.pad(pad, { slide: true })
+    fire(pad, 'pointerdown', 1, 380, 700)
+    out.slideRight = await last()
+    fire(pad, 'pointermove', 1, 195, 500)
+    out.slideMiddle = await last()
+    return out
+  })()`)
+  assert.deepEqual(state, {
+    landed: [0, 0, 0], heldAtOnce: true, right: [100, 0, 0], turnedBack: [50, 0, 0],
+    second: [0, -100, 0], firstAgain: [-100, 0, 0], up: [null, null, 0],
+    turned: [null, null, 0], afterTurn: [0, 100, 0], cancelled: [null, null, 0],
+    both: [-100, 0, 1], call: [null, null, 2], noScroll: true, stopped: [null, null, 2], clean: 0, buzzed: true,
+    slideRight: [100, 0, 2], slideMiddle: [0, 0, 2],
+  })
+})
