@@ -10,6 +10,16 @@
   100% { transform: scale(1) translateY(0); }
 }
 
+@keyframes chTvHowtoMove {
+  0%, 100% { transform: rotate(-6deg) translateY(0); }
+  50% { transform: rotate(6deg) translateY(-0.9vh); }
+}
+
+@keyframes chTvActBob {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-0.8vh) scale(1.04); }
+}
+
 .game-charades .ch-tv-strip-wrap {
   width: 100%;
 }
@@ -93,14 +103,33 @@
   width: 18vh;
   height: 18vh;
   display: block;
+  animation: chTvActBob 1.9s ease-in-out infinite;
 }
 
 .game-charades .ch-tv-title {
-  margin: 0 0 1.2vh 0;
+  margin: 0 0 1.4vh 0;
   font-size: 4.4vw;
   line-height: 1.08;
   font-weight: 900;
   color: #ffffff;
+}
+
+.game-charades .ch-tv-howto {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1vh 2.2vw 1vh 1.4vw;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.12);
+  border: 0.2vw solid rgba(159, 243, 220, 0.36);
+}
+
+.game-charades .ch-tv-howto-art {
+  width: 8.5vh;
+  height: 8.5vh;
+  margin-right: 1.4vw;
+  display: block;
+  animation: chTvHowtoMove 1.4s ease-in-out infinite;
 }
 
 .game-charades .ch-tv-goal {
@@ -401,7 +430,9 @@
     transform: none;
   }
   .game-charades .ch-tv-winner-avatar,
-  .game-charades .ch-tv-pick-avatar {
+  .game-charades .ch-tv-pick-avatar,
+  .game-charades .ch-tv-howto-art,
+  .game-charades .ch-tv-hero-avatar {
     animation: none;
   }
 }

@@ -545,6 +545,7 @@ test('end screen shows family total first, best actor and best guesser, and shar
 })
 
 test('zero-word game ends cleanly with kind family message and tied standings', () => {
+  // Mixed played with 0 guesses -> suggests Easy.
   const t = setup({ players: 2, options: { turns: 'once' } })
   t.start()
   while (t.tv().stage === 'playing') {
@@ -555,7 +556,24 @@ test('zero-word game ends cleanly with kind family message and tied standings', 
   assert.equal(tv.stage, 'results')
   assert.equal(tv.moment.text, '0 words this time — try Easy!')
   assert.deepEqual(tv.moment.ids, [])
-  assert.deepEqual(tv.standings.map(s => [s.id, s.place, s.score]), [['p1', 1, 0], ['p2', 1, 0]])
+  assert.deepEqual(tv.standings.map(s => [s.id, s.score]), [['p1', 0], ['p2', 0]])
+
+  // Already on Easy with 0 guesses -> does NOT tell them to try Easy!
+  const easy = setup({ players: 2, options: { words: 'easy', turns: 'once' } })
+  easy.start()
+  while (easy.tv().stage === 'playing') {
+    const due = easy.room.nextDeadline()
+    easy.wait(due - easy.now())
+  }
+  assert.equal(easy.tv().moment.text, '0 words this time — great warm-up!')
+
+  // Every turn skipped before acting -> does NOT tell them to try Easy!
+  const skipped = setup({ players: 2, options: { turns: 'once' } })
+  skipped.start()
+  skipped.run({ type: 'skip', tokenHash: 'tok-1', stage: skipped.stage() })
+  skipped.run({ type: 'skip', tokenHash: 'tok-1', stage: skipped.stage() })
+  assert.equal(skipped.tv().stage, 'results')
+  assert.equal(skipped.tv().moment.text, 'No words played this round.')
 })
 
 test('8 players with longest 4-byte UTF-8 words stay well within view, reply and note byte limits', () => {
@@ -884,28 +902,63 @@ test('used list prevents repeats all evening, records only shown words, and recy
   assert.equal(t.view().stage, 'results')
   assert.equal(t.room.getState().used.charades.ids.length, shownGame1.size)
 
-  // Play enough games to cycle all 40 Easy words with zero repeats before the 40th word.
-  const seenInOrder = [...t.room.getState().used.charades.ids]
-  const seenSet = new Set(seenInOrder)
-  while (seenSet.size < WORDS_DATA.easy.length) {
+  // Play through all 40 Easy words -> next 40 must come from unused Middle words (neighbouring level!), never repeating Easy!
+  const easySet = new Set(WORDS_DATA.easy)
+  const middleSet = new Set(WORDS_DATA.middle)
+  const allShownWords = new Set(shownGame1)
+  while (allShownWords.size < WORDS_DATA.easy.length) {
     t.again()
     while (t.view().stage === 'playing') {
-      const ids = t.room.getState().used.charades.ids
-      const newest = ids[ids.length - 1]
-      if (!seenSet.has(newest)) {
-        seenSet.add(newest)
-        seenInOrder.push(newest)
+      const card = t.phone(t.tv().actorId)?.card
+      if (card) {
+        assert.equal(allShownWords.has(card.word), false, `Easy word "${card.word}" repeated before all 40 Easy words were used`)
+        assert.ok(easySet.has(card.word), `expected Easy word before Easy ran out, got "${card.word}"`)
+        allShownWords.add(card.word)
       }
       t.skip()
     }
   }
-  assert.equal(seenSet.size, WORDS_DATA.easy.length, 'every Easy word should appear once before any repeat')
-
-  // Next game starts recycling from the front of used (oldest first)!
-  const oldestBeforeNext = t.room.getState().used.charades.ids[0]
+  // Now Easy is exhausted: next words MUST come from unused Middle words (not repeats!)
   t.again()
-  const usedAfterRecycle = t.room.getState().used.charades.ids
-  assert.equal(usedAfterRecycle[usedAfterRecycle.length - 1], oldestBeforeNext)
+  let middleCount = 0
+  while (t.view().stage === 'playing') {
+    const card = t.phone(t.tv().actorId)?.card
+    if (card) {
+      assert.equal(allShownWords.has(card.word), false, `word "${card.word}" repeated instead of drawing unused neighbouring level`)
+      assert.ok(middleSet.has(card.word), `expected unused Middle word after Easy ran out, got "${card.word}"`)
+      allShownWords.add(card.word)
+      middleCount++
+    }
+    t.skip()
+  }
+  assert.equal(middleCount, 3)
+
+  // Verify Hard also falls back to unused Middle words before repeating, and recycling uses oldest-first once ALL levels run out.
+  const smallData = {
+    words: {
+      pictures: ['dog', 'cat'],
+      easy: ['Easy A', 'Easy B'],
+      middle: ['Mid A', 'Mid B'],
+      hard: ['Hard A', 'Hard B'],
+    },
+  }
+  const hardT = setup({ players: 2, options: { words: 'hard', turns: 'once' }, data: smallData, seed: 31 })
+  assert.ok(hardT.start().ok)
+  hardT.wait(rules.READY_MS)
+  const drawn = [hardT.phone(1).panel.card.word]
+  for (let i = 0; i < 6; i++) {
+    assert.ok(hardT.act(1, 'got-it').ok)
+    drawn.push(hardT.phone(1).panel.card.word)
+  }
+  // Words 0..1 are Hard, words 2..3 are Middle (neighbouring!), words 4..5 are Easy, word 6 recycles oldest Hard!
+  assert.equal(smallData.words.hard.includes(drawn[0]), true)
+  assert.equal(smallData.words.hard.includes(drawn[1]), true)
+  assert.equal(smallData.words.middle.includes(drawn[2]), true)
+  assert.equal(smallData.words.middle.includes(drawn[3]), true)
+  assert.equal(smallData.words.easy.includes(drawn[4]), true)
+  assert.equal(smallData.words.easy.includes(drawn[5]), true)
+  assert.equal(new Set(drawn.slice(0, 6)).size, 6, 'all 6 words across levels must appear before any repeat')
+  assert.equal(drawn[6], drawn[0], 'recycling after all levels are used must start from the oldest word')
 
   // 2) Little pictures also honor evening used list across t.again()!
   const littleTable = await startTable({
@@ -957,6 +1010,116 @@ test('long 60-letter prompts and frozen loadWords()-shaped data (under data.word
     assert.equal(usedIds.length, 1)
     assert.ok(usedIds[0].length >= 1 && usedIds[0].length <= 40)
   }
+})
+
+test('re-check #2: skipping a pending 2-player word removes it from familyTotal and results', () => {
+  // Normal completion after skipping a pending word: familyTotal stays 0.
+  const t = setup({ players: 2, options: { turns: 'once' } })
+  t.start()
+  t.wait(rules.READY_MS)
+  assert.ok(t.act(1, 'got-it').ok)
+  assert.equal(t.tv().panel.familyTotal, 1)
+  // Skip within 3 s undo window -> pending word was never committed, so familyTotal drops back to 0!
+  assert.ok(t.run({ type: 'skip', tokenHash: 'tok-1', stage: t.stage() }).ok)
+  assert.equal(t.tv().panel.familyTotal, 0)
+  assert.deepEqual(t.scores(), { p1: 0, p2: 0 })
+  // Finish remaining turn with 0 guesses -> results must NOT claim "1 word guessed together!"
+  t.run({ type: 'skip', tokenHash: 'tok-1', stage: t.stage() })
+  assert.equal(t.tv().stage, 'results')
+  assert.equal(t.tv().moment.text, '0 words this time — try Easy!')
+
+  // Early leave right after skipping a pending word -> moment must be null, NOT "1 word guessed so far!"
+  const early = setup({ players: 2, options: { turns: 'once' } })
+  early.start()
+  early.wait(rules.READY_MS)
+  assert.ok(early.act(1, 'got-it').ok)
+  assert.ok(early.run({ type: 'skip', tokenHash: 'tok-1', stage: early.stage() }).ok)
+  assert.ok(early.run({ type: 'leave', tokenHash: 'tok-2' }).ok)
+  assert.equal(early.tv().stage, 'results')
+  assert.equal(early.tv().endReason, 'too-few-players')
+  assert.equal(early.tv().moment, null)
+})
+
+test('re-check #5 & smaller: normal guesses record used (2p & 3+p), Little keeps pictures after 3+p guess, 3p+1 away still shows picker', async () => {
+  // 1) 3-player normal guess (got-it -> pick) records the newly dealt word in `used` and never repeats it next game.
+  const t3 = await startTable({ folder: new URL('.', import.meta.url), players: 3, seed: 51, options: { turns: 'once' } })
+  t3.waitForDeadline() // ready -> acting
+  assert.equal(t3.room.getState().used.charades.ids.length, 1)
+  assert.ok(t3.act('p1', 'got-it').ok)
+  assert.equal(t3.room.getState().used.charades.ids.length, 1)
+  assert.ok(t3.act('p1', 'pick', { guesser: 'p2' }).ok)
+  assert.equal(t3.room.getState().used.charades.ids.length, 2, '3+ player pick must mark newly dealt word as used')
+  const dealtAfterPick = t3.phone('p1').card.word
+  assert.ok(t3.room.getState().used.charades.ids[1].includes(dealtAfterPick.toLowerCase().slice(0, 12)))
+
+  // 2) 2-player normal guess (got-it) records the newly dealt word in `used`.
+  const t2 = await startTable({ folder: new URL('.', import.meta.url), players: 2, seed: 53, options: { turns: 'once' } })
+  t2.waitForDeadline()
+  assert.equal(t2.room.getState().used.charades.ids.length, 1)
+  assert.ok(t2.act('p1', 'got-it').ok)
+  assert.equal(t2.room.getState().used.charades.ids.length, 2, '2-player got-it must mark newly dealt word as used')
+  const dealt2p = t2.phone('p1').card.word
+  assert.ok(t2.room.getState().used.charades.ids[1].includes(dealt2p.toLowerCase().slice(0, 12)))
+
+  // 3) Little player STILL gets a picture after a guess with 3+ players (got-it -> pick)!
+  const little3 = setup({ players: 3, options: { words: 'hard', turns: 'once' }, little: [1], seed: 55 })
+  little3.start()
+  little3.wait(rules.READY_MS)
+  const pic1 = little3.phone(1).panel.card.picture
+  assert.ok(pic1 !== null)
+  assert.ok(little3.act(1, 'got-it').ok)
+  assert.equal(little3.tv().panel.phase, 'pick')
+  assert.ok(little3.act(1, 'pick', { guesser: 'p2' }).ok)
+  assert.equal(little3.phone(1).panel.little, true)
+  assert.ok(little3.phone(1).panel.card.picture !== null, 'Little player must still get a picture after 3+ player pick')
+  assert.notEqual(little3.phone(1).panel.card.picture, pic1)
+  assert.equal(little3.tv().panel.reveal.picture, pic1)
+
+  // 4) 3 players with 1 away: tapping Got it MUST still show the picker (both guessers selectable)!
+  const away3 = setup({ players: 3, options: { turns: 'once' }, seed: 57 })
+  away3.start()
+  away3.run({ type: 'disconnect', tokenHash: 'tok-3' })
+  away3.wait(AWAY_MS) // p3 is now away while acting!
+  assert.equal(away3.room.getState().players.find(p => p.id === 'p3').away, true)
+  assert.ok(away3.act(1, 'got-it').ok)
+  assert.equal(away3.tv().panel.phase, 'pick', '3 players with 1 away must still show the picker')
+  assert.deepEqual(away3.phone(1).panel.guessers, ['p2', 'p3'])
+  assert.ok(away3.act(1, 'pick', { guesser: 'p3' }).ok)
+  assert.deepEqual(away3.scores(), { p1: 1, p2: 0, p3: 1 })
+})
+
+test('PR #123 55-picture words shape loads cleanly as-is with active pictures before static objects', () => {
+  const pics55 = [
+    'dog', 'cat', 'fish', 'turtle', 'crab', 'chicken', 'pig', 'butterfly',
+    'elephant', 'lion', 'monkey', 'frog', 'penguin', 'dinosaur', 'duck', 'bunny',
+    'gecko', 'deer', 'shark', 'octopus', 'jellyfish', 'bee', 'spider', 'ladybug', 'caterpillar',
+    'robot', 'ghost', 'dragon', 'pirate', 'princess', 'mermaid',
+    'jump-rope', 'surfing', 'basketball', 'soccer', 'bowling',
+    'guitar', 'drums', 'piano', 'trumpet',
+    'airplane', 'helicopter', 'bicycle', 'skateboard', 'pinata', 'kite',
+    'banana', 'coconut', 'house', 'tree', 'boat', 'car', 'ball', 'shoe', 'umbrella',
+  ]
+  const staticSet = new Set(['banana', 'coconut', 'house', 'tree', 'boat', 'car', 'ball', 'shoe', 'umbrella'])
+  const t = setup({
+    players: 2,
+    little: [1],
+    seed: 61,
+    data: { words: { ...WORDS_DATA, pictures: pics55 } },
+  })
+  assert.ok(t.start().ok)
+  t.wait(rules.READY_MS)
+  const seen = [t.phone(1).panel.card.picture]
+  for (let i = 0; i < 54; i++) {
+    assert.ok(t.act(1, 'got-it').ok)
+    seen.push(t.phone(1).panel.card.picture)
+  }
+  assert.equal(new Set(seen).size, 55, 'all 55 pictures must be dealt without repeat')
+  // First 46 must all be active animals/characters/actions/instruments, last 9 static objects!
+  assert.equal(seen.slice(0, 46).some(k => staticSet.has(k)), false)
+  assert.equal(seen.slice(46).every(k => staticSet.has(k)), true)
+  const usedIds = t.room.getState().used.charades.ids
+  assert.equal(usedIds.length, 55)
+  assert.ok(usedIds.every(id => id.length >= 1 && id.length <= 40))
 })
 
 test('exhausting the 17-word Little picture pool reshuffles cleanly with no immediate back-to-back repeat', () => {

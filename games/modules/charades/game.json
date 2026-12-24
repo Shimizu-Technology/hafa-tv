@@ -37,7 +37,7 @@
   ],
   "needs": [],
   "kind": "turns",
-  "phone": ["phone.js", "phone.css"],
-  "tv": ["screen.js", "screen.css"],
+  "phone": ["phone.js", "phone.css", "tap-peek.svg"],
+  "tv": ["screen.js", "screen.css", "howto-act.svg"],
   "server": ["data/words.json"]
 }

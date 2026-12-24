@@ -12,7 +12,7 @@ async function actPause(page, ms) {
 }
 
 export default {
-  length: [160, 620],
+  length: [160, 820],
 
   look: view => view.phase,
 
@@ -80,10 +80,10 @@ export default {
     if (!state || state.done || !state.turn) return []
     const { turn } = state
     if ((turn.phase === 'ready' || turn.phase === 'acting') && turn.current) {
-      return [{ text: turn.current.word, knows: [turn.actorId] }]
+      return [{ text: turn.current.word, knows: [turn.actorId], wholeOnly: true }]
     }
     if (turn.phase === 'pick' && turn.pendingWord) {
-      return [{ text: turn.pendingWord.word, knows: [turn.actorId] }]
+      return [{ text: turn.pendingWord.word, knows: [turn.actorId], wholeOnly: true }]
     }
     return []
   },

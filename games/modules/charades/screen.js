@@ -174,7 +174,13 @@
 
     var actorName = actor ? ctx.name(actor) : 'Next player'
     center.appendChild(ctx.el('h1', 'ch-tv-title', 'Get ready, ' + actorName + '!'))
-    center.appendChild(ctx.el('p', 'ch-tv-goal', view.goal || 'Act it out. No talking!'))
+
+    var howto = ctx.el('div', 'ch-tv-howto')
+    var howtoArt = ctx.art('howto-act.svg', 'Act it out without talking')
+    howtoArt.className = 'ch-tv-howto-art'
+    howto.appendChild(howtoArt)
+    howto.appendChild(ctx.el('p', 'ch-tv-goal', view.goal || 'Act it out. No talking!'))
+    center.appendChild(howto)
 
     var countBadge = ctx.el('div', 'ch-tv-ready-count')
     clockValueEl = ctx.el('span', 'ch-tv-ready-num', String(Math.max(0, Math.ceil((view.timeLeftMs || 0) / 1000))))
@@ -274,7 +280,7 @@
       if (view.actorId) points[view.actorId] = 1
       if (view.reveal.guesserId === 'everyone') {
         for (var i = 0; i < view.players.length; i++) {
-          if (view.players[i].id !== view.actorId && !view.players[i].away) {
+          if (view.players[i].id !== view.actorId) {
             points[view.players[i].id] = 1
           }
         }

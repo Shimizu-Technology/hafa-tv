@@ -23,6 +23,7 @@ let lastTurnNumber = null
 let parts = null
 let clockTimer = null
 let revealTimer = null
+let undoTimer = null
 let guardTimer = null
 let peekTimer = null
 let shownRevealSeq = 0
@@ -57,6 +58,10 @@ function clearTimers() {
   if (revealTimer !== null) {
     clearTimeout(revealTimer)
     revealTimer = null
+  }
+  if (undoTimer !== null) {
+    clearTimeout(undoTimer)
+    undoTimer = null
   }
   if (guardTimer !== null) {
     clearTimeout(guardTimer)
@@ -136,6 +141,51 @@ function setIdleToast(el, isActor) {
   el.append(ctx.el('span', 'ch-toast-idle', isActor ? 'Tap GOT IT as soon as someone guesses!' : 'Listen and shout out your guesses!'))
 }
 
+function renderUndoBanner(view) {
+  if (!parts || !parts.undoSlot) return
+  if (undoTimer !== null) {
+    clearTimeout(undoTimer)
+    undoTimer = null
+  }
+  const isActor = view.role === 'actor'
+  if (!isActor || view.phase !== 'acting' || !view.undo || view.undo.showMs <= 0) {
+    parts.undoSlot.hidden = true
+    parts.undoSlot.replaceChildren()
+    return
+  }
+
+  const undo = ctx.act('undo')
+  parts.undoSlot.hidden = false
+  parts.undoSlot.replaceChildren()
+
+  const summary = ctx.el('span', 'ch-undo-word', `Counted: ${view.undo.word}`)
+  const undoBtn = ctx.el('button', 'ch-btn-undo', 'Undo')
+  undoBtn.type = 'button'
+  undoBtn.setAttribute('aria-label', `Undo counted word ${view.undo.word}`)
+  undoBtn.addEventListener('click', async () => {
+    if (busy) return
+    busy = true
+    ctx.buzz(15)
+    undoBtn.disabled = true
+    undoBtn.textContent = 'Undoing…'
+    const answer = await undo({})
+    if (!answer.ok) {
+      busy = false
+      undoBtn.disabled = false
+      undoBtn.textContent = 'Undo'
+    }
+  })
+  parts.undoSlot.append(summary, undoBtn)
+
+  const keyAtDraw = drawnKey
+  undoTimer = setTimeout(() => {
+    undoTimer = null
+    if (drawnKey !== keyAtDraw || !parts || !parts.undoSlot) return
+    parts.undoSlot.hidden = true
+    parts.undoSlot.replaceChildren()
+  }, Math.max(50, view.undo.showMs))
+}
+
 function renderRevealToast(view) {
   if (!parts || !parts.revealEl) return
   if (revealTimer !== null) {
@@ -143,37 +193,10 @@ function renderRevealToast(view) {
     revealTimer = null
   }
   const isActor = view.role === 'actor'
+  renderUndoBanner(view)
 
-  // In 2-player acting, show a 3 s Undo button right in the reserved toast strip.
   if (isActor && view.phase === 'acting' && view.undo && view.undo.showMs > 0) {
-    const undo = ctx.act('undo')
-    parts.revealEl.replaceChildren()
-    parts.revealEl.className = 'ch-toast is-visible is-got is-undoable'
-
-    const summary = ctx.el('span', 'ch-toast-word', `Counted: ${view.undo.word}`)
-    const undoBtn = ctx.el('button', 'ch-btn-undo', 'Undo')
-    undoBtn.type = 'button'
-    undoBtn.setAttribute('aria-label', `Undo counted word ${view.undo.word}`)
-    undoBtn.addEventListener('click', async () => {
-      if (busy) return
-      busy = true
-      ctx.buzz(15)
-      undoBtn.disabled = true
-      undoBtn.textContent = 'Undoing…'
-      const answer = await undo({})
-      if (!answer.ok) {
-        busy = false
-        undoBtn.disabled = false
-        undoBtn.textContent = 'Undo'
-      }
-    })
-    parts.revealEl.append(summary, undoBtn)
-
-    const keyAtDraw = drawnKey
-    revealTimer = setTimeout(() => {
-      if (drawnKey !== keyAtDraw || !parts || !parts.revealEl) return
-      setIdleToast(parts.revealEl, true)
-    }, Math.max(50, view.undo.showMs))
+    setIdleToast(parts.revealEl, true)
     return
   }
 
@@ -213,12 +236,16 @@ function renderRevealToast(view) {
   }, Math.max(50, reveal.showMs))
 }
 
-function makePeekCard(view) {
+function makePeekCard(view, autoOpen = false) {
   const card = view.card
   const isLittle = Boolean(view.little && card.picture)
   const cardId = `${view.turnNumber}:${card.index}:${card.word}`
   if (peekState.cardId !== cardId) {
-    peekState = { cardId, revealed: false, hideAt: 0, seenOnce: false }
+    peekState = autoOpen
+      ? { cardId, revealed: true, hideAt: nowMs() + PEEK_VISIBLE_MS, seenOnce: true }
+      : { cardId, revealed: false, hideAt: 0, seenOnce: false }
+  } else if (autoOpen && !peekState.revealed) {
+    peekState = { cardId, revealed: true, hideAt: nowMs() + PEEK_VISIBLE_MS, seenOnce: true }
   } else if (peekState.revealed && nowMs() >= peekState.hideAt) {
     peekState = { ...peekState, revealed: false }
   }
@@ -233,12 +260,21 @@ function makePeekCard(view) {
   frame.append(meta)
 
   // Face-down cover (keeps secret hidden until tapped, and after 4 s auto-tuck).
-  const cover = ctx.el('div', 'ch-card-cover')
-  const coverIcon = ctx.el('span', 'ch-cover-icon', isLittle ? '👀' : '★')
-  coverIcon.setAttribute('aria-hidden', 'true')
+  const cover = ctx.el('div', isLittle ? 'ch-card-cover is-little' : 'ch-card-cover')
+  if (isLittle) {
+    const coverArtWrap = ctx.el('div', 'ch-cover-art-wrap')
+    const coverArt = ctx.art('tap-peek.svg', 'Tap to see your picture')
+    coverArt.className = 'ch-cover-art'
+    coverArtWrap.append(coverArt)
+    cover.append(coverArtWrap)
+  } else {
+    const coverIcon = ctx.el('span', 'ch-cover-icon', '★')
+    coverIcon.setAttribute('aria-hidden', 'true')
+    cover.append(coverIcon)
+  }
   const coverTitle = ctx.el('span', 'ch-cover-title', '')
   const coverSub = ctx.el('span', 'ch-cover-sub', 'Keep your screen hidden from everyone else.')
-  cover.append(coverIcon, coverTitle, coverSub)
+  cover.append(coverTitle, coverSub)
 
   // Face-up secret content (hidden via [hidden] whenever tucked).
   const content = ctx.el('div', 'ch-card-body')
@@ -320,7 +356,7 @@ function drawActorReady(view) {
   parts = { stageWrap: wrap, clockEl, statusEl, revealEl: null }
 }
 
-function drawActorActing(view, keyAtDraw, shouldGuard) {
+function drawActorActing(view, keyAtDraw, shouldGuard, autoOpen) {
   const wrap = ctx.el('div', 'ch-layout ch-actor')
   const top = ctx.el('div', 'ch-strip')
   const scoreEl = ctx.el('span', 'ch-count-pill', `This turn: ${view.turnScore}`)
@@ -328,7 +364,11 @@ function drawActorActing(view, keyAtDraw, shouldGuard) {
   clockEl.setAttribute('aria-label', 'Time remaining')
   top.append(scoreEl, clockEl)
 
-  const card = makePeekCard(view)
+  // 2-player Undo sits at the top, far away from GOT IT! at the bottom, and is >= 44 px tall.
+  const undoSlot = ctx.el('div', 'ch-undo-bar')
+  undoSlot.hidden = true
+
+  const card = makePeekCard(view, autoOpen)
 
   const revealEl = ctx.el('div', 'ch-toast')
   revealEl.setAttribute('aria-live', 'polite')
@@ -411,15 +451,16 @@ function drawActorActing(view, keyAtDraw, shouldGuard) {
   actionsWrap.append(gotBtn, passBtn)
   const statusEl = ctx.el('p', 'ch-status')
   statusEl.setAttribute('role', 'status')
-  wrap.append(top, card, revealEl, actionsWrap, statusEl)
+  wrap.append(top, undoSlot, card, revealEl, actionsWrap, statusEl)
   root.append(wrap)
-  parts = { stageWrap: wrap, scoreEl, clockEl, revealEl, gotBtn, passBtn, passText, statusEl, latestPassesLeft: view.passesLeft }
+  parts = { stageWrap: wrap, scoreEl, clockEl, undoSlot, revealEl, gotBtn, passBtn, passText, statusEl, latestPassesLeft: view.passesLeft }
 }
 
 function drawActorPick(view, keyAtDraw) {
   const wrap = ctx.el('div', 'ch-layout ch-pick')
   const top = ctx.el('div', 'ch-strip')
-  const badge = ctx.el('span', 'ch-role-pill is-got', `Got it: ${view.doneWord}`)
+  const badge = ctx.el('span', 'ch-role-pill is-got')
+  badge.append(ctx.el('span', 'ch-pill-text', `Got it: ${view.doneWord}`))
   const clockEl = ctx.el('span', 'ch-clock-pill is-paused', `${secondsText(view.clockLeftMs)}s paused`)
   top.append(badge, clockEl)
 
@@ -603,8 +644,13 @@ function refreshGuesser(view) {
 }
 
 function draw(view, keyAtDraw) {
-  const fromReadySameTurn = lastDrawnPhase === 'ready' && view.turnNumber === lastTurnNumber
-  const shouldGuardActing = view.phase === 'acting' && !fromReadySameTurn && (lastDrawnPhase === 'acting' || lastDrawnPhase === 'pick')
+  const sameTurn = view.turnNumber === lastTurnNumber
+  const fromReadySameTurn = lastDrawnPhase === 'ready' && sameTurn
+  const fromPickOrActingSameTurn = sameTurn && (lastDrawnPhase === 'acting' || lastDrawnPhase === 'pick')
+  const shouldGuardActing = view.phase === 'acting' && !fromReadySameTurn && fromPickOrActingSameTurn
+  // Next word opens by itself after the actor picked a guesser or passed (they are looking at the phone);
+  // still starts covered on turn start (`ready`) and after a reload (`lastDrawnPhase === null`).
+  const autoOpenActing = view.phase === 'acting' && fromPickOrActingSameTurn
 
   clearTimers()
   busy = false
@@ -613,7 +659,7 @@ function draw(view, keyAtDraw) {
 
   if (view.role === 'actor') {
     if (view.phase === 'ready') drawActorReady(view)
-    else if (view.phase === 'acting') drawActorActing(view, keyAtDraw, shouldGuardActing)
+    else if (view.phase === 'acting') drawActorActing(view, keyAtDraw, shouldGuardActing, autoOpenActing)
     else if (view.phase === 'pick') drawActorPick(view, keyAtDraw)
     else drawTurnReveal(view)
   } else if (view.phase === 'turn-reveal') {

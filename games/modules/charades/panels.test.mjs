@@ -224,9 +224,27 @@ test('Charades in real browser: 2 players, Little picture card, latecomer, reloa
     await p3.run(`document.querySelectorAll('.avatar-tile')[2].click()`)
     await p3.until(says("You're in next"))
 
-    // Skip to Turn 2: Little player (p2) gets a covered picture card; tapping reveals an /art/ SVG!
+    // Let the 3 s 2-player Undo window commit the point before skipping to Turn 2!
+    fastForward(server, 3_100)
+
+    // Skip to Turn 2: Little player (p2) gets a covered picture card with drawn tap-peek.svg (~half the card); tapping reveals an /art/ SVG!
     server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber })
-    await p2.until(says('Tap to see your picture'))
+    await p2.until(`Boolean(document.querySelector('.ch-cover-art'))`, 'Little tap-peek illustration')
+    const littleCover = await p2.run(`(() => {
+      const card = document.querySelector('.ch-card-btn').getBoundingClientRect();
+      const art = document.querySelector('.ch-cover-art');
+      const r = art.getBoundingClientRect();
+      return {
+        src: art.getAttribute('src'),
+        tucked: document.querySelector('.ch-card-btn').classList.contains('is-tucked'),
+        ratio: card.height > 0 ? r.height / card.height : 0,
+        anim: getComputedStyle(art).animationName,
+      };
+    })()`)
+    assert.equal(littleCover.src, '/games/charades/tap-peek.svg')
+    assert.equal(littleCover.tucked, true)
+    assert.ok(littleCover.ratio >= 0.3, `Little tap-peek sign too small (${littleCover.ratio.toFixed(2)} of card)`)
+    assert.notEqual(littleCover.anim, 'none', 'Little tap-peek sign should gently pulse')
     await p2.run(`document.querySelector('.ch-card-btn').click()`)
     await p2.until(`document.querySelector('.ch-card-img') && document.querySelector('.ch-card-img').getAttribute('src').startsWith('/art/')`)
     await p3.until(says('is up next'))
@@ -320,17 +338,38 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     server.addBotPlayer({ name: 'Tala' })
 
     await p1.until(`(() => { ${PRESS}; return press('More games') })()`, 'More games')
+    const startAt = Date.now()
     await p1.until(`(() => { ${PRESS}; return press('Charades') })()`, 'Charades')
     await tv.until(says('Get ready'))
 
-    // #7: TV clock in ready MUST show a digit
-    const readyClock = await tv.run(`(document.querySelector('.ch-tv-ready-num') || {}).textContent || ''`)
-    assert.match(readyClock.trim(), /^\d+$/, `ready clock missing digit: "${readyClock}"`)
+    // #7: TV clock in ready MUST show a digit, and TV how-to has a moving picture!
+    const readyInfo = await tv.run(`(() => {
+      const num = (document.querySelector('.ch-tv-ready-num') || {}).textContent || '';
+      const art = document.querySelector('.ch-tv-howto-art');
+      return {
+        num: num.trim(),
+        howtoSrc: art ? art.getAttribute('src') : null,
+        howtoAnim: art ? getComputedStyle(art).animationName : 'none',
+      };
+    })()`)
+    assert.match(readyInfo.num, /^\d+$/, `ready clock missing digit: "${readyInfo.num}"`)
+    assert.equal(readyInfo.howtoSrc, '/games/charades/howto-act.svg')
+    assert.notEqual(readyInfo.howtoAnim, 'none', 'TV how-to picture should animate')
 
-    // #5: Word starts hidden behind "Your turn! Tap to see your word"
+    // Re-check #5: Card MUST start covered immediately on mount (< 1.5 s, NEVER waiting 4 s for auto-tuck!).
     const word1 = server.getRoom().getState().game.state.turn.current.word
-    await p1.until(says('Your turn! Tap to see your word'))
-    assert.equal(await p1.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'word must be hidden until tapped')
+    await p1.until(`Boolean(document.querySelector('.ch-card-btn'))`, 'actor card mounted')
+    const initialCover = await p1.run(`(() => {
+      const btn = document.querySelector('.ch-card-btn');
+      const body = document.querySelector('.ch-card-body');
+      return {
+        tucked: btn.classList.contains('is-tucked'),
+        bodyHidden: Boolean(body && body.hidden),
+        leakedWord: document.body.innerText.includes(${JSON.stringify(word1)}),
+      };
+    })()`)
+    assert.ok(Date.now() - startAt < 2_500, 'card mount took too long to prove it started covered')
+    assert.deepEqual(initialCover, { tucked: true, bodyHidden: true, leakedWord: false })
 
     // Tap to see word -> word shows!
     await p1.run(`document.querySelector('.ch-card-btn').click()`)
@@ -370,11 +409,21 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     assert.equal(await p1.run(`window.__doCount`), 1, 'busy guard must block second click while request in flight')
 
     // #1: Pick screen starts with 600 ms guard on ALL pick buttons (including Everyone & Oops) and greys them!
-    const pickGuarded = await p1.run(`(() => {
+    // Also verify green pill text is vertically centred inside `.ch-role-pill.is-got`!
+    const pickInfo = await p1.run(`(() => {
       const btns = [...document.querySelectorAll('.game-charades button')].filter(b => b.offsetParent);
-      return btns.length >= 4 && btns.every(b => b.disabled && b.classList.contains('is-guarded'));
+      const pill = document.querySelector('.ch-role-pill.is-got');
+      const txt = pill ? pill.querySelector('.ch-pill-text') : null;
+      const pr = pill ? pill.getBoundingClientRect() : null;
+      const tr = txt ? txt.getBoundingClientRect() : null;
+      const centerDiff = pr && tr ? Math.abs((pr.top + pr.height / 2) - (tr.top + tr.height / 2)) : 99;
+      return {
+        allGuarded: btns.length >= 4 && btns.every(b => b.disabled && b.classList.contains('is-guarded')),
+        centerDiff,
+      };
     })()`)
-    assert.equal(pickGuarded, true, 'all pick buttons must be guarded and greyed when pick screen draws')
+    assert.equal(pickInfo.allGuarded, true, 'all pick buttons must be guarded and greyed when pick screen draws')
+    assert.ok(pickInfo.centerDiff <= 2.5, `green pill text off-center by ${pickInfo.centerDiff}px`)
 
     // #7: TV clock in pick MUST show a number
     const pickClock = await tv.run(`(document.querySelector('.ch-tv-clock-num') || {}).textContent || ''`)
@@ -398,17 +447,37 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     await new Promise(r => setTimeout(r, 650))
     await p1.run(`(() => { ${PRESS}; return press('Bear') })()`)
 
-    // #6: TV shows bouncy winner animal + word + +1 badges; guesser phone shows finished word toast
+    // Re-check #1: After picking a guesser, the next word auto-opens immediately (they are looking at the phone)!
+    const word2 = server.getRoom().getState().game.state.turn.current.word
+    await p1.until(`!document.querySelector('.ch-card-btn').classList.contains('is-tucked') && document.body.innerText.includes(${JSON.stringify(word2)})`, 'next word auto-opened after pick')
+
+    // #6 & re-check #5: TV shows bouncy winner animal + word + real `.strip-points` +1 badges; guesser phone shows finished word toast.
     await tv.until(says(word1))
     await tv.until(`Boolean(document.querySelector('.ch-tv-winner-avatar'))`, 'bouncy winner animal on TV')
-    await tv.until(`document.querySelectorAll('.strip-delta').length >= 1 || document.body.innerText.includes('+1')`, '+1 badges shown')
+    await tv.until(`document.querySelectorAll('.strip-points').length >= 2`, 'real .strip-points +1 badges shown on TV')
     await p2.until(says(word1))
 
-    // #6 & #7: After 3 s, finished word AND +1 badges clear on TV, and finished word clears on phone!
+    // #6 & re-check #5: After 3 s, finished word AND real `.strip-points` badges clear on TV, and finished word clears on phone!
     await new Promise(r => setTimeout(r, 3_300))
     assert.equal(await tv.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'finished word must clear on TV after 3 s')
-    assert.equal(await tv.run(`document.querySelectorAll('.strip-delta').length`), 0, '+1 badges must clear with the word card on TV')
+    assert.equal(await tv.run(`document.querySelectorAll('.strip-points').length`), 0, '.strip-points +1 badges must clear with the word card on TV')
     assert.equal(await p2.run(`document.body.innerText.includes(${JSON.stringify(word1)})`), false, 'finished word must clear on phone after 3 s')
+
+    // Re-check #1: After 4 s, the auto-opened word hides itself; Pass auto-opens word 3; reload covers it immediately!
+    await new Promise(r => setTimeout(r, 1_100))
+    assert.equal(await p1.run(`document.querySelector('.ch-card-btn').classList.contains('is-tucked')`), true, 'auto-opened word must hide after 4 s')
+    await p1.run(`document.querySelector('.ch-btn-pass').click()`)
+    const word3 = server.getRoom().getState().game.state.turn.current.word
+    await p1.until(`!document.querySelector('.ch-card-btn').classList.contains('is-tucked') && document.body.innerText.includes(${JSON.stringify(word3)})`, 'next word auto-opened after pass')
+    const reloadAt = Date.now()
+    await p1.run(`location.reload()`)
+    await p1.until(`Boolean(document.querySelector('.ch-card-btn'))`, 'actor card reloaded')
+    const afterReload = await p1.run(`({
+      tucked: document.querySelector('.ch-card-btn').classList.contains('is-tucked'),
+      leaked: document.body.innerText.includes(${JSON.stringify(word3)}),
+    })`)
+    assert.ok(Date.now() - reloadAt < 2_500, 'reload check must happen before 4 s auto-tuck')
+    assert.deepEqual(afterReload, { tucked: true, leaked: false })
 
     // End turn -> #6: TV "Time's up!" screen shows "Next: Bear"
     const left = Math.max(50, server.getRoom().nextDeadline() - server.now() + 50)
@@ -417,7 +486,7 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     await tv.until(says('Next: Bear'))
   }
 
-  // --- Part B: 2-player 3 s Undo button on phone ---
+  // --- Part B: 2-player 3 s Undo button on phone (>= 44 px tall and far away from GOT IT!) ---
   {
     const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(43), restartDelayMs: null })
     t.after(() => server.close())
@@ -434,9 +503,23 @@ test('review #1, #2, #5, #6, #7: 600 ms guard, busy guard, tap-to-peek auto-tuck
     await p1.until(says('GOT IT!'))
     await p1.run(`document.querySelector('.ch-btn-got').click()`)
     await p1.until(says('Undo'))
-    // 600 ms guard blocks blind double tap on GOT IT, while Undo is immediately tappable!
-    const gotGuarded = await p1.run(`document.querySelector('.ch-btn-got').disabled`)
-    assert.equal(gotGuarded, true)
+    // 600 ms guard blocks blind double tap on GOT IT, while Undo is >= 44 px tall and separated from GOT IT by the card!
+    const undoGeo = await p1.run(`(() => {
+      const undo = document.querySelector('.ch-btn-undo').getBoundingClientRect();
+      const card = document.querySelector('.ch-card-btn').getBoundingClientRect();
+      const got = document.querySelector('.ch-btn-got');
+      const gotR = got.getBoundingClientRect();
+      return {
+        gotDisabled: got.disabled,
+        undoHeight: Math.round(undo.height),
+        aboveCard: undo.bottom <= card.top + 8,
+        gapToGot: Math.round(gotR.top - undo.bottom),
+      };
+    })()`)
+    assert.equal(undoGeo.gotDisabled, true)
+    assert.ok(undoGeo.undoHeight >= 44, `Undo button too short: ${undoGeo.undoHeight}px`)
+    assert.equal(undoGeo.aboveCard, true, 'Undo button should sit at the top, above the word card')
+    assert.ok(undoGeo.gapToGot >= 100, `Undo button too close to GOT IT (${undoGeo.gapToGot}px)`)
     await p1.run(`document.querySelector('.ch-btn-undo').click()`)
     await p1.until(says('This turn: 0'))
     assert.equal(server.getRoom().getState().players[0].score, 0)
@@ -515,6 +598,10 @@ test('review #3: Little actor and 5/8-player pick fit with zero clipping at ever
       await p.run(`document.querySelector('.ch-btn-got').click()`)
       await p.until(says('Who guessed first?'))
       await assertFits(p, `pick-${players}p-${w}x${h}`, { checkSingleLineNames: true })
+      if (w === 390 && h === 664 && players === 8) {
+        const avatarPx = await p.run(`Math.round(document.querySelector('.ch-guesser-avatar').getBoundingClientRect().width)`)
+        assert.ok(avatarPx >= 44, `8-player animals at 390x664 should be >= 44px, got ${avatarPx}px`)
+      }
     } finally {
       await server.close()
     }

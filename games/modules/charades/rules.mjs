@@ -29,9 +29,10 @@ export const MAX_TURNS = 16
 export const GOAL_LINE = 'Act it out. No talking!'
 const MAX_USED_ID_LENGTH = 40
 
-// Animals & easy-to-act subjects come first for Little players; static objects follow.
-const LITTLE_FIRST_PICTURES = new Set([
-  'dog', 'cat', 'fish', 'turtle', 'crab', 'chicken', 'pig', 'butterfly',
+// Static objects follow animals, characters, actions, and instruments for Little players
+// (works automatically with both the 17 base pictures and PR #123's 55 pictured charades words).
+const LITTLE_STATIC_PICTURES = new Set([
+  'banana', 'coconut', 'egg', 'flower', 'house', 'tree', 'boat', 'car', 'ball', 'shoe', 'umbrella',
 ])
 
 function hash32(text) {
@@ -114,9 +115,33 @@ function normalizeWords(data) {
 }
 
 function shuffleLittlePool(pool, random) {
-  const first = pool.filter(entry => entry.picture && LITTLE_FIRST_PICTURES.has(entry.picture))
-  const rest = pool.filter(entry => !entry.picture || !LITTLE_FIRST_PICTURES.has(entry.picture))
+  const first = pool.filter(entry => entry.picture && !LITTLE_STATIC_PICTURES.has(entry.picture))
+  const rest = pool.filter(entry => !entry.picture || LITTLE_STATIC_PICTURES.has(entry.picture))
   return [...shuffle(first, random), ...shuffle(rest, random)]
+}
+
+function levelTiers(allWords, wordsOption) {
+  const easy = allWords.filter(e => e.level === 'easy')
+  const middle = allWords.filter(e => e.level === 'middle')
+  const hard = allWords.filter(e => e.level === 'hard')
+  if (wordsOption === 'easy') return [easy, middle, hard].filter(tier => tier.length > 0)
+  if (wordsOption === 'hard') return [hard, middle, easy].filter(tier => tier.length > 0)
+  return [allWords]
+}
+
+function orderTieredPool(tiers, used, random) {
+  const usedPos = new Map()
+  for (let i = 0; i < used.length; i++) usedPos.set(used[i], i)
+  const freshByTier = tiers.flatMap(tier => shuffle(tier.filter(entry => !usedPos.has(entry.id)), random))
+  const primary = tiers[0] ?? []
+  const rest = tiers.slice(1).flat()
+  const stalePrimary = primary
+    .filter(entry => usedPos.has(entry.id))
+    .sort((a, b) => usedPos.get(a.id) - usedPos.get(b.id))
+  const staleRest = rest
+    .filter(entry => usedPos.has(entry.id))
+    .sort((a, b) => usedPos.get(a.id) - usedPos.get(b.id))
+  return [...freshByTier, ...stalePrimary, ...staleRest]
 }
 
 function orderPool(pool, used, random, prioritizeAnimals = false) {
@@ -130,26 +155,22 @@ function orderPool(pool, used, random, prioritizeAnimals = false) {
   return [...orderedFresh, ...stale]
 }
 
-function buildPools({ words, pictures }, wordsOption) {
+function buildPools({ words, pictures }) {
   const easy = words.filter(e => e.level === 'easy')
-  const hard = words.filter(e => e.level === 'hard')
-  let normalPool
-  if (wordsOption === 'easy') normalPool = easy.length > 0 ? easy : words
-  else if (wordsOption === 'hard') normalPool = hard.length > 0 ? hard : words
-  else normalPool = words
   const littlePool = pictures.length > 0 ? pictures : (easy.length > 0 ? easy : words)
-  return { normalPool, littlePool }
+  return { normalPool: words, littlePool }
 }
 
 function drawWord(state, isLittle, random, avoidWord = null) {
   const deckKey = isLittle ? 'littleDeck' : 'normalDeck'
-  const poolKey = isLittle ? 'littlePool' : 'normalPool'
   const usedSet = new Set(state.usedWords)
   let deck = [...state[deckKey]]
   let chosenIndex = deck.findIndex(entry => !usedSet.has(entry.id) && entry.word !== avoidWord)
 
   if (chosenIndex === -1) {
-    const fresh = orderPool(state[poolKey], state.usedWords, random, isLittle)
+    const fresh = isLittle
+      ? orderPool(state.littlePool, state.usedWords, random, true)
+      : orderTieredPool(levelTiers(state.normalPool, state.options.words), state.usedWords, random)
     chosenIndex = fresh.findIndex(entry => entry.word !== avoidWord)
     if (chosenIndex === -1) chosenIndex = 0
     deck = fresh
@@ -165,9 +186,9 @@ function drawWord(state, isLittle, random, avoidWord = null) {
   }
 }
 
-function activeGuessersFor(turn, seats) {
-  const present = new Set(seats.filter(seat => !seat.away).map(seat => seat.id))
-  return turn.who.filter(id => id !== turn.actorId && present.has(id))
+function seatedGuessersFor(turn, seats) {
+  const seated = new Set(seats.map(seat => seat.id))
+  return turn.who.filter(id => id !== turn.actorId && seated.has(id))
 }
 
 // Someone away when their turn arrives moves to the end of the queue once; dropped only if still away then.
@@ -200,9 +221,10 @@ function startNextTurn(state, seats, now, random) {
     }
   }
   const actorId = entry.id
-  const whoSet = new Set(whoPlays(seats))
-  whoSet.add(actorId)
-  const who = seats.filter(seat => whoSet.has(seat.id)).map(seat => seat.id)
+  // Everyone already seated at turn start is in the turn (so a guesser whose phone locked on the
+  // couch stays pickable); latecomers joining later are still kept out until the next turn.
+  const who = seats.map(seat => seat.id)
+  if (!who.includes(actorId)) who.push(actorId)
   const actorLittle = littleOnes(seats).includes(actorId)
   const { card, usedId, patch } = drawWord(state, actorLittle, random, null)
   const nextState = {
@@ -402,7 +424,7 @@ export function start({ seats, options = {}, data = {}, used = [], now, random }
   const turnDurationMs = timeOption === 's60' ? TURN_MS_LONG : TURN_MS_SHORT
 
   const normalized = normalizeWords(data)
-  const { normalPool, littlePool } = buildPools(normalized, wordsOption)
+  const { normalPool, littlePool } = buildPools(normalized)
   const seatIds = seats.map(seat => seat.id)
   const initialActors = whoPlays(seats)
   const actors = initialActors.length > 0 ? initialActors : seatIds
@@ -418,6 +440,7 @@ export function start({ seats, options = {}, data = {}, used = [], now, random }
   const zeroMap = Object.fromEntries(seatIds.map(id => [id, 0]))
   const baseState = {
     done: false,
+    hadActing: false,
     options: { words: wordsOption, turns: turnsOption, time: timeOption },
     roundsPerPlayer,
     turnDurationMs,
@@ -432,7 +455,7 @@ export function start({ seats, options = {}, data = {}, used = [], now, random }
     turnQueue,
     normalPool,
     littlePool,
-    normalDeck: orderPool(normalPool, used, random, false),
+    normalDeck: orderTieredPool(levelTiers(normalPool, wordsOption), used, random),
     littleDeck: orderPool(littlePool, used, random, true),
     usedWords: [],
     turn: null,
@@ -458,6 +481,7 @@ export function advance(state, { seats, now, random }) {
     return {
       state: {
         ...state,
+        hadActing: true,
         turn: {
           ...turn,
           phase: 'acting',
@@ -509,8 +533,8 @@ export function advance(state, { seats, now, random }) {
   }
 
   if (turn.phase === 'pick') {
-    const present = new Set(seats.filter(seat => !seat.away).map(seat => seat.id))
-    const active = turn.pickCandidates.filter(id => present.has(id))
+    const seated = new Set(seats.map(seat => seat.id))
+    const active = turn.pickCandidates.filter(id => seated.has(id))
     const label = active.length > 0 ? 'everyone' : null
     return settlePick(state, seats, active, label, now, random)
   }
@@ -571,7 +595,7 @@ export function act(state, { seats, player, action, now, random }) {
     if (turn.phase !== 'acting') return { refuse: 'not-now' }
     const { state: base, points: flushedPoints } = flushPendingUndo(state)
     const activeTurn = base.turn
-    const guessers = activeGuessersFor(activeTurn, seats)
+    const guessers = seatedGuessersFor(activeTurn, seats)
     if (guessers.length <= 1) {
       const guesserId = guessers[0] ?? null
       const revealSeq = base.revealSeq + 1
@@ -659,8 +683,8 @@ export function act(state, { seats, player, action, now, random }) {
 
   if (action.type === 'pick') {
     if (turn.phase !== 'pick') return { refuse: 'not-now' }
-    const present = new Set(seats.filter(seat => !seat.away).map(seat => seat.id))
-    const activeCandidates = turn.pickCandidates.filter(id => present.has(id))
+    const seated = new Set(seats.map(seat => seat.id))
+    const activeCandidates = turn.pickCandidates.filter(id => seated.has(id))
     let guesserIds
     let label
     if (action.guesser === 'everyone') {
@@ -775,8 +799,8 @@ export function seat(state, { seats, player, change, now, random }) {
     const pickCandidates = flushed.turn.pickCandidates.filter(id => id !== player.id)
     const nextState = { ...cleaned, turn: { ...flushed.turn, who, pickCandidates } }
     if (flushed.turn.phase === 'pick') {
-      const present = new Set(seats.filter(s => !s.away).map(s => s.id))
-      if (pickCandidates.filter(id => present.has(id)).length === 0) {
+      const seated = new Set(seats.map(s => s.id))
+      if (pickCandidates.filter(id => seated.has(id)).length === 0) {
         const settled = settlePick(nextState, seats, [], null, now, random)
         return { ...settled, points: mergePoints(flushedPoints, settled.points) }
       }
@@ -789,15 +813,6 @@ export function seat(state, { seats, player, change, now, random }) {
       const { state: flushed, points: flushedPoints } = flushPendingUndo(state)
       const next = startNextTurn(flushed, seats, now, random)
       return Object.keys(flushedPoints).length > 0 ? { ...next, points: flushedPoints } : next
-    }
-    if (turn.phase === 'pick' && turn.pickCandidates.includes(player.id)) {
-      const pickCandidates = turn.pickCandidates.filter(id => id !== player.id)
-      const nextState = { ...state, turn: { ...turn, pickCandidates } }
-      const present = new Set(seats.filter(s => !s.away).map(s => s.id))
-      if (pickCandidates.filter(id => present.has(id)).length === 0) {
-        return settlePick(nextState, seats, [], null, now, random)
-      }
-      return { state: nextState }
     }
     return { state }
   }
@@ -814,7 +829,10 @@ export function seat(state, { seats, player, change, now, random }) {
 
 export function skip(state, { seats, now, random }) {
   if (state.done || !state.turn) return { refuse: 'not-now' }
-  return startNextTurn(state, seats, now, random)
+  const cleaned = state.turn.pendingUndo
+    ? { ...state, familyTotal: Math.max(0, state.familyTotal - 1) }
+    : state
+  return startNextTurn(cleaned, seats, now, random)
 }
 
 export function tv(state, { seats, now }) {
@@ -897,14 +915,14 @@ export function phone(state, { seats, player, now }) {
   }
 
   if (turn.phase === 'pick') {
-    const present = new Set(seats.filter(seat => !seat.away).map(seat => seat.id))
+    const seated = new Set(seats.map(seat => seat.id))
     return {
       ...base,
       role: 'actor',
       little: turn.actorLittle,
       doneWord: turn.pendingWord.word,
       donePicture: turn.actorLittle ? turn.pendingWord.picture : null,
-      guessers: turn.pickCandidates.filter(id => present.has(id)),
+      guessers: turn.pickCandidates.filter(id => seated.has(id)),
     }
   }
 
@@ -956,8 +974,11 @@ export function finished(state, { seats, early = false } = {}) {
   }
 
   if (total === 0) {
+    let text = '0 words this time — try Easy!'
+    if (!state.hadActing) text = 'No words played this round.'
+    else if (state.options.words === 'easy') text = '0 words this time — great warm-up!'
     return {
-      moment: { text: '0 words this time — try Easy!', ids: [] },
+      moment: { text, ids: [] },
       standings,
     }
   }
