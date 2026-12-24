@@ -42,7 +42,8 @@ a copy of them, by itself skips the checks and can show an unchecked word.
 ## Fields
 
 - **`fake`**: `question` has one blank, written `___`. `accept` has two or three
-  other ways a player might type the true answer. `decoys` has four wrong answers
+  other ways a player might type the true answer. Put its main word there alone, such
+  as "ocean": the game then refuses everything with that word in it. `decoys` has four wrong answers
   for when few people play. `about` is `pacific` (Guam, the Marianas and the wider
   Pacific) or `world`. Compare typed answers with `answerKey(text)`, which ignores
   capitals, accents, plurals and small words such as "the".
