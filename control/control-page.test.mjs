@@ -1367,7 +1367,7 @@ test('pictures that fail try again, and Back and reload restore the filter and t
   const f = gallery([b, a])
   const { screen } = f
   await setImmediate()
-  assert.equal(photoCountText(screen), '2 photos, 2 hidden.')
+  assert.equal(photoCountText(screen), '2 photos, 2 hidden')
   filterTo(screen, 'hidden')
   assert.equal(photoCountText(screen), '2 photos')
   const tile = grid(screen).children[1]

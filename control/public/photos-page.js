@@ -147,11 +147,13 @@ export function photosScreen({
   const tools = node('div', '', 'photo-tools')
   tools.append(about, empties, filterButton)
   tools.hidden = true
+  const goesSoon = node('p', 'Each photo is deleted for good when its days run out.', 'photo-note details')
+  goesSoon.hidden = true
   const loading = node('p', 'Loading photos…')
   loading.role = 'status'
   const recovery = node('div', '', 'photo-recovery stack')
   const nothing = node('div', '', 'photo-nothing')
-  main.replaceChildren(header, photoSections(), loading, recovery, tools, grid.element, nothing, bar.bar)
+  main.replaceChildren(header, photoSections(), loading, recovery, tools, goesSoon, grid.element, nothing, bar.bar)
   enterScreen(heading)
   void list.refresh()
   const poll = setInterval(() => { if (awake()) void list.refresh() }, 3000)
@@ -235,6 +237,7 @@ export function photosScreen({
     select.hidden = !mayEdit() || filter === 'skipped' || !photos.length
     select.classList.toggle('photo-away', grid.isChoosing())
     empties.hidden = filter !== 'deleted' || !mayRemoveForGood() || !deleted?.length
+    goesSoon.hidden = filter !== 'deleted' || !photos.length
     filterButton.hidden = !hidden && !photos.length
     filterWords.textContent = filter === 'all' ? 'Filter' : FILTERS[filter]
     filterButton.setAttribute('aria-pressed', String(filter !== 'all'))
@@ -254,17 +257,16 @@ export function photosScreen({
   // How many there are, and how many of them the TV plays.
   function countWords(photos, shown) {
     if (!photos.length) return ['']
-    if (filter === 'deleted') return [number(photos.length) + '. Each one is deleted for good when its days run out.']
     if (filter !== 'all') return [number(photos.length)]
     const hidden = photos.length - shown.length
-    const all = number(photos.length) + (hidden ? ', ' + hidden.toLocaleString('en') + ' hidden' : '') + '.'
+    const all = number(photos.length) + (hidden ? ', ' + hidden.toLocaleString('en') + ' hidden' : '')
     const today = shown.filter(photo => photo.inRotation).length
     if (mayEdit() && list.data.choice?.mode === 'albums') {
       const playing = shown.filter(photo => photo.plays).length
-      if (!playing) return [all + ' No photos are playing. ', true]
-      return [all + ' The TV plays ' + showingAlbumsText(list.data) + ': ' + number(playing) + (today < playing ? ', ' + today.toLocaleString('en') + ' of them today.' : '.')]
+      if (!playing) return [all + '. No photos are playing. ', true]
+      return [all + '. The TV plays ' + showingAlbumsText(list.data) + ': ' + number(playing) + (today < playing ? ', ' + today.toLocaleString('en') + ' of them today.' : '.')]
     }
-    return [all + (today < shown.length ? ' ' + today.toLocaleString('en') + ' of them take their turn on the TV today.' : '')]
+    return [all + (today < shown.length ? '. ' + today.toLocaleString('en') + ' of them take their turn on the TV today.' : '')]
   }
 
   function renderNothing() {
