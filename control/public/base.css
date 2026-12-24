@@ -205,7 +205,7 @@ label { gap: var(--s2); font-size: var(--body); font-weight: 600; }
 }
 
 /* The title of a page, with at most two actions at its right. What follows starts at the same distance everywhere. */
-.heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-height: var(--touch); }
+.heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-height: var(--action); }
 .screen > .heading { margin-bottom: var(--s5); }
 
 /* --- Icons and round things --- */
@@ -302,7 +302,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 .tab-links .icon { width: 24px; height: 24px; }
 .tab-links a[aria-current] { color: var(--accent); }
 .tab-links .count { position: absolute; top: 4px; left: calc(50% + 6px); }
-.brand, .tabs .live, .tab-links .tab-wide { display: none; }
+.brand, .tabs .live, .side-me, .tab-links .tab-wide { display: none; }
 
 @media (min-width: 52.5em) {
   .tabs {
@@ -319,6 +319,10 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
   .tab-links a[aria-current] { background: var(--accent-soft); color: var(--accent); }
   .tab-links .count { position: static; margin-left: auto; }
   .tabs .live { display: grid; margin: auto 0 0; padding-top: var(--s5); }
+  .side-me { display: flex; justify-content: flex-start; flex: none; gap: var(--s3); margin-top: var(--s4); padding: var(--s1) var(--s2); background: none; text-align: left; }
+  .side-me .initial { width: 36px; height: 36px; }
+  .side-me-name { min-width: 0; overflow-wrap: anywhere; }
+  .home-me { display: none; } /* The same as the one above, for phones. */
   @media (hover: hover) {
     .tab-links a:hover:not([aria-current]) { background: var(--sunken); color: var(--ink); }
   }
@@ -326,6 +330,7 @@ dialog .list-card { background: var(--sunken); box-shadow: none; }
 /* A very short window (or very large letters) keeps the picture out of the way of the links. */
 @media (min-width: 52.5em) and (max-height: 32em) {
   .tabs .live { display: none; }
+  .side-me { margin-top: auto; }
 }
 
 /* --- Messages: one toast above the tabs, and one quiet line for what stays wrong --- */

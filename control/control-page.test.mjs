@@ -249,6 +249,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     get innerWidth() { return env.viewport?.width ?? 0 },
     get innerHeight() { return env.viewport?.height ?? 0 },
     ...(env.visualViewport ? { visualViewport: env.visualViewport } : {}),
+    ...(env.laptop ? { matchMedia: query => ({ matches: query.includes('min-width'), addEventListener() {} }) } : {}),
     scrollTo(x, y) { scrollY = y ?? x.top },
     addEventListener: addWindowEvent,
     removeEventListener: removeWindowEvent
@@ -2223,7 +2224,7 @@ function tvPage(initial = {}, { role = owner, storage, onPost } = {}) {
       }
       return viewFor(state)
     }
-    if (onPost) {
+    if (onPost && data !== undefined) {
       const override = onPost(path, data, state)
       if (override !== undefined) return override
     }
@@ -13519,6 +13520,56 @@ test('the numbers on the tabs are what waits, and they are said in words', async
   p.dialog.querySelectorAll('button').find(item => /People and invites/.test(item.textContent)).click()
   await settle()
   assert.deepEqual([p.dialog.open, f.heading()], [false, 'People'])
+})
+
+test('the number of photos to check is whole or not there, whichever screen is opened first', async () => {
+  for (const path of ['/', '/photos', '/check', '/albums', '/tv', '/games', '/devices']) {
+    const seen = new Set()
+    let answerReview
+    const f = framePage(path, {
+      on(address) {
+        if (address === '/api/photos') return { shown: [photo(1)], hidden: [], waiting: [{ ...photo(2), state: 'waiting' }], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
+        if (address === '/api/review') {
+          return new Promise(resolve => { answerReview = () => resolve({ immich: 'ok', paused: null, checking: false, waiting: 2, approving: 0, next: [], recent: [] }) })
+        }
+      }
+    })
+    const look = () => seen.add(f.p.nav.querySelectorAll('a').find(link => link.href === '/photos').getAttribute('aria-label'))
+    await settle()
+    look()
+    answerReview()
+    await settle()
+    look()
+    assert.deepEqual([...seen], [null, 'Photos, 3 to check'], path)
+  }
+})
+
+test('when the library doesn’t answer, the photos that were sent still count', async () => {
+  const f = framePage('/tv', {
+    on(address) {
+      if (address === '/api/photos') return { shown: [], hidden: [], waiting: [{ ...photo(2), state: 'waiting' }], skipped: [], albums: [], choice: { mode: 'all', version: 1 } }
+      if (address === '/api/review') return { status: 503, error: 'try-again' }
+    }
+  })
+  await settle()
+  assert.equal(f.p.nav.querySelectorAll('a').find(link => link.href === '/photos').getAttribute('aria-label'), 'Photos, 1 to check')
+})
+
+test('on a laptop the side column has the picture of the TV and this device, and People only once', async () => {
+  const f = framePage('/tv', { photos: [{ ...photo(1), onTV: true }, photo(2)], env: { laptop: true } })
+  const { p } = f
+  await settle()
+  assert.match(p.nav.textContent, /On the TV now.*All photos/)
+  assert.equal(p.nav.querySelectorAll('img').length, 1)
+  const me = p.nav.querySelectorAll('button').find(item => item.className === 'side-me')
+  assert.match(me.textContent, /Test owner/)
+  me.focus()
+  me.click()
+  assert.match(p.dialog.textContent, /Test owner.*Owner · Does everything/)
+  assert.doesNotMatch(p.dialog.textContent, /People and invites/)
+  p.dialog.fire('cancel')
+  assert.equal(p.document.activeElement, me)
+  assert.match(pageStyle('base'), /@media \(min-width: 52\.5em\) \{[^@]*\.home-me \{ display: none; \}/)
 })
 
 test('a member with no switches has Home and Photos, and is told whom to ask for the rest', async () => {
