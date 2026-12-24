@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { fakeGames, largestState, player } from './games.fixture.mjs'
 
 // Every page's script in one scope, as if it were one file.
 const script = [
@@ -261,6 +262,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   return {
     document, main, nav, dialog, notice, calls, uploads, location, storage, history,
     get scrollY() { return scrollY },
+    get now() { return elapsed },
     scroll(y) { scrollY = y },
     advance(ms) { elapsed += ms },
     // Let time go by and run each timer when it's due, in order.
@@ -9242,524 +9244,727 @@ test('Show more still reaches every skipped photo after more than a page of new 
   assert.ok(f.screen.buttonByKey('skipped-back:' + fresh[60].id))
 })
 
-function gamesHarness({
-  role = 'owner',
-  gamesConfigured = true,
-  initialGamesState,
-  initialTvState,
-  onRequest
-} = {}) {
-  const gamesState = structuredClone(initialGamesState ?? {
-    v: 1,
-    settings: { game: 'match', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' },
-    packs: [{ id: 'kids', title: 'Pictures', kind: 'kids' }],
-    room: null
-  })
-  const tvState = structuredClone(initialTvState ?? {
-    reading: { on: 'hafaTV', app: null, age: 50 },
-    live: true,
-    busy: false,
-    actions: ['return', 'game', 'YouTube', 'Netflix'],
-    pause: null,
-    last: null,
-    game: 'ready'
-  })
-  let canManage = role === 'owner'
-  const screen = page('/games', (reqPath, data) => {
-    if (onRequest) {
-      const custom = onRequest(reqPath, data, { gamesState, tvState })
-      if (custom !== undefined) return custom
-    }
-    if (reqPath === '/api/session') {
-      return { id: role, name: 'Test ' + role, role, state: 'active', ...(gamesConfigured ? { games: true } : {}) }
-    }
-    if (reqPath === '/api/games') {
-      return gamesConfigured
-        ? { configured: true, available: true, stateAge: 0, state: structuredClone(gamesState), guestUrl: 'https://games.example.test:8756/', canManage }
-        : { configured: false, available: false, state: null, guestUrl: null, canManage }
-    }
-    if (reqPath === '/api/tv') {
-      return { available: true, stateAge: 0, state: structuredClone(tvState), canPause: canManage }
-    }
-    if (reqPath === '/api/games/set') {
-      gamesState.settings[data.key] = data.value
-      if (gamesState.room && gamesState.room.status === 'lobby') {
-        gamesState.room.needed = gamesState.settings.game === 'draw' ? 2 : 1
-      }
-      return structuredClone(gamesState)
-    }
-    if (reqPath === '/api/games/start') {
-      gamesState.room.status = 'playing'
-      gamesState.room.game = gamesState.settings.game
-      gamesState.room.stage += 1
-      gamesState.room.canSkip = gamesState.settings.game === 'draw'
-      gamesState.room.turnPlayerId = gamesState.settings.game === 'draw' ? (gamesState.room.players[0]?.id ?? null) : null
-      return structuredClone(gamesState)
-    }
-    if (reqPath === '/api/games/skip') {
-      gamesState.room.stage += 1
-      return structuredClone(gamesState)
-    }
-    if (reqPath === '/api/games/remove') {
-      gamesState.room.players = gamesState.room.players.filter(p => p.id !== data.playerId)
-      gamesState.room.stage += 1
-      return structuredClone(gamesState)
-    }
-    if (reqPath === '/api/games/end') {
-      gamesState.room = null
-      return structuredClone(gamesState)
-    }
-    assert.fail('unexpected request: ' + reqPath)
-  })
-  return {
-    screen,
-    gamesState,
-    tvState,
-    setCanManage(v) { canManage = v },
-    tap(control) {
-      screen.advance(700)
-      control.fire('pointerdown', { isPrimary: true })
-      control.fire('pointerup', { isPrimary: true })
-      control.fire('click', { detail: 1 })
+// The Games page in front of a made-up game server that moves on by itself, and a made-up TV.
+function gamesPage({ role = 'owner', configured = true, on, fake = {}, tv: tvOver = {}, storage } = {}) {
+  let screen
+  const games = fakeGames({ now: () => screen?.now ?? 0, ...fake })
+  const tv = {
+    reading: { on: 'hafaTV', app: null, age: 10 }, live: true, busy: false, actions: ['return', 'game', 'YouTube', 'Netflix'],
+    pause: null, last: null, game: 'ready', ...tvOver
+  }
+  let tickets = 0
+  const f = {
+    games, tv, canManage: role === 'owner', down: false,
+    get screen() { return screen },
+    calls: path => screen.calls.filter(call => call.path === path),
+    writes: () => screen.calls.filter(call => call.path.startsWith('/api/games/')).map(({ path, data }) => [path.slice(11), data]),
+    get: key => screen.buttonByKey(key),
+    inDialog: key => screen.dialog.querySelectorAll('[data-control]').find(item => item.dataset.control === key),
+    text: () => shown(screen.main),
+    said: () => screen.main.querySelectorAll('p').find(item => item.className === 'games-feedback').textContent,
+    link: () => screen.main.querySelectorAll('a').find(item => item.textContent === 'Play on this phone'),
+    async tap(control) {
+      assert.ok(control, 'nothing to tap')
+      await screen.pass(700)
+      press(control)
+      await settle()
+    },
+    // The TV finishes what it was sent.
+    finish(outcome, reading) {
+      tv.busy = false
+      tv.last = { ...tv.last, outcome }
+      if (reading) Object.assign(tv, { reading: { app: null, age: 10, ...reading }, live: reading.on === 'hafaTV', game: reading.on === 'game' ? 'on' : 'ready' })
     }
   }
+  const live = () => tv.reading.on === 'hafaTV' && tv.live
+  const answers = {
+    '/api/session': () => ({ id: role, name: 'Test ' + role, role, state: 'active', ...(configured && { games: true }) }),
+    '/api/games': () => ({
+      configured: true, available: true, stateAge: 0, state: games.state(),
+      guestUrl: 'https://games.example.test:8756/', canManage: f.canManage
+    }),
+    '/api/tv': () => ({ available: true, stateAge: 0, state: structuredClone(tv), canPause: f.canManage }),
+    '/api/tv/return': () => ask('return'),
+    '/api/tv/game': () => live() ? ask('game') : { refused: 'notLive' },
+    '/api/tv/go': ({ ticket }) => {
+      if (tv.last?.id !== ticket) Object.assign(tv, { busy: true, last: { id: ticket, what: ticket.split('-')[0], outcome: 'working', pauseEnded: false, age: 0 } })
+      return { result: { ...tv.last } }
+    }
+  }
+  const ask = what => ({ ticket: { id: what + '-' + ++tickets, what, question: !live(), on: tv.reading.on, app: tv.reading.app, left: 15_000 } })
+  screen = page('/games', (path, data) => {
+    const custom = on?.(path, data, f)
+    if (custom !== undefined) return custom
+    if (f.down) throw Error('offline')
+    if (answers[path]) return answers[path](data)
+    const { status, body } = games.handle(path.replace('/api/games/', ''), data)
+    return status === 200 ? body : { status, ...body }
+  }, storage)
+  return f
 }
 
-test('Games nav hidden when unconfigured and /games says not set up yet', async () => {
-  const f = gamesHarness({ gamesConfigured: false })
-  await setImmediate()
-  const gamesLink = f.screen.nav.querySelectorAll('a').find(a => a.pathname === '/games')
-  assert.equal(gamesLink.hidden, true)
-  assert.match(f.screen.main.textContent, /Games aren't set up on this Hafa TV yet\./)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/games').length, 0)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv').length, 0)
+// The words someone can see: nothing that's hidden.
+function shown(element) {
+  return element.hidden ? '' : element.text + element.children.map(shown).join(' ')
+}
+
+function press(control) {
+  control.fire('pointerdown', { isPrimary: true })
+  control.fire('pointerup', { isPrimary: true })
+  control.fire('click', { detail: 1 })
+}
+
+async function settle() {
+  for (let i = 0; i < 4; i++) await setImmediate()
+}
+
+async function openGames(options) {
+  const f = gamesPage(options)
+  await settle()
+  return f
+}
+
+const chosenCard = f => f.games.list.filter(({ id }) => f.get('games-choose:' + id).getAttribute('aria-pressed') === 'true').map(({ id }) => id)
+const optionKeys = f => f.screen.main.querySelectorAll('[data-control]').map(item => item.dataset.control).filter(key => key.startsWith('games-set:'))
+const netflix = { reading: { on: 'app', app: 'Netflix', age: 10 }, live: false }
+
+// A room of `count` players, playing `game` when one is named.
+async function inRoom(f, count, game) {
+  const room = f.games.openRoom(Array.from({ length: count }, (_, n) => player(n + 1)))
+  if (game) {
+    f.games.chosen = game
+    assert.equal(f.games.handle('start', { game, room: room.id, stage: room.stage }).status, 200)
+  }
+  await f.screen.pass(1_000)
+  return room
+}
+
+test('Games stays out of the links when it is not set up, and /games says so', async () => {
+  const f = await openGames({ configured: false })
+  const link = f.screen.nav.querySelectorAll('a').find(item => item.pathname === '/games')
+  assert.equal(link.hidden, true)
+  assert.ok(!f.screen.nav.classes.has('with-games'))
+  assert.match(f.text(), /Games aren't set up on this Hafa TV yet\./)
+  await f.screen.pass(5_000)
+  assert.deepEqual([f.calls('/api/games').length, f.calls('/api/tv').length], [0, 0])
+
+  const g = await openGames()
+  assert.equal(g.screen.nav.querySelectorAll('a').find(item => item.pathname === '/games').hidden, false)
+  assert.ok(g.screen.nav.classes.has('with-games'))
 })
 
-test('Games settings hide single-choice Cards, switch Length rows, and never fake confirmation before server replies', async () => {
-  let setGate = null
-  const f = gamesHarness({
-    onRequest(reqPath, data, { gamesState }) {
-      if (reqPath === '/api/games/set' && setGate) {
-        return setGate.promise.then(() => {
-          gamesState.settings[data.key] = data.value
-          return structuredClone(gamesState)
-        })
-      }
-    }
-  })
-  await setImmediate()
-  const gamesLink = f.screen.nav.querySelectorAll('a').find(a => a.pathname === '/games')
-  assert.equal(gamesLink.hidden, false)
-  // Single pack -> Cards card hidden.
-  const cardsSection = f.screen.main.querySelectorAll('section').find(s => s.textContent.startsWith('Cards'))
-  assert.equal(cardsSection.hidden, true)
-  // Match-Up selected -> Short/Normal/Long shown, Draw length hidden.
-  assert.equal(f.screen.buttonByKey('games-set-game:match').getAttribute('aria-pressed'), 'true')
-  assert.equal(f.screen.buttonByKey('games-set-matchLength:normal').parentElement.hidden, false)
-  assert.equal(f.screen.buttonByKey('games-set-drawLength:once').parentElement.hidden, true)
+test('twelve picture cards in three groups, the chosen one marked, its settings under it, and nothing marked before the server says so', async () => {
+  let gate
+  const f = await openGames({ on: path => path === '/api/games/choose' ? gate?.promise : undefined })
+  const groups = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-group')
+  assert.deepEqual(groups.map(item => item.querySelector('h2').textContent), ['Little kids', 'Everyone', 'Teens and adults'])
+  assert.deepEqual(groups.map(item => item.querySelectorAll('button').map(card => card.dataset.control.slice(13))), [
+    ['coconut', 'match', 'splash'], ['canoe', 'sumo', 'draw', 'charades', 'photo'], ['fake', 'imposter', 'likely', 'year']
+  ])
+  const pictures = f.screen.main.querySelectorAll('img')
+  assert.deepEqual([pictures.length, pictures[0].src, pictures[0].alt], [12, '/game-icons/coconut.svg', ''])
+  assert.deepEqual(chosenCard(f), ['match'])
+  // One choice of cards is no choice, so there's no row for it.
+  assert.deepEqual(optionKeys(f), ['short', 'normal', 'long'].map(value => 'games-set:length:' + value).concat('games-set:time:normal', 'games-set:time:relaxed'))
+  assert.equal(f.get('games-set:length:normal').getAttribute('aria-pressed'), 'true')
 
-  // Tapping Draw and Guess holds pending and does NOT flip aria-pressed before server confirms.
-  setGate = Promise.withResolvers()
-  f.tap(f.screen.buttonByKey('games-set-game:draw'))
-  await setImmediate()
-  assert.equal(f.screen.buttonByKey('games-set-game:draw').getAttribute('aria-pressed'), 'false')
-  assert.equal(f.screen.buttonByKey('games-set-game:draw').getAttribute('aria-disabled'), 'true')
-  setGate.resolve()
-  await setImmediate()
-  await setImmediate()
-  assert.equal(f.screen.buttonByKey('games-set-game:draw').getAttribute('aria-pressed'), 'true')
-  assert.equal(f.screen.buttonByKey('games-set-matchLength:normal').parentElement.hidden, true)
-  assert.equal(f.screen.buttonByKey('games-set-drawLength:once').parentElement.hidden, false)
+  gate = Promise.withResolvers()
+  await f.tap(f.get('games-choose:draw'))
+  assert.deepEqual(chosenCard(f), ['match'])
+  assert.ok(f.get('games-choose:draw').classes.has('games-waiting'))
+  assert.equal(f.get('games-start').getAttribute('aria-disabled'), 'true')
+  gate.resolve(f.games.handle('choose', { game: 'draw' }).body)
+  await settle()
+  assert.deepEqual(chosenCard(f), ['draw'])
+  assert.ok(!f.get('games-choose:draw').classes.has('games-waiting'))
+  assert.match(f.text(), /Turns One each Two each/)
+
+  // A picture that can't be had is a letter, and the card still works.
+  pictures[0].fire('error')
+  assert.equal(f.get('games-choose:coconut').children[0].textContent, 'C')
 })
 
-test('Start on the TV runs the three-step flow from Netflix and never sends twice', async () => {
-  const retId = '1'.repeat(32)
-  const gameId = '2'.repeat(32)
-  const f = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 50 },
-      live: false,
-      busy: false,
-      actions: ['return', 'game', 'YouTube', 'Netflix'],
-      pause: null,
-      last: null,
-      game: 'ready'
-    },
-    onRequest(reqPath, data, { tvState }) {
-      if (reqPath === '/api/tv/return') {
-        return { ticket: { id: retId, what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
-      }
-      if (reqPath === '/api/tv/game') {
-        return { ticket: { id: gameId, what: 'game', question: false, on: 'hafaTV', app: null, left: 15_000 } }
-      }
-      if (reqPath === '/api/tv/go') {
-        if (data.ticket === retId) {
-          tvState.busy = true
-          tvState.last = { id: retId, what: 'return', outcome: 'working', pauseEnded: false, age: 0 }
-          return { result: tvState.last }
-        }
-        if (data.ticket === gameId) {
-          tvState.busy = true
-          tvState.last = { id: gameId, what: 'game', outcome: 'working', pauseEnded: false, age: 0 }
-          return { result: tvState.last }
-        }
-      }
+test('a grey card says why in words, and too few players never stops someone choosing', async () => {
+  const f = await openGames()
+  const card = id => f.get('games-choose:' + id)
+  f.games.game('photo').missing = 'photos'
+  f.games.game('charades').missing = 'words'
+  await f.screen.pass(1_000)
+  // Nobody can have joined a room that isn't there.
+  assert.ok(!card('sumo').classes.has('games-grey'))
+  assert.match(card('sumo').textContent, /2–8 players/)
+
+  await inRoom(f, 1)
+  assert.ok(card('sumo').classes.has('games-grey'))
+  assert.match(card('sumo').textContent, /Needs 2 players/)
+  assert.match(card('fake').textContent, /Needs 3 players/)
+  assert.match(card('photo').textContent, /Needs photos/)
+  assert.match(card('charades').textContent, /Needs words/)
+  assert.match(card('match').textContent, /1–8 players/)
+
+  await f.tap(card('sumo'))
+  assert.deepEqual(chosenCard(f), ['sumo'])
+  assert.match(f.text(), /Crab Sumo needs 2 players\./)
+  assert.equal(f.get('games-start').getAttribute('aria-disabled'), 'true')
+  await f.tap(card('photo'))
+  assert.equal(card('photo').getAttribute('aria-disabled'), 'true')
+  assert.deepEqual(f.writes(), [['choose', { game: 'sumo' }]])
+
+  // More players change words on the cards and never their places.
+  const order = f.games.list.map(({ id }) => card(id))
+  f.games.room.players.push(player(2), player(3))
+  await f.screen.pass(1_000)
+  assert.ok(!card('sumo').classes.has('games-grey'))
+  assert.deepEqual(f.games.list.map(({ id }) => card(id)), order)
+  assert.deepEqual(f.screen.main.querySelectorAll('button').filter(item => item.className === 'games-card'), order)
+})
+
+test('a setting for a game someone else just changed away from stays with that game', async () => {
+  const f = await openGames()
+  await f.screen.pass(700)
+  f.games.handle('choose', { game: 'draw' }) // between reading and tapping
+  press(f.get('games-set:time:relaxed'))
+  await settle()
+  assert.deepEqual(f.writes(), [['set', { game: 'match', key: 'time', value: 'relaxed' }]])
+  assert.equal(f.said(), 'Someone chose another game first. That setting was saved for Picture Match-Up.')
+  assert.deepEqual(chosenCard(f), ['draw'])
+  assert.equal(f.get('games-set:time:normal').getAttribute('aria-pressed'), 'true')
+
+  // A server that refuses it instead gets its own words.
+  const g = await openGames({ on: path => path === '/api/games/set' ? { status: 409, error: 'game-changed' } : undefined })
+  await g.tap(g.get('games-set:time:relaxed'))
+  assert.equal(g.said(), "Someone chose another game first. That setting wasn't changed.")
+})
+
+test('Start names the game that was on the page, so nobody starts a game they did not see', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 2)
+  await f.screen.pass(700)
+  f.games.handle('choose', { game: 'draw' })
+  press(f.get('games-start'))
+  await settle()
+  assert.deepEqual(f.writes(), [['start', { game: 'match', room: room.id, stage: 1 }]])
+  assert.equal(room.status, 'lobby')
+  assert.equal(f.said(), 'Someone chose another game first. Check the game, then start.')
+  await f.tap(f.get('games-start'))
+  assert.deepEqual([room.status, room.game], ['playing', 'draw'])
+})
+
+test('quick taps on settings go one after another, and the last tap on the same thing wins', async () => {
+  const gates = []
+  const f = await openGames({
+    on(path, data, { games }) {
+      if (path !== '/api/games/set') return undefined
+      const gate = Promise.withResolvers()
+      gates.push(() => gate.resolve(games.handle('set', data).body))
+      return gate.promise
     }
   })
-  await setImmediate()
-  f.tap(f.screen.buttonByKey('games-cta'))
-  await setImmediate()
+  await f.screen.pass(700)
+  for (const key of ['length:short', 'length:normal', 'time:relaxed', 'length:long']) press(f.get('games-set:' + key))
+  await settle()
+  assert.equal(gates.length, 1)
+  while (gates.length) {
+    gates.shift()()
+    await settle()
+  }
+  assert.deepEqual(f.writes().map(([, data]) => data.value), ['short', 'relaxed', 'long'])
+  assert.deepEqual(['length:long', 'time:relaxed'].map(key => f.get('games-set:' + key).getAttribute('aria-pressed')), ['true', 'true'])
+  assert.equal(f.get('games-start').getAttribute('aria-disabled'), null)
+})
 
-  // Step 1: Return confirmation dialog with exact wording.
+test('an answer that began before a tap never undoes it', async () => {
+  let slow
+  const f = await openGames({
+    on(path, _data, { games }) {
+      if (path !== '/api/games' || slow !== null) return undefined
+      slow = Promise.withResolvers()
+      slow.old = games.state()
+      return slow.promise
+    }
+  })
+  slow = null
+  await f.screen.pass(1_000)
+  assert.ok(slow)
+  await f.tap(f.get('games-choose:draw'))
+  slow.resolve({ configured: true, available: true, stateAge: 0, state: slow.old, guestUrl: null, canManage: true })
+  await settle()
+  assert.deepEqual(chosenCard(f), ['draw'])
+})
+
+test('focus on a setting stays on that setting when the TV changes the game, or goes to the chosen card', async () => {
+  const f = await openGames()
+  f.get('games-set:length:short').focus()
+  f.games.chosen = 'draw' // changed on the TV
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.document.activeElement, f.get('games-set:length:once'))
+  f.get('games-set:time:relaxed').focus()
+  f.games.chosen = 'splash' // has no time to choose
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.document.activeElement, f.get('games-choose:splash'))
+})
+
+test('a game server of another version asks for an update', async () => {
+  const f = await openGames({
+    on: path => path === '/api/games'
+      ? { configured: true, available: false, outdated: true, state: null, guestUrl: null, canManage: true } : undefined
+  })
+  assert.match(f.text(), /Update Hafa TV to use games\./)
+  assert.doesNotMatch(f.text(), /isn't answering|Little kids|Start on the TV/)
+})
+
+test('Start on the TV asks first, waits for Hafa TV, then opens the game, and never sends twice', async () => {
+  const f = await openGames({ tv: netflix })
+  await f.tap(f.get('games-start'))
   assert.equal(f.screen.dialog.open, true)
-  assert.match(f.screen.dialog.textContent, /Someone may be watching\. Switch the TV to a game, whatever is on now\?/)
-  assert.match(f.screen.dialog.textContent, /On now: Netflix/)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+  assert.match(f.screen.dialog.textContent, /Someone may be watching\. Switch the TV to a game, whatever is on now\?On now: Netflix/)
+  assert.equal(f.calls('/api/tv/go').length, 0)
 
-  // Confirm Switch -> sends ONE Return go.
-  const switchBtn = f.screen.dialog.querySelectorAll('[data-control]').find(el => el.dataset.control === 'games-confirm-switch')
-  f.tap(switchBtn)
-  await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go').length, 1)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go')[0].data.ticket, retId)
-  assert.match(f.screen.main.textContent, /Opening games on the TV…/)
-
-  // Return finishes as throughHome -> Step 2 waits for Hafa TV live.
-  f.tvState.busy = false
-  f.tvState.reading = { on: 'vizioHome', app: null, age: 10 }
-  f.tvState.last = { id: retId, what: 'return', outcome: 'throughHome', pauseEnded: false, age: 10 }
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/game').length, 0)
-
-  // Hafa TV becomes live -> Step 3 asks and goes with game, no question!
-  f.tvState.reading = { on: 'hafaTV', app: null, age: 10 }
-  f.tvState.live = true
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  await setImmediate()
-  await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/game').length, 1)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go').length, 2)
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/tv/go')[1].data.ticket, gameId)
+  const switchButton = f.inDialog('games-confirm-switch')
+  await f.tap(switchButton)
+  press(switchButton)
+  await settle()
   assert.equal(f.screen.dialog.open, false)
+  assert.deepEqual(f.calls('/api/tv/go').map(call => call.data.ticket), ['return-1'])
+  assert.equal(f.said(), 'Opening games on the TV…')
 
-  // Game opens -> confirmation message + plain guest link shown!
-  f.tvState.busy = false
-  f.tvState.reading = { on: 'game', app: null, age: 10 }
-  f.tvState.live = false
-  f.tvState.game = 'on'
-  f.tvState.last = { id: gameId, what: 'game', outcome: 'opened', pauseEnded: false, age: 10 }
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.match(f.screen.main.textContent, /The game is on the TV\. Scan the code there, or play on this phone\./)
-  const playLink = f.screen.main.querySelectorAll('a').find(a => a.textContent === 'Play on this phone')
-  assert.equal(playLink.href, 'https://games.example.test:8756/')
-  assert.equal(playLink.parentElement.hidden, false)
+  f.finish('throughHome', { on: 'vizioHome' })
+  await f.screen.pass(3_000)
+  assert.equal(f.calls('/api/tv/game').length, 0)
+  f.finish('throughHome', { on: 'hafaTV' })
+  await f.screen.pass(1_000)
+  assert.deepEqual(f.calls('/api/tv/go').map(call => call.data.ticket), ['return-1', 'game-2'])
+
+  f.finish('opened', { on: 'game' })
+  await f.screen.pass(1_000)
+  assert.equal(f.said(), 'The game is on the TV. Scan the code there, or play on this phone.')
+  assert.equal(f.link().href, 'https://games.example.test:8756/')
+  assert.equal(f.link().parentElement.hidden, false)
+  assert.equal(f.screen.dialog.open, false)
 })
 
-test('leaving the page at each step of Start on the TV stops the wait and throws the ticket away', async () => {
-  const retId = '3'.repeat(32)
-  const gameId = '4'.repeat(32)
-
-  // Step 1a: pagehide while Return ask is in flight -> ticket discarded, never opens dialog or calls go.
-  const askHold = Promise.withResolvers()
-  const f1 = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 10 },
-      live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'ready'
-    },
-    onRequest(reqPath) {
-      if (reqPath === '/api/tv/return') return askHold.promise
-    }
+test('a game ticket that needs a question is thrown away, because nobody was asked', async () => {
+  const f = await openGames({
+    on: path => path === '/api/tv/game'
+      ? { ticket: { id: 'late', what: 'game', question: true, on: 'app', app: 'Netflix', left: 15_000 } } : undefined
   })
-  await setImmediate()
-  f1.tap(f1.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  f1.screen.event('pagehide')
-  askHold.resolve({ ticket: { id: retId, what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } })
-  await setImmediate()
-  assert.ok(!f1.screen.dialog.open)
-  assert.equal(f1.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
-
-  // Step 1b: pagehide while Return confirmation dialog is open -> ticket discarded.
-  const f2 = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 10 },
-      live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'ready'
-    },
-    onRequest(reqPath) {
-      if (reqPath === '/api/tv/return') return { ticket: { id: retId, what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
-    }
-  })
-  await setImmediate()
-  f2.tap(f2.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  assert.equal(f2.screen.dialog.open, true)
-  f2.screen.event('pagehide')
-  assert.equal(f2.screen.dialog.open, false)
-  assert.equal(f2.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
-
-  // Step 2: pagehide during 45 s wait for Hafa TV live -> never calls /api/tv/game even after Hafa TV is live!
-  const f3 = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 10 },
-      live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'ready'
-    },
-    onRequest(reqPath, data, { tvState }) {
-      if (reqPath === '/api/tv/return') return { ticket: { id: retId, what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
-      if (reqPath === '/api/tv/go' && data.ticket === retId) {
-        tvState.reading = { on: 'vizioHome', app: null, age: 10 }
-        tvState.last = { id: retId, what: 'return', outcome: 'throughHome', pauseEnded: false, age: 0 }
-        return { result: tvState.last }
-      }
-    }
-  })
-  await setImmediate()
-  f3.tap(f3.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  f3.tap(f3.screen.dialog.querySelectorAll('[data-control]').find(el => el.dataset.control === 'games-confirm-switch'))
-  await setImmediate()
-  f3.screen.event('pagehide')
-  f3.tvState.reading = { on: 'hafaTV', app: null, age: 10 }
-  f3.tvState.live = true
-  f3.screen.advance(1000)
-  f3.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f3.screen.calls.filter(c => c.path === '/api/tv/game').length, 0)
-
-  // Step 3: pagehide while Game ask is in flight -> game ticket discarded, never calls /api/tv/go!
-  const gameAskHold = Promise.withResolvers()
-  const f4 = gamesHarness({
-    onRequest(reqPath) {
-      if (reqPath === '/api/tv/game') return gameAskHold.promise
-    }
-  })
-  await setImmediate()
-  f4.tap(f4.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  f4.screen.event('pagehide')
-  gameAskHold.resolve({ ticket: { id: gameId, what: 'game', question: false, on: 'hafaTV', app: null, left: 15_000 } })
-  await setImmediate()
-  assert.equal(f4.screen.calls.filter(c => c.path === '/api/tv/go').length, 0)
+  await f.tap(f.get('games-start'))
+  assert.equal(f.calls('/api/tv/game').length, 1)
+  assert.equal(f.said(), 'The TV changed first. Nothing was sent.')
+  await f.screen.pass(5_000)
+  assert.equal(f.calls('/api/tv/go').length, 0)
 })
 
-test('Start on the TV stops when TV is used meanwhile, when 45 s runs out, or when return is unavailable', async () => {
-  const retId = '5'.repeat(32)
+test('a lost answer after Switch is asked about once and never more', async () => {
+  const f = await openGames({
+    tv: netflix,
+    on(path) { if (path === '/api/tv/go') throw Error('offline') }
+  })
+  await f.tap(f.get('games-start'))
+  await f.tap(f.inDialog('games-confirm-switch'))
+  await f.screen.pass(10_000)
+  assert.deepEqual(f.calls('/api/tv/go').map(call => call.data.ticket), ['return-1', 'return-1'])
+  assert.equal(f.calls('/api/tv/game').length, 0)
 
-  // 1. Someone opens YouTube during Step 2 wait -> stops, never calls /api/tv/game.
-  const fApp = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 10 },
-      live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'ready'
-    },
-    onRequest(reqPath, data, { tvState }) {
-      if (reqPath === '/api/tv/return') return { ticket: { id: retId, what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
-      if (reqPath === '/api/tv/go' && data.ticket === retId) {
-        tvState.reading = { on: 'vizioHome', app: null, age: 10 }
-        tvState.last = { id: retId, what: 'return', outcome: 'throughHome', pauseEnded: false, age: 0 }
-        return { result: tvState.last }
-      }
+  // While that second question is still out, looking at the TV again asks nothing more.
+  const g = await openGames({
+    tv: netflix,
+    on(path) {
+      if (path !== '/api/tv/go') return undefined
+      if (g.calls(path).length === 1) throw Error('offline')
+      return new Promise(() => {})
     }
   })
-  await setImmediate()
-  fApp.tap(fApp.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  fApp.tap(fApp.screen.dialog.querySelectorAll('[data-control]').find(el => el.dataset.control === 'games-confirm-switch'))
-  await setImmediate()
-  fApp.tvState.reading = { on: 'app', app: 'YouTube', age: 10 }
-  fApp.screen.advance(1000)
-  fApp.screen.tick(1000)
-  await setImmediate()
-  assert.match(fApp.screen.main.textContent, /Someone opened YouTube\. Games weren't started\./)
-  assert.equal(fApp.screen.calls.filter(c => c.path === '/api/tv/game').length, 0)
-
-  // 2. 45 s runs out on Vizio Home -> stops, never calls /api/tv/game.
-  const fTimeout = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 10 },
-      live: false, busy: false, actions: ['return', 'game'], pause: null, last: null, game: 'ready'
-    },
-    onRequest(reqPath, data, { tvState }) {
-      if (reqPath === '/api/tv/return') return { ticket: { id: retId, what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } }
-      if (reqPath === '/api/tv/go' && data.ticket === retId) {
-        tvState.reading = { on: 'vizioHome', app: null, age: 10 }
-        tvState.last = { id: retId, what: 'return', outcome: 'throughHome', pauseEnded: false, age: 0 }
-        return { result: tvState.last }
-      }
-    }
-  })
-  await setImmediate()
-  fTimeout.tap(fTimeout.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  fTimeout.tap(fTimeout.screen.dialog.querySelectorAll('[data-control]').find(el => el.dataset.control === 'games-confirm-switch'))
-  await setImmediate()
-  fTimeout.screen.advance(45_000)
-  fTimeout.screen.tick(45_000)
-  await setImmediate()
-  assert.match(fTimeout.screen.main.textContent, /Hafa TV didn't come back in time/)
-  assert.equal(fTimeout.screen.calls.filter(c => c.path === '/api/tv/game').length, 0)
-
-  // 3. Return not listed when Netflix is on -> tells user to press Home on remote, 0 ask/go calls.
-  const fNoRet = gamesHarness({
-    initialTvState: {
-      reading: { on: 'app', app: 'Netflix', age: 10 },
-      live: false, busy: false, actions: ['game'], pause: null, last: null, game: 'ready'
-    }
-  })
-  await setImmediate()
-  assert.match(fNoRet.screen.main.textContent, /Press Home on the TV remote first\./)
-  assert.equal(fNoRet.screen.buttonByKey('games-cta').getAttribute('aria-disabled'), 'true')
-  fNoRet.tap(fNoRet.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  assert.equal(fNoRet.screen.calls.filter(c => c.path === '/api/tv/return' || c.path === '/api/tv/game').length, 0)
+  await g.tap(g.get('games-start'))
+  await g.tap(g.inDialog('games-confirm-switch'))
+  await g.screen.pass(8_000)
+  assert.equal(g.calls('/api/tv/go').length, 2)
 })
 
-test('Games page preserves focus and DOM rows across 1 s updates, renders markup as text, and enforces owner vs member UI', async () => {
-  const f = gamesHarness({
-    role: 'owner',
-    initialGamesState: {
-      v: 1,
-      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' },
-      packs: [{ id: 'kids', title: 'Pictures', kind: 'kids' }, { id: 'words', title: 'Words', kind: 'words' }],
-      room: {
-        status: 'playing',
-        game: 'draw',
-        stage: 9,
-        needed: 2,
-        canSkip: true,
-        turnPlayerId: 'p1',
-        players: [
-          { id: 'p1', avatar: 'avatar-01', name: '<img src=x onerror=alert(1)>', score: 10, isHost: true, connected: true, away: false },
-          { id: 'p2', avatar: 'avatar-02', name: 'Player Two', score: 20, isHost: false, connected: true, away: false }
-        ]
-      }
-    }
-  })
-  await setImmediate()
+test('a start nobody hears back about gives up after 20 seconds and says to look at the TV', async () => {
+  let silent = false
+  const quiet = path => silent && path === '/api/tv' ? { available: false, state: null, canPause: true } : undefined
+  const f = await openGames({ tv: netflix, on: quiet })
+  await f.tap(f.get('games-start'))
+  await f.tap(f.inDialog('games-confirm-switch'))
+  silent = true
+  await f.screen.pass(19_000)
+  assert.equal(f.said(), 'Checking what happened…')
+  await f.screen.pass(2_000)
+  assert.equal(f.said(), 'This may have been sent. Look at the TV before trying again.')
+  silent = false
+  f.tv.busy = false
+  await f.screen.pass(1_000)
+  assert.equal(f.get('games-start').textContent, 'Start on the TV')
+  assert.equal(f.calls('/api/tv/go').length, 1)
 
-  // Markup in player name is literal text only — zero <img> elements created!
-  assert.equal(f.screen.main.querySelectorAll('img').length, 0)
-  assert.match(f.screen.main.textContent, /<img src=x onerror=alert\(1\)>/)
-  assert.match(f.screen.main.textContent, /Drawing now: <img src=x onerror=alert\(1\)>/)
+  // A slow TV that still says it's working gets more time.
+  const g = await openGames({ tv: netflix })
+  await g.tap(g.get('games-start'))
+  await g.tap(g.inDialog('games-confirm-switch'))
+  await g.screen.pass(40_000)
+  assert.equal(g.said(), 'Opening games on the TV…')
+})
 
-  // Owner sees Skip turn, Remove, and End game.
-  const removeP2 = f.screen.buttonByKey('games-remove:p2')
-  assert.ok(removeP2)
-  assert.ok(f.screen.buttonByKey('games-skip'))
-  assert.ok(f.screen.buttonByKey('games-end'))
+test('leaving the page at each step of Start on the TV throws the ticket away', async () => {
+  // While the question is being fetched.
+  let gate = Promise.withResolvers()
+  const asking = await openGames({ tv: netflix, on: path => path === '/api/tv/return' ? gate.promise : undefined })
+  await asking.tap(asking.get('games-start'))
+  asking.screen.event('pagehide')
+  gate.resolve({ ticket: { id: 'late', what: 'return', question: true, on: 'app', app: 'Netflix', left: 15_000 } })
+  await settle()
+  assert.ok(!asking.screen.dialog.open)
 
-  // Focus Remove on p2, change p1's score and poll -> same button instance keeps focus!
-  removeP2.focus()
-  const p2RowBefore = removeP2.parentElement.parentElement.parentElement
-  f.gamesState.room.players[0].score = 50
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f.screen.document.activeElement, removeP2)
-  assert.equal(f.screen.buttonByKey('games-remove:p2'), removeP2)
-  assert.equal(removeP2.parentElement.parentElement.parentElement, p2RowBefore)
+  // While the question is open.
+  const open = await openGames({ tv: netflix })
+  await open.tap(open.get('games-start'))
+  assert.equal(open.screen.dialog.open, true)
+  const switchButton = open.inDialog('games-confirm-switch')
+  await open.screen.pass(700)
+  open.screen.event('pagehide')
+  assert.equal(open.screen.dialog.open, false)
+  press(switchButton)
+  await settle()
+  assert.equal(open.calls('/api/tv/go').length, 0)
 
-  // Long press held across a state change (stage change) does NOT activate Remove!
-  f.screen.advance(700)
-  removeP2.fire('pointerdown', { isPrimary: true })
-  f.gamesState.room.stage = 10
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  removeP2.fire('pointerup', { isPrimary: true })
-  removeP2.fire('click', { detail: 1 })
-  await setImmediate()
+  // While waiting for Hafa TV.
+  const waiting = await openGames({ tv: netflix })
+  await waiting.tap(waiting.get('games-start'))
+  await waiting.tap(waiting.inDialog('games-confirm-switch'))
+  waiting.finish('throughHome', { on: 'vizioHome' })
+  await waiting.screen.pass(1_000)
+  waiting.screen.event('pagehide')
+  waiting.finish('throughHome', { on: 'hafaTV' })
+  await waiting.screen.pass(5_000)
+  assert.equal(waiting.calls('/api/tv/game').length, 0)
+
+  // While the game's ticket is being fetched.
+  gate = Promise.withResolvers()
+  const last = await openGames({ on: path => path === '/api/tv/game' ? gate.promise : undefined })
+  await last.tap(last.get('games-start'))
+  last.screen.event('pagehide')
+  gate.resolve({ ticket: { id: 'late', what: 'game', question: false, on: 'hafaTV', app: null, left: 15_000 } })
+  await settle()
+  assert.equal(last.calls('/api/tv/go').length, 0)
+})
+
+test('Start on the TV stops when someone else uses the TV, when 45 seconds run out, and when it cannot return', async () => {
+  async function waitForHafa() {
+    const f = await openGames({ tv: netflix })
+    await f.tap(f.get('games-start'))
+    await f.tap(f.inDialog('games-confirm-switch'))
+    f.finish('throughHome', { on: 'vizioHome' })
+    await f.screen.pass(1_000)
+    return f
+  }
+  const used = await waitForHafa()
+  used.tv.reading = { on: 'app', app: 'YouTube', age: 10 }
+  await used.screen.pass(1_000)
+  assert.equal(used.said(), "Someone opened YouTube. Games weren't started.")
+  const slow = await waitForHafa()
+  await slow.screen.pass(46_000)
+  assert.equal(slow.said(), "Hafa TV didn't come back in time. Try again once Hafa TV is on.")
+  assert.deepEqual([used, slow].map(f => f.calls('/api/tv/game').length), [0, 0])
+
+  const stuck = await openGames({ tv: { ...netflix, actions: ['game'] } })
+  assert.match(stuck.text(), /Press Home on the TV remote first\./)
+  await stuck.tap(stuck.get('games-start'))
+  assert.equal(stuck.calls('/api/tv/return').length + stuck.calls('/api/tv/game').length, 0)
+})
+
+test('a button must hold still for 600 ms before it can be pressed, and a pinned one may stay while the page scrolls', async () => {
+  const f = await openGames()
+  await inRoom(f, 2) // Start on the TV became Start game
+  const start = f.get('games-start')
+  assert.equal(start.textContent, 'Start game')
+  f.screen.advance(599)
+  press(start)
+  await settle()
+  assert.equal(f.writes().length, 0)
+
+  // Scrolling moves the page past the bar. The bar stays under the finger, so it still works.
+  await f.screen.pass(700)
+  start._rect = { left: 10, top: 700, width: 300, height: 52 }
+  await f.screen.pass(1_700)
+  f.screen.scroll(240)
+  press(start)
+  await settle()
+  assert.equal(f.writes().length, 1)
+
+  // One that isn't pinned moved, whatever moved it.
+  await f.screen.pass(700)
+  const end = f.get('games-end')
+  end._rect = { left: 10, top: 300, width: 100, height: 48 }
+  press(end)
+  await settle()
   assert.ok(!f.screen.dialog.open)
-
-  // Now tap Remove cleanly -> opens confirm dialog with captured stage; if stage moved on, server 409 stage-changed shows message.
-  f.tap(removeP2)
-  await setImmediate()
+  await f.tap(end)
   assert.equal(f.screen.dialog.open, true)
-  assert.match(f.screen.dialog.textContent, /Remove Player Two\?/)
-  const confirmRm = f.screen.dialog.querySelectorAll('[data-control]').find(el => el.dataset.control === 'games-remove-player-confirm')
-  f.tap(confirmRm)
-  await setImmediate()
-  await setImmediate()
-  assert.equal(f.screen.calls.findLast(c => c.path === '/api/games/remove').data.stage, 10)
-  assert.equal(f.screen.calls.findLast(c => c.path === '/api/games/remove').data.playerId, 'p2')
-
-  // Role downgrade from owner to member immediately removes Skip turn, Remove, and End game.
-  f.setCanManage(false)
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f.screen.buttonByKey('games-skip'), undefined)
-  assert.equal(f.screen.buttonByKey('games-end'), undefined)
-  assert.equal(f.screen.buttonByKey('games-remove:p1'), undefined)
 })
 
-test('Games lobby dims Start game with reason, results order scores highest first, and member sees no owner controls', async () => {
-  const f = gamesHarness({
-    role: 'member',
-    initialGamesState: {
-      v: 1,
-      settings: { game: 'draw', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' },
-      packs: [{ id: 'kids', title: 'Pictures', kind: 'kids' }],
-      room: {
-        status: 'lobby',
-        game: null,
-        stage: 2,
-        needed: 2,
-        canSkip: false,
-        turnPlayerId: null,
-        players: []
-      }
-    }
+test('the page never shows anything about the games that is over 5 seconds old', async () => {
+  let age = 4_000
+  let answer = path => path === '/api/games' ? { configured: true, available: true, stateAge: age, state: f.games.state(), guestUrl: null, canManage: true } : undefined
+  const f = gamesPage({ on: path => answer(path) })
+  await settle()
+  assert.match(f.text(), /Little kids/)
+  age = 5_001
+  await f.screen.pass(1_000)
+  assert.doesNotMatch(f.text(), /isn't answering/)
+  assert.match(f.text(), /Checking games…/)
+  await f.tap(f.get('games-choose:draw')) // what's still there to see can't be acted on
+  assert.equal(f.writes().length, 0)
+
+  age = 0
+  await f.screen.pass(1_000)
+  answer = path => { if (path === '/api/games') throw Error('offline') }
+  await f.screen.pass(4_000)
+  assert.match(f.text(), /Little kids/)
+  await f.screen.pass(2_000)
+  assert.doesNotMatch(f.text(), /Little kids/)
+  assert.match(f.text(), /Can't reach Hafa TV\. Trying again\./)
+})
+
+test('End and Remove work however long the question is read while the game moves on', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 3, 'draw')
+  await f.tap(f.get('games-remove:p3'))
+  const before = room.stage
+  await f.screen.pass(9_000)
+  assert.ok(room.stage >= before + 2, 'the game should have moved on by itself')
+  await f.tap(f.inDialog('games-remove-player-confirm'))
+  assert.deepEqual(room.players.map(item => item.id), ['p1', 'p2'])
+  assert.equal(f.said(), 'Guest 3 removed.')
+
+  await f.tap(f.get('games-end'))
+  await f.screen.pass(9_000)
+  await f.tap(f.inDialog('games-end-game-confirm'))
+  assert.equal(f.games.room, null)
+  assert.equal(f.said(), 'Game ended.')
+  assert.equal(f.screen.dialog.open, false)
+  assert.deepEqual(f.writes(), [['remove', { room: room.id, playerId: 'p3' }], ['end', { room: room.id }]])
+})
+
+test('Skip is about the turn on the page, so a late one skips nothing', async () => {
+  const f = await openGames({ fake: { moveMs: 60_000 } })
+  const room = await inRoom(f, 2, 'draw')
+  await f.screen.pass(700)
+  room.stage += 1 // the next turn began, and the page hasn't seen it yet
+  press(f.get('games-skip'))
+  await settle()
+  assert.deepEqual(f.writes(), [['skip', { room: room.id, stage: 2 }]])
+  assert.equal(room.stage, 3)
+  assert.equal(f.said(), 'The game moved on before that tap arrived.')
+  await f.tap(f.get('games-skip'))
+  assert.equal(room.stage, 4)
+  assert.equal(f.said(), 'Skipped.')
+})
+
+test('an open question goes away when its room or its player does', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 2, 'draw')
+  await f.tap(f.get('games-remove:p1'))
+  const confirm = f.inDialog('games-remove-player-confirm')
+  assert.equal(f.screen.dialog.open, true)
+
+  // That room ends, and the next one has a new p1 in it.
+  const next = f.games.openRoom([player(1, { name: 'Somebody else' })])
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.said(), 'That game already ended.')
+  await f.tap(confirm)
+  assert.deepEqual([next.players.length, f.writes().length], [1, 0])
+
+  await f.tap(f.get('games-remove:p1'))
+  next.players = [player(2)]
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.said(), 'That player already left.')
+
+  await f.tap(f.get('games-end'))
+  f.games.closeRoom()
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.dialog.open, false)
+  assert.notEqual(room.id, next.id)
+})
+
+test('a room that ended and began again between reading and tapping is left alone', async () => {
+  for (const [button, confirm] of [['games-remove:p1', 'games-remove-player-confirm'], ['games-end', 'games-end-game-confirm']]) {
+    const f = await openGames()
+    const room = await inRoom(f, 1)
+    await f.tap(f.get(button))
+    await f.screen.pass(700)
+    const next = f.games.openRoom([player(1, { name: 'Somebody else' })])
+    press(f.inDialog(confirm)) // before the page has looked again
+    await settle()
+    assert.equal(f.writes()[0][1].room, room.id)
+    assert.deepEqual([f.games.room, next.players.length], [next, 1])
+    assert.equal(f.said(), 'That game already ended.')
+    assert.equal(f.screen.dialog.open, false)
+  }
+  // Start and Skip too, although the new room is at the very same stage.
+  const f = await openGames()
+  await inRoom(f, 2)
+  await f.screen.pass(700)
+  const next = f.games.openRoom([player(1), player(2)])
+  press(f.get('games-start'))
+  await settle()
+  assert.equal(next.status, 'lobby')
+
+  // A finger that was already down on Remove when the rooms changed over removes nobody.
+  await f.screen.pass(1_000)
+  const remove = f.get('games-remove:p1')
+  await f.screen.pass(700)
+  remove.fire('pointerdown', { isPrimary: true })
+  f.games.openRoom([player(1, { name: 'Somebody else' })])
+  await f.screen.pass(1_000)
+  remove.fire('pointerup', { isPrimary: true })
+  remove.fire('click', { detail: 1 })
+  assert.ok(!f.screen.dialog.open)
+})
+
+test('right after a game ends the page looks at the TV before it says anything about it', async () => {
+  let gate = null
+  const f = await openGames({ on: path => path === '/api/tv' ? gate?.promise : undefined })
+  await inRoom(f, 2, 'draw')
+  Object.assign(f.tv, { reading: { on: 'game', app: null, age: 10 }, live: false, game: 'on' })
+  await f.screen.pass(30_000)
+  const looks = f.calls('/api/tv').length
+  gate = Promise.withResolvers()
+  await f.tap(f.get('games-end'))
+  await f.tap(f.inDialog('games-end-game-confirm'))
+  assert.equal(f.calls('/api/tv').length, looks + 1)
+  assert.match(f.text(), /Checking the TV…/)
+  assert.doesNotMatch(f.text(), /isn't answering|Scan the code|Play on this phone/)
+
+  gate.resolve({ available: true, stateAge: 0, state: structuredClone(f.tv), canPause: true })
+  gate = null
+  await settle()
+  assert.match(f.text(), /The game is closing on the TV\. Try again in a few seconds\./)
+  assert.doesNotMatch(f.text(), /Scan the code|Play on this phone/)
+  await f.tap(f.get('games-start'))
+  assert.equal(f.calls('/api/tv/return').length + f.calls('/api/tv/game').length, 0)
+  await f.screen.pass(25_000)
+  assert.match(f.text(), /If it stays like this, press Home on the TV remote\./)
+
+  Object.assign(f.tv, { reading: { on: 'hafaTV', app: null, age: 10 }, live: true, game: 'ready' })
+  await f.screen.pass(1_000)
+  assert.equal(f.get('games-start').getAttribute('aria-disabled'), null)
+  assert.doesNotMatch(f.text(), /closing|press Home/)
+})
+
+test('the turn names only someone who is there, and nothing jumps between turns', async () => {
+  const f = await openGames({ fake: { moveMs: 60_000 } })
+  const room = await inRoom(f, 3, 'draw')
+  assert.match(f.text(), /Drawing now: *Guest 1/)
+  room.players.shift() // gone, but still the turn's player
+  await f.screen.pass(1_000)
+  assert.doesNotMatch(f.text(), /Guest 1/)
+  assert.match(f.text(), /Next turn soon\./)
+  room.turnPlayerId = null // the answer is on the screen
+  room.canSkip = false
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /Next turn soon\./)
+  assert.equal(f.get('games-skip').hidden, false)
+  assert.equal(f.get('games-skip').getAttribute('aria-disabled'), 'true')
+
+  // A game without turns has no line, and says what Skip does.
+  room.game = 'match'
+  room.canSkip = true
+  await f.screen.pass(1_000)
+  assert.doesNotMatch(f.text(), /Next turn/)
+  assert.equal(f.get('games-skip').textContent, 'Skip this one')
+})
+
+test('names are plain text in their own direction everywhere, and an empty one is the animal', async () => {
+  const name = '<img src=x onerror=alert(1)>'
+  const f = await openGames()
+  const room = await inRoom(f, 3, 'draw')
+  Object.assign(room.players[0], { name })
+  Object.assign(room.players[1], { name: 'שלום' })
+  room.players[2].name = ''
+  room.turnPlayerId = 'p1'
+  await f.screen.pass(1_000)
+  const alone = (root, text) => root.querySelectorAll('bdi').filter(item => item.textContent === text).length
+  assert.equal(f.screen.main.querySelectorAll('img').length, 12)
+  assert.equal(alone(f.screen.main, name), 2) // its row, and the turn
+  assert.equal(alone(f.screen.main, 'Monkey'), 1)
+  assert.equal(f.get('games-remove:p2').getAttribute('aria-label'), 'Remove \u2068שלום\u2069')
+  await f.tap(f.get('games-remove:p2'))
+  assert.equal(f.screen.dialog.querySelector('h2').textContent, 'Remove שלום?')
+  assert.equal(alone(f.screen.dialog, 'שלום'), 2) // the title and the words under it
+  await f.tap(f.inDialog('games-remove-player-confirm'))
+  assert.equal(f.said(), 'שלום removed.')
+  assert.equal(alone(f.screen.main, 'שלום'), 1) // the message
+})
+
+test('the largest possible state fits on the page', async () => {
+  const state = largestState()
+  const f = gamesPage({
+    on: path => path === '/api/games'
+      ? { configured: true, available: true, stateAge: 0, state, guestUrl: 'https://games.example.test:8756/', canManage: true } : undefined
   })
-  await setImmediate()
-  assert.match(f.screen.main.textContent, /Scan the code on the TV to join\./)
-  assert.equal(f.screen.buttonByKey('games-cta').textContent, 'Start game')
-  assert.equal(f.screen.buttonByKey('games-cta').getAttribute('aria-disabled'), 'true')
-  assert.match(f.screen.main.textContent, /Scan the code to join first\./)
-  assert.equal(f.screen.buttonByKey('games-skip'), undefined)
-  assert.equal(f.screen.buttonByKey('games-end'), undefined)
+  await settle()
+  assert.equal(f.screen.main.querySelectorAll('li').length, 8)
+  assert.equal(optionKeys(f).length, 20)
+  assert.equal(f.screen.main.querySelectorAll('button').filter(item => item.className === 'games-card').length, 12)
+  assert.match(f.text(), /999999 pts/)
+})
 
-  // 1 player in Draw and Guess -> still dimmed with "Draw and Guess needs 2 players."
-  f.gamesState.room.players = [
-    { id: 'p1', avatar: 'avatar-03', name: '', score: 0, isHost: true, connected: true, away: false }
-  ]
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f.screen.buttonByKey('games-cta').getAttribute('aria-disabled'), 'true')
-  assert.match(f.screen.main.textContent, /Draw and Guess needs 2 players\./)
-  assert.match(f.screen.main.textContent, /Monkey/)
+test('a game that is on keeps its rows, buttons and focus while scores and turns change', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 2, 'draw')
+  const remove = f.get('games-remove:p2')
+  const all = () => f.screen.main.querySelectorAll('[data-control]')
+  const before = all()
+  remove.focus()
+  room.players[0].score = 50
+  await f.screen.pass(12_000)
+  assert.equal(f.screen.document.activeElement, remove)
+  assert.deepEqual(all(), before)
+  assert.match(f.text(), /50 pts/)
+  assert.match(f.text(), /Changes apply to the next game\./)
 
-  // 2 players -> Start game enabled for member!
-  f.gamesState.room.players.push(
-    { id: 'p2', avatar: 'avatar-07', name: 'Guest', score: 0, isHost: false, connected: true, away: false }
-  )
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f.screen.buttonByKey('games-cta').getAttribute('aria-disabled'), null)
-  f.tap(f.screen.buttonByKey('games-cta'))
-  await setImmediate()
-  assert.equal(f.screen.calls.filter(c => c.path === '/api/games/start').length, 1)
+  // Its row goes with the player, and focus moves to the next one.
+  room.players.pop()
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.document.activeElement, f.get('games-remove:p1'))
+})
 
-  // Results -> Play again shown, highest score first.
-  f.gamesState.room.status = 'results'
-  f.gamesState.room.players[0].score = 100
-  f.gamesState.room.players[1].score = 250
-  f.screen.advance(1000)
-  f.screen.tick(1000)
-  await setImmediate()
-  assert.equal(f.screen.buttonByKey('games-cta').textContent, 'Play again')
-  const items = f.screen.main.querySelectorAll('li')
-  assert.equal(items.length, 2)
-  assert.match(items[0].textContent, /Guest/)
-  assert.match(items[0].textContent, /250 pts/)
-  assert.match(items[1].textContent, /Monkey/)
-  assert.match(items[1].textContent, /100 pts/)
+test('results show the highest score first, and Play again only for the same game', async () => {
+  const f = await openGames({ role: 'member' })
+  const room = await inRoom(f, 0)
+  assert.match(f.text(), /Scan the code on the TV to join\./)
+  assert.equal(f.get('games-start').textContent, 'Start game')
+  assert.match(f.text(), /Scan the code to join first\./)
+  room.players = [player(1, { score: 100 }), player(2, { score: 250 }), player(3, { score: 1, connected: false })]
+  Object.assign(room, { status: 'results', game: 'match', stage: 9 })
+  await f.screen.pass(1_000)
+  assert.deepEqual(f.screen.main.querySelectorAll('li').map(item => item.dataset.playerId), ['p2', 'p1', 'p3'])
+  assert.match(f.text(), /Picture Match-Up · Results/)
+  assert.match(f.text(), /1 pt\b/)
+  assert.equal(f.get('games-start').textContent, 'Play again')
+  await f.tap(f.get('games-choose:draw'))
+  assert.equal(f.get('games-start').textContent, 'Start game')
+  await f.tap(f.get('games-start'))
+  assert.deepEqual(f.writes().at(-1), ['start', { game: 'draw', room: room.id, stage: 9 }])
+  assert.equal(room.status, 'playing')
+  assert.equal(f.get('games-start').parentElement.hidden, true)
+
+  // A member never sees what only an owner may do.
+  for (const key of ['games-skip', 'games-end', 'games-remove:p1']) assert.equal(f.get(key), undefined)
+})
+
+test("an owner who becomes a member loses the owner's buttons and any open question", async () => {
+  const f = await openGames()
+  await inRoom(f, 2, 'draw')
+  await f.tap(f.get('games-end'))
+  f.canManage = false
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.dialog.open, false)
+  for (const key of ['games-skip', 'games-end', 'games-remove:p1']) assert.equal(f.get(key), undefined)
+  assert.equal(f.games.room.status, 'playing')
 })
 
 test('TV page reports A game is on when reading.on is game or state.game is on', async () => {

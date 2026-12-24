@@ -307,6 +307,7 @@ function renderNav() {
   const owner = viewer.role === 'owner'
   const hasGames = Boolean(viewer.games)
   nav.hidden = false
+  nav.classList.toggle('with-games', hasGames)
   for (const anchor of nav.querySelectorAll('a')) {
     if (anchor.pathname === '/games') {
       anchor.hidden = !hasGames

@@ -2,17 +2,17 @@
 // A game in it moves on by itself, as a real one does while someone reads a question.
 
 const choices = pairs => pairs.map(([value, label]) => ({ value, label }))
-const time = ['time', 'Time to answer', choices([['relaxed', 'Relaxed'], ['normal', 'Normal']])]
+const time = ['time', 'Time', choices([['normal', 'Normal'], ['relaxed', 'More time']])]
 const rounds = ['rounds', 'Rounds', choices([['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']])]
 
 // id, title, group, fewest and most players, options as [key, label, values]
 const CATALOG = [
   ['coconut', 'Coconut Catch', 'little', 1, 8, [['speed', 'Speed', choices([['slow', 'Slow'], ['normal', 'Normal']])], ['length', 'Length', choices([['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']])]]],
-  ['match', 'Picture Match-Up', 'little', 1, 8, [['pack', 'Cards', choices([['kids', 'Pictures']])], ['length', 'Length', choices([['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']])], time]],
+  ['match', 'Picture Match-Up', 'little', 1, 8, [['pack', 'Cards', choices([['kids', 'Pictures']])], ['length', 'Questions', choices([['short', '5'], ['normal', '8'], ['long', '12']])], time]],
   ['splash', 'Color Splash', 'little', 1, 8, [['length', 'Length', choices([['short', 'Short'], ['normal', 'Normal']])]]],
   ['canoe', 'Canoe Race', 'everyone', 1, 8, [['length', 'Race', choices([['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']])]]],
   ['sumo', 'Crab Sumo', 'everyone', 2, 8, [rounds]],
-  ['draw', 'Draw and Guess', 'everyone', 2, 8, [['length', 'Drawings', choices([['once', 'One drawing each'], ['twice', 'Two drawings each']])], time]],
+  ['draw', 'Draw and Guess', 'everyone', 2, 8, [['length', 'Turns', choices([['once', 'One each'], ['twice', 'Two each']])], time]],
   ['charades', 'Charades', 'everyone', 2, 8, [rounds, time]],
   ['photo', 'Photo Reveal', 'everyone', 1, 8, [rounds]],
   ['fake', 'Fake Answer', 'grown', 3, 8, [rounds, time]],
@@ -64,17 +64,16 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
     state() {
       fake.settle()
       const { room } = fake
-      const present = room ? room.players.filter(item => item.connected).length : Infinity
-      const active = game(room?.status === 'playing' ? room.game : fake.chosen)
+      const present = room ? room.players.filter(item => item.connected).length : 0
       return structuredClone({
         v: fake.v,
         room: room && {
-          id: room.id, status: room.status, game: room.game, stage: room.stage, needed: active.min,
+          id: room.id, status: room.status, game: room.game, stage: room.stage, needed: game(fake.chosen).min,
           canSkip: room.status === 'playing' && room.canSkip !== false,
           turnPlayerId: room.turnPlayerId, players: room.players
         },
         chosen: fake.chosen,
-        options: game(fake.chosen).options.map(option => ({ ...option, value: valueOf(fake.chosen, option) })),
+        options: game(fake.chosen).options.filter(option => option.values.length > 1).map(option => ({ ...option, value: valueOf(fake.chosen, option) })),
         games: list.map(({ id, title, group, min, max, missing }) => {
           const why = missing ?? (present < min ? 'players' : null)
           return { id, title, group, min, max, ok: !why, why }
@@ -99,16 +98,16 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
     room.turnPlayerId = room.players[(at + 1) % room.players.length]?.id ?? null
   }
 
-  const wrongRoom = (body, room) => !room ? 'no-room' : body.room !== room.id ? 'room-changed' : null
+  // Another room's id says the same as an old stage, as the real server does.
+  const wrongRoom = (body, room) => !room ? 'no-room' : body.room !== room.id ? 'stage-changed' : null
   const run = {
     choose(body) {
-      if (!game(body.game)) return 'unknown-game'
-      if (game(body.game).missing) return 'needs-' + game(body.game).missing
+      if (!game(body.game)) return 'unknown-setting'
       fake.chosen = body.game
     },
     set(body) {
-      if (body.game !== fake.chosen) return 'game-changed'
-      const option = game(body.game).options.find(item => item.key === body.key)
+      // Every game keeps its own settings, so this one stays with its game whatever is chosen by now.
+      const option = game(body.game)?.options.find(item => item.key === body.key)
       if (!option?.values.some(choice => choice.value === body.value)) return 'unknown-setting'
       picked.set(body.game + ' ' + body.key, body.value)
     },
@@ -119,6 +118,7 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
       if (body.game !== fake.chosen) return 'game-changed'
       if (room.status === 'playing') return 'not-now'
       if (room.players.filter(item => item.connected).length < game(body.game).min) return 'needs-players'
+      if (game(body.game).missing) return 'needs-' + game(body.game).missing
       Object.assign(room, { status: 'playing', game: body.game, stage: room.stage + 1 })
       room.turnPlayerId = body.game === 'draw' ? room.players[0].id : null
       movedAt = now()

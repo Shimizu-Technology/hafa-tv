@@ -605,12 +605,14 @@ test('members choose, set and start; only owners skip, remove and end; bad reque
   assert.equal(srv.calls.length, before)
 
   // A setting names its game, so a slow tap can't change the game someone else just picked.
-  assert.equal((await post('choose', { game: 'draw' }, member)).chosen, 'draw')
-  assert.deepEqual(await post('set', { game: 'match', key: 'time', value: 'relaxed' }, member), [409, 'game-changed'])
+  const draw = await post('choose', { game: 'draw' }, member)
+  assert.equal(draw.chosen, 'draw')
+  const late = await post('set', { game: 'match', key: 'time', value: 'relaxed' }, member)
+  assert.deepEqual([late.chosen, late.options], ['draw', draw.options])
   assert.deepEqual(await post('set', { game: 'draw', key: 'pack', value: 'kids' }, member), [409, 'unknown-setting'])
-  assert.equal((await post('set', { game: 'draw', key: 'time', value: 'relaxed' }, member)).options[1].value, 'relaxed')
-  assert.equal((await post('choose', { game: 'match' })).options[2].value, 'normal')
-  assert.deepEqual(await post('choose', { game: 'chess' }), [409, 'unknown-game'])
+  assert.equal((await post('set', { game: 'draw', key: 'length', value: 'twice' }, member)).options[0].value, 'twice')
+  assert.deepEqual((await post('choose', { game: 'match' })).options.map(row => row.value), ['normal', 'relaxed'])
+  assert.deepEqual(await post('choose', { game: 'chess' }), [409, 'unknown-setting'])
   await post('choose', { game: 'draw' })
 
   assert.deepEqual(await post('start', { game: 'match', room, stage: 1 }, member), [409, 'game-changed'])
@@ -633,7 +635,7 @@ test('members choose, set and start; only owners skip, remove and end; bad reque
   const next = srv.games.openRoom([player(1, { name: 'Somebody else' })]).id
   for (const [command, body] of [
     ['remove', { room, playerId: 'p1' }], ['end', { room }], ['skip', { room, stage: 1 }], ['start', { game: 'draw', room, stage: 1 }]
-  ]) assert.deepEqual(await post(command, body), [409, 'room-changed'], command)
+  ]) assert.deepEqual(await post(command, body), [409, 'stage-changed'], command)
   assert.deepEqual([srv.games.room.id, srv.games.room.players.length], [next, 1])
 
   await control.close()

@@ -8,8 +8,8 @@ export const ROOM_STATUSES = Object.freeze(['lobby', 'playing', 'results'])
 export const GAME_GROUPS = Object.freeze(['little', 'everyone', 'grown'])
 export const GAME_REASONS = Object.freeze(['players', 'photos', 'words'])
 export const GAME_REFUSALS = Object.freeze([
-  'no-room', 'room-changed', 'stage-changed', 'game-changed', 'needs-players', 'needs-photos', 'needs-words',
-  'not-now', 'unknown-game', 'unknown-setting', 'unknown-player'
+  'no-room', 'stage-changed', 'game-changed', 'needs-players', 'needs-photos', 'needs-words', 'game-problem',
+  'not-now', 'unknown-setting', 'unknown-player'
 ])
 
 export const MAX_REQUEST_BYTES = 1024
