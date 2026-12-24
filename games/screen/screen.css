@@ -48,7 +48,7 @@ body {
 .brand {
   display: flex;
   align-items: center;
-  font-size: 1.5vw;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: 0.02em;
   color: #9ff3dc;
@@ -83,7 +83,7 @@ body {
   background: rgba(159, 243, 220, 0.14);
   border: 0.14vw solid rgba(159, 243, 220, 0.35);
   color: #9ff3dc;
-  font-size: 1.35vw;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -2068,14 +2068,14 @@ body {
   position: absolute;
   top: 6px;
   right: 8px;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: #9ff3dc;
   color: #08131c;
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 900;
-  line-height: 28px;
+  line-height: 32px;
   text-align: center;
 }
 
@@ -2829,12 +2829,12 @@ body {
 /* 1920x1080: exact 1.5x scale of the 720p shared screens (lobby, settings, how-to, results).
  * Individual game panels handle 1080p themselves. */
 @media (min-width: 1600px) {
-  .stage.tv-mode .brand,
-  .stage.tv-mode .round-pill,
-  .stage.tv-mode .sound-btn,
-  .stage.tv-mode .sound-sign,
-  .stage.tv-mode .sound-words,
-  .stage.tv-mode .reconnect-banner {
+  .brand,
+  .round-pill,
+  .sound-btn,
+  .sound-sign,
+  .sound-words,
+  .reconnect-banner {
     font-size: 36px;
   }
   .tv-lobby-layout,

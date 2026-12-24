@@ -3386,13 +3386,15 @@
   var modalTimer = null
 
   function showControlsTemporarily() {
-    stageEl.className = 'stage controls-visible'
+    if ((' ' + stageEl.className + ' ').indexOf(' controls-visible ') === -1) {
+      stageEl.className = (stageEl.className ? stageEl.className + ' ' : '') + 'controls-visible'
+    }
     if (controlsTimer) clearTimeout(controlsTimer)
     controlsTimer = setTimeout(function () {
       controlsTimer = null
       if (!endModal.hidden) return
       if (document.activeElement === endGameBtn) return
-      stageEl.className = 'stage'
+      stageEl.className = (' ' + stageEl.className + ' ').replace(/ controls-visible /g, ' ').replace(/^\s+|\s+$/g, '')
     }, CONTROLS_HIDE_MS)
   }
 

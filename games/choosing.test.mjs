@@ -574,9 +574,10 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
     t.after(() => server.close())
 
     const page = await browser.page({ width: w, height: h, url: `${server.screenUrl}/` })
+    await page.until(`document.getElementById('stage') !== null`)
     await page.run(`(() => {
       const stage = document.getElementById('stage')
-      if (stage) stage.classList.add('tv-mode')
+      stage.classList.add('tv-mode')
       const endBtn = document.getElementById('end-game-btn')
       if (endBtn) endBtn.hidden = true
     })()`)
