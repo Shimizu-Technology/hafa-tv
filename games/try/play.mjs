@@ -25,11 +25,11 @@ import { parseArgs } from 'node:util'
 import { hashToken } from '../http.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
-import { CAST, TYPES, loadBot, makePerson } from './bots.mjs'
+import { CAST, TYPES, loadBot, makePerson, stepOf } from './bots.mjs'
 import { NoPlaywright, makeHand, openBrowser, openScreen, pressAnything } from './browsers.mjs'
 import { hasFfmpeg, sheet, startFilm } from './film.mjs'
 import { startRelay } from './relay.mjs'
-import { findSecret, mayKnow, watchSecrets } from './secrets.mjs'
+import { findInFile, findSecret, mayKnow, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { TV_ADDRESS, pause, startServer, until } from './server.mjs'
 import { TROUBLES } from './trouble.mjs'
 
@@ -86,7 +86,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     if (state.status !== 'playing') return state.status
     const view = server.room().view({ role: 'tv' })
     if (view.stage !== 'playing') return view.stage
-    return String(bot.look?.(view.panel) ?? view.panel.step ?? view.panel.stage ?? 'playing')
+    return stepOf(bot, view.panel)
   }
 
   const server = await startServer({
@@ -245,7 +245,8 @@ export async function playGame(gameId, options, closers, say = () => {}) {
       const onIt = () => isOn() && !phone.busy && phone.seat() && room.getState().stageNumber === stage
       if (phone.stage !== stage) { // Something new: look at it first.
         phone.stage = stage
-        await pause(person.thinkMs())
+        const ready = Date.now() + person.paceMs(bot.pace, stepOf(bot, view.panel ?? view))
+        while (Date.now() < ready && onIt()) await pause(Math.min(100, ready - Date.now()))
         continue
       }
       let choice = null
@@ -382,7 +383,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   await Promise.all([...lives, stock])
 
   // --- End game with the remote, as somebody does at the end of the evening ---
-  const standings = room.getState().players.map(({ id, score }) => ({ id, name: phones.find(phone => phone.id === id)?.name, points: score }))
+  const standings = room.getState().players.map(({ id, score }) => ({ id, name: phones.find(phone => phone.id === id)?.name, points: module?.manifest.points === false ? null : score }))
     .sort((a, b) => b.points - a.points)
   for (const key of ['Escape', 'ArrowRight', 'Enter']) {
     await tv.page.keyboard.press(key)
@@ -397,20 +398,23 @@ export async function playGame(gameId, options, closers, say = () => {}) {
   watch.see(null)
   const leaks = new Set()
   const sentBy = new Map(screens.map(screen => [screen.name, screen.relay.chunks]))
-  // The pages that are the same for every game can't know anything about this round. A game's own files can:
-  // a word that was in one of them before its round is no secret.
-  const shared = path => /^\/(?:$|app\.|panel-host|screen\/|art\/)/.test(path ?? '')
-  const text = part => part.map(({ bytes }) => bytes.toString('utf8')).join('')
+  const ownFiles = new Map([...module?.files.phone ?? [], ...module?.files.tv ?? []].map(([path, { bytes }]) => [path, bytes]))
+  const { files, rest } = takeOutFiles([...sentBy.values()].flat().sort((a, b) => a.at - b.at), ownFiles)
   for (const { secret, from, to } of watch.done) {
     for (const screen of screens) {
       if (mayKnow(secret, screen === tv ? 'tv' : screen.id)) continue
       const chunks = sentBy.get(screen.name)
-      const start = from.get(screen.name) ?? 0
-      const during = chunks.slice(start, to.get(screen.name)).filter(({ path }) => !shared(path))
-      const earlier = secret.text ? chunks.slice(0, start).filter(({ path }) => path?.startsWith('/games/')) : []
-      const found = findSecret(secret, text(during), text(earlier))
+      const during = chunks.slice(from.get(screen.name) ?? 0, to.get(screen.name))
+      const found = findSecret(secret, during.map(chunk => (rest.get(chunk) ?? chunk.bytes).toString('utf8')).join(''))
       if (found) leaks.add(`${screen.name} was sent ${found}${secret.text ? ` of "${secret.text}"` : ''}`)
     }
+  }
+  const wordsInFiles = {}
+  const texts = watch.done.flatMap(({ secret }) => secret.text ?? [])
+  for (const [path, bytes] of files) {
+    const { found, words } = findInFile(texts, path, bytes)
+    if (found.length > 0) leaks.add(`${path}, which everybody gets, has "${found.slice(0, 3).join('", "')}" in it`)
+    if (words.length > 0) wordsInFiles[path] = words
   }
   if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
 
@@ -436,6 +440,7 @@ export async function playGame(gameId, options, closers, say = () => {}) {
     standings,
     checks,
     stagesMs: Object.fromEntries([...kinds].map(([label, list]) => [label, spread(list)])),
+    ...(Object.keys(wordsInFiles).length > 0 ? { wordsInFiles } : {}), // Ordinary words, no failure: look at them yourself.
     refused: commands.filter(({ ok }) => !ok).reduce((all, { type, action, code: why }) => {
       const key = `${action ?? type}: ${why}`
       return { ...all, [key]: (all[key] ?? 0) + 1 }

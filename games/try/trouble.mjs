@@ -6,6 +6,7 @@
 
 import { pause, until } from './server.mjs'
 
+const LET_IN_MS = 240_000 // In some games a latecomer waits for the next word, and the word before it can take minutes.
 const FLASH_MS = 250 // As long as the design lets a live game freeze.
 const LOST = ['', 'loading', 'code-entry', 'avatar-pick', 'replaced', 'closed', 'removed']
 
@@ -172,9 +173,9 @@ async function latecomer(context) {
   await comesBack(context, phone, 8)
   const words = (await phone.text()).trim()
   check('the latecomer is told what happens', words.length > 10, `the phone only says "${words}"`)
-  const played = await until(() => commands.some(({ who, ok, at, type }) => who === phone.id && ok && at > joined && !['connect', 'disconnect'].includes(type)) || !isOn(), 'it', 90_000)
+  const played = await until(() => commands.some(({ who, ok, at, type }) => who === phone.id && ok && at > joined && !['connect', 'disconnect'].includes(type)) || !isOn(), 'it', LET_IN_MS)
     .then(() => isOn(), () => false)
-  check('the latecomer gets to play', played, 'they never did anything before the end')
+  check('the latecomer gets to play', played, isOn() ? `they did nothing for ${LET_IN_MS / 1_000} s` : 'the game was over before they did anything. Longer games: --set')
 }
 
 async function tvStopsReading(context) {

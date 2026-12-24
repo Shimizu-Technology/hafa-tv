@@ -10,9 +10,11 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
+import { makePerson, stepOf } from './bots.mjs'
 import { startRelay } from './relay.mjs'
-import { findSecret, mayKnow, watchSecrets } from './secrets.mjs'
-import { loadGame, simulate } from './simulate.mjs'
+import { findInFile, findSecret, mayKnow, takeOutFiles, watchSecrets } from './secrets.mjs'
+import { loadGame, simulate, simulateOne } from './simulate.mjs'
+import { TROUBLES } from './trouble.mjs'
 
 const { modules } = await loadModules([MODULES_DIR, SAMPLES_DIR])
 const ids = ['match', 'draw', ...modules.map(({ manifest }) => manifest.id)]
@@ -73,16 +75,58 @@ test('a button that is refused and a game that is too long are found', async () 
   assert.match(play({ ...game, bot: { ...game.bot, length: [1, 5] } }), /only 0 of 100 games took 1 to 5 s/)
 })
 
-test('a secret is found whole, in pieces, packed up and before its round', () => {
+test('a second game of the evening, an early end and a game without points are played too', async () => {
+  // Breaks when it's told what the game before used up.
+  const again = await broken(({ start }) => ({
+    start(more) {
+      if (more.used.length > 0) throw new Error('broken by what was used')
+      return start(more)
+    },
+  }))
+  assert.match(play(again, 10), /broken by what was used/)
+  const early = await broken(({ finished }) => ({
+    finished(state, more) {
+      if (more.early) throw new Error('broken by an early end')
+      return finished(state, more)
+    },
+  }))
+  assert.match(play(early), /broken by an early end/)
+
+  const game = await loadGame('sample-secret')
+  const { points, ...bot } = game.bot
+  const strip = ({ points: _, ...result }) => result
+  const { rules, manifest } = game.module
+  const without = {
+    ...game, bot,
+    module: { ...game.module, manifest: { ...manifest, points: false }, rules: { ...rules, act: (...all) => strip(rules.act(...all)), advance: (...all) => strip(rules.advance(...all)), seat: (...all) => strip(rules.seat(...all)) } },
+  }
+  assert.equal(play(without, 20), '')
+  assert.deepEqual(simulateOne(without, { players: 4, seed: 10 }).winners, [])
+})
+
+test("a game's own pace counts, and without one nothing changes", async () => {
+  const game = await loadGame('sample-secret')
+  const half = pace => simulate({ ...game, bot: { ...game.bot, length: undefined, pace } }, { players: 5, games: 20 }).seconds.half
+  assert.equal(half({ nothing: [40, 50] }), half(undefined))
+  assert.ok(half({ write: [12, 15], vote: [12, 15] }) >= half(undefined) + 20)
+
+  const always = value => () => value
+  assert.equal(makePerson('normal', always(0.5)).paceMs({ write: [4, 12] }, 'write'), 8_000)
+  assert.equal(makePerson('slow', always(0.5)).paceMs({ write: [4, 12] }, 'write'), 12_000)
+  assert.equal(makePerson('slow', always(0.5)).paceMs({ write: [4, 12] }, 'vote'), makePerson('slow', always(0.5)).thinkMs())
+  assert.equal(stepOf({ look: view => view.phase }, { phase: 'clue', step: 'x' }), 'clue')
+  assert.equal(stepOf({}, { step: 'write' }), 'write')
+})
+
+test('a secret is found whole, in pieces and packed up', () => {
   const secret = { text: 'coconut crab', knows: ['p2'] }
-  const found = (sent, earlier) => findSecret(secret, sent, earlier)
+  const found = sent => findSecret(secret, sent)
   assert.equal(found('{"clue":"it walks sideways","n":3}'), null)
   assert.equal(found('{"clue":"crabby"}'), null)
   assert.match(found('{"w":"Coconut Crab"}'), /whole/)
   assert.match(found('/art/crab.svg'), /piece "crab"/)
   assert.match(found(`{"w":"${Buffer.from('coconut crab').toString('base64')}"}`), /base64/)
   assert.match(found('{"a":"coc","b":"onu","c":"t cr","d":"ab"}'), /in parts/)
-  assert.match(found('{}', '["coconut crab"]'), /before the round/)
   assert.match(findSecret({ field: 'by' }, '{"by":"p1"}'), /field "by"/)
   assert.equal(mayKnow(secret, 'p2'), true)
   assert.equal(mayKnow(secret, 'tv'), false)
@@ -96,6 +140,77 @@ test('a secret is found whole, in pieces, packed up and before its round', () =>
   sent = 9
   watch.see(null)
   assert.deepEqual(watch.done, [{ secret, from: 0, to: 5 }])
+})
+
+// What a relay keeps of one answer, in pieces of `size` bytes.
+function answer(path, body, { size = 1e6, cut = Infinity, chunked = false } = {}) {
+  const request = {}
+  const halves = [body.slice(0, 11), body.slice(11)].map(half => `${half.length.toString(16)}\r\n${half}\r\n`).join('')
+  const bytes = Buffer.from(chunked
+    ? `HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${halves}0\r\n\r\n`
+    : `HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n${body}`).subarray(0, cut)
+  return Array.from({ length: Math.ceil(bytes.length / size) }, (_, i) => ({ path, request, bytes: bytes.subarray(i * size, (i + 1) * size) }))
+}
+const leftOver = ({ rest }, chunks) => chunks.map(chunk => (rest.get(chunk) ?? chunk.bytes).toString()).join('')
+
+test("a game's own files are looked at once by themselves, not with the messages of a round", () => {
+  const path = '/games/mine/phone.js'
+  const script = "const map = ['crab', 'mango', 'dog']; const by = { by: 1 }"
+  const known = new Map([[path, Buffer.from(script)]])
+  const view = answer('/api/stream', '{"clue":"wet"}')
+
+  // Loaded again in the middle of a round, whole, in pieces or cut off: nothing of it is left to search.
+  for (const how of [{}, { size: 7 }, { size: 20, cut: 90 }, { chunked: true }, { chunked: true, size: 7 }, { chunked: true, size: 20, cut: 90 }]) {
+    const sent = [...answer(path, script, how), ...view]
+    const out = takeOutFiles(sent, known)
+    assert.equal(findSecret({ text: 'coconut crab' }, leftOver(out, sent)), null)
+    assert.match(leftOver(out, sent), /wet/)
+    assert.deepEqual([...out.files.keys()], [path])
+  }
+  assert.deepEqual(findInFile(['mango', 'tiger'], path, known.get(path)), { found: [], words: ['mango'] })
+
+  // A script that has the answers in it is still caught, whoever loads it and whenever.
+  const caught = (texts, body) => findInFile(texts, path, Buffer.from(body)).found
+  assert.deepEqual(caught(['coconut crab', 'zebra'], '// the coconut crab'), ['coconut crab'])
+  assert.deepEqual(caught(['tiger', 'mango'], `x('${Buffer.from('tiger lily').toString('base64')}')`), [])
+  assert.deepEqual(caught(['tigerlily', 'mango'], `x('${Buffer.from('tigerlily').toString('base64')}')`), ['tigerlily'])
+  assert.deepEqual(caught(['tiger', 'mango'], "const WORDS = ['mango', 'pig', 'tiger']"), ['tiger', 'mango'])
+  assert.deepEqual(findInFile(['crab', 'dog'], '/art/list.json', Buffer.from('["crab","dog"]')).found, [])
+
+  // A file that isn't what the game has, or not what the others got, is searched like any message.
+  const changed = answer(path, `${script}; const word = 'tiger'`)
+  assert.match(findSecret({ text: 'tiger' }, leftOver(takeOutFiles(changed, known), changed)), /whole/)
+  const twice = [...answer('/app.js', 'let a = 1'), ...answer('/app.js', "let a = 'tiger'")]
+  assert.match(findSecret({ text: 'tiger' }, leftOver(takeOutFiles(twice), twice)), /whole/)
+})
+
+test('a latecomer may wait four minutes for the next word, and no longer', async t => {
+  const wait = async letInAfterMs => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 })
+    const checks = []
+    const commands = []
+    const phone = {
+      id: 'p6', name: 'Frog', showing: async () => 'panel', text: async () => "You're in next",
+      page: { evaluate: async () => ({ stage: 5, waiting: false }) },
+    }
+    let over = false
+    const run = TROUBLES.latecomer.run({
+      room: { getState: () => ({ stageNumber: 5 }) }, commands, isOn: () => !over, say() {},
+      check: (name, pass, detail = '') => checks.push({ name, pass, detail }),
+      join: async () => phone,
+    }).then(() => { over = true })
+    for (let ms = 0; !over; ms += 40) {
+      if (ms === letInAfterMs) commands.push({ who: 'p6', ok: true, at: Date.now(), type: 'act' })
+      await new Promise(setImmediate)
+      t.mock.timers.tick(40)
+    }
+    t.mock.timers.reset()
+    return checks.find(({ name }) => name === 'the latecomer gets to play')
+  }
+  assert.equal((await wait(236_000)).pass, true)
+  const never = await wait(250_000)
+  assert.equal(never.pass, false)
+  assert.match(never.detail, /nothing for 240 s/)
 })
 
 test('a relay is one phone\'s own line: late, cut, back, and not read', async t => {

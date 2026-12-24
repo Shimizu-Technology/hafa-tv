@@ -31,6 +31,7 @@ subscribe('http.server.request.start', ({ request, socket }) => {
   const link = byPort.get(socket.remotePort)
   if (!link) return
   link.path = request.url
+  link.request = {} // What's written from now on answers this one.
   link.onRequest()
   if (link.recorded) return
   link.recorded = true
@@ -43,7 +44,7 @@ subscribe('http.server.request.start', ({ request, socket }) => {
 
 export async function startRelay({ name, address, to, random = Math.random }) {
   const links = new Set()
-  const chunks = [] // { at, path, bytes }
+  const chunks = [] // { at, path, request, bytes }
   let line = { delayMs: 0, jitterMs: 0, dropEveryMs: 0 }
   let cut = false
   let reading = true
@@ -75,7 +76,7 @@ export async function startRelay({ name, address, to, random = Math.random }) {
     const up = connect({ host: '127.0.0.1', port: to })
     const link = {
       address, client, up, path: null, recorded: false, stopped: false,
-      record: bytes => chunks.push({ at: Date.now(), path: link.path, bytes }),
+      record: bytes => chunks.push({ at: Date.now(), path: link.path, request: link.request, bytes }),
       onRequest() {
         if (!reading && /stream/.test(link.path)) stop(link)
       },

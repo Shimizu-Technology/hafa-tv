@@ -5,9 +5,10 @@
 //   --seed 100      start from another game         --json out.json    the numbers as a file
 //
 // Out of every ten games, four have ordinary people only (is every seat as good?), three have all types mixed
-// (does it pay to be good?), two have people leaving, coming, locking their phones and skipping, and in one
-// nobody touches anything. Every game must end, never be stuck, give the points it should, and tell nobody
-// a secret. When one doesn't, its number is shown: --seed <number> --games 1 plays it again.
+// (does it pay to be good?), one has people leaving, coming, locking their phones and skipping, one is a whole
+// evening of that, three games in the same room, and in one nobody touches anything. Every game must end, never
+// be stuck, give the points it should, and tell nobody a secret. When one doesn't, its number is shown:
+// --seed <number> --games 1 plays it again.
 
 import { existsSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -16,10 +17,10 @@ import { loadContent } from '../content.mjs'
 import { buildControlState } from '../control-link.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { createGames } from '../registry.mjs'
-import { createRoom } from '../room.mjs'
+import { createRoom, shownScore } from '../room.mjs'
 import { shuffle } from '../packs.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
-import { CAST, anyAction, loadBot, makePerson } from './bots.mjs'
+import { CAST, anyAction, loadBot, makePerson, stepOf } from './bots.mjs'
 import { findSecret, mayKnow } from './secrets.mjs'
 
 const LONGEST_MS = 60 * 60_000
@@ -28,7 +29,7 @@ const { packs, avatars } = loadContent()
 const WORLD = new URL('../live/world.mjs', import.meta.url)
 const { STEP_MS, createSlots, openRound } = existsSync(WORLD) ? await import(WORLD.href) : {}
 
-const KINDS = ['same', 'mixed', 'same', 'trouble', 'mixed', 'same', 'idle', 'mixed', 'same', 'trouble']
+const KINDS = ['same', 'mixed', 'same', 'trouble', 'mixed', 'same', 'idle', 'mixed', 'same', 'evening']
 export const kindOf = seed => KINDS[seed % KINDS.length]
 
 export async function loadGame(id) {
@@ -77,6 +78,11 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     people.set(token, { person, type, at: Infinity, stage: null, id: result.reply.playerId })
   }
 
+  function pace({ person, view }) {
+    const panel = Object.hasOwn(view, 'panel') ? view.panel : view // null: they wait for the next round.
+    return panel === null ? person.thinkMs() : person.paceMs(bot.pace, stepOf(bot, panel))
+  }
+
   const secretsNow = () => (state().status === 'playing' ? bot.secrets?.(inner()) ?? [] : [])
 
   // After every change: who needs a moment to think, and was anything sent that shouldn't have been?
@@ -102,7 +108,7 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
       scan(one.id, one.view)
       if (one.stage !== stageNumber) {
         one.stage = stageNumber
-        one.at = now + one.person.thinkMs() + one.person.reactMs()
+        one.at = now + pace(one) + one.person.reactMs()
       } else if (one.at === Infinity) one.at = now + one.person.reactMs()
     }
   }
@@ -215,24 +221,22 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     const result = step({ ...command, tokenHash: token, stage: view.stageNumber })
     if (bot.found && !result.ok) problems.add(`the bot's "${action}" was refused with "${result.code}"`)
     // Something more to do in the same stage: another try, the next stroke.
-    one.at = now + (bot.found && result.ok ? one.person.thinkMs() / 2 + one.person.reactMs() : 3_000)
+    one.at = now + (bot.found && result.ok ? pace(one) / 2 + one.person.reactMs() : 3_000)
   }
 
-  const seats = []
-  try {
-    room = createRoom({
-      now, random, packs, avatars,
-      modules: module ? [withNotes(module, given)] : [],
-      settings: { chosen: id, options: { [id]: set } },
-    })
-    const types = kind === 'same' || kind === 'idle' ? CAST.map(() => 'normal') : kind === 'mixed' ? shuffle(CAST.slice(0, players), random) : CAST
-    for (let i = 0; i < players; i++) join(types[i])
-    seats.push(...[...people.values()].map(({ id: who, type }) => ({ id: who, type })))
+  // Everybody is back for the next game, and somebody new if there are too few.
+  function gather() {
+    for (const { tokenHash, connected } of state().players) if (!connected) step({ type: 'connect', tokenHash })
+    while (state().players.length < players) join('normal')
+  }
+
+  function playOne() {
     const started = step({ type: 'operator-start', stage: state().stageNumber })
     if (!started.ok) throw new Error(`it doesn't start: ${started.code}`)
 
     const startedAt = now
-    let troubleAt = kind === 'trouble' ? now + random() * 15_000 : Infinity
+    const troubled = kind === 'trouble' || kind === 'evening'
+    let troubleAt = troubled ? now + random() * 15_000 : Infinity
     const someTrouble = () => {
       troubleAt = now + 2_000 + random() * 25_000
       trouble()
@@ -260,11 +264,31 @@ export function simulateOne({ id, module, bot }, { players, seed, set = {} }) {
     const result = room.view({ role: 'tv' }, now)
     for (const { id: who, score } of result.standings) {
       const seat = state().players.find(other => other.id === who)
-      if (seat && seat.score !== score) problems.add(`the results show ${score} for someone with ${seat.score}`)
+      const real = seat && shownScore(state(), seat) // null in a game without points
+      if (seat && real !== score) problems.add(`the results show ${score} for someone with ${real}`)
+    }
+    return result
+  }
+
+  const seats = []
+  try {
+    room = createRoom({
+      now, random, packs, avatars,
+      modules: module ? [withNotes(module, given)] : [],
+      settings: { chosen: id, options: { [id]: set } },
+    })
+    const types = kind === 'same' || kind === 'idle' ? CAST.map(() => 'normal') : kind === 'mixed' ? shuffle(CAST.slice(0, players), random) : CAST
+    for (let i = 0; i < players; i++) join(types[i])
+    seats.push(...[...people.values()].map(({ id: who, type }) => ({ id: who, type })))
+    const startedAt = now
+    let last = null
+    for (let n = 0; n < (kind === 'evening' ? 3 : 1); n++) {
+      if (n > 0) gather()
+      last = playOne()
     }
     return {
-      kind, seed, seats, problems: [...problems], ms: now - startedAt, reason: result.endReason,
-      winners: result.standings.filter(({ place }) => place === 1).map(({ id: who }) => who),
+      kind, seed, seats, problems: [...problems], ms: now - startedAt, reason: last.endReason,
+      winners: last.standings.filter(({ place }) => place === 1).map(({ id: who }) => who),
     }
   } catch (error) {
     problems.add(error.message)
@@ -335,7 +359,7 @@ async function main() {
     const { seconds: took } = result
     console.log(`${players} player${players === 1 ? '' : 's'}: ${result.ended} of ${result.games} games ended` +
       `${took ? `, ${took.half} s (95 of 100 between ${took.short} and ${took.long})` : ''}, in ${seconds(performance.now() - startedAt)} s`)
-    if (players > 1) console.log(`  wins by seat  ${show(result.winsBySeat)}\n  wins by type  ${show(result.winsByType)}`)
+    if (players > 1 && Object.values(result.winsBySeat).some(n => n > 0)) console.log(`  wins by seat  ${show(result.winsBySeat)}\n  wins by type  ${show(result.winsByType)}`)
     for (const { text, games, seed } of result.problems) console.log(`  FAIL ${text} (${games} games, first --players ${players} --seed ${seed} --games 1)`)
   }
   if (values.json) writeFileSync(values.json, `${JSON.stringify(all, null, 2)}\n`)

@@ -21,6 +21,9 @@ export const TYPES = Object.freeze({
 // Who sits where: one of each, then more ordinary people.
 export const CAST = Object.freeze(['normal', 'good', 'slow', 'wanders', 'little', 'normal', 'normal', 'normal'])
 
+// A game's own pace is for a normal person. The others take this many times as long.
+const TEMPO = { normal: 1, good: 0.7, slow: 1.5, wanders: 1, little: 1.3 }
+
 export const between = (random, [low, high]) => low + random() * (high - low)
 
 export function makePerson(typeName, random) {
@@ -36,6 +39,10 @@ export function makePerson(typeName, random) {
     knows: () => chance(type.right),
     thinkMs: () => between(random, type.think),
     reactMs: () => between(random, type.react),
+    // `step` is what the phone shows now, by its name in the game. Without a pace of the game's own: thinkMs().
+    paceMs: (pace, step) => (Object.hasOwn(pace ?? {}, step)
+      ? between(random, pace[step]) * 1_000 * TEMPO[typeName]
+      : between(random, type.think)),
     // Is this person looking at the phone at this moment?
     looking(now) {
       if (now >= leavesAt) {
@@ -44,6 +51,16 @@ export function makePerson(typeName, random) {
       }
       return now >= backAt
     },
+  }
+}
+
+// The name of what's on a screen: for the pictures, and for the game's own pace.
+export const stepOf = (bot, panel) => String(bot.look?.(panel) ?? panel.step ?? panel.stage ?? 'playing')
+
+function checkPace(pace, file) {
+  for (const [step, range] of Object.entries(pace ?? {})) {
+    const ok = Array.isArray(range) && range.length === 2 && range.every(n => Number.isFinite(n) && n >= 0) && range[0] <= range[1]
+    if (!ok) throw new Error(`${file}: the pace of "${step}" must be [shortest, longest] in seconds`)
   }
 }
 
@@ -61,6 +78,7 @@ export async function loadBot(gameId) {
   if (typeof bot?.steer !== 'function' && !(typeof bot?.choose === 'function' && typeof bot.press === 'function')) {
     throw new Error(`${file} needs choose() and press(), or steer() for a live game`)
   }
+  checkPace(bot.pace, file)
   return { found: true, ...bot }
 }
 
