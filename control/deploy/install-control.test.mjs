@@ -306,6 +306,32 @@ describe('the photos for the games', base, () => {
     }
   })
 
+  test('go onto a page whose server could fill the folder but whose installer never told it to', async t => {
+    const mac = await FakeMac.create(t)
+    const old = () => {
+      const template = join(mac.source, 'control/deploy/com.shimizu.hafa-control.plist.tmpl')
+      mac.write(template, readFileSync(template, 'utf8').replace(/^.*HAFA_CONTROL_GAME_PHOTOS.*\n/gm, ''))
+      mac.sweep()
+    }
+    mac.release('one', { games: names })
+    old()
+    await mac.setup(...live)
+    mac.pageRelease('two', { games: names })
+    await works(mac, 'update-page')
+    assert.deepEqual(given(mac), off)
+    mac.configure(settings)
+    await fails(mac, 'network', /games-photos is missing. Run 'folders' of the games installer/)
+    assert.ok(mac.controlRuns())
+    mac.gamesInstalled()
+    await works(mac, 'network')
+    await works(mac, 'verify')
+    assert.deepEqual(given(mac), on(mac))
+    assert.equal(files(mac).length, 2)
+    await works(mac, 'rollback-page')
+    assert.deepEqual(given(mac), off)
+    emptied(mac)
+  })
+
   test('are gone when a new page does not start and the one from before comes back by itself', async t => {
     const mac = await FakeMac.create(t)
     await mac.setup(...live)

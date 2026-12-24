@@ -178,7 +178,7 @@ To undo it, take the four lines out of the settings file and run `sudo "$control
 
 ## Family photos in the games
 
-Photo Reveal and Guess the Year play with photos that somebody chose for the games on the control page. Without the settings below they say "Needs photos", and the other games don't notice. Do this only when the family agrees to see its photos in the games, and when both services are installed from a release that has this section, or a later one. An older control server can already know the photo settings, but its Games page fails when a game says how many photos it still needs.
+Photo Reveal and Guess the Year play with photos that somebody chose for the games on the control page. Without the settings below they say "Needs photos", and the other games don't notice. Do this only when the family agrees to see its photos in the games, and when both services are installed from a release that has this section, or a later one.
 
 What goes where:
 
@@ -186,6 +186,16 @@ What goes where:
 - The game server reads that folder and can't write in it or open the rest of the photos. Its pictures go only to the TV, one step at a time, under a new address each round.
 - A hidden or deleted photo leaves the folder at once and a running game within 10 seconds.
 - Names and years aren't in either service's log.
+
+### Update first
+
+On a Mac where the games already run without photos, prepare the new release for both installers and run these. Nothing about photos changes yet, and the settings files stay as they are:
+
+1. `sudo "$control_installer" update-page` (see "Update only the page" in `control/deploy/README.md`, also for reusing the installed programs). If it says the release needs `update`, run that instead.
+2. `sudo "$installer" code`, then `sudo "$installer" start`. This ends any game in progress.
+3. `sudo "$control_installer" verify` and `sudo "$installer" verify`.
+
+`account` and `folders` don't have to run again for this. From then on use only the new release's installers, because the older ones stop at the new settings with `unknown setting`.
 
 ### Switch it on
 

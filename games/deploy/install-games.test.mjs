@@ -259,6 +259,29 @@ describe('the photos for the games', base, () => {
     await fails(mac, 'folders', /games-photos is a link/)
   })
 
+  test('go onto a Mac that already plays without them: code and start, and the setting, folders and start later', async t => {
+    const mac = await GamesMac.create(t)
+    mac.release('old', { photos: false })
+    mac.edit(`games/deploy/${gamesJob}.plist.tmpl`, text => text.replace(/^.*HAFA_GAMES_PHOTOS.*\n/gm, ''))
+    await does(mac, ...running)
+    const job = readFileSync(mac.plist, 'utf8')
+    mac.release('new')
+    await works(mac, 'code')
+    await works(mac, 'start')
+    await works(mac, 'verify')
+    assert.equal(mac.playing(), 'new')
+    assert.equal(readFileSync(mac.plist, 'utf8').replace(/<!--.*?-->/s, ''), job.replace(/<!--.*?-->/s, ''), 'the same job')
+    assert.ok(!existsSync(mac.gamePhotos))
+
+    mac.configure(settings)
+    await fails(mac, 'start', /games-photos is missing.*Run 'folders'/)
+    assert.equal(mac.playing(), 'new', 'the running one was left alone')
+    await works(mac, 'folders')
+    await works(mac, 'start')
+    await works(mac, 'verify')
+    assert.deepEqual(given(mac), on(mac))
+  })
+
   test('refuses anything but on', async t => {
     const mac = await GamesMac.create(t)
     for (const value of ['off', 'yes', 'On', '/tmp', 'on ']) {
