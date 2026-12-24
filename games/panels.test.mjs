@@ -80,6 +80,7 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   // A question box closes as "no" when the stage changes, and a button from before does nothing.
   await press('Hide')
   await phone.until(says('Hide this clue?'))
+  await phone.run(`window.oldHide = document.querySelector('.secret-row .chip-btn:not([hidden])')`)
   await phone.run(`window.oldButton = document.querySelector('.secret-entry:not(:disabled)')`)
   server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
   await phone.until(`document.getElementById('confirm-dialog').hidden`)
@@ -87,6 +88,15 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   await phone.run(`oldButton.disabled = false; oldButton.click()`)
   assert.equal(room().game.state.entries.some(entry => entry.hidden), false)
   assert.deepEqual(room().game.state.votes, {})
+
+  // Hide is still allowed here, so only the stage number from when the button was made can refuse it.
+  await phone.run(`window.answers = []; window.realFetch = fetch
+    window.fetch = async (url, more) => { const res = await realFetch(url, more); if (url === '/api/do') answers.push(res.status); return res }
+    oldHide.click(); document.getElementById('confirm-ok').click()`)
+  await phone.until(`answers.length > 0`)
+  assert.deepEqual(await phone.run('answers'), [409])
+  assert.equal(room().game.state.entries.some(entry => entry.hidden), false)
+  await phone.run('window.fetch = realFetch')
 
   server.advanceTime(7_000)
   await phone.until(says('Word 2 of 2'))
@@ -133,6 +143,59 @@ test('a phone without Wi-Fi while the panel loads gets it by itself', { timeout:
   await phone.block([])
   await phone.until(`document.querySelector('.secret-form') && !${says('This game had a problem')}`)
   assert.equal(await phone.run('window.samePage'), true, 'without a reload')
+})
+
+test('a tap whose request or answer gets lost is sent again and counts once', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [SAMPLES_DIR])
+  if (!table) return
+  const { server, phone, press, room } = table
+  await press('Secret Clue')
+  await phone.until(`document.querySelector('.secret-form input')`)
+  // The first try never leaves the phone. The second is counted, and its answer never comes back.
+  await phone.run(`window.tries = []; window.realFetch = fetch
+    window.fetch = async (url, more) => {
+      if (url !== '/api/do') return realFetch(url, more)
+      tries.push(JSON.parse(more.body).fields.text)
+      if (tries.length === 1) throw new TypeError('lost')
+      const res = await realFetch(url, more)
+      if (tries.length === 2) throw new TypeError('lost')
+      tries.push(await res.clone().json())
+      return res
+    }
+    document.querySelector('.secret-form input').value = 'mine'; document.querySelector('.secret-form').requestSubmit()`)
+  await phone.until('tries.length === 4', 'the third try')
+  assert.deepEqual((await phone.run('tries')).slice(0, 3), ['mine', 'mine', 'mine'])
+  assert.deepEqual((await phone.run('tries'))[3].reply, { clue: 'mine' })
+  assert.deepEqual(room().game.state.clues, { p1: 'mine' })
+  await phone.until(says('Sent! Watch the TV.'))
+  assert.equal(server.getRoom().getState().game.stage, 'playing')
+})
+
+test('a TV without Wi-Fi while the panel loads gets it by itself, its style sheet too', { timeout: 90_000 }, async t => {
+  for (const [missing, seen] of [['*/games/*', 'both files'], ['*screen.css', 'only the style sheet'], ['*screen.js', 'only the script']]) {
+    const table = await openRoom(t, [SAMPLES_DIR])
+    if (!table) return
+    const { tv, press } = table
+    await tv.run(`window.samePage = true; window.errors = []; addEventListener('error', event => errors.push(event.message))`)
+    await tv.block([missing])
+    await press('Secret Clue')
+    await tv.until(says('This game had a problem'), seen)
+    await new Promise(resolve => setTimeout(resolve, 2_500)) // It fails a second time as well.
+    await tv.block([])
+    await tv.until(`${says('Type a clue!')} && !${says('This game had a problem')}`, seen)
+    assert.equal(await tv.run('window.samePage'), true, 'without a reload')
+    assert.deepEqual(await tv.run('errors'), [], seen)
+    const files = `[document.querySelectorAll('link[href*="sample-secret"]').length, document.querySelectorAll('script[src*="sample-secret"]').length]`
+    assert.deepEqual(await tv.run(files), [1, 1], seen)
+    assert.ok(await tv.run(`document.querySelector('link[href*="sample-secret"]').sheet.cssRules.length > 0`), seen)
+  }
+})
+
+test('a panel file without its default export shows the problem card, not an empty page', { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [copySample(t, { 'phone.js': source => source.replace('export default {', 'export const panel = {') })])
+  if (!table) return
+  await table.press('Secret Clue')
+  await table.phone.until(says('This game had a problem'))
 })
 
 test('a panel that never loads reloads the phone once, not again and again', { timeout: 90_000 }, async t => {

@@ -17,9 +17,11 @@ export const actions = {
   hide: { from: 'crown', fields: { entry: { min: 0, max: 7 } } },
 }
 
-export function start({ seats, options, data, now, random }) {
-  const words = shuffle(data.words, random).slice(0, options.rounds === 'one' ? 1 : 2)
-  return { state: startRound({ words, round: 0, time: options.time }, seats, now, random) }
+export function start({ seats, options, data, used, now, random }) {
+  const rounds = options.rounds === 'one' ? 1 : 2
+  const left = data.words.filter(word => !used.includes(word)) // Not a word from an earlier game this evening.
+  const words = shuffle(left.length < rounds ? data.words : left, random).slice(0, rounds)
+  return { state: startRound({ words, round: 0, time: options.time }, seats, now, random), used: words }
 }
 
 function startRound({ words, round, time }, seats, now, random) {

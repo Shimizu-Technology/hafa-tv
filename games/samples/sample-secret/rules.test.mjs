@@ -1,6 +1,7 @@
 // What every game's test should have: a whole game, its secrets, leavers, and many seeded games.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { startTable } from '../../table.mjs'
 
@@ -24,6 +25,20 @@ test('a round: a secret word, clues, votes, points, and a winner at the end', as
   assert.deepEqual(t.scores(), Object.fromEntries(t.players().map(id => [id, 2])))
   t.waitForDeadline()
   assert.equal(t.view().stage, 'results')
+})
+
+test('no word comes twice in an evening until all of them have been used', async () => {
+  const t = await table()
+  const words = JSON.parse(readFileSync(new URL('data/words.json', import.meta.url)))
+  const seen = []
+  for (let game = 0; game < Math.floor(words.length / 2); game++) {
+    if (game > 0) t.again()
+    seen.push(...t.state().words)
+    while (t.view().stage === 'playing') t.waitForDeadline()
+  }
+  assert.equal(new Set(seen).size, seen.length)
+  t.again()
+  assert.equal(t.state().words.length, 2)
 })
 
 test('neither the word nor who wrote what is in any view before the round is shown', async () => {
