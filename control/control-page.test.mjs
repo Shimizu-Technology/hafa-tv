@@ -7394,10 +7394,9 @@ test('TV rework 1 (#6): another person’s working, opened, or failed result is 
   f.screen.tick(1000)
   await setImmediate()
   assert.doesNotMatch(f.screen.main.textContent, /Couldn't send it/)
-  for (let i = 0; i < 3; i++) {
-    f.screen.tick(1000)
-    await setImmediate()
-  }
+  f.screen.advance(4000)
+  f.screen.tick(1000)
+  await setImmediate()
   assert.equal(feedbackEl().textContent, '')
 
   // Other phone opens YouTube -> shows only "YouTube is on." in on-now, NOT "YouTube is open." in feedback.
