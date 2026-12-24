@@ -31,14 +31,15 @@ test('no word comes twice in an evening until all of them have been used', async
   const t = await table()
   const words = JSON.parse(readFileSync(new URL('data/words.json', import.meta.url)))
   const seen = []
-  for (let game = 0; game < Math.floor(words.length / 2); game++) {
-    if (game > 0) t.again()
+  const play = () => {
     seen.push(...t.state().words)
     while (t.view().stage === 'playing') t.waitForDeadline()
+    t.again()
   }
-  assert.equal(new Set(seen).size, seen.length)
-  t.again()
-  assert.equal(t.state().words.length, 2)
+  for (let left = words.length; left > 0; left -= 2) play()
+  assert.equal(new Set(seen).size, words.length)
+  // Then the list starts again, with the words that were longest ago.
+  assert.deepEqual(t.state().words, seen.slice(0, 2))
 })
 
 test('neither the word nor who wrote what is in any view before the round is shown', async () => {

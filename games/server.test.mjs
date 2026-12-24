@@ -435,6 +435,58 @@ test("the log says where a game's rules broke, never what the error said", async
   assert.doesNotMatch(log.join(), /typed/)
 })
 
+test('party mode: what a game has asked is not asked again in the next room, for 12 hours', async t => {
+  const log = []
+  let ahead = 0
+  const games = await startGames(baseConfig(), {
+    publicDir, screenDir, moduleDirs: [SAMPLES_DIR], report: event => log.push(event), now: () => performance.now() + ahead,
+    allowedPeer: peer => peer === '127.0.0.1', watchIntervalMs: 0, restartDelayMs: 20, random: mulberry32(3),
+  })
+  t.after(() => games.close())
+  const screen = openPartySSE(games.partyPort)
+  t.after(() => screen.close())
+  await screen.ready
+  const rooms = () => screen.events.filter(e => e.event === 'room').length
+  const state = () => games.hub.getRoom().getState()
+  const used = () => state().used['sample-secret']?.ids ?? []
+  function start() {
+    for (const n of [1, 2, 3]) {
+      assert.ok(games.hub.dispatch({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
+    }
+    assert.ok(games.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+    return state().game.state.words
+  }
+  async function endGame() {
+    const before = rooms()
+    assert.equal((await partyPost(games.partyPort, '/key', { key: 'end' })).status, 200)
+    await screen.waitFor(() => rooms() > before)
+  }
+  await screen.waitFor(() => rooms() === 1)
+
+  // Ended in the first of two rounds: only that word was shown.
+  const [shown, notShown] = start()
+  await endGame()
+  assert.deepEqual(used(), [shown])
+  const second = start()
+  assert.equal(second.includes(shown), false)
+  assert.deepEqual(used(), [shown, second[0]])
+  await endGame()
+
+  // The clock jumps, so the idle room closes and a new one opens.
+  const before = rooms()
+  ahead = 12 * 60 * 60_000
+  games.hub.tick()
+  await screen.waitFor(() => rooms() > before)
+  const [first] = start()
+  assert.deepEqual(used(), [first])
+
+  const views = JSON.stringify(screen.events)
+  for (const word of [shown, notShown, ...second, first]) {
+    assert.equal(views.includes(word), false)
+    assert.equal(log.join().includes(word), false)
+  }
+})
+
 test('8 simulated phones play both Picture Match-Up and Draw and Guess to results over real HTTPS with zero answer leaks', async t => {
   let time = 100_000
   const random = mulberry32(2026)

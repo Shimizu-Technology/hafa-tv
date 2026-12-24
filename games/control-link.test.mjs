@@ -611,8 +611,9 @@ test('control state holds no code, token, answer, prompt, or drawing in any stag
       for (const p of stateObj.room.players) {
         assert.deepEqual(
           Object.keys(p).sort(),
-          ['avatar', 'away', 'connected', 'id', 'isHost', 'name', 'score'],
+          ['avatar', 'away', 'connected', 'id', 'isHost', 'name', 'place', 'score'],
         )
+        if (expectedStatus !== 'results') assert.equal(p.place, null)
         assert.equal(typeof p.name, 'string')
       }
     }
@@ -891,6 +892,50 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   assert.deepEqual(srv2.getSettings().options.draw, defaults.options.draw)
 })
 
+test('TV mode: what a game has asked is kept for the next room after End game, and the control answers never hold it', async t => {
+  const daemon = makeFakeDaemon()
+  await daemon.start()
+  t.after(() => daemon.close())
+  const srv = await startGames({
+    screen: 'tv',
+    name: 'games.example.test',
+    interface: LOOPBACK_IFACE,
+    tlsDirectory: tlsDir,
+    tlsUid: process.geteuid(),
+    tlsGid: process.getegid(),
+    socketPath: daemon.socketPath,
+    controlDir: makeControlDir(),
+    guestPort: 0,
+    screenPort: 0,
+  }, { publicDir, screenDir, moduleDirs: [SAMPLES_DIR], allowedPeer: () => true, watchIntervalMs: 0, socketReconnectMs: 50 })
+  t.after(() => srv.close())
+  await daemon.waitFor(() => daemon.isConnected() && srv.tvLink.isConnected())
+  const screenSend = makeHttpsClient(srv.screenPort, srv.screenOrigin)
+  const state = () => srv.hub.getRoom().getState()
+  function start() {
+    for (const n of [1, 2, 3]) {
+      assert.ok(srv.hub.dispatch({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: content.avatars[n], connectionId: `c${n}` }).ok)
+    }
+    assert.ok(srv.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'sample-secret', stage: 1 }).ok)
+    return state().game.state.words
+  }
+  await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_1)
+  const [shown] = start()
+  const answers = [await controlRequest(srv.controlSocket, 'GET', '/state')]
+  answers.push(await controlRequest(srv.controlSocket, 'POST', '/end', { room: state().id }))
+  await daemon.waitFor(() => daemon.received.some(m => m.type === 'finish' && m.attempt === ATTEMPT_1))
+  daemon.send({ type: 'gone', attempt: ATTEMPT_1 })
+  await delay(20)
+  await openTvSession(daemon, screenSend, srv.screenOrigin, ATTEMPT_2)
+  assert.deepEqual(state().used['sample-secret'].ids, [shown])
+  const second = start()
+  assert.equal(second.includes(shown), false)
+  answers.push(await controlRequest(srv.controlSocket, 'GET', '/state'))
+  const text = JSON.stringify(answers.map(({ status, data }) => [status, data]))
+  assert.deepEqual(answers.map(({ status }) => status), [200, 200, 200])
+  for (const word of [shown, ...second, '"used"']) assert.equal(text.includes(word), false)
+})
+
 test('control socket limits: max 4 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {
   const daemon = makeFakeDaemon()
   await daemon.start()
@@ -1149,6 +1194,41 @@ test('control socket: says what a game needs, and answers when a game is broken'
   assert.equal(started.data.room.canSkip, false)
   assert.equal((await call('/state')).data.room.status, 'results')
   assert.deepEqual(problems, ['broken'])
+})
+
+test('control socket: the results come in the order of their places, also when points say otherwise', async t => {
+  const crab = { ...sample, rules: { ...sample.rules,
+    start: () => ({ state: { over: false }, points: { p1: 9, p2: 1, p4: 5 } }),
+    deadline: () => null,
+    seat: state => ({ state }),
+    skip: () => ({ state: { over: true } }),
+    tv: () => ({}),
+    phone: () => ({}),
+    finished: ({ over }) => (over
+      ? { moment: { text: 'The crab got away' }, standings: [{ id: 'p3', place: 1, note: '12 coconuts' }, { id: 'p5', place: 2 }, { id: 'p2', place: 2 }, { id: 'p1', place: 4 }] }
+      : null),
+  } }
+  const { call, state, room, seat, hub } = await openLink(t, { players: 5, modules: [crab] })
+  const rows = ({ data }) => data.room.players.map(({ id, place, score }) => [id, place, score])
+  await call('/choose', { game: 'sample-secret' })
+  assert.deepEqual(rows(await call('/state')).map(([id, place]) => [id, place]), [1, 2, 3, 4, 5].map(n => [`p${n}`, null]))
+  const started = await call('/start', { game: 'sample-secret', room: 'room-1', stage: 1 })
+  assert.deepEqual(rows(started), [['p1', null, 9], ['p2', null, 1], ['p3', null, 0], ['p4', null, 5], ['p5', null, 0]])
+
+  const over = await call('/skip', { room: 'room-1', stage: state().stageNumber })
+  assert.equal(over.data.room.status, 'results')
+  assert.deepEqual(rows(over), [['p3', 1, 0], ['p5', 2, 0], ['p2', 2, 1], ['p1', 4, 9], ['p4', null, 5]])
+  for (const [id, place] of rows(over)) {
+    const tokenHash = state().players.find(player => player.id === id).tokenHash
+    assert.equal(room().view({ role: 'player', tokenHash }).ownPlace, place)
+  }
+  assert.deepEqual(room().view({ role: 'tv' }).standings.map(({ id, place }) => [id, place]), rows(over).map(([id, place]) => [id, place]))
+  assert.doesNotMatch(JSON.stringify(over.data), /coconuts|crab|note|moment/)
+
+  // Whoever left is gone, and whoever joined since comes last, with no place.
+  hub.dispatch({ type: 'leave', tokenHash: hashToken('tok-5') })
+  assert.ok(seat(6).ok)
+  assert.deepEqual(rows(await call('/state')), [['p3', 1, 0], ['p2', 2, 1], ['p1', 4, 9], ['p4', null, 5], ['p6', null, 0]])
 })
 
 test('the largest answer, TV view and phone view there can be, with 12 new games beside the older two', () => {
