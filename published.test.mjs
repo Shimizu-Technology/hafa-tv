@@ -45,7 +45,7 @@ test('manifest serialization and parsing validate schema, ignore unknown fields,
   const empty = serializeManifest({ revision: 0, photos: [] })
   const parsedEmpty = parseManifest(empty)
   assert.deepEqual(parsedEmpty, {
-    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null,
+    v: 1, revision: 0, photos: [], seconds: DEFAULT_SECONDS, message: null, theme: 'auto',
     setId: manifestSetId(empty), photosId: manifestPhotosId([])
   })
 
@@ -1759,7 +1759,7 @@ test('page checks deadline and key on decode, handles hiding during fade/preload
 test('home.cjs and grid.cjs keep ES5 style for the older TV browser', () => {
   for (const [name, source] of [['home.cjs', homeJs], ['grid.cjs', gridJs]]) {
     const code = source.replace(/\/\/[^\n]*/g, '')
-    assert.doesNotMatch(code, /\b(?:const|let|class)\b/, name + ' must stay ES5')
+    assert.doesNotMatch(code, /\b(?:const|let|class)\b(?!=)/, name + ' must stay ES5')
     assert.doesNotMatch(code, /=>|`/, name + ' must not use arrows or template literals')
   }
 })
@@ -2902,4 +2902,39 @@ test('photos shown before a slow read of the order file count, as the most recen
   assert.deepEqual(JSON.parse(readFileSync(path)).shown, [ids[1], ids[2], ids[0], ids[3]])
   // The two shown last rest at the start of the next round.
   assert.equal(order.next(ids), ids[1])
+})
+
+test('a theme is published only when it is not the usual one, and never costs the photos', () => {
+  const base = { revision: 1, photos: [ID1] }
+  assert.deepEqual(serializeManifest({ ...base, theme: 'auto' }), serializeManifest(base))
+  assert.equal(parseManifest(serializeManifest({ ...base, theme: 'none' })).theme, 'none')
+  assert.throws(() => serializeManifest({ ...base, theme: 'snow' }), TypeError)
+  for (const theme of ['snow', null, 1, {}, ['none']]) {
+    const parsed = parseManifest(Buffer.from(JSON.stringify({ v: 1, ...base, theme })))
+    assert.deepEqual([parsed.theme, parsed.photos], ['auto', [ID1]])
+  }
+})
+
+test('the page hands the host\'s theme to the home screen, with no word meaning the usual one', async () => {
+  let home = { seconds: 8, message: null, theme: 'none' }
+  const b = browserHarness({ onEvent: () => ({ key: 'a'.repeat(32), count: 2, home }) })
+  const themes = []
+  b.window.hafaBackdrop.theme = value => themes.push(value)
+  await b.activate()
+  assert.equal(themes.at(-1), 'none')
+  home = { seconds: 8, message: null }
+  await b.heartbeat(2000)
+  assert.equal(themes.at(-1), undefined)
+})
+
+test('a theme that fails costs nothing else: the session, the message and the photos go on', async () => {
+  const home = { seconds: 8, message: { text: 'Hello', left: 60 }, theme: 'christmas' }
+  const b = browserHarness({ onEvent: () => ({ key: 'a'.repeat(32), count: 2, home }) })
+  let asked = 0
+  b.window.hafaBackdrop.theme = () => { asked += 1; throw new Error('synthetic') }
+  await b.activate()
+  await b.heartbeat(2000)
+  assert(asked >= 2)
+  assert.equal(b.elements.message.textContent, 'Hello')
+  assert.equal(b.images.length, 1)
 })

@@ -34,11 +34,13 @@ at the member's next request. An open page follows within three seconds.
 | --- | --- | --- |
 | Edit photos and albums | `photos` | Hide, bring back and delete photos, see hidden ones, approve or skip new ones (Immich included), albums, what plays |
 | Add photos without a check | `uploads` | Photos this member sends go straight to the TV |
-| Control the TV | `tv` | Open apps, go back to Hafa TV, pause, speed, message |
+| Control the TV | `tv` | Open apps, go back to Hafa TV, pause, speed, theme, message |
 | Start games | `games` | Nothing uses it yet. It's for the Games page |
 
 A new invite starts with all four on. Members from before these switches keep what they could do: everything
-under Control the TV except pause and speed. That right is called `tv-apps` in the code and shows as **Partly**.
+under Control the TV except pause, speed and theme. That right is called `tv-apps` in the code and shows as **Partly**.
+Before you go back to a version without the switches, cancel the open invites: see
+[Go back](deploy/README.md#go-back).
 
 [`public/rights.js`](public/rights.js) is the one definition, for the server and the page. Every route in
 `http.mjs` names what it `needs`: a switch, `member`, `owner`, `joining` (devices without access that ask for

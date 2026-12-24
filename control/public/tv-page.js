@@ -24,6 +24,11 @@ const EXPIRY_OPTIONS = [
   ['7d', '7 days']
 ]
 const SPEED_PRESETS = [5, 8, 15, 30, 60]
+const THEMES = [
+  ['auto', 'By date', 'Dresses up by itself for the season. Christmas is up from December 1 to 26.'],
+  ['christmas', 'Christmas', 'Snow, lights and “Merry Christmas” until you change it.'],
+  ['none', 'None', 'Just the photos, all year.']
+]
 const TV_APPS = ['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock']
 const PAUSE_OPTIONS = [
   [15, '15 min'],
@@ -131,6 +136,15 @@ function speedErrorText(error) {
     'slow-down': 'Wait a minute and try again.',
     'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error?.message] ?? 'Couldn’t save the slideshow speed. Try again.'
+}
+
+function themeErrorText(error) {
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + UNCONFIRMED
+  return {
+    'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
+    'slow-down': 'Wait a minute and try again.',
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
+  }[error?.message] ?? 'Couldn’t change the theme. Try again.'
 }
 
 function tvOnNowText(state, readingAge) {
@@ -607,8 +621,11 @@ export function tvScreen({
     // version the save returned. Someone else's later change is not this one.
     pendingMessage: null,
     pendingSpeed: null,
+    busyTheme: null,
+    pendingTheme: null,
     // A post whose reply was lost, and the version it made if it did get through.
     lostPost: null,
+    lostPostLine: false, // The line under the message is about that post, and not about something newer.
     foundVersion: null,
     wasLive: false,
     expiry: initialExpiry,
@@ -1034,6 +1051,43 @@ export function tvScreen({
   const messagePanel = panel(node('h2', 'Home screen message'), currentWrap, form)
   messagePanel.hidden = true
 
+  // --- Theme section (between message and speed, for whoever has the whole TV switch) ---
+  let themePanel = null
+  let themeNote = null
+  let themeError = null
+  let themeStatus = null
+  let themeChoices = null
+
+  function mountThemePanel() {
+    if (themePanel) return
+    themeNote = node('p', '', 'details')
+    const group = node('div', '', 'actions tv-choices')
+    group.setAttribute('role', 'group')
+    group.setAttribute('aria-label', 'Theme')
+    themeChoices = new Map()
+    for (const [theme, label] of THEMES) {
+      const control = guardedButton(label, 'tv-theme:' + theme, () => void saveTheme(theme))
+      control.dataset.control = 'tv-theme:' + theme
+      themeChoices.set(theme, control)
+      group.append(control)
+    }
+    themeError = node('p', '', 'inline-error')
+    themeError.role = 'status'
+    themeError.hidden = true
+    themeStatus = node('p', '', 'details tv-status')
+    themeStatus.role = 'status'
+    themeStatus.hidden = true
+    themePanel = panel(node('h2', 'Theme'), group, themeNote, themeError, themeStatus)
+    messagePanel.after(themePanel)
+  }
+
+  function unmountThemePanel() {
+    if (!themePanel) return
+    for (const control of themeChoices.values()) guard.unregister(control)
+    themePanel.remove()
+    themePanel = themeNote = themeError = themeStatus = themeChoices = null
+  }
+
   // --- Slideshow speed section (under message, for whoever has the whole TV switch) ---
   let speedPanel = null
   let speedReadout = null
@@ -1126,7 +1180,7 @@ export function tvScreen({
     if (!element) return
     element.hidden = !text
     if (element.textContent !== (text || '')) element.textContent = text || ''
-    if (text && (element === messageError || element === speedError)) element.classList.toggle('inline-error', true)
+    if (text && (element === messageError || element === speedError || element === themeError)) element.classList.toggle('inline-error', true)
   }
 
   // The speed panel, and its line, can be gone by the time a save fails.
@@ -1998,6 +2052,22 @@ export function tvScreen({
     guard.syncAll()
   }
 
+  function renderTheme() {
+    if (!can(viewer, 'tv') || typeof view.data?.theme !== 'string') {
+      unmountThemePanel()
+      guard.syncAll()
+      return
+    }
+    mountThemePanel()
+    const chosen = view.busyTheme ?? view.data.theme
+    for (const [theme, control] of themeChoices) {
+      control.setAttribute('aria-pressed', String(theme === chosen))
+      control.disabled = view.busyTheme !== null
+    }
+    themeNote.textContent = THEMES.find(([theme]) => theme === chosen)?.[2] ?? ''
+    guard.syncAll()
+  }
+
   function renderNotices() {
     const pending = view.data?.published === false
     publishNotice.hidden = !pending
@@ -2017,6 +2087,7 @@ export function tvScreen({
     }
     messagePanel.hidden = false
     renderCurrent()
+    renderTheme()
     renderSpeed()
     guard.syncAll()
   }
@@ -2028,6 +2099,10 @@ export function tvScreen({
       setInline(messageError, '')
       setInline(messageStatus, '')
       view.wasLive = false
+    }
+    if (view.data.themeVersion !== data.themeVersion) {
+      setInline(themeError, '')
+      setInline(themeStatus, '')
     }
     if (view.data.secondsVersion !== data.secondsVersion) {
       setInline(speedError, '')
@@ -2064,9 +2139,17 @@ export function tvScreen({
       const text = message.kind === 'clear' ? 'Cleared.'
         : activeMessage() ? 'Message is on the TV.'
           : 'That message’s time ran out before it reached the TV.'
-      setInline(messageError, '')
+      if (view.lostPostLine) setInline(messageError, '')
       setInline(messageStatus, text)
       notify(text, true)
+    }
+    const theme = view.pendingTheme
+    if (theme && data.themeVersion !== theme.version) {
+      view.pendingTheme = null
+    } else if (theme && data.published) {
+      view.pendingTheme = null
+      setInline(themeStatus, 'Theme saved.')
+      notify('Theme saved.', true)
     }
     const speed = view.pendingSpeed
     if (speed && data.secondsVersion !== speed.version) {
@@ -2112,6 +2195,7 @@ export function tvScreen({
 
   async function postMessage() {
     if (view.busyMessage || !view.data) return
+    view.lostPostLine = false
     setInline(messageError, '')
     setInline(messageStatus, '')
     const raw = textarea.value
@@ -2149,7 +2233,10 @@ export function tvScreen({
           ? 'Someone else updated the message. Review what’s on the TV now, then tap Post again to replace it.'
           : 'Someone else cleared the message. Tap Post again to send yours.')
       } else {
-        if (error.status === undefined) view.lostPost = { raw, version }
+        if (error.status === undefined) {
+          view.lostPost = { raw, version }
+          view.lostPostLine = true
+        }
         setInline(messageError, messageErrorText(error))
         checkWhenBack(messageError, error)
       }
@@ -2164,6 +2251,7 @@ export function tvScreen({
 
   async function clearMessage() {
     if (view.busyMessage || !view.data) return
+    view.lostPostLine = false
     setInline(messageError, '')
     setInline(messageStatus, '')
     view.busyMessage = true
@@ -2250,6 +2338,42 @@ export function tvScreen({
     }
   }
 
+  async function saveTheme(theme) {
+    if (view.busyTheme !== null || !view.data || !can(viewer, 'tv') || theme === view.data.theme) return
+    setInline(themeError, '')
+    setInline(themeStatus, '')
+    view.busyTheme = theme
+    renderTheme()
+    try {
+      const result = await api('/api/settings/theme', { theme, version: view.data.themeVersion })
+      if (!view.active) return
+      view.pendingTheme = { version: result.themeVersion }
+      applySaved(result)
+    } catch (error) {
+      if (!view.active) return
+      if (error.message === 'access-denied') {
+        await onAccessLost()
+        return
+      }
+      if (error.status === 409 && error.current) {
+        applySaved(error.current)
+        if (error.current.theme !== theme) setInline(themeError, 'Someone else just changed the theme. Tap again to use yours.')
+      } else if (error.status === undefined && view.data.theme === theme) {
+        view.pendingTheme = { version: view.data.themeVersion } // Only the answer got lost.
+        settlePending(view.data)
+      } else {
+        setInline(themeError, themeErrorText(error))
+        checkWhenBack(themeError, error)
+      }
+    } finally {
+      view.busyTheme = null
+      if (view.active) {
+        guard.resetAll()
+        render()
+      }
+    }
+  }
+
   async function refresh(mode = 'background') {
     if (!view.active || (mode === 'background' && view.refreshing)) return
     const sequence = ++view.sequence
@@ -2314,6 +2438,7 @@ export function tvScreen({
     // Pause and speed come and go. A message being typed stays.
     accessChanged() {
       renderTvPanel()
+      renderTheme()
       renderSpeed()
       void refresh('manual')
       void refreshTv('manual')
