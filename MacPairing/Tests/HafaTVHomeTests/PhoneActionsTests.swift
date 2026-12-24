@@ -961,7 +961,7 @@ private struct Harness {
             publishStatus: { _ in },
             clearNowStatus: {},
             launcherURL: phoneLauncherURL,
-            jellyfinURL: phoneJellyfinURL,
+            jellyfinURL: { _ in phoneJellyfinURL },
             reconfirmDevice: {},
             readPause: { try pauseStore.read() },
             setPause: { try pauseStore.set($0) },

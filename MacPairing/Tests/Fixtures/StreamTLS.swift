@@ -7,6 +7,11 @@ import CryptoKit
         let port = Int(CommandLine.arguments[1])!
         let leaf = try Data(contentsOf: URL(fileURLWithPath: "leaf.der"))
         let pin = Data(SHA256.hash(data: leaf))
+        // The same calls again through the relay that keeps them on one interface.
+        if CommandLine.arguments.count > 2 {
+            try await relayed(address: CommandLine.arguments[2], port: port, pin: pin)
+            return
+        }
         let candidate = try await PairingCandidate.inspect(address: address, port: port)
         precondition(candidate.target.leafSHA256 == pin)
         let token = try PairingToken(bytes: Data("synthetic".utf8))
@@ -38,6 +43,37 @@ import CryptoKit
         let result = await read.value
         let connected = await coordinator.isConnected
         precondition(read.isCancelled && result == .failed(.reconfirmDevice) && !connected)
+    }
+
+    /// The system never uses a proxy for this Mac's own addresses, so the TV has a made-up address
+    /// here, and only the relay knows that it is this server.
+    static func relayed(address: String, port: Int, pin: Data) async throws {
+        let relay = InterfaceRelay(interface: "lo0") { host, port in host == address ? ("127.0.0.1", port) : nil }
+        let entry = try await relay.start()
+        let candidate = try await PairingCandidate.inspect(address: address, port: port, relay: entry)
+        precondition(candidate.target.leafSHA256 == pin && candidate.endpoint.relay == entry)
+        let token = try PairingToken(bytes: Data("synthetic".utf8))
+        let launch = VizioRequest(path: FixedLauncher.path,
+                                  body: try FixedLauncher(host: "trial.invalid").body(), token: token)
+        let transport = PinnedTransport(candidate.endpoint)
+        _ = try await transport.dispatch(launch, window: LaunchWindow(deadline: .now + .seconds(10)))
+        await transport.close()
+        var mismatch = pin
+        mismatch[0] ^= 1
+        let rejected = PinnedTransport(try PairingEndpoint(address: address, port: port, pin: mismatch, relay: entry))
+        do {
+            _ = try await rejected.dispatch(launch, window: LaunchWindow(deadline: .now + .seconds(10)))
+            fatalError("Unexpected launch with a different pin")
+        } catch PairingFailure.reconfirmDevice {}
+        await rejected.close()
+        // Without its relay the endpoint must fail, never fall back to the system's own route.
+        await relay.stop()
+        let cut = PinnedTransport(candidate.endpoint)
+        do {
+            _ = try await cut.dispatch(launch, window: LaunchWindow(deadline: .now + .seconds(10)))
+            fatalError("Unexpected launch without the relay")
+        } catch is DispatchUncertain {}
+        await cut.close()
     }
 }
 

@@ -641,7 +641,7 @@ struct ControlSocketTests {
             gate: gate,
             configuredActions: [.return, .youtube],
             launcherURL: "https://launcher.example.test:8754/",
-            jellyfinURL: "http://10.0.0.10:8753/web/index.html",
+            jellyfinURL: { _ in "http://10.0.0.10:8753/web/index.html" },
             now: clock.nowClosure(),
             wallNow: clock.wallClosure(),
             schedule: clock.scheduler(),

@@ -1,0 +1,149 @@
+import Darwin
+import Foundation
+import Testing
+@testable import HafaTVPairing
+
+/// A plain TCP server on loopback that answers `ping` with `pong`, and counts its callers.
+private final class Echo: @unchecked Sendable {
+    let port: Int
+    private let fd: Int32
+    private let lock = NSLock()
+    private var count = 0
+    var callers: Int { lock.withLock { count } }
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, size) == 0 && listen(fd, 8) == 0 && getsockname(fd, $0, &size) == 0
+            }
+        }
+        guard bound else { throw PairingFailure.unavailable }
+        self.fd = fd
+        port = Int(UInt16(bigEndian: address.sin_port))
+        Thread.detachNewThread { [self] in
+            while true {
+                let call = accept(fd, nil, nil)
+                guard call >= 0 else { return }
+                lock.withLock { count += 1 }
+                var bytes = [UInt8](repeating: 0, count: 64)
+                while true {
+                    let got = read(call, &bytes, bytes.count)
+                    guard got > 0 else { break }
+                    if String(decoding: bytes[0..<got], as: UTF8.self) == "ping" { _ = write(call, "pong", 4) }
+                }
+                // The end arrived here while this direction is still open.
+                _ = write(call, "bye", 3)
+                close(call)
+            }
+        }
+    }
+    func stop() { shutdown(fd, SHUT_RDWR); close(fd) }
+}
+
+/// One call through the relay, as `URLSession` makes it. Returns what came back until the end.
+private func call(_ relay: UInt16, _ request: String, then body: String? = nil) async -> String {
+    await withCheckedContinuation { done in
+        Thread.detachNewThread {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            defer { close(fd) }
+            var limit = timeval(tv_sec: 20, tv_usec: 0)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = relay.bigEndian
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let connected = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                }
+            }
+            guard connected else { return done.resume(returning: "no relay") }
+            func next() -> String? {
+                var bytes = [UInt8](repeating: 0, count: 256)
+                let got = read(fd, &bytes, bytes.count)
+                return got > 0 ? String(decoding: bytes[0..<got], as: UTF8.self) : nil
+            }
+            _ = write(fd, request, request.utf8.count)
+            var all = ""
+            while !all.contains("\r\n\r\n"), let part = next() { all += part }
+            if let body, all.hasPrefix("HTTP/1.1 200") {
+                _ = write(fd, body, body.utf8.count)
+                if let part = next() { all += part }
+                shutdown(fd, SHUT_WR)
+            }
+            while let part = next() { all += part }
+            done.resume(returning: all)
+        }
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct InterfaceRelayTests {
+    @Test func callsGoOutOnTheNamedInterfaceOnly() async throws {
+        let server = try Echo()
+        defer { server.stop() }
+        let connect = "CONNECT 127.0.0.1:\(server.port) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+
+        let loopback = InterfaceRelay(interface: "lo0") { ($0, $1) }
+        let answer = await call(try await loopback.start(), connect, then: "ping")
+        #expect(answer == "HTTP/1.1 200 Connection Established\r\n\r\npongbye")
+        #expect(server.callers == 1)
+        await loopback.stop()
+
+        // The system would reach the same address through loopback. The setting must not allow that.
+        for name in [try otherInterface(), "nosuch0"] {
+            let relay = InterfaceRelay(interface: name) { ($0, $1) }
+            let refused = await call(try await relay.start(), connect, then: "ping")
+            #expect(refused.hasPrefix("HTTP/1.1 50"), "\(refused)")
+            await relay.stop()
+        }
+        #expect(server.callers == 1)
+    }
+
+    @Test func relayReachesNothingButATV() async throws {
+        let server = try Echo()
+        defer { server.stop() }
+        let relay = InterfaceRelay(interface: "lo0")
+        let port = try await relay.start()
+        #expect(try await relay.start() == port, "one relay for the whole service")
+        for target in ["127.0.0.1:\(server.port)", "192.0.2.1:7345", "10.0.0.7:22"] {
+            #expect(await call(port, "CONNECT \(target) HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 403"), "\(target)")
+        }
+        for request in ["GET http://10.0.0.7:7345/ HTTP/1.1\r\n\r\n", "CONNECT tv.example.test:7345 HTTP/1.1\r\n\r\n",
+                        "CONNECT 10.0.0.7:7345 HTTP/1.1\r\n\r\nearly"] {
+            #expect(await call(port, request).hasPrefix("HTTP/1.1 400"), "\(request)")
+        }
+        #expect(server.callers == 0)
+        await relay.stop()
+    }
+
+    @Test func transportsUseTheRelayOnlyWhenTheyHaveOne() throws {
+        #expect(PinnedTransport.configuration().connectionProxyDictionary?.isEmpty == true)
+        let proxy = try #require(PinnedTransport.configuration(relay: 4242).connectionProxyDictionary)
+        #expect(proxy[kCFNetworkProxiesHTTPSEnable as String] as? Int == 1)
+        #expect(proxy[kCFNetworkProxiesHTTPSProxy as String] as? String == "127.0.0.1")
+        #expect(proxy[kCFNetworkProxiesHTTPSPort as String] as? Int == 4242)
+        let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
+        let endpoint = try PairingEndpoint(address: address, port: 7345, pin: Data(repeating: 7, count: 32), relay: 4242)
+        #expect(endpoint.relay == 4242)
+    }
+}
+
+/// Any interface of this Mac except loopback.
+private func otherInterface() throws -> String {
+    var list: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&list) == 0 else { throw PairingFailure.unavailable }
+    defer { freeifaddrs(list) }
+    var names: [String] = []
+    var next = list
+    while let entry = next {
+        names.append(String(cString: entry.pointee.ifa_name))
+        next = entry.pointee.ifa_next
+    }
+    return try #require(names.first { $0.hasPrefix("en") })
+}

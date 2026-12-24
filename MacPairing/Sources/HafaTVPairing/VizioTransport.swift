@@ -47,16 +47,20 @@ struct PairingEndpoint: Sendable, PrivateValue {
     let selected: SelectedAddress
     let pin: Data
     let nativeApps: VerifiedNativeAppRegistry?
+    /// Loopback port of the `InterfaceRelay` that dials the TV, if an interface is configured.
+    let relay: UInt16?
 
-    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil) throws {
+    init(address: String, port: Int, pin: Data, nativeApps: VerifiedNativeAppRegistry? = nil,
+         relay: UInt16? = nil) throws {
         guard pin.count == 32, nativeApps == nil || nativeApps?.target.leafSHA256 == pin else { throw PairingFailure.reconfirmDevice }
         selected = try SelectedAddress(address: address, port: port)
         self.pin = pin
         self.nativeApps = nativeApps
+        self.relay = relay
     }
 
     func withNativeApps(_ registry: VerifiedNativeAppRegistry) throws -> Self {
-        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry)
+        try Self(address: selected.address, port: selected.port, pin: pin, nativeApps: registry, relay: relay)
     }
 
     func accepts(host: String, port: Int, digest: Data) -> Bool {
@@ -155,7 +159,7 @@ actor PinnedTransport: LaunchTransport {
         nativeApps = endpoint.nativeApps
         leafSHA256 = endpoint.pin
         peer = PinnedPeer(endpoint)
-        let config = Self.configuration()
+        let config = Self.configuration(relay: endpoint.relay)
         if let pollTimeout {
             config.timeoutIntervalForRequest = pollTimeout
             config.timeoutIntervalForResource = pollTimeout
@@ -165,13 +169,18 @@ actor PinnedTransport: LaunchTransport {
 
     deinit { session.invalidateAndCancel() }
 
-    static func configuration() -> URLSessionConfiguration {
+    static func configuration(relay: UInt16? = nil) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.urlCredentialStorage = nil
-        config.connectionProxyDictionary = [:]
+        // Never the system's proxies. TLS stays between this process and the TV either way.
+        config.connectionProxyDictionary = relay.map { port in [
+            kCFNetworkProxiesHTTPSEnable as String: 1,
+            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+            kCFNetworkProxiesHTTPSPort as String: Int(port)
+        ] } ?? [:]
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.httpMaximumConnectionsPerHost = 1
         config.waitsForConnectivity = false
@@ -209,7 +218,7 @@ actor PinnedTransport: LaunchTransport {
         busy = true
         // Earlier pairing handshakes must not affect evidence for this launch.
         let launchPeer = PinnedPeer(peer.endpoint)
-        let once = URLSession(configuration: Self.configuration(), delegate: launchPeer, delegateQueue: nil)
+        let once = URLSession(configuration: Self.configuration(relay: peer.endpoint.relay), delegate: launchPeer, delegateQueue: nil)
         launch = once
         defer {
             busy = false

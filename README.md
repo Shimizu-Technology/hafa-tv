@@ -294,6 +294,15 @@ account and group names):
   "statusDir": "/path/to/shared/status"
 ```
 
+- A Mac with both a cable and Wi-Fi can use one of them by name. Replace
+  `localAddress` with `"localInterface": "en1"`, and `frontendAddress` in the
+  review file with `"frontendInterface": "en1"`. Both must have the same name.
+  The host then listens on that interface's private IPv4 address and also calls
+  the TV over that interface, never over another one. When the address changes
+  it starts again on the new one, and while the interface has no address it
+  waits. Set the keeper's `HAFA_TV_IFACE` to the same name, so the DNS name
+  follows too. A fixed `localAddress` with `frontendAddress` keeps working as
+  before and leaves the choice of interface to macOS.
 - The separate keeper handles DNS and certificate issuance. Point the name at
   the mini on the LAN. Provide an agent-owned full chain and matching private
   key, both regular files with mode 0600. Every 30 seconds the listener checks
@@ -448,7 +457,7 @@ Status treats stale TV observations as offline, keeps showing
 `reconnecting` during a long discovery attempt, and shows `storageBlocked`
 while turn state cannot be saved. Pause defaults to 15 minutes
 and accepts 1–1440.
-The end time survives a restart. Pause affects automatic launches only.
+The end time survives a restart. Pause affects automatic launches and page recovery only.
 
 The watcher polls every 750 ms while awake. A second Home sample 500 ms
 later confirms the visit. On wake it can skip that delay once SmartCast shows
@@ -464,7 +473,23 @@ Reconnect delays stop increasing at six seconds. Bonjour can find a moved TV
 by its stable identity. A stuck Home gets at most
 three sent attempts with increasing delays (15 seconds, then 60 seconds); a
 refused check waits 5 seconds without spending an attempt. Leave Home for
-another input and return to retry. A changed TV certificate or rejected credential stops control and
+another input and return to retry.
+
+The page on the TV can't sign in twice, so a lost page is opened again without
+the remote. The child gives a page up after 9 seconds of silence. After 15 more
+the daemon takes a turn, looks at the TV once more, opens the recorded Home and
+lets the normal return follow. It does this only while the TV shows the
+launcher's address and that page is ours: `Turn.json` records when a tile may
+have opened Jellyfin, which can keep the same address, and nothing is sent then.
+A pause, a turn or choice under way, a question open on a phone, any other
+screen and an unreachable TV hold it back. Repeats wait 30, 60, 120 and then
+300 seconds. Five steady minutes, or switching the TV off, start the waits over.
+After a restart or update the same check brings Hafa TV back if it was on.
+Meanwhile the page says "Reconnecting…" and keeps the photos it already has. A
+photo hidden just before can therefore stay up to three minutes after the
+connection was lost, instead of eight seconds. After three minutes the page
+drops its photos and asks for Home.
+ A changed TV certificate or rejected credential stops control and
 logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file
 aside securely and pair again. Record Home and the apps again if their binding
 changed. Never override the pin. The mini's exclusive process lock releases

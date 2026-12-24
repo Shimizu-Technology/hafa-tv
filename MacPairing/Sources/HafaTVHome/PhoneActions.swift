@@ -344,6 +344,7 @@ actor PhoneActions {
         let registry: VerifiedNativeAppRegistry
         let home: VizioAppIdentifier?
         let reader: PanelReader
+        let jellyfinURL: String
     }
 
     private struct CachedReading {
@@ -379,7 +380,7 @@ actor PhoneActions {
     private let gate: TurnGate
     private let configuredActions: [PhoneAction]
     private let launcherURL: String
-    private let jellyfinURL: String
+    private let jellyfinURL: @Sendable (String) -> String
     private let now: @Sendable () -> ContinuousClock.Instant
     private let wallNow: @Sendable () -> Date
     private let schedule: TurnTimerScheduler
@@ -419,7 +420,7 @@ actor PhoneActions {
         gate: TurnGate,
         configuredActions: [PhoneAction],
         launcherURL: String,
-        jellyfinURL: String,
+        jellyfinURL: @escaping @Sendable (String) -> String,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
         wallNow: @escaping @Sendable () -> Date = { Date() },
         schedule: @escaping TurnTimerScheduler = TurnGate.defaultScheduler,
@@ -510,7 +511,8 @@ actor PhoneActions {
             firmware: tv.context.registry.firmware,
             registry: tv.context.registry,
             home: tv.home,
-            reader: tv.phoneReader ?? tv.reader
+            reader: tv.phoneReader ?? tv.reader,
+            jellyfinURL: jellyfinURL(tv.local ?? "")
         )
         tvStatus = .connected
         childActive = false
@@ -810,7 +812,7 @@ actor PhoneActions {
             registry: currentConn.registry,
             home: currentConn.home,
             launcher: launcherURL,
-            jellyfin: jellyfinURL
+            jellyfin: currentConn.jellyfinURL
         )
         await recordObservation(screen: screen, observation: observation, registry: currentConn.registry)
 
@@ -1158,7 +1160,7 @@ actor PhoneActions {
             registry: conn.registry,
             home: conn.home,
             launcher: launcherURL,
-            jellyfin: jellyfinURL
+            jellyfin: conn.jellyfinURL
         )
         await recordObservation(screen: screen, observation: observation, registry: conn.registry)
 
@@ -1335,7 +1337,7 @@ actor PhoneActions {
                     registry: conn.registry,
                     home: conn.home,
                     launcher: launcherURL,
-                    jellyfin: jellyfinURL
+                    jellyfin: conn.jellyfinURL
                 )
                 await recordObservation(screen: screen, observation: obs, registry: conn.registry)
             } catch PairingFailure.pairingRejected, PairingFailure.forgetRequired {

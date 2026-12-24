@@ -91,7 +91,9 @@ struct DaemonRuntime: Sendable {
     let publishStatus: @Sendable (Report) throws -> Void
     let clearNowStatus: @Sendable () -> Void
     let launcherURL: String
-    let jellyfinURL: String
+    /// Jellyfin's address in a session, which follows this Mac's own address.
+    let jellyfinURL: @Sendable (_ local: String) -> String
+    let moved: @Sendable (_ local: String) -> Bool
     let reconfirmDevice: @Sendable () async throws -> Void
     let phoneActions: [PhoneAction]
     let phoneActionsIgnored: Bool
@@ -111,7 +113,8 @@ struct DaemonRuntime: Sendable {
         publishStatus: @escaping @Sendable (Report) throws -> Void,
         clearNowStatus: @escaping @Sendable () -> Void,
         launcherURL: String,
-        jellyfinURL: String,
+        jellyfinURL: @escaping @Sendable (String) -> String,
+        moved: @escaping @Sendable (String) -> Bool = { _ in false },
         reconfirmDevice: @escaping @Sendable () async throws -> Void,
         readPause: @escaping @Sendable () throws -> Date? = { nil },
         setPause: @escaping @Sendable (Date) throws -> Void = { _ in },
@@ -137,6 +140,7 @@ struct DaemonRuntime: Sendable {
         self.clearNowStatus = clearNowStatus
         self.launcherURL = launcherURL
         self.jellyfinURL = jellyfinURL
+        self.moved = moved
         self.reconfirmDevice = reconfirmDevice
         self.phoneActions = phoneActions
         self.phoneActionsIgnored = phoneActionsIgnored
@@ -148,7 +152,6 @@ struct DaemonRuntime: Sendable {
 
     static func live(_ config: Configuration) -> DaemonRuntime {
         let launcherURL = "https://\(config.settings.hostname):8754/"
-        let jellyfinURL = "http://\(config.settings.localAddress):8753/web/index.html"
         return DaemonRuntime(
             now: { ContinuousClock.now },
             wallNow: { Date() },
@@ -169,7 +172,7 @@ struct DaemonRuntime: Sendable {
                     }
                 }
                 return FavoritesHost(
-                    configuration: try config.host(for: tv.location.address, target: tv.target),
+                    configuration: try config.host(for: tv.location.address, target: tv.target, local: tv.local ?? ""),
                     coordinator: tv.coordinator,
                     context: tv.context,
                     generation: 1,
@@ -182,7 +185,8 @@ struct DaemonRuntime: Sendable {
             publishStatus: { value in try config.state.save(value, to: "Status.json") },
             clearNowStatus: { config.clearNowStatus() },
             launcherURL: launcherURL,
-            jellyfinURL: jellyfinURL,
+            jellyfinURL: { Configuration.jellyfinURL(at: $0) },
+            moved: { config.moved(from: $0) },
             reconfirmDevice: { _ = try await config.find() },
             readPause: { try config.pauseUntil() },
             setPause: { try config.setPause($0) },
@@ -409,7 +413,7 @@ final class Daemon {
         let observation = try await tv.reader.pollObserved()
         guard await tv.coordinator.isConnected else { throw HomeError.child }
         let screen = classify(observation.reading, registry: tv.context.registry, home: tv.home,
-                              launcher: runtime.launcherURL, jellyfin: runtime.jellyfinURL)
+                              launcher: runtime.launcherURL, jellyfin: runtime.jellyfinURL(tv.local ?? ""))
         return (screen, observation)
     }
 
@@ -605,6 +609,7 @@ final class Daemon {
                 if opening == nil, elapsed() >= nextPoll, let revision = feed.event?.revision {
                     let event = feed.event
                     let pollStart = elapsed()
+                    if let local = tv.local, runtime.moved(local) { throw HomeError.addressChanged }
                     let (screen, observation) = try await readObserved(tv)
                     let pauseUntil = try runtime.readPause()
                     let paused: Bool
@@ -638,7 +643,7 @@ final class Daemon {
                     if let handle = confirmingAutoTurn, await gate.snapshot().activeTurn?.handle != handle {
                         confirmingAutoTurn = nil
                     }
-                    await child.observeTileProof(observation, jellyfin: runtime.jellyfinURL)
+                    await child.observeTileProof(observation, jellyfin: runtime.jellyfinURL(tv.local ?? ""))
 
                     if Watcher.resetsAutomaticTries(for: screen) {
                         await gate.resetAutomaticTries()

@@ -33,7 +33,7 @@ try {
       const start = text.indexOf('guard let ip = IPv4Address(address)')
       const end = text.indexOf('self.address = address', start)
       assert.ok(start > 0 && end > start)
-      text = text.slice(0, start) + 'guard address == "127.0.0.1" else { throw PairingFailure.unavailable }\n        ' + text.slice(end)
+      text = text.slice(0, start) + 'guard ["127.0.0.1", "10.254.253.252"].contains(address) else { throw PairingFailure.unavailable }\n        ' + text.slice(end)
       // Inject the race only at the I/O boundary in this disposable copy.
       // Both cancellation and a rejected pin must reach the real exchange catch.
       const read = 'let (stream, response) = try await session.bytes(for: request, delegate: peer)'
@@ -62,6 +62,12 @@ try {
     ['PUT', '/app/launch', true],
     ['GET', '/state/device/deviceinfo', false],
     ['GET', '/state/device/deviceinfo', true]
+  ])
+  calls.length = 0
+  await run('./probe', [String(server.address().port), '10.254.253.252'], 30000)
+  assert.deepEqual(calls, [
+    ['GET', '/state/device/deviceinfo', false],
+    ['PUT', '/app/launch', true]
   ])
   console.log('Observed leaf, verified identity, launched once and refused wrong pin even during cancellation')
 } finally {

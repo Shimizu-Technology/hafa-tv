@@ -966,6 +966,8 @@ private final class FakeDaemonHost: DaemonHostChannel, @unchecked Sendable {
 private final class HarnessState: @unchecked Sendable {
     private let lock = NSLock()
     var paused = false
+    /// This Mac's address on its interface.
+    var local: String?
     var hosts: [FakeDaemonHost] = []
     var connections = 0
     var autoActivateOnLaunchAccepted = true
@@ -1034,7 +1036,8 @@ private func makeDaemon(
                 coordinator: coordinator,
                 reader: reader,
                 tileReader: tileReader,
-                phoneReader: phoneReader
+                phoneReader: phoneReader,
+                local: state.local
             )
         },
         makeHost: { connection, gate in
@@ -1054,7 +1057,8 @@ private func makeDaemon(
         publishStatus: { report in state.recordReport(report) },
         clearNowStatus: {},
         launcherURL: testLauncherURL,
-        jellyfinURL: testJellyfinURL,
+        jellyfinURL: { $0.isEmpty ? testJellyfinURL : Configuration.jellyfinURL(at: $0) },
+        moved: { $0 != state.local },
         reconfirmDevice: {},
         phoneActions: phoneActions
     )
@@ -3128,6 +3132,23 @@ struct PageRecoveryDaemonTests {
         await run.tv.scriptDispatches([.accept(switchTo: .home)])
         await run.pass(480)
         #expect(await run.tv.sendCount > 4)
+        await run.stop()
+    }
+
+    @Test func aNewAddressOfThisMacStartsTheServiceAgainOnIt() async throws {
+        let state = HarnessState()
+        state.local = "10.0.0.10"
+        let run = try await start(.jellyfin, saved: ourPage, state: state)
+        await run.pass(20)
+        #expect(state.connectionCount == 1)
+        #expect(state.reports.last?.screen == .jellyfin)
+        state.local = "10.0.0.77"
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(250)) { state.connectionCount == 2 })
+        await run.pass(10)
+        #expect(state.connectionCount == 2)
+        // The old address is no longer Jellyfin's. The screen is only unknown, never ours.
+        #expect(state.reports.last?.screen == .unknown)
+        #expect(await run.tv.sendCount == 0)
         await run.stop()
     }
 }

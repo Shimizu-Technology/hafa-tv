@@ -79,7 +79,7 @@
     // Take any household photo off the screen with the session. home.cjs stops rotating too.
     if (document.body) document.body.className += ' ended'
     dropPictures()
-    check.textContent = launcher ? 'Launcher ended' : 'Test ended'
+    check.textContent = comesBack ? 'Connection lost' : launcher ? 'Launcher ended' : 'Test ended'
     status.textContent = message + (unattended || comesBack ? ' Press Home to return.' : launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
   }
