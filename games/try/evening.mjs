@@ -97,7 +97,11 @@ async function main() {
     // A trouble needs the time to come back into the game, so it's played as long as it usually is.
     : ids?.map(one => one.split(':')).map(([game, trouble = null]) => ({ game, trouble, set: trouble ? {} : SHORT[game] })) ?? EVENING
   const wrong = plan.find(({ trouble }) => trouble && !TROUBLES[trouble])?.trouble
-  if (wrong) throw new Error(`There is no trouble "${wrong}". There are: ${Object.keys(TROUBLES).join(', ')}`)
+  if (wrong) {
+    console.error(`There is no trouble "${wrong}". There are: ${Object.keys(TROUBLES).join(', ')}`)
+    process.exitCode = 1
+    return
+  }
   const always = []
   const closers = []
   let stopping = false
