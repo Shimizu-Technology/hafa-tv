@@ -148,7 +148,7 @@ describe('the installer, end to end', base, () => {
     assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, mac.controlLink)
     // The words alone, in something else a server prints, don't count.
     mac.release('two', { control: false })
-    mac.edit(server, text => 'console.log("no version reads HAFA_GAMES_CONTROL")\n' + text)
+    mac.edit(server, text => 'console.log("no version reads HAFA_GAMES_CONTROL\\nreads HAFA_GAMES_CONTROL\\nreads-control\\n-reads-control")\n' + text)
     await works(mac, 'code')
     assert.match((await works(mac, 'start')).text, /doesn't know HAFA_GAMES_CONTROL yet/)
     assert.equal(mac.jobs[gamesJob].env.HAFA_GAMES_CONTROL, undefined)

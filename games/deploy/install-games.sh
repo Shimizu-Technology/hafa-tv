@@ -549,15 +549,16 @@ LOAD_ALL='
 
 knows_control() { # FOLDER. That version reads HAFA_GAMES_CONTROL, and its launchd template has it.
   local said
-  said=$(try_code "$1" "$READS_CONTROL") || die "The game server in $1 doesn't load."
-  grep -qx 'reads HAFA_GAMES_CONTROL' <<< "$said" && grep -q '<key>HAFA_GAMES_CONTROL</key>' "$1/games/deploy/$JOB.plist.tmpl"
+  said=$(try_code "$1" "$READS_CONTROL" "$MARK") || die "The game server in $1 doesn't load."
+  grep -qx "$MARK-reads-control" <<< "$said" && grep -q '<key>HAFA_GAMES_CONTROL</key>' "$1/games/deploy/$JOB.plist.tmpl"
 }
-# The answer is a line of its own, whatever else the modules print.
+# The answer is a line of its own with this run's MARK, whatever else the modules print.
 # shellcheck disable=SC2016
 READS_CONTROL='
-  const { configFromEnv } = await import(process.argv[1] + "/games/server.mjs")
+  const [code, mark] = process.argv.splice(1)
+  const { configFromEnv } = await import(code + "/games/server.mjs")
   const known = Object.values(configFromEnv({ HAFA_GAMES_CONTROL: "/a/folder" })).includes("/a/folder")
-  if (known) console.log("\nreads HAFA_GAMES_CONTROL")'
+  if (known) console.log("\n" + mark + "-reads-control")'
 
 step_code() {
   ids_free
