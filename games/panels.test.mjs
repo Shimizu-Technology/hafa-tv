@@ -8,7 +8,7 @@ import test from 'node:test'
 import { startFixtureServer } from './fixture-server.mjs'
 import { SAMPLES_DIR } from './modules.mjs'
 import { openBrowser } from './test-browser.mjs'
-import { mulberry32 } from './test-helpers.mjs'
+import { makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
 const PRESS = `const press = text => {
   const found = [...document.querySelectorAll('button')].find(b => !b.disabled && b.offsetParent && (b.innerText.includes(text) || b.ariaLabel === text))
@@ -19,13 +19,13 @@ const PRESS = `const press = text => {
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 
 // The crown player's phone and the TV are real pages. Two more players are made up.
-async function openRoom(t, moduleDirs) {
+async function openRoom(t, moduleDirs, more = {}) {
   const browser = await openBrowser(t)
   if (!browser) {
     t.skip('no Chrome here')
     return null
   }
-  const server = await startFixtureServer({ moduleDirs, random: mulberry32(5), restartDelayMs: null })
+  const server = await startFixtureServer({ moduleDirs, random: mulberry32(5), restartDelayMs: null, ...more })
   t.after(() => server.close())
   const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
@@ -89,6 +89,21 @@ test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90
   await phone.until(says('Best at spotting the true clue'))
   await press('Play again')
   await phone.until(says('Word 1 of 2'))
+})
+
+test("a game started on the phone uses what was chosen for it, and the TV has the chosen game's files ready", { timeout: 90_000 }, async t => {
+  const table = await openRoom(t, [SAMPLES_DIR], { extraPacks: [makeWordsPack()] })
+  if (!table) return
+  const { server, phone, tv, press, room } = table
+  await phone.until(says('Match-Up · Test Words'))
+  server.hub.dispatch({ type: 'choose', game: 'sample-secret' })
+  await tv.until(`document.querySelector('script[src*="sample-secret/screen.js"]') !== null`)
+  server.hub.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' })
+  await phone.until(`!${says('Match-Up · Test Words')}`)
+  await press('Play Picture Match-Up')
+  await tv.until(says('Picture 1 of 8'))
+  assert.equal(room().game.packId, 'test-words')
+  assert.equal(room().settings.chosen, 'match')
 })
 
 test('a panel that breaks says so, on the phone and on the TV, and End game still works', { timeout: 90_000 }, async t => {

@@ -1,0 +1,63 @@
+// The chosen game and the last options of every game: { chosen, options: { match: { pack, length, time }, … } }.
+//
+// Every game has option rows, { key, label, value, values: [{ value, label }] }, where the row's own
+// `value` is the default. The room, the TV's signals and the control socket all work from those rows,
+// so none of them knows a game's settings by name.
+
+const PACK_LABEL_LETTERS = 24
+
+// Kids' packs first, so the default needs no reading.
+export function packRow(packs, label) {
+  const values = [...packs.values()]
+    .sort((a, b) => (b.kind === 'kids') - (a.kind === 'kids'))
+    .map(pack => ({ value: pack.id, label: [...pack.title].slice(0, PACK_LABEL_LETTERS).join('') }))
+  return { key: 'pack', label, value: values[0]?.value, values }
+}
+
+export const timeRow = Object.freeze({
+  key: 'time',
+  label: 'Time',
+  value: 'normal',
+  values: [{ value: 'normal', label: 'Normal' }, { value: 'relaxed', label: 'More time' }],
+})
+
+export function defaultSettings(games) {
+  return {
+    chosen: games.keys().next().value,
+    options: Object.fromEntries([...games.values()].map(game =>
+      [game.id, Object.fromEntries(game.options.map(row => [row.key, row.value]))])),
+  }
+}
+
+// { game } chooses a game. { game, key, value } changes one of that game's options, chosen or not.
+// Anything the game list doesn't know gives null.
+export function changeSettings(games, settings, { game: id, key, value }) {
+  const game = games.get(id)
+  if (!game) return null
+  if (key === undefined) return { ...settings, chosen: id }
+  const row = game.options.find(other => other.key === key)
+  if (!row?.values.some(item => item.value === value)) return null
+  return { ...settings, options: { ...settings.options, [id]: { ...settings.options[id], [key]: value } } }
+}
+
+// The defaults with these changes, or an error naming what the game list doesn't know.
+export function readSettings(games, { chosen, options = {} } = {}) {
+  let settings = defaultSettings(games)
+  const changes = [
+    ...(chosen === undefined ? [] : [{ game: chosen }]),
+    ...Object.entries(options).flatMap(([game, values]) =>
+      Object.entries(values).map(([key, value]) => ({ game, key, value }))),
+  ]
+  for (const change of changes) {
+    settings = changeSettings(games, settings, change)
+    if (!settings) throw new Error(`Invalid settings: ${JSON.stringify(change)}`)
+  }
+  return settings
+}
+
+// The chosen game's rows as a page shows them. A row with only one choice isn't a choice.
+export function shownOptions(games, settings) {
+  return games.get(settings.chosen).options
+    .filter(row => row.values.length > 1)
+    .map(row => ({ ...row, value: settings.options[settings.chosen][row.key] }))
+}
