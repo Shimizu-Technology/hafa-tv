@@ -93,6 +93,7 @@ private final class Folder {
                      #""frontendInterface":["en7"]"#, #""frontendInterface":"x","note":"en7""#,
                      #""other":{"frontendInterface":"en7"}"#]
         for text in wrong {
+            #expect(LocalInterface.review(review(text), on: "en7", at: "10.0.0.10") == nil, "\(text)")
             let folder = try Folder(review: review(text))
             #expect(throws: HomeError.self, "\(text)") {
                 try folder.configuration(["localInterface": "en7"]) { _ in "10.0.0.10" }
