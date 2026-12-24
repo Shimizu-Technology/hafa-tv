@@ -10,6 +10,8 @@ import {
   BEAT_INTERVAL_MS,
   HERE_TIMEOUT_MS,
   JOIN_STREAM_TIMEOUT_MS,
+  MAX_PHONE_VIEW_BYTES,
+  MAX_TV_VIEW_BYTES,
   STREAM_HIGH_WATER_BYTES,
   createRoomHub,
 } from './stream.mjs'
@@ -357,6 +359,36 @@ test('slow screen past 256 KiB unsent is cut off without delaying or affecting p
   const openA = f.hub.openPlayerStream(tokA, sA.req, sA.res)
   assert.equal(openA.ok, true)
   assert.equal(sA.res.events().find(e => e.event === 'state').data.status, 'lobby')
+})
+
+test('a view that is too big is reported with who it was for, and never sent', () => {
+  const { room } = makeFixture()
+  const reports = []
+  let extra = 0
+  const hub = createRoomHub({
+    room: { ...room, view: viewer => ({ viewer: viewer.role, x: 'a'.repeat(extra) }) },
+    now: () => 10_000, random: mulberry32(1), autoTimer: false, report: event => reports.push(event),
+  })
+  const tv = makeMockStream()
+  hub.openScreenStream(tv.req, tv.res)
+  const views = () => tv.res.events().filter(({ event }) => event === 'state').length
+  const empty = JSON.stringify({ viewer: 'tv', x: '' }).length
+  assert.equal(views(), 1)
+  extra = MAX_TV_VIEW_BYTES - empty
+  hub.dispatch({ type: 'choose', game: 'draw' })
+  assert.deepEqual([views(), reports], [2, []])
+  extra++
+  hub.dispatch({ type: 'choose', game: 'match' })
+  assert.deepEqual([views(), reports], [2, [`stateViewOversized:tv:${MAX_TV_VIEW_BYTES + 1}`]])
+
+  hub.dispatch({ type: 'join', code: room.getState().code, tokenHash: 't1', avatar: content.avatars[0], connectionId: 'c1' })
+  reports.length = 0
+  extra = MAX_PHONE_VIEW_BYTES
+  const phone = makeMockStream()
+  hub.openPlayerStream('t1', phone.req, phone.res)
+  assert.match(reports[0], /^stateViewOversized:phone:\d+$/)
+  assert.equal(phone.res.events().some(({ event }) => event === 'state'), false)
+  hub.destroy()
 })
 
 test('closing a room sends final closed state, ends phone streams, keeps party screen open, and notifies', () => {

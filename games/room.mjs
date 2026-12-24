@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 //
 // Construction:
-//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, onProblem? }) -> room object:
+//   createRoom({ now, random, packs, avatars?, settings?, modules?, id?, used?, onProblem? }) -> room object:
 //     - getState()                     -> current immutable room state
 //     - dispatch(command, now, random) -> { ok, status, code?, message?, details?, reply?, state, events }
 //     - tick(now, random)              -> shorthand for dispatch({ type: 'tick' }, now, random)
@@ -196,7 +196,7 @@ function closeState(state, reason, events) {
   }
 }
 
-function currentResultsStandings(state) {
+export function currentResultsStandings(state) {
   if (!state.lastResult) return []
   if (state.lastResult.standings) {
     return state.lastResult.standings.map(entry => {
@@ -339,7 +339,7 @@ function advanceTime(state, targetNow, random, events) {
     if (++guard > 1000) {
       throw new Error('Room timer loop exceeded safety guard')
     }
-    cur = advanceSingleDeadline(cur, due, random, events)
+    cur = advanceSingleDeadline(cur, Math.max(due, cur.lastNow), random, events)
   }
   if (cur.status !== 'closed' && targetNow > cur.lastNow) {
     cur = { ...cur, lastNow: targetNow }
@@ -437,7 +437,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room' }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {} }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -469,6 +469,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     hostId: null,
     game: null,
     lastResult: null,
+    used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
   }
 }
 
@@ -690,7 +691,7 @@ export function stepRoom(state, command, now, random) {
           rejoined: true,
           connectionId,
         },
-        state: nextState,
+        state: (existing.away && playing(nextState)?.seat(nextState, existing, 'back', now, random, events)) || nextState,
         events,
       }
     }

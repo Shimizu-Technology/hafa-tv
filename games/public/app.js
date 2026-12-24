@@ -864,6 +864,7 @@
       })
       document.head.appendChild(css)
       const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => {
+        if (!file.default) throw new Error('phone.js has no default export')
         panelRefusals = 0
         markReload(id, false)
         return file.default

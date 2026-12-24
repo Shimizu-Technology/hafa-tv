@@ -780,6 +780,12 @@ test("a game's pack is the same however it starts, and every view says which", (
   const bad = room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'draw', packId: 'nope', stage: 1 }, 0)
   assert.deepEqual([bad.status, bad.code], [400, 'invalid-pack'])
   assert.equal(room.getState().settings, before)
+
+  // Refused because somebody is missing, it leaves the chosen game and its pack as they were.
+  room.dispatch({ type: 'leave', tokenHash: 't2' }, 0)
+  const alone = room.dispatch({ type: 'start-game', tokenHash: 't1', game: 'draw', packId: 'test-words', stage: 1 }, 0)
+  assert.equal(alone.code, 'too-few-players')
+  assert.equal(room.getState().settings, before)
 })
 
 test('an owner removes, starts and skips: the phone stays out, only who is there counts, scores start again, a skip gives nothing', () => {
