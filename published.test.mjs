@@ -3685,9 +3685,11 @@ test('the photo leaves as fast as any other when the request goes, and a missing
   const r1 = await h.event('pulse')
   assert.deepEqual(homeOf(r1).show, { ticket: ASK, left: SHOW_MS })
   assert.equal((await h.get(`/photos/${r1.key}/show/${ASK}/0`)).status, 200)
-  // Hidden or deleted: the control server writes the manifest without the request.
-  h.fx.publish([ID1, ID2], { prune: true })
+  // Hidden or deleted: the control server writes the manifest without the request. Even with its
+  // file still there, the TV no longer gets it.
+  h.fx.publish([ID1, ID2], { extra: [ID3] })
   assert.equal((await h.get(`/photos/${r1.key}/show/${ASK}/0`)).status, 404)
+  h.fx.publish([ID1, ID2], { prune: true })
   const r2 = await h.event('pulse', r1.key)
   assert.equal(r2.key, r1.key)
   assert.equal(homeOf(r2).show, undefined, 'the next answer no longer asks for it')
