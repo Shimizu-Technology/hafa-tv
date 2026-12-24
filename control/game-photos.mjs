@@ -3,7 +3,7 @@ import { closeSync, constants, fsyncSync, openSync, readdirSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
-  GAME_KINDS, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, gamePhotoWidths, isGameYear,
+  GAME_KINDS, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_SIDES, gamePhotoFile, gamePhotoSides, isGameYear,
   MAX_GAME_LIST_BYTES, MAX_GAME_PHOTOS, normalizeGameName, parseGameList, serializeGameList
 } from '../games-photos.mjs'
 import { SHARED_DIR_MODE, SHARED_FILE_MODE } from '../published-manifest.mjs'
@@ -152,7 +152,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   }
 
   function cleanup(names) {
-    const keep = new Set([...made.keys()].flatMap(id => GAME_PHOTO_WIDTHS.map((_, step) => gamePhotoFile(id, step))))
+    const keep = new Set([...made.keys()].flatMap(id => GAME_PHOTO_SIDES.map((_, step) => gamePhotoFile(id, step))))
     if (list) keep.add(GAME_LIST_FILENAME)
     const leftover = names.filter(name => MANAGED.test(name) && !keep.has(name))
     let failure = null
@@ -177,7 +177,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     attempt(() => {
       const present = new Set(readdirSync(dir))
       for (const id of made.keys()) {
-        if (!GAME_PHOTO_WIDTHS.every((_, step) => present.has(gamePhotoFile(id, step)))) made.delete(id)
+        if (!GAME_PHOTO_SIDES.every((_, step) => present.has(gamePhotoFile(id, step)))) made.delete(id)
       }
     })
     attempt(updateList)
@@ -201,14 +201,15 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
   }
 
   // The last check before a picture goes to the games: only what the converter draws, in exactly the
-  // widths that keep the first four blurred, and nothing hidden inside.
+  // sizes that keep the first four blurred, and nothing hidden inside.
   function checkPictures(pictures) {
-    if (!Array.isArray(pictures) || pictures.length !== GAME_PHOTO_WIDTHS.length) return null
-    const widths = gamePhotoWidths(checkJpegOutput(pictures.at(-1)).width)
+    if (!Array.isArray(pictures) || pictures.length !== GAME_PHOTO_SIDES.length) return null
+    const longest = ({ width, height }) => Math.max(width, height)
+    const sides = gamePhotoSides(longest(checkJpegOutput(pictures.at(-1))))
     const sizes = []
     for (const [step, bytes] of pictures.entries()) {
       const { ok, width, height } = checkJpegOutput(bytes)
-      if (!ok || width > GAME_PHOTO_WIDTHS[step] || width !== widths[step]) return null
+      if (!ok || longest({ width, height }) !== sides[step]) return null
       sizes.push({ width, height, bytes: bytes.length, sha256: sha256(bytes) })
     }
     return sizes

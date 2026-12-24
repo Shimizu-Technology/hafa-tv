@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import fs, {
   chmodSync, chownSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync
@@ -13,10 +13,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
 import {
-  createGamePhotosReader, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, MAX_GAME_PHOTOS, parseGameList
+  createGamePhotosReader, GAME_LIST_LIFE_MS, GAME_PHOTO_SIDES, gamePhotoFile, MAX_GAME_PHOTOS, parseGameList
 } from '../games-photos.mjs'
 import { drawing, drawnPictures, withComment } from '../games-photos.fixture.mjs'
 import { syntheticPhotoId } from '../published.fixture.mjs'
+import { checkJpegOutput } from './convert.mjs'
 import { hash, token } from './devices.mjs'
 import { gamePhotoStore, validGamePhotosConfig } from './game-photos.mjs'
 import { startControl } from './server.mjs'
@@ -43,6 +44,8 @@ const gid = process.getegid()
 // The games' folder needs a group other than the library's. Any other group of this account will do.
 const gamesGid = process.getgroups().find(id => id > 0 && id !== gid)
 const [stored] = drawnPictures(1, 64, 48).slice(-1)
+// The sizes before 12, 24, 48 and 96. They were too easy to name.
+const oldPictures = () => [16, 48, 144, 432, 1280].map(width => drawing(width, width * 3 / 4))
 
 function configuration(overrides) {
   const index = ++fixtureIndex
@@ -182,15 +185,15 @@ async function harness(t, states = ['shown'], { config = configuration(), settin
 // What the games see, and that the folder holds exactly the files for it.
 async function gamesSee(h) {
   const list = await h.reader.list()
-  const wanted = list.flatMap(({ id }) => GAME_PHOTO_WIDTHS.map((_, step) => gamePhotoFile(id, step)))
+  const wanted = list.flatMap(({ id }) => GAME_PHOTO_SIDES.map((_, step) => gamePhotoFile(id, step)))
   assert.deepEqual(h.folder(), [...wanted, ...(list.length ? ['list.json'] : [])].sort())
   for (const { id } of list) {
-    for (const step of GAME_PHOTO_WIDTHS.keys()) assert.ok(await h.reader.photo(id, step), id + ' ' + step)
+    for (const step of GAME_PHOTO_SIDES.keys()) assert.ok(await h.reader.photo(id, step), id + ' ' + step)
   }
   return list.map(({ name }) => name).sort()
 }
 
-test('a marked photo reaches the games in five widths with an ID of its own, and members learn nothing', async t => {
+test('a marked photo reaches the games in five sizes with an ID of its own, and members learn nothing', async t => {
   const h = await harness(t, ['shown', 'shown'])
   const [photo, other] = h.photos
   assert.deepEqual(h.folder(), [])
@@ -201,7 +204,7 @@ test('a marked photo reaches the games in five widths with an ID of its own, and
   assert.deepEqual(await gamesSee(h), ['Captain Test'])
 
   const { photos: [entry] } = parseGameList(readFileSync(join(h.config.gamePhotosDir, 'list.json')))
-  assert.deepEqual(entry.sizes.map(({ width }) => width), [16, 48, 144, 432, 1280])
+  assert.deepEqual(entry.sizes.map(({ width }) => width), [12, 24, 48, 96, 1280])
   assert.notEqual(entry.id, photo.id)
   for (const name of h.folder()) {
     const bytes = readFileSync(join(h.config.gamePhotosDir, name))
@@ -224,7 +227,16 @@ test('a 400 px photo is a blur until the last step too', async t => {
   await h.mark(h.photos[0], 'Small photo')
   assert.deepEqual(await gamesSee(h), ['Small photo'])
   const { photos: [{ sizes }] } = parseGameList(readFileSync(join(h.config.gamePhotosDir, 'list.json')))
-  assert.deepEqual(sizes.map(({ width, height }) => [width, height]), [[5, 4], [15, 11], [45, 34], [135, 101], [400, 300]])
+  assert.deepEqual(sizes.map(({ width, height }) => [width, height]), [[12, 9], [24, 18], [48, 36], [96, 72], [400, 300]])
+})
+
+test('a tall photo is as blurred as a wide one', async t => {
+  const h = await harness(t)
+  h.converter.make = () => ({ ok: true, pictures: drawnPictures(1, 900, 1600) })
+  await h.mark(h.photos[0], 'Tall photo')
+  assert.deepEqual(await gamesSee(h), ['Tall photo'])
+  const { photos: [{ sizes }] } = parseGameList(readFileSync(join(h.config.gamePhotosDir, 'list.json')))
+  assert.deepEqual(sizes.map(({ width, height }) => [width, height]), [[7, 12], [14, 24], [27, 48], [54, 96], [720, 1280]])
 })
 
 test('with nothing marked nothing is written, and without the folder there is nothing to mark', async t => {
@@ -385,7 +397,7 @@ test('a name changed while the pictures are being made is the one that arrives',
   assert.equal(h.converter.calls, 1)
 })
 
-test('pictures with anything hidden inside, too wide, or missing never reach the folder', async t => {
+test('pictures with anything hidden inside, too large, or missing never reach the folder', async t => {
   const h = await harness(t)
   const [photo] = h.photos
   const good = drawnPictures(7)
@@ -394,7 +406,9 @@ test('pictures with anything hidden inside, too wide, or missing never reach the
     { ok: true, pictures: good.with(4, withComment(good[4], 'made-up camera')) },
     { ok: true, pictures: good.with(0, good[1]) },
     { ok: true, pictures: drawnPictures(7, 400, 300).with(3, drawing(400, 300)) }, // The answer, one step early.
-    { ok: true, pictures: good.with(3, drawing(433, 325)) },
+    { ok: true, pictures: good.with(3, drawing(97, 73)) },
+    { ok: true, pictures: good.with(3, drawing(96, 97)) }, // Too tall.
+    { ok: true, pictures: oldPictures() },
     { ok: true, pictures: good.slice(1) },
     { ok: true, pictures: good.with(2, Buffer.from('not a picture')) }
   ]
@@ -628,6 +642,33 @@ test('the list is renewed while the control server runs, and runs out after it s
   await h.control.close()
   h.advance(GAME_LIST_LIFE_MS + 1)
   assert.deepEqual(await h.reader.list(), [])
+})
+
+test('pictures in the old, easier sizes are never given to the games, and a start makes them again', async t => {
+  const h = await harness(t)
+  await h.mark(h.photos[0], 'Captain Test')
+  await h.control.close()
+  const path = name => join(h.config.gamePhotosDir, name)
+  const list = JSON.parse(readFileSync(path('list.json')))
+  const [entry] = list.photos
+  entry.sizes = oldPictures().map((bytes, step) => {
+    writeFileSync(path(gamePhotoFile(entry.id, step)), bytes)
+    const { width, height } = checkJpegOutput(bytes)
+    return { width, height, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+  })
+  writeFileSync(path('list.json'), JSON.stringify(list))
+  assert.deepEqual(await h.reader.list(), [])
+  assert.equal(await h.reader.photo(entry.id, 3), null)
+
+  const { calls } = h.converter
+  h.converter.held = Promise.withResolvers()
+  await h.start()
+  assert.deepEqual(h.folder(), [], 'the old ones go first')
+  h.converter.held.resolve()
+  await h.ready(h.photos[0])
+  assert.equal(h.converter.calls, calls + 1)
+  assert.deepEqual(await gamesSee(h), ['Captain Test'])
+  assert.deepEqual(parseGameList(readFileSync(path('list.json'))).photos[0].sizes.map(({ width }) => width), [12, 24, 48, 96, 1280])
 })
 
 test('a start checks every file again, and removes what doesn’t belong', async t => {

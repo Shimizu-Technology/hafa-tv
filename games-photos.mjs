@@ -2,7 +2,7 @@
 // own (control/game-photos.mjs). The game server reads them with createGamePhotosReader.
 //
 //   list.json                 which photos there are, each with the size and hash of its five files
-//   ID-0.jpg to ID-4.jpg      the same picture, from a blur to sharp, at most 1280 pixels wide
+//   ID-0.jpg to ID-4.jpg      the same picture, from a blur to sharp, at most 1280 pixels a side
 //
 // The ID is random and made for the games. It is never the photo's own ID in the library.
 import { createHash } from 'node:crypto'
@@ -11,14 +11,14 @@ import { createReadLimiter, readSharedFile } from './published.mjs'
 import { isPhotoId, MAX_PHOTO_BYTES } from './published-manifest.mjs'
 
 export const GAME_LIST_FILENAME = 'list.json'
-export const GAME_PHOTO_WIDTHS = Object.freeze([16, 48, 144, 432, 1280])
+// The longest side of each picture. The first four are blurs people can only guess at.
+export const GAME_PHOTO_SIDES = Object.freeze([12, 24, 48, 96, 1280])
 export const GAME_KINDS = Object.freeze(['person', 'place', 'event'])
 export const MAX_GAME_PHOTOS = 300
 export const MAX_GAME_NAME = 30
 export const MAX_GAME_LIST_BYTES = 256 * 1024
 export const MIN_GAME_YEAR = 1800
 const MAX_GAME_YEAR = 2199
-const MAX_HEIGHT = 1920
 // A list is good for ten minutes and the control server keeps renewing it. If that server stops, or
 // goes back to a version that doesn't know this folder, hiding a photo no longer changes the list.
 // Then the list runs out, and the games have no family photos instead of a hidden one.
@@ -33,12 +33,13 @@ const EMOJI = /\p{RGI_Emoji}/gv
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
 
-// The widths for one photo. A smaller photo isn't enlarged, and its first four pictures shrink with
-// it. So the fourth is always about a third as wide as the sharp one, and never gives the answer away.
-export function gamePhotoWidths(photoWidth) {
-  const largest = GAME_PHOTO_WIDTHS.at(-1)
-  const sharp = Math.min(photoWidth, largest)
-  return GAME_PHOTO_WIDTHS.map(width => Math.max(1, Math.floor(width * sharp / largest)))
+// The longest sides for one photo. A smaller photo isn't enlarged. Below 288 pixels the first four
+// shrink with it, so the fourth is never more than a third of the sharp one and gives no answer away.
+export function gamePhotoSides(longestSide) {
+  const sharp = Math.min(longestSide, GAME_PHOTO_SIDES.at(-1))
+  const full = 3 * GAME_PHOTO_SIDES.at(-2)
+  return GAME_PHOTO_SIDES.map((side, step) => step === GAME_PHOTO_SIDES.length - 1 ? sharp
+    : Math.max(1, Math.floor(side * Math.min(sharp, full) / full)))
 }
 
 export const gamePhotoFile = (id, step) => id + '-' + step + '.jpg'
@@ -52,14 +53,14 @@ export function normalizeGameName(raw) {
 }
 
 function parseSizes(raw) {
-  if (!Array.isArray(raw) || raw.length !== GAME_PHOTO_WIDTHS.length) return null
-  const sharp = raw.at(-1)?.width
-  if (!integer(sharp, 1, GAME_PHOTO_WIDTHS.at(-1))) return null
-  const widths = gamePhotoWidths(sharp)
+  if (!Array.isArray(raw) || raw.length !== GAME_PHOTO_SIDES.length) return null
+  const largest = GAME_PHOTO_SIDES.at(-1)
+  if (!raw.every(size => integer(size?.width, 1, largest) && integer(size.height, 1, largest))) return null
+  const longest = raw.map(({ width, height }) => Math.max(width, height))
+  const sides = gamePhotoSides(longest.at(-1))
   const sizes = []
   for (const [step, size] of raw.entries()) {
-    if (!size || size.width !== widths[step] ||
-        !integer(size.height, 1, MAX_HEIGHT) || !integer(size.bytes, 1, MAX_PHOTO_BYTES) ||
+    if (longest[step] !== sides[step] || !integer(size.bytes, 1, MAX_PHOTO_BYTES) ||
         typeof size.sha256 !== 'string' || !SHA256.test(size.sha256)) return null
     const { width, height, bytes, sha256 } = size
     sizes.push(Object.freeze({ width, height, bytes, sha256 }))
@@ -146,7 +147,7 @@ export function createGamePhotosReader({
   const list = async () => (await entries()).map(({ id, kind, name, year }) => ({ id, kind, name, year }))
 
   async function photo(id, step) {
-    if (!isPhotoId(id) || !integer(step, 0, GAME_PHOTO_WIDTHS.length - 1)) return null
+    if (!isPhotoId(id) || !integer(step, 0, GAME_PHOTO_SIDES.length - 1)) return null
     const find = async () => (await entries()).find(entry => entry.id === id)?.sizes[step]
     const size = await find()
     if (!size) return null

@@ -90,8 +90,8 @@ struct PhotoConverter: Sendable {
     static let maxPixels = 100_000_000
     static let maxPhotoSide = 1920
     static let maxThumbSide = 480
-    /// Smallest first, for a photo at least this wide. gamePhotoWidths in games-photos.mjs has the same rule.
-    static let gameWidths = [16, 48, 144, 432, 1280]
+    /// Longest sides, smallest first. gamePhotoSides in games-photos.mjs has the same rule.
+    static let gameSides = [12, 24, 48, 96, 1280]
     static let defaultMaxOutputBytes = 4 * 1024 * 1024
     static let primaryQuality: CGFloat = 0.82
     static let fallbackQuality: CGFloat = 0.70
@@ -145,7 +145,7 @@ struct PhotoConverter: Sendable {
     }
 
     func convertForGames(inputPath: String, outputPaths: [String]) throws(ConvertFailure) {
-        guard outputPaths.count == Self.gameWidths.count, Set(outputPaths + [inputPath]).count == outputPaths.count + 1,
+        guard outputPaths.count == Self.gameSides.count, Set(outputPaths + [inputPath]).count == outputPaths.count + 1,
               outputPaths.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }) else {
             throw .cannotWrite
         }
@@ -153,19 +153,19 @@ struct PhotoConverter: Sendable {
         try writeOutputs(zip(pictures, outputPaths).map { (data: $0, path: $1) })
     }
 
-    /// The picture drawn again in each width. A smaller photo isn't enlarged, and all its widths shrink
-    /// with it, so the first four stay blurred beside the last. Each is drawn from the next larger one,
-    /// so it holds no more detail than its own pixels.
+    /// The picture drawn again in each size. A smaller photo isn't enlarged, and below 288 pixels the first
+    /// four shrink with it, so they stay blurred beside the last. Each is drawn from the next larger one, so
+    /// it holds no more detail than its own pixels.
     func convertDataForGames(_ data: Data) throws(ConvertFailure) -> [Data] {
         let photo = try renderPhoto(data)
         var previous = photo
         var pictures: [Data] = []
-        let largest = Self.gameWidths.last ?? 1
-        let sharp = min(photo.width, largest)
-        for fullWidth in Self.gameWidths.reversed() {
-            let width = max(1, fullWidth * sharp / largest)
-            let height = max(1, Int((Double(photo.height) * Double(width) / Double(photo.width)).rounded()))
-            if width != previous.width {
+        let sharp = min(max(photo.width, photo.height), Self.gameSides[4])
+        let full = 3 * Self.gameSides[3]
+        for (step, fullSide) in Self.gameSides.enumerated().reversed() {
+            let side = step == 4 ? sharp : max(1, fullSide * min(sharp, full) / full)
+            let (width, height) = Self.fitDimensions(width: photo.width, height: photo.height, maxSide: side)
+            if width != previous.width || height != previous.height {
                 previous = try Self.renderSRGBOnBlack(previous, width: width, height: height)
             }
             pictures.insert(try encodeCleanJPEG(previous), at: 0)

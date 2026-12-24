@@ -9,8 +9,8 @@ struct HafaPhotoConvertMain {
         PhotoConverter.installSelfTimeout()
 
         let args = CommandLine.arguments
-        // hafa-photo-convert INPUT PHOTO THUMBNAIL, or --games INPUT and one path for each width.
-        let games = args.count == 3 + PhotoConverter.gameWidths.count && args[1] == "--games"
+        // hafa-photo-convert INPUT PHOTO THUMBNAIL, or --games INPUT and one path for each size.
+        let games = args.count == 3 + PhotoConverter.gameSides.count && args[1] == "--games"
         guard games || args.count == 4 else {
             exit(ConvertFailure.usage.exitCode)
         }

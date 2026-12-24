@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { inspectConverterJpeg } from './control/convert.mjs'
 import { drawnPictures, writeGamePhotos } from './games-photos.fixture.mjs'
 import {
-  createGamePhotosReader, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_WIDTHS, gamePhotoFile, gamePhotoWidths, MAX_GAME_LIST_BYTES,
+  createGamePhotosReader, GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, GAME_PHOTO_SIDES, gamePhotoFile, gamePhotoSides, MAX_GAME_LIST_BYTES,
   MAX_GAME_PHOTOS, normalizeGameName, parseGameList, serializeGameList
 } from './games-photos.mjs'
 import { readSharedFile } from './published.mjs'
@@ -57,7 +57,9 @@ test('the list is refused whole when anything in it is wrong, and the largest li
       { id: 'x' }, { id: '../../../../etc/passwd' }, { id: id(1).toUpperCase().replace('1', 'A') }, { kind: 'pet' }, { kind: undefined },
       { name: '' }, { name: null }, { name: ' Spaces ' }, { name: 'x'.repeat(31) }, { name: 'a\u202eb' }, { year: undefined }, { year: '1998' }, { year: 1799 },
       { year: 1998.5 }, { sizes: first.sizes.slice(1) }, { sizes: [...first.sizes].reverse() }, { sizes: sizes({ width: 1281 }) },
-      { sizes: sizes({ width: 100 }) }, { sizes: first.sizes.with(3, size) }, { sizes: sizes({ height: 0 }) }, { sizes: sizes({ bytes: 0 }) },
+      { sizes: sizes({ width: 100, height: 75 }) }, { sizes: sizes({ height: 1281 }) }, { sizes: first.sizes.with(3, { ...first.sizes[3], height: 97 }) },
+      { sizes: first.sizes.map((item, step) => ({ ...item, width: [16, 48, 144, 432, 1280][step], height: [12, 36, 108, 324, 960][step] })) }, // The old sizes.
+      { sizes: first.sizes.with(3, size) }, { sizes: sizes({ height: 0 }) }, { sizes: sizes({ bytes: 0 }) },
       { sizes: sizes({ bytes: 5e6 }) }, { sizes: sizes({ sha256: 'x' }) }, { sizes: null }
     ].map(change => ({ ...good, photos: [{ ...first, ...change }] }))
   ]) {
@@ -79,27 +81,27 @@ test('the list is refused whole when anything in it is wrong, and the largest li
   assert.throws(() => serializeGameList({ until, photos: many(MAX_GAME_PHOTOS + 1) }), /invalid-game-list/)
 })
 
-test('every step before the last is at most a third as wide as the sharp picture, for small photos too', () => {
-  assert.deepEqual(gamePhotoWidths(1920), [16, 48, 144, 432, 1280])
-  assert.deepEqual(gamePhotoWidths(1280), [16, 48, 144, 432, 1280])
-  assert.deepEqual(gamePhotoWidths(400), [5, 15, 45, 135, 400])
-  for (let width = 3; width <= 1920; width++) {
-    const widths = gamePhotoWidths(width)
-    assert.equal(widths[4], Math.min(width, 1280))
-    assert.ok(widths[3] <= widths[4] * 0.3375 && widths[2] <= widths[3] && widths[0] >= 1, String(width))
+test('every step before the last is at most 96 pixels and a third of the sharp picture, for small photos too', () => {
+  for (const [side, sides] of [
+    [1920, [12, 24, 48, 96, 1280]], [1280, [12, 24, 48, 96, 1280]], [400, [12, 24, 48, 96, 400]], [288, [12, 24, 48, 96, 288]], [150, [6, 12, 25, 50, 150]]
+  ]) assert.deepEqual(gamePhotoSides(side), sides)
+  for (let side = 3; side <= 1920; side++) {
+    const sides = gamePhotoSides(side)
+    assert.equal(sides[4], Math.min(side, 1280))
+    assert.ok(sides[3] <= Math.min(96, sides[4] / 3) && sides.every((value, step) => value >= (sides[step - 1] ?? 1)), String(side))
   }
 })
 
-test('the reader gives the list without file details, and each step in its own width', async t => {
+test('the reader gives the list without file details, and each step in its own size', async t => {
   const f = folder(t)
   const reader = f.reader()
   assert.deepEqual(await reader.list(), people)
   for (const [index, photo] of people.entries()) {
     const expected = drawnPictures(index + 1)
-    for (const [step, width] of GAME_PHOTO_WIDTHS.entries()) {
+    for (const [step, side] of GAME_PHOTO_SIDES.entries()) {
       const bytes = await reader.photo(photo.id, step)
       assert.deepEqual(bytes, expected[step])
-      assert.deepEqual([inspectConverterJpeg(bytes).ok, inspectConverterJpeg(bytes).width], [true, width])
+      assert.deepEqual([inspectConverterJpeg(bytes).ok, inspectConverterJpeg(bytes).width], [true, side])
     }
   }
   for (const [wrong, step] of [

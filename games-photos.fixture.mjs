@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, gamePhotoFile, gamePhotoWidths, serializeGameList
+  GAME_LIST_FILENAME, GAME_LIST_LIFE_MS, gamePhotoFile, gamePhotoSides, serializeGameList
 } from './games-photos.mjs'
 
 const segment = (marker, bytes) => Buffer.concat([
@@ -49,8 +49,10 @@ export function drawing(width, height, seed = 1) {
 }
 
 // What the converter gives back for one photo: five drawings, smallest first.
-export const drawnPictures = (seed = 1, width = 1600, height = 1200) => gamePhotoWidths(width)
-  .map(drawn => drawing(drawn, Math.max(1, Math.round(height * drawn / width)), seed))
+export const drawnSizes = (width, height) => gamePhotoSides(Math.max(width, height))
+  .map(side => [width, height].map(length => Math.max(1, Math.round(length * side / Math.max(width, height)))))
+export const drawnPictures = (seed = 1, width = 1600, height = 1200) => drawnSizes(width, height)
+  .map(size => drawing(...size, seed))
 
 export const withComment = (jpeg, text) =>
   Buffer.concat([jpeg.subarray(0, 2), segment(0xfe, Buffer.from(text)), jpeg.subarray(2)])
@@ -65,9 +67,9 @@ export function writeGamePhotos(dir, photos, { until = Date.now() + GAME_LIST_LI
     ...photo,
     sizes: drawnPictures(index + 1).map((bytes, step) => {
       write(gamePhotoFile(photo.id, step), bytes)
-      const width = gamePhotoWidths(1600)[step]
+      const [width, height] = drawnSizes(1600, 1200)[step]
       return {
-        width, height: Math.round(1200 * width / 1600), bytes: bytes.length,
+        width, height, bytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex')
       }
     })

@@ -83,10 +83,12 @@ who may read the library could then read the names and years. The
 control service account must be a member of the games' group so it can hand files
 to it.
 
-The folder has `list.json` and five JPEG files for each photo, 16, 48, 144, 432
-and 1280 pixels wide, mode `0640`. For a photo narrower than 1280 pixels all five
-shrink with it, so the first four are always a blur beside the last. The converter draws them again from the prepared photo,
-without metadata. Their IDs are random and differ from the IDs in the library.
+The folder has `list.json` and five JPEG files for each photo, mode `0640`, with
+a longest side of 12, 24, 48, 96 and 1280 pixels. A smaller photo isn't enlarged,
+and below 288 pixels the first four shrink with it, so they are always a blur
+beside the last. Pictures in any other size are never given to the games: the
+server makes them again when it starts. The converter draws them from the prepared
+photo, without metadata. Their IDs are random and differ from the IDs in the library.
 Only marked photos that the TV may play are there: hiding or deleting a photo, or
 choosing albums it isn't in, takes it out of the list before the change is saved,
 and its files are removed right after. With nothing marked, nothing is written.

@@ -818,7 +818,7 @@ private func assertSilent(
     #expect(st.width == 480 && st.height == 1)
 }
 
-@Test func gamePicturesAreDrawnAgainInFiveWidthsWithNothingHidden() throws {
+@Test func gamePicturesAreDrawnAgainInFiveSizesWithNothingHidden() throws {
     let converter = PhotoConverter()
     let formats = ["public.jpeg", "public.heic", "public.png"]
     for (width, height) in [(1600, 1000), (1000, 1600)] {
@@ -826,10 +826,12 @@ private func assertSilent(
             let source = encodeFixture(image: makeQuadrantImage(width: width, height: height), uti: uti)
             let pictures = try converter.convertDataForGames(source)
             let sizes = pictures.map(jpegDimensions)
-            #expect(sizes.map(\.width) == (width == 1600 ? [16, 48, 144, 432, 1280] : [12, 37, 112, 337, 1000]))
+            // The longest side counts, so a tall photo is as blurred as a wide one.
+            #expect(sizes.map { max($0.width, $0.height) } == [12, 24, 48, 96, 1280])
+            #expect(sizes.map { min($0.width, $0.height) } == [8, 15, 30, 60, 800])
             for (picture, size) in zip(pictures, sizes) {
                 assertCleanOutputJPEG(picture, maxSide: 1920)
-                #expect(size.height == Int((Double(height) * Double(size.width) / Double(width)).rounded()))
+                #expect((size.width > size.height) == (width > height))
                 // The same picture, the right way up.
                 let red = sampleRGB(picture, x: size.width / 4, y: size.height / 4)
                 let yellow = sampleRGB(picture, x: size.width * 3 / 4, y: size.height * 3 / 4)
@@ -841,12 +843,14 @@ private func assertSilent(
 }
 
 @Test func smallGamePicturesAreNeverEnlargedAndStayBlurredUntilTheLast() throws {
-    let small = encodeFixture(image: makeQuadrantImage(width: 400, height: 300), uti: "public.jpeg")
-    #expect(try PhotoConverter().convertDataForGames(small).map(jpegDimensions).map(\.width) == [5, 15, 45, 135, 400])
+    for (width, sides) in [(400, [12, 24, 48, 96, 400]), (150, [6, 12, 25, 50, 150]), (3, [1, 1, 1, 1, 3])] {
+        let small = encodeFixture(image: makeQuadrantImage(width: width, height: width * 3 / 4), uti: "public.png")
+        #expect(try PhotoConverter().convertDataForGames(small).map(jpegDimensions).map(\.width) == sides)
+    }
     let panorama = encodeFixture(image: makeQuadrantImage(width: 1900, height: 20), uti: "public.jpeg")
     let sizes = try PhotoConverter().convertDataForGames(panorama).map(jpegDimensions)
-    #expect(sizes.map(\.width) == [16, 48, 144, 432, 1280])
-    #expect(sizes.map(\.height) == [1, 1, 2, 5, 13])
+    #expect(sizes.map(\.width) == [12, 24, 48, 96, 1280])
+    #expect(sizes.map(\.height) == [1, 1, 1, 1, 13])
 }
 
 @Test func gamesCommandWritesFivePrivateFilesOrNone() throws {

@@ -4,7 +4,7 @@ import { constants, lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { chmod, mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { anonymousInput } from './photo-files.mjs'
-import { GAME_PHOTO_WIDTHS } from '../games-photos.mjs'
+import { GAME_PHOTO_SIDES } from '../games-photos.mjs'
 import { isJpeg } from '../photos.mjs'
 
 export const MAX_INPUT_BYTES = 40 * 1024 * 1024
@@ -576,7 +576,7 @@ export function createConverter({
       if (job.cancelled) return { ok: false, reason: 'closed' }
 
       const jobInput = join(jobDir, `in-${tag}`)
-      const names = games ? GAME_PHOTO_WIDTHS.map((_, step) => `game-${step}`) : ['photo', 'thumb']
+      const names = games ? GAME_PHOTO_SIDES.map((_, step) => `game-${step}`) : ['photo', 'thumb']
       const outputs = names.map(name => join(jobDir, `${name}-${tag}.jpg`))
 
       const received = typeof inputPath !== 'string' && useAnonymousInput ? inputPath : null
@@ -708,7 +708,7 @@ export function createConverter({
     return { running, queued: queue.length, maxQueue, closed }
   }
 
-  // The same photo in the games' five widths, smallest first. The caller checks the pictures.
+  // The same photo in the games' five sizes, smallest first. The caller checks the pictures.
   const convertForGames = (inputPath, options) => convert(inputPath, { ...options, games: true })
 
   return { convert, convertForGames, close, stats }
