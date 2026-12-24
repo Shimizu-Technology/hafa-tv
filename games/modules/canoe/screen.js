@@ -566,6 +566,7 @@
       row.appendChild(card)
     }
     cover.appendChild(row)
+    if (view.doubleNext) cover.appendChild(ctx.el('div', 'canoe-next', 'Next: the last race. Double points!'))
     if (fresh) ctx.sound('win')
   }
 

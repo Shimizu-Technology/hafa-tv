@@ -7,7 +7,7 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import bot from './bot.test.mjs'
 import {
   EVENTS, HALF_WIDTH, LEAST_X, LENGTH, MOST_X, ON, RACE_STEPS, SHORE, STOP_STEPS, WAIT_STEPS,
-  course, frame, over, placesOf, pointsFor, scene, step, wayRound, world,
+  course, frame, over, placesOf, pointsFor, scene, shuffled, step, wayRound, world,
 } from './rules.mjs'
 
 const GAMES = Number(process.env.CANOE_GAMES ?? 40) // for each number of players
@@ -28,7 +28,7 @@ const at = x => ({ x: (x - 480) / 384 * 0.7, y: 0, held: true, away: false }) //
 const open = (ids, { water = 'normal', seed = 1, race = 1, totals = {}, little = [], reefs = [], waves = false } = {}) => {
   const random = mulberry32(seed)
   const canoes = ids.map(id => ({ id, little: little.includes(id) }))
-  const made = world({ step: 'race', race, water, totals, canoes }, { random })
+  const made = world({ step: 'race', race, water, totals, canoes, lanes: shuffled(canoes.length, random) }, { random })
   if (reefs !== null) made.reefs = reefs
   if (!waves) made.nextWave = Infinity
   return { world: made, random, run(steps, thumb = () => nobody) {
@@ -66,7 +66,7 @@ function races(ids, { seed, types, water = 'normal', count = 3, little = [] }) {
   const after = []
   for (let race = 1; race <= count; race++) {
     state = { ...state, race }
-    const made = world(state, { random })
+    const made = world({ ...state, lanes: shuffled(ids.length, random) }, { random })
     const all = scene(made)
     const thumbs = {}
     while (over(made) === null) {
@@ -399,7 +399,7 @@ test('away and back: the canoe starts again from the back of the pack, in its ow
   round.run(200, id => ({ ...nobody, away: id === 'a' }))
   assert.ok(a.d < round.world.cam)
   round.run(1)
-  assert.ok(Math.abs(a.d - round.world.cam - 48) < 8, String(a.d - round.world.cam))
+  assert.ok(Math.abs(a.d - round.world.cam - 54) < 8, String(a.d - round.world.cam))
   round.run(60)
   assert.ok(a.v > 4)
 
@@ -546,6 +546,21 @@ test('a little player leans round a reef, scrapes for a moment only, and the TV 
   assert.ok(past(true) < past(false) * 0.5, `${past(true)} ${past(false)}`)
   const t = await table({ players: 2, little: ['p2'] })
   assert.ok(!JSON.stringify(t.tv()).includes('little'))
+})
+
+test('a canoe starts at the same place on its phone and on the TV', async () => {
+  for (const players of [2, 5, 8]) {
+    const t = await table({ players, seed: players })
+    assert.equal(t.phone('p1').start, null)
+    t.waitForDeadline()
+    playLiveRound(t, still, {
+      onStep(tick, round) {
+        if (tick !== 1) return
+        const [, , canoes] = JSON.parse(round.frame(0).json).f
+        t.players().forEach((id, i) => assert.ok(Math.abs(at(canoes[i * 5]).x - t.phone(id).start * 0.7) < 0.05, id))
+      },
+    })
+  }
 })
 
 test('the same seed and the same thumbs give the same race', async () => {

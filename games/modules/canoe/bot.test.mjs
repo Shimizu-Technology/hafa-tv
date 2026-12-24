@@ -16,6 +16,7 @@ const WAYS = {
 
 export default {
   length: [180, 255],
+  slide: true,
 
   choose: ({ view }) => (view?.step === 'ready' && !view.ready ? ['ready', {}] : null),
   press: hand => hand.tap('.canoe-ready'),

@@ -34,13 +34,11 @@
   height: 100%;
 }
 
-/* Its middle is where paint() puts it. */
+/* phone.js says how big it is and where. */
 .game-canoe .canoe-me {
   position: absolute;
-  top: -64px;
-  left: -64px;
-  width: 128px;
-  height: 128px;
+  top: 0;
+  left: 0;
   will-change: transform;
 }
 
@@ -52,14 +50,9 @@
 }
 
 .game-canoe .canoe-me .canoe-face {
-  inset: 31px;
-  width: 64px;
-  height: 64px;
-  margin: 1px;
-}
-
-.game-canoe .canoe-pad.is-places .canoe-me {
-  opacity: 0;
+  inset: 25%;
+  width: 50%;
+  height: 50%;
 }
 
 .game-canoe .canoe-card {
@@ -69,6 +62,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  padding-top: 152px;
   animation: canoe-card 0.25s cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
@@ -152,6 +146,14 @@
 
   .game-canoe .canoe-big {
     font-size: 64px;
+  }
+
+  .game-canoe .canoe-pad.is-places .canoe-me {
+    opacity: 0;
+  }
+
+  .game-canoe .canoe-card {
+    padding-top: 0;
   }
 }
 

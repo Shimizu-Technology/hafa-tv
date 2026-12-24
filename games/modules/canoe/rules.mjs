@@ -15,7 +15,7 @@ export const actions = { ready: { from: 'any', fields: {} } }
 export const start = ({ seats, options, now }) => ({
   state: withPlayers({
     step: 'ready', race: 0, races: RACES[options.races], water: options.water, slots: {}, totals: {}, wins: {}, ready: [],
-    before: null, alone: true, canoes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
+    before: null, alone: true, canoes: [], lanes: [], places: [], close: false, moment: null, dueAt: now + READY_MS,
   }, seats),
 })
 
@@ -37,16 +37,26 @@ const isDouble = state => isLast(state) && state.races > 1 // So the last race c
 // While a race is on there's no deadline: the world says when it's over.
 export const deadline = state => state.dueAt
 
-export function advance(state, { seats, now, outcome }) {
-  if (state.step === 'ready') return race(state, seats)
+export function advance(state, { seats, now, random, outcome }) {
+  if (state.step === 'ready') return race(state, seats, random)
   if (state.step === 'race') return places(state, outcome, now)
-  return next(state, seats)
+  return next(state, seats, random)
 }
 
-const race = (state, seats) => ({
-  state: withPlayers({ ...state, step: 'race', race: state.race + 1, places: [], close: false, dueAt: null }, seats),
-  window: true,
-})
+function race(state, seats, random) {
+  const after = withPlayers({ ...state, step: 'race', race: state.race + 1, places: [], close: false, dueAt: null }, seats)
+  return { state: { ...after, lanes: shuffled(after.canoes.length, random) }, window: true }
+}
+
+// Which lane each canoe starts in, from the left.
+export function shuffled(canoes, random) {
+  const lanes = Array.from({ length: canoes }, (_, i) => i)
+  for (let i = canoes - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [lanes[i], lanes[j]] = [lanes[j], lanes[i]]
+  }
+  return lanes
+}
 
 // 8 for the first canoe down to 1 for the last, however many there are.
 export const pointsFor = (place, canoes) => (canoes < 2 ? 8 : Math.round(8 - 7 * (place - 1) / (canoes - 1)))
@@ -68,9 +78,9 @@ function places(state, { places: order, close }, now) {
   }
 }
 
-const next = (state, seats) => (isLast(state)
+const next = (state, seats, random) => (isLast(state)
   ? { state: { ...state, step: 'over', moment: momentOf(state, seats, state.races), dueAt: null }, window: true }
-  : race(state, seats))
+  : race(state, seats, random))
 
 // One line that says why the winner won, for the races there were. `before` is how things stood before the last one.
 function momentOf({ totals, wins, before, alone, races }, seats, raced) {
@@ -97,21 +107,21 @@ function momentOf({ totals, wins, before, alone, races }, seats, raced) {
 const everyoneReady = (state, seats) =>
   allDone(seats, state.canoes.map(({ id }) => id).filter(id => id !== null), id => state.ready.includes(id))
 
-export function act(state, { seats, player }) {
+export function act(state, { seats, player, random }) {
   if (state.step !== 'ready') return { refuse: 'not-now' }
   if (state.ready.includes(player.id)) return { refuse: 'already' }
   const after = { ...state, ready: [...state.ready, player.id] }
-  return everyoneReady(after, seats) ? race(after, seats) : { state: after }
+  return everyoneReady(after, seats) ? race(after, seats, random) : { state: after }
 }
 
 // Until the first race starts, whoever comes in can still be in it.
-export function seat(state, { seats }) {
+export function seat(state, { seats, random }) {
   if (state.step !== 'ready') return { state }
   const after = withPlayers(state, seats)
-  return everyoneReady(after, seats) ? race(after, seats) : { state: after }
+  return everyoneReady(after, seats) ? race(after, seats, random) : { state: after }
 }
 
-export const skip = (state, { seats }) => (state.step === 'ready' ? race(state, seats) : next(state, seats))
+export const skip = (state, { seats, random }) => (state.step === 'ready' ? race : next)(state, seats, random)
 
 // `early`: nobody is left to play. Then it says how the races so far went. One that was cut short gave no points.
 export function finished(state, { seats, early }) {
@@ -131,6 +141,7 @@ export const tv = state => ({
   ready: state.step === 'ready' ? state.ready : [],
   race: state.race,
   double: isDouble(state),
+  doubleNext: state.step === 'places' && isDouble({ ...state, race: state.race + 1 }),
   places: state.places,
   close: state.close,
   points: state.step === 'places' ? pointsOf(state) : {},
@@ -144,6 +155,7 @@ export function phone(state, { player }) {
   return {
     step: state.step,
     slot: state.canoes[me].slot,
+    start: state.step === 'race' ? clamp((laneX(state, me) - MIDDLE) / REACH, -1, 1) : null, // The same place as on the TV.
     ready: state.ready.includes(player.id),
     double: isDouble(state),
     place: counted ? state.places[me] : null,
@@ -207,6 +219,7 @@ const TOW_FAR = [50, 175]
 const TOW_WIDE = 32
 const WIND = 0.05 // for the last quarter of the pack,
 const WIND_FAR = 0.16 // and up to this much more, the further back a canoe is.
+const WIND_FAR_LITTLE = 0.24
 
 const WAVE_WIDE = 88 // Half of it.
 const WAVE_FAST = 1.34
@@ -216,7 +229,7 @@ const WAVE_STEPS = 9 * STEPS
 
 // The pack stays in the picture: the first canoe is AHEAD up from the bottom, and nobody is ever less than BEHIND.
 const AHEAD = 340
-const BEHIND = 48
+const BEHIND = 54
 const FOLLOW = 0.1
 const PACK = AHEAD - BEHIND
 
@@ -269,23 +282,21 @@ export function course(random, water, canoes) {
   }
 }
 
+const laneX = ({ canoes, lanes }, i) => MIDDLE + ((lanes[i] + 0.5) / canoes.length - 0.5) * (REACH * 2 + 40)
+
 // In the first race everyone starts level. After that whoever has the most points starts at the back.
-function grid({ canoes, totals, race }, random) {
-  const lanes = canoes.map((_, i) => i)
-  for (let i = lanes.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [lanes[i], lanes[j]] = [lanes[j], lanes[i]]
-  }
+function grid(state) {
+  const { canoes, totals, race } = state
   const points = canoes.map(({ id }) => totals[id] ?? 0)
   return canoes.map((_, i) => ({
-    x: MIDDLE + ((lanes[i] + 0.5) / canoes.length - 0.5) * (REACH * 2 + 40),
+    x: laneX(state, i),
     d: -60 - (race > 1 ? points.filter(n => n < points[i]).length * Math.min(26, 150 / (canoes.length - 1)) : 0),
   }))
 }
 
 export function world(state, { random }) {
   if (state.step !== 'race') return null
-  const places = grid(state, random)
+  const places = grid(state)
   return {
     step: 0,
     stopAt: WAIT_STEPS + RACE_STEPS,
@@ -380,7 +391,7 @@ function paddle(world, canoe, i, on) {
   canoe.scraped = Math.max(0, canoe.scraped - 1)
   canoe.bumped = Math.max(0, canoe.bumped - 1)
   const back = clamp((world.cam + AHEAD - canoe.d) / PACK, 0, 1)
-  let goal = speed * (1 - TURN_COST * Math.abs(canoe.dx) / TURN + (canoe.tow ? TOW : 0) + (canoe.wind ? WIND : 0) + WIND_FAR * back * back)
+  let goal = speed * (1 - TURN_COST * Math.abs(canoe.dx) / TURN + (canoe.tow ? TOW : 0) + (canoe.wind ? WIND : 0) + (canoe.little ? WIND_FAR_LITTLE : WIND_FAR) * back * back)
   const wave = canoe.scraped > 0 ? null : world.waves.find(({ x, d }) =>
     Math.abs(x - canoe.x) < WAVE_WIDE && canoe.d - d > WAVE_FACE[0] && canoe.d - d < WAVE_FACE[1])
   if (wave) {

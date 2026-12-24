@@ -9,6 +9,8 @@ const PLACES = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th']
 // A thumb this far from the middle has its canoe at the beach: rules.mjs reaches it at 0.7, and the pad makes 1.15 of
 // the way to its edge.
 const BEACH = 0.7 / 1.15
+const SIZE = 128 // How big the canoe is on a small phone. On a bigger one it grows with the pad, to MOST_SIZE.
+const MOST_SIZE = 176
 const FLOW = 0.16 // Pixels a millisecond, down the pad.
 const FADE_MS = 1_500
 const DROP_MS = 45
@@ -68,6 +70,8 @@ function follow(pad, water) {
     water.height = Math.round(box.height * sharp)
     water.getContext('2d').setTransform(sharp, 0, 0, sharp, 0, 0)
     parts.box = box
+    parts.size = Math.round(Math.min(MOST_SIZE, Math.max(SIZE, Math.min(box.width * 0.44, box.height * 0.4))))
+    parts.me.style.width = parts.me.style.height = `${parts.size}px`
     lastAt = 0
     run()
   }
@@ -89,6 +93,7 @@ function follow(pad, water) {
   const up = () => {
     clearTimeout(hint)
     hint = setTimeout(say, HINT_MS)
+    run()
   }
   listen('pointerup', up)
   listen('pointercancel', up)
@@ -104,12 +109,13 @@ const run = () => { loop ??= requestAnimationFrame(paint) }
 function paint(now) {
   loop = null
   if (!parts) return
-  const { box, me, water } = parts
+  const { box, me, water, size } = parts
   const passed = lastAt ? Math.min(50, now - lastAt) : 16
   lastAt = now
   const { width, height } = box
   const beach = (1 - BEACH) / 2
-  const goal = Math.min(1 - beach, Math.max(beach, at.x))
+  const placed = view.step === 'places' // The canoe rests above its place.
+  const goal = placed ? 0.5 : Math.min(1 - beach, Math.max(beach, at.x))
   const before = shown
   shown += (goal - shown) * Math.min(1, passed / 45)
   if (Math.abs(goal - shown) < 0.001) shown = goal
@@ -117,18 +123,21 @@ function paint(now) {
   if (Math.abs(turn) < 0.2) turn = 0
   // Above the thumb, so the finger doesn't hide it.
   const x = shown * width
-  const y = Math.min(height - 70, Math.max(66, at.y === null ? height * 0.5 : at.y - 96))
-  me.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) rotate(${Math.max(-40, Math.min(40, turn)).toFixed(1)}deg)`
+  const y = placed ? height / 2 - 66 : Math.min(height - size / 2 - 6, Math.max(size / 2 + 2, at.y === null ? height * 0.5 : at.y - size / 2 - 32))
+  me.style.transform = `translate(${(x - size / 2).toFixed(1)}px, ${(y - size / 2).toFixed(1)}px) rotate(${Math.max(-40, Math.min(40, turn)).toFixed(1)}deg)`
 
   const flows = view.step === 'race' && !still
   const moving = Math.abs(goal - shown) > 0.002 || turn !== 0
-  if ((flows || moving) && now - dropAt > DROP_MS) {
+  const arrows = !placed && !held()
+  if (!placed && (flows || moving) && now - dropAt > DROP_MS) {
     dropAt = now
-    for (const side of [-1, 1]) drops.push({ x: x + side * 13, y: y + 44, side, born: now })
+    for (const side of [-1, 1]) drops.push({ x: x + side * size * 0.1, y: y + size * 0.34, side, born: now })
   }
   while (drops.length > 0 && now - drops[0].born > FADE_MS) drops.shift()
-  drawWater(water.getContext('2d'), width, height, beach * width, now)
-  if (flows || moving || drops.length > 0) run()
+  const c = water.getContext('2d')
+  drawWater(c, width, height, beach * width, now)
+  if (arrows) drawArrows(c, x, y, width, size, now)
+  if (flows || (arrows && !still) || moving || drops.length > 0) run()
   else lastAt = 0
 }
 
@@ -159,6 +168,24 @@ function drawWater(c, width, height, beach, now) {
   }
 }
 
+// Hands off: an arrow on each side says where a thumb can go.
+function drawArrows(c, x, y, width, size, now) {
+  const out = still ? 0 : (1 - Math.cos(now / 1_400 * Math.PI * 2)) * 4
+  c.strokeStyle = '#ffffff'
+  c.lineWidth = 9
+  c.lineCap = 'round'
+  c.lineJoin = 'round'
+  for (const side of [-1, 1]) {
+    const tip = x + side * (size * 0.5 + 22 + out)
+    if (tip < 40 || tip > width - 40) continue
+    c.beginPath()
+    c.moveTo(tip - side * 14, y - 18)
+    c.lineTo(tip, y)
+    c.lineTo(tip - side * 14, y + 18)
+    c.stroke()
+  }
+}
+
 // --- The button and the words ---
 
 async function onReady() {
@@ -179,7 +206,7 @@ function say() {
   const words = {
     ready: 'This is your canoe!',
     race: held() ? 'Look at the TV!' : 'Slide your thumb!',
-    places: view.place === 1 ? 'You won the race!' : 'You came',
+    places: view.place === 1 ? 'You won the race!' : view.place === 2 ? 'So close!' : 'Good paddling!',
   }[view.step]
   if (parts.words.textContent !== words) parts.words.textContent = words
 }
@@ -202,6 +229,8 @@ export default {
     const { pad, card, place, points, ready } = parts
     if (fresh) {
       send = ctx.act('ready')
+      if (view.step === 'race' && !held()) at = { ...at, x: 0.5 + view.start * BEACH / 2 }
+      if (view.step === 'places') drops = []
       say()
     }
     pad.classList.remove('is-ready', 'is-race', 'is-places')

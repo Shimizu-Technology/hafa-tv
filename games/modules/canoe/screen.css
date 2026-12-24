@@ -82,7 +82,7 @@
 .game-canoe .canoe-cover.is-places {
   justify-content: space-around;
   border-radius: 1vw;
-  background: rgba(8, 19, 28, 0.93);
+  background: rgba(8, 19, 28, 0.97);
 }
 
 .game-canoe.is-ready .canoe-stage > div:first-child {
@@ -141,6 +141,17 @@
   text-overflow: ellipsis;
 }
 
+/* What comes next. */
+.game-canoe .canoe-next {
+  padding: 0.6vh 2vw;
+  border-radius: 4vh;
+  background: #ffd13b;
+  color: #1a2332;
+  font-size: 2.4vw;
+  line-height: 1.4;
+  font-weight: 900;
+}
+
 /* A tick and a line under the name: ready. */
 .game-canoe .canoe-who::after {
   content: '✓';
@@ -195,8 +206,8 @@
 }
 
 @keyframes canoe-hop {
-  0%, 100% { transform: translateY(0); }
-  45% { transform: translateY(-2.4vh); }
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.12); }
 }
 
 @media (prefers-reduced-motion: reduce) {
