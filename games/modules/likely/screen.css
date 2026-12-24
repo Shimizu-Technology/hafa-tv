@@ -1,0 +1,563 @@
+/* TV styles for Who's Most Likely To (`likely`).
+ * TV-safe rules: every selector starts with .game-likely, sizes in vw/vh, text >= 1.25vw,
+ * no flex gap, no inset, no position: fixed, animate only transform & opacity.
+ */
+
+.game-likely {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 1vh 0 1.5vh 0;
+}
+
+.game-likely .lk-eyebrow {
+  margin: 0 0 0.9vh 0;
+  font-size: 1.5vw;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffd13b;
+  text-align: center;
+}
+
+/* Centered intro, prompt, and wrap screens */
+.game-likely .lk-center {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2vh 3vw;
+}
+
+.game-likely .lk-intro-icon {
+  width: 14vw;
+  height: 14vw;
+  margin-bottom: 2.2vh;
+  display: block;
+  animation: lk-tv-float 2.4s ease-in-out infinite;
+}
+
+.game-likely .lk-intro-title {
+  margin: 0 0 1.6vh 0;
+  font-size: 4.4vw;
+  line-height: 1.08;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-likely .lk-intro-sub {
+  margin: 0;
+  padding: 1.1vh 2.2vw;
+  border-radius: 999px;
+  background: rgba(159, 243, 220, 0.14);
+  border: 0.14vw solid rgba(159, 243, 220, 0.35);
+  color: #9ff3dc;
+  font-size: 1.6vw;
+  font-weight: 700;
+}
+
+.game-likely .lk-prompt-card {
+  max-width: 72vw;
+  padding: 4.5vh 4.5vw;
+  border-radius: 2vw;
+  background: rgba(18, 43, 62, 0.94);
+  border: 0.24vw solid rgba(255, 209, 59, 0.6);
+  box-shadow: 0 2vh 5vh rgba(0, 0, 0, 0.42);
+  animation: lk-tv-pop 220ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-likely .lk-prompt-text {
+  margin: 0;
+  font-size: 4vw;
+  line-height: 1.18;
+  font-weight: 900;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+.game-likely .lk-prompt-foot {
+  margin: 3vh 0 0 0;
+  font-size: 1.75vw;
+  font-weight: 700;
+  color: #9ff3dc;
+}
+
+/* Shared top banner for vote, tally, show */
+.game-likely .lk-vote-wrap,
+.game-likely .lk-arena-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-likely .lk-banner {
+  padding: 1.6vh 2.4vw;
+  margin-bottom: 1.8vh;
+  border-radius: 1.4vw;
+  background: rgba(18, 43, 62, 0.86);
+  border: 0.16vw solid rgba(255, 255, 255, 0.16);
+  text-align: center;
+}
+
+.game-likely .lk-banner-q {
+  margin: 0;
+  font-size: 2.75vw;
+  line-height: 1.18;
+  font-weight: 900;
+  color: #ffffff;
+  overflow-wrap: anywhere;
+}
+
+/* Vote roster: balanced rows for 3..8 players (no single-card orphans!) */
+.game-likely .lk-roster {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  align-content: center;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.game-likely .lk-roster.is-six {
+  max-width: 60vw;
+}
+
+.game-likely .lk-roster.is-eight {
+  max-width: 74vw;
+}
+
+.game-likely .lk-tile {
+  position: relative;
+  width: 15.5vw;
+  margin: 1vh 0.9vw;
+  padding: 2.2vh 1vw 1.6vh 1vw;
+  border-radius: 1.3vw;
+  background: #fffdf8;
+  color: #1a2332;
+  text-align: center;
+  overflow: hidden;
+  box-shadow: 0 1vh 2.4vh rgba(0, 0, 0, 0.32);
+}
+
+.game-likely .lk-roster.is-five .lk-tile {
+  width: 13.8vw;
+  margin: 1vh 0.65vw;
+  padding: 2vh 0.8vw 1.4vh 0.8vw;
+}
+
+.game-likely .lk-roster.is-six .lk-tile {
+  width: 16vw;
+  margin: 1vh 0.9vw;
+}
+
+.game-likely .lk-roster.is-eight .lk-tile {
+  width: 15.5vw;
+  margin: 0.9vh 0.8vw;
+  padding: 1.8vh 0.8vw 1.2vh 0.8vw;
+}
+
+.game-likely .lk-tile-band {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.1vh;
+}
+
+.game-likely .lk-tile-avatar {
+  width: 7vw;
+  height: 7vw;
+  margin: 0 auto 1vh auto;
+  display: block;
+}
+
+.game-likely .lk-roster.is-five .lk-tile-avatar,
+.game-likely .lk-roster.is-eight .lk-tile-avatar {
+  width: 5.8vw;
+  height: 5.8vw;
+  margin-bottom: 0.7vh;
+}
+
+.game-likely .lk-tile-name {
+  font-size: 1.55vw;
+  font-weight: 800;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+/* Anonymous vote progress meter */
+.game-likely .lk-meter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.2vh 2.2vw;
+  margin: 1.4vh auto 0 auto;
+  border-radius: 999px;
+  background: rgba(18, 43, 62, 0.9);
+  border: 0.16vw solid rgba(159, 243, 220, 0.35);
+}
+
+.game-likely .lk-meter.is-urgent {
+  border-color: #ffd13b;
+  background: rgba(239, 75, 76, 0.24);
+}
+
+.game-likely .lk-dots {
+  display: flex;
+  align-items: center;
+  margin-right: 1.2vw;
+}
+
+.game-likely .lk-dot {
+  width: 1.1vw;
+  height: 1.1vw;
+  margin-right: 0.45vw;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  border: 0.12vw solid rgba(255, 255, 255, 0.4);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), opacity 180ms ease-out;
+}
+
+.game-likely .lk-dot.is-filled {
+  background: #ffd13b;
+  border-color: #fff6e5;
+  transform: scale(1.18);
+}
+
+.game-likely .lk-meter-text {
+  font-size: 1.5vw;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+/* Reveal award banner */
+.game-likely .lk-award-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-likely .lk-award-badge {
+  display: inline-block;
+  margin: 0.4vh 1vw 0.4vh 0;
+  padding: 0.7vh 1.8vw;
+  border-radius: 999px;
+  background: #ffd13b;
+  color: #1a2332;
+  font-size: 2.2vw;
+  font-weight: 900;
+  animation: lk-tv-pop 360ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-likely .lk-award-who {
+  display: inline-block;
+  margin: 0.4vh 0;
+  font-size: 2.2vw;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.game-likely .lk-empty-show {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.game-likely .lk-empty-copy {
+  margin: 0;
+  font-size: 2.3vw;
+  font-weight: 700;
+  color: #bdd0dc;
+}
+
+/* Growing-animal vote arena */
+.game-likely .lk-arena {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 6.5vh 1vw 0.5vh 1vw;
+}
+
+.game-likely .lk-col {
+  flex: 1;
+  max-width: 14vw;
+  height: 100%;
+  margin: 0 0.65vw;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  transition: opacity 280ms ease-out;
+}
+
+.game-likely .lk-arena.is-many .lk-col {
+  max-width: 10.2vw;
+  margin: 0 0.35vw;
+}
+
+.game-likely .lk-riser {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  border-bottom: 0.22vw solid rgba(255, 255, 255, 0.22);
+}
+
+.game-likely .lk-col.is-winner .lk-riser {
+  border-bottom-color: rgba(255, 209, 59, 0.75);
+}
+
+.game-likely .lk-figure {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  margin-bottom: 1.1vh;
+}
+
+.game-likely .lk-col.is-winner .lk-figure-inner {
+  filter: drop-shadow(0 0 1.6vw rgba(255, 209, 59, 0.65));
+}
+
+.game-likely .lk-col.is-winner .lk-figure-inner::before,
+.game-likely .lk-col.is-winner .lk-figure-inner::after {
+  content: "";
+  position: absolute;
+  top: -2.4vw;
+  width: 0.9vw;
+  height: 0.9vw;
+  border-radius: 50%;
+  background: #ffd13b;
+  box-shadow: 0 0 0.8vw #fff6e5;
+  animation: lk-tv-sparkle 1.4s ease-in-out infinite;
+}
+
+.game-likely .lk-col.is-winner .lk-figure-inner::before {
+  left: -1.4vw;
+}
+
+.game-likely .lk-col.is-winner .lk-figure-inner::after {
+  right: -1.4vw;
+  background: #9ff3dc;
+  animation-delay: 0.35s;
+}
+
+.game-likely .lk-figure-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: center bottom;
+}
+
+.game-likely .lk-arena-wrap.is-tally .lk-figure-inner {
+  animation: lk-tv-grow-head 1.8s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-likely .lk-col-crown {
+  position: absolute;
+  top: -4vw;
+  left: 50%;
+  width: 5vw;
+  height: 5vw;
+  margin-left: -2.5vw;
+  display: block;
+  animation: lk-tv-crown-drop 520ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-likely .lk-arena.is-many .lk-col-crown {
+  top: -3.1vw;
+  width: 3.9vw;
+  height: 3.9vw;
+  margin-left: -1.95vw;
+}
+
+.game-likely .lk-col-avatar {
+  width: 6.2vw;
+  height: 6.2vw;
+  display: block;
+}
+
+.game-likely .lk-arena.is-many .lk-col-avatar {
+  width: 4.8vw;
+  height: 4.8vw;
+}
+
+.game-likely .lk-col-left-badge {
+  width: 5vw;
+  height: 5vw;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #bdd0dc;
+  font-size: 2.2vw;
+  font-weight: 900;
+  line-height: 5vw;
+  text-align: center;
+}
+
+.game-likely .lk-count-pill {
+  margin-bottom: 0.9vh;
+  padding: 0.3vh 1.1vw;
+  border-radius: 999px;
+  background: rgba(8, 19, 28, 0.88);
+  border: 0.14vw solid rgba(255, 255, 255, 0.35);
+  color: #ffffff;
+  font-size: 1.7vw;
+  font-weight: 900;
+}
+
+.game-likely .lk-count-pill.is-winner {
+  background: #ffd13b;
+  border-color: #fff6e5;
+  color: #1a2332;
+}
+
+.game-likely .lk-pillar {
+  width: 78%;
+  border-radius: 1vw 1vw 0 0;
+  border: 0.18vw solid rgba(255, 255, 255, 0.38);
+  border-bottom: 0;
+  transform-origin: center bottom;
+}
+
+.game-likely .lk-col.is-winner .lk-pillar {
+  border-color: #ffd13b;
+  box-shadow: 0 0 2vw rgba(255, 209, 59, 0.45);
+}
+
+.game-likely .lk-arena-wrap.is-tally .lk-pillar {
+  animation: lk-tv-rise 2s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.game-likely .lk-col-name {
+  margin-top: 1vh;
+  font-size: 1.45vw;
+  line-height: 1.2;
+  min-height: 2.4em;
+  max-height: 2.45em;
+  overflow: hidden;
+  font-weight: 800;
+  color: #ffffff;
+  text-align: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.game-likely .lk-arena.is-many .lk-col-name {
+  font-size: 1.3vw;
+}
+
+/* 8 colour-blind-safe player fills + non-colour geometric patterns */
+.game-likely .lk-slot-0 .lk-tile-band,
+.game-likely .lk-slot-0 .lk-pillar {
+  background-color: #c72646;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.45) 0.2vw, transparent 0.2vw);
+  background-size: 1.1vw 1.1vw;
+}
+
+.game-likely .lk-slot-1 .lk-tile-band,
+.game-likely .lk-slot-1 .lk-pillar {
+  background-color: #1294f0;
+  background-image: repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.35) 0 0.35vw, transparent 0.35vw 0.9vw);
+}
+
+.game-likely .lk-slot-2 .lk-tile-band,
+.game-likely .lk-slot-2 .lk-pillar {
+  background-color: #b58e00;
+  background-image: repeating-linear-gradient(45deg, rgba(26, 35, 50, 0.3) 0 0.35vw, transparent 0.35vw 0.9vw);
+}
+
+.game-likely .lk-slot-3 .lk-tile-band,
+.game-likely .lk-slot-3 .lk-pillar {
+  background-color: #7149f5;
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.35) 0 0.35vw, transparent 0.35vw 1vw);
+}
+
+.game-likely .lk-slot-4 .lk-tile-band,
+.game-likely .lk-slot-4 .lk-pillar {
+  background-color: #007c70;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.35) 25%, transparent 25%), linear-gradient(225deg, rgba(255, 255, 255, 0.35) 25%, transparent 25%);
+  background-size: 1.4vw 1.1vw;
+}
+
+.game-likely .lk-slot-5 .lk-tile-band,
+.game-likely .lk-slot-5 .lk-pillar {
+  background-color: #f0489a;
+  background-image: radial-gradient(circle, transparent 0.22vw, rgba(26, 35, 50, 0.3) 0.22vw 0.4vw, transparent 0.4vw);
+  background-size: 1.3vw 1.3vw;
+}
+
+.game-likely .lk-slot-6 .lk-tile-band,
+.game-likely .lk-slot-6 .lk-pillar {
+  background-color: #1fa65e;
+  background-image: repeating-linear-gradient(0deg, rgba(26, 35, 50, 0.26) 0 0.2vw, transparent 0.2vw 0.7vw), repeating-linear-gradient(90deg, rgba(26, 35, 50, 0.26) 0 0.2vw, transparent 0.2vw 0.7vw);
+}
+
+.game-likely .lk-slot-7 .lk-tile-band,
+.game-likely .lk-slot-7 .lk-pillar {
+  background-color: #ad6306;
+  background-image: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.35) 0 0.3vw, transparent 0.3vw 0.8vw);
+}
+
+@keyframes lk-tv-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1vh); }
+}
+
+@keyframes lk-tv-pop {
+  from { opacity: 0.72; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes lk-tv-rise {
+  from { opacity: 0.4; transform: scaleY(0.12); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes lk-tv-grow-head {
+  from { opacity: 0.7; transform: scale(0.95); }
+  to { opacity: 1; }
+}
+
+@keyframes lk-tv-crown-drop {
+  0% { opacity: 0; transform: translateY(-4vh) scale(0.85) rotate(-14deg); }
+  70% { opacity: 1; transform: translateY(0.4vh) scale(1.06) rotate(-5deg); }
+  100% { opacity: 1; transform: translateY(0) scale(1) rotate(-7deg); }
+}
+
+@keyframes lk-tv-sparkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.75); }
+  50% { opacity: 1; transform: scale(1.25); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-likely .lk-intro-icon,
+  .game-likely .lk-prompt-card,
+  .game-likely .lk-award-badge,
+  .game-likely .lk-arena-wrap.is-tally .lk-pillar,
+  .game-likely .lk-arena-wrap.is-tally .lk-figure-inner,
+  .game-likely .lk-col-crown,
+  .game-likely .lk-col.is-winner .lk-figure-inner::before,
+  .game-likely .lk-col.is-winner .lk-figure-inner::after {
+    animation: none;
+  }
+
+  .game-likely .lk-col,
+  .game-likely .lk-dot {
+    transition: opacity 150ms ease;
+  }
+}
