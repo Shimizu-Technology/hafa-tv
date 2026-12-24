@@ -51,6 +51,12 @@ test('a player who leaves stops and keeps the paint, and a latecomer waits for t
   assert.equal(t.scores().p2, undefined)
 })
 
+test('the busiest moment fits: eight dots at full speed, all splashing at once', async () => {
+  const t = await table({ players: 8 })
+  t.waitForDeadline()
+  playLiveRound(t, (id, tick) => ({ x: tick % 60 < 30 ? 1 : -1, y: tick % 40 < 20 ? 1 : -1, down: tick % 4 === 0 }))
+})
+
 test('40 games for each number of players end, and every frame fits', async () => {
   for (let players = 1; players <= 8; players++) {
     for (let seed = 1; seed <= 40; seed++) {

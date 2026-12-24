@@ -14,9 +14,13 @@
   var seconds
   var lastNumbers
 
-  function stripe(row, first, last, who) {
+  // The same cells as `paint` in rules.mjs. A radius of 0 is one cell.
+  function patch(column, row, radius, who) {
     floor.fillStyle = COLOURS[who - 1]
-    floor.fillRect(first * CELL, row * CELL, (last - first + 1) * CELL, CELL)
+    for (var r = -radius; r <= radius; r++) {
+      var half = Math.floor(Math.sqrt((radius + 0.5) * (radius + 0.5) - r * r))
+      floor.fillRect((column - half) * CELL, (row + r) * CELL, (half * 2 + 1) * CELL, CELL)
+    }
   }
 
   function clearFloor() {
@@ -60,14 +64,16 @@
     clearFloor()
     for (var i = 0; i < all.floor.length; i++) {
       var who = Number(all.floor.charAt(i))
-      if (who > 0) stripe(Math.floor(i / all.columns), i % all.columns, i % all.columns, who)
+      if (who > 0) patch(i % all.columns, Math.floor(i / all.columns), 0, who)
     }
   }
 
   function frame(numbersNow) {
-    var stripes = numbersNow[2]
-    for (var i = 0; i < stripes.length; i += 4) stripe(stripes[i], stripes[i + 1], stripes[i + 2], stripes[i + 3])
-    if (stripes.length > 40) ctx.sound('splat')
+    var patches = numbersNow[2]
+    for (var i = 0; i < patches.length; i += 4) {
+      patch(patches[i], patches[i + 1], patches[i + 2], patches[i + 3])
+      if (patches[i + 2] > 1) ctx.sound('splat')
+    }
     if (numbersNow[0] !== seconds) {
       seconds = numbersNow[0]
       words.textContent = seconds + ' seconds left'

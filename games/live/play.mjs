@@ -9,7 +9,7 @@
 // onStep(tick, round) runs after every step, for someone leaving, a Skip, or a look at the world's frames.
 // Every frame and scene is made and checked on the way, as the server does.
 
-import { STEP_MS, createSlots, openRound } from './world.mjs'
+import { MAX_FRAME_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
 
 export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
   const { room } = t
@@ -35,7 +35,7 @@ export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
     }
     outcome = round.step(slots.read(players, time))
     if (round.tick % 3 !== 1) {
-      round.frame(shown)
+      if (round.frame(shown).event !== 'frame') throw new RangeError(`the live frame after step ${shown} is over ${MAX_FRAME_BYTES} bytes`)
       shown = round.tick
     }
     onStep(round.tick, round)

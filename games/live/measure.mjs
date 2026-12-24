@@ -172,15 +172,34 @@ try {
     }
   }
 
+  // Every half minute: work out what was recorded and throw the records away, so they aren't counted as memory.
+  const all = []
+  const half = []
+  const answered = []
+  const gaps = []
   const memory = []
-  async function remember() {
-    globalThis.gc?.()
-    const heap = await tv.run('performance.memory.usedJSHeapSize')
-    memory.push({ minute: (Date.now() - began) / 60_000, heap: process.memoryUsage().heapUsed / 2 ** 20, rss: process.memoryUsage().rss / 2 ** 20, tv: heap / 2 ** 20 })
+  async function look() {
+    const seen = await tv.run('seen.splice(0)')
+    gaps.push(...await tv.run('gaps.splice(0)'))
+    for (let i = 0; i < phones.length; i++) {
+      const turns = await phones[i].run('touches.splice(0)')
+      all.push(...answers(turns, seen, i))
+      half.push(...onTheWay(turns, heard[i].splice(0)))
+      answered.push(...await phones[i].run(`(() => {
+        const took = performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/input')).map(e => e.duration)
+        performance.clearResourceTimings()
+        return took
+      })()`))
+    }
+    if (!globalThis.gc) return
+    await tv.send('HeapProfiler.collectGarbage')
+    globalThis.gc()
+    const { heapUsed, rss } = process.memoryUsage()
+    memory.push([(Date.now() - began) / 60_000, heapUsed / 2 ** 20, rss / 2 ** 20, await tv.run('performance.memory.usedJSHeapSize') / 2 ** 20])
   }
 
   const rounds = new Set()
-  let nextLook = 0
+  let nextLook = 30_000
   const began = Date.now()
   const loads = [loadavg()[0]]
   await press('More games')
@@ -194,29 +213,23 @@ try {
     if (Date.now() - began >= nextLook) {
       nextLook += 30_000
       loads.push(loadavg()[0])
-      if (globalThis.gc) await remember()
+      await look()
     }
     await delay(500)
   }
   over = true
   await Promise.all(thumbs)
 
-  const seen = await tv.run('seen')
-  const all = []
-  const half = []
-  for (let i = 0; i < phones.length; i++) {
-    const turns = await phones[i].run('touches')
-    all.push(...answers(turns, seen, i))
-    half.push(...onTheWay(turns, heard[i]))
-  }
-  const answered = await Promise.all(phones.map(phone => phone.run(`performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/input')).map(e => e.duration)`)))
+  await look()
 
   console.log(`${PHONES} phones and ${isTv ? 'the signed TV page' : 'the party TV page'}, ${MINUTES} min, ${rounds.size} rounds, ${taken} inputs taken. Load average ${Math.min(...loads).toFixed(0)} to ${Math.max(...loads).toFixed(0)}, ${cpus().length} cores`)
   line('Thumb to picture', all)
   line('  of which thumb to server', half)
-  line('An input and its answer', answered.flat())
-  line('From one TV picture to the next', await tv.run('gaps'))
-  for (const at of memory) console.log(`  minute ${at.minute.toFixed(1)}: server heap ${at.heap.toFixed(1)} MB, server process ${at.rss.toFixed(0)} MB, TV page heap ${at.tv.toFixed(1)} MB`)
+  line('An input and its answer', answered)
+  line('From one TV picture to the next', gaps)
+  for (const [minute, heap, whole, page] of memory) {
+    console.log(`  minute ${minute.toFixed(1)}: server heap ${heap.toFixed(1)} MB, server process ${whole.toFixed(0)} MB, TV page heap ${page.toFixed(2)} MB`)
+  }
 } finally {
   for (const run of cleanUp.reverse()) await run()
 }

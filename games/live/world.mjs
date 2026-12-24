@@ -11,7 +11,6 @@
 export const STEPS_PER_SECOND = 30
 export const STEP_MS = 1000 / STEPS_PER_SECOND
 export const FRAMES_PER_SECOND = 20
-const FRAME_STEPS = 2 // From one frame to the next, at most, when nothing is wrong.
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
@@ -36,7 +35,6 @@ function seededRandom(seed) {
 const liveGame = state => (state?.status === 'playing' ? state.games.get(state.game.kind)?.live ?? null : null)
 
 const sizeOf = text => Buffer.byteLength(text ?? '')
-const tooBig = (what, text, most) => new RangeError(`a live ${what} is ${sizeOf(text)} bytes, more than ${most}`)
 
 // null when this stage has no live round: a countdown, the results of a round, a game of turns.
 export function openRound(roomState, seed) {
@@ -58,16 +56,17 @@ export function openRound(roomState, seed) {
   // Everything, as the JSON the TV gets.
   function scene() {
     const text = JSON.stringify(live.scene(world))
-    if (text === undefined || sizeOf(text) > MAX_SCENE_BYTES) throw tooBig('scene', text, MAX_SCENE_BYTES)
+    if (text === undefined || sizeOf(text) > MAX_SCENE_BYTES) {
+      throw new RangeError(`a live scene is ${sizeOf(text)} bytes, more than ${MAX_SCENE_BYTES}`)
+    }
     return { event: 'scene', json: wrap(`"f":${numbers(tick)},"s":${text}`) }
   }
 
-  // What changed after step `since`. When the TV missed so much that it doesn't fit, everything instead.
+  // What changed after step `since`. When that's too much for a frame, everything instead: the TV missed a lot, or
+  // the game drew more than it may. A family's game goes on, and in a test play.mjs stops.
   function frame(since) {
     const text = numbers(since)
-    if (sizeOf(text) <= MAX_FRAME_BYTES) return { event: 'frame', json: wrap(`"f":${text}`) }
-    if (tick - since <= FRAME_STEPS) throw tooBig('frame', text, MAX_FRAME_BYTES)
-    return scene()
+    return sizeOf(text) <= MAX_FRAME_BYTES ? { event: 'frame', json: wrap(`"f":${text}`) } : scene()
   }
 
   return {
