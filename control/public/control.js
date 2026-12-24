@@ -815,6 +815,7 @@ function photos() {
   view.uploads = uploadPanel({
     node, button, panel, api, readDraft, saveDraft, key: key + 'uploads',
     refresh: () => refreshPhotos(view), role: () => viewer.role,
+    onSendingChange: () => { if (view === photosView) renderPhotoMessage(view) },
     albumContext(uploadedPhoto) {
       const live = findPhoto(view, uploadedPhoto.id)
       const prev = view.trackedUploads.get(uploadedPhoto.id)
@@ -876,7 +877,9 @@ function photos() {
 
 function renderPhotoMessage(view) {
   const action = view.message?.action
-  const text = view.message?.text ?? (view.offline ? 'Can’t reach Hafa TV. Trying again…' : '')
+  const text = view.message?.text ?? (view.offline
+    ? (view.uploads?.sendingSlow() ? 'Your connection is slow. Still sending…' : 'Can’t reach Hafa TV. Trying again…')
+    : '')
   if (action) {
     const key = text + '\0' + action.label
     if (view.feedback.dataset.messageKey === key) return
