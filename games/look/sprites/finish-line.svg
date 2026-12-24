@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0 192 C32 182 64 202 96 192 C128 182 160 202 192 192 C224 182 240 192 256 192" fill="none" stroke="#9FF3DC" stroke-width="9"/>
+    <path d="M0 64 C32 54 64 74 96 64 C128 54 160 74 192 64 C224 54 240 64 256 64" fill="none" stroke="#3BA3F8" stroke-width="9"/>
+    <rect x="0" y="94" width="256" height="68" fill="#FFFFFF" stroke="none"/>
+    <rect x="0" y="94" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="64" y="94" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="128" y="94" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="192" y="94" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="32" y="128" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="96" y="128" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="160" y="128" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <rect x="224" y="128" width="32" height="34" fill="#1A2332" stroke="none"/>
+    <line x1="0" y1="94" x2="256" y2="94" stroke="#1A2332" stroke-width="10"/>
+    <line x1="0" y1="162" x2="256" y2="162" stroke="#1A2332" stroke-width="10"/>
+    <circle cx="128" cy="76" r="12" fill="#FFD13B" stroke="#1A2332" stroke-width="6"/>
+    <circle cx="128" cy="180" r="12" fill="#EF4B4C" stroke="#1A2332" stroke-width="6"/>
+  </g>
+</svg>

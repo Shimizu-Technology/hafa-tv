@@ -1,0 +1,859 @@
+/* Hafa TV party games — Big-Screen TV UI Kit (`games/look/screen-kit.css`)
+ *
+ * Requires: games/look/tokens.css
+ * Targets: 1280x720 and 1920x1080 from 3 m away, with 5% overscan-safe margins
+ *          and every text style >= 24 px at BOTH 1280x720 and 1920x1080.
+ * Prefix: every selector class starts with `k-`.
+ *
+ * Older TV browser rules (design-5 section 9):
+ *   - No flex `gap`, `row-gap`, or `column-gap` (margins only)
+ *   - No `inset` shorthand (explicit top/right/bottom/left)
+ *   - No `position: fixed`
+ *   - No CSS Grid (flexbox + explicit widths & margins)
+ *   - No `clamp()`, `min()`, `max()`, `dvh`, or `aspect-ratio`
+ *   - Animate ONLY `transform` and `opacity`, with a full still version for
+ *     `@media (prefers-reduced-motion: reduce)` and `.k-reduced-motion`.
+ */
+
+.k-tv,
+.k-tv *,
+.k-tv *::before,
+.k-tv *::after {
+  box-sizing: border-box;
+}
+
+.k-tv {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100%;
+  background: #08131c radial-gradient(120% 90% at 85% -10%, #173a52 0%, #0b1d2a 48%, #070f16 100%);
+  color: var(--k-ink, #ffffff);
+  font-family: var(--k-font-tv, "Helvetica Neue", Helvetica, Arial, sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 5% overscan-safe stage wrapper (64x36 px at 720p, 96x54 px at 1080p) */
+.k-tv-stage {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  padding: 5vh 5vw;
+  display: flex;
+  flex-direction: column;
+}
+
+.k-tv-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.k-tv-col {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-right: 24px;
+}
+
+.k-tv-col:last-child {
+  margin-right: 0;
+}
+
+.k-tv-card {
+  padding: 24px 28px;
+  border-radius: 24px;
+  background: var(--k-surface, rgba(18, 43, 62, 0.92));
+  border: 2px solid var(--k-border, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+  margin-bottom: 24px;
+  min-width: 0;
+}
+
+.k-tv-card-light {
+  padding: 24px 28px;
+  border-radius: 24px;
+  background: var(--k-card, #fffdf8);
+  border: 3px solid rgba(26, 35, 50, 0.18);
+  color: var(--k-ink-dark, #1a2332);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
+  margin-bottom: 24px;
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * 1. TV Type scale — guaranteed >= 24 px at 1280x720, scaled up at 1920x1080
+ * ------------------------------------------------------------------------- */
+.k-tv .k-t-display {
+  margin: 0;
+  font-size: 64px;
+  font-weight: 900;
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+}
+
+.k-tv .k-t-title {
+  margin: 0;
+  font-size: 44px;
+  font-weight: 900;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+}
+
+.k-tv .k-t-heading {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.k-tv .k-t-body {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--k-ink-muted, #c6d7e3);
+}
+
+.k-tv-card-light .k-t-body {
+  color: #324354;
+}
+
+.k-tv .k-t-label {
+  margin: 0 0 16px 0;
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--k-accent, #9ff3dc);
+}
+
+.k-tv-card-light .k-t-label {
+  color: var(--k-p5-dark, #00695f);
+}
+
+.k-tv .k-t-caption {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--k-ink-muted, #c6d7e3);
+}
+
+.k-tv .k-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. Player swatches & chips
+ * ------------------------------------------------------------------------- */
+.k-tv .k-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  border: 3px solid #ffffff;
+  color: var(--k-player-ink, #ffffff);
+  font-size: 24px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.k-tv .k-swatch-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--k-player, #c72646);
+  color: var(--k-player-ink, #ffffff);
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.k-tv-card-light .k-swatch {
+  border-color: var(--k-ink-dark, #1a2332);
+}
+
+.k-tv .k-player-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 18px 10px 12px;
+  margin-right: 14px;
+  margin-bottom: 14px;
+  border-radius: 999px;
+  background: var(--k-surface-strong, #153348);
+  border: 3px solid var(--k-player, #9ff3dc);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.k-tv .k-player-avatar {
+  width: 52px;
+  height: 52px;
+  margin-right: 12px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.k-tv .k-player-name {
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--k-ink, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. TV Buttons (remote-focusable with unmistakable focus ring)
+ * ------------------------------------------------------------------------- */
+.k-tv .k-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: 6px;
+}
+
+.k-tv .k-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 28px;
+  margin-right: 16px;
+  margin-bottom: 12px;
+  border-radius: 16px;
+  border: 3px solid transparent;
+  font: inherit;
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: transform var(--k-dur-fast, 140ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-fast, 140ms) ease;
+}
+
+.k-tv .k-btn:last-child {
+  margin-right: 0;
+}
+
+.k-tv .k-btn:focus,
+.k-tv .k-btn.k-is-focused {
+  outline: 4px solid #ffffff;
+  outline-offset: 4px;
+  transform: scale(1.03);
+}
+
+.k-tv .k-btn:disabled,
+.k-tv .k-btn.k-is-disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.k-tv .k-btn-primary {
+  background: var(--k-accent, #9ff3dc);
+  color: var(--k-ink-dark, #1a2332);
+}
+
+.k-tv .k-btn-secondary {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: var(--k-border, rgba(255, 255, 255, 0.18));
+  color: var(--k-ink, #ffffff);
+}
+
+.k-tv .k-btn-danger {
+  background: rgba(239, 75, 76, 0.24);
+  border-color: var(--k-danger, #ef4b4c);
+  color: #ffe3e3;
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. TV Thumb-pad visual cue (for "how to play" moving picture on TV)
+ * ------------------------------------------------------------------------- */
+.k-tv .k-pad {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  background: rgba(8, 19, 28, 0.9);
+  border: 4px solid var(--k-accent, #9ff3dc);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.k-tv .k-pad-ring {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  left: 16px;
+  border-radius: 50%;
+  border: 3px dashed rgba(159, 243, 220, 0.4);
+}
+
+.k-tv .k-pad-nub {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--k-gold, #ffd13b);
+  border: 4px solid #ffffff;
+  transform: translate(var(--k-pad-x, 0px), var(--k-pad-y, 0px));
+}
+
+/* ---------------------------------------------------------------------------
+ * 5. TV Slider / Timeline readout (Guess the Year, Canoe channel gauge)
+ * ------------------------------------------------------------------------- */
+.k-tv .k-slider-wrap {
+  width: 100%;
+}
+
+.k-tv .k-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.k-tv .k-slider-value {
+  font-size: 36px;
+  font-weight: 900;
+  color: var(--k-gold, #ffd13b);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-tv .k-slider-track {
+  position: relative;
+  width: 100%;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 2px solid rgba(159, 243, 220, 0.45);
+}
+
+.k-tv .k-slider-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--k-accent, #9ff3dc);
+  transform-origin: left center;
+  transform: scaleX(var(--k-progress, 0.5));
+}
+
+.k-tv .k-slider-marker {
+  position: absolute;
+  top: -12px;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  border-radius: 50%;
+  background: var(--k-gold, #ffd13b);
+  border: 4px solid var(--k-ink-dark, #1a2332);
+  box-shadow: 0 0 0 3px #ffffff;
+}
+
+.k-tv .k-slider-ticks {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--k-ink-muted, #c6d7e3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+ * 6. Countdown 3-2-1
+ * ------------------------------------------------------------------------- */
+.k-tv .k-countdown {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 20px;
+}
+
+.k-tv .k-countdown-label {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-accent, #9ff3dc);
+}
+
+.k-tv .k-countdown-num {
+  margin-top: 8px;
+  font-size: 168px;
+  font-weight: 900;
+  line-height: 0.95;
+  color: var(--k-ink, #ffffff);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  animation: k-tv-pop var(--k-dur-pop, 260ms) var(--k-ease-out, ease-out) both;
+}
+
+.k-tv .k-countdown-go {
+  color: var(--k-gold, #ffd13b);
+}
+
+@keyframes k-tv-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 7. Timer bar (transform: scaleX only)
+ * ------------------------------------------------------------------------- */
+.k-tv .k-timer {
+  width: 100%;
+}
+
+.k-tv .k-timer-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 10px;
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--k-ink-muted, #c6d7e3);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-tv .k-timer-track {
+  width: 100%;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.k-tv .k-timer-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--k-accent, #9ff3dc);
+  transform-origin: left center;
+  transform: scaleX(var(--k-progress, 1));
+  transition: transform 160ms linear;
+}
+
+.k-tv .k-timer-fill.k-is-low {
+  background: var(--k-gold, #ffd13b);
+}
+
+.k-tv .k-timer-fill.k-is-urgent {
+  background: var(--k-danger, #ef4b4c);
+}
+
+/* ---------------------------------------------------------------------------
+ * 8. Score rows (TV standings & live scores)
+ * ------------------------------------------------------------------------- */
+.k-tv .k-scores {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.k-tv .k-score-row {
+  display: flex;
+  align-items: center;
+  padding: 14px 20px;
+  margin-bottom: 12px;
+  border-radius: 18px;
+  background: rgba(18, 44, 64, 0.9);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  min-width: 0;
+  transition: transform var(--k-dur-mid, 220ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-mid, 220ms) ease;
+}
+
+.k-tv .k-score-row:last-child {
+  margin-bottom: 0;
+}
+
+.k-tv .k-score-row.k-is-first {
+  background: rgba(28, 66, 86, 0.96);
+  border-color: var(--k-gold, #ffd13b);
+}
+
+.k-tv .k-score-row.k-is-away {
+  opacity: 0.45;
+}
+
+.k-tv .k-score-rank {
+  width: 56px;
+  margin-right: 12px;
+  font-size: 28px;
+  font-weight: 900;
+  color: var(--k-accent, #9ff3dc);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.k-tv .k-score-row.k-is-first .k-score-rank {
+  color: var(--k-gold, #ffd13b);
+}
+
+.k-tv .k-score-row .k-swatch {
+  margin-right: 14px;
+}
+
+.k-tv .k-score-avatar {
+  width: 54px;
+  height: 54px;
+  margin-right: 16px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.k-tv .k-score-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: 16px;
+}
+
+.k-tv .k-score-name {
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--k-ink, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-tv .k-score-meta {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--k-ink-muted, #c6d7e3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.k-tv .k-score-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+
+.k-tv .k-score-sub {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.k-tv .k-score-delta {
+  padding: 3px 12px;
+  margin-right: 8px;
+  border-radius: 999px;
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+  font-size: 24px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.k-tv .k-score-tick {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--k-good, #43c667);
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.k-tv .k-score-points {
+  font-size: 32px;
+  font-weight: 900;
+  line-height: 1.1;
+  color: var(--k-accent, #9ff3dc);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.k-tv .k-score-row.k-is-first .k-score-points {
+  color: var(--k-gold, #ffd13b);
+}
+
+/* ---------------------------------------------------------------------------
+ * 9. "Winner" moment
+ * ------------------------------------------------------------------------- */
+.k-tv .k-winner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 32px 36px;
+  border-radius: 28px;
+  background: radial-gradient(120% 100% at 50% 0%, rgba(255, 209, 59, 0.26) 0%, rgba(21, 51, 72, 0.96) 62%);
+  border: 4px solid var(--k-gold, #ffd13b);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.48);
+  animation: k-tv-pop var(--k-dur-pop, 260ms) var(--k-ease-out, ease-out) both;
+}
+
+.k-tv .k-winner-badge {
+  display: inline-block;
+  padding: 8px 22px;
+  margin-bottom: 18px;
+  border-radius: 999px;
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.k-tv .k-winner-ring {
+  width: 156px;
+  height: 156px;
+  margin-bottom: 18px;
+  border-radius: 50%;
+  padding: 16px;
+  background: var(--k-surface-strong, #153348);
+  border: 6px solid var(--k-player, var(--k-gold, #ffd13b));
+  box-shadow: 0 0 0 8px rgba(255, 209, 59, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.k-tv .k-winner-avatar {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.k-tv .k-winner-name {
+  margin: 0 0 8px 0;
+  max-width: 100%;
+  font-size: 46px;
+  font-weight: 900;
+  line-height: 1.1;
+  color: var(--k-ink, #ffffff);
+  overflow-wrap: anywhere;
+}
+
+.k-tv .k-winner-reason {
+  margin: 0 0 12px 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--k-accent, #9ff3dc);
+}
+
+.k-tv .k-winner-score {
+  font-size: 36px;
+  font-weight: 900;
+  color: var(--k-gold, #ffd13b);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+ * 10. Message strip
+ * ------------------------------------------------------------------------- */
+.k-tv .k-strip {
+  width: 100%;
+  min-height: 70px;
+  padding: 14px 22px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  border: 3px solid rgba(159, 243, 220, 0.45);
+  background: rgba(18, 43, 62, 0.94);
+  color: var(--k-ink, #ffffff);
+  display: flex;
+  align-items: center;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.k-tv .k-strip:last-child {
+  margin-bottom: 0;
+}
+
+.k-tv .k-strip-icon {
+  width: 42px;
+  height: 42px;
+  margin-right: 16px;
+  border-radius: 50%;
+  background: var(--k-accent, #9ff3dc);
+  color: var(--k-ink-dark, #1a2332);
+  font-size: 24px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.k-tv .k-strip-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-tv .k-strip-good {
+  border-color: var(--k-good, #43c667);
+  background: rgba(36, 147, 74, 0.24);
+}
+.k-tv .k-strip-good .k-strip-icon {
+  background: var(--k-good, #43c667);
+  color: #ffffff;
+}
+
+.k-tv .k-strip-warn {
+  border-color: var(--k-gold, #ffd13b);
+  background: rgba(255, 209, 59, 0.18);
+  color: #fff6e5;
+}
+.k-tv .k-strip-warn .k-strip-icon {
+  background: var(--k-gold, #ffd13b);
+  color: var(--k-ink-dark, #1a2332);
+}
+
+.k-tv .k-strip-danger {
+  border-color: var(--k-danger, #ef4b4c);
+  background: rgba(239, 75, 76, 0.24);
+  color: #ffe3e3;
+}
+.k-tv .k-strip-danger .k-strip-icon {
+  background: var(--k-danger, #ef4b4c);
+  color: #ffffff;
+}
+
+/* ---------------------------------------------------------------------------
+ * 11. Game choosing wall tiles (flexbox, margins only)
+ * ------------------------------------------------------------------------- */
+.k-tv .k-game-grid {
+  display: flex;
+  flex-wrap: wrap;
+  margin: -10px;
+}
+
+.k-tv .k-game-tile {
+  width: 22.8%;
+  margin: 10px 1.1%;
+  padding: 18px 14px;
+  border-radius: 22px;
+  background: var(--k-surface-strong, #153348);
+  border: 3px solid var(--k-border, rgba(255, 255, 255, 0.18));
+  color: var(--k-ink, #ffffff);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  cursor: pointer;
+  transition: transform var(--k-dur-fast, 140ms) var(--k-ease-out, ease-out),
+              opacity var(--k-dur-fast, 140ms) ease;
+}
+
+.k-tv .k-game-tile:focus,
+.k-tv .k-game-tile.k-is-focused {
+  outline: 4px solid var(--k-accent, #9ff3dc);
+  outline-offset: 4px;
+  transform: scale(1.03);
+}
+
+.k-tv .k-game-icon {
+  width: 132px;
+  height: 132px;
+  margin-bottom: 12px;
+  display: block;
+}
+
+.k-tv .k-game-title {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+/* ---------------------------------------------------------------------------
+ * 1920x1080 scale-up (keeps comfortable 3 m proportions while 720p stays >= 24 px)
+ * ------------------------------------------------------------------------- */
+@media (min-width: 1600px) {
+  .k-tv .k-t-display { font-size: 84px; }
+  .k-tv .k-t-title { font-size: 56px; }
+  .k-tv .k-t-heading { font-size: 40px; }
+  .k-tv .k-t-body { font-size: 32px; }
+  .k-tv .k-t-label { font-size: 28px; }
+  .k-tv .k-t-caption { font-size: 28px; }
+  .k-tv .k-btn { font-size: 32px; padding: 20px 36px; }
+  .k-tv .k-countdown-num { font-size: 224px; }
+  .k-tv .k-score-rank { font-size: 34px; width: 68px; }
+  .k-tv .k-score-name { font-size: 34px; }
+  .k-tv .k-score-meta { font-size: 26px; }
+  .k-tv .k-score-points { font-size: 38px; }
+  .k-tv .k-score-delta { font-size: 26px; }
+  .k-tv .k-winner-name { font-size: 58px; }
+  .k-tv .k-winner-reason { font-size: 34px; }
+  .k-tv .k-winner-score { font-size: 44px; }
+  .k-tv .k-strip { font-size: 30px; min-height: 84px; }
+  .k-tv .k-game-icon { width: 176px; height: 176px; }
+  .k-tv .k-game-title { font-size: 28px; }
+}
+
+/* Still version for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .k-tv .k-btn,
+  .k-tv .k-countdown-num,
+  .k-tv .k-timer-fill,
+  .k-tv .k-score-row,
+  .k-tv .k-winner,
+  .k-tv .k-game-tile {
+    animation: none !important;
+    transition: none !important;
+  }
+  .k-tv .k-btn:focus,
+  .k-tv .k-btn.k-is-focused,
+  .k-tv .k-game-tile:focus,
+  .k-tv .k-game-tile.k-is-focused {
+    transform: none !important;
+  }
+}
+
+.k-tv.k-reduced-motion .k-btn,
+.k-tv.k-reduced-motion .k-countdown-num,
+.k-tv.k-reduced-motion .k-timer-fill,
+.k-tv.k-reduced-motion .k-score-row,
+.k-tv.k-reduced-motion .k-winner,
+.k-tv.k-reduced-motion .k-game-tile {
+  animation: none !important;
+  transition: none !important;
+}
+
+.k-tv.k-reduced-motion .k-btn:focus,
+.k-tv.k-reduced-motion .k-btn.k-is-focused,
+.k-tv.k-reduced-motion .k-game-tile:focus,
+.k-tv.k-reduced-motion .k-game-tile.k-is-focused {
+  transform: none !important;
+}
