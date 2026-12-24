@@ -35,6 +35,8 @@ export const BRANCHES = [
   ['feature/p7-game-sumo', 'Crab Sumo #113'],
   ['feature/p7-game-coconut', 'Coconut Catch #114'],
   ['feature/p7-game-canoe', 'Canoe Race #115'],
+  ['feature/p7.21-control-games', 'Games page #102'],
+  ['feature/p7.23-install-game-files', 'installing the games #121'],
   ['feature/p7.02-harness', 'harness #105'],
   ['feature/p7.30-together', 'this script and the evening'],
 ]
