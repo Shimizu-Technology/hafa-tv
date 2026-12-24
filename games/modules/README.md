@@ -6,7 +6,7 @@ A game is one folder, `games/modules/<id>/`, and nothing outside it. The room do
 
 | File | What it is |
 |---|---|
-| `game.json` | Title, group, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading |
+| `game.json` | Title, group, fewest players, up to 3 settings, and every other file by name. A file that isn't listed keeps the game from loading. `"points": false` for a game without points |
 | `rules.mjs` | The rules: pure functions, no clock, no files |
 | `phone.js`, `phone.css` | The panel on each phone |
 | `screen.js`, `screen.css` | The panel on the TV |
@@ -27,6 +27,8 @@ Every function gets the state and returns `{ state, points, window, reply, used 
 - **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
 - **Don't ask the same thing twice in an evening.** Return `used: ['q12']` when a round shows it, not at the start of the game, so a game that ends early uses up nothing it didn't show. The next game's `start` gets the ids as `used`, the oldest first, also after End game and in a new room. The server keeps each game's last 300 in memory, forgets them once the game has used nothing for 12 hours, and sends them to no screen. **With too few unused ones left, take those, then start the list again from the front of `used`:** `[...fresh, ...used].slice(0, rounds)` in the sample.
 - **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. While the game goes on, return `null`: nothing at all is an error.
+- **Too few players left ends the game early.** Then `finished(state, { seats, early })` is asked once more, with `early: true` and only the people still there in `seats`. Return the moment and the notes for what was played so far. `null` shows just the points so far.
+- **A game without points** says `"points": false` in `game.json`, for example because points would give away who voted for whom. Then `points` and a `place` are errors, every `score` in a view is `null`, and the results show each player's `note` in the order people sit. Give everyone one.
 - **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
 
 ## Panels
