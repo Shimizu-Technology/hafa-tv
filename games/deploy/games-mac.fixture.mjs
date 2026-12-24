@@ -1,7 +1,7 @@
 // The control installer's pretend Mac, with the control service already installed
 // and the game service's account, folders, launchd job and ports added.
 import { spawn } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FakeMac, guid, ids, sharedGid } from '../../control/deploy/fake-mac.fixture.mjs'
@@ -104,6 +104,7 @@ export class GamesMac extends FakeMac {
     for (const name of readdirSync(repo)) {
       if (/^[a-z-]+\.mjs$/.test(name)) this.write(join(dir, name), readFileSync(join(repo, name)))
     }
+    rmSync(join(dir, 'games'), { recursive: true, force: true }) // What the control page's release has there.
     cpSync(join(repo, 'games'), join(dir, 'games'), {
       recursive: true,
       filter: path => !/\.test\.mjs$/.test(path) && (whole || !onlyForGames(path))

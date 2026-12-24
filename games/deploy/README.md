@@ -80,7 +80,7 @@ The server reads all its files when it starts: pages, pictures, words, and what 
 
 Looking at a release runs its code, in a dry run too. So it runs as `_www`, which owns nothing here and is in none of the groups, and Node's `--permission` lets it read that one folder and nothing else, write nothing and start nothing. That needs Node 22.13 or later; with an older one `code` and `start` stop before they change anything. Checking the certificate is the one thing that still runs as `_hafagames`, because only that account can read the key. It has the same limits, plus reading `games-tls`.
 
-`games/look/` is on the list because no game server reads it yet. Any file in it that the server does read is installed.
+Of `games/look/`, the shared drawings and styles, only `gallery/` and the notes and tests are on the list. If `code` names another file in it, no game server reads that file yet.
 
 Installed files belong to `root:wheel` with mode 0644, and folders 0755, whatever Git says. The list of them, with owner, mode and checksum, is `files.sha256` beside them. `verify`, `start` and `rollback` compare what's there with it, and `code` installs a damaged version again. A version from an installer that kept no list is used as it is, with a line that says so.
 
