@@ -12633,6 +12633,22 @@ test('tapping a person shows their switches, and one tap saves one switch and sa
   assert.match(f.p.main.textContent, /Test tabletSends photos, starts games/)
 })
 
+test('a list from before the tap never moves the switch back while it saves', async () => {
+  const answer = Promise.withResolvers()
+  const f = peoplePage({ people: [owner, { ...tablet, rights: [] }], onRequest: path => path === '/api/devices/right' ? answer.promise : undefined })
+  await answered()
+  f.p.buttonByKey('person:tablet').fire('click')
+  f.right('games').fire('click')
+  await f.p.pass(3000)
+  assert.equal(f.state('games'), 'true')
+  f.set('tablet', { role: 'owner', name: 'New name' }) // Somebody else, meanwhile. It waits for the answer too.
+  await f.p.pass(3000)
+  assert.equal(f.p.main.querySelectorAll('h1').at(-1).textContent, 'Test tablet')
+  answer.resolve({ status: 204 })
+  await answered()
+  assert.equal(f.p.main.querySelectorAll('h1').at(-1).textContent, 'New name')
+})
+
 test('making somebody an owner or a member asks first, and the only owner stays one', async () => {
   const f = peoplePage()
   await answered()
@@ -12909,6 +12925,9 @@ test('an invite carries the switches that were chosen, and the next one starts w
   inSheet(f.p, 'segment:owner').fire('click')
   assert.deepEqual([right('uploads').getAttribute('aria-checked'), right('uploads').getAttribute('aria-disabled')], ['true', 'true'])
   right('uploads').fire('click')
+  inSheet(f.p, 'segment:member').fire('click')
+  assert.equal(right('uploads').getAttribute('aria-checked'), 'true', 'an owner’s switches can’t be changed')
+  inSheet(f.p, 'segment:owner').fire('click')
   form.fire('submit')
   await answered()
   assert.deepEqual(invites, [{ role: 'member', rights: ['photos', 'games'] }, { role: 'owner' }])
