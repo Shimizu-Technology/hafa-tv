@@ -129,6 +129,7 @@
         home.seconds >= 5 && home.seconds <= 60 && home.seconds === Math.floor(home.seconds)) {
       if (backdrop && typeof backdrop.speed === 'function') backdrop.speed(home.seconds)
     }
+    if (backdrop && typeof backdrop.theme === 'function') backdrop.theme(home.theme)
     var msg = home.message
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
       clearMessage()
