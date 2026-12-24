@@ -7,12 +7,6 @@ import { MODULES_DIR } from '../../modules.mjs'
 import { openBrowser } from '../../test-browser.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 
-const PRESS = `const press = text => {
-  const found = [...document.querySelectorAll('button')].find(b => !b.disabled && b.offsetParent && (b.innerText.includes(text) || b.ariaLabel === text))
-  if (!found) return false
-  found.click()
-  return true
-}`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 
 async function readEvents(res, into, onEvent) {
@@ -161,26 +155,30 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   const phone = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
 
-  await phone.until(says('Pick your animal'))
-  await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(says('Play Picture Match-Up'))
+  const room = () => server.getRoom().getState()
+  const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })
 
-  // With only 2 players, Who's Most Likely To is disabled ("needs 3").
+  await phone.until(`document.querySelector('.avatar-tile') !== null`, 'avatar picker')
+  await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await until(() => room().players.length === 1, 'host joined')
+
+  // Choose and start through the server so this test does not depend on shared lobby wording.
+  assert.equal(server.hub.dispatch({ type: 'choose', game: 'likely' }).ok, true)
+
+  // With only 2 players, Who's Most Likely To is refused ("needs 3").
   const bots = [server.addBotPlayer({ name: 'GRANDMA MARY' })]
-  const press = async text => {
-    await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `button "${text}"`)
-  }
-  await press('More games')
-  await phone.until(says("Who's Most Likely To"))
-  const canStartWith2 = await phone.run(`(() => {
-    const btn = [...document.querySelectorAll('button')].find(b => b.innerText.includes("Who's Most Likely To"))
-    return btn ? !btn.disabled : null
-  })()`)
-  assert.equal(canStartWith2, false, 'should require at least 3 players')
+  assert.equal(
+    server.hub.dispatch({ type: 'operator-start', game: 'likely', stage: room().stageNumber }).ok,
+    false,
+    'should require at least 3 players',
+  )
 
   // Add 3rd player -> now starts!
   bots.push(server.addBotPlayer({ name: 'Mommy' }))
-  await press("Who's Most Likely To")
+  assert.equal(
+    server.hub.dispatch({ type: 'operator-start', game: 'likely', stage: room().stageNumber }).ok,
+    true,
+  )
   await tv.until(says('Tap who!'))
   assert.equal(await tv.run(`document.getElementById('round-pill').textContent`), 'Get Ready')
 
@@ -213,12 +211,9 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
 
   // Latecomer joins mid-Q1 -> sees "You're in next"!
   const late = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
-  await late.until(says('Pick your animal'))
+  await late.until(`document.querySelectorAll('.avatar-tile:not(:disabled)').length > 0`, 'latecomer avatar picker')
   await late.run(`document.querySelectorAll('.avatar-tile:not(:disabled)')[0].click()`)
   await late.until(says("You're in next"))
-
-  const room = () => server.getRoom().getState()
-  const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })
 
   // Finish Q1
   act(bots[0], 'vote', { pick: 1 })
@@ -278,7 +273,10 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   await tv.until(says('The family has spoken!'))
   await tv.until(says('Suspiciously Innocent'))
   await phone.until(says('The family has spoken!'))
-  // Play again works cleanly
-  await press('Play again')
+  // Starting a second game from results works cleanly
+  assert.equal(
+    server.hub.dispatch({ type: 'operator-start', game: 'likely', stage: room().stageNumber }).ok,
+    true,
+  )
   await tv.until(says('Tap who!'))
 })
