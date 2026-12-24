@@ -1,19 +1,15 @@
 // Coconut Catch in real pages: a thumb on the phone moves the basket on the TV, and the game gets to its end.
+// Choosing, starting and skipping go through the server: the pages around a game have tests of their own.
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { startFixtureServer } from '../../fixture-server.mjs'
 import { MODULES_DIR } from '../../modules.mjs'
 import { openBrowser } from '../../test-browser.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
-const tap = text => `(() => {
-  const found = [...document.querySelectorAll('button')].find(b => !b.disabled && b.offsetParent && b.innerText.includes(${JSON.stringify(text)}))
-  found?.click()
-  return Boolean(found)
-})()`
-
 // Where the first basket, the coral one, is in the TV's picture: 0 is the left end and 1 the right. Null: not to be seen.
 const CORAL = `(() => {
   const canvas = document.querySelector('.game-coconut .coconut-stage canvas')
@@ -29,20 +25,28 @@ const CORAL = `(() => {
   return count > 200 ? sum / count / width : null
 })()`
 
-test('the thumb on the phone page moves the basket on the TV page, and the end says so', async t => {
+test('the thumb on the phone page moves the basket on the TV page, and the end says so', { timeout: 120_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], random: mulberry32(5), restartDelayMs: null })
   t.after(() => server.close())
   const phone = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
   const tv = await browser.page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
-  await phone.until(says('Pick your animal'))
-  await phone.run(`document.querySelector('.avatar-tile').click()`)
-  await phone.until(says('Play Picture Match-Up'))
+  const room = () => server.getRoom().getState()
+  const tell = command => {
+    const { ok, code } = server.hub.dispatch(command)
+    assert.ok(ok, `${command.type}: ${code}`)
+  }
+  const until = async (is, what) => {
+    for (const end = Date.now() + 30_000; !is(); await delay(50)) assert.ok(Date.now() < end, `no ${what}`)
+  }
+  await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, 'an animal to pick')
+  await phone.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
+  await until(() => room().players.length === 1, 'player from the phone')
   server.addBotPlayer({ name: 'Two' })
-  server.hub.dispatch({ type: 'set-up', game: 'coconut', key: 'waves', value: 'one' })
-  await phone.until(tap('More games'), 'the list of games')
-  await phone.until(tap('Coconut Catch'), 'the game in the list')
+  tell({ type: 'choose', game: 'coconut' })
+  tell({ type: 'set-up', game: 'coconut', key: 'waves', value: 'one' })
+  tell({ type: 'operator-start', game: 'coconut', stage: room().stageNumber })
 
   await tv.until(says('Catch coconuts. Fill the canoe!'))
   await phone.until(says('This is your basket!'))
@@ -62,9 +66,8 @@ test('the thumb on the phone page moves the basket on the TV page, and the end s
   await touch('touchEnd', null)
   await tv.until(says('coconuts'), 'how full the canoe is')
 
-  await phone.until(tap('Skip'), 'Skip')
-  await phone.until(says('Skip this round?'))
-  await phone.run(`[...document.querySelectorAll('button')].filter(b => b.offsetParent && b.innerText.trim() === 'Skip').pop().click()`)
-  await phone.until(says('Play again'), 'the results')
-  await tv.until(says('Results'))
+  tell({ type: 'operator-skip', stage: room().stageNumber })
+  await until(() => room().status === 'results', 'results')
+  await phone.until(`!document.querySelector('.coconut-pad')`, 'the pad to go')
+  await tv.until(`!document.querySelector('.game-coconut')`, 'the beach to go')
 })
