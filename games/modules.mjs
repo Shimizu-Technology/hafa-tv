@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
 import { validateSvg } from './content.mjs'
-import { RULE_FUNCTIONS, validateActions } from './module-game.mjs'
+import { LIVE_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
 
 export const MODULES_DIR = join(dirname(fileURLToPath(import.meta.url)), 'modules')
 export const RESERVED_IDS = Object.freeze(['match', 'draw', 'lobby', 'results'])
@@ -135,7 +135,8 @@ async function loadModule(dir, folder) {
   try { rules = await import(pathToFileURL(join(dir, 'rules.mjs')).href) } catch (error) {
     throw new Refusal(error instanceof SyntaxError ? 'syntax-error' : 'bad-rules', `rules.mjs: ${error.message}`)
   }
-  for (const name of RULE_FUNCTIONS) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
+  const needed = manifest.kind === 'live' ? [...RULE_FUNCTIONS, ...LIVE_FUNCTIONS] : RULE_FUNCTIONS
+  for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
   try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
 
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>

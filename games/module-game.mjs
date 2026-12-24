@@ -35,6 +35,9 @@
 //   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
 //   standings = [{ id, place, note? }]  only when points don't decide. place: null ranks nobody
 //
+// A live game (kind "live") also exports world, step, frame, scene and over: games/modules/README.md. When a
+// round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
+//
 // `seats` is [{ id, connected, away, little, crown }], everyone in the room in the order they joined, and
 // `player` is one of them. An id never changes and is never given to anyone else.
 //
@@ -63,6 +66,8 @@ export const REFUSALS = Object.freeze(['not-now', 'not-you', 'already', 'bad-cho
 export const RULE_FUNCTIONS = Object.freeze([
   'start', 'deadline', 'advance', 'act', 'seat', 'skip', 'tv', 'phone', 'finished',
 ])
+
+export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over'])
 
 const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply'])
 const SHELL_KEYS = ['players', 'you', 'timeLeftMs']
@@ -264,6 +269,15 @@ export function moduleGame({ manifest, rules, data = {} }) {
     },
 
     seat,
+
+    // A live round runs outside the room (games/live/world.mjs) and comes back here once, with its outcome.
+    live: manifest.kind !== 'live' ? null : Object.freeze({
+      ...Object.fromEntries(LIVE_FUNCTIONS.map(name => [name, rules[name]])),
+      world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random }),
+    }),
+    worldOver: (state, outcome, now, random, events) => apply(state,
+      rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`) }),
+      now, events, { fresh: true }),
 
     act(state, player, { stage, action: name, fields: given = {} }, now, random, events) {
       const refuse = (status, code) => ({ ok: false, status, code })
