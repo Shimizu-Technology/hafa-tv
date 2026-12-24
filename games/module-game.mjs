@@ -22,7 +22,9 @@
 //   tv(state, { seats, now })                                 -> what the TV panel gets
 //   phone(state, { seats, player, now })                      -> what this phone's panel gets, or null:
 //                                                                "You're in next"
-//   finished(state)                                           -> null, or { moment, standings? }
+//   finished(state, { seats, early })                         -> null, or { moment, standings? }. `early` is
+//                                                                true when too few players are left: the
+//                                                                ending so far, or null for just the points
 //   actions = { vote: { from: 'any', fields: { entry: { min: 0, max: 7 } } } }
 //     from:   'any' or 'crown'
 //     fields: { min, max } a whole number · { words: [...] } one of them · { letters: 30 } typed text, tidied
@@ -36,6 +38,9 @@
 //   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
 //   moment = { text, ids? }           the one clear ending: why, and who (first place when left out)
 //   standings = [{ id, place, note? }]  only when points don't decide. place: null ranks nobody
+//
+// A game with `"points": false` in game.json has no points and no places: returning either is an error, every
+// `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
 //
 // `seats` is [{ id, connected, away, little, crown }], everyone in the room in the order they joined, and
 // `player` is one of them. An id never changes and is never given to anyone else.
@@ -131,6 +136,7 @@ function readFields(spec, given) {
 export function moduleGame({ manifest, rules, data = {} }) {
   const { id, title } = manifest
   const { min } = manifest.players
+  const hasPoints = manifest.points !== false
 
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
@@ -169,16 +175,19 @@ export function moduleGame({ manifest, rules, data = {} }) {
       throw new TypeError(`${id}: standings name a player twice`)
     }
     const byPoints = computeStandings(state.players, state.hostId)
+      .map(entry => (hasPoints ? entry : { ...entry, place: null, score: null }))
     let standings = byPoints
     if (given !== null) {
       const listed = given.flatMap(({ id: seat, place = null, note = null }) => {
         if (place !== null && !(Number.isInteger(place) && place >= 1)) throw new TypeError(`${id}: a place is 1 or more, or null`)
+        if (place !== null && !hasPoints) throw new TypeError(`${id}: a game without points has no places`)
         const entry = byPoints.find(other => other.id === seat)
         return entry ? [{ ...entry, place, ...(note === null ? {} : { note: shortText(note) }) }] : []
       })
       const rest = byPoints.filter(entry => !listed.some(other => other.id === entry.id))
       standings = [...listed, ...rest.map(entry => ({ ...entry, place: null }))]
     }
+    if (!hasPoints) standings = state.players.map(player => standings.find(entry => entry.id === player.id))
     return endGameToResults(state, reason, message, events, {
       title,
       standings,
@@ -196,8 +205,15 @@ export function moduleGame({ manifest, rules, data = {} }) {
     return text
   }
 
+  // How the game itself says it ended, or null.
+  function ending(state, early) {
+    const over = rules.finished(state.game.state, { seats: seatsOf(state), early })
+    if (over !== null && !isObject(over)) throw new TypeError(`${id}: finished must return null or { moment, standings }`)
+    return over
+  }
+
   const tooFew = (state, events) =>
-    end(state, 'too-few-players', `${title} needs ${min} player${min === 1 ? '' : 's'}.`, events)
+    end(state, 'too-few-players', `${title} needs ${min} player${min === 1 ? '' : 's'}.`, events, ending(state, true) ?? {})
 
   // state.used is { [game id]: { ids, at } }, and `at` is when the game last used something.
   function usedBefore(state, now) {
@@ -209,6 +225,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
     if (!Array.isArray(ids) || !ids.every(one => typeof one === 'string' && one !== '' && one.length <= MAX_USED_LETTERS)) {
       throw new TypeError(`${id}: used must list ids of 1 to ${MAX_USED_LETTERS} letters`)
     }
+    if (ids.length === 0) return state.used
     const all = [...new Set([...usedBefore(state, now).filter(one => !ids.includes(one)), ...ids])]
     return { ...state.used, [id]: Object.freeze({ ids: Object.freeze(all.slice(-MAX_USED)), at: now }) }
   }
@@ -220,6 +237,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
     }
     let { players } = state
     if (withPoints && result.points !== undefined) {
+      if (!hasPoints) throw new TypeError(`${id}: game.json says this game has no points`)
       for (const n of Object.values(result.points)) {
         if (!Number.isInteger(n) || n < 0) throw new TypeError(`${id}: points must be whole numbers from 0`)
       }
@@ -229,8 +247,7 @@ export function moduleGame({ manifest, rules, data = {} }) {
     }
     const game = { ...state.game, state: plain(result.state, `${id}: state`) }
     let next = { ...state, players, game, ...(result.used === undefined ? {} : { used: remember(state, result.used, now) }) }
-    const over = rules.finished(game.state)
-    if (over !== null && !isObject(over)) throw new TypeError(`${id}: finished must return null or { moment, standings }`)
+    const over = ending(next, false)
     if (over !== null) return end(next, 'completed', null, events, over)
     if (fresh || result.window) next = newStage(next, 'playing', events)
     // The clock and every screen must work with the new state before it counts.
