@@ -191,9 +191,10 @@ export function initial(name) {
 // --- One place for messages ---
 
 // The toast above the tabs. Whatever is said last is what shows. `host` is a live region, so it's read out too.
-// show({ text, tone, action, stays, onClose }) gives { close }, which only closes that one.
+// show({ text, tone, picture, action, stays, onClose }) gives { close, element }. close() only closes that one.
 //   text    words, or a list of words and { name }, for a name somebody else wrote (its direction stays its own)
 //   tone    'info', 'good' or 'bad'
+//   picture the address of a small picture instead of the sign, when it's about one photo
 //   action  { label, onClick }, one button such as Undo
 //   stays   until close() or a tap. Otherwise it goes by itself, later when there's more to read.
 //   quiet   only read out, not shown
@@ -230,7 +231,7 @@ export function toaster({ host, dialog }) {
     shadeTimer = setTimeout(() => { shade.hidden = true }, TOAST_SHADE_MS)
   }
 
-  function show({ text, tone = 'info', action, stays = false, quiet = false, onClose }) {
+  function show({ text, tone = 'info', picture: src, action, stays = false, quiet = false, onClose }) {
     clear()
     const parts = [text].flat()
     const length = parts.map(part => part.name ?? part).join('').length
@@ -244,7 +245,14 @@ export function toaster({ host, dialog }) {
       if (parts.length === 1 && !parts[0].name) words.textContent = parts[0]
       else words.append(...parts.map(part => part.name === undefined ? node('span', part) : node('bdi', part.name)))
       const picture = node('span', '', 'toast-picture')
-      picture.append(icon(TOAST_ICONS[tone]))
+      const sign = icon(TOAST_ICONS[tone])
+      if (src) { // Which photo it's about.
+        const photo = node('img')
+        photo.alt = ''
+        photo.addEventListener('error', () => picture.replaceChildren(sign))
+        photo.src = src
+        picture.append(photo)
+      } else picture.append(sign)
       host.replaceChildren(picture, words)
       if (action) {
         host.append(button(action.label, event => {
@@ -254,7 +262,7 @@ export function toaster({ host, dialog }) {
       }
     }
     if (!stays) timer = setTimeout(() => { if (current === message) clear() }, Math.max(action ? 10_000 : 4000, length * 90))
-    return { close: () => { if (current === message) clear() } }
+    return { element: host, close: () => { if (current === message) clear() } }
   }
 
   // Behind an open dialog nobody could hear it or tap it, so there it goes into the dialog.
