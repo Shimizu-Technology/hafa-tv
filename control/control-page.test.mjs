@@ -9492,6 +9492,20 @@ test('an answer that began before a tap never undoes it', async () => {
   assert.deepEqual(chosenCard(f), ['draw'])
 })
 
+test('when two writes overlap, the answer to the older one never replaces the newer one', async () => {
+  const slow = Promise.withResolvers()
+  const f = await openGames({ on: path => path === '/api/games/choose' ? slow.promise : undefined })
+  await inRoom(f, 2, 'match')
+  const old = f.games.state()
+  await f.tap(f.get('games-choose:draw'))
+  await f.tap(f.get('games-end'))
+  await f.tap(f.inDialog('games-end-game-confirm'))
+  assert.match(f.text(), /Ready to play/)
+  slow.resolve({ ...old, chosen: 'draw' })
+  await settle()
+  assert.match(f.text(), /Ready to play/)
+})
+
 test('focus on a setting stays on that setting when the TV changes the game, or goes to the chosen card', async () => {
   const f = await openGames()
   f.get('games-set:length:short').focus()

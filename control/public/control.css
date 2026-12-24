@@ -733,7 +733,7 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
   .games-setup-note { grid-column: 1 / -1; }
   .games-side { display: grid; gap: 14px; position: sticky; top: 56px; }
   .games-settings-button, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }
-  .games-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .games-cards { grid-template-columns: repeat(auto-fill, minmax(max(5.4rem, (100% - 33px) / 5), 1fr)); }
   .games-guest-wrap, .games-turn, .games-players-panel { width: 100%; max-width: 680px; }
 }
 /* A short screen, or one with very large letters, needs the room more than the bar. */
