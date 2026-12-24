@@ -147,6 +147,12 @@ export function albumStore(db, now, photos) {
     }
   }
 
+  // Just what plays: every photo, or the albums with these names.
+  function playing() {
+    const { mode } = selectChoice.get()
+    return { mode, albums: mode === 'albums' ? listRows.all().filter(row => row.on_tv).map(row => row.name) : [] }
+  }
+
   function guardEmpty(allowEmpty, mutate) {
     const before = playableSet()
     let empty = false
@@ -323,6 +329,7 @@ export function albumStore(db, now, photos) {
 
   return {
     list,
+    playing,
     create,
     rename,
     remove,

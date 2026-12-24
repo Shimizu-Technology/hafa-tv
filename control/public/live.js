@@ -1,56 +1,145 @@
+import { icon } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
-import { showingAlbumsText } from './photos-page.js'
 
 // Where the live picture gets its news. The frame asks this address again and again while the picture shows (`pulse`
-// in control.js), and keeps what `hear` makes of the answer for all screens. `playing` reads it back.
+// in control.js), and keeps what `hear` makes of the answer for all screens.
 export const liveNews = {
-  path: '/api/photos',
-  hear: list => ({ list }),
-  playing: ({ list }) => list && { photos: list.shown.filter(photo => photo.onTV), words: whatPlays(list) }
+  path: '/api/now',
+  hear: answer => ({ now: { ...answer, heard: performance.now() } })
 }
 
-// What's on the TV now, as a picture with a line of words: big on Home, small at the foot of the side column.
-// update(news) takes what the frame knows (control.js, `news`). `failed` is why there's nothing newer.
-// `thumb()` says whether the small file is enough, such as over mobile data.
-export function liveCard({ node, small = false, thumb = () => small }) {
+const REPORT_IS_NEW_MS = 15_000 // The TV tells which photo it shows with every photo, or every few seconds.
+const TOLD_IS_NEW_MS = 6_000
+const LIVE_FADE_MS = 240
+
+export function whatPlays(plays) {
+  if (!plays) return ''
+  if (plays.mode !== 'albums') return 'All photos'
+  const names = plays.albums ?? []
+  return names.length > 2 ? names.length + ' albums' : names.join(' and ') || 'Chosen albums'
+}
+
+export const howFast = seconds => seconds === 60 ? 'every minute' : 'every ' + seconds + ' seconds'
+
+function agoText(ms) {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return 'a moment ago'
+  if (minutes < 60) return minutes === 1 ? 'a minute ago' : minutes + ' minutes ago'
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return hours === 1 ? 'an hour ago' : hours + ' hours ago'
+  const days = Math.floor(hours / 24)
+  return days === 1 ? 'yesterday' : days + ' days ago'
+}
+
+// What the page may say about the TV. The TV's own report (`now`) names photos and gets old. What Home and Remote hear
+// about the TV itself (`tv`) goes before it when it's sure that something else is on, and otherwise only fills in.
+// `expectsTv` waits until that has come once.
+//   kind   'waiting' nothing is known yet · 'photo' on the TV now · 'seen' the last one it told us · 'other' an app, a
+//          game or a TV that's off · 'none' nothing plays · 'gone' nobody answers
+export function liveState({ now, failed, tv }, { expectsTv = false } = {}) {
+  const time = performance.now()
+  const told = tv?.title && time - tv.at < TOLD_IS_NEW_MS ? { kind: 'other', title: tv.title, line: tv.line } : null
+  const photos = now?.photos ?? []
+  const age = now && now.age !== null ? now.age + (time - now.heard) : Infinity
+  if (told && tv.sure) return { ...told, photos }
+  if (expectsTv && !tv && !failed) return { kind: 'waiting', photos: [] }
+  if (photos.length && age < REPORT_IS_NEW_MS) {
+    return { kind: 'photo', title: 'Family photos', line: whatPlays(now.plays) + ', ' + howFast(now.seconds), photos }
+  }
+  if (failed) return { kind: 'gone', title: 'Can’t see the TV right now', line: failed.reason ?? 'It shows here again by itself.', photos }
+  if (told) return { ...told, photos }
+  if (!now) return { kind: 'waiting', photos: [] }
+  if (!now.plays.count) return { kind: 'none', title: 'No photos are playing', line: 'The TV shows a plain background.', photos: [] }
+  if (photos.length) return { kind: 'seen', title: 'Family photos', line: 'This was on last. Something else may be on now.', badge: 'Seen ' + agoText(age), photos }
+  if (tv?.on === 'hafaTV') return { kind: 'waiting', title: 'Family photos', line: 'The photo shows here in a moment.', photos: [] }
+  return { kind: 'gone', title: 'No photo from the TV yet', line: 'It shows here when Hafa TV is on.', photos: [] }
+}
+
+// The picture of the TV with two lines under it: big on Home, small at the foot of the side column. The room for all
+// of it is there from the start, so nothing moves when the answer comes.
+// `thumb()` says whether the small file is enough, such as over mobile data. `over` lies on the picture, `beside` next
+// to the words. `shown()` is what the picture really shows: a new photo counts once it has come.
+export function liveCard({ node, small = false, thumb = () => small, over = [], beside = [], onShown }) {
   const element = node('figure', '', 'live' + (small ? ' live-small' : ''))
   const picture = node('div', '', 'live-picture')
+  const badge = node('span', '', 'live-badge')
   const caption = node('figcaption', '', 'live-words')
-  const title = node('strong')
-  const line = node('span', '', 'details')
-  caption.append(title, line)
+  const words = node('div', '', 'live-lines')
+  const title = node('strong', '', 'live-title')
+  const line = node('span', '', 'details live-line')
+  if (!small) line.role = 'status' // It also says how a tap went.
+  words.append(title, line)
+  caption.append(words, ...beside)
+  const empty = node('span', '', 'live-empty')
+  empty.append(icon('tv'))
+  picture.append(empty, badge, ...over)
   element.append(picture, caption)
-  let drawn = ''
+  let wanted = ''
+  let layer = null // The photos that are there to see.
+  let coming = null
+  let shown = []
 
-  function say(words, more) {
-    if (title.textContent !== words) title.textContent = words
-    if (line.textContent !== more) line.textContent = more
-    line.hidden = !more
-  }
+  const write = (item, text) => { if (item.textContent !== text) item.textContent = text }
 
-  function update(news) {
-    const { failed } = news
-    const now = failed ? null : liveNews.playing(news)
-    const photos = now?.photos ?? []
-    if (!now && !failed) say('Looking at the TV…', '')
-    else if (failed) say('Can’t see the TV right now', small ? '' : failed.reason ?? 'It shows here again by itself.')
-    else if (!photos.length) say('No photo on the TV right now', '')
-    else say('On the TV now', now.words)
+  // Two upright photos share the TV. The old picture stays until the whole new one is here, so it never flashes.
+  function draw(photos) {
     const paths = photos.map(photo => photoImagePath(photo, thumb() ? 'thumb' : 'full'))
-    if (paths.join() === drawn) return
-    drawn = paths.join()
-    // Two upright photos share the TV.
-    picture.replaceChildren(...paths.map((path, index) => {
+    if (paths.join() === wanted) {
+      if (!coming) shown = photos // The same photos, perhaps hidden meanwhile.
+      return
+    }
+    wanted = paths.join()
+    coming?.remove()
+    coming = null
+    if (!photos.length) {
+      layer?.remove()
+      layer = null
+      shown = []
+      return
+    }
+    const next = coming = node('div', '', 'live-layer')
+    let left = paths.length
+    function settle(failed) {
+      if (coming !== next || (--left && !failed)) return
+      coming = null
+      const before = layer
+      shown = failed ? [] : photos
+      layer = failed ? null : next
+      if (failed) {
+        next.remove()
+        before?.remove()
+      } else {
+        next.classList.add('is-here')
+        if (before) setTimeout(() => before.remove(), LIVE_FADE_MS)
+      }
+      onShown?.()
+    }
+    next.append(...paths.map((path, index) => {
       const image = node('img')
-      image.alt = index ? '' : 'The photo on the TV now'
+      image.alt = index ? '' : 'The photo from the TV'
+      image.addEventListener('load', () => settle(false))
+      image.addEventListener('error', () => settle(true))
       image.src = path
       return image
     }))
+    empty.after(next)
   }
 
-  return { element, update }
-}
-
-export function whatPlays(list) {
-  return list?.choice?.mode === 'albums' ? showingAlbumsText(list) ?? 'Chosen albums' : 'All photos'
+  return {
+    element,
+    shown: () => shown,
+    // What the frame knows, or what a screen made of that with liveState().
+    update(known) {
+      const state = known.kind ? known : liveState(known)
+      element.dataset.state = state.kind
+      element.classList.toggle('live-quiet', !state.title)
+      element.setAttribute('aria-busy', String(state.kind === 'waiting'))
+      draw(state.photos)
+      write(title, state.title ?? '')
+      write(line, state.line ?? '')
+      line.classList.toggle('inline-error', Boolean(state.bad))
+      element.classList.toggle('live-told', Boolean(state.told))
+      write(badge, state.kind === 'photo' ? 'On the TV now' : state.badge ?? '')
+    }
+  }
 }

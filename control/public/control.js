@@ -561,8 +561,8 @@ function photosToCheck() {
   if (!can(viewer, 'photos')) return 0
   return news.list && news.review !== undefined ? (news.list.waiting?.length ?? 0) + news.review : undefined
 }
-const PULSE_MS = 5000
-const SLOW_BEATS = 6 // Numbers matter less than the picture.
+const PULSE_MS = 2500 // The answer is small, and a photo may stay for only 5 seconds.
+const SLOW_BEATS = 12 // Numbers matter less than the picture.
 let pulseTimer
 let beats = 0
 let pulsing = false
@@ -579,7 +579,7 @@ async function pulse(now = false) {
   const generation = screenGeneration
   const slow = now || beats % SLOW_BEATS === 0
   // Away from home it may go over mobile data.
-  const picture = (location.pathname === '/' || wide?.matches) && (viewer.place !== 'away' || beats % 4 === 0)
+  const picture = (location.pathname === '/' || wide?.matches) && (viewer.place !== 'away' || beats % 8 === 0)
   beats++
   const showing = path => current && opened.get(path) === current
   async function hear(path, wanted, learn) {
