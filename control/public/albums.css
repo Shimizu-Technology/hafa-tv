@@ -1,70 +1,74 @@
-/* Albums, the album picker, and what the TV plays (albums.js). */
+/* Albums, what the TV plays, and choosing photos for an album (albums.js). */
 
-.album-overview { max-width: 780px; gap: var(--s4); }
-.album-recovery { justify-items: start; }
-.album-offline { margin-bottom: var(--s3); }
-.album-mode-switch button { flex: 1 1 130px; }
-.album-choice-actions { min-height: var(--action); }
-.album-choice-feedback { min-height: 1.5em; }
-.album-draft-note { color: var(--ink); font-weight: 600; }
+/* --- The title. An open album has the way back and its buttons above its name, so a long name has the whole width --- */
 
-/* A list of albums to tick, here and when photos go into albums. */
+.album-pill { min-height: var(--touch); padding-inline: var(--s3) var(--s4); border-radius: var(--r-pill); font-size: var(--body); }
+button.primary.album-pill { min-height: var(--touch); font-size: var(--body); }
+.album-pill .icon { width: 20px; height: 20px; }
+.album-back { flex: none; width: var(--touch); padding: 0; border-radius: 50%; }
+.album-open { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s2) var(--s3); }
+.album-open .actions { grid-area: 1 / 2; justify-content: flex-end; }
+.album-open h1 { grid-area: 2 / 1 / 3 / 3; }
+.screen > .album-open { margin-bottom: var(--s1); }
+.screen:has(> .album-open) > .segments { display: none; }
+@media (min-width: 40em) {
+  .album-open { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .album-open h1 { grid-area: 1 / 2; }
+  .album-open .actions { grid-area: 1 / 3; }
+}
+
+/* --- What the TV plays, and every album --- */
+
+.album-overview { display: grid; gap: var(--s4); }
+.album-overview > .list-card { max-width: 480px; }
+.album-nothing { color: var(--warn); font-weight: 600; }
+
+.album-covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(136px, 8.5rem)), 1fr)); gap: var(--s5) var(--s3); margin: 0; padding: 0; list-style: none; }
+@media (min-width: 40em) { .album-covers { grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: var(--s6) var(--s4); } }
+.album-cover { position: relative; min-width: 0; }
+.album-open-cover {
+  display: grid; align-content: start; justify-content: stretch; gap: 1px; width: 100%; padding: 0; border-radius: var(--r-card) var(--r-card) var(--r-small) var(--r-small);
+  background: none; font-size: var(--body); text-align: left;
+}
+@media (hover: hover) { button.album-open-cover:hover:not(:disabled) { background: none; } }
+.album-open-cover strong { margin-top: var(--s2); padding-inline: 2px; overflow-wrap: anywhere; line-height: 1.3; }
+.album-open-cover .details { padding-inline: 2px; font-variant-numeric: tabular-nums; }
+.album-picture {
+  display: grid; grid-template: 1fr 1fr / 2fr 1fr; gap: 2px; aspect-ratio: 5 / 4; overflow: hidden; border-radius: var(--r-card);
+  background: var(--sunken); color: var(--dim);
+}
+.album-picture img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.album-picture > :first-child { grid-row: span 2; }
+.album-picture[data-count="2"] { grid-template-columns: 1fr 1fr; }
+.album-picture[data-count="2"] > * { grid-row: span 2; }
+.album-picture:is([data-count="1"], [data-count="0"]) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.album-picture:is([data-count="1"], [data-count="0"]) > * { grid-row: auto; }
+.album-picture > .icon { place-self: center; width: 34px; height: 34px; }
+
+/* The tick: this one plays. It lies over the picture, beside the button that opens the album, and is as big as a finger. */
+.album-mark, .album-mark[aria-pressed="true"] { position: absolute; top: 0; right: 0; width: 52px; height: 52px; padding: 0; border-radius: 50%; background: none; box-shadow: none; }
+@media (hover: hover) { button.album-mark:hover:not(:disabled) { background: none; } }
+.album-ring { display: grid; place-items: center; width: 30px; height: 30px; border: 2px solid var(--on-photo); border-radius: 50%; background: var(--photo-shade); color: transparent; transition: background-color var(--quick) var(--ease); }
+.album-mark[aria-pressed="true"] .album-ring { background: var(--accent); border-color: var(--on-accent); color: var(--on-accent); }
+.album-ring .icon { width: 18px; height: 18px; stroke-width: 2.8; }
+.album-mark[aria-busy="true"] .album-ring { opacity: .75; }
+
+/* --- One album, and choosing photos for it --- */
+
+.album-about { margin-bottom: var(--s3); font-size: var(--small); font-variant-numeric: tabular-nums; }
+.album-about:empty { display: none; }
+.album-picker > .segments { max-width: 480px; margin-bottom: var(--s3); }
+.album-picker .count { background: none; color: inherit; min-width: 0; padding: 0; }
+[data-control="album-more"] .icon { stroke-width: 3.2; }
+/* Adding is all this bar is for, so it looks like the main button it is. */
+.photo-select-actions [data-control="selected:add"] { flex-direction: row; align-items: center; gap: var(--s2); min-height: var(--action); padding-inline: var(--s4); background: var(--accent); color: var(--on-accent); font-size: var(--large); overflow-wrap: anywhere; }
+@media (min-width: 52.5em) {
+  .photo-select-actions [data-control="selected:add"] { min-height: var(--touch); color: var(--inverse); font-size: var(--body); }
+}
+
+/* --- A list of albums to tap, here and when photos go into albums (photo-changes.js) --- */
+
 .album-tick-list { display: grid; grid-auto-rows: max-content; gap: var(--s2); max-height: min(60vh, 420px); overflow-y: auto; padding: 2px 2px 6px; }
 .album-tick { justify-content: flex-start; gap: var(--s3); width: 100%; padding: var(--s2) var(--s3); text-align: left; }
 .album-tick-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .album-tick-meta { flex: none; color: var(--dim); font-weight: 400; white-space: nowrap; }
-.album-check { position: relative; flex: none; width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--edge); background: var(--surface); }
-.album-tick[aria-pressed="true"] .album-check { background: var(--accent); border-color: var(--accent); }
-.album-tick[aria-pressed="true"] .album-check::after {
-  content: ''; position: absolute; left: 6px; top: 2px; width: 6px; height: 11px;
-  border: solid var(--on-accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
-}
-
-.album-list-heading { align-items: center; }
-.album-list { display: grid; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
-.album-card { display: grid; gap: var(--s3); min-width: 0; padding: var(--s3); border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
-.panel .album-card { padding: var(--s3) 0; border-radius: 0; box-shadow: 0 -1px 0 var(--hairline); }
-@media (min-width: 40em) {
-  .album-card { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-}
-.album-card-main { display: flex; align-items: center; gap: var(--s3); min-width: 0; }
-.album-card-info { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
-.album-card-name { font-size: var(--large); line-height: 1.3; overflow-wrap: anywhere; }
-@media (max-width: 24em) {
-  .album-card-actions button { flex: 1 1 auto; padding-inline: var(--s2); }
-}
-.album-preview { flex: none; display: grid; gap: 2px; width: 72px; height: 72px; overflow: hidden; border-radius: var(--r-control); background: var(--sunken); }
-.album-preview-1 { grid-template-columns: 1fr; grid-template-rows: 1fr; }
-.album-preview-2 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr; }
-.album-preview-3, .album-preview-4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
-.album-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.album-preview-empty { place-items: center; }
-.album-empty-mark { position: relative; width: 28px; height: 22px; border: 2px solid var(--edge); border-radius: 5px; }
-.album-empty-mark::after { content: ''; position: absolute; left: 4px; right: 4px; bottom: 4px; height: 5px; border-radius: 2px; background: var(--edge); }
-
-/* --- One album, and choosing photos for it --- */
-
-.album-detail, .album-picker { gap: var(--s3); }
-.album-detail-bar, .album-picker-bar { align-items: center; }
-.album-detail-title { overflow-wrap: anywhere; }
-.album-thumb-frame { position: relative; overflow: hidden; border-radius: var(--r-control); background: var(--sunken); }
-.album-thumb-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.album-thumb-missing { display: grid; place-items: center; width: 100%; height: 100%; padding: var(--s2); color: var(--dim); font-size: var(--small); text-align: center; }
-.album-pick-summary { min-height: 1.5em; }
-.album-pick-tile { overflow: hidden; scroll-margin-bottom: 120px; }
-.album-pick-tile[aria-pressed="true"]::before { content: ''; position: absolute; z-index: 1; inset: 0; border: 4px solid var(--accent); border-radius: inherit; }
-.album-pick-check { position: absolute; z-index: 1; top: var(--s2); right: var(--s2); width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--on-photo); background: var(--photo-shade); }
-.album-pick-tile[aria-pressed="true"] .album-pick-check { background: var(--accent); border-color: var(--on-accent); }
-.album-pick-tile[aria-pressed="true"] .album-pick-check::after {
-  content: ''; position: absolute; left: 8px; top: 3px; width: 7px; height: 13px;
-  border: solid var(--on-accent); border-width: 0 2.5px 2.5px 0; transform: rotate(45deg);
-}
-.album-picker-footer {
-  position: sticky; bottom: var(--dock); z-index: 2;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3);
-  margin-inline: calc(-1 * var(--gutter)); padding: var(--s3) var(--gutter); background: var(--surface); box-shadow: 0 -1px 0 var(--hairline);
-}
-.album-picker-footer .album-pick-summary { min-height: 0; color: var(--ink); font-weight: 600; }
-.album-picker-footer .actions { margin-left: auto; }
-main:has(> .screen:not([hidden]) > .album-picker:not([hidden])) { padding-bottom: var(--dock); }
-body:has(.screen:not([hidden]) > .album-picker:not([hidden])) { --raise: 5rem; }

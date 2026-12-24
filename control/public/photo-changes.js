@@ -95,9 +95,9 @@ export function photoChanges({
   }
 
   // Without a question on the screen the problem is said at the bottom, also when the page has changed meanwhile.
-  function tellProblem(error) {
-    if (isCurrent()) say(problemText(error))
-    else if (error.reason) notify(problemText(error))
+  function tellProblem(error, about = '') {
+    if (isCurrent()) say(about + problemText(error))
+    else if (error.reason) notify(about + problemText(error))
   }
 
   function setBusy(text, photos = [], action) {
@@ -168,8 +168,9 @@ export function photoChanges({
     setTimeout(() => { confirm.disabled = false }, SECOND_TAP)
   }
 
-  function askEmptyTv(opener, act) {
+  function askEmptyTv(opener, act, stale = false) {
     confirmEmptyTv(opener, {
+      stale,
       formatError: problemText,
       onAccessLost,
       onConfirm: content => act(() => closeModal(content))
@@ -346,18 +347,25 @@ export function photoChanges({
   async function tryAlbum(album, photos, removing, opener, options) {
     if (busy) return
     try { await albumStep(album, photos, removing, opener, options) } catch (error) {
-      if (!isCurrent()) return tellProblem(error)
+      if (!isCurrent()) return tellProblem(error, album.name + ': ')
       if (error.message === 'access-denied') return onAccessLost()
-      tellProblem(error)
+      tellProblem(error, album.name + ': ') // Somebody may be looking at another album by now.
     }
   }
 
   // Taking the last playing photo out of an album asks first, like everywhere else.
-  async function albumStep(album, photos, removing, opener, options) {
+  async function albumStep(album, photos, removing, opener, options = {}) {
     try { await changeAlbum(album, photos, removing, opener, options) } catch (error) {
       if (error.message !== 'nothing-to-show' || !error.current || !isCurrent()) throw error
-      askEmptyTv(opener, close => changeAlbum(album, photos, removing, opener,
-        { ...options, allowEmpty: true, choiceVersion: error.current.choice.version, close }))
+      askEmptyTv(opener, async close => {
+        try {
+          await changeAlbum(album, photos, removing, opener, { ...options, allowEmpty: true, choiceVersion: error.current.choice.version, close })
+        } catch (again) {
+          if (again.message !== 'choice-changed') throw again
+          // Somebody else changed what plays meanwhile. If it's still the last one, it's asked again.
+          await albumStep(album, photos, removing, opener, { ...options, close, stale: true })
+        }
+      }, options.stale)
     }
   }
 
@@ -505,5 +513,5 @@ export function photoChanges({
     openModal(opener, content, { focus: () => list.firstChild?.focus({ preventScroll: true }) })
   }
 
-  return { start, pickAlbum, menu, turn: (photo, to) => void turn(photo, to), leavesNothingPlaying, isBusy: () => busy }
+  return { start, pickAlbum, file: (album, photos, removing, opener) => void tryAlbum(album, photos, removing, opener), menu, turn: (photo, to) => void turn(photo, to), leavesNothingPlaying, isBusy: () => busy }
 }
