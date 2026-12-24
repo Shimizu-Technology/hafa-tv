@@ -803,8 +803,9 @@
     var lines = []
     for (var n = 0; n < view.crabs.length; n++) {
       var who = view.crabs[n].id
-      if (crabs[n * FIELDS + 3] & LOOSE && clock[0] === 1 && !moved[who]) moved[who] = now
-      if (now - moved[who] < MOVE_MS && !offNow[n]) g.drawImage(move, crabs[n * FIELDS] - 55, crabs[n * FIELDS + 1] - 104)
+      if (!(crabs[n * FIELDS + 3] & LOOSE) || clock[0] !== 1) continue
+      if (!moved[who]) moved[who] = now
+      if (now - moved[who] < MOVE_MS) g.drawImage(move, crabs[n * FIELDS] - 55, crabs[n * FIELDS + 1] - 104)
     }
     for (var i = 0; i < view.crabs.length; i++) {
       if (!offNow[i] || clock[0] !== 1 || !falls[i] || now - falls[i] < FALL_MS) continue
