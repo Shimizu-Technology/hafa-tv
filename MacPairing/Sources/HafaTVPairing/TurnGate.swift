@@ -151,10 +151,12 @@ package struct TurnFile: Codable, Equatable, Sendable {
         return false
     }
 
-    /// Whose Vizio Home is on the TV after a restart. An open recovery, or the end of a game, may have opened it.
+    /// Whose Vizio Home is on the TV after a restart. An open recovery, or the end of a game, was saved as
+    /// ours before it could open one. If it now says otherwise, somebody has used the TV since.
     package var recoveredLeftOnHome: Bool {
-        if let turn, turn.step == .sending, TurnGate.opensOurHome(turn.kind) { return true }
-        return leftOnHome ?? false
+        if let leftOnHome { return leftOnHome }
+        if let turn, turn.step == .sending { return TurnGate.opensOurHome(turn.kind) }
+        return false
     }
 
     package func encoded() throws -> Data {
@@ -756,9 +758,17 @@ package actor TurnGate {
     /// Keeps for the next start whose Vizio Home is on the TV. An open turn takes it along when it closes,
     /// because a save of its own could replace the one that turn waits for.
     package func noteLeftOnHome(_ value: Bool) {
+        reconcileClaimIfNeeded()
         guard value != leftOnHome, !shutDown else { return }
-        // A turn that is opening our own Vizio Home has the last word until it closes.
-        if let active, active.step != .taken, Self.opensOurHome(active.handle.kind) { return }
+        // A turn that is opening our own Vizio Home has the last word until it closes. Only once a recovery
+        // has sent it does the daemon know better: then somebody used the TV, and that is saved at once.
+        // While a game ends the daemon can't tell yet, since it still counts the game as on.
+        if let active, active.step != .taken, Self.opensOurHome(active.handle.kind) {
+            guard active.handle.kind == .pageRecovery, case .sent = active.step else { return }
+            leftOnHome = value
+            if !storageBlocked { _ = enqueueCurrentFile(turnNumber: active.handle.turnNumber, turnID: active.handle.id) }
+            return
+        }
         leftOnHome = value
         guard active == nil, !storageBlocked else { return }
         _ = enqueueCurrentFile(turnNumber: lastTurn?.turnNumber ?? 0, turnID: lastTurn?.id)
@@ -1059,7 +1069,8 @@ package actor TurnGate {
 
     private func currentTurnFile() -> TurnFile {
         let persistedTurn: TurnRecord?
-        if let current = active, case .sending = current.step {
+        // On disk a sent turn stays `sending`: until it closes, the next service has to hold back for it.
+        if let current = active, current.step != .taken {
             persistedTurn = TurnRecord(
                 id: current.handle.id,
                 turnNumber: current.handle.turnNumber,
