@@ -22,6 +22,15 @@ export const MAX_MESSAGE_AHEAD_MS = 8 * 24 * 60 * 60 * 1000
 export const SHARED_DIR_MODE = 0o750
 export const SHARED_FILE_MODE = 0o640
 
+// "Show on the TV now". The manifest may name one photo to show at once, with a request ID and the
+// time it was asked for. The TV takes it only while it is fresh, shows it for SHOW_MS, or as long as
+// the other photos when they stay longer, and then goes on. The control server takes it out of the manifest again after SHOW_LIFE_MS, and reports it as
+// missed when the TV hasn't listed it in now.json after SHOW_MISSED_MS.
+export const SHOW_MS = 30_000
+export const SHOW_FRESH_MS = 5_000
+export const SHOW_MISSED_MS = 15_000
+export const SHOW_LIFE_MS = 80_000 // Longer than the slowest speed and SHOW_MISSED_MS together.
+
 export const PHOTO_ID = /^[0-9a-f]{32}$/
 export const SET_ID = /^[0-9a-f]{64}$/
 
@@ -69,6 +78,19 @@ function parseManifestMessage(raw) {
   if (text === null) return null
   if (typeof raw.until !== 'number' || !Number.isSafeInteger(raw.until) || raw.until < 0) return null
   return Object.freeze({ text, until: raw.until })
+}
+
+// An older TV ignores the field, and a bad one only costs the request, never the photos.
+function parseManifestShow(raw) {
+  if (!hasExactShape(raw)) return null
+  if (!isPhotoId(raw.photo) || !isPhotoId(raw.request)) return null
+  if (typeof raw.at !== 'number' || !Number.isSafeInteger(raw.at) || raw.at < 0) return null
+  return Object.freeze({ photo: raw.photo, request: raw.request, at: raw.at })
+}
+
+function hasExactShape(raw) {
+  return !!raw && typeof raw === 'object' && !Array.isArray(raw) &&
+    Object.keys(raw).sort().join(',') === 'at,photo,request'
 }
 
 // Everyone identifies a published set by the SHA-256 of its manifest bytes, not by revision.
@@ -123,13 +145,14 @@ export function parseManifest(bytes) {
     seconds,
     message,
     theme: isTheme(parsed.theme) ? parsed.theme : DEFAULT_THEME,
+    show: parseManifestShow(parsed.show),
     setId: manifestSetId(bytes),
     photosId: manifestPhotosId(photos)
   })
 }
 
 // Serialize a valid manifest to UTF-8 JSON bytes.
-export function serializeManifest({ revision, photos, seconds, message, theme = DEFAULT_THEME }) {
+export function serializeManifest({ revision, photos, seconds, message, theme = DEFAULT_THEME, show = null }) {
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
     throw new TypeError('Manifest revision must be a non-negative safe integer')
   }
@@ -159,6 +182,11 @@ export function serializeManifest({ revision, photos, seconds, message, theme = 
   }
   if (!isTheme(theme)) throw new TypeError('Manifest theme must be one of ' + THEMES.join(', '))
   if (theme !== DEFAULT_THEME) payload.theme = theme
+  if (show !== null) {
+    const parsedShow = parseManifestShow(show)
+    if (!parsedShow) throw new TypeError('Manifest show must have a photo ID, a request ID and epoch ms at')
+    payload.show = { photo: parsedShow.photo, request: parsedShow.request, at: parsedShow.at }
+  }
   const bytes = Buffer.from(JSON.stringify(payload), 'utf8')
   if (bytes.byteLength > MAX_MANIFEST_BYTES) throw new RangeError('Manifest exceeds size limit')
   return bytes

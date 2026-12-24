@@ -93,9 +93,13 @@ export function createPublishedFixture({
     revision: nextRevision = state.revision + 1,
     seconds: nextSeconds,
     message: nextMessage,
+    show = null,
+    extra = [],
     prune = false
   } = {}) {
     const ids = []
+    // Files in the folder that the list doesn't name, as for a photo somebody asked to see.
+    for (const id of extra) writeAtomic(photosDir, id + '.jpg', syntheticJpeg(id))
     for (const entry of nextPhotos) {
       const id = typeof entry === 'string' ? entry : entry.id
       if (!isPhotoId(id)) throw new TypeError('Invalid photo ID: ' + id)
@@ -107,11 +111,12 @@ export function createPublishedFixture({
       revision: nextRevision,
       photos: ids,
       ...(nextSeconds !== undefined ? { seconds: nextSeconds } : {}),
-      ...(nextMessage !== undefined && nextMessage !== null ? { message: nextMessage } : {})
+      ...(nextMessage !== undefined && nextMessage !== null ? { message: nextMessage } : {}),
+      show
     })
     writeAtomic(dir, MANIFEST_FILENAME, bytes)
     if (prune) {
-      const keep = new Set(ids.map(id => id + '.jpg'))
+      const keep = new Set([...ids, ...extra].map(id => id + '.jpg'))
       for (const name of readdirSync(photosDir)) {
         if (!keep.has(name)) rmSync(join(photosDir, name), { force: true })
       }
