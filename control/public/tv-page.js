@@ -58,7 +58,7 @@ export function tvScreen({
 
   // --- Pause ---
 
-  const stayRow = listRow({ picture: 'clock', title: 'Stay on other things', value: 'Off', onTap: () => stay.open(stayRow, openModal) })
+  const stayRow = listRow({ picture: 'tv', title: 'Stay on other things', value: 'Off', onTap: () => stay.open(stayRow, openModal) })
   stayRow.dataset.control = 'open-pause'
   stayRow.classList.toggle('setting-row', true)
   const stayValue = stayRow.querySelector('.list-row-value')

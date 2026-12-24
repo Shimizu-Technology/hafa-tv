@@ -13,17 +13,19 @@
 /* The last photo, while something else is on. */
 .live[data-state="other"] .live-layer.is-here, .live[data-state="gone"] .live-layer.is-here { opacity: .22; filter: grayscale(1); }
 .live[data-state="seen"] .live-layer.is-here { opacity: .55; }
+.live[data-state="seen"]:has(.is-here) .live-empty { visibility: hidden; }
 .live-badge {
-  --live: #5fd39a;
   position: absolute; top: var(--s2); left: var(--s2); display: inline-flex; align-items: center; gap: 6px; max-width: calc(100% - 2 * var(--s2)); padding: 3px var(--s2);
   border-radius: var(--r-pill); background: var(--photo-shade); color: var(--on-photo); font-size: var(--small); font-weight: 600; line-height: 1.4;
 }
 .live-badge:empty { display: none; }
-.live[data-state="photo"] .live-badge::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--live); }
+.live[data-state="photo"] .live-badge::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--on-photo-good); }
 .live-words { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) 2px 0; }
 .live-lines { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
 .live-title { min-height: 1.45em; font-size: var(--body); overflow-wrap: anywhere; }
 .live-line { min-height: 2.9em; overflow-wrap: anywhere; }
+/* What plays can have long names. How a tap went is always said in full. */
+.live:not(.live-told) .live-line { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .live-quiet :is(.live-title, .live-line) { position: relative; }
 .live-quiet :is(.live-title, .live-line)::before {
   content: ''; position: absolute; top: .3em; left: 0; width: 9em; max-width: 60%; height: .8em; border-radius: var(--r-pill); background: var(--sunken);
@@ -53,7 +55,7 @@ body:has(.home:not([hidden])) .tabs .live { visibility: hidden; }
 .home-me { position: relative; min-width: var(--touch); padding: 2px; border-radius: 50%; background: none; }
 .home-me .count { position: absolute; top: -2px; right: -4px; }
 .home-side { min-width: 0; }
-.home-round { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); max-width: 460px; margin: var(--s5) 0 0; }
+.home-round { display: grid; grid-template-columns: repeat(auto-fit, minmax(4rem, 1fr)); gap: var(--s2); max-width: 460px; margin: var(--s5) 0 0; }
 .home-round .round { align-content: start; justify-self: center; width: 100%; }
 .home-round [aria-disabled="true"] { cursor: default; }
 .home-round [aria-disabled="true"] .round-picture { color: var(--dim); background: var(--sunken); box-shadow: none; }
@@ -66,7 +68,8 @@ body:has(.home:not([hidden])) .tabs .live { visibility: hidden; }
 .home-section h2 { font-size: var(--large); }
 
 /* What a setting is set to stays on one line. The whole of it is in its sheet. */
-.setting-row .list-row-words { flex: 0 1 auto; }
+.setting-row .list-row-words { flex: 0 1 auto; min-width: min-content; overflow-wrap: break-word; }
+.home-round .round-text { overflow-wrap: break-word; }
 .setting-row .list-row-value { flex: 1 1 0; min-width: 3.6em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .photo-stack { display: flex; }

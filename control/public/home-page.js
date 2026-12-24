@@ -228,7 +228,7 @@ export function homeScreen({
     }
     const count = now?.plays.count ?? 0
     const content = box(sheetTitle('What plays'),
-      node('p', now ? whatPlays(now.plays) : 'Hafa TV hasn’t said yet.', 'plays-now'),
+      node('p', !now ? 'Hafa TV hasn’t said yet.' : now.plays.albums?.length ? now.plays.albums.join(', ') : whatPlays(now.plays), 'plays-now'),
       node('p', !now ? '' : !count ? 'No photos play right now. The TV shows a plain background.'
         : (count === 1 ? '1 photo' : count.toLocaleString('en') + ' photos') + ', a new one ' + howFast(now.seconds) + '.'),
       listCard(...rows))
@@ -283,6 +283,7 @@ export function homeScreen({
       ...state,
       line: said?.text || (tvLive?.state.busy ? 'The TV is busy for a moment.'
         : about && state.photos.every(photo => photo.state !== 'shown') ? 'Hidden. It leaves the TV in a moment.' : state.line),
+      told: Boolean(said?.text),
       bad: said?.tone === 'error'
     })
     const shown = about ? live.shown() : []

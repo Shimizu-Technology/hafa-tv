@@ -1,6 +1,5 @@
 import { icon } from './parts.js'
 import { photoImagePath } from './photo-changes.js'
-import { formatAlbumNameList } from './photos-page.js'
 
 // Where the live picture gets its news. The frame asks this address again and again while the picture shows (`pulse`
 // in control.js), and keeps what `hear` makes of the answer for all screens.
@@ -16,7 +15,8 @@ const LIVE_FADE_MS = 240
 export function whatPlays(plays) {
   if (!plays) return ''
   if (plays.mode !== 'albums') return 'All photos'
-  return plays.albums?.length ? formatAlbumNameList(plays.albums) : 'Chosen albums'
+  const names = plays.albums ?? []
+  return names.length > 2 ? names.length + ' albums' : names.join(' and ') || 'Chosen albums'
 }
 
 export const howFast = seconds => seconds === 60 ? 'every minute' : 'every ' + seconds + ' seconds'
@@ -138,6 +138,7 @@ export function liveCard({ node, small = false, thumb = () => small, over = [], 
       write(title, state.title ?? '')
       write(line, state.line ?? '')
       line.classList.toggle('inline-error', Boolean(state.bad))
+      element.classList.toggle('live-told', Boolean(state.told))
       write(badge, state.kind === 'photo' ? 'On the TV now' : state.badge ?? '')
     }
   }
