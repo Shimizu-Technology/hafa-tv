@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -15,7 +15,7 @@ import { makePerson, stepOf } from './bots.mjs'
 import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { thumbOnPad } from './party.mjs'
-import { reshape } from './photos.mjs'
+import { withPhotos } from './photos.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
 import { TROUBLES } from './trouble.mjs'
@@ -408,11 +408,34 @@ test('joining branches stops at a collision and names both, and a decided one mu
   }
 })
 
-test('made-up photos come in all shapes, with the drawing whole', () => {
-  const square = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><g/></svg>'
-  const boxes = [0, 1, 2, 3].map(n => /viewBox="([^"]+)"/.exec(reshape(square, n))[1].split(' ').map(Number))
-  assert.deepEqual(boxes.map(([, , w, h]) => Math.sign(w - h)), [1, -1, 0, 1])
-  for (const [x, y, w, h] of boxes) assert.ok(x <= 0 && y <= 0 && x + w >= 256 && y + h >= 256)
-  const wide = '<svg viewBox="0 0 320 200"></svg>'
-  assert.equal(reshape(wide, 0), wide)
+test('a game that needs photos gets made-up ones, and the year', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hafa-photo-test-'))
+  mkdirSync(join(dir, 'snap/data'), { recursive: true })
+  mkdirSync(join(dir, 'other'))
+  writeFileSync(join(dir, 'snap/game.json'), JSON.stringify({ id: 'snap', needs: ['photos', 'words'] }))
+  writeFileSync(join(dir, 'snap/data/sample.json'), JSON.stringify([{ id: 'a1', name: 'A Boat' }]))
+  writeFileSync(join(dir, 'snap/rules.mjs'), 'export const start = given => given\nexport const advance = (state, given) => ({ state, given })\nexport const tv = () => 7\n')
+  writeFileSync(join(dir, 'snap/screen.js'), 'HafaGames.add("snap", panel)')
+  writeFileSync(join(dir, 'other/game.json'), JSON.stringify({ id: 'other' }))
+  const { dirs, photos, close } = await withPhotos([dir])
+  try {
+    assert.deepEqual([...photos.keys()], ['a1'])
+    assert.deepEqual(readdirSync(dirs[0]), ['snap'])
+    assert.deepEqual(JSON.parse(readFileSync(join(dirs[0], 'snap/game.json'))).needs, ['words'])
+    const rules = await import(join(dirs[0], 'snap/rules.mjs'))
+    const year = new Date().getFullYear()
+    assert.deepEqual(rules.start({ now: 1 }), { now: 1, photos: [{ id: 'a1', name: 'A Boat' }], year })
+    assert.equal(rules.advance('s', { now: 2 }).given.year, year)
+    assert.equal(rules.tv(), 7)
+    // The TV's panel finds ctx.photo, and only that one panel does.
+    const panel = { mount: (to, ctx) => ctx.photo('a1', 2) }
+    const added = []
+    const HafaGames = { add: (id, one) => added.push(one) }
+    new Function('HafaGames', 'panel', readFileSync(join(dirs[0], 'snap/screen.js'), 'utf8'))(HafaGames, panel)
+    assert.equal(added[0].mount(null, {}), '/made-up-photos/a1/2.jpg')
+  } finally {
+    close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  assert.equal(existsSync(dirs[0]), false)
 })

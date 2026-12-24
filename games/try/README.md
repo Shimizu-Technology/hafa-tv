@@ -14,7 +14,7 @@ Every other phone is in light mode and the rest in dark, so a picture of all scr
 
 What the room says around a game (the list of games, who is playing) gives away neither a field nor a single word. One word of a longer secret isn't a failure either, because the question may have it too: those are listed as `piecesSent`.
 
-A game that needs family photos gets its own drawn sample pictures instead, from `sample-photos.test.mjs` or `data/sample.json` in its folder.
+A game that needs family photos gets made-up ones instead: the names in `sample-photos.test.mjs` or `data/sample.json` in its folder, and real JPEG files for the TV at 12, 24, 48, 96 and 1280 pixels. Some are wide, some tall, square and very wide. The TV fails when it asks for a sharper one than the round has come to.
 
 It needs `ffmpeg` for the film, and Playwright, which stays outside the repo:
 

@@ -16,7 +16,7 @@ import { CAST, loadBot, makePerson, stepOf } from './bots.mjs'
 import { makeHand, openScreen, pressAnything } from './browsers.mjs'
 import { startWith } from './choose.mjs'
 import { sheet, startFilm } from './film.mjs'
-import { withPhotos } from './photos.mjs'
+import { PHOTO_PATH, openCamera, withPhotos } from './photos.mjs'
 import { startRelay } from './relay.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, readBytes, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { TV_ADDRESS, pause, startServer, until } from './server.mjs'
@@ -59,7 +59,7 @@ export async function openParty(options, closers, say = () => {}) {
   const random = mulberry32(options.seed * 7_919)
   // The sample games are only on the wall when one of them is played.
   const folders = options.samples ? [MODULES_DIR, SAMPLES_DIR] : [MODULES_DIR]
-  const { dirs, close } = options.noPhotos ? { dirs: folders, close() {} } : await withPhotos(folders)
+  const { dirs, photos, close } = options.noPhotos ? { dirs: folders, photos: new Map(), close() {} } : await withPhotos(folders)
   closers.push(close)
   const { modules, rejected } = await gameList(dirs)
   const screens = []
@@ -87,6 +87,20 @@ export async function openParty(options, closers, say = () => {}) {
   closers.push(() => tv.context.close())
   screens.push(tv)
   const room = await server.matchTv()
+  // The made-up photos go to the TV alone, and it may only ask for what the round has come to.
+  const asked = []
+  if (photos.size > 0) {
+    const studio = await browsers.chromium.newPage()
+    const camera = await openCamera(studio, photos)
+    await studio.close()
+    await tv.context.route(`**${PHOTO_PATH}**`, route => {
+      const [id, step] = new URL(route.request().url()).pathname.slice(PHOTO_PATH.length, -'.jpg'.length).split('/')
+      const panel = room.view({ role: 'tv' }).panel
+      asked.push({ id, step: Number(step), early: panel?.photoId === id && Number(step) > panel.photoStep })
+      const body = camera.file(id, Number(step))
+      return body ? route.fulfill({ body, contentType: 'image/jpeg', headers: { 'Cache-Control': 'no-store' } }) : route.fulfill({ status: 404 })
+    })
+  }
   await until(async () => await tv.showing() === 'lobby', 'the TV to show the code')
 
   const code = room.getState().code
@@ -149,6 +163,7 @@ export async function openParty(options, closers, say = () => {}) {
     }
     const title = module?.manifest.title ?? TITLES[gameId]
 
+    asked.length = 0
     const checks = []
     const check = (name, pass, detail = '') => {
       checks.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
@@ -460,6 +475,10 @@ export async function openParty(options, closers, say = () => {}) {
     }
     if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
 
+    if (asked.length > 0) {
+      const early = asked.filter(photo => photo.early)
+      check('the TV asks for no photo sharper than the round has come to', early.length === 0, early.map(({ id, step }) => `${id} at step ${step}`).join(', '))
+    }
     if (bot.points || badPoints.size > 0) check('the points add up', badPoints.size === 0, [...badPoints].slice(0, 4).join('; '))
 
     const logs = await Promise.all(screens.map(screen => screen.log()))
@@ -502,6 +521,7 @@ export async function openParty(options, closers, say = () => {}) {
         memoryMB: logs[i]?.memory ? round(logs[i].memory / 1e6) : null,
         ...(screen.relay.drops ? { linesDropped: screen.relay.drops } : {}),
       })),
+      ...(asked.length > 0 ? { photosShown: new Set(asked.map(({ id }) => id)).size, photoFiles: asked.length } : {}),
       film: null,
     }
     if (folder) writeFileSync(join(folder, 'numbers.json'), `${JSON.stringify(numbers, null, 2)}\n`)
