@@ -34,10 +34,10 @@ function hand({ answer = 10 } = {}) {
   h.thumb = createThumb({
     now: () => time, setTimer, clearTimer: timer => { timers = timers.filter(other => other !== timer) },
     aim: () => h.target,
-    post: body => {
-      const request = { at: time, ...body, open: true }
+    post: (body, more) => {
+      const request = { at: time, ...body, ...more, open: true }
       sent.push(request)
-      assert.equal(sent.filter(({ open }) => open).length, 1, 'one request at a time')
+      if (!h.released) assert.equal(sent.filter(({ open }) => open).length, 1, 'one request at a time')
       return new Promise(done => setTimer(() => {
         request.open = false
         done(h.reply ?? { ok: true, status: 200 })
@@ -162,11 +162,58 @@ test('an input the server refuses is not sent again', async () => {
   assert.equal(h.sent.length, length)
 })
 
+test('letting go of everything is one request, at once, even while another is running, and the page may close', async () => {
+  const h = hand({ answer: 300 })
+  h.reply = { ok: false, status: 0 }
+  h.thumb.steer(1, 0)
+  h.thumb.press(true)
+  await h.passSlowly(100)
+  assert.equal(h.sent.length, 1, 'the first is still running')
+  h.released = true
+  h.thumb.release()
+  h.thumb.release()
+  const [first, last, ...more] = h.sent
+  assert.deepEqual([last.at, last.x, last.y, last.button, last.keepalive, more.length], [100, null, null, 2, true, 0])
+  assert.ok(last.n > first.n && !first.keepalive)
+
+  await h.passSlowly(250) // The first one got lost. That's old news.
+  h.reply = { ok: true, status: 200 }
+  await h.passSlowly(1_000)
+  assert.equal(h.sent.length, 2)
+  assert.equal(h.waiting(), 0)
+
+  h.thumb.press(true) // The phone is back in a hand.
+  await h.passSlowly(100)
+  assert.equal(h.sent.at(-1).button, 3)
+})
+
+test('letting go of everything also sends what was waiting its turn, and tries again when it gets lost', async () => {
+  const h = hand({ answer: 300 })
+  h.thumb.steer(1, 0)
+  await h.passSlowly(50)
+  h.thumb.lift()
+  assert.equal(h.sent.length, 1)
+  h.released = true
+  h.thumb.release()
+  assert.deepEqual([h.sent.length, h.sent.at(-1).at, h.sent.at(-1).x], [2, 50, null])
+
+  h.reply = { ok: false, status: 0 }
+  h.thumb.steer(0, 1) // Back already. It waits for the one that is running.
+  assert.equal(h.sent.length, 2)
+  h.thumb.release()
+  await h.passSlowly(700)
+  h.reply = { ok: true, status: 200 }
+  await h.passSlowly(1_000)
+  assert.ok(h.sent.length >= 4)
+  assert.ok(h.sent.slice(1).every(({ x, keepalive }) => x === null && keepalive))
+  assert.equal(h.waiting(), 0)
+})
+
 // Just enough of a page for the pad, without a browser.
 function fakePage(t) {
   const node = () => Object.assign(new EventTarget(), {
     classes: new Set(), style: {}, append() {}, remove() {}, setAttribute() {}, setPointerCapture() {}, contains: () => false,
-    classList: { add() {}, remove() {}, toggle(name, on) { this.on = { ...this.on, [name]: on } }, on: {} },
+    classList: { add() {}, remove(name) { this.toggle(name, false) }, toggle(name, on) { this.on = { ...this.on, [name]: on } }, on: {} },
     getBoundingClientRect() { return { left: 0, top: 0, width: this.width ?? 300, height: 300 } },
   })
   globalThis.window = new EventTarget()
@@ -176,7 +223,11 @@ function fakePage(t) {
   return { node, fire }
 }
 
-test('a phone that locks lets go of the pad and of the button, even when it tells the page nothing else', async t => {
+for (const [what, tell] of [
+  ['a phone that locks', fire => { document.hidden = true; fire(document, 'visibilitychange') }],
+  ['a call', fire => fire(window, 'blur')],
+  ['a page that closes', fire => fire(window, 'pagehide')],
+]) test(`${what} lets go of the pad and of the button in one request, even when the page hears nothing else`, async t => {
   const { node, fire } = fakePage(t)
   const [surface, button] = [node(), node()]
   const sent = []
@@ -190,13 +241,14 @@ test('a phone that locks lets go of the pad and of the button, even when it tell
   fire(button, 'pointerdown', { pointerId: 2, isPrimary: false })
   await delay(120)
   assert.deepEqual([sent.at(-1).x, sent.at(-1).button], [100, 1])
-  document.hidden = true
-  fire(document, 'visibilitychange')
-  await delay(120)
-  assert.deepEqual([sent.at(-1).x, sent.at(-1).button, button.classList.on['is-down']], [null, 2, false])
   const { length } = sent
+  tell(fire)
+  assert.deepEqual([sent.at(-1).x, sent.at(-1).button, button.classList.on['is-down'], surface.classList.on['is-held']], [null, 2, false, false])
+  fire(button, 'pointerup', { pointerId: 2 })
+  fire(surface, 'pointermove', { clientX: 50 })
+  fire(surface, 'pointerup')
   await delay(500)
-  assert.equal(sent.length, length)
+  assert.equal(sent.length, length + 1)
 })
 
 test('a slide pad that has no size yet sends nothing wrong', async t => {
@@ -339,6 +391,16 @@ test('the real phone page: a thumb on Dots steers, an answer that hangs is given
   await page.run('back()')
   await touch('touchMove', { x: 135, y: 500 })
   await until(() => heard.at(-1).ok && heard.at(-1).x === -100, 'the thumb again')
+
+  assert.deepEqual(await page.run(`(() => {
+    const real = fetch
+    const sent = []
+    window.fetch = (url, options) => { sent.push([JSON.parse(options.body).x, options.keepalive]); return real(url, options) }
+    window.dispatchEvent(new Event('pagehide'))
+    window.fetch = real
+    return sent // Nothing was waited for: a page that closes has no later.
+  })()`), [[null, true]])
+  await until(() => heard.at(-1).ok && heard.at(-1).x === null, 'letting go')
   for (let i = 0; i < 5; i++) { // Every round, to the results.
     assert.ok(server.hub.dispatch({ type: 'operator-skip', stage: server.getRoom().getState().stageNumber }).ok)
   }

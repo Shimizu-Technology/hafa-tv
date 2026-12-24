@@ -10,7 +10,7 @@ import { createRoom } from '../room.mjs'
 import { createRoomHub } from '../stream.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
 import { playLiveRound } from './play.mjs'
-import { MAX_FRAME_BYTES, MAX_ROUND_STEPS, STEP_MS, createSlots, openRound } from './world.mjs'
+import { MAX_FRAME_BYTES, MAX_ROUND_STEPS, MAX_SCENE_BYTES, STEP_MS, createSlots, openRound } from './world.mjs'
 
 const content = loadContent()
 const dots = await loadModule(`${SAMPLES_DIR}/dots`, 'dots')
@@ -133,6 +133,20 @@ test('an input with an old number, round, connection or tab changes nothing', ()
   assert.equal(p.say(0, {}, { n: 1 }).ok, true)
   p.pass(200)
   assert.ok(p.x(0) > at)
+})
+
+test('a page that closes lets go at once: the server sees the stream end, and the page has no way left to say it', () => {
+  const p = party()
+  const { req, res } = stream()
+  p.tokens[0].connection = p.hub.openPlayerStream(p.tokens[0].token, req, res).connectionId
+  const held = () => p.tv.of('frame', 'scene').at(-1).data.f[1][2]
+  p.say(0)
+  p.pass(100)
+  assert.equal(held(), 1)
+  res.end()
+  p.pass(100)
+  assert.equal(held(), 0)
+  assert.equal(p.say(0, { x: null, y: null }).code, 'not-connected')
 })
 
 test('someone removed, or nobody we know, is refused', () => {
@@ -435,6 +449,14 @@ test('a frame over 1 KiB: the scene goes instead and the game goes on, but in a 
   const just = party({ rules: { frame: () => Array(510).fill(1) } })
   just.pass(200)
   for (const { bytes } of just.tv.of('frame')) assert.ok(bytes <= MAX_FRAME_BYTES, `${bytes} bytes in all`)
+})
+
+test('the limit of a scene counts the whole message, the numbers in it too', () => {
+  const scene = letters => openRound(party({ rules: { frame: () => Array(600).fill(10), scene: () => ({ more: 'x'.repeat(letters) }) } }).state(), 1).scene().json
+  const most = 28_000 + MAX_SCENE_BYTES - scene(28_000).length
+  assert.ok(most < MAX_SCENE_BYTES - 1_800, 'the numbers alone are 1.8 KB')
+  assert.equal(scene(most).length, MAX_SCENE_BYTES)
+  assert.throws(() => scene(most + 1), /may be 32768/)
 })
 
 test('in a builder\'s test a hand can press the button without a thumb on the pad', () => {
