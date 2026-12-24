@@ -436,6 +436,7 @@
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
+          reducedMotion: Boolean(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches),
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
             var done = (marks && marks.done) || []

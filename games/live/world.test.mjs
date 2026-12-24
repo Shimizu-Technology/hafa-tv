@@ -73,6 +73,7 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
         hub.tick()
       }
     },
+    slow(ms) { time += ms }, // A step that takes this long.
     jump(ms) { time += ms; hub.tick() },
     say(i, thumb = {}, more = {}) {
       const who = tokens[i]
@@ -102,7 +103,7 @@ test('30 steps and 20 frames a second, each at most 1 KiB, numbers only, with a 
   assert.ok(Math.abs(frames.at(-1).data.t - 30) <= 1)
   let last = 0
   for (const { data, bytes } of frames) {
-    assert.ok(bytes <= MAX_FRAME_BYTES + 40)
+    assert.ok(bytes <= MAX_FRAME_BYTES)
     assert.equal(data.r, p.stage())
     assert.ok(data.t > last)
     last = data.t
@@ -182,6 +183,43 @@ test('after a stall of 2 s the world catches up 3 steps and lets the rest go', (
   assert.ok(after - t >= 3 && after - t <= 4, `${after - t} steps`)
   p.pass(1_000)
   assert.ok(Math.abs(p.tv.of('frame', 'scene').at(-1).data.t - after - 30) <= 1)
+})
+
+test('steps that take too long are never done three at a time, and one over 500 ms ends the game', () => {
+  let takes = 40
+  let steps = 0
+  const problems = []
+  let p
+  const step = (...all) => { steps += 1; p?.slow(takes); return dots.rules.step(...all) }
+  p = party({ rules: { step }, onProblem: (id, error) => problems.push(error.message) })
+  for (let i = 0; i < 60; i++) {
+    steps = 0
+    p.jump(1)
+    assert.ok(steps <= 1, `${steps} slow steps in one go`)
+  }
+  p.pass(500)
+  assert.equal(p.state().status, 'playing')
+  takes = 499
+  p.pass(100)
+  assert.equal(p.state().status, 'playing')
+  takes = 501
+  p.pass(100)
+  assert.equal(p.state().status, 'results')
+  assert.match(problems.join(), /took 501 ms/)
+})
+
+test('a thumb is never longer than 1, whatever a phone sends', () => {
+  const slots = createSlots()
+  const read = (x, y) => {
+    slots.clear()
+    slots.put('p1', 'a', { n: 1, x, y, button: 0 }, 0)
+    return slots.read([{ id: 'p1', away: false }], 1).p1
+  }
+  const corner = read(100, -100)
+  assert.ok(Math.abs(Math.hypot(corner.x, corner.y) - 1) < 1e-9 && corner.x > 0 && corner.y < 0)
+  const { x, y } = read(60, 80)
+  assert.deepEqual([x, y], [0.6, 0.8])
+  assert.deepEqual([read(-30, 0).x, read(0, 0).x], [-0.3, 0])
 })
 
 test('a TV that stops reading gets nothing more until it reads, and then only the newest', () => {
@@ -380,11 +418,27 @@ test('a world that breaks ends the game with the scores so far, and one that nev
 })
 
 test('a frame over 1 KiB: the scene goes instead and the game goes on, but in a builder\'s test it stops', async () => {
-  const rules = { frame: () => Array(600).fill(10) }
+  const rules = { frame: (world, since) => [since, ...Array(600).fill(10)] }
   const p = party({ rules })
   p.pass(500)
   assert.equal(p.tv.of('frame').length, 0)
-  assert.ok(p.tv.of('scene').length >= 9)
+  const scenes = p.tv.of('scene')
+  assert.ok(scenes.length >= 9)
+  assert.equal(scenes.at(-1).data.f[0], scenes.at(-2).data.t, 'with what the frame would have said')
   assert.equal(p.state().status, 'playing')
   assert.throws(() => playLiveRound({ room: p.room }, () => null), /over 1024 bytes/)
+
+  const just = party({ rules: { frame: () => Array(510).fill(1) } })
+  just.pass(200)
+  for (const { bytes } of just.tv.of('frame')) assert.ok(bytes <= MAX_FRAME_BYTES, `${bytes} bytes in all`)
+})
+
+test('in a builder\'s test a hand can press the button without a thumb on the pad', () => {
+  const seen = []
+  const step = (world, inputs, random) => { seen.push(inputs.p1); return dots.rules.step(world, inputs, random) }
+  for (const thumb of [{ down: true }, { x: null, y: null, down: true }]) {
+    seen.length = 0
+    playLiveRound({ room: party({ rules: { step } }).room }, (id, tick) => (tick < 4 ? thumb : null))
+    assert.deepEqual([seen[0].held, seen[0].button, seen[0].pressed, seen[0].x], [false, true, true, 0])
+  }
 })

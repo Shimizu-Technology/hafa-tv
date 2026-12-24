@@ -39,11 +39,12 @@ Both are `{ mount(root, ctx), update(view), unmount() }`. `update` gets what `tv
 | `ask(question, yes, more)` | A question box. Resolves to true for yes, and to false if the stage changes first |
 | `art(key)` | A picture from `games/art/`, or your own: `art('boat.svg')` |
 | `name(player)`, `el(tag, class, text)`, `buzz()`, `little` | Name or animal, a new element, a short buzz, whether this is a little player |
+| `reducedMotion` | True for someone who asked for less movement: leave out shakes, flashes and flying things |
 
 | TV `ctx` | |
 |---|---|
 | `strip({ done, points })` | Everyone along the bottom, with a tick for each id in `done` and "+2" for each in `points` |
-| `art`, `name`, `el` | As on the phone |
+| `art`, `name`, `el`, `reducedMotion` | As on the phone |
 
 - **On the phone, make things anew only when `view.stageNumber` changes**, and update them in place otherwise. `update` runs whenever anybody does anything, and drawing all of it again loses what's being typed.
 - Show something at once on every tap, before the answer comes back.
@@ -63,15 +64,16 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 | `scene(world)` | Everything the TV needs to start from nothing, the painted floor too. At most 32 KiB |
 | `over(world)` | `null`, or the outcome as plain data |
 
-- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Half a second of silence is hands off.
-- **When a world is over, the room calls `advance` with its `outcome`.** Give the points there. Return `null` from `deadline` while a round is live. A round over 150 s is ended as an error, and so is anything in a world that throws.
+- **`inputs[id]` is `{ x, y, held, button, pressed, away }`** for everyone in the room; whoever isn't in it has left. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Half a second of silence is hands off.
+- **A power during a live round is the pad's button**, `inputs[id].pressed`. `act` works on the state, which a running world never sees: keep it for taps outside live rounds, such as "I'm ready".
+- **When a world is over, the room calls `advance` with its `outcome`.** Give the points there. Return `null` from `deadline` while a round is live. A round over 150 s is ended as an error, and so are a world that throws and a single step over 500 ms. A step has 33 ms; slower ones slow the round down.
 - **`step` has no clock and no chance of its own:** count your steps, and use the `random` it gets. The same seed and thumbs then play the same round again.
 - Changes such as paint: keep them in the world with their step for 31 steps, and let `frame` send those after `since`. Send shapes, not cells, such as a circle, and test the busiest moment: everyone at once. Round your numbers.
 - A new stage throws the world away. In `seat`, don't return `window: true` during a live round unless the round should end.
 
-**Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours. `ctx.tilt.start()`, called in a tap, resolves to true when tilting steers instead; `ctx.tilt.stop()` gives it back.
+**Phone:** `ctx.input.pad(surface, { button, slide })` once, when you make the panel. The centre is where the thumb lands; make `surface` as big as you can. `slide: true` gives only `x`, the place across the surface. `button` is an element of yours.
 
-**TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, `frame(numbers)` comes once for each frame and puts its changes in, and `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
+**TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. `draw(from, to, mix)` paints between two frames, 60 times a second. Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
 
 **Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.
 

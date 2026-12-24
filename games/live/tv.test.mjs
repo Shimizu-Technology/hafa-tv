@@ -9,8 +9,7 @@ import { openBrowser } from '../test-browser.mjs'
 import { HOST, startTvServer, until } from './tv-server.mjs'
 
 // .js files here are read as modules, so run them the way a page does.
-function page(file) {
-  const window = {}
+function page(file, window = {}) {
   new Function('window', readFileSync(new URL(file, import.meta.url), 'utf8'))(window)
   return window
 }
@@ -21,7 +20,7 @@ const STEP = HafaLive.STEP_MS
 function screen({ panel: more } = {}) {
   let time = 1_000
   let next = null
-  const seen = { scenes: [], frames: [], draws: [], broke: [] }
+  const seen = { scenes: [], frames: [], draws: [], broke: [], order: [] }
   const player = HafaLive.createPlayer({
     now: () => time, raf: run => { next = run; return 1 }, cancel: () => { next = null }, broke: error => seen.broke.push(error.message),
   })
@@ -39,8 +38,8 @@ function screen({ panel: more } = {}) {
     picture() { const { from, to, mix } = seen.draws.at(-1); return from.x + (to.x - from.x) * mix },
   }
   player.attach({
-    scene: scene => seen.scenes.push(scene),
-    frame: frame => seen.frames.push(frame.x),
+    scene: scene => { seen.scenes.push(scene); seen.order.push('scene') },
+    frame: frame => { seen.frames.push(frame.x); seen.order.push(frame.x) },
     draw: (from, to, mix) => seen.draws.push({ from, to, mix, at: time }),
     ...more,
   })
@@ -103,7 +102,7 @@ test('a frame from the last round, or an older one, is never shown, however late
   s.player.frame(at(4, 8))
   s.player.frame(at(4, 8))
   for (let i = 0; i < 30; i++) s.paint()
-  assert.deepEqual(s.frames.slice(length), [8])
+  assert.deepEqual(s.frames.slice(length), [6, 8])
   assert.deepEqual(s.scenes.at(-1), { floor: 6 })
 })
 
@@ -123,13 +122,59 @@ test('after a stop of 2 s, or a new scene in the middle, it goes on from what is
 
   for (let step = 62; step <= 72; step += 2) s.player.frame(at(1, step)) // Many at once: what each one painted counts.
   for (let i = 0; i < 60; i++) s.paint()
-  assert.deepEqual(s.frames, Array.from({ length: 36 }, (_, i) => 2 + 2 * i))
+  assert.deepEqual(s.frames, Array.from({ length: 37 }, (_, i) => 2 * i))
 
   s.player.scene(scene(1, 300))
-  s.paint()
+  for (let i = 0; i < 8; i++) s.paint()
   assert.deepEqual(s.scenes.at(-1), { floor: 300 })
   assert.equal(s.picture(), 300)
-  assert.ok(!s.frames.includes(300))
+})
+
+test('a scene in the middle of a round waits its turn, and its numbers come as a frame too', () => {
+  const s = screen()
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  s.paint()
+  s.player.frame(at(1, 2))
+  s.player.scene(scene(1, 4)) // A crowded moment.
+  s.player.frame(at(1, 6))
+  s.player.scene(scene(1, 5)) // Older than what's here.
+  let last = 0
+  for (let i = 0; i < 40; i++) {
+    s.paint()
+    assert.ok(s.picture() >= last && s.picture() - last < 1.2, `from ${last} to ${s.picture()}`)
+    last = s.picture()
+  }
+  assert.deepEqual(s.order, ['scene', 0, 2, 'scene', 4, 6])
+})
+
+test('a page nobody looks at for a long time loses nothing that was painted', () => {
+  const s = screen()
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  for (let step = 2; step <= 2000; step += 2) { s.wait(2 * STEP); s.player.frame(at(1, step)) }
+  for (let i = 0; i < 60; i++) s.paint()
+  assert.deepEqual(s.frames, Array.from({ length: 1001 }, (_, i) => 2 * i))
+})
+
+test('the label beside the round is right after any key wakes the sound', async () => {
+  const listeners = {}
+  const node = () => ({ style: {}, appendChild() {}, setAttribute(name, value) { this[name] = value }, getAttribute: () => 'tv', addEventListener() {}, blur() {} })
+  const made = []
+  const all = { stage: node(), 'round-pill': Object.assign(node(), { parentNode: { insertBefore: el => made.push(el) } }) }
+  globalThis.document = {
+    getElementById: id => all[id], createElement: node, addEventListener: (type, run) => { listeners[type] = run },
+  }
+  try {
+    const { Context } = speaker({ allowed: false })
+    const { HafaSound: sound } = page('./sound.js', { AudioContext: Context })
+    sound.show(true)
+    assert.equal(made[0]['aria-label'], 'Turn sound on')
+    speaker.last.allowedNow = true
+    listeners.keydown()
+    await delay(400)
+    assert.equal(made[0]['aria-label'], 'Turn sound off')
+  } finally { delete globalThis.document }
 })
 
 test('a panel that breaks while drawing stops, and says so once', () => {

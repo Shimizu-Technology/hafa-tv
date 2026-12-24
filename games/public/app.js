@@ -836,11 +836,9 @@
       return res
     }),
   })
-  const tilt = root.HafaInput.createTilt({ steer: input.steer, lift: input.lift })
   function withoutHands(panel) {
     const own = Object.create(panel)
     own.unmount = () => {
-      tilt.stop()
       input.stop()
       panel.unmount.call(own)
     }
@@ -923,7 +921,8 @@
       name: player => player.name || avatarLabel(player.avatar),
       buzz,
       input,
-      tilt,
+      // Someone who asked their phone for less movement. Leave out shakes, flashes and flying things.
+      get reducedMotion() { return root.matchMedia('(prefers-reduced-motion: reduce)').matches },
       get little() { return Boolean(state.view && state.view.little) },
     }
   }
