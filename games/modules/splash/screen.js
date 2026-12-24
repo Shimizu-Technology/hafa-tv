@@ -808,7 +808,7 @@
   // Who has how much floor, as one long strip. It hides for the last ten seconds.
   function drawBar() {
     var hidden = clock[0] === 2 || (clock[0] === 1 && clock[1] <= RUSH_SECONDS)
-    var words = clock[0] !== 0 ? '' : view.double ? 'Last round: double points!' : view.pill || GOAL
+    var words = clock[0] !== 0 ? '' : view.double ? 'Last round: double points!' : GOAL
     var i
     var moved = false
     for (i = 0; i < shares.length; i++) {

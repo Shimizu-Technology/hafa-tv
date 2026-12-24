@@ -157,6 +157,7 @@ const SHARES_EVERY = 10
 
 // Pixels a step. A crab is never still, so paint also comes from someone who hasn't found their thumb yet.
 const SPEEDS = { gentle: { walk: 1.6, run: 4.2 }, normal: { walk: 2, run: 5.8 } }
+const FULL_PUSH = 0.7 // This far out is full speed: a short thumb shouldn't mean a slow crab.
 const QUICK = 1.45
 const RUSH = 1.35
 const TURNING = 0.35
@@ -254,7 +255,7 @@ function steer(world, crab, thumb, playing) {
   // Nobody there any more: the crab stops, and its paint stays.
   crab.gone = crab.id !== null && (!thumb || thumb.away)
   crab.held = !crab.gone && Boolean(thumb.held)
-  const push = crab.held ? Math.min(1, Math.hypot(thumb.x, thumb.y)) : 0
+  const push = crab.held ? Math.min(1, Math.hypot(thumb.x, thumb.y) / FULL_PUSH) : 0
   if (push > 0) {
     const far = Math.hypot(thumb.x, thumb.y)
     crab.faceX = thumb.x / far
@@ -368,7 +369,7 @@ function paint(world, i, radius) {
 }
 
 // A crab without a person: it wanders to where the floor isn't its own yet, in no hurry. The tests play with it too.
-export function think(world, i, random, push = 0.25) {
+export function think(world, i, random, push = 0.18) {
   const crab = world.crabs[i]
   const { goal } = crab
   if (!goal || world.step > goal.until || Math.hypot(goal.x - crab.x, goal.y - crab.y) < 30) {

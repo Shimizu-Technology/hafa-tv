@@ -126,6 +126,18 @@ test('a crab is never still, speeds up with the thumb, and turns round at the ed
   assert.equal(cellAt(round.world, 959, 539), 1, 'and the corner can be painted')
 })
 
+test('a short thumb is as fast as a long one', () => {
+  const round = open(pair)
+  round.run(WAIT_STEPS)
+  const [a, b] = round.world.crabs
+  place(a, 100, 100)
+  place(b, 100, 440)
+  round.run(60, id => go(id === 'a' ? 0.7 : 1, 0))
+  assert.ok(Math.abs(a.x - b.x) < 1, `${a.x} ${b.x}`)
+  round.run(60, id => go(id === 'a' ? 0.3 : 1, 0))
+  assert.ok(a.x < b.x - 60, 'and a small push is still a slower walk')
+})
+
 test('paint goes over other paint, and in the same step whoever has less floor wins', () => {
   const round = open(pair)
   round.run(WAIT_STEPS)
