@@ -336,7 +336,7 @@
     grid-template-columns: repeat(8, 1fr);
   }
 
-  /* Five beside each other, and "Highlighter" still on one line. */
+  /* Five beside each other, and the longest words still whole. */
   .game-imposter .imp-choice {
     padding: 6px 2px;
     font-size: clamp(13px, 2.3vw, 18px);

@@ -12,8 +12,8 @@
   var parts
   var timer = null
 
-  function add(to, tag, className, text) {
-    var node = ctx.el(tag, className, text)
+  function add(to, element, className, text) {
+    var node = ctx.el(element, className, text)
     to.appendChild(node)
     return node
   }
@@ -67,9 +67,9 @@
   }
 
   function wordFrom(to) {
-    var tag = add(to, 'div', 'imp-from')
-    add(tag, 'span', 'imp-from-label', 'The word is from')
-    add(tag, 'span', 'imp-from-group', view.group)
+    var from = add(to, 'div', 'imp-from')
+    add(from, 'span', 'imp-from-label', 'The word is from')
+    add(from, 'span', 'imp-from-group', view.group)
   }
 
   var draws = {

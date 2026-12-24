@@ -16,8 +16,8 @@ const playerOf = id => view.players.find(player => player.id === id)
 const nameOf = id => (playerOf(id) ? ctx.name(playerOf(id)) : 'Someone')
 const mine = id => id === view.you.id
 
-function add(to, tag, className, text) {
-  const node = ctx.el(tag, className, text)
+function add(to, element, className, text) {
+  const node = ctx.el(element, className, text)
   to.append(node)
   return node
 }
