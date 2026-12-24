@@ -143,6 +143,7 @@ for (const little of [false, true]) {
       // For a Little player all of them together, whichever word it is.
       if (little) await phone.until(askedForAll(['mask.svg', 'plain.svg']), 'the panel asks for every picture')
       const before = await phone.run('asked.length')
+      await phone.run(`document.querySelector('.imp-sub').textContent = 'The group'`) // a long one takes two lines, for everybody
       const closed = await phone.run(LOOK)
       await table.press()
       assert.equal(await phone.run(HELD), imposter ? 'Imposter' : game().deck.at(-1).word)
