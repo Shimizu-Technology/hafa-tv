@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, before, after } from 'node:test'
+import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { ControlError, deviceStore, hash, token } from './devices.mjs'
 import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
@@ -2230,6 +2231,43 @@ test('a browser may keep the page code but checks it each time, and nothing else
     const reply = await f.http(path)
     assert.equal(reply.headers['cache-control'], 'no-store', path)
     assert.equal(reply.headers.etag, undefined, path)
+  }
+})
+
+test('the page itself travels packed for a browser that takes it, and answers about the family never do', async t => {
+  const f = await fixture(t)
+  const open = { br: brotliDecompressSync, gzip: gunzipSync }
+  const { origin } = f.control
+  const get = (path, headers) => new Promise((resolve, reject) => {
+    request(origin + path, { rejectUnauthorized: false, headers }, async response => {
+      const chunks = []
+      try { for await (const chunk of response) chunks.push(chunk) } catch (error) { return reject(error) }
+      resolve({ status: response.statusCode, headers: response.headers, bytes: Buffer.concat(chunks) })
+    }).on('error', reject).end()
+  })
+  for (const path of ['/', '/control.js', '/base.css', '/game-icons/match.svg']) {
+    const plain = await get(path, {})
+    assert.equal(plain.headers['content-encoding'], undefined, path)
+    assert.equal(plain.headers.vary, 'Accept-Encoding')
+    for (const [accepted, packed] of [['gzip, deflate, br, zstd', 'br'], ['gzip', 'gzip'], ['BR;q=1.0, gzip', 'br'],
+      ['br;q=0, gzip;q=0.5', 'gzip'], ['br;q=0.000,gzip;q=0', undefined], ['identity', undefined], ['*', undefined], ['x', undefined]]) {
+      const reply = await get(path, { 'Accept-Encoding': accepted })
+      assert.equal(reply.status, 200)
+      assert.equal(reply.headers['content-encoding'], packed, accepted)
+      assert.equal(reply.headers['content-type'], plain.headers['content-type'])
+      assert.equal(Number(reply.headers['content-length']), reply.bytes.length)
+      assert.ok((packed ? open[packed](reply.bytes) : reply.bytes).equals(plain.bytes), path + ' ' + accepted)
+      if (packed && path !== '/game-icons/match.svg') assert.ok(reply.bytes.length < plain.bytes.length / 2, path)
+      if (!plain.headers.etag) continue
+      const again = await get(path, { 'Accept-Encoding': accepted, 'If-None-Match': reply.headers.etag })
+      assert.deepEqual([again.status, again.bytes.length], [304, 0], accepted)
+      if (packed) assert.equal((await get(path, { 'If-None-Match': reply.headers.etag })).status, 200, 'a mark is only for its own bytes')
+    }
+  }
+  for (const path of ['/api/session', '/api/devices', '/missing.js']) {
+    const reply = await get(path, { 'Accept-Encoding': 'gzip, br' })
+    assert.equal(reply.headers['content-encoding'], undefined, path)
+    assert.equal(reply.headers.vary, undefined, path)
   }
 })
 
