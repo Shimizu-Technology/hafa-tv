@@ -1,0 +1,265 @@
+// The TV's half of the live path: the player and the sounds with a clock moved by hand, then the real TV page.
+
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { openBrowser } from '../test-browser.mjs'
+import { HOST, startTvServer, until } from './tv-server.mjs'
+
+// .js files here are read as modules, so run them the way a page does.
+function page(file) {
+  const window = {}
+  new Function('window', readFileSync(new URL(file, import.meta.url), 'utf8'))(window)
+  return window
+}
+const { HafaLive } = page('./tv.js')
+const { HafaSound } = page('./sound.js')
+const STEP = HafaLive.STEP_MS
+
+function screen({ panel: more } = {}) {
+  let time = 1_000
+  let next = null
+  const seen = { scenes: [], frames: [], draws: [], broke: [] }
+  const player = HafaLive.createPlayer({
+    now: () => time, raf: run => { next = run; return 1 }, cancel: () => { next = null }, broke: error => seen.broke.push(error.message),
+  })
+  const s = {
+    ...seen, player,
+    get time() { return time },
+    paint(ms = 16) {
+      time += ms
+      const run = next
+      next = null
+      run?.()
+    },
+    wait(ms) { time += ms },
+    asleep: () => next === null,
+    picture() { const { from, to, mix } = seen.draws.at(-1); return from.x + (to.x - from.x) * mix },
+  }
+  player.attach({
+    scene: scene => seen.scenes.push(scene),
+    frame: frame => seen.frames.push(frame.x),
+    draw: (from, to, mix) => seen.draws.push({ from, to, mix, at: time }),
+    ...more,
+  })
+  return s
+}
+
+const at = (r, t) => ({ r, t, f: { x: t } })
+const scene = (r, t) => ({ ...at(r, t), s: { floor: t } })
+
+test('the picture glides between frames, every frame counts once in order, and it stays close behind', () => {
+  const s = screen()
+  s.player.round(3)
+  s.player.scene(scene(3, 0))
+  const start = s.time
+  let step = 0
+  let last = -1
+  for (let i = 0; i < 400; i++) {
+    s.paint(16)
+    // 20 frames a second on a clock of 30 steps, each up to 25 ms late.
+    while (start + (step + 1.5) * STEP + (step * 7 % 25) <= s.time) {
+      step += step % 3 === 0 ? 1 : 2
+      s.player.frame(at(3, step))
+    }
+    const x = s.picture()
+    assert.ok(x >= last, `the picture went back from ${last} to ${x}`)
+    if (i > 60) {
+      const moved = x - last
+      assert.ok(moved > 0.05 && moved < 1.2, `an uneven move of ${moved} steps`)
+      const behind = (s.time - start) - x * STEP
+      assert.ok(behind < 200, `${behind} ms behind`)
+    }
+    last = x
+  }
+  assert.deepEqual(s.frames, [...s.frames].sort((a, b) => a - b))
+  assert.equal(new Set(s.frames).size, s.frames.length)
+  assert.ok(s.frames.length > 100)
+  assert.equal(s.scenes.length, 1)
+})
+
+test('a frame from the last round, or an older one, is never shown, however late it comes', () => {
+  const s = screen()
+  s.player.round(3)
+  s.player.scene(scene(3, 0))
+  s.player.frame(at(3, 2))
+  s.paint(200)
+  s.player.round(4)
+  assert.ok(s.asleep())
+  const { length } = s.frames
+  s.player.frame(at(3, 4))
+  s.player.scene(scene(3, 4))
+  s.paint(50)
+  assert.equal(s.frames.length, length)
+  assert.equal(s.scenes.length, 1)
+
+  s.player.frame(at(4, 2)) // Before its scene there is nothing to put it on.
+  s.player.scene(scene(4, 6))
+  s.player.frame(at(4, 5))
+  s.player.frame(at(4, 6))
+  s.player.frame(at(3, 90))
+  s.player.frame(at(4, 8))
+  s.player.frame(at(4, 8))
+  for (let i = 0; i < 30; i++) s.paint()
+  assert.deepEqual(s.frames.slice(length), [8])
+  assert.deepEqual(s.scenes.at(-1), { floor: 6 })
+})
+
+test('after a stop of 2 s, or a new scene in the middle, it goes on from what is true now', () => {
+  const s = screen()
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  for (let step = 2; step <= 20; step += 2) { s.paint(2 * STEP); s.player.frame(at(1, step)) }
+  for (let i = 0; i < 125; i++) s.paint()
+  assert.equal(s.picture(), 20)
+  // The world lost the time it stood still, so its next step comes 2 s late. The picture doesn't try to win that back.
+  for (let step = 22; step <= 60; step += 2) {
+    s.player.frame(at(1, step))
+    for (let i = 0; i < 4; i++) s.paint(STEP / 2)
+  }
+  assert.ok(s.picture() > 54 && s.picture() < 60, `at ${s.picture()}`)
+
+  s.player.scene(scene(1, 300))
+  s.paint()
+  assert.deepEqual(s.scenes.at(-1), { floor: 300 })
+  assert.equal(s.picture(), 300)
+  assert.ok(!s.frames.includes(300))
+})
+
+test('a panel that breaks while drawing stops, and says so once', () => {
+  const s = screen({ panel: { draw() { throw new Error('no picture') } } })
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  s.paint()
+  s.player.frame(at(1, 2))
+  s.paint()
+  assert.deepEqual(s.broke, ['no picture'])
+  assert.ok(s.asleep())
+})
+
+function speaker({ allowed = true } = {}) {
+  const made = []
+  const param = () => ({ setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime(value) { assert.ok(value > 0) } })
+  const node = () => ({ gain: param(), frequency: param(), connect() {}, disconnect() {}, start() { made.push(this) }, stop() {} })
+  return {
+    made,
+    Context: class {
+      constructor() { this.state = allowed ? 'running' : 'suspended'; this.currentTime = 0; this.sampleRate = 100; speaker.last = this }
+      resume() { if (this.allowedNow) this.state = 'running'; return Promise.reject(new Error('needs a key')) }
+      createGain() { return node() }
+      createOscillator() { return node() }
+      createBiquadFilter() { return node() }
+      createBufferSource() { return node() }
+      createBuffer(_, size) { return { getChannelData: () => new Float32Array(size) } }
+    },
+  }
+}
+
+test('sounds: every name plays, one press turns them off, and the same one twice at once is one', () => {
+  let time = 0
+  const { made, Context } = speaker()
+  const sound = HafaSound.createSound(Context, () => time)
+  sound.play('go')
+  assert.equal(made.length, 0, 'nothing before it started')
+  sound.start()
+  assert.equal(sound.state(), 'on')
+  for (const name of Object.keys(HafaSound.SOUNDS)) {
+    const before = made.length
+    sound.play(name)
+    sound.play(name)
+    assert.equal(made.length - before, HafaSound.SOUNDS[name].length, name)
+    made.slice(before).forEach(source => source.onended())
+    time += 100
+    assert.ok(HafaSound.SOUNDS[name].every(([, from, to, , ms, loud]) => from > 0 && to > 0 && ms < 700 && loud <= 0.4), name)
+  }
+  const { length } = made
+  sound.play('toString')
+  sound.press()
+  assert.equal(sound.state(), 'off')
+  sound.play('go')
+  assert.equal(made.length, length)
+  sound.press()
+  time += 100
+  sound.play('go')
+  assert.ok(made.length > length)
+  for (let i = 0; i < 50; i++) { time += 100; sound.play('win') }
+  assert.ok(made.length < length + 20, 'only a few at once')
+})
+
+test('sounds: a browser that says no is silent and nothing breaks', () => {
+  const none = HafaSound.createSound(undefined, () => 0)
+  none.start(); none.play('go'); none.press()
+  assert.equal(none.state(), 'none')
+  const broken = HafaSound.createSound(class { constructor() { throw new Error('no') } }, () => 0)
+  broken.start(); broken.play('go')
+  assert.equal(broken.state(), 'none')
+
+  const { made, Context } = speaker({ allowed: false })
+  const asleep = HafaSound.createSound(Context, () => 0)
+  asleep.start()
+  asleep.play('go')
+  assert.deepEqual([asleep.state(), made.length], ['asleep', 0])
+  speaker.last.allowedNow = true
+  asleep.press() // The first key wakes it. It doesn't also turn it off.
+  assert.equal(asleep.state(), 'on')
+})
+
+test('what the TV loads keeps to the old browser\'s language', () => {
+  for (const file of ['./tv.js', './sound.js', '../samples/dots/screen.js']) {
+    const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '')
+    for (const word of [/=>/, /\b(let|const|class|async|await)\b/, /`/, /\?\./, /\?\?/, /\.\.\./, /\.(replaceAll|flat|at|matchAll)\(/, /\b(roundRect|inset)\b/]) {
+      assert.ok(!word.test(code), `${file} has ${word}`)
+    }
+  }
+})
+
+test('the real TV page plays a live game, keeps signing while painting is slow, and OK turns the sound off', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t, { args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startTvServer()
+  t.after(() => server.close())
+  const { hub, screenOrigin, screenController } = server.games
+  const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })
+  await until(() => server.said.length > 1, 'the TV page', 20_000)
+  server.matched()
+  await until(() => hub.getRoom(), 'the room')
+  const { code } = hub.getRoom().getState()
+  const token = 'a'.repeat(64)
+  assert.ok(hub.join(token, code, 'avatar-01').ok)
+  const { connectionId: connection } = hub.openPlayerStream(token, Object.assign(new EventEmitter(), { socket: new EventEmitter() }), {
+    writeHead() {}, write: () => true, end() {}, on() {}, once() {}, off() {}, socket: { writableLength: 0 }, writableLength: 0,
+  })
+  const here = setInterval(() => hub.here(token, connection), 1_000)
+  t.after(() => clearInterval(here))
+  assert.ok(hub.dispatch({ type: 'start-game', tokenHash: token, game: 'dots', stage: hub.getRoom().getState().stageNumber }).ok)
+  await tv.until(`document.body.innerText.includes('seconds left')`, 'the round', 15_000)
+  await tv.run(`(() => {
+    const { arc } = CanvasRenderingContext2D.prototype
+    window.painted = 0
+    CanvasRenderingContext2D.prototype.arc = function (...at) {
+      for (const end = performance.now() + 150; performance.now() < end;);
+      painted += 1
+      return arc.apply(this, at)
+    }
+  })()`)
+
+  assert.equal(await tv.run(`document.getElementById('sound-btn').hidden`), false)
+  const ok = async () => {
+    const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }
+    await tv.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key })
+    await tv.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+    await delay(700)
+  }
+  const label = () => tv.run(`document.getElementById('sound-btn').getAttribute('aria-label')`)
+  await ok() // The first press may only have woken it.
+  const first = await label()
+  await ok()
+  assert.notEqual(await label(), first)
+
+  await delay(10_000) // Longer than the server waits for a TV that stops signing.
+  assert.equal(screenController.getAttempt()?.matched, true)
+  assert.ok(await tv.run('painted') > 20)
+  assert.equal(hub.getRoom().getState().status, 'playing')
+})
