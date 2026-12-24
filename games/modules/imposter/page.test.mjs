@@ -6,6 +6,7 @@ import test from 'node:test'
 import { startFixtureServer } from '../../fixture-server.mjs'
 import { openBrowser } from '../../test-browser.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import { GROUPS } from './rules.mjs'
 
 const HELD = `(document.querySelector('.imp-word')?.textContent ?? null)`
 const askedForAll = files => `(async () => {
@@ -133,7 +134,7 @@ const LOOK = `JSON.stringify([...document.querySelectorAll('.game-imposter, .imp
 
 for (const little of [false, true]) {
   test(`the imposter's card looks like any other, and no picture is fetched for it${little ? ', with a Little player' : ''}`, { timeout: 90_000 }, async t => {
-    const table = await openRoom(t, { others: ['Two', 'Three'], little })
+    const table = await openRoom(t, { others: ['Two', 'Three'], little, width: 320, height: 568 })
     if (!table) return
     const { phone, game } = table
     const looks = {}
@@ -147,6 +148,20 @@ for (const little of [false, true]) {
       assert.equal(await phone.run(HELD), imposter ? 'Imposter' : game().deck.at(-1).word)
       assert.equal(await phone.run(`document.querySelectorAll('.imp-picture img').length`), little ? 1 : 0)
       looks[imposter] = [closed, await phone.run(LOOK)]
+      // On two lines it couldn't be "Imposter", and that can be seen from the sofa.
+      const words = JSON.stringify(GROUPS.flatMap(group => group.words).map(word => word[0].toUpperCase() + word.slice(1)))
+      assert.deepEqual(await phone.run(`(() => {
+        const word = document.querySelector('.imp-word'), said = word.textContent
+        const room = document.querySelector('.imp-front').getBoundingClientRect()
+        const long = ${words}.filter(text => {
+          word.textContent = text
+          const { left, height } = word.getBoundingClientRect()
+          const first = word.previousElementSibling?.getBoundingClientRect().left ?? left
+          return height > 33 || word.scrollWidth > word.clientWidth || first < room.left || word.getBoundingClientRect().right > room.right
+        })
+        word.textContent = said
+        return long
+      })()`), [], 'every word is on one line')
       assert.deepEqual(await phone.run(`asked.slice(${before})`), [], 'holding asks for nothing')
       await table.lift()
       await phone.until(`${HELD} === null`)

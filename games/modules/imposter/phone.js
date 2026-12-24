@@ -6,6 +6,7 @@
 
 const HOLD_MS = 350 // shorter than this is a tap, and nobody has read anything
 const PEEK_MS = 4_000 // for a screen reader or a switch, which press without holding
+const LONGEST = 10.4 // the longest word of all, as many times as high as its letters: "Taking out the trash"
 const NAME_SIZES = [17, 15, 13, 12, 11, 10]
 
 let root, ctx, view, drawnStage, parts, pictures, loading, card
@@ -83,9 +84,11 @@ function makeCard(to) {
       if (picture) place.append(picture)
       else loadPictures().then(() => { if (!front.hidden && pictures.has(said.picture)) show() }) // no Wi-Fi before
     }
-    add(middle, 'span', 'imp-word', said.big)
+    const word = add(middle, 'span', 'imp-word', said.big)
     back.hidden = true
     front.hidden = false
+    // One size for all, with room for the longest: a word on two lines could be seen from the sofa not to be "Imposter".
+    word.style.fontSize = `${Math.min(28, Math.floor((front.clientWidth - (said.picture ? 68 : 0)) / LONGEST))}px`
   }
   function hide() {
     clearTimeout(timer)

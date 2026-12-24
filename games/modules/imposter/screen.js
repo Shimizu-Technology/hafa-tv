@@ -53,6 +53,11 @@
     return list.indexOf(id) !== -1
   }
 
+  /* A long name gets smaller letters, so it stays whole. */
+  function fit(node) {
+    for (var size = 1.9; size > 1.25 && node.scrollWidth > node.clientWidth; size -= 0.1) node.style.fontSize = size + 'vw'
+  }
+
   /* Everyone as a big animal with a name, for the vote and the count. */
   function crowd(to, ids) {
     var box = add(to, 'div', 'imp-crowd is-of-' + ids.length + (ids.length > 4 ? ' is-many' : ''))
@@ -60,7 +65,7 @@
     for (var i = 0; i < ids.length; i++) {
       var card = add(box, 'div', 'imp-person')
       face(card, 'is-person', ids[i], false)
-      add(card, 'div', 'imp-name', nameOf(ids[i]))
+      fit(add(card, 'div', 'imp-name', nameOf(ids[i])))
       cards[ids[i]] = card
     }
     return cards
