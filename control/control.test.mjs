@@ -3,9 +3,9 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
 import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { request } from 'node:https'
+import { Agent, request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
-import { createConnection } from 'node:net'
+import { createConnection, createServer } from 'node:net'
 import { connect as connectTLS } from 'node:tls'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -50,10 +50,10 @@ function makeTLS(directory, name = 'localhost') {
 
 function client(control) {
   const origin = new URL(control.origin)
-  function open(path, { method = 'GET', cookie, body, headers = {}, chunks = false, localAddress } = {}) {
+  function open(path, { method = 'GET', cookie, body, headers = {}, chunks = false, localAddress, port = control.port, agent } = {}) {
     const bytes = body === undefined ? undefined : (typeof body === 'string' || Buffer.isBuffer(body)) ? body : JSON.stringify(body)
     const req = request({
-      host: '127.0.0.1', port: control.port, path, method, localAddress, rejectUnauthorized: false,
+      host: '127.0.0.1', port, agent, path, method, localAddress, rejectUnauthorized: false,
       headers: Object.fromEntries(Object.entries({
         Host: origin.host,
         ...(cookie && { Cookie: cookie }),
@@ -525,6 +525,8 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ method: 'GET', prepare: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ method: 'GET', prepare: () => {} }, 'invalid-route'],
     [{ method: 'POST', prepare: () => {}, visible: () => true }, 'invalid-route'],
+    [{ harmless: 'yes' }, 'invalid-route'],
+    [{ method: 'GET', harmless: true }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
   ]) {
     const routes = new Map([['/ok', syntheticRoute()], ['/broken', syntheticRoute(overrides)]])
@@ -709,6 +711,267 @@ test('per-peer connection capacity is released when a raw connection closes', as
   released.destroy()
   await closedWithin(serverSide, 1000)
   assert.equal((await f.http('/')).status, 200)
+})
+
+// A phone's Wi-Fi: it can lose a connection at any moment, and the phone doesn't notice when the server hangs up.
+async function phoneLine(t, control) {
+  const line = { cut: null }
+  const sockets = new Set()
+  const proxy = createServer({ allowHalfOpen: true }, phone => {
+    const server = createConnection({ host: '127.0.0.1', port: control.port, allowHalfOpen: true })
+    let gone = false
+    const hangUp = () => { phone.destroy(); server.destroy() }
+    for (const socket of [phone, server]) {
+      sockets.add(socket)
+      socket.on('error', () => {})
+      socket.on('close', () => sockets.delete(socket))
+    }
+    for (const event of ['end', 'close']) server.on(event, () => { gone = true })
+    phone.on('close', () => server.destroy())
+    phone.on('data', bytes => {
+      const { cut } = line
+      if (cut) line.cut = null
+      if (gone || cut === 'before the request') return hangUp()
+      if (cut === 'halfway through the request') return server.write(bytes.subarray(0, bytes.length / 2), hangUp)
+      if (cut === 'before the answer') server.removeAllListeners('data').once('data', hangUp)
+      server.write(bytes)
+    })
+    server.on('data', bytes => phone.write(bytes))
+  })
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+  t.after(() => {
+    agent.destroy()
+    for (const socket of sockets) socket.destroy()
+    proxy.close()
+  })
+  return Object.assign(line, { port: proxy.address().port, agent })
+}
+
+const changeNumber = () => randomUUID().replaceAll('-', '')
+
+test('a change still arrives after the page was left alone for a while', { timeout: 20_000 }, async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const line = await phoneLine(t, f.control)
+  const through = { port: line.port, agent: line.agent, cookie: owner.browser }
+  const invite = await f.makeInvite(owner)
+  const list = await f.http('/api/devices', through)
+  assert.equal(list.data.invites.length, 1)
+  await delay(6500) // Node hangs up after 5 seconds unless told otherwise.
+  const cancel = f.open('/api/invites/cancel', { ...through, method: 'POST', body: { id: invite.id } })
+  cancel.send()
+  assert.equal((await cancel.result).status, 200)
+  assert.equal(cancel.req.reusedSocket, true)
+  assert.equal(list.headers['keep-alive'], 'timeout=75')
+  assert.deepEqual((await f.http('/api/devices', { cookie: owner.browser })).data.invites, [])
+})
+
+test('a change happens once wherever the connection breaks, and its repeat gets the answer', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const line = await phoneLine(t, f.control)
+  const invites = async () => (await f.http('/api/devices', { cookie: owner.browser })).data.invites
+  for (const [index, cut] of ['before the request', 'halfway through the request', 'before the answer'].entries()) {
+    const options = {
+      port: line.port, agent: line.agent, cookie: owner.browser, method: 'POST',
+      body: { role: 'member', name: cut }, headers: { 'Hafa-Change': changeNumber() }
+    }
+    await f.http('/api/session', { port: line.port, agent: line.agent })
+    line.cut = cut
+    await assert.rejects(f.http('/api/invites', options), cut)
+    const first = await invites()
+    assert.equal(first.length, index + (cut === 'before the answer' ? 1 : 0), cut)
+    const reply = await f.http('/api/invites', options)
+    assert.equal(reply.status, 200, cut)
+    const after = await invites()
+    assert.equal(after.length, index + 1, cut)
+    assert.equal(after.find(invite => invite.name === cut).id, reply.data.id)
+    assert.equal((await f.http('/api/join-preview', { method: 'POST', body: { secret: reply.data.secret } })).data.state, 'open')
+    assert.deepEqual((await f.http('/api/invites', options)).data, reply.data)
+  }
+  assert.equal((await invites()).length, 3)
+})
+
+test('the answer to a change belongs to one device, one address and one content', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const other = await f.addDevice(owner, 'owner', 'Second owner')
+  const headers = { 'Hafa-Change': changeNumber() }
+  const send = (path, body, actor, extra = headers) => f.post(path, body, actor?.browser, extra)
+  const first = await send('/api/invites', { role: 'member' }, owner)
+  assert.equal(first.status, 200)
+  for (const [path, body] of [['/api/invites', { role: 'owner' }], ['/api/invites/cancel', { role: 'member' }]]) {
+    const reply = await send(path, body, owner)
+    assert.deepEqual([reply.status, reply.data], [409, { error: 'change-number-used' }], path)
+  }
+  const theirs = await send('/api/invites', { role: 'member' }, other)
+  assert.equal(theirs.status, 200)
+  assert.notEqual(theirs.data.secret, first.data.secret)
+  assert.equal((await send('/api/invites', { role: 'member' })).status, 403)
+  for (const number of ['', 'short', headers['Hafa-Change'].toUpperCase() + 'A', headers['Hafa-Change'] + ', ' + changeNumber()]) {
+    assert.equal((await send('/api/invites', { role: 'member' }, owner, { 'Hafa-Change': number })).data.error, 'invalid-change-number')
+  }
+  // Without the owner's access the link is gone too, also for the browser that made it.
+  assert.equal((await f.post('/api/devices/remove', { id: owner.id }, other.browser)).status, 200)
+  const removed = await send('/api/invites', { role: 'member' }, owner)
+  assert.deepEqual([removed.status, removed.data], [403, { error: 'access-denied' }])
+})
+
+test('a repeat is refused when what the device may do has changed', async t => {
+  let role = 'owner'
+  let done = 0
+  const f = await standalone(t, {
+    store: { identity: () => ({ id: 'example', role, state: 'active' }), touch() {} },
+    routes: new Map([['/change', syntheticRoute({
+      method: 'POST', roles: ['member', 'owner'], body: { kind: 'json', size: 100 }, handler: () => ({ done: ++done })
+    })]])
+  })
+  const options = {
+    method: 'POST', cookie: '__Host-hafa=' + token(), body: {}, headers: { 'Hafa-Change': changeNumber() }
+  }
+  assert.deepEqual((await f.http('/change', options)).data, { done: 1 })
+  role = 'member'
+  assert.deepEqual((await f.http('/change', options)).data, { error: 'access-denied' })
+  assert.equal(done, 1)
+})
+
+test('a refused change is not kept, so its repeat counts once things have changed', async t => {
+  const f = await fixture(t)
+  const owner = await f.firstOwner()
+  const remove = () => f.post('/api/devices/remove', { id: owner.id }, owner.browser, { 'Hafa-Change': '0'.repeat(32) })
+  assert.equal((await remove()).data.error, 'last-owner')
+  assert.equal((await remove()).data.error, 'last-owner')
+  await f.addDevice(owner, 'owner')
+  assert.equal((await remove()).status, 204)
+  assert.equal((await f.http('/api/session', { cookie: owner.browser })).data.state, 'removed')
+})
+
+test('a repeat waits for the first change, which goes on without its connection', async t => {
+  const started = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  let done = 0
+  let busy = false
+  let stopped = false
+  const f = await standalone(t, {
+    store: syntheticOwner,
+    photoReady() { if (busy) throw new ControlError(503, 'photo-checking') },
+    routes: new Map([['/change', syntheticRoute({
+      method: 'POST', body: { kind: 'json', size: 100 }, photoState: true, handler: () => ({}),
+      async act(_context, signal) {
+        busy = true
+        started.resolve()
+        await finish.promise
+        stopped = signal.aborted
+        busy = false
+        return { done: ++done }
+      }
+    })]])
+  })
+  const options = number => ({
+    method: 'POST', cookie: '__Host-hafa=' + token(), body: {}, headers: { 'Hafa-Change': number }
+  })
+  const change = options(changeNumber())
+  const first = f.open('/change', change)
+  const lost = assert.rejects(first.result)
+  first.send()
+  await started.promise
+  first.req.destroy()
+  await lost
+  const repeats = [f.http('/change', change), f.http('/change', change)]
+  await delay(100)
+  assert.equal((await f.http('/change', options(changeNumber()))).data.error, 'photo-checking')
+  finish.resolve()
+  for (const reply of await Promise.all(repeats)) assert.deepEqual([reply.status, reply.data], [200, { done: 1 }])
+  assert.equal(stopped, false)
+})
+
+test('every change on the page can be repeated, and a new one can too without doing anything for it', async t => {
+  const done = new Map()
+  const count = path => () => {
+    done.set(path, (done.get(path) ?? 0) + 1)
+    return { done: done.get(path) }
+  }
+  const identity = { id: 'example-owner', role: 'owner', state: 'active' }
+  const changes = [...controlRoutes].filter(([, route]) => route.method !== 'GET')
+  let current
+  const f = await standalone(t, {
+    store: {
+      identity: () => current.roles.includes('owner') ? identity : { state: 'waiting' },
+      joinInviteState: () => 'open', touch() {}
+    },
+    routes: new Map(changes.map(([path, route]) => [path, {
+      ...route, ...(route.visible && { visible: () => true }),
+      ...(route.act ? { handler: () => ({}), act: async () => count(path)() } : { handler: count(path) })
+    }]))
+  })
+  const runsAgain = []
+  for (const [path, route] of changes) {
+    if (route.body.kind === 'raw') {
+      assert.equal(path, '/api/photos/upload/:id', path + ' needs its own recovery')
+      continue
+    }
+    assert.equal(route.body.kind, 'json', path)
+    current = route
+    const id = [syntheticPhotoId(0), randomUUID()].find(id => route.param?.exec(id)?.[0] === id)
+    const options = {
+      method: 'POST', cookie: '__Host-hafa=' + token(), body: {}, headers: { 'Hafa-Change': changeNumber() }
+    }
+    const replies = [await f.http(path.replace(':id', id), options), await f.http(path.replace(':id', id), options)]
+    assert.deepEqual(replies.map(reply => reply.status), [200, 200], path)
+    if (done.get(path) === 2) runsAgain.push(path)
+    else assert.deepEqual(replies[1].data, replies[0].data, path)
+  }
+  assert.deepEqual(runsAgain, ['/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
+})
+
+test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {
+  let time = Date.now()
+  let done = 0
+  const agent = new Agent({ keepAlive: true })
+  t.after(() => agent.destroy())
+  const serve = options => standalone(t, {
+    now: () => (time += 1000), // Below the limit of changes in a minute.
+    store: { identity: hash => ({ id: hash, role: 'owner', state: 'active' }), touch() {} },
+    routes: new Map([['/change', syntheticRoute({
+      method: 'POST', body: { kind: 'json', size: 100 }, handler: () => ({ done: ++done })
+    })]]), ...options
+  })
+  const numbers = Array.from({ length: 201 }, changeNumber)
+  const device = () => '__Host-hafa=' + token()
+  const send = async (f, cookie, number) => (await f.http('/change', {
+    method: 'POST', cookie, body: {}, headers: { 'Hafa-Change': number }, agent
+  })).data.done
+
+  const short = await serve({ keepChanges: 1 })
+  assert.equal(await send(short, '__Host-hafa=' + 'q'.repeat(43), numbers[0]), 1)
+  await delay(50)
+  assert.equal(await send(short, '__Host-hafa=' + 'q'.repeat(43), numbers[0]), 2)
+
+  const f = await serve()
+  const [quiet, busy] = [device(), device()]
+  const first = await send(f, quiet, numbers[0])
+  const kept = []
+  for (const number of numbers) kept.push(await send(f, busy, number))
+  assert.equal(await send(f, quiet, numbers[0]), first)
+  assert.equal(await send(f, busy, numbers[200]), kept[200])
+  assert.notEqual(await send(f, busy, numbers[0]), kept[0], 'a device has room for 200')
+  for (let i = 0; i < 4; i++) {
+    const another = device()
+    for (const number of numbers.slice(1)) await send(f, another, number)
+  }
+  assert.notEqual(await send(f, quiet, numbers[0]), first, 'all devices together have room for 1000')
+})
+
+test('a phone that left connections behind can still open new ones', async t => {
+  const f = await standalone(t)
+  const agent = new Agent({ keepAlive: true, maxFreeSockets: 40 })
+  t.after(() => agent.destroy())
+  assert.deepEqual(new Set((await Promise.all(Array.from({ length: 32 }, () => f.http('/', { agent })))).map(r => r.status)), new Set([200]))
+  assert.equal(f.sockets.size, 32)
+  assert.equal((await f.http('/')).status, 200)
+  assert.ok(f.sockets.size <= 32)
 })
 
 test('handshake, header and request deadlines and malformed requests release sockets', { timeout: 20_000 }, async t => {
