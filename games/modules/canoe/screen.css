@@ -165,7 +165,7 @@
 }
 
 .game-canoe .is-places .is-few .canoe-total {
-  font-size: 1.8vw;
+  font-size: 2.4vw;
 }
 
 /* What comes next. */
@@ -218,10 +218,11 @@
 }
 
 .game-canoe .canoe-total {
-  height: 3.4vh;
-  font-size: 1.5vw;
-  line-height: 3.4vh;
+  height: 4.4vh;
+  font-size: 2vw;
+  line-height: 4.4vh;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 /* The star that the leader has in a race, for whoever leads the whole game. */
