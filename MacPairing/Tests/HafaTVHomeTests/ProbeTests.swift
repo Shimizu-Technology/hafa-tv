@@ -1339,7 +1339,7 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
     let tv = FakeProbeTV()
     let server = MockProbeServer()
     let terminal = ScriptedTerminal([
-        "", "y", "", "", "", "1", "y",
+        "", "y", "", "y", "", "y", "", "1", "y",
         "q"
     ])
     terminal.onWrite = { text in

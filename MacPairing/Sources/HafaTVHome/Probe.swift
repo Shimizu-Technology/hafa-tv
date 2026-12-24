@@ -2212,6 +2212,9 @@ final class ProbeRunner {
             case .proceed, .skip:
                 homeReturnFailures = 0
             case .stop:
+                if stopReason == nil || stopReason == "userStopped" {
+                    stopReason = "homeReturnFailedTwice"
+                }
                 triggerImmediateStop(
                     reason: "homeReturnFailedTwice",
                     message: "Home failed to bring back Hafa TV in 2 tries. Stopping session."
