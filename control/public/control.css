@@ -128,10 +128,6 @@ button:disabled { cursor: wait; opacity: .67; }
   height: 100%;
 }
 .invite-share-details { min-width: 0; }
-@media (min-width: 770px) {
-  .invite-link { grid-template-columns: 222px minmax(0, 1fr); }
-  .invite-qr { justify-self: start; width: 222px; }
-}
 .heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
 dialog::backdrop { background: #1020189c; }
@@ -172,7 +168,7 @@ dialog::backdrop { background: #1020189c; }
 .access-switch[aria-checked="true"] .access-switch-track::after { background: var(--on-accent); transform: translateX(20px); }
 .access-switch[aria-checked="mixed"] .access-switch-track { background: var(--wash); border-color: var(--accent); }
 .access-switch[aria-checked="mixed"] .access-switch-track::after { background: var(--accent); transform: translateX(10px); }
-@media (max-width: 350px) {
+@media (max-width: 21.9em) { /* Also a wider screen with large letters. */
   .access-switch { grid-template-columns: minmax(0, 1fr) 50px; }
   .access-switch-text { grid-row: span 2; }
   .access-switch-state { min-width: 0; text-align: center; align-self: start; order: 1; }
@@ -181,7 +177,7 @@ dialog::backdrop { background: #1020189c; }
 .person { max-width: 640px; gap: 16px; }
 .person > button { justify-self: start; }
 .person-heading { display: grid; gap: 6px; }
-.person-message { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; pointer-events: auto; }
+.photo-message.person-message { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; pointer-events: auto; }
 .person-message:not(:has(p:not(:empty))) { padding: 0; border: 0; background: none; box-shadow: none; } /* Still there for screen readers. */
 .access-status { color: var(--ink); font-weight: 600; }
 .access-status.inline-error { color: var(--danger); }
