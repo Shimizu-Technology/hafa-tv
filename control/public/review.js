@@ -834,6 +834,11 @@ export function reviewScreen({
     renderBanner()
   }
 
+  // Something worked. That's only read out while a toast about another photo still offers its button.
+  function sayDone(text, quiet = false) {
+    notify(text, quiet || Boolean(view.banner?.action))
+  }
+
   // Keeps the banner's button when the same press can be tried again.
   function setBannerRetry(text, banner, wasFocused = false) {
     setBanner({ ...banner, text, tone: 'error', action: banner?.action && { ...banner.action, busy: false } })
@@ -1544,7 +1549,7 @@ export function reviewScreen({
           setBanner(null)
         }
         restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
-        notify(message)
+        sayDone(message)
       }
 
       const recentMatch = (Array.isArray(fresh.recent) ? fresh.recent : []).find(r => r.id === item.id) ?? null
@@ -1727,7 +1732,7 @@ export function reviewScreen({
           setBanner(null)
         }
         restoreLostFocus(source, shouldRestoreFocus, focusInfo.removedIndex)
-        notify(action === 'hide' ? 'Photo hidden.' : 'Photo restored.')
+        sayDone(action === 'hide' ? 'Photo hidden.' : 'Photo restored.')
         onPhotoMutated?.()
       } else if (match?.photo?.state === photo.state && match.photo.version === photo.version) {
         const msg = 'Couldn’t reach Hafa TV, so that wasn’t saved. Try again.'
@@ -2055,7 +2060,7 @@ export function reviewScreen({
       replaceRecentItem(updated)
       if (view.banner === activeBanner) setBanner(null)
       if (wasFocused) reviewFocusElement(view.line.length ? skipBtn : emptyCheckBtn)
-      notify(label === 'Bring back' ? 'Back in To check.' : 'Undone.')
+      sayDone(label === 'Bring back' ? 'Back in To check.' : 'Undone.')
       requestPostWriteRefresh()
     } catch (error) {
       if (!view.active) return
@@ -2099,7 +2104,7 @@ export function reviewScreen({
       view.writeEpoch += 1
       if (view.banner === activeBanner) setBanner(null)
       if (wasFocused) reviewFocusElement(view.line.length ? skipBtn : emptyCheckBtn)
-      notify('Photo hidden.')
+      sayDone('Photo hidden.')
       onPhotoMutated?.()
       requestPostWriteRefresh()
     } catch (error) {
@@ -2198,7 +2203,7 @@ export function reviewScreen({
       syncPreload()
       syncStageGate()
       renderAll()
-      notify('Back in To check.', true)
+      sayDone('Back in To check.', true)
     } catch (error) {
       if (!view.active) return
       if (error.message === 'access-denied') return void await onAccessLost()
@@ -2237,7 +2242,7 @@ export function reviewScreen({
       replaceRecentItem(updated)
       removeSkippedItem(item.id)
       comeBack(updated)
-      notify('Back in To check.', view.undoing === item.id) // At the top it's plain to see.
+      sayDone('Back in To check.', view.undoing === item.id) // At the top it's plain to see.
       renderAll()
       if (wasFocused) focusAfterRecentRemoval(Math.max(0, rowIndex))
       requestPostWriteRefresh()
@@ -2281,7 +2286,7 @@ export function reviewScreen({
       if (!view.active) return
       view.writeEpoch += 1
       replaceRecentItem({ ...item, photo: { ...photo, state: result.state, version: result.version } })
-      notify(action === 'hide' ? 'Photo hidden.' : 'Photo restored.')
+      sayDone(action === 'hide' ? 'Photo hidden.' : 'Photo restored.')
       onPhotoMutated?.()
       renderRecent()
       requestPostWriteRefresh()
@@ -2349,7 +2354,7 @@ export function reviewScreen({
       view.writeEpoch += 1
       view.decidedVersions.delete(item.id)
       removeSkippedItem(item.id)
-      notify('Back in To check.')
+      sayDone('Back in To check.')
       renderSkipped()
       if (wasFocused) focusAfterSkippedRemoval(Math.max(0, tileIndex))
       onWaitingCount?.()

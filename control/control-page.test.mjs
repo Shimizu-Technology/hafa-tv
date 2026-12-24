@@ -1169,17 +1169,32 @@ function openGamePhotos(screen) {
   screen.buttonByKey('photo-filter').fire('click')
   inSheet(screen, 'game-photos').fire('click')
 }
-// Skipped is one of the library's filters, and From Immich is on To check.
+// Skipped is one of the library's filters. To check has its own address.
 async function openSkipped(screen) {
   if (screen.location.pathname !== '/photos') screen.tab('/photos')
   await setImmediate()
   if (screen.buttonByKey('photo-filter').textContent !== 'Skipped') filterTo(screen, 'skipped')
 }
-async function openFromImmich(screen) {
+async function openCheck(screen) {
   screen.tab('/check')
   await setImmediate()
-  screen.buttonByKey('check:immich').fire('click')
 }
+// "3 of 14" in the title: how many are left to check, with the one on the stage.
+const leftToCheck = screen => {
+  const words = screen.main.querySelectorAll('p').find(item => item.className === 'check-place').textContent
+  const [, number, total] = /^([\d,]+) of ([\d,]+)$/.exec(words) ?? []
+  return words === '1 photo' ? 1 : total ? Number(total.replaceAll(',', '')) - Number(number.replaceAll(',', '')) + 1 : 0
+}
+// What's said about a choice, and its one button.
+const saidWords = screen => screen.notice.classes.has('sr-only') ? '' : screen.notice.textContent
+const saidButton = screen => saidWords(screen) ? screen.notice.querySelectorAll('button')[0] : undefined
+const saidOf = screen => ({
+  get textContent() { return saidWords(screen) },
+  get hidden() { return !saidWords(screen) },
+  querySelector: name => screen.notice.querySelectorAll(name)[0],
+  querySelectorAll: name => screen.notice.querySelectorAll(name)
+})
+const checkText = screen => reviewSection(screen).textContent + '\n' + saidWords(screen) + '\n' + screen.strip.textContent
 const photoCountText = screen => screen.main.querySelectorAll('p').find(item => item.className === 'photo-count').textContent
 // What the page says about the photos: the message above the tabs, or the line there while something stays wrong.
 const feedback = screen => screen.notice.textContent && !screen.notice.classes.has('sr-only') ? screen.notice : screen.strip
@@ -1493,7 +1508,6 @@ test('a phone without a connection says so on Photos and on To check', async () 
     return { shown: [photo(1)], hidden: [], waiting: [], skipped: [] }
   }, new Map(), { navigator })
   await settled()
-  const top = () => p.main.querySelectorAll('p').find(line => line.className?.includes('review-offline'))
   p.tab('/check')
   await settled()
   for (const [onLine, words] of [[false, 'This device isn’t connected. Check its Wi-Fi.'], [true, 'Can’t reach Hafa TV. Trying again…']]) {
@@ -1505,14 +1519,11 @@ test('a phone without a connection says so on Photos and on To check', async () 
       await settled()
       assert.equal(p.strip.textContent, words)
     }
-    assert.equal(top().textContent, words)
-    assert.equal(top().hidden, false)
   }
   down = false
   await p.pass(16_000)
   await settled()
   assert.equal(p.strip.textContent, '')
-  assert.equal(top().hidden, true)
 })
 
 test('a hide without an answer says it may not have gone through, and trying again is the same change', async () => {
@@ -1571,58 +1582,68 @@ function pickFiles(screen, files, retry = false) {
   picker.fire('change')
 }
 
-test('waiting list disables Show until the photo loads for 700 ms, stays off on error, and notes changes by others', async () => {
+test('a photo somebody sent can go on the TV once it has been on the screen for 700 ms, not after an error, and changes by others are said', async () => {
   const [w1, w2, w3] = [photo(1, 'waiting'), photo(2, 'waiting'), photo(3, 'waiting')]
   const f = gallery([w1, w2], { path: '/check' })
   const { screen } = f
   await setImmediate()
-  assert.equal(screen.button('Waiting (2)').attributes.get('aria-pressed'), 'true')
+  assert.equal(leftToCheck(screen), 2)
 
-  const show1 = () => screen.main.querySelectorAll('[data-control]').find(el => el.dataset.control.startsWith('review:show:'))
-  assert.equal(show1().disabled, true)
-  show1().fire('click')
+  const show = screen.buttonByKey('review-approve')
+  const picture = () => reviewStageImgs(screen)[0]
+  const isOff = () => show.attributes.get('aria-disabled') === 'true'
+  assert.equal(picture().src, photoPath(w1, 'full'))
+  assert.equal(isOff(), true)
+  show.fire('click')
   assert.equal(f.writes.size, 0)
 
-  grid(screen).querySelector('img').fire('load')
-  assert.equal(show1().disabled, true)
+  picture().fire('load')
   screen.advance(699)
-  assert.equal(show1().disabled, true)
+  show.fire('click')
+  assert.equal(f.writes.size, 0)
   screen.advance(1)
   screen.tick(700)
-  assert.equal(show1().disabled, false)
-
-  show1().fire('click')
+  assert.equal(isOff(), false)
+  show.fire('click')
   assert.equal(f.writes.has(photoPath(w1, 'show')), true)
+
+  // The next one is there at once, and can't go on the TV with an immediate second tap.
+  assert.equal(picture().src, photoPath(w2, 'full'))
+  show.fire('click')
+  assert.equal(f.writes.has(photoPath(w2, 'show')), false)
   f.confirm(w1, 'show')
   await setImmediate()
+  assert.equal(leftToCheck(screen), 1)
 
-  // Next waiting photo must not be approvable on an immediate second tap.
-  assert.equal(show1().disabled, true)
-  show1().fire('click')
+  // A picture that doesn't load keeps it off, also after 700 ms.
+  picture().fire('error')
+  screen.advance(700)
+  screen.tick(700)
+  assert.equal(isOff(), true)
+  show.fire('click')
   assert.equal(f.writes.has(photoPath(w2, 'show')), false)
 
-  // If the image fails to load, Show stays disabled even after 700 ms.
-  grid(screen).querySelector('img').fire('error')
+  // Loaded after another try, and seen for 700 ms, it works again.
+  screen.buttonByKey('review-retry-picture').fire('click')
+  assert.equal(isOff(), true)
+  picture().fire('load')
+  show.fire('click')
+  assert.equal(f.writes.has(photoPath(w2, 'show')), false)
   screen.advance(700)
   screen.tick(700)
-  assert.equal(show1().disabled, true)
 
-  // Retrying the image and loading it for 700 ms enables Show.
-  screen.button('Retry image').fire('click')
-  assert.equal(show1().disabled, true)
-  grid(screen).querySelector('img').fire('load')
-  assert.equal(show1().disabled, true)
-  screen.advance(700)
-  screen.tick(700)
-  assert.equal(show1().disabled, false)
-
-  // Another owner acts on w2 while w3 waits behind it.
+  // Another owner acts on w2 while w3 waits behind it. w2 stays, says so, and can't be decided any more.
   f.library.set(w2.id, { ...w2, state: 'skipped', version: 2 })
   f.library.set(w3.id, w3)
   screen.tick(3000)
   await setImmediate()
-  assert.match(feedback(screen).textContent, /someone else|another owner/i)
-  assert.equal(show1().disabled, true)
+  assert.equal(picture().src, photoPath(w2, 'full'))
+  assert.match(reviewSection(screen).textContent, /Someone else already skipped this photo/)
+  show.fire('click')
+  assert.equal(f.writes.has(photoPath(w2, 'show')), false)
+  screen.buttonByKey('review-next-photo').fire('click')
+  assert.equal(picture().src, photoPath(w3, 'full'))
+  assert.equal(isOff(), true)
 })
 
 test('Choose file again opens the picker synchronously in the click, checks the receipt after a file is chosen, and never labels an old receipt with a new file name', async () => {
@@ -4037,10 +4058,10 @@ function reviewHarness({
         return structuredClone(updated)
       }
     }
-    const photoAction = /^\/api\/photos\/([0-9a-f]{32})\/(hide|restore)$/.exec(reqPath)
+    const photoAction = /^\/api\/photos\/([0-9a-f]{32})\/(hide|restore|show|skip|reconsider)$/.exec(reqPath)
     if (photoAction) {
       const [, pid, verb] = photoAction
-      const nextState = verb === 'hide' ? 'hidden' : 'shown'
+      const nextState = { hide: 'hidden', skip: 'skipped', reconsider: 'waiting' }[verb] ?? 'shown'
       const target = libraryPhotos.find(p => p.id === pid)
       if (target) {
         target.state = nextState
@@ -4089,7 +4110,277 @@ function reviewHarness({
   }
 }
 
-test('From Immich tab shows waiting count, formats dates per note, disables Approve until loaded, and blocks double tap', async () => {
+// --- To check: one line of what people sent and what's new in the photo library (p9.3) ---
+
+const onStage = screen => reviewStageImgs(screen)[0]?.src
+const decisions = screen => screen.calls.filter(({ path }) => /\/(show|skip|approve|back|reconsider|hide)$/.test(path)).map(({ path }) => path)
+const reviewPath = (item, action) => '/api/review/' + item.id + '/' + action
+// The picture has loaded and was looked at for long enough.
+function lookAt(f) {
+  reviewStageImgs(f.screen)[0].fire('load')
+  f.wait(700)
+}
+async function tapCheck(f, key) {
+  f.wait(700)
+  f.screen.buttonByKey(key).fire('click')
+  await settled()
+}
+const about = screen => ['review-from', 'review-caption details'].map(name => reviewSection(screen).querySelectorAll('p').find(p => p.className === name).textContent)
+
+test('To check is one line: what people sent first, then the photo library, with who, when and how many', async () => {
+  const s1 = { ...albumPhoto(21, 'waiting'), addedBy: 'Kiko’s iPad', added: Date.now() }
+  const s2 = { ...albumPhoto(22, 'waiting'), added: Date.UTC(2020, 5, 15, 2, 5) }
+  const l1 = reviewItem(1)
+  const f = reviewHarness({ photos: [albumPhoto(1, 'shown'), s1, s2], next: [l1], waitingTotal: 12 })
+  await settled()
+  const { screen } = f
+  assert.equal(leftToCheck(screen), 14)
+  assert.equal(onStage(screen), photoPath(s1, 'full'))
+  assert.match(about(screen).join('|'), /^Sent by Kiko’s iPad\|Today, \d+:\d\d [AP]M$/)
+  assert.deepEqual(reviewPreloadImgs(screen).map(img => img.src), [photoPath(s2, 'full'), previewSrc(l1)], 'the next two are loaded ahead, from both')
+
+  lookAt(f)
+  await tapCheck(f, 'review-approve')
+  assert.deepEqual(about(screen), ['Sent by family', '15 June 2020, 12:05 PM'])
+  await tapCheck(f, 'review-skip')
+  assert.equal(about(screen)[0], 'From the photo library')
+  assert.match(screen.main.querySelectorAll('p').find(p => p.className === 'check-place').textContent, /^3 of 14$/)
+  lookAt(f)
+  await tapCheck(f, 'review-approve')
+  assert.deepEqual(decisions(screen), [photoPath(s1, 'show'), photoPath(s2, 'skip'), reviewPath(l1, 'approve')])
+})
+
+test('nothing from the photo library shows before it’s known what people sent, and if that can’t be read the library still works', async () => {
+  let answer
+  const f = reviewHarness({
+    next: [reviewItem(1)], photos: [albumPhoto(21, 'waiting')],
+    onRequest: path => path === '/api/photos' ? answer?.() ?? new Promise(() => {}) : undefined
+  })
+  await settled()
+  assert.equal(onStage(f.screen), undefined)
+  assert.match(reviewSection(f.screen).textContent, /Loading photos…/)
+
+  answer = () => ({ status: 500, error: 'try-again' })
+  const g = reviewHarness({ next: [reviewItem(1)], onRequest: path => path === '/api/photos' ? answer() : undefined })
+  await g.screen.pass(1400)
+  await settled()
+  assert.equal(onStage(g.screen), previewSrc(reviewItem(1)))
+  assert.match(g.screen.main.textContent, /Couldn’t load photos\./)
+})
+
+test('a swipe does what the button does, by the same rules', async () => {
+  const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
+  const f = reviewHarness({ photos: [albumPhoto(1, 'shown'), s1, s2, s3] })
+  await settled()
+  const { screen } = f
+  const stage = reviewSection(screen).querySelectorAll('div').find(div => div.className === 'review-stage')
+  const swipe = (dx, { dy = 0, second = false, type = 'touch' } = {}) => {
+    const at = (x, y) => ({ pointerId: 1, isPrimary: true, pointerType: type, clientX: x, clientY: y, target: {} })
+    stage.fire('pointerdown', at(200, 300))
+    stage.fire('pointermove', at(200 + dx / 2, 300 + dy / 2))
+    if (second) stage.fire('pointerdown', { ...at(100, 300), pointerId: 2, isPrimary: false })
+    stage.fire('pointermove', at(200 + dx, 300 + dy))
+    stage.fire('pointerup', at(200 + dx, 300 + dy))
+  }
+  // Not before the picture has loaded, and not before it was there for 700 ms.
+  f.wait(1000)
+  swipe(200)
+  reviewStageImgs(screen)[0].fire('load')
+  swipe(200)
+  assert.deepEqual(decisions(screen), [])
+  f.wait(700)
+  // Not when it goes back, up or down, with two fingers, or with a mouse.
+  swipe(30)
+  swipe(140, { dy: 300 })
+  swipe(200, { second: true })
+  swipe(200, { type: 'mouse' })
+  assert.deepEqual(decisions(screen), [])
+  // Right is yes.
+  swipe(200)
+  assert.deepEqual(decisions(screen), [photoPath(s1, 'show')])
+  // A second one right after it doesn't decide the next photo, in either direction.
+  reviewStageImgs(screen)[0].fire('load')
+  swipe(200)
+  swipe(-200)
+  assert.equal(decisions(screen).length, 1)
+  await settled()
+  // Left is skip.
+  f.wait(700)
+  swipe(-200)
+  assert.deepEqual(decisions(screen), [photoPath(s1, 'show'), photoPath(s2, 'skip')])
+  assert.equal(onStage(screen), photoPath(s3, 'full'))
+})
+
+test('Undo in To check brings the latest photo back to the stage, from both places, one after the other', async () => {
+  const s1 = albumPhoto(21, 'waiting')
+  const l1 = reviewItem(1)
+  const f = reviewHarness({ photos: [albumPhoto(1, 'shown'), s1], next: [l1, reviewItem(2)] })
+  await settled()
+  const { screen } = f
+  assert.equal(screen.buttonByKey('check-undo').hidden, true)
+  await tapCheck(f, 'review-skip')
+  lookAt(f)
+  await tapCheck(f, 'review-approve')
+  assert.equal(leftToCheck(screen), 1)
+  screen.buttonByKey('check-undo').fire('click')
+  await settled()
+  assert.equal(onStage(screen), previewSrc({ ...l1, version: 3 }))
+  assert.equal(leftToCheck(screen), 2)
+  screen.buttonByKey('check-undo').fire('click')
+  await settled()
+  assert.equal(onStage(screen), photoPath(s1, 'full'))
+  assert.equal(leftToCheck(screen), 3)
+  assert.equal(screen.buttonByKey('check-undo').hidden, true)
+  assert.deepEqual(decisions(screen).slice(2), [reviewPath(l1, 'back'), photoPath(s1, 'reconsider')])
+  // It came back under somebody's finger, so it has to be looked at again.
+  screen.buttonByKey('review-skip').fire('click')
+  assert.equal(decisions(screen).length, 4)
+})
+
+test('Undo of Put on the TV takes a sent photo off the TV again and says where it is', async () => {
+  const s1 = albumPhoto(21, 'waiting')
+  const f = reviewHarness({
+    photos: [albumPhoto(1, 'shown'), s1, albumPhoto(22, 'waiting')],
+    onRequest: (path, data) => path === '/api/photos/many/hide' ? { changed: data.photos.map(({ id, version }) => ({ id, state: 'hidden', version: version + 1 })), already: [], failed: [] } : undefined
+  })
+  await settled()
+  lookAt(f)
+  await tapCheck(f, 'review-approve')
+  f.screen.buttonByKey('check-undo').fire('click')
+  await settled()
+  assert.deepEqual(decisions(f.screen), [photoPath(s1, 'show'), '/api/photos/many/hide'])
+  assert.equal(toastWords(f.screen), 'Off the TV again. You’ll find it under Hidden.')
+})
+
+test('Undo that’s tapped while the choice is on its way waits for it', async () => {
+  const s1 = albumPhoto(21, 'waiting')
+  const hold = Promise.withResolvers()
+  let done = false
+  const f = reviewHarness({ photos: [s1, albumPhoto(22, 'waiting')], onRequest(path) {
+    if (path === photoPath(s1, 'skip')) return hold.promise
+    if (path === '/api/photos' && done) return { shown: [], hidden: [], waiting: [], skipped: [{ ...s1, state: 'skipped', version: 2 }], choice: { mode: 'all', version: 1 }, albums: [] }
+  } })
+  await settled()
+  f.wait(700)
+  f.screen.buttonByKey('review-skip').fire('click')
+  f.screen.buttonByKey('check-undo').fire('click')
+  await settled()
+  assert.equal(f.screen.buttonByKey('check-undo').attributes.get('aria-disabled'), 'true')
+  assert.deepEqual(decisions(f.screen), [photoPath(s1, 'skip')])
+  done = true
+  hold.resolve({ id: s1.id, state: 'skipped', version: 2 })
+  await settled()
+  assert.deepEqual(decisions(f.screen).slice(1), [photoPath(s1, 'reconsider')])
+})
+
+test('a sent photo comes back when the choice wasn’t saved, and nobody is told so when it was', async () => {
+  for (const [answer, state, said] of [
+    [() => ({ status: 429, error: 'slow-down' }), 'waiting', /Wait a moment and try again\./],
+    [() => ({ status: 500, error: 'photo-change-failed' }), 'waiting', /Couldn’t update this photo\. Try again\./],
+    [() => Promise.reject(new TypeError('cut')), 'waiting', /so that choice wasn’t saved\. Try again\./],
+    [() => Promise.reject(new TypeError('cut')), 'skipped', null],
+    [() => Promise.reject(new TypeError('cut')), 'deleted', /Couldn’t confirm that choice\. The list is up to date\./]
+  ]) {
+    const [s1, s2] = [albumPhoto(21, 'waiting'), albumPhoto(22, 'waiting')]
+    let saved = 'waiting'
+    const f = reviewHarness({
+      onRequest(path) {
+        if (path === photoPath(s1, 'skip')) {
+          saved = state
+          return answer()
+        }
+        if (path !== '/api/photos') return
+        const now = { ...s1, state: saved, version: saved === 'waiting' ? 1 : 2 }
+        return { shown: [], hidden: [], waiting: [...(saved === 'waiting' ? [now] : []), s2], skipped: saved === 'skipped' ? [now] : [], choice: { mode: 'all', version: 1 }, albums: [] }
+      }
+    })
+    await settled()
+    await tapCheck(f, 'review-skip')
+    await settled()
+    assert.equal(onStage(f.screen), photoPath(state === 'waiting' ? s1 : s2, 'full'), state)
+    assert.equal(leftToCheck(f.screen), state === 'waiting' ? 2 : 1, state)
+    if (said) assert.match(checkText(f.screen), said)
+    else {
+      assert.equal(saidWords(f.screen), '')
+      assert.equal(f.screen.buttonByKey('check-undo').hidden, false, 'it was saved, so it can be undone')
+    }
+  }
+})
+
+test('two people checking what was sent: the other choice wins and is said, with the photo it’s about', async () => {
+  const [s1, s2] = [albumPhoto(21, 'waiting'), albumPhoto(22, 'waiting')]
+  const f = reviewHarness({
+    photos: [s1, s2],
+    onRequest: path => path === photoPath(s1, 'skip') ? { status: 409, error: 'photo-changed', current: { ...s1, state: 'shown', version: 2 } } : undefined
+  })
+  await settled()
+  await tapCheck(f, 'review-skip')
+  assert.equal(toastWords(f.screen), 'Someone already put this photo on the TV.')
+  assert.equal(f.screen.notice.querySelectorAll('img')[0].src, photoPath(s1, 'thumb'))
+  assert.equal(onStage(f.screen), photoPath(s2, 'full'))
+})
+
+test('a photo whose file is missing can be skipped, and not put on the TV', async () => {
+  const s1 = albumPhoto(21, 'waiting', { fileMissing: true })
+  const f = reviewHarness({ photos: [s1] })
+  await settled()
+  assert.match(reviewSection(f.screen).textContent, /The file is missing, so this photo can’t go on the TV\./)
+  await tapCheck(f, 'review-approve')
+  assert.deepEqual(decisions(f.screen), [])
+  await tapCheck(f, 'review-skip')
+  assert.deepEqual(decisions(f.screen), [photoPath(s1, 'skip')])
+})
+
+test('choosing many: one request for each photo that was seen, and Undo for all of them', async () => {
+  const [s1, s2] = [albumPhoto(21, 'waiting'), albumPhoto(22, 'waiting')]
+  const l1 = reviewItem(1)
+  const f = reviewHarness({ photos: [albumPhoto(1, 'shown'), s1, s2], next: [l1] })
+  await settled()
+  const { screen } = f
+  screen.buttonByKey('check-many').fire('click')
+  await settled()
+  assert.equal(screen.location.hash, '#many')
+  assert.equal(reviewSection(screen).hidden, true)
+  const tile = id => screen.buttonByKey('pick:' + id)
+  for (const { id } of [s1, l1]) tile(id).querySelectorAll('img')[0].fire('load') // s2 hasn't loaded, so nobody has seen it.
+  screen.buttonByKey('select-all').fire('click')
+  screen.buttonByKey('selected:show').fire('click')
+  await settled()
+  await settled()
+  assert.deepEqual(decisions(screen), [photoPath(s1, 'show'), reviewPath(l1, 'approve')])
+  assert.equal(toastWords(screen), 'Put on the TV: 2 photos. 1 is still here, because you haven’t seen it yet.')
+  assert.ok(tile(s2.id))
+  assert.equal(tile(s1.id), undefined)
+
+  screen.notice.querySelectorAll('button')[0].fire('click')
+  await settled()
+  await settled()
+  assert.deepEqual(decisions(screen).slice(2), [photoPath(s1, 'hide'), reviewPath(l1, 'back')])
+  assert.equal(toastWords(screen), 'Back in To check: 1. Off the TV again: 1. You’ll find it under Hidden.')
+  screen.buttonByKey('select-cancel').fire('click')
+  await settled()
+  assert.equal(screen.location.hash, '')
+  assert.equal(reviewSection(screen).hidden, false)
+})
+
+test('choosing many stops at a cut connection or the limit, and keeps what wasn’t sent', async () => {
+  for (const [answer, words] of [[() => Promise.reject(new TypeError('cut')), /Then the connection was cut\./], [() => ({ status: 429, error: 'slow-down' }), /Wait a minute, then go on with the rest\./]]) {
+    const [s1, s2, s3] = [21, 22, 23].map(n => albumPhoto(n, 'waiting'))
+    const f = reviewHarness({ photos: [s1, s2, s3], path: '/check#many', onRequest: path => path === photoPath(s2, 'skip') ? answer() : undefined })
+    await settled()
+    for (const { id } of [s1, s2, s3]) f.screen.buttonByKey('pick:' + id).querySelectorAll('img')[0].fire('load')
+    f.screen.buttonByKey('select-all').fire('click')
+    f.screen.buttonByKey('selected:skip').fire('click')
+    await f.screen.pass(12_000)
+    await settled()
+    assert.match(toastWords(f.screen), /^Skipped 1 photo\. /)
+    assert.match(toastWords(f.screen), words)
+    assert.equal(decisions(f.screen).includes(photoPath(s3, 'skip')), false)
+    assert.equal(f.screen.buttonByKey('pick:' + s3.id).attributes.get('aria-pressed'), 'true')
+  }
+})
+
+test('To check says how many are left, formats dates per note, disables Approve until loaded, and blocks double tap', async () => {
   const now = Date.now()
   const day = 24 * 60 * 60 * 1000
   const items = [
@@ -4100,10 +4391,7 @@ test('From Immich tab shows waiting count, formats dates per note, disables Appr
   const f = reviewHarness({ next: items, waitingTotal: 200 })
   await setImmediate()
 
-  // Tab badge says "From Immich (200)" beside Waiting and Skipped.
-  const immichTab = f.screen.button('From Immich (200)')
-  assert.ok(immichTab)
-  immichTab.fire('click')
+  assert.equal(f.screen.main.querySelectorAll('p').find(p => p.className === 'check-place').textContent, '1 of 200')
 
   const caption = () => reviewSection(f.screen).querySelectorAll('p').find(p => p.className === 'review-caption details')
   assert.equal(caption().textContent, 'Taken 12 November 2024 · added today')
@@ -4150,7 +4438,7 @@ test('From Immich tab shows waiting count, formats dates per note, disables Appr
   f.wait(700)
   await setImmediate()
   assert.equal(caption().textContent, 'Taken 14 November 2024 · added 15 June 2020')
-  assert.match(reviewSection(f.screen).textContent, /Couldn’t prepare it: too big/)
+  assert.match(checkText(f.screen), /Couldn’t prepare it: too big/)
 })
 
 test('preloads 2 pictures ahead keeping elements, queues new arrivals behind current photo, and restores on server refusal', async () => {
@@ -4167,7 +4455,7 @@ test('preloads 2 pictures ahead keeping elements, queues new arrivals behind cur
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (4)').fire('click')
+  assert.equal(leftToCheck(f.screen), 4)
 
   const img1 = reviewStageImgs(f.screen)[0]
   const [img2, img3] = reviewPreloadImgs(f.screen)
@@ -4212,7 +4500,7 @@ test('preloads 2 pictures ahead keeping elements, queues new arrivals behind cur
   await setImmediate()
   // Refusal arrived: p1 is back at the front with a plain reason!
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p1))
-  assert.match(reviewSection(f.screen).textContent, /Still updating the TV from an earlier change/)
+  assert.match(checkText(f.screen), /Still updating the TV from an earlier change/)
 
   // Also test network failure (lost reply) where server did NOT save it -> reads state first, then restores photo with plain reason.
   reviewStageImgs(f.screen)[0].fire('load')
@@ -4221,7 +4509,7 @@ test('preloads 2 pictures ahead keeping elements, queues new arrivals behind cur
   f.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p1))
-  assert.match(reviewSection(f.screen).textContent, /Couldn’t reach Hafa TV, so that choice wasn’t saved/)
+  assert.match(checkText(f.screen), /Couldn’t reach Hafa TV, so that choice wasn’t saved/)
 })
 
 test('Just now renders last 10 choices with exact texts, already-had cases, and Add to album dialog', async () => {
@@ -4255,7 +4543,7 @@ test('Just now renders last 10 choices with exact texts, already-had cases, and 
     recent: firstTen
   })
   await setImmediate()
-  f.screen.button('From Immich').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
 
   const rows = () => reviewSection(f.screen).querySelectorAll('li').filter(li => li.className === 'review-recent-item')
   assert.equal(rows().length, 10)
@@ -4265,13 +4553,13 @@ test('Just now renders last 10 choices with exact texts, already-had cases, and 
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(2)).textContent, 'Undo')
   assert.match(rows()[2].textContent, /Added/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(3)).textContent, 'Hide')
-  assert.match(rows()[3].textContent, /Added, not in today’s rotation/)
+  assert.match(rows()[3].textContent, /Added\. It takes its turn on the TV another day/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(4)).textContent, 'Hide')
   assert.match(rows()[4].textContent, /Added\. Not playing, because the TV is showing Family/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(5)).textContent, 'Add to album')
   assert.match(rows()[5].textContent, /Couldn’t prepare it: too big/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(6)), undefined)
-  assert.match(rows()[6].textContent, /No longer in Immich, so it wasn’t added/)
+  assert.match(rows()[6].textContent, /No longer in the photo library, so it wasn’t added/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(7)), undefined)
   assert.match(rows()[7].textContent, /Deleted from Hafa TV/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(8)), undefined)
@@ -4307,20 +4595,19 @@ test('Just now renders last 10 choices with exact texts, already-had cases, and 
   f.screen.tick(3000)
   await setImmediate()
   assert.match(rows()[0].textContent, /You already have this photo\. It’s waiting to be checked/)
-  assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(20)).textContent, 'Open Waiting')
+  assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(20)).textContent, 'Check it now')
   assert.match(rows()[1].textContent, /You already have this photo\. It was skipped earlier/)
   assert.equal(f.screen.buttonByKey('recent:' + reviewUuid(21)).textContent, 'Open Skipped')
 
   f.screen.buttonByKey('recent:' + reviewUuid(20)).fire('click')
-  assert.equal(f.screen.button('Waiting (1)').attributes.get('aria-pressed'), 'true')
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(reviewStageImgs(f.screen)[0].src, photoPath(pAlreadyWaiting, 'full'))
   f.screen.buttonByKey('recent:' + reviewUuid(21)).fire('click')
   await setImmediate()
   assert.equal(f.screen.location.pathname, '/photos')
   assert.equal(f.screen.buttonByKey('photo-filter').textContent, 'Skipped')
 })
 
-test('Skipped shows From Immich group 60 at a time, replaces broken thumbs with a plain tile, and Bring back returns items', async () => {
+test('Skipped shows the photo library’s group 60 at a time, replaces broken thumbs with a plain tile, and Bring back returns items', async () => {
   const page1 = Array.from({ length: 60 }, (_, i) => reviewItem(100 + i, { state: 'skipped', version: 2 }))
   const page2 = Array.from({ length: 5 }, (_, i) => reviewItem(200 + i, { state: 'skipped', version: 2 }))
   const cursor = '1798099200000-' + reviewUuid(159)
@@ -4336,8 +4623,8 @@ test('Skipped shows From Immich group 60 at a time, replaces broken thumbs with 
 
   const skippedSection = f.screen.main.querySelectorAll('section').find(s => s.className === 'review-skipped-section stack')
   assert.equal(skippedSection.hidden, false)
-  assert.equal(skippedSection.querySelector('h2').textContent, 'From Immich')
-  const tiles = () => skippedSection.querySelectorAll('article').filter(a => a.className === 'photo-tile review-skipped-tile')
+  assert.equal(skippedSection.querySelector('h2').textContent, 'From the photo library')
+  const tiles = () => skippedSection.querySelectorAll('article').filter(a => a.className === 'review-skipped-tile')
   assert.equal(tiles().length, 60)
   assert.match(tiles()[0].querySelector('img').src, /\/api\/review\/.*\/thumb$/)
 
@@ -4361,38 +4648,38 @@ test('Skipped shows From Immich group 60 at a time, replaces broken thumbs with 
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/review/' + page1[0].id + '/back' && c.data.version === 2))
   assert.equal(tiles().length, 64)
-  await openFromImmich(f.screen)
-  assert.ok(f.screen.button('From Immich (1)'))
+  await openCheck(f.screen)
+  assert.equal(leftToCheck(f.screen), 1)
 })
 
 test('Empty, 12 getting ready, Check now, every trouble line, and Immich not set up yet render accurately', async () => {
   const f = reviewHarness({ immich: 'not-set-up', approving: 12 })
   await setImmediate()
-  f.screen.button('From Immich').fire('click')
-  assert.match(reviewSection(f.screen).textContent, /Immich isn’t set up yet\./)
-  assert.match(reviewSection(f.screen).textContent, /12 getting ready/)
+  assert.equal(leftToCheck(f.screen), 0)
+  assert.match(checkText(f.screen), /The photo library isn’t set up yet\./)
+  assert.match(checkText(f.screen), /12 getting ready/)
   assert.equal(f.screen.buttonByKey('review-check-empty').parentElement.hidden, true)
 
   // Empty queue when configured -> exact empty text + Check now.
   f.setImmich('ok')
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /Nothing to review\. New photos appear here a few minutes after your phone backs them up\./)
-  assert.match(reviewSection(f.screen).textContent, /12 getting ready/)
+  assert.match(checkText(f.screen), /Nothing to check\s*New photos from the photo library appear here a few minutes after your phone backs them up\./)
+  assert.match(checkText(f.screen), /12 getting ready/)
   const checkBtn = f.screen.buttonByKey('review-check-empty')
   assert.equal(checkBtn.disabled, false)
   checkBtn.fire('click')
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/review/check'))
   assert.equal(checkBtn.disabled, true)
-  assert.equal(checkBtn.textContent, 'Checking…')
+  assert.equal(checkBtn.textContent, 'Looking…')
 
-  // Every trouble line appears above the queue and ends with "Your choices are saved."
+  // Every trouble line stays on the screen and ends with "Your choices are saved."
   const cases = [
-    ['unreachable', null, 'Can’t reach Immich. Your choices are saved.'],
-    ['key-refused', null, 'Immich refused the key. An owner needs to set it again. Your choices are saved.'],
-    ['sharing-off', null, 'Immich isn’t sharing photos any more. Your choices are saved.'],
-    ['unexpected', null, 'Immich answered in a way Hafa TV doesn’t know. Your choices are saved.'],
+    ['unreachable', null, 'Can’t reach the photo library. Your choices are saved.'],
+    ['key-refused', null, 'The photo library refused the key. An owner needs to set it again. Your choices are saved.'],
+    ['sharing-off', null, 'The photo library isn’t sharing photos any more. Your choices are saved.'],
+    ['unexpected', null, 'The photo library answered in a way Hafa TV doesn’t know. Your choices are saved.'],
     ['ok', 'low-space', 'Hafa TV is low on space. Your choices are saved.'],
     ['ok', 'no-converter', 'Photos can’t be prepared right now. Your choices are saved.']
   ]
@@ -4402,9 +4689,7 @@ test('Empty, 12 getting ready, Check now, every trouble line, and Immich not set
     f.setPaused(pausedState)
     f.screen.tick(3000)
     await setImmediate()
-    const troubleBox = reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-trouble stack')
-    assert.equal(troubleBox.hidden, false, immichState + '/' + pausedState)
-    assert.equal(troubleBox.textContent, expected)
+    assert.equal(f.screen.strip.textContent, expected, immichState + '/' + pausedState)
   }
 })
 
@@ -4418,7 +4703,7 @@ test('picture load error keeps Skip working with retry-later message, and 3s pol
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
 
   const isReviewGet = c => c.path === '/api/review' || c.path.startsWith('/api/review?current=')
   const reviewCallsBefore = f.screen.calls.filter(isReviewGet).length
@@ -4428,7 +4713,7 @@ test('picture load error keeps Skip working with retry-later message, and 3s pol
   assert.equal(f.screen.calls.filter(isReviewGet).length, reviewCallsBefore + 1)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
   assert.equal(f.screen.buttonByKey('review-skip').attributes.get('aria-disabled'), undefined)
-  assert.match(reviewSection(f.screen).textContent, /It’ll be tried again later/)
+  assert.match(checkText(f.screen), /It’ll be tried again later/)
 
   // Skip still works on a picture that won't load (after 700 ms on screen)!
   f.wait(700)
@@ -4472,9 +4757,9 @@ test('two owners deciding at once handles every combination and 409 review-chang
     [items[1].id + ':approve', { status: 409, error: 'review-changed', current: { ...items[1], state: 'approved', version: 3, photo: { id: albumPhoto(50).id, state: 'shown', version: 1, plays: true, inRotation: true } } }],
     // 3. Both skipped -> move on silently
     [items[2].id + ':skip', { status: 409, error: 'review-changed', current: { ...items[2], state: 'skipped', version: 2, photo: null } }],
-    // 4. I skipped, other approved (still approving) -> "Someone already approved this photo." + Undo
+    // 4. I skipped, other approved (still approving) -> "Someone already put this photo on the TV." + Undo
     [items[3].id + ':skip', { status: 409, error: 'review-changed', current: { ...items[3], state: 'approving', version: 2, photo: null } }],
-    // 5. I skipped, other approved (already added) -> "Someone already approved this photo." + Hide
+    // 5. I skipped, other approved (already added) -> "Someone already put this photo on the TV." + Hide
     [items[4].id + ':skip', { status: 409, error: 'review-changed', current: { ...items[4], state: 'approved', version: 3, photo: { id: albumPhoto(51).id, state: 'shown', version: 1, plays: true, inRotation: true } } }],
     // 6. I approved, other skipped -> "Someone already skipped this photo." + Bring back
     [items[5].id + ':approve', { status: 409, error: 'review-changed', current: { ...items[5], state: 'skipped', version: 2, photo: null } }],
@@ -4497,9 +4782,9 @@ test('two owners deciding at once handles every combination and 409 review-chang
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (8)').fire('click')
+  assert.equal(leftToCheck(f.screen), 8)
 
-  const banner = () => reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = () => saidOf(f.screen)
 
   // Case 1: approve + approving -> silent
   reviewStageImgs(f.screen)[0].fire('load')
@@ -4521,24 +4806,24 @@ test('two owners deciding at once handles every combination and 409 review-chang
   await setImmediate()
   assert.equal(banner().hidden, true)
 
-  // Case 4: skip + approving -> "Someone already approved this photo." + Undo
+  // Case 4: skip + approving -> "Someone already put this photo on the TV." + Undo
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
   assert.equal(banner().hidden, false)
-  assert.match(banner().textContent, /Someone already approved this photo\./)
-  assert.equal(f.screen.buttonByKey('review-banner-action').textContent, 'Undo')
-  f.screen.buttonByKey('review-banner-action').fire('click')
+  assert.match(banner().textContent, /Someone already put this photo on the TV\./)
+  assert.equal(saidButton(f.screen).textContent, 'Undo')
+  saidButton(f.screen).fire('click')
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/review/' + items[3].id + '/back' && c.data.version === 2))
 
-  // Case 5: skip + approved -> "Someone already approved this photo." + Hide
+  // Case 5: skip + approved -> "Someone already put this photo on the TV." + Hide
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
-  assert.match(banner().textContent, /Someone already approved this photo\./)
-  assert.equal(f.screen.buttonByKey('review-banner-action').textContent, 'Hide')
-  f.screen.buttonByKey('review-banner-action').fire('click')
+  assert.match(banner().textContent, /Someone already put this photo on the TV\./)
+  assert.equal(saidButton(f.screen).textContent, 'Hide')
+  saidButton(f.screen).fire('click')
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/photos/' + albumPhoto(51).id + '/hide' && c.data.version === 1))
 
@@ -4548,8 +4833,8 @@ test('two owners deciding at once handles every combination and 409 review-chang
   f.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
   assert.match(banner().textContent, /Someone already skipped this photo\./)
-  assert.equal(f.screen.buttonByKey('review-banner-action').textContent, 'Bring back')
-  f.screen.buttonByKey('review-banner-action').fire('click')
+  assert.equal(saidButton(f.screen).textContent, 'Bring back')
+  saidButton(f.screen).fire('click')
   await setImmediate()
   assert.ok(f.screen.calls.some(c => c.path === '/api/review/' + items[5].id + '/back' && c.data.version === 2))
 
@@ -4558,7 +4843,7 @@ test('two owners deciding at once handles every combination and 409 review-chang
   f.wait(700)
   f.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
-  assert.equal(banner().hidden, true)
+  assert.equal(banner().textContent, 'Back in To check.', 'only what was said before')
 
   // Case 8: 409 review-changed WITHOUT current -> plain message, no crash
   f.wait(700)
@@ -4592,9 +4877,9 @@ test('Undo racing the worker transitions to Hide when already added, and handles
     }
   })
   await setImmediate()
-  f.screen.button('From Immich').fire('click')
+  assert.equal(leftToCheck(f.screen), 0)
 
-  const banner = () => reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = () => saidOf(f.screen)
   const recentRows = () => reviewSection(f.screen).querySelectorAll('li').filter(li => li.className === 'review-recent-item')
 
   // Worker finished r1 before Undo landed -> reports in that row (not top banner), row button transitions to Hide.
@@ -4610,7 +4895,7 @@ test('Undo racing the worker transitions to Hide when already added, and handles
   // Worker found r2 gone -> plain notice in that row and row updates.
   f.screen.buttonByKey('recent:' + r2.id).fire('click')
   await setImmediate()
-  assert.match(recentRows()[1].textContent, /No longer in Immich, so it wasn’t added/)
+  assert.match(recentRows()[1].textContent, /No longer in the photo library, so it wasn’t added/)
 
   // 409 without current -> plain notice in that row, no crash.
   f.screen.buttonByKey('recent:' + r3.id).fire('click')
@@ -4638,7 +4923,7 @@ test('members see none of review, device removal mid-review clears screen, Immic
     }
   })
   await setImmediate()
-  removed.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(removed.screen), 1)
   reviewStageImgs(removed.screen)[0].fire('load')
   removed.wait(700)
   removed.screen.buttonByKey('review-approve').fire('click')
@@ -4670,7 +4955,7 @@ test('members see none of review, device removal mid-review clears screen, Immic
     }
   })
   await setImmediate()
-  down.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(down.screen), 2)
   assert.equal(reviewStageImgs(down.screen).length, 1)
   downgraded = true
   down.setSession(member)
@@ -4699,7 +4984,7 @@ test('members see none of review, device removal mid-review clears screen, Immic
     }
   })
   await setImmediate()
-  stale.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(stale.screen), 2)
   reviewStageImgs(stale.screen)[0].fire('load')
   stale.wait(700)
   interceptReview = true
@@ -4711,8 +4996,8 @@ test('members see none of review, device removal mid-review clears screen, Immic
   await setImmediate()
   assert.equal(reviewStageImgs(stale.screen)[0].src, previewSrc(staleB))
   assert.equal(reviewPreloadImgs(stale.screen).some(img => img.src.includes(staleA.id)), false)
-  assert.ok(stale.screen.button('From Immich (1)'))
-  assert.match(reviewSection(stale.screen).textContent, /Getting ready/)
+  assert.equal(leftToCheck(stale.screen), 1)
+  assert.match(checkText(stale.screen), /Getting ready/)
   heldPolls[1]?.resolve({ immich: 'ok', paused: null, checking: false, waiting: 1, approving: 1, next: [staleB], recent: [{ ...staleA, state: 'approving', version: 2, photo: null }] })
   await setImmediate()
 
@@ -4721,21 +5006,21 @@ test('members see none of review, device removal mid-review clears screen, Immic
   const pB = reviewItem(11)
   const first = reviewHarness({ next: [pA, pB], approving: 12 })
   await setImmediate()
-  first.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(first.screen), 2)
   first.screen.event('pagehide')
   assert.equal(first.screen.location.pathname, '/check')
   const reopened = reviewHarness({ path: '/check', next: [pA, pB], approving: 12, storage: first.screen.storage })
   await setImmediate()
-  assert.equal(reopened.screen.button('From Immich (2)').attributes.get('aria-pressed'), 'true')
+  assert.equal(leftToCheck(reopened.screen), 2)
   assert.equal(reviewStageImgs(reopened.screen)[0].src, previewSrc(pA))
-  assert.match(reviewSection(reopened.screen).textContent, /12 getting ready/)
+  assert.match(checkText(reopened.screen), /12 getting ready/)
 })
 
 test('200 decisions in a row never leak preview pictures and clear all evicted image elements', async () => {
   const twoHundred = Array.from({ length: 200 }, (_, i) => reviewItem(i + 1))
   const f = reviewHarness({ next: twoHundred })
   await setImmediate()
-  f.screen.button('From Immich (200)').fire('click')
+  assert.equal(leftToCheck(f.screen), 200)
 
   const seenImgs = new Set()
   for (let i = 0; i < 200; i++) {
@@ -4763,8 +5048,8 @@ test('200 decisions in a row never leak preview pictures and clear all evicted i
     assert.equal(img.isConnected, false)
     assert.equal(img.src, '')
   }
-  assert.match(reviewSection(f.screen).textContent, /Nothing to review/)
-  assert.match(reviewSection(f.screen).textContent, /100 getting ready/)
+  assert.match(checkText(f.screen), /Nothing to check/)
+  assert.match(checkText(f.screen), /100 getting ready/)
 })
 
 test('after an await, review acts only on the photo the request was for and never clobbers newer screen state', async () => {
@@ -4781,7 +5066,7 @@ test('after an await, review acts only on the photo the request was for and neve
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (3)').fire('click')
+  assert.equal(leftToCheck(f.screen), 3)
 
   // Approve p1 (held in flight), move to p2, Skip p2 (held in flight), now p3 is on screen.
   reviewStageImgs(f.screen)[0].fire('load')
@@ -4831,18 +5116,18 @@ test('after an await, review acts only on the photo the request was for and neve
     }
   })
   await setImmediate()
-  b.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(b.screen), 2)
   b.wait(700)
   b.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
   // Click Undo in c1's banner (held open).
-  b.screen.buttonByKey('review-banner-action').fire('click')
+  saidButton(b.screen).fire('click')
   // Meanwhile approve c2, which produces c2's newer banner ("Someone already skipped this photo.").
   reviewStageImgs(b.screen)[0].fire('load')
   b.wait(700)
   b.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
-  const bannerEl = reviewSection(b.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const bannerEl = saidOf(b.screen)
   assert.match(bannerEl.textContent, /Someone already skipped this photo\./)
   // Now c1's old banner Undo finishes -> must NOT clear c2's newer banner!
   bannerPending.get('back1').resolve({ ...c1, state: 'waiting', version: 3, photo: null })
@@ -4863,7 +5148,7 @@ test('3-second polls with unchanged data never rebuild buttons, lists, or tiles 
     skippedPages: [{ items: [s1], next: null }]
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
 
   const skipBtn = f.screen.buttonByKey('review-skip')
   const approveBtn = f.screen.buttonByKey('review-approve')
@@ -4915,16 +5200,16 @@ test('review never claims success from a tap before the server replies', async (
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
   reviewStageImgs(f.screen)[0].fire('load')
   f.wait(700)
 
   // Tap Approve on the only photo; server has NOT replied yet.
   f.screen.buttonByKey('review-approve').fire('click')
-  assert.doesNotMatch(reviewSection(f.screen).textContent, /1 getting ready/)
-  assert.doesNotMatch(reviewSection(f.screen).textContent, /Getting ready/)
-  assert.doesNotMatch(reviewSection(f.screen).textContent, /Nothing to review/)
-  assert.match(reviewSection(f.screen).textContent, /Saving…/)
+  assert.doesNotMatch(checkText(f.screen), /1 getting ready/)
+  assert.doesNotMatch(checkText(f.screen), /Getting ready/)
+  assert.doesNotMatch(checkText(f.screen), /Nothing to check/)
+  assert.match(checkText(f.screen), /Saving…/)
 
   // Only after the server confirms 200 OK do the confirmed counts, Just now, and empty state appear.
   const confirmed = { ...only, state: 'approving', version: 2, photo: null }
@@ -4933,9 +5218,9 @@ test('review never claims success from a tap before the server replies', async (
   approveDeferred.h.setRecent([confirmed])
   approveDeferred.d.resolve(confirmed)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /1 getting ready/)
-  assert.match(reviewSection(f.screen).textContent, /Getting ready/)
-  assert.match(reviewSection(f.screen).textContent, /Nothing to review/)
+  assert.match(checkText(f.screen), /1 getting ready/)
+  assert.match(checkText(f.screen), /Getting ready/)
+  assert.match(checkText(f.screen), /Nothing to check/)
 })
 
 test('after a lost reply, review reads state again first and never says not saved or blames someone else when the server saved it', async () => {
@@ -4978,8 +5263,8 @@ test('after a lost reply, review reads state again first and never says not save
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (3)').fire('click')
-  const banner = () => reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  assert.equal(leftToCheck(f.screen), 3)
+  const banner = () => saidOf(f.screen)
 
   // 1. p1 saved on server, reply lost -> reads /api/review first, confirms saved, NO error, NO blame, stays on p2.
   reviewStageImgs(f.screen)[0].fire('load')
@@ -4987,9 +5272,9 @@ test('after a lost reply, review reads state again first and never says not save
   f.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
   assert.equal(banner().hidden, true)
-  assert.doesNotMatch(reviewSection(f.screen).textContent, /wasn’t saved|Someone already/)
+  assert.doesNotMatch(checkText(f.screen), /wasn’t saved|Someone already/)
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p2))
-  assert.match(reviewSection(f.screen).textContent, /1 getting ready/)
+  assert.match(checkText(f.screen), /1 getting ready/)
   assert.ok(f.screen.buttonByKey('recent:' + p1.id))
 
   // 2. p2 NOT saved on server, reply lost -> reads /api/review first, sees p2 still waiting, restores p2 plainly.
@@ -5022,8 +5307,7 @@ test('after a lost reply, review reads state again first and never says not save
   // 4. Undo p1 saved on server, reply lost -> reads /api/review first, sees p1 back in waiting, notifies without error.
   f.screen.buttonByKey('recent:' + p1.id).fire('click')
   await setImmediate()
-  assert.equal(banner().hidden, true)
-  assert.equal(f.screen.notice.textContent, 'Moved back to From Immich.')
+  assert.equal(f.screen.notice.textContent, 'Back in To check.')
   assert.equal(f.screen.buttonByKey('recent:' + p1.id), undefined)
 })
 
@@ -5656,7 +5940,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   const [p1, p2, p3, p4, p5, p6] = Array.from({ length: 6 }, (_, i) => reviewItem(i + 1))
   const f = reviewHarness({ next: [p1, p2, p3] })
   await setImmediate()
-  f.screen.button('From Immich (3)').fire('click')
+  assert.equal(leftToCheck(f.screen), 3)
 
   const approve = f.screen.buttonByKey('review-approve')
   const skip = f.screen.buttonByKey('review-skip')
@@ -5668,7 +5952,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   const newest = reviewItem(1, { added: Date.UTC(2024, 10, 20) })
   const fBig = reviewHarness({ next: [newest, ...olderTen.slice(0, 9)], waitingTotal: 70 })
   await setImmediate()
-  fBig.screen.button('From Immich (70)').fire('click')
+  assert.equal(leftToCheck(fBig.screen), 70)
   reviewStageImgs(fBig.screen)[0].fire('load')
   fBig.wait(700)
   fBig.screen.buttonByKey('review-approve').fire('pointerdown')
@@ -5691,7 +5975,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p1))
   assert.equal(approve.attributes.get('aria-disabled'), 'true')
   assert.equal(skip.attributes.get('aria-disabled'), 'true')
-  assert.match(reviewSection(f.screen).textContent, /Someone else already chose this one/)
+  assert.match(checkText(f.screen), /Someone else already chose this one/)
   const nextBtn = f.screen.buttonByKey('review-next-photo')
   assert.ok(nextBtn)
   // Finger lifts: click MUST be ignored and send zero approve/skip requests.
@@ -5716,7 +6000,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
     }
   })
   await setImmediate()
-  g.screen.button('From Immich (6)').fire('click')
+  assert.equal(leftToCheck(g.screen), 6)
   const gApprove = g.screen.buttonByKey('review-approve')
   const gSkip = g.screen.buttonByKey('review-skip')
   reviewStageImgs(g.screen)[0].fire('load')
@@ -5777,7 +6061,7 @@ test('review rework 1 (#1): tap never lands on a different photo, poll never swa
   held.get('/api/review/' + p5.id + '/skip').resolve({ status: 503, error: 'photo-checking' })
   await setImmediate()
   assert.equal(reviewStageImgs(g.screen)[0].src, previewSrc(p1))
-  assert.match(reviewSection(g.screen).textContent, /5 choices weren’t saved\. Returned to the queue\./)
+  assert.match(checkText(g.screen), /5 choices weren’t saved\. Returned to the queue\./)
 })
 
 test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing was undone (worker finished, banner Undo, beyond 60 skipped)', async () => {
@@ -5794,10 +6078,10 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
     }
   })
   await setImmediate()
-  a.screen.button('From Immich').fire('click')
+  assert.equal(leftToCheck(a.screen), 0)
   a.screen.buttonByKey('recent:' + p1.id).fire('click')
   await setImmediate()
-  assert.notEqual(a.screen.notice.textContent, 'Moved back to From Immich.')
+  assert.notEqual(a.screen.notice.textContent, 'Back in To check.')
   const rowsA = reviewSection(a.screen).querySelectorAll('li').filter(li => li.className === 'review-recent-item')
   assert.match(rowsA[0].textContent, /Already added to Hafa TV\./)
   assert.equal(a.screen.buttonByKey('recent:' + p1.id).textContent, 'Hide')
@@ -5820,14 +6104,14 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
     }
   })
   await setImmediate()
-  b.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(b.screen), 2)
   b.wait(700)
   b.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
-  b.screen.buttonByKey('review-banner-action').fire('click')
+  saidButton(b.screen).fire('click')
   await setImmediate()
-  assert.notEqual(b.screen.notice.textContent, 'Moved back to From Immich.')
-  const bannerB = reviewSection(b.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  assert.notEqual(b.screen.notice.textContent, 'Back in To check.')
+  const bannerB = saidOf(b.screen)
   assert.match(bannerB.textContent, /wasn’t saved\. Try again\./)
 
   // Case C: Bring back beyond the first 60 skipped, request lost before reaching server -> ?current=<id> confirms still skipped AND keeps tile.
@@ -5852,7 +6136,7 @@ test('review rework 1 (#2): recoverLostBack never claims Moved back when nothing
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
   c.screen.buttonByKey('skipped-back:' + target.id).fire('click')
   await setImmediate()
-  assert.notEqual(c.screen.notice.textContent, 'Moved back to From Immich.')
+  assert.notEqual(c.screen.notice.textContent, 'Back in To check.')
   assert.match(skippedSec.textContent, /wasn’t saved\. Try again\./)
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
   assert.ok(c.screen.buttonByKey('skipped-back:' + target.id))
@@ -5864,7 +6148,7 @@ test('review rework 1 (#3): phone layout wrapper isolates sticky actions from Ju
     recent: [reviewItem(3, { state: 'skipped', version: 2 })]
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   assert.equal(f.screen.document.body.classes.has('review-immich-active'), true)
 
   const section = reviewSection(f.screen)
@@ -5887,10 +6171,7 @@ test('review rework 1 (#3): phone layout wrapper isolates sticky actions from Ju
   await openSkipped(f.screen)
   assert.equal(f.screen.document.body.classes.has('review-immich-active'), false)
 
-  const css = pageStyle('photos')
-  assert.match(readFileSync(new URL('./public/photos-page.js', import.meta.url), 'utf8'), /heading photo-header/)
-  assert.match(readFileSync(new URL('./public/check-page.js', import.meta.url), 'utf8'), /heading photo-header/)
-  assert.match(css, /body\.review-immich-active\s+\.photo-header/)
+  const css = pageStyle('check')
   assert.match(css, /\.review-actions\s*\{[^}]*position:\s*sticky/s)
   assert.match(css, /max-height:\s*460px/)
 })
@@ -5912,9 +6193,9 @@ test('review rework 1 (#4): conflict banner includes that photo’s thumbnail an
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (3)').fire('click')
+  assert.equal(leftToCheck(f.screen), 3)
 
-  const banner = () => reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = () => saidOf(f.screen)
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
@@ -5945,7 +6226,7 @@ test('review rework 1 (#5): failed preview retries every 30 s while visible, on 
   const [p1, p2] = [reviewItem(1), reviewItem(2)]
   const f = reviewHarness({ next: [p1, p2], immich: 'unreachable' })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
 
   // Fail both #1 (on stage) and #2 (preloaded).
   const firstImg1 = reviewStageImgs(f.screen)[0]
@@ -6005,23 +6286,23 @@ test('review rework 1 (#6): slow connection drops stale re-check, clears wasnt-s
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   reviewStageImgs(f.screen)[0].fire('load')
   f.wait(700)
   f.screen.buttonByKey('review-approve').fire('click')
   await setImmediate()
-  const banner = () => reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = () => saidOf(f.screen)
   assert.match(banner().textContent, /wasn’t saved/)
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p1))
 
-  // Slow POST arrives late on server: next poll clears "wasn't saved" and shows "You already approved this photo" + Next photo (never silently swaps!).
+  // Slow POST arrives late on server: next poll clears "wasn't saved" and shows "You already put this photo on the TV" + Next photo (never silently swaps!).
   f.setWaiting([p2])
   f.setApproving(1)
   f.setRecent([{ ...p1, state: 'approving', version: 2, photo: null }])
   f.screen.tick(3000)
   await setImmediate()
   assert.equal(banner().hidden, true)
-  assert.match(reviewSection(f.screen).textContent, /You already approved this photo/)
+  assert.match(checkText(f.screen), /You already put this photo on the TV/)
   f.screen.buttonByKey('review-next-photo').fire('click')
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p2))
 
@@ -6045,7 +6326,7 @@ test('review rework 1 (#6): slow connection drops stale re-check, clears wasnt-s
     }
   })
   await setImmediate()
-  g.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(g.screen), 2)
   reviewStageImgs(g.screen)[0].fire('load')
   g.wait(700)
   g.screen.buttonByKey('review-approve').fire('click')
@@ -6054,8 +6335,8 @@ test('review rework 1 (#6): slow connection drops stale re-check, clears wasnt-s
   g.wait(700)
   g.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
-  const bannerG = reviewSection(g.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
-  assert.match(bannerG.textContent, /You already approved this photo\./)
+  const bannerG = saidOf(g.screen)
+  assert.match(bannerG.textContent, /You already put this photo on the TV\./)
   assert.doesNotMatch(bannerG.textContent, /Someone/)
 })
 
@@ -6082,7 +6363,7 @@ test('review rework 1 (#6c): slow lost-reply re-check retries when writeEpoch ch
     }
   })
   await setImmediate()
-  h.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(h.screen), 2)
   h.wait(700)
   h.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
@@ -6094,7 +6375,7 @@ test('review rework 1 (#6c): slow lost-reply re-check retries when writeEpoch ch
   recheck.resolve({ immich: 'ok', paused: null, checking: false, waiting: 2, approving: 0, next: [r1, r2], recent: [], current: { id: r1.id, state: 'waiting', version: 1, mine: false, waiting: true } })
   await setImmediate()
   await setImmediate()
-  const banner = reviewSection(h.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = saidOf(h.screen)
   assert.equal(banner.hidden, true)
   assert.equal(reviewStageImgs(h.screen).length, 0)
 })
@@ -6112,9 +6393,9 @@ test('review rework 1 (#7): failed Undo or Hide in Just now reports in that row,
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
 
-  const banner = reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = saidOf(f.screen)
   const rows = () => reviewSection(f.screen).querySelectorAll('li').filter(li => li.className === 'review-recent-item')
 
   f.screen.buttonByKey('recent:' + r1.id).fire('click')
@@ -6134,7 +6415,7 @@ test('review rework 1 (#8): keyboard focus never drops to body after Skip, Appro
   const r2 = reviewItem(11, { state: 'skipped', version: 2 })
   const f = reviewHarness({ next: [p1, p2], recent: [r1, r2] })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
 
   const skip = f.screen.buttonByKey('review-skip')
   const approve = f.screen.buttonByKey('review-approve')
@@ -6175,7 +6456,7 @@ test('review rework 1 (#9): failed small thumbs in Just now and Skipped retry wh
     skippedPages: [{ items: [s1], next: null }]
   })
   await setImmediate()
-  f.screen.button('From Immich').fire('click')
+  assert.equal(leftToCheck(f.screen), 0)
 
   const recentRow = () => reviewSection(f.screen).querySelectorAll('li').find(li => li.className === 'review-recent-item')
   const origRecentImg = recentRow().querySelector('img')
@@ -6191,7 +6472,7 @@ test('review rework 1 (#9): failed small thumbs in Just now and Skipped retry wh
   origSkippedImg.fire('error')
   assert.equal(firstTile().querySelector('img'), undefined)
 
-  await openFromImmich(f.screen)
+  await openCheck(f.screen)
   assert.ok(recentRow().querySelector('img'))
   assert.notEqual(recentRow().querySelector('img'), origRecentImg)
 
@@ -6203,7 +6484,7 @@ test('review rework 1 (#9): failed small thumbs in Just now and Skipped retry wh
 
   // Fail both again, then bring immich back to ok -> both retry!
   firstTile().querySelector('img').fire('error')
-  await openFromImmich(f.screen)
+  await openCheck(f.screen)
   recentRow().querySelector('img').fire('error')
   assert.equal(recentRow().querySelector('img'), undefined)
   f.setImmich('ok')
@@ -6238,7 +6519,7 @@ test('review rework 1 (#10): leaving Skipped preserves pages opened with Show mo
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
 
   // Leave Skipped, a new photo is skipped, return to Skipped -> page 2 MUST stay loaded (66 total)!
-  await openFromImmich(f.screen)
+  await openCheck(f.screen)
   returnNewHead = true
   await openSkipped(f.screen)
   await setImmediate()
@@ -6256,7 +6537,7 @@ test('review rework 2 (#1): page sends ?current=<id>, believes only server curre
   const [p1, ...restTen] = eleven
   const f = reviewHarness({ next: eleven, waitingTotal: 11 })
   await setImmediate()
-  f.screen.button('From Immich (11)').fire('click')
+  assert.equal(leftToCheck(f.screen), 11)
   reviewStageImgs(f.screen)[0].fire('load')
   f.wait(700)
 
@@ -6275,7 +6556,7 @@ test('review rework 2 (#1): page sends ?current=<id>, believes only server curre
   f.setRowState(p1.id, { state: 'gone', version: 2, mine: false, waiting: false })
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /This photo isn’t waiting any more/)
+  assert.match(checkText(f.screen), /This photo isn’t waiting any more/)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
   assert.equal(f.screen.buttonByKey('review-skip').attributes.get('aria-disabled'), 'true')
   assert.ok(f.screen.buttonByKey('review-next-photo'))
@@ -6284,7 +6565,7 @@ test('review rework 2 (#1): page sends ?current=<id>, believes only server curre
   f.setRowState(p1.id, { state: 'waiting', version: 1, mine: false, waiting: false })
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /This photo isn’t waiting any more/)
+  assert.match(checkText(f.screen), /This photo isn’t waiting any more/)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
   assert.equal(f.screen.buttonByKey('review-skip').attributes.get('aria-disabled'), 'true')
 
@@ -6292,24 +6573,24 @@ test('review rework 2 (#1): page sends ?current=<id>, believes only server curre
   f.setRowState(p1.id, null)
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /This photo isn’t waiting any more/)
+  assert.match(checkText(f.screen), /This photo isn’t waiting any more/)
 
   // 5) Decided by someone else -> "Someone else already chose this one".
   f.setRowState(p1.id, { state: 'approving', version: 2, mine: false, waiting: false })
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /Someone else already chose this one/)
+  assert.match(checkText(f.screen), /Someone else already chose this one/)
 
   // 6) Decided by this device (another tab / late request): approved vs skipped.
   f.setRowState(p1.id, { state: 'approved', version: 3, mine: true, waiting: false })
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /You already approved this photo/)
+  assert.match(checkText(f.screen), /You already put this photo on the TV/)
 
   f.setRowState(p1.id, { state: 'skipped', version: 2, mine: true, waiting: false })
   f.screen.tick(3000)
   await setImmediate()
-  assert.match(reviewSection(f.screen).textContent, /You already skipped this photo/)
+  assert.match(checkText(f.screen), /You already skipped this photo/)
   assert.equal(f.screen.buttonByKey('review-approve').attributes.get('aria-disabled'), 'true')
   assert.equal(f.screen.buttonByKey('review-skip').attributes.get('aria-disabled'), 'true')
   f.screen.buttonByKey('review-next-photo').fire('click')
@@ -6321,7 +6602,7 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   const [p1, p2, p3, p4] = [reviewItem(1), reviewItem(2), reviewItem(3), reviewItem(4)]
   const f = reviewHarness({ next: [p1, p2, p3, p4] })
   await setImmediate()
-  f.screen.button('From Immich (4)').fire('click')
+  assert.equal(leftToCheck(f.screen), 4)
 
   const skip = f.screen.buttonByKey('review-skip')
   const approve = f.screen.buttonByKey('review-approve')
@@ -6469,7 +6750,7 @@ test('review rework 2 (#2): one dwell rule (700 ms loaded Approve, 700 ms Skip),
   screenReal.stop()
 })
 
-test('review rework 2 (#3): 3s polls do not reset the 30s picture retry timer, and Immich ok clears Can’t reach Immich without reload', async () => {
+test('review rework 2 (#3): 3s polls do not reset the 30s picture retry timer, and Immich ok clears Can’t reach the photo library without reload', async () => {
   const [p1, p2] = [reviewItem(1), reviewItem(2)]
   // Use a real chronological clock on reviewScreen directly so any clearTimeout+setTimeout restart would push retry past 30 s!
   let clockMs = 0
@@ -6556,9 +6837,7 @@ test('review rework 2 (#3): 3s polls do not reset the 30s picture retry timer, a
   await setImmediate()
 
   const stageSlot = screen.wrapper.querySelectorAll('div').find(d => d.className === 'review-stage-slot')
-  const troubleWrap = screen.wrapper.querySelectorAll('div').find(d => d.className === 'review-trouble stack')
-  assert.equal(troubleWrap.hidden, false)
-  assert.match(troubleWrap.textContent, /Can’t reach Immich/)
+  assert.match(screen.trouble(), /Can’t reach the photo library/)
 
   // Fail p1's preview at t=0.
   const img1 = stageSlot.children[0]
@@ -6580,8 +6859,7 @@ test('review rework 2 (#3): 3s polls do not reset the 30s picture retry timer, a
   serverImmich = 'ok'
   stageSlot.children[0].fire('load')
   await setImmediate()
-  assert.equal(troubleWrap.hidden, true)
-  assert.equal(troubleWrap.textContent, '')
+  assert.equal(screen.trouble(), '')
   screen.stop()
 })
 
@@ -6604,19 +6882,18 @@ test('review rework 2 (#4): lost Undo in banner shows result as a notice when th
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
 
-  // Banner appears ("Someone already approved this photo." with Undo), then user taps Undo.
-  const banner = reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  // Banner appears ("Someone already put this photo on the TV." with Undo), then user taps Undo.
+  const banner = saidOf(f.screen)
   assert.equal(banner.hidden, false)
-  f.screen.buttonByKey('review-banner-action').fire('click')
+  saidButton(f.screen).fire('click')
   await setImmediate()
 
   // Banner cleared because approving dropped to 0; lost Undo outcome MUST appear as a notice instead of silence!
-  assert.equal(banner.hidden, true)
   assert.equal(f.screen.notice.textContent, 'Already added to Hafa TV.')
 })
 
@@ -6645,7 +6922,7 @@ test('review rework 2 (#5): if another choice is saved during a lost-Skip re-che
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (3)').fire('click')
+  assert.equal(leftToCheck(f.screen), 3)
 
   // Skip p1 (lost before reaching server) -> re-check #1 is held in flight.
   f.wait(700)
@@ -6672,7 +6949,7 @@ test('review rework 2 (#5): if another choice is saved during a lost-Skip re-che
 
   assert.equal(recheckCount, 2)
   assert.equal(reviewStageImgs(f.screen)[0].src, previewSrc(p1))
-  const banner = reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
+  const banner = saidOf(f.screen)
   assert.equal(banner.hidden, false)
   assert.match(banner.textContent, /wasn’t saved/)
 })
@@ -6697,7 +6974,7 @@ test('review rework 2 (#6): 409 conflict trusts server mine (says Someone when o
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   reviewStageImgs(f.screen)[0].fire('load')
   f.wait(700)
   f.screen.buttonByKey('review-approve').fire('click')
@@ -6708,8 +6985,8 @@ test('review rework 2 (#6): 409 conflict trusts server mine (says Someone when o
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
-  const banner = reviewSection(f.screen).querySelectorAll('div').find(d => d.className === 'review-banner')
-  assert.match(banner.textContent, /Someone already approved this photo\./)
+  const banner = saidOf(f.screen)
+  assert.match(banner.textContent, /Someone already put this photo on the TV\./)
   assert.doesNotMatch(banner.textContent, /You already/)
 })
 
@@ -6737,7 +7014,7 @@ test('review rework 2 (#7): Skipped drops first-page tiles another owner brought
   assert.equal(skippedSec.querySelectorAll('article').length, 65)
 
   // Leave Skipped; another owner brings back page1[3]; return to Skipped.
-  await openFromImmich(f.screen)
+  await openCheck(f.screen)
   otherBroughtBack = true
   await openSkipped(f.screen)
   await setImmediate()
@@ -6782,7 +7059,7 @@ test('review rework 2 (#9): a hanging picture still lets Skip work after 700 ms,
   const [p1, p2] = [reviewItem(1), reviewItem(2)]
   const f = reviewHarness({ next: [p1, p2] })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
 
   const skip = f.screen.buttonByKey('review-skip')
   const approve = f.screen.buttonByKey('review-approve')
@@ -6803,7 +7080,7 @@ test('review rework 2 (#9): a hanging picture still lets Skip work after 700 ms,
   await setImmediate()
   assert.equal(reviewStageImgs(f.screen).length, 0)
   assert.equal(hungImg2.src, '')
-  assert.match(reviewSection(f.screen).textContent, /This picture couldn’t load right now\. It’ll be tried again later\./)
+  assert.match(checkText(f.screen), /This picture couldn’t load right now\. It’ll be tried again later\./)
   assert.ok(f.screen.buttonByKey('review-retry-picture'))
 
   f.wait(30_000)
@@ -6832,7 +7109,7 @@ test('review rework 2 (#10): focus never drops to document.body when an Undo rep
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
 
   // Focus Undo on r1 -> reply cut, Undo saved -> r1 row disappears, focus moves to r2's Undo (NOT body!).
   const undo1 = f.screen.buttonByKey('recent:' + r1.id)
@@ -6840,7 +7117,7 @@ test('review rework 2 (#10): focus never drops to document.body when an Undo rep
   assert.equal(f.screen.document.activeElement, undo1)
   undo1.fire('click')
   await setImmediate()
-  assert.equal(f.screen.notice.textContent, 'Moved back to From Immich.')
+  assert.equal(f.screen.notice.textContent, 'Back in To check.')
   assert.notEqual(f.screen.document.activeElement, f.screen.document.body)
   assert.equal(f.screen.document.activeElement, f.screen.buttonByKey('recent:' + r2.id))
 
@@ -7230,9 +7507,9 @@ test('final rework (#6): Approve/Skip dwell counts only while >=50% of photo (or
 
   // Open From Immich tab; photo starts OFF SCREEN (scrolled above viewport)
   stageRect = { left: 16, top: -350, right: 374, bottom: 50, width: 358, height: 400 }
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   await setImmediate()
-  const img = stageEl.querySelector('img')
+  const img = reviewStageImgs(f.screen)[0]
   img.getBoundingClientRect = () => stageRect
   img.fire('load')
   assert.ok(observedTargets.length > 0, 'IntersectionObserver must observe the stage')
@@ -7329,7 +7606,7 @@ test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (12)').fire('click')
+  assert.equal(leftToCheck(f.screen), 12)
   await setImmediate()
 
   // 1) Undo in Just now -> reply lost, photo is waiting #13 (not in top-10 next).
@@ -7337,7 +7614,7 @@ test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<
   await setImmediate()
   await setImmediate()
   assert.ok(reviewQueries.includes('/api/review?current=' + undoneFromRecent.id), 'recoverLostBack must query ?current=<id>')
-  assert.match(f.screen.notice.textContent, /Moved back to From Immich\./)
+  assert.match(f.screen.notice.textContent, /Back in To check\./)
   assert.doesNotMatch(f.screen.main.textContent, /Couldn’t confirm/)
 
   // 2) Switch to Skipped -> Bring back succeeds with lost reply (waiting #14, not in top-10 next).
@@ -7348,7 +7625,7 @@ test('final rework (#8): lost Undo reply with >10 photos waiting asks ?current=<
   await setImmediate()
   assert.ok(reviewQueries.includes('/api/review?current=' + undoneFromSkipped.id))
   assert.equal(f.screen.buttonByKey('skipped-back:' + undoneFromSkipped.id), undefined, 'confirmed Bring back removes tile from Skipped')
-  assert.match(f.screen.notice.textContent, /Moved back to From Immich\./)
+  assert.match(f.screen.notice.textContent, /Back in To check\./)
 
   // 3) Bring back in Skipped where server did NOT save -> says wasn't saved on that tile (via ?current=<id>).
   f.screen.buttonByKey('skipped-back:' + lostSkippedNotSaved.id).fire('click')
@@ -7363,7 +7640,7 @@ test('final rework (#9): when a photo version changes under the same ID, picture
   const p1 = reviewItem(1, { version: 1 })
   const f = reviewHarness({ next: [p1] })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
   await setImmediate()
 
   const stageEl = f.screen.main.querySelectorAll('div').find(d => d.className === 'review-stage')
@@ -7911,9 +8188,9 @@ test('last fixes (#1): zoomed visualViewport uses offsetLeft/offsetTop — panne
   stageEl.getBoundingClientRect = () => stageRect
   actionsEl.getBoundingClientRect = () => actionsRect
 
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   await setImmediate()
-  const img1 = stageEl.querySelector('img')
+  const img1 = reviewStageImgs(f.screen)[0]
   img1.getBoundingClientRect = () => stageRect
   img1.fire('load')
 
@@ -7971,7 +8248,7 @@ test('last fixes (#2): after a 1,200 ms page freeze, a second tap whose pointerd
   const [p1, p2, p3, p4] = [reviewItem(1), reviewItem(2), reviewItem(3), reviewItem(4)]
   const f = reviewHarness({ next: [p1, p2, p3, p4] })
   await setImmediate()
-  f.screen.button('From Immich (4)').fire('click')
+  assert.equal(leftToCheck(f.screen), 4)
 
   const approve = f.screen.buttonByKey('review-approve')
   const skip = f.screen.buttonByKey('review-skip')
@@ -8035,7 +8312,7 @@ test('last fixes (#4): time behind an open dialog does not count as viewing time
     choice: { mode: 'albums', version: 1 }
   })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
   await setImmediate()
 
   const approve = f.screen.buttonByKey('review-approve')
@@ -8079,7 +8356,7 @@ test('last fixes (#5): quick taps on Skip cannot skip two photos within 700 ms',
   const [p1, p2] = [reviewItem(1), reviewItem(2)]
   const f = reviewHarness({ next: [p1, p2] })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
 
   const skip = f.screen.buttonByKey('review-skip')
   f.wait(700)
@@ -8105,13 +8382,13 @@ test('last fixes (#5): quick taps on Skip cannot skip two photos within 700 ms',
 })
 
 test('last fixes (#6): phone top #notice passes taps through via pointer-events: none unless a button inside it is tapped', () => {
-  const css = pageStyle('photos')
-  const phoneNoticeRule = css.match(/body\.review-immich-active\s+#notice:not\(:empty, \.sr-only\)[^{]*\{([^}]*)\}/s)
-  assert.ok(phoneNoticeRule, 'phone #notice rule must exist in photos.css')
+  const css = pageStyle('check')
+  const phoneNoticeRule = css.match(/\.review-immich-active\s+#notice:not\(:empty, \.sr-only\)[^{]*\{([^}]*)\}/s)
+  assert.ok(phoneNoticeRule, 'phone #notice rule must exist in check.css')
   assert.match(phoneNoticeRule[1], /pointer-events:\s*none/, 'phone #notice must set pointer-events: none so it never blocks top buttons')
   assert.doesNotMatch(phoneNoticeRule[1], /pointer-events:\s*auto/)
-  const noticeBtnRule = css.match(/body\.review-immich-active\s+#notice\s+button\s*\{([^}]*)\}/s)
-  assert.ok(noticeBtnRule, 'phone #notice button rule must exist in photos.css')
+  const noticeBtnRule = css.match(/\.review-immich-active\s+#notice\s+button\s*\{([^}]*)\}/s)
+  assert.ok(noticeBtnRule, 'phone #notice button rule must exist in check.css')
   assert.match(noticeBtnRule[1], /pointer-events:\s*auto/, 'only a button inside #notice should take taps')
 })
 
@@ -8136,9 +8413,9 @@ test('last fixes (#7a): in-view check at the moment of the press blocks both App
   stageEl.getBoundingClientRect = () => stageRect
   actionsEl.getBoundingClientRect = () => actionsRect
 
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   await setImmediate()
-  const img = stageEl.querySelector('img')
+  const img = reviewStageImgs(f.screen)[0]
   img.getBoundingClientRect = () => stageRect
   img.fire('load')
 
@@ -8195,9 +8472,9 @@ test('last fixes (#7b): the tabs over the bottom of the page count as cover when
   stageEl.getBoundingClientRect = () => stageRect
   actionsEl.getBoundingClientRect = () => actionsRect
 
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
   await setImmediate()
-  const img = stageEl.querySelector('img')
+  const img = reviewStageImgs(f.screen)[0]
   img.getBoundingClientRect = () => stageRect
   img.fire('load')
 
@@ -9908,7 +10185,7 @@ test('a Space press that began on one picture never decides the picture that rep
   const b = { ...a, version: 2 }
   const f = reviewHarness({ next: [a] })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
   reviewStageImgs(f.screen)[0].fire('load')
   f.wait(2500)
   const approve = f.screen.buttonByKey('review-approve')
@@ -9940,7 +10217,7 @@ test('a changed photo gets a new picture address', async () => {
   const p = reviewItem(1)
   const f = reviewHarness({ next: [p] })
   await setImmediate()
-  f.screen.button('From Immich (1)').fire('click')
+  assert.equal(leftToCheck(f.screen), 1)
   assert.equal(reviewStageImgs(f.screen)[0].src, '/api/review/' + p.id + '/preview?v=1')
   f.setWaiting([{ ...p, version: 2 }])
   f.screen.tick(3000)
@@ -9969,15 +10246,15 @@ test('Undo stays in the banner when it can be tried again', async () => {
       }
     })
     await setImmediate()
-    f.screen.button('From Immich (2)').fire('click')
+    assert.equal(leftToCheck(f.screen), 2)
     f.wait(700)
     f.screen.buttonByKey('review-skip').fire('click')
     await setImmediate()
-    f.screen.buttonByKey('review-banner-action').fire('click')
+    saidButton(f.screen).fire('click')
     await setImmediate()
     await setImmediate()
-    const banner = reviewSection(f.screen).querySelectorAll('div').find(d => d.className.startsWith('review-banner'))
-    const again = banner.querySelectorAll('[data-control]')[0]
+    const banner = saidOf(f.screen)
+    const again = saidButton(f.screen)
     if (failure === 'gone') {
       assert.equal(again, undefined, failure)
       continue
@@ -9988,7 +10265,7 @@ test('Undo stays in the banner when it can be tried again', async () => {
     again.fire('click')
     await setImmediate()
     assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + a.id + '/back').length, 2, failure)
-    assert.equal(banner.hidden, true, failure)
+    assert.equal(banner.textContent, 'Undone.', failure)
   }
 })
 
@@ -10012,20 +10289,20 @@ test('a lost Undo keeps the focus on Undo, so a second Enter never skips another
       }
     })
     await setImmediate()
-    f.screen.button('From Immich (2)').fire('click')
+    assert.equal(leftToCheck(f.screen), 2)
     f.wait(700)
     f.screen.buttonByKey('review-skip').fire('click')
     await setImmediate()
     f.wait(700)
     for (const press of [1, 2]) {
-      const undo = f.screen.buttonByKey('review-banner-action')
+      const undo = saidButton(f.screen)
       if (press === 1) undo.focus()
       assert.equal(f.screen.document.activeElement, undo, recheck + ' press ' + press)
       f.screen.document.activeElement.fire('click')
       await setImmediate()
       await setImmediate()
     }
-    assert.equal(f.screen.document.activeElement, f.screen.buttonByKey('review-banner-action'), recheck)
+    assert.equal(f.screen.document.activeElement, saidButton(f.screen), recheck)
     assert.equal(f.screen.calls.filter(c => c.path === '/api/review/' + a.id + '/back').length, 2, recheck)
     assert.deepEqual(f.screen.calls.filter(c => c.path === '/api/review/' + b.id + '/skip'), [], recheck)
   }
@@ -10045,16 +10322,16 @@ test('Hide can be tried again when its reply is lost and someone else approved t
     }
   })
   await setImmediate()
-  f.screen.button('From Immich (2)').fire('click')
+  assert.equal(leftToCheck(f.screen), 2)
   f.wait(700)
   f.screen.buttonByKey('review-skip').fire('click')
   await setImmediate()
-  assert.equal(f.screen.buttonByKey('review-banner-action').textContent, 'Hide')
+  assert.equal(saidButton(f.screen).textContent, 'Hide')
   for (const press of [1, 2]) {
-    f.screen.buttonByKey('review-banner-action').fire('click')
+    saidButton(f.screen).fire('click')
     await setImmediate()
     await setImmediate()
-    assert.equal(f.screen.buttonByKey('review-banner-action')?.textContent, 'Hide', 'press ' + press)
+    assert.equal(saidButton(f.screen)?.textContent, 'Hide', 'press ' + press)
   }
   assert.equal(f.screen.calls.filter(c => c.path === '/api/photos/' + photo.id + '/hide').length, 2)
 })
@@ -10100,7 +10377,7 @@ test('a Skipped list read before Bring back finished never puts the photo back',
   await setImmediate()
   await openSkipped(f.screen)
   await setImmediate()
-  await openFromImmich(f.screen)
+  await openCheck(f.screen)
   let release
   hold = new Promise(resolve => { release = resolve })
   await openSkipped(f.screen)
@@ -10132,7 +10409,7 @@ test('Show more still reaches every skipped photo after more than a page of new 
   await setImmediate()
   await openSkipped(f.screen)
   await setImmediate()
-  await openFromImmich(f.screen)
+  await openCheck(f.screen)
   many = true
   await openSkipped(f.screen)
   await setImmediate()

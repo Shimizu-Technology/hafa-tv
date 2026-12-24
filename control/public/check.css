@@ -100,6 +100,8 @@
   .review-immich-active:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); bottom: auto; }
   .review-immich-active #notice button { pointer-events: auto; }
   .review-panel { --around: calc(17.2rem + env(safe-area-inset-top, 0px)); }
+  /* With very large text the page is longer than the screen. The two buttons stay in reach. */
+  .review-actions { position: sticky; bottom: calc(var(--dock) + var(--s2)); z-index: 2; border-radius: var(--r-control); box-shadow: 0 0 0 var(--s1) var(--page); }
 }
 /* A small phone keeps its room for the photo. The next few lie just below. */
 @media (max-height: 640px) and (max-width: 640px) {
@@ -110,7 +112,7 @@
   .review-panel { --around: calc(8rem + env(safe-area-inset-top, 0px)); max-width: none; }
   .review-viewport { grid-template-columns: minmax(0, 1fr) 11rem; }
   .review-stage { grid-area: 1 / 1; }
-  .review-actions { grid-area: 1 / 2; grid-template-columns: minmax(0, 1fr); align-content: center; }
+  .review-actions { position: static; box-shadow: none; grid-area: 1 / 2; grid-template-columns: minmax(0, 1fr); align-content: center; }
   .review-btn-approve { order: -1; }
   .review-next { grid-column: 1 / -1; }
 }
