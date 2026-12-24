@@ -380,6 +380,9 @@ export function reviewStore(db, {
   const fillMetadata = db.prepare(
     'UPDATE review_items SET sha1 = ?, added = ?, taken = ? WHERE id = ? AND sha1 IS NULL'
   )
+  const replaceWaiting = db.prepare(
+    "UPDATE review_items SET version = version + 1, reason = NULL, sha1 = ?, added = ?, taken = ? WHERE id = ? AND state = 'waiting'"
+  )
   const markGoneIfWaiting = db.prepare(
     "UPDATE review_items SET state = 'gone', version = version + 1, reason = NULL WHERE id = ? AND state = 'waiting'"
   )
@@ -391,6 +394,9 @@ export function reviewStore(db, {
   )
   const workerUpdateState = db.prepare(
     "UPDATE review_items SET state = ?, version = version + 1, reason = ? WHERE id = ? AND state = 'approving' AND version = ?"
+  )
+  const workerResetReplaced = db.prepare(
+    "UPDATE review_items SET state = 'waiting', version = version + 1, reason = NULL, sha1 = ?, added = ?, taken = ?, changed_by = NULL, changed_at = NULL WHERE id = ? AND state = 'approving' AND version = ?"
   )
   const workerApprove = db.prepare(
     "UPDATE review_items SET state = ?, version = version + 1, reason = ?, photo = ? WHERE id = ? AND state = 'approving' AND version = ?"
@@ -563,8 +569,22 @@ export function reviewStore(db, {
     }
   }
 
-  function conflict(row) {
-    return new ControlError(409, 'review-changed', { current: formatDetailedItem(row) })
+  function formatCurrentItem(row, deviceId) {
+    const mine = typeof deviceId === 'string' && deviceId !== '' && row.changed_by === deviceId
+    const waiting = row.state === 'waiting' && isOnWaitingList(row.id)
+    return {
+      id: row.id,
+      state: row.state,
+      version: row.version,
+      mine,
+      waiting
+    }
+  }
+
+  function conflict(row, actor) {
+    const current = formatDetailedItem(row)
+    current.mine = typeof actor === 'string' && actor !== '' && row.changed_by === actor
+    return new ControlError(409, 'review-changed', { current })
   }
 
   async function runTxWithReconcile(job) {
@@ -705,6 +725,9 @@ export function reviewStore(db, {
               reviveGone.run(item.sha1, item.added, item.taken, item.id)
             } else if (existing.sha1 === null) {
               fillMetadata.run(item.sha1, item.added, item.taken, item.id)
+            } else if (existing.state === 'waiting' && existing.sha1 !== item.sha1) {
+              replaceWaiting.run(item.sha1, item.added, item.taken, item.id)
+              demoted.delete(item.id)
             }
           }
         })
@@ -1104,6 +1127,15 @@ export function reviewStore(db, {
       if (step1.done) return step1.result
       const step1Photo = step1.value
 
+      if (step1Photo.sha1 !== row.sha1) {
+        await runTxWithReconcile(() => {
+          workerResetReplaced.run(step1Photo.sha1, step1Photo.added, step1Photo.taken, id, version)
+        })
+        demoted.delete(id)
+        retries.delete(id)
+        return 'next'
+      }
+
       // Step 2: check free space, download to work/.
       if (checkpoint) await checkpoint('worker-step-2', { id, version })
       if (closed || client !== activeClient) return 'restart'
@@ -1383,7 +1415,10 @@ export function reviewStore(db, {
   }
 
   // Public methods
-  function overview(deviceId) {
+  function overview(deviceId, currentId) {
+    if (currentId !== undefined && !isReviewId(currentId)) {
+      throw new ControlError(404, 'not-found')
+    }
     pruneDemoted()
     const approvingCount = countApproving.get().count
     if (approvingCount === 0) pausedReason = null
@@ -1426,6 +1461,13 @@ export function reviewStore(db, {
       ? listRecentStmt.all(deviceId, clk.now() - DAY_MS, RECENT_LIMIT).map(formatDetailedItem)
       : []
 
+    const current = currentId !== undefined
+      ? (() => {
+          const row = selectItem.get(currentId)
+          return row ? formatCurrentItem(row, deviceId) : null
+        })()
+      : undefined
+
     return {
       immich: client ? immichStatus : 'not-set-up',
       paused: client ? pausedReason : null,
@@ -1433,7 +1475,8 @@ export function reviewStore(db, {
       waiting: waitingCount,
       approving: approvingCount,
       next: nextItems,
-      recent
+      recent,
+      ...(currentId !== undefined && { current })
     }
   }
 
@@ -1464,7 +1507,7 @@ export function reviewStore(db, {
     const row = selectItem.get(id)
     if (!row) throw new ControlError(404, 'not-found')
     if (row.version !== version || row.state !== 'waiting' || !isOnWaitingList(id)) {
-      throw conflict(row)
+      throw conflict(row, actor)
     }
     ownerUpdate.run('approving', actor, clk.now(), id)
     demoted.delete(id)
@@ -1479,7 +1522,7 @@ export function reviewStore(db, {
     const row = selectItem.get(id)
     if (!row) throw new ControlError(404, 'not-found')
     if (row.version !== version || row.state !== 'waiting' || !isOnWaitingList(id)) {
-      throw conflict(row)
+      throw conflict(row, actor)
     }
     ownerUpdate.run('skipped', actor, clk.now(), id)
     demoted.delete(id)
@@ -1493,10 +1536,10 @@ export function reviewStore(db, {
     const row = selectItem.get(id)
     if (!row) throw new ControlError(404, 'not-found')
     if (row.version !== version || (row.state !== 'approving' && row.state !== 'skipped')) {
-      throw conflict(row)
+      throw conflict(row, actor)
     }
     if (row.state === 'skipped' && (row.sha1 === null || inDigests(row.sha1))) {
-      throw conflict(row)
+      throw conflict(row, actor)
     }
     ownerUpdate.run('waiting', actor, clk.now(), id)
     demoted.delete(id)

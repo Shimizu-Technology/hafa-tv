@@ -22,7 +22,7 @@ Run these commands as the control service account on the same host, with `HAFA_C
 2. Compare the code on that device, then run `node control/cli.mjs confirm CODE` on the host.
 3. `node control/cli.mjs devices` lists approved devices and their IDs. If the only owner loses access, run `node control/cli.mjs replace-owner DEVICE_ID` and confirm the new device's code through the same flow.
 
-Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
+Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
 
 ## Startup permissions
 
@@ -113,3 +113,14 @@ Run these commands as the control service account with `HAFA_CONTROL_STATE` set:
   containing one Immich photo ID per line. Prints `{"added": n, "skipped": n, "already": n}`.
   If any ID is invalid or appears in both lists, nothing is written and the
   command prints an error code and exits with status 1.
+
+## TV actions
+
+When `HAFA_CONTROL_STATUS` and `HAFA_CONTROL_STATUS_UID` are configured and the
+TV service exposes `tv.sock` (mode `0660`, owned by `HAFA_CONTROL_STATUS_UID`,
+group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
+currently on the TV, offers listed app buttons and **Back to Hafa TV** for
+owners and members, and provides automatic-return pause and resume controls for
+owners. If the socket is absent or the TV service does not answer, `/tv` notes
+that the TV service isn't answering while home screen messages and slideshow
+speed keep working.

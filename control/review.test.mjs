@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -121,6 +121,7 @@ function createFakeClock(initialMs = BASE_TIME) {
 
 async function createHarness(t, opts = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'hafa-review-')))
+  chownSync(dir, process.getuid(), process.getgid())
   const stateDir = join(dir, 'state')
   const publishedDir = join(dir, 'published')
   mkdirSync(stateDir, { mode: 0o700 })
@@ -3012,5 +3013,240 @@ test('rework 10d: close() waits for worker and cancels sleeps, step 4 awaits rec
     assert.equal(h.getRow(good.id).state, 'approved', 'second photo still arrives')
     assert.equal(h.addedCalls.length, 1)
     assert.equal(h.allPhotos().length, 1)
+  })
+})
+
+test('rework 2 (#1 & #6): overview(deviceId, currentId) reports exact row state, waiting, and mine; 409 current includes mine', async t => {
+  const h = await createHarness(t, { deferOpen: true })
+  const sharedBytes = makeCleanJpeg('dup-rework-2')
+  const items = []
+  for (let i = 0; i < 12; i++) {
+    items.push(h.fake.addPhoto({ createdAt: BASE_TIME + i * 1000 }))
+  }
+  const demotedPhoto = items[11] // newest, at top of next
+  const trashedPhoto = items[10]
+  const decidedByOne = items[9]
+  const skippedByTwo = items[8]
+  const olderCopy = h.fake.addPhoto({
+    createdAt: BASE_TIME + 500,
+    originalBytes: sharedBytes
+  })
+  const newerCopy = h.fake.addPhoto({
+    createdAt: BASE_TIME + 20_000,
+    originalBytes: sharedBytes
+  })
+
+  const store = h.openStore({ background: false })
+  store.checkNow()
+  await store.whenIdle()
+
+  // Without currentId, overview omits current.
+  const plain = store.overview('owner-1')
+  assert.equal('current' in plain, false)
+
+  // Invalid currentId rejects 404.
+  assert.throws(() => store.overview('owner-1', 'not-a-uuid'), { status: 404, message: 'not-found' })
+  assert.throws(() => store.overview('owner-1', demotedPhoto.id.toUpperCase()), { status: 404, message: 'not-found' })
+
+  // Nonexistent row returns current: null.
+  const missingId = '00000000-0000-4000-8000-000000000099'
+  assert.equal(store.overview('owner-1', missingId).current, null)
+
+  // Demote newest photo (not-ready preview) so it drops out of top 10 next, yet stays waiting!
+  h.fake.updatePhoto(demotedPhoto.id, { previewReady: false })
+  await assert.rejects(store.picture(demotedPhoto.id, 'preview', { actor: 'owner-1' }), { status: 503 })
+  const demotedOv = store.overview('owner-1', demotedPhoto.id)
+  assert.equal(demotedOv.next.some(i => i.id === demotedPhoto.id), false)
+  assert.deepEqual(demotedOv.current, {
+    id: demotedPhoto.id,
+    state: 'waiting',
+    version: 1,
+    mine: false,
+    waiting: true
+  })
+
+  // Trashed photo becomes gone -> current reports state: 'gone'.
+  h.fake.updatePhoto(trashedPhoto.id, { isTrashed: true })
+  store.checkNow()
+  await store.whenIdle()
+  assert.deepEqual(store.overview('owner-1', trashedPhoto.id).current, {
+    id: trashedPhoto.id,
+    state: 'gone',
+    version: 2,
+    mine: false,
+    waiting: false
+  })
+
+  // Older copy replaced by newerCopy (same SHA-1): row's own state stays 'waiting', waiting is false.
+  assert.deepEqual(store.overview('owner-1', olderCopy.id).current, {
+    id: olderCopy.id,
+    state: 'waiting',
+    version: 1,
+    mine: false,
+    waiting: false
+  })
+  assert.deepEqual(store.overview('owner-1', newerCopy.id).current, {
+    id: newerCopy.id,
+    state: 'waiting',
+    version: 1,
+    mine: false,
+    waiting: true
+  })
+
+  // Owner-1 approves decidedByOne; owner-2 skips skippedByTwo.
+  store.approve(decidedByOne.id, 1, 'owner-1')
+  store.skip(skippedByTwo.id, 1, 'owner-2')
+  assert.deepEqual(store.overview('owner-1', decidedByOne.id).current, {
+    id: decidedByOne.id,
+    state: 'approving',
+    version: 2,
+    mine: true,
+    waiting: false
+  })
+  assert.deepEqual(store.overview('owner-2', decidedByOne.id).current, {
+    id: decidedByOne.id,
+    state: 'approving',
+    version: 2,
+    mine: false,
+    waiting: false
+  })
+  assert.deepEqual(store.overview('owner-2', skippedByTwo.id).current, {
+    id: skippedByTwo.id,
+    state: 'skipped',
+    version: 2,
+    mine: true,
+    waiting: false
+  })
+  assert.deepEqual(store.overview('owner-1', skippedByTwo.id).current, {
+    id: skippedByTwo.id,
+    state: 'skipped',
+    version: 2,
+    mine: false,
+    waiting: false
+  })
+
+  // 409 review-changed current includes mine: true for same actor, false for other owner.
+  assert.throws(
+    () => store.skip(decidedByOne.id, 1, 'owner-1'),
+    err => err instanceof ControlError && err.status === 409 && err.details.current.mine === true
+  )
+  assert.throws(
+    () => store.skip(decidedByOne.id, 1, 'owner-2'),
+    err => err instanceof ControlError && err.status === 409 && err.details.current.mine === false
+  )
+  assert.throws(
+    () => store.approve(skippedByTwo.id, 1, 'owner-2'),
+    err => err instanceof ControlError && err.status === 409 && err.details.current.mine === true
+  )
+  assert.throws(
+    () => store.approve(skippedByTwo.id, 1, 'owner-1'),
+    err => err instanceof ControlError && err.status === 409 && err.details.current.mine === false
+  )
+})
+
+test('last fixes (#3): file replaced in Immich under the same ID after being shown is never published unseen and returns to waiting with a new version', async t => {
+  await t.test('worker compares current sha1 with row.sha1 before downloading', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const bytesA = makeCleanJpeg('original-shown-file-A')
+    const bytesB = makeCleanJpeg('replaced-unseen-file-B')
+    const p = h.fake.addPhoto({
+      createdAt: BASE_TIME + 1000,
+      originalBytes: bytesA
+    })
+
+    const store = h.openStore({ background: true })
+    await store.whenIdle()
+
+    // Photo is waiting at version 1 and shown to the owner via preview.
+    const before = store.overview('owner-1')
+    assert.equal(before.next.length, 1)
+    assert.equal(before.next[0].id, p.id)
+    assert.equal(before.next[0].version, 1)
+    const pic = await store.picture(p.id, 'preview', { actor: 'owner-1' })
+    assert.ok(pic.bytes.length > 0)
+
+    // File is replaced in Immich under the SAME ID (different sha1) before approval runs.
+    h.fake.clearRequests()
+    h.fake.updatePhoto(p.id, {
+      originalBytes: bytesB,
+      updatedAt: h.fake.now() + 1000
+    })
+
+    // Owner approves the old version 1 that was shown.
+    store.approve(p.id, 1, 'owner-1')
+    await store.whenIdle()
+
+    // Nothing downloaded or published; row returned to waiting with a new version and new sha1.
+    assert.equal(h.addedCalls.length, 0, 'replaced file must never be published unseen')
+    assert.equal(h.allPhotos().length, 0, 'no photo may be added to Hafa TV')
+    assert.equal(
+      h.fake.requests.filter(r => r.path.includes('/original')).length,
+      0,
+      'worker must reject replaced sha1 before downloading original'
+    )
+    const row = h.getRow(p.id)
+    assert.equal(row.state, 'waiting')
+    assert.equal(row.sha1, sha1Digest(bytesB))
+    assert.equal(row.reason, null)
+    assert.ok(row.version > 1, 'version must advance for the replacement file')
+
+    const after = store.overview('owner-1')
+    assert.equal(after.waiting, 1)
+    assert.equal(after.approving, 0)
+    assert.equal(after.next[0].id, p.id)
+    assert.equal(after.next[0].version, row.version)
+
+    // Another approval using the old version gets the normal 409 review-changed answer.
+    assert.throws(
+      () => store.approve(p.id, 1, 'owner-1'),
+      err => err instanceof ControlError &&
+        err.status === 409 &&
+        err.message === 'review-changed' &&
+        err.details.current.state === 'waiting' &&
+        err.details.current.version === row.version
+    )
+
+    // Approving the new version (after seeing the new picture) publishes the replacement.
+    store.approve(p.id, row.version, 'owner-1')
+    await store.whenIdle()
+    assert.equal(h.getRow(p.id).state, 'approved')
+    assert.equal(h.allPhotos().length, 1)
+    assert.ok(h.addedCalls[0].digests.includes(sha1Digest(bytesB)))
+  })
+
+  await t.test('pass bumps version and updates sha1 when a waiting file is replaced', async st => {
+    const h = await createHarness(st, { deferOpen: true })
+    const bytesA = makeCleanJpeg('pass-shown-file-A')
+    const bytesB = makeCleanJpeg('pass-replaced-file-B')
+    const p = h.fake.addPhoto({
+      createdAt: BASE_TIME + 1000,
+      originalBytes: bytesA
+    })
+
+    const store = h.openStore({ background: false })
+    store.checkNow()
+    await store.whenIdle()
+    assert.equal(h.getRow(p.id).version, 1)
+
+    h.fake.updatePhoto(p.id, {
+      originalBytes: bytesB,
+      updatedAt: h.fake.now() + 1000
+    })
+    store.checkNow()
+    await store.whenIdle()
+
+    const row = h.getRow(p.id)
+    assert.equal(row.state, 'waiting')
+    assert.equal(row.version, 2)
+    assert.equal(row.sha1, sha1Digest(bytesB))
+    assert.throws(
+      () => store.approve(p.id, 1, 'owner-1'),
+      err => err instanceof ControlError &&
+        err.status === 409 &&
+        err.message === 'review-changed' &&
+        err.details.current.state === 'waiting' &&
+        err.details.current.version === 2
+    )
+    assert.equal(h.allPhotos().length, 0)
   })
 })
