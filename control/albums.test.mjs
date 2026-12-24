@@ -341,11 +341,13 @@ test('changePhotos enforces limits, overlap, states, ignored count, idempotency,
   assertRefusal(() => store.changePhotos(albumA, { add: ['A'.repeat(32)], remove: [] }), 400, 'invalid-photo-list')
   assertRefusal(() => store.changePhotos(albumA, { add: [shown1], remove: [shown1] }), 400, 'invalid-photo-list')
 
-  // 200 IDs allowed (100 add + 100 remove, and 200 add); 201 rejected with nothing changed.
+  // As many photos as the library can hold fit in one change; one more is rejected with nothing changed.
   const bulk = Array.from({ length: 201 }, (_, i) => h.addPhoto(hexId(1000 + i), 'shown'))
-  assertRefusal(() => store.changePhotos(albumA, { add: bulk, remove: [] }), 400, 'invalid-photo-list')
+  const tooMany = [...bulk, ...Array.from({ length: 4800 }, (_, i) => hexId(100_000 + i))]
+  assert.equal(tooMany.length, 5001)
+  assertRefusal(() => store.changePhotos(albumA, { add: tooMany, remove: [] }), 400, 'invalid-photo-list')
   assertRefusal(
-    () => store.changePhotos(albumA, { add: bulk.slice(0, 100), remove: bulk.slice(100, 201) }),
+    () => store.changePhotos(albumA, { add: tooMany.slice(0, 100), remove: tooMany.slice(100) }),
     400, 'invalid-photo-list'
   )
   assert.equal(store.list().albums.find(a => a.id === albumA).photos, 0)

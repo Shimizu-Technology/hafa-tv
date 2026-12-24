@@ -34,6 +34,7 @@ jobs:
           test -x "$BIN_PATH"
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test control/convert.test.mjs
           HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter accepts prepared photo uploads" control/control.test.mjs
+          HAFATV_PHOTO_CONVERT="$BIN_PATH" node --test --test-name-pattern="the real converter turns a photo" control/photo-actions.test.mjs
       - name: Run the certificate keeper and installer tests
         if: ${{ !cancelled() }}
         run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs games/deploy/install-games.test.mjs

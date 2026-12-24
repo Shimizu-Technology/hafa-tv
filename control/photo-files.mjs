@@ -11,6 +11,13 @@ import { MAX_PHOTO_BYTES } from '../published-manifest.mjs'
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const mode = info => info.mode & 0o7777
 
+// A real folder of this account at exactly this path, whatever its mode or group.
+export function ownDirectory(path, uid) {
+  const info = lstatSync(path)
+  if (realpathSync(path) !== resolve(path) || !info.isDirectory() || info.uid !== uid) throw Error('invalid-photo-directory')
+  return info
+}
+
 export function directory(path, permissions, uid, gid, create = false) {
   if (!isAbsolute(path)) throw Error('invalid-photo-directory')
   if (create) {
@@ -26,11 +33,8 @@ export function directory(path, permissions, uid, gid, create = false) {
       if (error.code !== 'EEXIST') throw error
     }
   }
-  const info = lstatSync(path)
-  if (realpathSync(path) !== resolve(path) || !info.isDirectory() ||
-      mode(info) !== permissions || info.uid !== uid || (gid !== undefined && info.gid !== gid)) {
-    throw Error('invalid-photo-directory')
-  }
+  const info = ownDirectory(path, uid)
+  if (mode(info) !== permissions || (gid !== undefined && info.gid !== gid)) throw Error('invalid-photo-directory')
 }
 
 export function readPhotoFile(path, { permissions, uid, gid, limit = MAX_PHOTO_BYTES }) {
@@ -70,7 +74,8 @@ export function discardFile(path) {
   }
 }
 
-export function atomicPhotoFile(dir, name, bytes, { permissions, uid, gid }, renamed = () => {}) {
+// With `sync: false` the caller syncs the folder itself, once after many files.
+export function atomicPhotoFile(dir, name, bytes, { permissions, uid, gid, sync = true }, renamed = () => {}) {
   const temporary = join(dir, '.' + name + '.' + randomBytes(8).toString('hex') + '.tmp')
   const fd = openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
   try {
@@ -82,7 +87,7 @@ export function atomicPhotoFile(dir, name, bytes, { permissions, uid, gid }, ren
     } finally { closeSync(fd) }
     renameSync(temporary, join(dir, name))
     renamed()
-    syncDirectory(dir)
+    if (sync) syncDirectory(dir)
   } finally {
     discardFile(temporary)
   }
@@ -120,6 +125,13 @@ export function preparedJpeg(bytes) {
   return true
 }
 
+// The same picture with a note for the converter: turn it this many quarters to the right.
+export function withQuarterTurns(jpeg, quarters) {
+  const orientation = [1, 6, 3, 8][quarters]
+  const exif = Buffer.from('ffe10022' + '457869660000' + '4d4d002a00000008' + '0001' + '011200030000000100000000' + '00000000', 'hex')
+  exif.writeUInt16BE(orientation, 28)
+  return Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)])
+}
 
 export async function anonymousInput(dir) {
   const path = join(dir, 'input-' + randomBytes(16).toString('hex'))

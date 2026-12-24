@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import fs, { constants, chmodSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import fs, { constants, chmodSync, chownSync, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { Agent, request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { createConnection, createServer } from 'node:net'
@@ -18,6 +18,7 @@ import { MAX_INPUT_BYTES, isCleanConverterJpeg } from './convert.mjs'
 import { controlHTTP, controlRoutes, uploadDeadlines } from './http.mjs'
 import { peerInSubnet, startControl } from './server.mjs'
 import { adminCommand } from './socket.mjs'
+import { createGamePhotosReader } from '../games-photos.mjs'
 import { parseManifest, serializeNowStatus } from '../published-manifest.mjs'
 import { syntheticJpeg, syntheticPhotoId } from '../published.fixture.mjs'
 import { photoStore } from './photos.mjs'
@@ -206,6 +207,9 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/tv-shared.js': { method: 'GET', who: 'public', status: [200] },
     ...Object.fromEntries(['canoe', 'charades', 'coconut', 'draw', 'fake', 'imposter', 'likely', 'match', 'photo', 'splash', 'sumo', 'year']
       .map(id => ['/game-icons/' + id + '.svg', { method: 'GET', who: 'public', status: [200] }])),
+    '/game-photos.js': { method: 'GET', who: 'public', status: [200] },
+    '/photo-changes.js': { method: 'GET', who: 'public', status: [200] },
+    '/photo-select.js': { method: 'GET', who: 'public', status: [200] },
     '/people.js': { method: 'GET', who: 'public', status: [200] },
     '/rights.js': { method: 'GET', who: 'public', status: [200] },
     '/review.js': { method: 'GET', who: 'public', status: [200] },
@@ -231,6 +235,12 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
+    '/api/photos/:id/undelete': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
+    '/api/photos/:id/turn': { method: 'POST', body: { version: 1, to: 'left' }, who: 'photos', status: [404] },
+    '/api/photos/:id/games': { method: 'POST', body: { version: 0, kind: 'person', name: 'Test', year: null }, who: 'photos', status: [404] },
+    '/api/photos/:id/games-remove': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
+    ...Object.fromEntries(['hide', 'restore', 'delete', 'undelete', 'remove'].map(action => ['/api/photos/many/' + action,
+      { method: 'POST', body: { photos: [{ id: syntheticPhotoId(0), version: 1 }] }, who: action === 'remove' ? 'owner' : 'photos', status: [200] }])),
     '/api/albums': { method: 'GET', who: 'photos', status: [200] },
     '/api/albums/create': { method: 'POST', body: { name: 'Test album' }, who: 'photos', status: [200, 409] },
     '/api/albums/:id/rename': { method: 'POST', body: { version: 1, name: 'Test album' }, who: 'photos', status: [404] },
@@ -578,6 +588,9 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ method: 'GET', prepare: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ method: 'GET', prepare: () => {} }, 'invalid-route'],
     [{ method: 'POST', prepare: () => {}, visible: () => true }, 'invalid-route'],
+    [{ method: 'GET', first: () => {}, visible: () => true }, 'invalid-route'],
+    [{ method: 'POST', first: () => {} }, 'invalid-route'],
+    [{ method: 'POST', first: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ harmless: 'yes' }, 'invalid-route'],
     [{ method: 'GET', harmless: true }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
@@ -612,6 +625,18 @@ async function standalone(t, options = {}) {
   origin = new URL('https://localhost:' + port)
   return { ...client({ origin, port }), origin: origin.origin, port, sockets, server }
 }
+
+test('the work before a change only starts for something this person may see', async t => {
+  let worked = 0
+  const f = await standalone(t, { routes: new Map([['/change/:id', syntheticRoute({
+    method: 'POST', body: { kind: 'json', size: 100 }, param: /[0-9a-f]{32}/, visible: ({ id }) => id === idSeen,
+    first: async () => ++worked, handler: ({ prepared }) => ({ prepared })
+  })]]) })
+  const idSeen = syntheticPhotoId(1)
+  assert.equal((await f.http('/change/' + syntheticPhotoId(2), { method: 'POST', body: {} })).status, 404)
+  assert.equal(worked, 0)
+  assert.deepEqual((await f.http('/change/' + idSeen, { method: 'POST', body: {} })).data, { prepared: 1 })
+})
 
 test('bodyless non-GET checks Origin and authorizes inside its transaction', async t => {
   let inTransaction = false
@@ -1032,7 +1057,7 @@ test('every change on the page can be repeated, and a new one can too without do
       joinInviteState: () => 'open', crossingWorks: () => true, touch() {}
     },
     routes: new Map(changes.map(([path, route]) => [path, {
-      ...route, ...(route.visible && { visible: () => true }),
+      ...route, ...(route.visible && { visible: () => true }), ...(route.first && { first: async () => ({}) }),
       ...(route.act ? { handler: () => ({}), act: async () => count(path)() } : { handler: count(path) })
     }]))
   })
@@ -2118,7 +2143,18 @@ async function seedPhotos(config, { count, hidden = 0, waiting = 0, skipped = 0,
 
 const photoActor = () => ({ id: randomUUID(), browser: '__Host-hafa=' + token() })
 
-test('hide publishes immediately, stale changes return current state, and deletion removes both files', async t => {
+// A server that runs until the recently deleted photos, the only ones there are, have gone for good.
+async function runFor30Days(config, options) {
+  let ran = 0
+  const control = await startControl(config, { ...options, ran: () => ran })
+  ran = 31 * day
+  for (let i = 0; i < 300 && readdirSync(join(config.state, 'photos')).length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return control
+}
+
+test('hide publishes immediately, stale changes return current state, and a deleted photo leaves for good after 30 days', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
   const member = photoActor()
@@ -2143,16 +2179,22 @@ test('hide publishes immediately, stale changes return current state, and deleti
   assert.deepEqual(published(config).photos, [photo.id])
   const deleted = await change(f, owner, restored.data, 'delete')
   assert.equal(deleted.status, 200)
+  assert.deepEqual(deleted.data, { id: photo.id, state: 'deleted', version: 4 })
   assert.deepEqual(published(config).photos, [])
-  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')), [])
+  assert.equal(readdirSync(join(config.state, 'photos')).length, 2)
   await control.close()
+  assert.deepEqual(readRows(config).map(row => ({ ...row })), [deleted.data])
+  const later = await runFor30Days(config)
+  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  await later.close()
   assert.deepEqual(readRows(config), [])
 })
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
   const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css',
-    '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg']
+    '/games-page.js', '/tap-guard.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -2635,7 +2677,7 @@ test('missing or damaged private renditions stay out of the rotation after resta
   assert.equal((await change(f, owner, kept, 'hide')).status, 200)
   assert.deepEqual(published(config).photos, [])
   await control.close()
-  assert.deepEqual(readRows(config).map(photo => photo.id), [kept.id])
+  assert.deepEqual(readRows(config).filter(photo => photo.state !== 'deleted').map(photo => photo.id), [kept.id])
 })
 
 test('a photo whose file is put back returns to the TV by itself, and an import names a missing one', async t => {
@@ -2721,7 +2763,9 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
       assert.deepEqual(await marked(Buffer.from('{')), [])
       await marked(makeStatus(time))
       time += 1_000
-      for (let attempt = 0; attempt < 30 && published(config).setId === initial.setId; attempt++) await delay(50)
+      // A slow computer brings the new day's photos to the TV in more than one step.
+      const today = JSON.stringify(expected('2026-01-04'))
+      for (let attempt = 0; attempt < 200 && JSON.stringify(published(config).photos) !== today; attempt++) await delay(50)
       assert.deepEqual(published(config).photos, expected('2026-01-04'))
       assert.notEqual(published(config).setId, initial.setId)
       assert.deepEqual((await request()).data.shown.filter(photo => photo.onTV), [])
@@ -2967,9 +3011,8 @@ test('photo events record import, hide, restore and delete and prune at 90 days'
     .map(([actor, action], index) => [actor, action, photo.id, time - (3 - index) * day])
   assert.deepEqual(events(), expectedEvents)
   time += 88 * day
-  const restarted = await startControl(config, { now })
-  await restarted.close()
-  assert.deepEqual(events(), expectedEvents.slice(2))
+  await (await runFor30Days(config, { now })).close()
+  assert.deepEqual(events(), [...expectedEvents.slice(2), [null, 'expired', photo.id, time]])
 })
 
 test('deleting a photo erases freed SQLite row bytes', async t => {
@@ -2986,6 +3029,7 @@ test('deleting a photo erases freed SQLite row bytes', async t => {
   t.after(() => control.close())
   assert.equal((await change(client(control), owner, photo, 'delete')).status, 200)
   await control.close()
+  await (await runFor30Days(config)).close()
   assert.equal(readFileSync(path).includes(sentinel), false)
 })
 
@@ -3311,7 +3355,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
   await upload()
   const [again] = (await listPhotos(f, f.owner)).waiting
-  assert.notEqual(again.id, waiting.id)
+  assert.equal(again.id, waiting.id, 'the recently deleted photo itself comes back, to be checked again')
   assert.deepEqual(await listPhotos(f, second), { shown: [] })
   assert.ok(timings.every(value => value >= 340), timings.join(', '))
   assert.deepEqual(readdirSync(f.work), [])
@@ -3321,6 +3365,40 @@ test('member uploads stay private and all repeat states return the same receipt'
     const digest = createHash('sha1').update(source).digest('hex')
     assert.equal(db.prepare('SELECT photo FROM digests WHERE hash = ?').get('sha1:' + digest).photo, again.id)
   } finally { db.close() }
+})
+
+test('adding a recently deleted photo again brings that photo back, and a hidden one stays hidden', async t => {
+  const f = await uploadFixture(t)
+  const source = Buffer.from([42, 7])
+  const { photo } = (await send(f, f.owner, source)).data
+  assert.equal((await change(f, f.owner, photo, 'delete')).status, 200)
+  assert.deepEqual(published(f.configs).photos, [])
+
+  const back = (await send(f, f.owner, source)).data.photo
+  assert.deepEqual([back.id, back.state], [photo.id, 'shown'])
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+  assert.deepEqual((await listPhotos(f, f.owner)).deleted, [])
+
+  const hidden = (await change(f, f.owner, back, 'hide')).data
+  assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
+  const still = (await send(f, f.owner, source)).data.photo
+  assert.deepEqual([still.id, still.state], [photo.id, 'hidden'])
+  assert.deepEqual(published(f.configs).photos, [])
+  const list = await listPhotos(f, f.owner)
+  assert.deepEqual([list.shown.length, list.hidden.length, list.deleted.length], [0, 1, 0])
+
+  // Its files got lost meanwhile: the new ones take their place.
+  const shown = (await change(f, f.owner, still, 'restore')).data
+  assert.equal((await change(f, f.owner, shown, 'delete')).status, 200)
+  const files = join(f.configs.state, 'photos')
+  rmSync(join(files, photo.id + '.jpg'))
+  writeFileSync(join(files, photo.id + '.thumb.jpg'), 'damaged')
+  assert.equal((await send(f, f.owner, source)).data.photo.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+  for (const kind of ['full', 'thumb']) {
+    assert.equal((await f.http(`/api/photos/${photo.id}/${kind}`, { cookie: f.owner.browser })).status, 200, kind)
+  }
+  assert.equal((await listPhotos(f, f.owner)).shown[0].fileMissing, undefined)
 })
 
 test('the upload pool admits one upload per device and three total; conversion serializes concurrent repeats', async t => {
@@ -3742,7 +3820,12 @@ test('the real converter accepts prepared photo uploads and import over the shar
 }, async t => {
   const converterPath = process.env.HAFATV_PHOTO_CONVERT ??
     realpathSync('MacPairing/.build/debug/hafa-photo-convert')
-  const f = await fixture(t, { photos: true, config: { converterPath } })
+  const gamePhotosDir = join(realpathSync(root), 'games-real')
+  const gamePhotosGid = process.getgroups().find(id => id > 0 && id !== process.getegid())
+  mkdirSync(gamePhotosDir)
+  chownSync(gamePhotosDir, process.geteuid(), gamePhotosGid)
+  chmodSync(gamePhotosDir, 0o750)
+  const f = await fixture(t, { photos: true, config: { converterPath, gamePhotosDir, gamePhotosGid } })
   const owner = await f.firstOwner()
   const fixtureDir = realpathSync('MacPairing/Tests/HafaPhotoConvertTests/Fixtures')
   const still = 'synthetic-upload.heic'
@@ -3758,6 +3841,21 @@ test('the real converter accepts prepared photo uploads and import over the shar
     assert.equal(image.status, 200)
     assert.ok(isCleanConverterJpeg(image.bytes))
     assert.ok(!image.bytes.includes('SyntheticCamCorp'))
+  }
+  // The same photo in the games' five sizes, through the reader the game server will use.
+  const marked = await f.post(photoURL(id, 'games'), { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 }, owner.browser)
+  assert.equal(marked.status, 200, marked.text)
+  const reader = createGamePhotosReader({ dir: gamePhotosDir, ownerUid: process.geteuid(), groupGid: gamePhotosGid })
+  let games = []
+  for (let i = 0; i < 200 && !games.length; i++) {
+    await delay(50)
+    games = await reader.list()
+  }
+  assert.deepEqual(games.map(({ name, year }) => [name, year]), [['Lantern Cove', 1987]])
+  for (const step of [0, 1, 2, 3, 4]) {
+    const picture = await reader.photo(games[0].id, step)
+    assert.ok(isCleanConverterJpeg(picture))
+    assert.ok(!picture.includes('SyntheticCamCorp'))
   }
   const base = realpathSync(mkdtempSync(join(root, 'import-real-')))
   const shown = join(base, 'shown')
@@ -3910,12 +4008,21 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos',
     '/api/photos/:id/delete',
     '/api/photos/:id/full',
+    '/api/photos/:id/games',
+    '/api/photos/:id/games-remove',
     '/api/photos/:id/hide',
     '/api/photos/:id/reconsider',
     '/api/photos/:id/restore',
     '/api/photos/:id/show',
     '/api/photos/:id/skip',
     '/api/photos/:id/thumb',
+    '/api/photos/:id/turn',
+    '/api/photos/:id/undelete',
+    '/api/photos/many/delete',
+    '/api/photos/many/hide',
+    '/api/photos/many/remove',
+    '/api/photos/many/restore',
+    '/api/photos/many/undelete',
     '/api/photos/receipt/:id',
     '/api/photos/upload/:id',
     '/api/review',
@@ -3934,7 +4041,7 @@ test('photoState flag marks every photo, upload, album, choice and review route 
       assert.equal(route.photoState, true, path)
     }
   }
-  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 8192)
+  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 401_024)
   assert.equal(controlRoutes.get('/api/tv-choice').body.size, 4096)
   for (const overrides of [
     { photoState: false },
@@ -4108,10 +4215,14 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
     assert.equal((await f.post(path, body, owner.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
   }
 
-  // Body size limits: 8 KB on /api/albums/:id/photos, 4 KB on /api/tv-choice.
+  // Body size limits: enough for a whole library on /api/albums/:id/photos, 4 KB on /api/tv-choice.
   const ids200 = Array.from({ length: 200 }, (_, i) => syntheticPhotoId(500 + i))
   assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, { add: ids200, remove: [] }, owner.browser)).status, 200)
-  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, 'x'.repeat(8193), owner.browser)).status, 413)
+  const tooLong = f.open(`/api/albums/${albumA.id}/photos`, { method: 'POST', cookie: owner.browser,
+    headers: { 'Content-Length': 401_025, Expect: '100-continue' } })
+  tooLong.req.once('continue', () => tooLong.req.destroy(Error('oversized body was accepted')))
+  tooLong.req.flushHeaders()
+  assert.equal((await tooLong.result).status, 413)
   assert.equal((await f.post('/api/tv-choice', 'x'.repeat(4097), owner.browser)).status, 413)
 
   // Removing an album never deletes its photos.

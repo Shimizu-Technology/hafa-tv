@@ -5,7 +5,7 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { fakeGames, largestState, player } from './games.fixture.mjs'
-import { accessLine, withRight } from './public/rights.js'
+import { accessLine, can, withRight } from './public/rights.js'
 
 // All the page's files as one script, the way the browser puts them together.
 const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import.meta.url), 'utf8')
@@ -13,7 +13,7 @@ const pageFile = name => readFileSync(new URL('./public/' + name + '.js', import
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('review')
 const script = [
-  'rights', 'people', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'qr', 'review', 'tv-page', 'upload-page', 'away', 'control'
+  'rights', 'people', 'tap-guard', 'tv-shared', 'albums', 'games-page', 'game-photos', 'photo-changes', 'photo-select', 'qr', 'review', 'tv-page', 'upload-page', 'away', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -101,6 +101,7 @@ function page(path, respond, storage = new Map(), env = {}) {
       this.append(...children)
     }
     remove() {
+      if (!this.parentElement) return
       this.parentElement.children = this.parentElement.children.filter(child => child !== this)
       this.parentElement = null
     }
@@ -275,6 +276,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     setTimeout: (callback, ms) => !env.repeats && repeatWaits.includes(ms) ? queueMicrotask(callback) : timer(callback, ms),
     setInterval: (callback, ms) => timer(callback, ms, true),
     clearTimeout: key => timers.delete(key),
+    requestAnimationFrame: callback => timer(callback, 16), cancelAnimationFrame: key => timers.delete(key),
     fetch: async (path, options) => {
       const data = options.body && JSON.parse(options.body)
       const number = options.headers?.['Hafa-Change']
@@ -1120,6 +1122,10 @@ function gallery(items, { role = owner, storage, receipt } = {}) {
     }
     assert.ok(data, path)
     const write = Promise.withResolvers()
+    if (path === '/api/photos/many/delete') {
+      writes.set(photoPath(data.photos[0], 'delete'), write)
+      return write.promise.then(value => ({ changed: [value], already: [], failed: [] }))
+    }
     writes.set(path, write)
     return write.promise
   }, storage)
@@ -2732,6 +2738,74 @@ test('coming back never replaces a newer line on the TV page', async () => {
   assert.ok(line)
   assert.ok(line.classes.has('inline-error'))
   assert.doesNotMatch(f.screen.main.textContent, /Hafa TV is back/)
+})
+
+test('a late theme reply never takes away a speed chosen since, whichever reply comes first', async () => {
+  for (const conflict of [false, true]) for (const themeFirst of [true, false]) {
+    const theme = Promise.withResolvers(), speed = Promise.withResolvers()
+    const f = tvPage({ theme: 'auto', themeVersion: 1 }, {
+      onPost: path => path === '/api/settings/theme' ? theme.promise : path === '/api/settings/speed' ? speed.promise : undefined
+    })
+    const tap = name => { f.screen.advance(600); f.screen.button(name).fire('click') }
+    const chosen = () => f.screen.main.querySelector('input').value
+    await setImmediate()
+    tap('Christmas')
+    f.setState({ theme: 'christmas', themeVersion: 2 })
+    const themeReply = conflict ? { status: 409, error: 'settings-changed', current: f.getState() } : f.getState()
+    tap('30s')
+    tap('Save speed')
+    tap('8s')
+    f.setState({ seconds: 30, secondsVersion: 2 })
+    const replies = [() => theme.resolve(themeReply), () => speed.resolve(f.getState())]
+    for (const reply of themeFirst ? replies : replies.reverse()) {
+      reply()
+      await setImmediate()
+      assert.equal(chosen(), '8')
+    }
+    f.screen.tick(3000)
+    await setImmediate()
+    assert.equal(chosen(), '8')
+    assert.equal(f.screen.button('Save speed').disabled, false, 'and it can still be saved over the 30')
+  }
+
+  // The reply to the speed itself settles the choice, so a later change elsewhere shows.
+  const g = tvPage()
+  await setImmediate()
+  g.screen.advance(600)
+  g.screen.button('30s').fire('click')
+  g.screen.advance(600)
+  g.screen.button('Save speed').fire('click')
+  await setImmediate()
+  g.setState({ seconds: 15, secondsVersion: 3 })
+  g.screen.tick(3000)
+  await setImmediate()
+  assert.equal(g.screen.main.querySelector('input').value, '15')
+})
+
+test('a speed set on another device while ours is being saved is shown and never saved over', async () => {
+  const ours = Promise.withResolvers()
+  const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? ours.promise : undefined })
+  await setImmediate()
+  f.screen.advance(600)
+  f.screen.button('30s').fire('click')
+  f.screen.advance(600)
+  f.screen.button('Save speed').fire('click')
+  f.setState({ seconds: 30, secondsVersion: 2 })
+  const reply = f.getState()
+  f.setState({ seconds: 15, secondsVersion: 3 })
+  f.screen.tick(3000)
+  await setImmediate()
+  ours.resolve(reply)
+  await setImmediate()
+  const settled = () => {
+    assert.equal(f.screen.main.querySelector('input').value, '15')
+    assert.equal(f.screen.button('Save speed').disabled, true)
+    assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved/)
+  }
+  settled()
+  f.screen.tick(3000)
+  await setImmediate()
+  settled()
 })
 
 test('a speed save that fails after the speed panel is gone is no problem', async () => {
@@ -11227,6 +11301,994 @@ test('TV page reports A game is on when reading.on is game or state.game is on',
   assert.match(screen.main.textContent, /A game is on\./)
 })
 
+// The control server's answers for photos in games, with made-up names.
+function gamesHarness(photos, { role = owner, onGames } = {}) {
+  const requests = []
+  const h = albumsHarness({
+    path: '/', role, photos,
+    onRequest(path, data, state) {
+      const [, id, action] = /^\/api\/photos\/([0-9a-f]{32})\/(games|games-remove)$/.exec(path) ?? []
+      if (!action) return
+      requests.push({ id, action, data })
+      const target = state.photos.find(photo => photo.id === id)
+      const apply = () => {
+        const current = target.game
+        if ((current?.version ?? 0) !== data.version) {
+          return { status: 409, error: 'game-photo-changed', current: structuredClone(current) }
+        }
+        const { version, ...fields } = data
+        target.game = action === 'games' ? { ...fields, version: version + 1, state: 'preparing' } : null
+        return { id, game: structuredClone(target.game) }
+      }
+      return onGames ? onGames({ id, action, data, target, apply }) : apply()
+    }
+  })
+  return { ...h, requests }
+}
+const gamePhoto = (number, extra = {}) => ({ ...albumPhoto(number), game: null, takenYear: null, ...extra })
+const inputs = p => p.dialog.querySelectorAll('input')
+
+test('an owner uses a photo in games with the year from its date, edits it, and takes it out again', async () => {
+  const f = gamesHarness([gamePhoto(1, { takenYear: 2004 })])
+  const p = f.screen
+  await settled()
+  const { id } = f.getPhotos()[0]
+  p.buttonByKey('open-photo:' + id).click()
+  p.button('Use in games', p.main).click()
+  assert.equal(p.dialog.open, true)
+  const [name, year] = inputs(p)
+  assert.equal(year.value, '2004')
+  assert.match(p.dialog.textContent, /From the photo’s date\. Change it if this is a picture of an older photo\./)
+
+  // Nothing is sent until the kind and a name are there.
+  p.dialog.querySelector('form').fire('submit')
+  assert.match(p.dialog.textContent, /Choose Person, Place or Event\./)
+  p.button('Place', p.dialog).click()
+  assert.match(p.dialog.textContent, /Where is it\?/)
+  assert.doesNotMatch(p.dialog.textContent, /Choose Person, Place or Event\./) // Answered, so it goes.
+  p.dialog.querySelector('form').fire('submit')
+  assert.match(p.dialog.textContent, /Enter a name with 1 to 30 characters\./)
+  name.value = '  Lantern   Cove '
+  name.fire('input')
+  assert.doesNotMatch(p.dialog.textContent, /Enter a name with/)
+  for (const wrong of ['98', '19x8']) {
+    year.value = wrong
+    p.dialog.querySelector('form').fire('submit')
+    assert.match(p.dialog.textContent, /Enter a year like 1998, or choose Not sure\./)
+  }
+  assert.deepEqual(f.requests, [])
+  year.value = '1987'
+  p.dialog.querySelector('form').fire('submit')
+  p.dialog.querySelector('form').fire('submit') // A second tap while it's saving does nothing.
+  await settled()
+  assert.deepEqual(f.requests, [{ id, action: 'games', data: { version: 0, kind: 'place', name: 'Lantern Cove', year: 1987 } }])
+  assert.equal(p.dialog.open, false)
+  assert.equal(p.notice.textContent, 'Added to the games.')
+  assert.match(p.main.textContent, /Lantern Cove · 1987Getting it ready for the games…/)
+
+  f.getPhotos()[0].game.state = 'ready'
+  p.tick(3000)
+  await settled()
+  assert.match(p.main.textContent, /Lantern Cove · 1987In the games\./)
+  p.button('Edit', p.main).click()
+  assert.deepEqual(inputs(p).map(input => input.value), ['Lantern Cove', '1987'])
+  assert.equal(p.button('Place', p.dialog).getAttribute('aria-pressed'), 'true')
+  p.button('Not sure', p.dialog).click()
+  assert.equal(p.button('Not sure', p.dialog).getAttribute('aria-pressed'), 'true')
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.deepEqual(f.requests.at(-1).data, { version: 1, kind: 'place', name: 'Lantern Cove', year: null })
+  assert.match(p.main.textContent, /Lantern Cove · year not sure/)
+
+  p.button('Take out of games', p.main).click()
+  await settled()
+  assert.deepEqual(f.requests.at(-1), { id, action: 'games-remove', data: { version: 2 } })
+  assert.equal(p.notice.textContent, 'Taken out of the games.')
+  assert.ok(p.button('Use in games', p.main))
+})
+
+test('several photos go into the games one after another', async () => {
+  const f = gamesHarness([
+    gamePhoto(1, { takenYear: 1999 }), gamePhoto(2), gamePhoto(3, { takenYear: 2011 }),
+    gamePhoto(4, { state: 'hidden' }), gamePhoto(5, { fileMissing: true }),
+    gamePhoto(6, { game: { kind: 'person', name: 'Captain Test', year: 1960, version: 1, state: 'ready' } })
+  ])
+  const p = f.screen
+  await settled()
+  const ids = f.getPhotos().map(photo => photo.id)
+  const image = () => p.dialog.querySelector('img').src
+  p.button('Photos for games', p.main).click()
+  assert.match(p.dialog.textContent, /1 person, 0 places, 0 events\. A game needs at least 4 different names of one kind\./)
+  p.button('Go through 3 photos', p.dialog).click()
+  assert.match(p.dialog.textContent, /3 to go\./)
+  assert.equal(image(), '/api/photos/' + ids[0] + '/full')
+  assert.equal(inputs(p)[1].value, '1999')
+
+  // A name used before is one tap, and the kind stays for the next photo.
+  p.button('Person', p.dialog).click()
+  p.button('Captain Test', p.dialog).click()
+  p.button('Save and next', p.dialog)
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.deepEqual(f.requests, [{ id: ids[0], action: 'games', data: { version: 0, kind: 'person', name: 'Captain Test', year: 1999 } }])
+  assert.match(p.dialog.textContent, /1 added\. 2 to go\./)
+  assert.equal(image(), '/api/photos/' + ids[1] + '/full')
+  assert.deepEqual(inputs(p).map(input => input.value), ['', ''])
+  assert.equal(p.button('Person', p.dialog).getAttribute('aria-pressed'), 'true')
+  assert.equal(p.button('Not sure', p.dialog).getAttribute('aria-pressed'), 'true')
+
+  p.button('Skip', p.dialog).click()
+  assert.match(p.dialog.textContent, /Last one\./)
+  assert.equal(image(), '/api/photos/' + ids[2] + '/full')
+  inputs(p)[0].value = 'Aunt Example'
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(f.requests.at(-1).data.year, 2011)
+  assert.match(p.dialog.textContent, /You’ve gone through every photo on the TV\./)
+  assert.match(p.dialog.textContent, /2 people/)
+  p.button('Go through skipped photos again', p.dialog).click()
+  assert.equal(image(), '/api/photos/' + ids[1] + '/full')
+  p.button('Done', p.dialog).click()
+  assert.equal(p.dialog.open, false)
+  assert.equal(p.document.activeElement, p.button('Photos for games', p.main))
+})
+
+test('a lost reply is settled by trying again, and another owner’s change is never replaced unseen', async () => {
+  let lose = true
+  const f = gamesHarness([gamePhoto(1)], {
+    onGames({ apply }) {
+      const reply = apply()
+      if (!lose) return reply
+      lose = false
+      throw TypeError('Load failed')
+    }
+  })
+  const p = f.screen
+  await settled()
+  const { id } = f.getPhotos()[0]
+  p.buttonByKey('open-photo:' + id).click()
+  p.button('Use in games', p.main).click()
+  p.button('Event', p.dialog).click()
+  inputs(p)[0].value = 'Kite Day'
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(p.dialog.open, true)
+  assert.match(p.dialog.textContent, /Couldn’t confirm whether this was saved\. Try again\./)
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(p.dialog.open, false)
+  assert.equal(f.getPhotos()[0].game.version, 1)
+
+  p.button('Edit', p.main).click()
+  inputs(p)[0].value = 'Kite Morning'
+  Object.assign(f.getPhotos()[0].game, { name: 'Boat Day', year: 1975, version: 2 })
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.match(p.dialog.textContent, /Someone else just saved “Boat Day · 1975”\. Save again to replace it\./)
+  assert.equal(inputs(p)[0].value, 'Kite Morning')
+  assert.equal(f.getPhotos()[0].game.name, 'Boat Day')
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(f.getPhotos()[0].game.name, 'Kite Morning')
+
+  lose = true
+  p.button('Take out of games', p.main).click()
+  await settled()
+  assert.match(p.main.textContent, /Couldn’t confirm whether this was saved/)
+  p.button('Take out of games', p.main).click()
+  await settled()
+  assert.equal(p.notice.textContent, 'Taken out of the games.')
+})
+
+test('a hidden photo can only be taken out of the games', async () => {
+  const game = { kind: 'person', name: 'Captain Test', year: null, version: 3, state: 'resting' }
+  const f = gamesHarness([gamePhoto(1, { state: 'hidden', game }), gamePhoto(2)])
+  const p = f.screen
+  await settled()
+  p.button('Hidden').click()
+  p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+  assert.match(p.main.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
+  assert.ok(p.button('Take out of games', p.main))
+  assert.equal(p.main.querySelectorAll('button').some(item => item.textContent === 'Edit'), false)
+
+  // The same from the overview: nothing to fill in that couldn't be saved.
+  p.button('Back to photos', p.main).click()
+  p.button('Photos for games', p.main).click()
+  p.dialog.querySelectorAll('button').find(item => item.className === 'game-photo-row').click()
+  assert.match(p.dialog.textContent, /Captain Test · year not sureNot in the games while it’s hidden\./)
+  assert.deepEqual(inputs(p), [])
+  assert.deepEqual(p.dialog.querySelectorAll('button').map(item => item.textContent), ['Cancel', 'Take out of games'])
+  p.button('Take out of games', p.dialog).click()
+  await settled()
+  assert.equal(f.getPhotos()[0].game, null)
+  assert.equal(p.dialog.open, false)
+})
+
+test('answers stay as they were sent while a photo is being saved', async () => {
+  const reply = Promise.withResolvers()
+  const f = gamesHarness([
+    gamePhoto(1), gamePhoto(2), gamePhoto(3, { game: { kind: 'person', name: 'Captain Test', year: 1960, version: 1, state: 'ready' } })
+  ], { onGames: ({ apply }) => reply.promise.then(apply) })
+  const p = f.screen
+  await settled()
+  p.button('Photos for games', p.main).click()
+  p.button('Go through 2 photos', p.dialog).click()
+  p.button('Person', p.dialog).click()
+  const [name, year] = inputs(p)
+  name.value = 'Aunt Example'
+  year.value = '1999'
+  p.dialog.querySelector('form').fire('submit')
+  for (const [input, sent] of [[name, 'Aunt Example'], [year, '1999']]) {
+    input.value += '7'
+    input.fire('input')
+    assert.equal(input.value, sent)
+  }
+  for (const label of ['Captain Test', 'Not sure', 'Place']) p.button(label, p.dialog).click()
+  assert.deepEqual([name.value, year.value], ['Aunt Example', '1999'])
+  assert.equal(p.button('Person', p.dialog).getAttribute('aria-pressed'), 'true')
+  reply.resolve()
+  await settled()
+  assert.match(p.dialog.textContent, /1 added\. Last one\./)
+  name.value = 'Coach'
+  name.fire('input')
+  assert.equal(name.value, 'Coach')
+})
+
+test('members, and a Hafa TV without a folder for games, see nothing about games', async () => {
+  for (const options of [{ role: { ...owner, role: 'member' } }, {}]) {
+    const f = gamesHarness([albumPhoto(1)], options)
+    const p = f.screen
+    await settled()
+    assert.equal(p.button('Photos for games', p.main).hidden, true)
+    p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+    const games = p.main.querySelectorAll('section').filter(item => !item.hidden && /games/i.test(item.textContent))
+    assert.deepEqual(games, [])
+  }
+})
+
+test('losing owner access while saving closes the dialog', async () => {
+  const f = gamesHarness([gamePhoto(1)], { onGames: () => ({ status: 403, error: 'access-denied' }) })
+  const p = f.screen
+  await settled()
+  p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+  p.button('Use in games', p.main).click()
+  p.button('Person', p.dialog).click()
+  inputs(p)[0].value = 'Captain Test'
+  f.setSession({ ...owner, role: 'member' })
+  p.dialog.querySelector('form').fire('submit')
+  await settled()
+  assert.equal(p.dialog.open, false)
+})
+
+test('taking a photo out says so itself when the games couldn’t be updated, also after a lost reply', async () => {
+  const game = { kind: 'person', name: 'Captain Test', year: null, version: 3, state: 'ready' }
+  for (const lose of [false, true]) {
+    let lost = false
+    const f = gamesHarness([gamePhoto(1, { game })], {
+      onGames({ apply }) {
+        const reply = { ...apply(), gamesBehind: true }
+        if (!lose || lost) return reply
+        lost = true
+        throw TypeError('Load failed')
+      }
+    })
+    const p = f.screen
+    await settled()
+    p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+    p.button('Take out of games', p.main).focus()
+    p.button('Take out of games', p.main).click()
+    await settled()
+    if (lose) {
+      p.button('Take out of games', p.main).click()
+      await settled()
+    }
+    assert.equal(p.notice.textContent, 'Taken out, but the games couldn’t be updated. A game may still show it for up to 10 minutes.')
+    assert.equal(p.document.activeElement, p.button('Use in games', p.main))
+  }
+})
+
+test('a reply that arrives after the page moved on opens nothing', async () => {
+  const reply = Promise.withResolvers()
+  const f = gamesHarness([gamePhoto(1)], { onGames: ({ apply }) => reply.promise.then(apply) })
+  const p = f.screen
+  await settled()
+  p.button('Photos for games', p.main).click()
+  p.button('Add 1 photo', p.dialog).click()
+  p.button('Event', p.dialog).click()
+  inputs(p)[0].value = 'Kite Day'
+  p.dialog.querySelector('form').fire('submit')
+  p.main.replaceChildren()
+  p.dialog.close()
+  reply.resolve()
+  await settled()
+  assert.equal(p.dialog.open, false)
+})
+
+test('the page says so when the games couldn’t be updated, and stops once they are', async () => {
+  let gamesBehind = true
+  const f = albumsHarness({
+    path: '/', photos: [gamePhoto(1)],
+    onRequest: (path, _data, state) => path === '/api/photos' ? { ...state.photosPayload(), ...(gamesBehind && { gamesBehind }) } : undefined
+  })
+  const p = f.screen
+  await settled()
+  const warning = p.main.querySelectorAll('p').find(line => /The games couldn’t be updated/.test(line.textContent))
+  assert.equal(warning.hidden, false)
+  gamesBehind = false
+  p.tick(3000)
+  await settled()
+  assert.equal(warning.hidden, true)
+})
+
+// A small server for the photo tools: it keeps the photos and answers like the real one.
+function photoTools(items, { role = owner, albums = [], mode = 'all', env } = {}) {
+  const library = new Map(items.map(item => [item.id, { albums: [], ...item }]))
+  const answers = [] // What the next changes get instead: an error, or a function that runs first.
+  const listOf = state => [...library.values()].filter(item => item.state === state)
+    .sort((a, b) => b.added - a.added || (a.id < b.id ? 1 : -1))
+  const albumList = () => albums.map(album => ({ onTv: false, version: 1, ...album,
+    photos: [...library.values()].filter(item => item.albums.includes(album.id)).length }))
+  const goes = { hide: ['shown', 'hidden'], restore: ['hidden', 'shown'], delete: [null, 'deleted'], undelete: ['deleted', null], remove: ['deleted', 'gone'] }
+  function move(action, { id, version }) {
+    const item = library.get(id)
+    const [from, to] = goes[action]
+    if (!item) return action === 'remove' ? ['already', { id }] : ['failed', { id }]
+    const answer = () => ({ id, state: item.state, version: item.version })
+    if (item.state === to) return ['already', answer()]
+    if (item.version !== version || (from && item.state !== from)) return ['failed', answer()]
+    if (action === 'remove') { library.delete(id); return ['changed', { id }] }
+    if (action === 'delete') Object.assign(item, { was: item.state, daysLeft: 30 })
+    item.state = to ?? item.was
+    item.version++
+    return ['changed', answer()]
+  }
+  const numbers = []
+  const answered = new Map() // Like the server: the same number gets the same answer.
+  const line = { losesAnswers: false, losesLists: false }
+  const screen = page('/', (path, data, number) => {
+    if (data) numbers.push([path, number])
+    if (path === '/api/session') return role
+    if (path === '/api/review') return { immich: 'not-set-up', paused: null, checking: false, waiting: 0, approving: 0, next: [], recent: [] }
+    if (path === '/api/photos') {
+      if (line.losesLists) throw new TypeError('offline')
+      if (!can(role, 'photos')) return { shown: listOf('shown') }
+      return Object.fromEntries([...['shown', 'hidden', 'waiting', 'skipped', 'deleted'].map(state => [state, listOf(state)]),
+        ['albums', albumList()], ['choice', { mode, version: 4 }]])
+    }
+    if (!answered.has(number)) {
+      const answer = answers.shift()
+      const reply = (typeof answer === 'function' ? answer(path, data) : answer) ?? changes(path, data)
+      if (reply.error) return reply
+      answered.set(number, reply)
+    }
+    if (line.losesAnswers) throw new TypeError('offline')
+    return answered.get(number)
+  }, new Map(), env)
+  function changes(path, data) {
+    const many = /^\/api\/photos\/many\/(\w+)$/.exec(path)
+    if (many) {
+      const reply = { changed: [], already: [], failed: [] }
+      for (const item of data.photos) { const [list, value] = move(many[1], item); reply[list].push(value) }
+      return reply
+    }
+    if (path === '/api/albums/create') {
+      albums.push({ id: albums.length.toString(16).padStart(32, 'c'), name: data.name })
+      return { albums: albumList(), choice: { mode, version: 4 }, created: albums.at(-1).id }
+    }
+    const album = /^\/api\/albums\/(\w+)\/photos$/.exec(path)?.[1]
+    if (album) {
+      const changed = []
+      for (const id of data.add) if (!library.get(id).albums.includes(album)) { library.get(id).albums.push(album); changed.push(id) }
+      for (const id of data.remove) if (library.get(id).albums.includes(album)) {
+        library.get(id).albums = library.get(id).albums.filter(other => other !== album)
+        changed.push(id)
+      }
+      return { albums: albumList(), choice: { mode, version: 4 }, ignored: 0, changed }
+    }
+    const [, id, action] = /^\/api\/photos\/(\w{32})\/(\w+)$/.exec(path)
+    if (action === 'turn') {
+      const item = library.get(id)
+      item.turned = ((item.turned ?? 0) + (data.to === 'right' ? 1 : 3)) % 4 || undefined
+      item.version++
+      return { id, state: item.state, version: item.version }
+    }
+    const [list, value] = move(action, { id, version: data.version })
+    return list === 'changed' ? value : { status: 409, error: 'photo-changed', current: value }
+  }
+  const settle = async () => { for (let i = 0; i < 8; i++) await setImmediate() }
+  return {
+    screen, library, answers, line, settle,
+    changes: () => screen.calls.filter(call => call.data),
+    sentNumbers: path => numbers.filter(([sent]) => sent === path).map(([, number]) => number),
+    async tap(control) { assert.ok(control, 'nothing to tap'); assert.ok(!control.disabled, 'disabled'); control.fire('click'); await settle() },
+    key: key => screen.document.body.querySelectorAll('[data-control]').find(item => item.dataset.control === key),
+    ask: label => screen.button(label, screen.dialog),
+    tiles: () => grid(screen).children.map(tile => tile.dataset.photo),
+    count: () => screen.document.body.querySelectorAll('p').find(item => item.className === 'photo-select-count').textContent,
+    // The last button of a "for good" question works after a second.
+    async deleteForGood() {
+      assert.ok(this.ask('Delete for good').disabled)
+      await screen.pass(1000)
+      await this.tap(this.ask('Delete for good'))
+    },
+    async select(...photos) {
+      await this.tap(this.key('select-photos'))
+      for (const { id } of photos) await this.tap(this.key('pick:' + id))
+    }
+  }
+}
+const several = (count, more) => Array.from({ length: count }, (_, index) => ({ ...photo(index + 1), ...more?.(index) }))
+
+test('choosing photos counts them, changes them in one request, and Undo puts exactly those back', async () => {
+  const f = photoTools(several(5))
+  await f.settle()
+  const [a, b, c] = [...f.library.values()]
+  const before = f.tiles()
+  assert.equal(f.key('pick:' + a.id), undefined)
+  await f.select(a, c)
+  assert.equal(f.count(), '2 selected')
+  assert.equal(f.key('pick:' + a.id).attributes.get('aria-pressed'), 'true')
+  assert.equal(f.key('pick:' + b.id).attributes.get('aria-pressed'), 'false')
+  assert.match(f.key('pick:' + a.id).attributes.get('aria-label'), /^Photo \d, added 3 December$/)
+  await f.tap(f.key('pick:' + a.id))
+  assert.equal(f.count(), '1 selected')
+  await f.tap(f.key('select-all'))
+  assert.equal(f.count(), '5 selected')
+  await f.tap(f.key('select-all'))
+  assert.equal(f.count(), 'Tap photos to select them')
+  assert.ok(f.key('selected:hide').disabled)
+  await f.tap(f.key('pick:' + a.id))
+  await f.tap(f.key('pick:' + c.id))
+  await f.tap(f.key('selected:hide'))
+  assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/hide', data: { photos: [{ id: c.id, version: 1 }, { id: a.id, version: 1 }] } })
+  assert.equal(f.changes().length, 1)
+  assert.deepEqual(f.tiles(), before.filter(id => id !== a.id && id !== c.id))
+  assert.equal(f.key('pick:' + b.id), undefined, 'choosing is over')
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos hidden.')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/restore', data: { photos: [{ id: c.id, version: 2 }, { id: a.id, version: 2 }], allowEmpty: true } })
+  assert.deepEqual(f.tiles(), before, 'everything is where it was')
+  assert.equal(feedback(f.screen).textContent, '2 photos restored.')
+})
+
+test('hiding more than 20 asks, deleting always does, and says what happens to photos from the library', async () => {
+  const f = photoTools(several(30, index => ({ ...(index < 2 && { fromLibrary: true }) })))
+  await f.settle()
+  const all = [...f.library.values()]
+  await f.select(...all.slice(2, 22))
+  await f.tap(f.key('selected:hide'))
+  assert.equal(f.changes().length, 1, '20 go at once')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  await f.select(...all.slice(2, 23))
+  await f.tap(f.key('selected:hide'))
+  assert.equal(f.changes().length, 2)
+  assert.match(f.screen.dialog.textContent, /Hide 21 photos\?.*restore them from Hidden/)
+  await f.tap(f.ask('Cancel'))
+  assert.equal(f.count(), '21 selected')
+  await f.tap(f.key('select-all'))
+  await f.tap(f.key('selected:hide'))
+  assert.match(f.screen.dialog.textContent, /TV will show the plain background/)
+  await f.tap(f.ask('Cancel'))
+  await f.tap(f.key('select-all'))
+
+  await f.tap(f.key('pick:' + all[0].id))
+  await f.tap(f.key('selected:delete'))
+  assert.match(f.screen.dialog.textContent, /Delete this photo\?.*Recently deleted for 30 days.*This only removes it from Hafa TV\. It stays in your photo library\./)
+  await f.tap(f.ask('Cancel'))
+  await f.tap(f.key('pick:' + all[5].id))
+  await f.tap(f.key('selected:delete'))
+  assert.match(f.screen.dialog.textContent, /Delete 2 photos\?.*1 of them stays in your photo library/)
+  assert.equal(f.changes().length, 2)
+  await f.tap(f.ask('Delete'))
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.library.get(all[0].id).state, 'deleted')
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos moved to Recently deleted.')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.equal(f.library.get(all[0].id).state, 'shown')
+})
+
+test('photos somebody else changed meanwhile are listed, and can be tried again', async () => {
+  const f = photoTools(several(4))
+  await f.settle()
+  const [a, b, c, d] = [...f.library.values()]
+  await f.select(a, b, c, d)
+  f.answers.push(() => { b.version++; f.library.delete(c.id); d.state = 'deleted'; d.version++; d.daysLeft = 30 })
+  await f.tap(f.key('selected:hide'))
+  await f.tap(f.ask('Hide'))
+  assert.match(f.screen.dialog.textContent, /Couldn’t hide 3 photos.*The other photo was hidden\./)
+  const lines = f.screen.dialog.querySelectorAll('li').map(line => line.textContent).sort()
+  assert.deepEqual(lines, ['Someone deleted it for good.', 'Someone deleted it. It’s in Recently deleted.', 'Someone else changed it just now.'])
+  await f.tap(f.ask('Try again'))
+  assert.deepEqual(f.changes().at(-1).data.photos, [{ id: b.id, version: 2 }])
+})
+
+test('when nothing would be left on the TV the server asks too, and saying yes sends it again', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await f.select(a)
+  f.answers.push({ status: 409, error: 'nothing-to-show' })
+  await f.tap(f.key('selected:hide'))
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  assert.equal(a.state, 'shown')
+  await f.tap(f.ask('Do it anyway'))
+  assert.deepEqual(f.changes().at(-1).data, { photos: [{ id: a.id, version: 1 }], allowEmpty: true })
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(a.state, 'hidden')
+})
+
+test('without an answer the photos stay chosen, and nothing claims it worked', async () => {
+  const f = photoTools(several(3))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await f.select(a, b)
+  f.answers.push(() => { throw new TypeError('offline') })
+  await f.tap(f.key('selected:hide'))
+  await f.screen.pass(4000)
+  await f.settle()
+  assert.match(feedback(f.screen).textContent, /may not have gone through/)
+  assert.deepEqual([a.state, f.count()], ['shown', '2 selected'])
+  await f.tap(f.key('selected:hide'))
+  assert.deepEqual([a.state, b.state], ['hidden', 'hidden'])
+})
+
+test('Recently deleted shows the days left, brings back, and deletes for good only after asking', async () => {
+  const f = photoTools([photo(9), ...[12, 1, 0].map((daysLeft, index) => ({ ...photo(index + 1, 'deleted'), was: index ? 'hidden' : 'shown', daysLeft, ...(index === 2 && { fromLibrary: true }) }))])
+  await f.settle()
+  await f.tap(f.screen.button('Recently deleted'))
+  const [, a, b, c] = [...f.library.values()]
+  assert.match(grid(f.screen).textContent, /12 days left/)
+  assert.match(grid(f.screen).textContent, /1 day left/)
+  assert.match(grid(f.screen).textContent, /Goes today/)
+  assert.equal(toggle(f.screen, b).textContent, 'Restore')
+  await f.tap(toggle(f.screen, b))
+  assert.equal(b.state, 'hidden')
+  assert.equal(feedback(f.screen).textContent, 'Restored to Hidden, where it was before.')
+  await f.tap(toggle(f.screen, b))
+  assert.equal(b.state, 'deleted', 'Undo deletes it again')
+
+  await f.tap(f.key('photo-menu:' + a.id))
+  assert.equal(f.key('menu-left:' + a.id), undefined, 'a deleted photo is not turned')
+  await f.tap(f.key('menu-remove:' + a.id))
+  assert.match(f.screen.dialog.textContent, /Delete this photo for good\?This can’t be undone\./)
+  assert.ok(f.library.has(a.id))
+  await f.deleteForGood()
+  assert.ok(!f.library.has(a.id))
+  assert.equal(feedback(f.screen).textContent, '1 photo deleted for good.')
+  assert.equal(f.screen.main.querySelectorAll('button').some(control => control.textContent === 'Undo' && control.parentElement === feedback(f.screen)), false)
+
+  await f.tap(f.key('empty-deleted'))
+  assert.match(f.screen.dialog.textContent, /Delete 2 photos for good\?/)
+  await f.deleteForGood()
+  assert.deepEqual(f.changes().at(-1).data.photos.map(({ id }) => id).sort(), [b.id, c.id])
+  assert.match(grid(f.screen).textContent, /stay here for 30 days/)
+  assert.equal(f.library.size, 1)
+})
+
+test('the menu on a photo does everything for that photo and says who added it', async () => {
+  const f = photoTools([{ ...photo(1), addedBy: 'Ana', fromLibrary: true }, photo(2), photo(3, 'hidden')], { albums: [{ id: 'a'.repeat(32), name: 'Beach' }] })
+  await f.settle()
+  const [a, b, c] = [...f.library.values()]
+  await f.tap(f.key('photo-menu:' + a.id))
+  assert.match(f.screen.dialog.textContent, /Added by Ana from your photo library on 3 December 2026/)
+  assert.deepEqual(['hide', 'album', 'left', 'right', 'delete'].map(key => !!f.key(`menu-${key}:${a.id}`)), [true, true, true, true, true])
+  const link = f.key('download:' + a.id)
+  assert.equal(link.href, '/api/photos/' + a.id + '/full')
+  assert.match(link.download, /^hafa-tv-2026-12-03-.*\.jpg$/)
+  await f.tap(f.key('menu-right:' + a.id))
+  assert.deepEqual(f.changes().at(-1), { path: photoPath(a, 'turn'), data: { version: 1, to: 'right' } })
+  assert.equal(f.screen.dialog.open, false)
+  assert.ok(grid(f.screen).querySelectorAll('img').some(image => image.src === '/api/photos/' + a.id + '/thumb?turned=1'), 'a turned picture has another address')
+  assert.match(feedback(f.screen).textContent, /The TV shows it this way too/)
+
+  await f.tap(f.key('photo-menu:' + b.id))
+  await f.tap(f.key('menu-delete:' + b.id))
+  assert.equal(f.screen.document.activeElement.textContent, 'Cancel')
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(b.state, 'deleted')
+  assert.match(feedback(f.screen).textContent, /Photo moved to Recently deleted/)
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.equal(b.state, 'shown')
+
+  await f.tap(f.screen.button('Hidden'))
+  await f.tap(f.key('photo-menu:' + c.id))
+  assert.equal(f.key('menu-hide:' + c.id), undefined)
+  await f.tap(f.key('menu-restore:' + c.id))
+  assert.equal(c.state, 'shown')
+})
+
+test('many photos go into an album, a new one too, and out again, each with Undo', async () => {
+  const beach = { id: 'a'.repeat(32), name: 'Beach' }
+  const f = photoTools(several(3, index => ({ albums: index ? [] : [beach.id] })), { albums: [beach] })
+  await f.settle()
+  const [a, b, c] = [...f.library.values()]
+  await f.select(b, c)
+  assert.ok(f.key('selected:remove-from-album').disabled, 'none of them is in an album')
+  await f.tap(f.key('pick:' + a.id))
+  await f.tap(f.key('selected:add-to-album'))
+  await f.tap(f.key('pick-album:' + beach.id))
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos added to Beach. 1 was already there.')
+  await f.tap(f.screen.button('Undo', feedback(f.screen)))
+  assert.deepEqual([a, b, c].map(item => item.albums.length), [1, 0, 0], 'the one that was there before stays')
+
+  await f.select(a, b)
+  await f.tap(f.key('selected:add-to-album'))
+  f.screen.dialog.querySelector('input').value = 'Summer'
+  await f.tap(f.ask('Create and add'))
+  assert.equal(feedback(f.screen).firstChild.textContent, '2 photos added to Summer.')
+  await f.select(a, b)
+  await f.tap(f.key('selected:remove-from-album'))
+  f.answers.push({ status: 409, error: 'nothing-to-show', current: { choice: { mode: 'albums', version: 7 }, albums: [] } })
+  await f.tap(f.key('pick-album:' + beach.id))
+  assert.match(f.screen.dialog.textContent, /No photos would play/)
+  await f.tap(f.ask('Do it anyway'))
+  assert.deepEqual(f.changes().at(-1).data, { add: [], remove: [b.id, a.id], allowEmpty: true, choiceVersion: 7 })
+  assert.equal(feedback(f.screen).firstChild.textContent, '1 photo removed from Beach.')
+})
+
+// The page asks four times before it says that no answer came.
+const giveUp = async f => {
+  for (const ms of [600, 2500, 7000]) await f.screen.pass(ms)
+  await f.settle()
+}
+
+test('a new album whose answer got lost is not made twice, and the photos go into it and no other', async () => {
+  const albums = []
+  const f = photoTools(several(2), { albums, env: { repeats: true } })
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await f.select(a)
+  await f.tap(f.key('selected:add-to-album'))
+  f.screen.dialog.querySelector('input').value = 'Summer'
+  f.line.losesAnswers = true
+  albums.push({ id: 'b'.repeat(32), name: 'Aunt’s, made by somebody else just now' })
+  await f.tap(f.ask('Create and add'))
+  await giveUp(f)
+  assert.match(f.screen.dialog.textContent, /may not have gone through|Hafa TV is back/)
+  await f.screen.pass(3000)
+  assert.match(f.screen.dialog.textContent, /Hafa TV is back\. Check what’s shown here first, then try again\./)
+  f.line.losesAnswers = false
+  await f.tap(f.ask('Create and add'))
+  const numbers = f.sentNumbers('/api/albums/create')
+  assert.equal(numbers.length, 5)
+  assert.equal(new Set(numbers).size, 1, 'the server knows it is the same album')
+  assert.equal(feedback(f.screen).firstChild.textContent, '1 photo added to Summer.')
+  assert.deepEqual(a.albums, [albums.find(({ name }) => name === 'Summer').id])
+})
+
+test('tapping again after a lost answer still offers Undo for what the first try changed', async () => {
+  const beach = { id: 'a'.repeat(32), name: 'Beach' }
+  for (const fresh of [false, true]) {
+    const f = photoTools(several(2), { albums: [beach], env: { repeats: true } })
+    await f.settle()
+    const [a, b] = [...f.library.values()]
+    await f.select(a, b)
+    await f.tap(f.key('selected:add-to-album'))
+    f.line.losesAnswers = f.line.losesLists = true
+    await f.tap(f.key('pick-album:' + beach.id))
+    await giveUp(f)
+    assert.deepEqual([a.albums, b.albums], [[beach.id], [beach.id]])
+    if (fresh) {
+      f.line.losesLists = false
+      await f.screen.pass(3000)
+      await f.settle()
+    }
+    f.line.losesAnswers = f.line.losesLists = false
+    await f.tap(f.key('pick-album:' + beach.id))
+    const numbers = f.sentNumbers('/api/albums/' + beach.id + '/photos')
+    assert.equal(new Set(numbers).size, fresh ? 2 : 1, 'a newer list makes it a new change')
+    if (fresh) assert.equal(feedback(f.screen).textContent, '2 were already there.')
+    else {
+      assert.equal(feedback(f.screen).firstChild.textContent, '2 photos added to Beach.')
+      assert.ok(f.screen.button('Undo', feedback(f.screen)))
+    }
+  }
+})
+
+test('a question can be closed while its change is on the way, and the page still says how it ended', async () => {
+  for (const works of [true, false]) {
+    const f = photoTools(several(3), { env: { repeats: true } })
+    await f.settle()
+    const [a] = [...f.library.values()]
+    await f.select(a)
+    await f.tap(f.key('selected:delete'))
+    f.line.losesAnswers = true
+    await f.tap(f.ask('Delete'))
+    await f.tap(f.ask('Close'))
+    assert.equal(f.screen.dialog.open, false)
+    if (works) f.line.losesAnswers = false
+    await giveUp(f)
+    if (works) assert.equal(feedback(f.screen).firstChild.textContent, '1 photo moved to Recently deleted.')
+    else assert.match(f.screen.notice.textContent, /This may not have gone through\./)
+  }
+})
+
+test('an earlier line with Undo is away while photos are selected and while another change runs', async () => {
+  const f = photoTools(several(4))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  // A single delete, as in the walk where this line left room for one row of photos.
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-delete:' + a.id))
+  await f.tap(f.ask('Delete photo'))
+  const line = () => feedback(f.screen).children.map(child => child.textContent)
+  assert.deepEqual(line(), ['Photo moved to Recently deleted.', 'Undo'])
+  await f.select(b)
+  assert.deepEqual([line(), feedback(f.screen).textContent], [[], ''])
+  await f.tap(f.key('select-cancel'))
+  assert.deepEqual(line(), ['Photo moved to Recently deleted.', 'Undo'], 'still time to undo it')
+
+  await f.tap(f.key('photo-menu:' + b.id))
+  await f.tap(f.key('menu-album:' + b.id))
+  f.screen.dialog.querySelector('input').value = 'Beach'
+  let during
+  f.answers.push(undefined, () => { during = line() })
+  await f.tap(f.ask('Create and add'))
+  assert.deepEqual(during, [])
+})
+
+test('the button that deletes for good is never where the finger just was, and waits a second', async () => {
+  // Where the buttons of a question land, by their order and the space above them: next to each other
+  // on a wide screen, one under the other on a small phone.
+  const wide = 400
+  const small = 200
+  for (const { width, finger, order, space = [] } of [
+    { width: wide, finger: [210, 300, 60, 46], order: ['Delete for good', 'Cancel'] },
+    { width: wide, finger: [0, 300, 60, 46], order: ['Cancel', 'Delete for good'] },
+    { width: small, finger: [0, 354, 200, 46], order: ['Delete for good', 'Cancel'] },
+    { width: small, finger: [0, 292, 200, 46], order: ['Cancel', 'Delete for good'] },
+    { width: small, finger: [0, 320, 200, 40], order: ['Cancel', 'Delete for good'], space: ['32px', '0px'] },
+    { width: small, finger: [0, 350, 200, 12], order: ['Delete for good', 'Cancel'], space: ['0px', '16px'] },
+    { width: small, finger: [0, 600, 200, 46], order: ['Cancel', 'Delete for good'] }
+  ]) {
+    for (const way of ['empty-deleted', 'menu', 'selected:remove']) {
+      const f = photoTools([{ ...photo(1, 'deleted'), was: 'shown', daysLeft: 4 }, photo(2)])
+      await f.settle()
+      await f.tap(f.screen.button('Recently deleted'))
+      const [a] = [...f.library.values()]
+      if (way === 'menu') await f.tap(f.key('photo-menu:' + a.id))
+      if (way === 'selected:remove') await f.select(a)
+      const { button } = f.screen
+      const opener = f.key(way === 'menu' ? 'menu-remove:' + a.id : way)
+      const rect = ([left, top, width, height]) => ({ left, top, width, height, right: left + width, bottom: top + height })
+      const Element = Object.getPrototypeOf(opener)
+      Object.defineProperty(Element, 'style', { get() { return this.ownStyle ??= {} } })
+      Element.getBoundingClientRect = function () {
+        if (this === opener) return rect(this.isConnected && (way !== 'menu' || f.screen.dialog.open) ? finger : [0, 0, 0, 0])
+        const actions = this.parentElement
+        const index = actions?.className === 'actions' && f.screen.dialog.contains(actions) ? actions.children.indexOf(this) : -1
+        if (index < 0) return rect([0, 0, 0, 0])
+        const down = 300 + ((parseInt(actions.style.marginTop) || 0) - (parseInt(actions.style.marginBottom) || 0)) / 2 // A question is in the middle of the screen.
+        return rect(width === wide ? [index * 200, down, 190, 46] : [0, down + index * 54, 200, 46])
+      }
+      opener.fire('click')
+      const where = [way, width, ...finger].join(' ')
+      const forGood = button('Delete for good', f.screen.dialog)
+      assert.deepEqual(forGood.parentElement.children.map(child => child.textContent), order, where)
+      assert.deepEqual([forGood.parentElement.style.marginTop, forGood.parentElement.style.marginBottom].filter(Boolean), space, where)
+      const [place, tapped] = [forGood.getBoundingClientRect(), rect(finger)]
+      assert.ok(place.left >= tapped.right || place.right <= tapped.left || place.top >= tapped.bottom || place.bottom <= tapped.top, where)
+      assert.equal(f.screen.document.activeElement.textContent, 'Cancel')
+      // A second tap in the same place, wherever it lands.
+      await f.screen.pass(800)
+      assert.ok(forGood.disabled, where)
+      await f.screen.pass(200)
+      assert.ok(!forGood.disabled, where)
+      assert.equal(f.changes().length, 0)
+    }
+  }
+})
+
+test('no page asks to delete one photo at the address where an older server deletes for good', async () => {
+  for (const name of readdirSync(new URL('public/', import.meta.url))) {
+    if (name.endsWith('.js')) assert.doesNotMatch(readFileSync(new URL('public/' + name, import.meta.url), 'utf8'), /['}]\/delete/, name)
+  }
+  const ways = {
+    async menu(f, { id }) {
+      await f.tap(f.key('photo-menu:' + id))
+      await f.tap(f.key('menu-delete:' + id))
+      await f.tap(f.ask('Delete photo'))
+    },
+    async full(f, { id }) {
+      await f.tap(grid(f.screen).children.find(tile => tile.dataset.photo === id).querySelector('button'))
+      await f.tap(f.key('delete:' + id))
+      await f.tap(f.ask('Delete photo'))
+    },
+    async undo(f, photo) {
+      photo.state = 'deleted'
+      photo.was = 'shown'
+      await f.screen.pass(3000)
+      await f.tap(f.screen.button('Recently deleted'))
+      await f.tap(toggle(f.screen, photo))
+      f.screen.calls.length = 0
+      await f.tap(toggle(f.screen, photo))
+    }
+  }
+  const old = () => ({ status: 404, error: 'not-found' }) // As the server from before many photos.
+  for (const [name, way] of Object.entries(ways)) {
+    const f = photoTools(several(2))
+    await f.settle()
+    const [a] = [...f.library.values()]
+    const { version } = a
+    await way(f, a)
+    assert.deepEqual(f.changes().at(-1), { path: '/api/photos/many/delete', data: name === 'undo'
+      ? { photos: [{ id: a.id, version: version + 1 }], allowEmpty: true } : { photos: [{ id: a.id, version }] } }, name)
+    assert.equal(a.state, 'deleted', name)
+    assert.ok(f.changes().every(({ path }) => !/[0-9a-f]{32}.delete/.test(path)), name)
+
+    const g = photoTools(several(2))
+    await g.settle()
+    const [b] = [...g.library.values()]
+    g.answers.push(...(name === 'undo' ? [undefined] : []), old)
+    await way(g, b)
+    assert.equal(feedback(g.screen).textContent, 'Hafa TV changed while this page was open. Reload the page and try again.', name)
+    assert.ok(g.library.has(b.id))
+  }
+  // Somebody else was faster, or it's gone for good.
+  const f = photoTools(several(3))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  f.answers.push(() => { a.state = 'deleted'; a.version++; a.daysLeft = 30 }, () => { f.library.delete(b.id) })
+  await ways.menu(f, a)
+  assert.equal(feedback(f.screen).textContent, 'Someone already deleted this photo.')
+  await ways.menu(f, b)
+  assert.equal(feedback(f.screen).textContent, 'This photo is no longer available.')
+})
+
+test('deleting one photo that turns out to be the last one playing asks again and says so', async () => {
+  const f = photoTools(several(2))
+  await f.settle()
+  const [a, b] = [...f.library.values()]
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-delete:' + a.id))
+  assert.doesNotMatch(f.screen.dialog.textContent, /plain background/)
+  f.answers.push(() => { b.state = 'hidden'; b.version++; return { status: 409, error: 'nothing-to-show' } })
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(a.state, 'shown')
+  assert.equal(f.screen.dialog.open, true)
+  assert.equal(f.changes().at(-1).data.allowEmpty, undefined)
+  assert.match(f.screen.dialog.textContent, /the TV will show the plain background/)
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(f.changes().at(-1).data.allowEmpty, true)
+  assert.equal(a.state, 'deleted')
+  assert.equal(f.screen.dialog.open, false)
+})
+
+test('a turned photo shows the new way even when the list can’t be loaded afterwards', async () => {
+  const f = photoTools(several(2))
+  await f.settle()
+  const [a] = [...f.library.values()]
+  const address = () => grid(f.screen).querySelectorAll('img').map(image => image.src).find(src => src.includes(a.id))
+  f.line.losesLists = true
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-left:' + a.id))
+  assert.match(address(), /thumb\?turned=3$/)
+  await f.screen.pass(12_000) // It gives up on the list.
+  await f.settle()
+  await f.tap(f.key('photo-menu:' + a.id))
+  await f.tap(f.key('menu-right:' + a.id))
+  assert.match(address(), /thumb$/)
+})
+
+test('a member who may edit photos has all of it but Delete now and Empty, and an open page follows a change', async () => {
+  const role = { ...tablet, state: 'active', rights: ['photos'] }
+  const f = photoTools([...several(3), { ...photo(9, 'deleted'), was: 'shown', daysLeft: 4 }], { role })
+  await f.settle()
+  const [a, b, , gone] = [...f.library.values()]
+  await f.select(a)
+  await f.tap(f.key('selected:delete'))
+  await f.tap(f.ask('Delete'))
+  assert.equal(a.state, 'deleted')
+  await f.tap(f.screen.button('Recently deleted'))
+  assert.equal(f.key('empty-deleted').hidden, true)
+  await f.tap(f.key('photo-menu:' + gone.id))
+  assert.ok(f.key('menu-restore:' + gone.id))
+  assert.equal(f.key('menu-remove:' + gone.id), undefined)
+  await f.tap(f.ask('Close'))
+  await f.tap(f.key('select-photos'))
+  assert.equal(f.key('selected:remove'), undefined)
+  f.screen.event('keydown', { key: 'Escape' })
+
+  // An owner is made a member while the question is open: nothing goes for good.
+  role.role = 'owner'
+  f.screen.setAccess('owner')
+  await f.screen.pass(3000)
+  await f.settle()
+  assert.equal(f.key('empty-deleted').hidden, false)
+  await f.tap(f.key('empty-deleted'))
+  f.answers.push(() => {
+    role.role = 'member'
+    f.screen.setAccess('member', 'photos')
+    return { status: 403, error: 'access-denied', access: accessLine(role) }
+  })
+  await f.deleteForGood()
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.library.size, 4)
+  assert.equal(f.key('empty-deleted').hidden, true)
+
+  // And without the switch the tools go away, also in the middle of choosing.
+  await f.tap(f.screen.button('Shown'))
+  await f.select(b)
+  role.rights = []
+  f.screen.setAccess('member')
+  await f.screen.pass(3000)
+  await f.settle()
+  assert.equal(f.key('pick:' + b.id), undefined)
+  assert.equal(f.key('photo-menu:' + b.id), undefined)
+  assert.equal(f.key('select-photos').hidden, true)
+  assert.deepEqual(f.tiles().sort(), [...f.library.values()].filter(({ state }) => state === 'shown').map(({ id }) => id).sort())
+})
+
+test('dragging sideways chooses everything on the way, and up and down stays scrolling', async () => {
+  const f = photoTools(several(8))
+  await f.settle()
+  await f.tap(f.key('select-photos'))
+  const ids = f.tiles()
+  f.screen.document.elementFromPoint = x => ({ closest: () => ({ dataset: { photo: ids[Math.floor(x / 100)] } }) })
+  const send = (name, x, y, more) => {
+    const detail = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: x, clientY: y, ...more }
+    if (name === 'pointerdown') grid(f.screen).fire(name, detail)
+    else f.screen.event(name, detail)
+  }
+  const chosen = () => ids.map((id, index) => f.key('pick:' + id).attributes.get('aria-pressed') === 'true' ? index : null).filter(index => index !== null)
+  send('pointerdown', 150, 300)
+  send('pointermove', 152, 340)
+  send('pointercancel', 152, 340)
+  assert.deepEqual(chosen(), [])
+  send('pointerdown', 150, 300)
+  send('pointermove', 180, 300)
+  send('pointermove', 550, 300)
+  assert.deepEqual(chosen(), [1, 2, 3, 4, 5])
+  send('pointermove', 350, 300)
+  assert.deepEqual(chosen(), [1, 2, 3], 'going back lets go again')
+  send('pointerup', 350, 300)
+  f.key('pick:' + ids[3]).fire('click')
+  assert.deepEqual(chosen(), [1, 2, 3], 'letting go is not a tap')
+  await f.screen.pass(1)
+  send('pointerdown', 250, 300)
+  send('pointermove', 280, 300)
+  send('pointerup', 280, 300)
+  assert.deepEqual(chosen(), [1, 3], 'starting on a chosen photo takes photos out')
+
+  // A photo that comes while the finger is down isn't on the way. What's chosen stays.
+  await f.screen.pass(1)
+  send('pointerdown', 450, 300)
+  send('pointermove', 550, 300)
+  const late = { ...photo(9), added: 1, albums: [] }
+  f.library.set(late.id, late)
+  await f.screen.pass(3000)
+  await f.settle()
+  assert.ok(f.key('pick:' + late.id))
+  f.screen.document.elementFromPoint = () => ({ closest: () => ({ dataset: { photo: late.id } }) })
+  send('pointermove', 850, 300)
+  assert.deepEqual(chosen(), [1, 3, 4, 5])
+  send('pointerup', 850, 300)
+  f.screen.event('keydown', { key: 'Escape' })
+  assert.equal(f.key('pick:' + ids[0]), undefined)
+})
+
+test('the order turns around and is kept, and a member can look but not change', async () => {
+  const f = photoTools(several(3, index => ({ added: 1_800_000_000_000 + index })))
+  await f.settle()
+  const newest = f.tiles()
+  const order = f.screen.main.querySelector('select')
+  order.value = 'oldest'
+  order.fire('change')
+  assert.deepEqual(f.tiles(), newest.toReversed())
+  assert.equal([...f.screen.storage].find(([key]) => key.endsWith(':order'))[1], 'oldest')
+
+  const m = photoTools(several(2), { role: { ...tablet, state: 'active' } })
+  await m.settle()
+  const [a] = [...m.library.values()]
+  assert.ok(m.screen.main.querySelector('select'))
+  assert.equal(m.key('photo-menu:' + a.id), undefined)
+  assert.equal(m.key('select-photos').hidden, true)
+  await m.tap(m.key('open-photo:' + a.id))
+  assert.ok(m.key('download:' + a.id))
+  assert.equal(m.key('turn-left:' + a.id), undefined)
+  assert.equal(m.key('delete:' + a.id), undefined)
+})
+
 test('the way to the second address shows only when there is one, and the hint only until it is answered', async () => {
   const text = app => app.main.textContent + app.document.querySelector('footer').textContent
   const respond = place => path => path === '/api/session' ? { ...owner, ...(place && { place }) }
@@ -11924,4 +12986,91 @@ test('TV theme: one tap saves, another device\'s change is said, and it goes awa
   f.screen.tick(3000)
   await setImmediate()
   assert.equal(f.screen.main.querySelectorAll('h2').some(h => h.textContent === 'Theme'), false)
+})
+
+const gameMark = (name, more) => ({ kind: 'person', name, year: 1987, version: 7, state: 'ready', ...more })
+const gamesSection = f => f.screen.main.querySelectorAll('section').find(section => !section.hidden && /^Games/.test(section.textContent))
+
+test('a member who may edit photos uses them in games, and nothing about games stays when the right is taken away', async () => {
+  const role = { ...tablet, state: 'active', rights: ['photos'] }
+  const f = photoTools(several(2, () => ({ plays: true, game: null, takenYear: null })), { role })
+  const [a, b] = [...f.library.values()]
+  a.game = gameMark('Auntie Test')
+  await f.settle()
+  assert.equal(f.screen.button('Photos for games').hidden, false)
+  await f.tap(f.key('open-photo:' + a.id))
+  assert.match(gamesSection(f).textContent, /Auntie Test · 1987In the games\./)
+  await f.tap(f.key('game-use'))
+  f.answers.push(() => {
+    role.rights = []
+    f.screen.setAccess('member')
+    f.line.losesLists = true // So nothing newer takes the names off the page.
+    return { status: 403, error: 'access-denied', access: accessLine(role) }
+  })
+  f.screen.dialog.querySelector('form').fire('submit')
+  await f.settle()
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(f.screen.button('Photos for games').hidden, true)
+  assert.equal(gamesSection(f), undefined)
+  assert.doesNotMatch(f.screen.main.textContent, /Auntie Test/)
+  assert.ok(b)
+})
+
+test('a deleted photo is out of the games on the page too, and restoring it doesn’t say otherwise', async () => {
+  const f = photoTools(several(2, () => ({ plays: true, game: gameMark('Captain Test'), takenYear: null })))
+  await f.settle()
+  const [a] = [...f.library.values()]
+  await f.tap(f.key('open-photo:' + a.id))
+  assert.ok(gamesSection(f))
+  f.line.losesLists = true // What the page says until it can ask for the list again.
+  await f.tap(f.key('delete:' + a.id))
+  await f.tap(f.ask('Delete photo'))
+  assert.equal(a.state, 'deleted')
+  assert.equal(gamesSection(f), undefined)
+  await f.tap(f.key('change:' + a.id))
+  assert.equal(a.state, 'shown')
+  await f.tap(f.key('open-photo:' + a.id))
+  assert.equal(f.screen.main.querySelectorAll('img').at(-1).src, '/api/photos/' + a.id + '/full')
+  assert.equal(gamesSection(f), undefined)
+})
+
+test('the question before deleting says when a photo leaves the games too', async () => {
+  const f = photoTools(several(5, index => ({ plays: true, game: index < 3 ? gameMark('Captain ' + index) : null, takenYear: null })))
+  await f.settle()
+  const all = [...f.library.values()]
+  const said = () => f.screen.dialog.querySelectorAll('p').map(line => line.textContent).filter(text => /games/.test(text))
+  const one = 'It leaves the games too, and has to be chosen for them again if you restore it.'
+  for (const [photos, text] of [
+    [[all[0]], one], [[all[3]], null], [all.slice(3), null],
+    [all.slice(2, 4), 'The photo chosen for the games leaves those too, and has to be chosen again if you restore it.'],
+    [all.slice(0, 4), 'The 3 photos chosen for the games leave those too, and have to be chosen again if you restore them.']
+  ]) {
+    await f.select(...photos)
+    await f.tap(f.key('selected:delete'))
+    assert.match(f.screen.dialog.textContent, /Delete/)
+    assert.deepEqual(said(), text ? [text] : [])
+    await f.tap(f.ask('Cancel'))
+    f.screen.event('keydown', { key: 'Escape' })
+    await f.settle()
+  }
+  // From the photo's own page.
+  for (const [photo, text] of [[all[0], one], [all[4], null]]) {
+    await f.tap(f.key('open-photo:' + photo.id))
+    await f.tap(f.key('delete:' + photo.id))
+    assert.deepEqual(said(), text ? [text] : [])
+    await f.tap(f.ask('Cancel'))
+    await f.tap(f.screen.button('Back to photos'))
+  }
+  assert.deepEqual(f.changes(), [])
+})
+
+test('Photos for games shows a turned photo the way it’s turned', async () => {
+  const f = photoTools(several(2, index => ({ plays: true, turned: index ? 3 : undefined, game: index ? gameMark('Captain Test') : null, takenYear: null })))
+  await f.settle()
+  const [, b] = [...f.library.values()]
+  await f.tap(f.screen.button('Photos for games'))
+  const image = () => f.screen.dialog.querySelector('img').src
+  assert.equal(image(), '/api/photos/' + b.id + '/thumb?turned=3')
+  await f.tap(f.screen.dialog.querySelectorAll('button').find(item => item.className === 'game-photo-row'))
+  assert.equal(image(), '/api/photos/' + b.id + '/full?turned=3')
 })
