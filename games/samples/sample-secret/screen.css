@@ -1,0 +1,41 @@
+/* For the TV: sizes in vw and vh, at least 1.25vw for text, no flex gap. */
+.game-sample-secret .secret-title {
+  margin: 2vh 0;
+  font-size: 3vw;
+  text-align: center;
+}
+
+.game-sample-secret .secret-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+}
+
+.game-sample-secret .secret-entry {
+  width: 36vw;
+  margin: 0.8vh 0.6vw;
+  padding: 1vh 1.2vw;
+  border: 0.3vw solid transparent;
+  border-radius: 1vw;
+  background: #fffdf8;
+  color: #1a2332;
+  font-size: 1.8vw;
+  font-weight: 700;
+}
+
+.game-sample-secret .secret-entry.is-right {
+  border-color: #43c667;
+}
+
+.game-sample-secret .secret-text {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.game-sample-secret .secret-by {
+  font-size: 1.3vw;
+  color: #54687e;
+}

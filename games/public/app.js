@@ -17,6 +17,8 @@
   const SILENCE_TIMEOUT_MS = 9000
   const REQUEST_TIMEOUT_MS = 5000
   const RECONNECT_DELAYS = [1000, 2000, 4000]
+  const ACT_TRIES = 3
+  const OLDER_GAMES = ['match', 'draw'] // Drawn by this file. Every other game brings its own panel.
   const SAFE_KEY_RE = /^[a-z0-9][a-z0-9-]*$/
 
   const MESSAGES = Object.freeze({
@@ -118,6 +120,7 @@
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
     if (view.status === 'playing') {
+      if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.role === 'late-joiner') return 'late-joiner'
       if (view.game === 'match') {
         if (view.stage === 'get-ready') return 'match-get-ready'
@@ -611,6 +614,7 @@
   let mountedNameEditor = null // persistent DOM for lobby/results name input
   let mountedChoices = null // { key, shell, scoreEl, tagEl, timerFill, buttons, footer, footerKey }
   let activeDrawerTimerFill = null
+  let mountedPanel = null // { shell, scoreEl, pillEl, skipBtn, track, timerFill, slot, waiting }
 
   function nowMono() {
     return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
@@ -691,12 +695,14 @@
     return img
   }
 
-  function openConfirm(title, body, okLabel, onOk) {
+  function openConfirm(title, body, okLabel, onOk, onNo) {
+    closeConfirm()
     confirmTitle.textContent = title
     confirmBody.textContent = body
     confirmOk.textContent = okLabel
     confirmState = {
       onOk,
+      onNo,
       stage: state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null,
     }
     confirmDialog.hidden = false
@@ -704,18 +710,19 @@
   }
 
   function closeConfirm() {
+    const saved = confirmState
     confirmState = null
     confirmDialog.hidden = true
+    if (saved && saved.onNo) saved.onNo()
   }
 
   confirmCancel.addEventListener('click', closeConfirm)
   confirmOk.addEventListener('click', () => {
     const saved = confirmState
+    const late = saved && saved.stage !== null && state.view && state.view.stageNumber !== saved.stage
+    if (saved && !late) saved.onNo = null
     closeConfirm()
-    if (saved && saved.onOk) {
-      if (saved.stage !== null && state.view && state.view.stageNumber !== saved.stage) return
-      saved.onOk(saved.stage)
-    }
+    if (saved && saved.onOk && !late) saved.onOk(saved.stage)
   })
 
   // Prevent context menu / save-image sheet on game surfaces
@@ -785,6 +792,79 @@
     handleCommandError(res, usedConnId)
     return res
   }
+
+  // --- New games: their own panel inside this page (panel-host.js) ---
+  // One tap at a time, and the same tap again when the answer got lost: the server counts it once.
+  let lastAct = Promise.resolve()
+  function sendAct(stage, action, fields) {
+    const attempt = tries => sendDo({ type: 'act', stage, action, fields: fields || {} }).then(res => {
+      const lost = res.status === 0 || res.status === 429 || res.status >= 500 || errorCode(res) === 'not-connected'
+      if (lost && tries < ACT_TRIES) return new Promise(done => setTimeout(done, 500 * tries)).then(() => attempt(tries + 1))
+      return res.ok ? { ok: true, reply: res.data && res.data.reply } : { ok: false, code: errorCode(res) || 'no-answer' }
+    })
+    lastAct = lastAct.then(() => attempt(1))
+    return lastAct
+  }
+
+  const panels = new Map()
+  function loadPanel(id) {
+    if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
+    if (!panels.has(id)) {
+      const css = document.createElement('link')
+      css.rel = 'stylesheet'
+      css.href = '/games/' + id + '/phone.css'
+      const styled = new Promise(done => { css.onload = css.onerror = done })
+      document.head.appendChild(css)
+      const ready = Promise.all([import('/games/' + id + '/phone.js'), styled]).then(([file]) => file.default)
+      ready.catch(() => {
+        panels.delete(id)
+        css.remove()
+      })
+      panels.set(id, ready)
+    }
+    return panels.get(id)
+  }
+
+  function makePanelCtx(id, getView) {
+    return {
+      // act('vote') when the button is made, and what it returns when it's pressed: send({ entry: 1 }).
+      // The stage number is taken now, so a late press can't land on the next question.
+      act(action) {
+        const stage = getView().stageNumber
+        return fields => sendAct(stage, action, fields)
+      },
+      // Resolves to true for yes. A box still open when the stage changes closes as no.
+      ask: (question, yes = 'Yes', more = '') =>
+        new Promise(done => openConfirm(question, more, yes, () => done(true), () => done(false))),
+      // art('dog') is a shared picture, art('boat.svg') one of the game's own.
+      art(key, alt = '') {
+        const img = makeArtImg(key, alt)
+        if (/^[a-z0-9-]+(\/[a-z0-9-]+)?\.svg$/.test(key)) img.src = '/games/' + id + '/' + key
+        return img
+      },
+      el,
+      name: player => player.name || avatarLabel(player.avatar),
+      buzz(ms = 15) {
+        if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(ms)
+      },
+      get little() { return Boolean(state.view && state.view.little) },
+    }
+  }
+
+  const panelHost = root.HafaPanels.createPanelHost({
+    load: loadPanel,
+    makeCtx: makePanelCtx,
+    problem() {
+      const card = el('section', 'center-card')
+      card.appendChild(el('h1', 'screen-title', 'This game had a problem'))
+      card.appendChild(el('p', 'screen-copy', 'The others can keep playing.'))
+      const again = el('button', 'btn btn-primary', 'Try again')
+      again.type = 'button'
+      again.addEventListener('click', () => location.reload())
+      card.appendChild(again)
+      return card
+    },
+  })
 
   // Drawing batcher wired to /api/do
   const batcher = createDrawBatcher({
@@ -1108,6 +1188,10 @@
         state.pageFullMessage = null
       }
     }
+
+    // The chosen game's files are ready before it starts.
+    const chosen = nextView.setup && nextView.setup.game
+    if (nextView.status !== 'playing' && chosen && !OLDER_GAMES.includes(chosen)) loadPanel(chosen).catch(() => {})
 
     render()
   }
@@ -1434,6 +1518,12 @@
     return mountedShell
   }
 
+  function whyNot(game) {
+    if (game.why === 'photos') return 'Needs family photos'
+    if (game.why === 'words') return 'Needs words'
+    return game.why === 'players' ? 'Needs ' + game.min + ' players' : 'Tap to play'
+  }
+
   function buildHostMoreGames(view) {
     const wrap = el('div', '')
     const toggle = el('button', 'disclosure-btn')
@@ -1486,6 +1576,21 @@
         })
         panel.appendChild(btn)
       }
+    }
+
+    const newGames = ((view.setup && view.setup.games) || []).filter(game => !OLDER_GAMES.includes(game.id))
+    if (newGames.length > 0) panel.appendChild(el('p', 'section-label', 'New games'))
+    for (const game of newGames) {
+      const btn = el('button', 'game-option-btn')
+      btn.type = 'button'
+      btn.disabled = !game.ok
+      const left = el('span', '')
+      left.appendChild(el('span', 'game-option-title', game.title))
+      left.appendChild(el('span', 'game-option-sub', whyNot(game)))
+      btn.appendChild(left)
+      btn.appendChild(el('span', '', '▶'))
+      btn.addEventListener('click', () => sendDo({ type: 'start-game', game: game.id, stage: view.stageNumber }))
+      panel.appendChild(btn)
     }
 
     const others = (view.players || []).filter(p => !view.you || p.id !== view.you.id)
@@ -2018,6 +2123,55 @@
     setTimerSync(view.timeLeftMs, view.durationMs || 5000)
   }
 
+  function renderPanel(view) {
+    if (!mountedPanel || !rootEl.contains(mountedPanel.shell)) {
+      clearNode(rootEl)
+      const shell = el('div', 'play-shell')
+      const head = el('div', 'play-head')
+      const me = el('div', 'play-me')
+      me.appendChild(makeArtImg(view.you.avatar, avatarLabel(view.you.avatar)))
+      const scoreEl = el('span', 'play-me-score', '')
+      me.appendChild(scoreEl)
+      head.appendChild(me)
+      const pillEl = el('span', 'play-round-tag', '')
+      head.appendChild(pillEl)
+      const skipBtn = el('button', 'chip-btn', 'Skip')
+      skipBtn.type = 'button'
+      skipBtn.addEventListener('click', () => {
+        openConfirm('Skip this round?', 'No points will be given for it.', 'Skip', stage => sendDo({ type: 'skip', stage }))
+      })
+      head.appendChild(skipBtn)
+      shell.appendChild(head)
+      const track = buildTimerBar()
+      shell.appendChild(track)
+      const slot = el('div', 'panel-slot')
+      shell.appendChild(slot)
+      rootEl.appendChild(shell)
+      mountedPanel = { shell, scoreEl, pillEl, skipBtn, track, timerFill: activeTimerFill, slot, waiting: null }
+    }
+    const { scoreEl, pillEl, skipBtn, track, timerFill, slot } = mountedPanel
+    const panel = view.panel || {}
+    activeTimerFill = timerFill
+    scoreEl.textContent = String(view.you.score || 0) + ' pts'
+    pillEl.textContent = panel.pill || view.title
+    skipBtn.hidden = !view.canSkip
+    track.hidden = !panel.durationMs
+    setTimerSync(view.timeLeftMs, panel.durationMs)
+
+    if (view.panel) {
+      if (mountedPanel.waiting) mountedPanel.waiting.remove()
+      mountedPanel.waiting = null
+      panelHost.show(slot, view.game, root.HafaPanels.panelView(view))
+    } else if (!mountedPanel.waiting) {
+      panelHost.hide()
+      const card = el('section', 'center-card')
+      card.appendChild(el('h1', 'screen-title', MESSAGES.lateJoiner))
+      card.appendChild(el('p', 'screen-copy', 'Watch the TV until the next round starts.'))
+      slot.appendChild(card)
+      mountedPanel.waiting = card
+    }
+  }
+
   function renderResults(view) {
     const shell = ensurePersistentShell('results')
     clearNode(shell.dynamicSlot)
@@ -2034,10 +2188,12 @@
     }
     card.appendChild(el('div', 'hero-score', String(view.score || you.score || 0) + ' pts'))
 
+    if (view.moment) card.appendChild(el('p', 'screen-copy', view.moment.text))
     if (view.endMessage) {
       card.appendChild(el('div', 'alert-pill', view.endMessage))
     }
 
+    const again = ((view.setup && view.setup.games) || []).find(game => game.id === view.game && !OLDER_GAMES.includes(game.id))
     if (you.isHost) {
       const packs = view.packs || []
       const kidsPack = packs.find(p => p.kind === 'kids') || packs[0]
@@ -2050,15 +2206,16 @@
 
       const replayBtn = el('button', 'kids-hero-btn kids-hero-btn-replay')
       replayBtn.type = 'button'
-      replayBtn.disabled = !view.canStartMatch || !replayPackId
+      replayBtn.disabled = again ? !again.ok : !view.canStartMatch || !replayPackId
       replayBtn.setAttribute('aria-label', 'Play again')
       const iconWrap = el('span', 'kids-hero-play')
       iconWrap.appendChild(makeReplayArrowSvg())
       replayBtn.appendChild(iconWrap)
       replayBtn.appendChild(el('span', 'kids-hero-label', 'Play again'))
       replayBtn.addEventListener('click', () => {
-        if (!replayPackId) return
         const stage = state.view ? state.view.stageNumber : view.stageNumber
+        if (again) return sendDo({ type: 'start-game', game: again.id, stage })
+        if (!replayPackId) return
         sendDo({ type: 'start-game', game: replayGame, packId: replayPackId, stage })
       })
       card.appendChild(replayBtn)
@@ -2070,10 +2227,10 @@
       const list = el('div', 'mini-standings')
       for (const entry of view.standings) {
         const row = el('div', entry.id === you.id ? 'mini-standing-row is-me' : 'mini-standing-row')
-        row.appendChild(el('span', '', '#' + entry.place))
+        row.appendChild(el('span', '', entry.place ? '#' + entry.place : ''))
         row.appendChild(makeArtImg(entry.avatar, avatarLabel(entry.avatar)))
         row.appendChild(el('span', 'mini-standing-name', entry.name || avatarLabel(entry.avatar)))
-        row.appendChild(el('span', 'mini-standing-score', String(entry.score || 0)))
+        row.appendChild(el('span', 'mini-standing-score', entry.note || String(entry.score || 0)))
         list.appendChild(row)
       }
       card.appendChild(list)
@@ -2158,7 +2315,8 @@
       screen === 'draw-guesser-watch' ||
       screen === 'draw-guesser-guess' ||
       screen === 'draw-guesser-reveal' ||
-      screen === 'late-joiner'
+      screen === 'late-joiner' ||
+      screen === 'panel'
     )
   }
 
@@ -2179,6 +2337,10 @@
     }
     if (screen !== 'lobby' && screen !== 'results') {
       mountedShell = null
+    }
+    if (screen !== 'panel') {
+      mountedPanel = null
+      panelHost.hide()
     }
     activeTimerFill = null
     activeCountdownEl = null
@@ -2215,6 +2377,8 @@
       renderChoicesPlay(state.view, false)
     } else if (screen === 'draw-guesser-reveal') {
       renderChoicesPlay(state.view, true)
+    } else if (screen === 'panel') {
+      renderPanel(state.view)
     } else if (screen === 'results') {
       timerSync = null
       renderResults(state.view)

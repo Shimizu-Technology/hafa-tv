@@ -45,6 +45,7 @@ const turnIsOn = game => game.stage === 'ready' || drawing(game)
 export const drawGame = Object.freeze({
   id: 'draw',
   title: 'Draw and Guess',
+  group: 'everyone',
   min: DRAW_MIN_PLAYERS,
 
   start(state, options, now, random, events) {

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRoom } from './room.mjs'
 import { loadContent } from './content.mjs'
-import { loadModules } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
 import { encodeQR } from './qr.mjs'
 import { createRoomHub } from './stream.mjs'
 import { GAME_SECURITY_HEADERS, createGuestHandler, hashToken, loadGuestAssets } from './http.mjs'
@@ -199,11 +199,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2)
   let guestPort = 0
   let screenPort = 0
+  let moduleDirs = [MODULES_DIR]
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--guest-port' && args[i + 1]) guestPort = Number(args[++i])
+    else if (args[i] === '--samples') moduleDirs = [MODULES_DIR, SAMPLES_DIR]
     else if (args[i] === '--screen-port' && args[i + 1]) screenPort = Number(args[++i])
   }
-  const srv = await startFixtureServer({ guestPort, screenPort })
+  const srv = await startFixtureServer({ guestPort, screenPort, moduleDirs })
   console.log(`Hafa TV games fixture server`)
   console.log(`  Big screen: ${srv.screenUrl}/`)
   console.log(`  Phones:     ${srv.guestUrl}/#${srv.getCode()}`)
