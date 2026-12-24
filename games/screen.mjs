@@ -30,18 +30,20 @@ export const SIGN_IN_WINDOW_MS = 10_000
 export const COMPARISON_WINDOW_MS = 15_000
 export const SILENCE_LIMIT_MS = 9_000
 export const END_GAME_SIGNAL = 'End game'
-export const START_SIGNAL = 'Start'
 
-// Everything the TV may sign besides moving about, and what each one does in the room.
+// Everything the TV may sign besides moving about, and what each one does in the room. Start and Continue
+// name the game that was on the screen: if somebody has just chosen another one, nothing starts.
 export function buildScreenSignals(games) {
   const commands = new Map([[END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }]])
   for (const { id: game, options } of games.values()) {
     commands.set(`Choose ${game}`, { type: 'choose', game })
+    commands.set(`Start ${game}`, { type: 'operator-start', game })
+    commands.set(`Continue ${game}`, { type: 'operator-continue', game })
     for (const { key, values } of options) {
       for (const { value } of values) commands.set(`Set ${game} ${key} ${value}`, { type: 'set-up', game, key, value })
     }
   }
-  return { signals: [START_SIGNAL, ...commands.keys()], commands }
+  return { signals: [...commands.keys()], commands }
 }
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
@@ -415,14 +417,11 @@ export function createTvScreenController({
     if (reply.state === 'active') {
       if (eventName === 'move' && !attempt.finishing) {
         hub.dispatch({ type: 'remote-key', key: 'move' })
-      } else if (eventName === START_SIGNAL && !attempt.finishing) {
-        hub.tick()
-        const activeRoom = hub.getRoom?.()
-        if (activeRoom) {
-          hub.dispatch({ type: 'operator-start', stage: activeRoom.getState().stageNumber })
-        }
       } else if (signalCommands.has(eventName) && !attempt.finishing) {
-        hub.dispatch(signalCommands.get(eventName))
+        hub.tick()
+        const command = signalCommands.get(eventName)
+        const stage = hub.getRoom?.()?.getState().stageNumber
+        hub.dispatch(command.type === 'operator-start' ? { ...command, stage } : command)
       } else if (eventName === 'pulse' && !attempt.finishing) {
         hub.tick()
       }
