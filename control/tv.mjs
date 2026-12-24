@@ -324,6 +324,13 @@ export function createTvClient(config = {}, {
     return entry
   }
 
+  function prepareGo(data, deviceId, allowed) {
+    if (!hasExactKeys(data, ['ticket'])) throw new ControlError(400, 'invalid-ticket')
+    const { what } = assertTicketOwner(data.ticket, deviceId)
+    if (allowed && !allowed.includes(what)) throw new ControlError(404, 'invalid-ticket')
+    return { ticket: data.ticket }
+  }
+
   return {
     assertTicketOwner,
     prepareOpen(data) {
@@ -340,11 +347,9 @@ export function createTvClient(config = {}, {
       if (!hasExactKeys(data, [])) throw new ControlError(400, 'invalid-request')
       return {}
     },
-    prepareGo(data, deviceId) {
-      if (!hasExactKeys(data, ['ticket'])) throw new ControlError(400, 'invalid-ticket')
-      assertTicketOwner(data.ticket, deviceId)
-      return { ticket: data.ticket }
-    },
+    prepareGo,
+    // Starting a game sends only its own two steps, never an app somebody asked for earlier.
+    prepareGamesGo: (data, deviceId) => prepareGo(data, deviceId, ['return', 'game']),
     preparePause(data) {
       if (!hasExactKeys(data, ['minutes']) || !PAUSE_MINUTES.includes(data.minutes)) {
         throw new ControlError(400, 'invalid-minutes')

@@ -113,7 +113,7 @@ function client(control) {
   return { http, post }
 }
 
-async function seed(config, { owner, secondOwner, member, member2, now } = {}) {
+async function seed(config, { owner, secondOwner, member, member2, now, rights = 'games' } = {}) {
   const initial = await startControl({ ...config, private: true }, { now })
   await initial.close()
   const db = new DatabaseSync(join(config.state, 'control.sqlite'))
@@ -121,8 +121,8 @@ async function seed(config, { owner, secondOwner, member, member2, now } = {}) {
     const time = now ? now() : Date.now()
     for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member'], [member2, 'member']]) {
       if (!device) continue
-      db.prepare("INSERT INTO devices VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
-        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time)
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen, rights) VALUES (?, 'Test device', ?, ?, 'active', ?, ?, ?)")
+        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time, device.rights ?? rights)
     }
   } finally {
     db.close()
@@ -433,7 +433,7 @@ test('startup config requires both games host and socket directory or neither', 
   assert.equal(sess.status, 200)
   assert.equal(sess.data.games, undefined)
   const gm = await f.http('/api/games', { cookie: owner.browser })
-  assert.deepEqual(gm.data, { configured: false, available: false, state: null, guestUrl: null, canManage: true })
+  assert.deepEqual(gm.data, { configured: false, available: false, state: null, guestUrl: null })
   assert.equal((await f.post('/api/games/choose', { game: 'draw' }, owner.browser)).status, 503)
 
   // Partial or invalid games settings refuse to start.
@@ -618,10 +618,11 @@ test('a game server that speaks another version asks for an update and shows not
   assert.deepEqual([data.available, data.outdated], [true, undefined])
 })
 
-test('members choose, set and start; only owners skip, remove and end; bad requests never reach the game server', async t => {
+test('a member with “Start games” does all of it, one without does none of it, and bad requests never reach the game server', async t => {
   const config = gamesConfiguration()
   const [owner, member] = [actor(), actor()]
-  await seed(config, { owner, member })
+  const other = { ...actor(), rights: 'photos uploads tv' }
+  await seed(config, { owner, member, member2: other })
   let time = 0
   const srv = await createFakeGameServer(config.gamesDir, { now: () => time })
   t.after(() => srv.close())
@@ -638,14 +639,16 @@ test('members choose, set and start; only owners skip, remove and end; bad reque
     assert.equal((await f.http('/api/session', { cookie: who.browser })).data.games, true)
   }
   const seen = (await f.http('/api/games', { cookie: member.browser })).data
-  assert.deepEqual([seen.canManage, seen.guestUrl], [false, 'https://games.example.test:8756/'])
+  assert.equal(seen.guestUrl, 'https://games.example.test:8756/')
   assert.equal(seen.state.room.players[0].name, '<b>Kid</b>')
 
   // Refused before anything is sent on.
   const before = srv.calls.length
-  assert.deepEqual(await post('skip', { room, stage: 1 }, member), [403, 'access-denied'])
-  assert.deepEqual(await post('remove', { room, playerId: 'p2' }, member), [403, 'access-denied'])
-  assert.deepEqual(await post('end', { room }, member), [403, 'access-denied'])
+  assert.equal((await f.http('/api/games', { cookie: other.browser })).status, 403)
+  for (const [command, body] of [
+    ['choose', { game: 'draw' }], ['set', { game: 'match', key: 'time', value: 'relaxed' }], ['start', { game: 'match', room, stage: 1 }],
+    ['skip', { room, stage: 1 }], ['remove', { room, playerId: 'p2' }], ['end', { room }]
+  ]) assert.deepEqual(await post(command, body, other), [403, 'access-denied'], command)
   assert.equal((await post('choose', { game: 'draw' }, owner, { 'Sec-Fetch-Site': 'cross-site' }))[0], 403)
   assert.equal((await post('end', { room }, owner, { Origin: 'https://evil.test' }))[0], 403)
   for (const [command, body] of [
@@ -678,12 +681,12 @@ test('members choose, set and start; only owners skip, remove and end; bad reque
   time += 9_000
   assert.deepEqual(await post('skip', { room, stage: 2 }), [409, 'stage-changed'])
   assert.equal(srv.games.room.stage, 4)
-  const removed = await post('remove', { room, playerId: 'p2' })
+  const removed = await post('remove', { room, playerId: 'p2' }, member)
   assert.deepEqual(removed.room.players.map(item => item.id), ['p1'])
   assert.deepEqual(await post('remove', { room, playerId: 'p2' }), [409, 'unknown-player'])
-  assert.equal((await post('skip', { room, stage: srv.games.room.stage })).room.status, 'playing')
+  assert.equal((await post('skip', { room, stage: srv.games.room.stage }, member)).room.status, 'playing')
   time += 9_000
-  assert.equal((await post('end', { room })).room, null)
+  assert.equal((await post('end', { room }, member)).room, null)
   assert.deepEqual(await post('end', { room }), [409, 'no-room'])
 
   // The next room counts its stages and players from the start again, so only its id tells it apart.
@@ -843,21 +846,60 @@ test('two devices starting a game on the TV at once produce one send', async t =
   assert.equal(askA.status, 200)
   assert.equal(askB.status, 200)
 
-  const goA = await f.post('/api/tv/go', { ticket: askA.data.ticket.id }, owner.browser)
+  const goA = await f.post('/api/games/tv/go', { ticket: askA.data.ticket.id }, owner.browser)
   assert.equal(goA.status, 200)
   assert.equal(goA.data.result.outcome, 'working')
   assert.equal(tvSock.sends, 1)
 
-  const goB = await f.post('/api/tv/go', { ticket: askB.data.ticket.id }, member.browser)
+  const goB = await f.post('/api/games/tv/go', { ticket: askB.data.ticket.id }, member.browser)
   assert.equal(goB.status, 200)
   assert.equal(goB.data.result.outcome, 'busy')
   assert.equal(tvSock.sends, 1)
 
   tvSock.completeLast('opened', { on: 'game', live: false, game: 'on' })
-  const goBLate = await f.post('/api/tv/go', { ticket: askB.data.ticket.id }, member.browser)
+  const goBLate = await f.post('/api/games/tv/go', { ticket: askB.data.ticket.id }, member.browser)
   assert.equal(goBLate.status, 200)
   assert.equal(goBLate.data.result.outcome, 'expired')
   assert.equal(tvSock.sends, 1)
+})
+
+test('“Start games” alone sees the TV, brings it back from an app and opens a game, and sends nothing else', async t => {
+  const config = gamesConfiguration()
+  const [starter, both] = [actor(), { ...actor(), rights: 'tv games' }]
+  await seed(config, { member: starter, member2: both })
+  const tvSock = await createExtendedFakeTvSocket(config.statusDir, { initialState: {
+    reading: { on: 'app', app: 'Netflix', age: 50 }, live: false, busy: false, actions: ['return', 'game', ...TV_APPS], pause: null, last: null, game: 'ready'
+  } })
+  t.after(() => tvSock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const post = (path, body = {}, who = starter) => f.post(path, body, who.browser)
+
+  const seen = await f.http('/api/games/tv', { cookie: starter.browser })
+  assert.deepEqual([seen.status, seen.data.state.reading.app], [200, 'Netflix'])
+  for (const [path, body] of [['/api/tv/open', { app: 'YouTube' }], ['/api/tv/return'], ['/api/tv/go', { ticket: '0'.repeat(32) }], ['/api/tv/pause', { minutes: 15 }]]) {
+    assert.equal((await post(path, body)).status, 403, path)
+  }
+
+  const back = (await post('/api/games/tv/return')).data.ticket
+  assert.deepEqual([back.what, back.question], ['return', true])
+  assert.equal((await post('/api/games/tv/go', { ticket: back.id }, both)).status, 404, "somebody else's ticket")
+  assert.equal(tvSock.sends, 0)
+  assert.equal((await post('/api/games/tv/go', { ticket: back.id })).data.result.outcome, 'working')
+  tvSock.completeLast('throughHome', { on: 'hafaTV', live: true })
+  const game = (await post('/api/tv/game')).data.ticket
+  assert.equal((await post('/api/games/tv/go', { ticket: game.id })).data.result.outcome, 'working')
+  assert.equal(tvSock.sends, 2)
+  tvSock.completeLast('opened', { on: 'hafaTV', live: true })
+
+  // An app's ticket goes only where the switch for the TV is asked for.
+  const app = (await post('/api/tv/open', { app: 'YouTube' }, both)).data.ticket
+  const wrong = await post('/api/games/tv/go', { ticket: app.id }, both)
+  assert.deepEqual([wrong.status, wrong.data], [404, { error: 'invalid-ticket' }])
+  assert.equal(tvSock.sends, 2)
+  assert.equal((await post('/api/tv/go', { ticket: app.id }, both)).status, 200)
+  assert.equal(tvSock.sends, 3)
 })
 
 test('repeating a change with its number, or its TV ticket with another one, does it once', async t => {

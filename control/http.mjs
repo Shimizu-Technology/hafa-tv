@@ -8,6 +8,7 @@ import { types } from 'node:util'
 import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
 import { ControlError, hash, isToken, token } from './devices.mjs'
+import { accessLine, can, rightNames } from './public/rights.js'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { readGameIcons } from './game-icons.mjs'
 import { createGamesClient } from './games.mjs'
@@ -17,10 +18,14 @@ import { MAX_INPUT_BYTES } from './convert.mjs'
 
 const json = 'application/json'
 const cookieName = '__Host-hafa'
-const participant = ['signed-out', 'waiting', 'declined', 'cancelled', 'expired', 'removed']
-const sessionRoles = [...participant, 'member', 'owner']
-const owner = ['owner']
-const photoReaders = ['member', 'owner']
+// What an address can need from whoever asks. Every address below names one of these, or the
+// server doesn't start:
+//   anyone   signed in or not
+//   joining  not signed in yet
+//   member   signed in, whatever is switched on
+//   owner    owners only
+//   a right  owners, and members with that switch on (public/rights.js)
+const accessNeeds = new Set(['anyone', 'joining', 'member', 'owner', ...rightNames])
 const methods = new Set(METHODS.filter(method => method !== 'CONNECT'))
 const noBody = { kind: 'none', size: 0 }
 const jsonBody = { kind: 'json', size: 2048 }
@@ -28,7 +33,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -60,27 +65,27 @@ const publicAsset = (bytes, type) => ({ method: 'GET', public: true, body: noBod
 const kept = route => ({ ...route, etag: `"${createHash('sha256').update(route.handler()).digest('base64url')}"` })
 const readCode = (file, type) => kept(readAsset(file, type))
 
-function read(roles, handler) {
-  return { method: 'GET', roles, body: noBody, type: json, handler }
+function read(needs, handler) {
+  return { method: 'GET', needs, body: noBody, type: json, handler }
 }
 
-function write(roles, handler) {
-  return { method: 'POST', roles, body: jsonBody, type: json, handler }
+function write(needs, handler) {
+  return { method: 'POST', needs, body: jsonBody, type: json, handler }
 }
 
 const photoAccess = ({ id, identity, store }) => store.visiblePhoto(id, identity)
 const photoImage = thumbnail => ({
-  ...read(photoReaders, ({ id, store }) => store.photoBytes(id, thumbnail)),
+  ...read('member', ({ id, store }) => store.photoBytes(id, thumbnail)),
   type: 'image/jpeg', param: PHOTO_ID, visible: photoAccess, photoState: true
 })
 const photoChange = action => ({
-  ...write(owner, ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
+  ...write('photos', ({ id, data, identity, store }) => store.changePhoto(id, action, data.version, identity.id)),
   param: PHOTO_ID, photoState: true,
   visible: context => context.payload ? context.store.confirmPhotoResult(context.payload) : photoAccess(context)
 })
 const reviewAccess = ({ id, store }) => store.visibleReview(id)
 const reviewImage = size => ({
-  ...read(owner, ({ prepared }) => prepared?.bytes),
+  ...read('photos', ({ prepared }) => prepared?.bytes),
   type: ['image/jpeg', 'image/webp'],
   param: REVIEW_ID,
   photoState: true,
@@ -88,13 +93,30 @@ const reviewImage = size => ({
   prepare: ({ id, identity, reviewPicture }, signal) => reviewPicture(id, size, { signal, actor: identity.id })
 })
 const reviewChange = method => ({
-  ...write(owner, ({ id, data, identity, store }) => store[method](id, data.version, identity.id)),
+  ...write('photos', ({ id, data, identity, store }) => store[method](id, data.version, identity.id)),
   param: REVIEW_ID,
   photoState: true
 })
 
-const gamesCommand = (roles, command) => ({
-  ...write(roles, ({ data, identity, store }) => store.prepareGames(command, data, identity)),
+const tvState = needs => ({
+  ...read(needs, ({ acted }) => ({
+    available: acted.available,
+    ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null })
+  })),
+  act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
+})
+const tvReturn = needs => ({
+  ...write(needs, ({ data, identity, store }) => store.prepareTvReturn(data, identity)),
+  tvAction: true,
+  act: ({ identity, tv, recheck }, signal) => tv.ask('return', identity.id, { signal, recheck })
+})
+const tvGo = (needs, prepare) => ({
+  ...write(needs, ({ data, identity, store }) => store[prepare](data, identity)),
+  tvAction: true,
+  act: ({ prepared, identity, tv, recheck }, signal) => tv.go(prepared.ticket, identity.id, { signal, recheck })
+})
+const gamesCommand = command => ({
+  ...write('games', ({ data, identity, store }) => store.prepareGames(command, data, identity)),
   act: ({ prepared, games, recheck }, signal) => games.send(command, prepared, { signal, recheck })
 })
 
@@ -115,20 +137,22 @@ export const controlRoutes = new Map(Object.entries({
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
   '/tv-shared.js': readCode('tv-shared.js', 'text/javascript; charset=utf-8'),
+  '/people.js': readCode('people.js', 'text/javascript; charset=utf-8'),
+  '/rights.js': readCode('rights.js', 'text/javascript; charset=utf-8'),
   '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
   ...Object.fromEntries([...readGameIcons()].map(([id, bytes]) =>
     [`/game-icons/${id}.svg`, kept(publicAsset(bytes, 'image/svg+xml; charset=utf-8'))])),
-  '/api/session': read(sessionRoles, ({ identity, gamesConfigured }) => {
+  '/api/session': read('anyone', ({ identity, gamesConfigured }) => {
     if (identity.state !== 'active') return identity
-    const { id, name, role, state } = identity
-    return { id, name, role, state, ...(gamesConfigured ? { games: true } : {}) }
+    const { id, name, role, rights, state } = identity
+    return { id, name, role, rights, state, ...(gamesConfigured ? { games: true } : {}) }
   }),
   // Harmless: doing it twice changes nothing, so a repeat just runs again.
   '/api/join-cookie': {
-    ...write(participant, ({ identity, session }) => {
+    ...write('joining', ({ identity, session }) => {
       if (!session.token || (identity.state !== 'signed-out' && identity.state !== 'waiting')) {
         session.token = token()
       }
@@ -136,13 +160,13 @@ export const controlRoutes = new Map(Object.entries({
     }),
     harmless: true
   },
-  '/api/join-preview': { ...write(participant, ({ data, store }) => store.invitePreview(data.secret)), harmless: true },
-  '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
-  '/api/photos': { ...read(photoReaders, ({ identity, store }) => store.listPhotos(identity)), photoState: true },
+  '/api/join-preview': { ...write('joining', ({ data, store }) => store.invitePreview(data.secret)), harmless: true },
+  '/api/join': write('joining', ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
+  '/api/photos': { ...read('member', ({ identity, store }) => store.listPhotos(identity)), photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
   '/api/photos/:id/full': photoImage(false),
   '/api/photos/upload/:id': {
-    ...write(photoReaders, ({ id, data, identity, store }) => store.uploadPhoto(id, identity, data)),
+    ...write('member', ({ id, data, identity, store }) => store.uploadPhoto(id, identity, data)),
     param: PHOTO_ID,
     photoState: true,
     body: {
@@ -151,7 +175,7 @@ export const controlRoutes = new Map(Object.entries({
     }
   },
   '/api/photos/receipt/:id': {
-    ...read(photoReaders, ({ id, identity, store }) => store.uploadReceipt(id, identity)),
+    ...read('member', ({ id, identity, store }) => store.uploadReceipt(id, identity)),
     param: PHOTO_ID,
     photoState: true
   },
@@ -161,25 +185,25 @@ export const controlRoutes = new Map(Object.entries({
   '/api/photos/:id/hide': { ...photoChange('hide'), allowWhileUpdating: true },
   '/api/photos/:id/restore': photoChange('restore'),
   '/api/photos/:id/delete': { ...photoChange('delete'), allowWhileUpdating: true },
-  '/api/albums': { ...read(owner, ({ store }) => store.listAlbums()), photoState: true },
+  '/api/albums': { ...read('photos', ({ store }) => store.listAlbums()), photoState: true },
   '/api/albums/create': {
-    ...write(owner, ({ data, store }) => store.createAlbum(data.name)),
+    ...write('photos', ({ data, store }) => store.createAlbum(data.name)),
     photoState: true
   },
   '/api/albums/:id/rename': {
-    ...write(owner, ({ id, data, store }) => store.renameAlbum(id, data.version, data.name)),
+    ...write('photos', ({ id, data, store }) => store.renameAlbum(id, data.version, data.name)),
     param: ALBUM_ID,
     photoState: true
   },
   '/api/albums/:id/remove': {
-    ...write(owner, ({ id, data, store }) => store.removeAlbum(id, data.version, {
+    ...write('photos', ({ id, data, store }) => store.removeAlbum(id, data.version, {
       allowEmpty: data.allowEmpty, choiceVersion: data.choiceVersion
     })),
     param: ALBUM_ID,
     photoState: true
   },
   '/api/albums/:id/photos': {
-    ...write(owner, ({ id, data, store }) => store.changeAlbumPhotos(id, {
+    ...write('photos', ({ id, data, store }) => store.changeAlbumPhotos(id, {
       add: data.add, remove: data.remove, allowEmpty: data.allowEmpty, choiceVersion: data.choiceVersion
     })),
     param: ALBUM_ID,
@@ -187,20 +211,20 @@ export const controlRoutes = new Map(Object.entries({
     photoState: true
   },
   '/api/tv-choice': {
-    ...write(owner, ({ data, store }) => store.chooseTv(data.version, data.mode, data.albums, {
+    ...write('photos', ({ data, store }) => store.chooseTv(data.version, data.mode, data.albums, {
       allowEmpty: data.allowEmpty
     })),
     body: choiceBody,
     photoState: true
   },
   '/api/review': {
-    ...read(owner, ({ identity, store, query }) => store.reviewOverview(identity.id, query.current)),
+    ...read('photos', ({ identity, store, query }) => store.reviewOverview(identity.id, query.current)),
     query: { current: REVIEW_ID },
     photoState: true
   },
-  '/api/review/skipped': { ...read(owner, ({ store }) => store.listReviewSkipped()), photoState: true },
+  '/api/review/skipped': { ...read('photos', ({ store }) => store.listReviewSkipped()), photoState: true },
   '/api/review/skipped/:id': {
-    ...read(owner, ({ id, store }) => store.listReviewSkipped(id)),
+    ...read('photos', ({ id, store }) => store.listReviewSkipped(id)),
     param: SKIPPED_CURSOR,
     photoState: true
   },
@@ -210,83 +234,78 @@ export const controlRoutes = new Map(Object.entries({
   '/api/review/:id/approve': reviewChange('approveReview'),
   '/api/review/:id/skip': reviewChange('skipReview'),
   '/api/review/:id/back': reviewChange('backReview'),
-  '/api/review/check': { ...write(owner, ({ store }) => store.checkReview()), photoState: true },
-  '/api/settings': read(photoReaders, ({ identity, store }) => store.readSettings(identity)),
+  '/api/review/check': { ...write('photos', ({ store }) => store.checkReview()), photoState: true },
+  '/api/settings': read('tv-apps', ({ identity, store }) => store.readSettings(identity)),
   '/api/settings/speed': {
-    ...write(owner, ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
+    ...write('tv', ({ data, identity, store }) => store.setSpeed(data.seconds, data.version, identity)),
     allowPendingPublish: true
   },
   '/api/settings/message': {
-    ...write(photoReaders, ({ data, identity, store }) => store.setMessage(data.text, data.expiry, data.version, identity)),
+    ...write('tv-apps', ({ data, identity, store }) => store.setMessage(data.text, data.expiry, data.version, identity)),
     allowPendingPublish: true
   },
   '/api/settings/message/clear': {
-    ...write(photoReaders, ({ data, identity, store }) => store.clearMessage(data.version, identity)),
+    ...write('tv-apps', ({ data, identity, store }) => store.clearMessage(data.version, identity)),
     allowPendingPublish: true
   },
-  '/api/tv': {
-    ...read(photoReaders, ({ identity, acted }) => ({
-      available: acted.available,
-      ...(acted.available ? { stateAge: acted.stateAge, state: acted.state } : { state: null }),
-      canPause: identity.role === 'owner'
-    })),
-    act: ({ tv, recheck }, signal) => tv.readState({ signal, recheck })
-  },
+  '/api/tv': tvState('tv-apps'),
   '/api/tv/open': {
-    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvOpen(data, identity)),
+    ...write('tv-apps', ({ data, identity, store }) => store.prepareTvOpen(data, identity)),
     tvAction: true,
     act: ({ prepared, identity, tv, recheck }, signal) => tv.ask(prepared.app, identity.id, { signal, recheck })
   },
-  '/api/tv/return': {
-    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvReturn(data, identity)),
-    tvAction: true,
-    act: ({ identity, tv, recheck }, signal) => tv.ask('return', identity.id, { signal, recheck })
-  },
+  '/api/tv/return': tvReturn('tv-apps'),
   '/api/tv/game': {
-    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvGame(data, identity)),
+    ...write('games', ({ data, identity, store }) => store.prepareTvGame(data, identity)),
     tvAction: true,
     act: ({ identity, tv, recheck }, signal) => tv.ask('game', identity.id, { signal, recheck })
   },
-  '/api/tv/go': {
-    ...write(photoReaders, ({ data, identity, store }) => store.prepareTvGo(data, identity)),
-    tvAction: true,
-    act: ({ prepared, identity, tv, recheck }, signal) => tv.go(prepared.ticket, identity.id, { signal, recheck })
-  },
+  '/api/tv/go': tvGo('tv-apps', 'prepareTvGo'),
   '/api/tv/pause': {
-    ...write(owner, ({ data, identity, store }) => store.prepareTvPause(data, identity)),
+    ...write('tv', ({ data, identity, store }) => store.prepareTvPause(data, identity)),
     tvAction: true,
     act: ({ prepared, tv, recheck }, signal) => tv.pause(prepared.minutes, { signal, recheck })
   },
   '/api/tv/resume': {
-    ...write(owner, ({ data, identity, store }) => store.prepareTvResume(data, identity)),
+    ...write('tv', ({ data, identity, store }) => store.prepareTvResume(data, identity)),
     tvAction: true,
     act: ({ tv, recheck }, signal) => tv.resume({ signal, recheck })
   },
   '/api/games': {
-    ...read(photoReaders, ({ identity, acted }) => ({
+    ...read('games', ({ acted }) => ({
       configured: acted.configured,
       available: acted.available,
       ...(acted.available ? { stateAge: acted.stateAge } : acted.outdated && { outdated: true }),
       state: acted.state,
-      guestUrl: acted.guestUrl,
-      canManage: identity.role === 'owner'
+      guestUrl: acted.guestUrl
     })),
     act: ({ games, recheck }, signal) => games.readState({ signal, recheck })
   },
-  '/api/games/choose': gamesCommand(photoReaders, 'choose'),
-  '/api/games/set': gamesCommand(photoReaders, 'set'),
-  '/api/games/start': gamesCommand(photoReaders, 'start'),
-  '/api/games/skip': gamesCommand(owner, 'skip'),
-  '/api/games/remove': gamesCommand(owner, 'remove'),
-  '/api/games/end': gamesCommand(owner, 'end'),
-  '/api/devices': read(owner, ({ store }) => store.overview()),
-  '/api/invites': write(owner, ({ data, identity, store }) => store.createInvite(data.role, identity.id, data.name)),
-  '/api/invites/cancel': write(owner, ({ data, store }) => store.cancelInvite(id(data))),
-  '/api/joins/confirm': write(owner, ({ data, identity, store }) =>
+  '/api/games/choose': gamesCommand('choose'),
+  '/api/games/set': gamesCommand('set'),
+  '/api/games/start': gamesCommand('start'),
+  '/api/games/skip': gamesCommand('skip'),
+  '/api/games/remove': gamesCommand('remove'),
+  '/api/games/end': gamesCommand('end'),
+  // Starting games takes the TV from whatever is on, so whoever may do that sees what's on and confirms the
+  // switch here, also without the switch for the TV itself.
+  '/api/games/tv': tvState('games'),
+  '/api/games/tv/return': tvReturn('games'),
+  '/api/games/tv/go': tvGo('games', 'prepareGamesGo'),
+  '/api/devices': read('owner', ({ store }) => store.overview()),
+  '/api/invites': write('owner', ({ data, identity, store }) => store.createInvite(data.role, identity.id, data.name, data.rights)),
+  '/api/invites/cancel': write('owner', ({ data, store }) => store.cancelInvite(id(data))),
+  '/api/joins/confirm': write('owner', ({ data, identity, store }) =>
     store.confirm(id(data), data.code, data.name, identity.id)),
-  '/api/devices/rename': write(owner, ({ data, identity, store }) => store.rename(id(data), data.name, identity.id)),
+  '/api/devices/rename': write('owner', ({ data, identity, store }) => store.rename(id(data), data.name, identity.id)),
+  '/api/devices/right': write('owner', ({ data, identity, store }) =>
+    store.setRight(id(data), data.right, data.on, identity.id)),
+  '/api/devices/role': {
+    ...write('owner', ({ data, identity, store }) => store.setRole(id(data), data.role, identity.id)),
+    allowSelfRemoval: true
+  },
   '/api/devices/remove': {
-    ...write(owner, ({ data, identity, store }) => store.remove(id(data), identity.id)),
+    ...write('owner', ({ data, identity, store }) => store.remove(id(data), identity.id)),
     allowSelfRemoval: true
   }
 }))
@@ -352,8 +371,8 @@ function validateRoutes(routes) {
       throw Error('invalid-route')
     }
     if ('public' in route
-      ? route.public !== true || 'roles' in route
-      : !Array.isArray(route.roles) || !route.roles.length || [...route.roles].some(role => !sessionRoles.includes(role))) {
+      ? route.public !== true || 'needs' in route
+      : !accessNeeds.has(route.needs)) {
       throw Error('invalid-route-access')
     }
     const rule = route.body
@@ -416,12 +435,22 @@ function id(data) {
   return data.id
 }
 
+function mayUse(route, identity) {
+  if (route.public === true || route.needs === 'anyone') return true
+  const signedIn = identity.state === 'active'
+  return route.needs === 'joining' ? !signedIn : signedIn && can(identity, route.needs)
+}
+
 function authorize(route, identity) {
-  if (route.public === true) return
-  const role = identity.state === 'active' ? identity.role : identity.state
-  if (route.roles.includes(role)) return
-  if (route.roles === participant && identity.state === 'active') throw new ControlError(409, 'already-approved')
+  if (mayUse(route, identity)) return
+  if (route.needs === 'joining') throw new ControlError(409, 'already-approved')
   throw new ControlError(403, 'access-denied')
+}
+
+// Tells an open page what it may do now, so it follows a change without asking for it.
+function showAccess(response, identity) {
+  if (identity.state === 'active') response.setHeader('Hafa-Access', accessLine(identity))
+  else response.removeHeader('Hafa-Access')
 }
 
 function sessionCookie(req) {
@@ -667,7 +696,7 @@ export function controlHTTP({
   const latest = new WeakMap() // The last response of each connection.
   const doOnce = rememberedChanges(keepChanges)
 
-  function gate(req) {
+  function gate(req, response) {
     const origin = getOrigin()
     if (req.headers.host !== origin.host) throw new ControlError(421, 'wrong-host')
     if (!allowedPeer(req.socket.remoteAddress)) throw new ControlError(403, 'peer-denied')
@@ -675,6 +704,7 @@ export function controlHTTP({
     if (req.method !== route.method) throw new ControlError(405, 'method-denied')
     const session = sessionCookie(req)
     const identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
+    showAccess(response, identity)
     authorize(route, identity)
     const site = req.headers['sec-fetch-site']
     if (!route.public && site !== undefined && site !== 'same-origin') {
@@ -709,9 +739,7 @@ export function controlHTTP({
     return transaction(() => {
       const identity = store.identity(session.hash)
       authorize(route, identity)
-      if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
-        throw new ControlError(403, 'access-denied')
-      }
+      if (uploadSender && identity.id !== uploadSender.id) throw new ControlError(403, 'access-denied')
       const peer = req.socket.remoteAddress
       if (req.url === '/api/join-preview') inviteState(data.secret, peer)
       const joining = req.url === '/api/join'
@@ -739,8 +767,7 @@ export function controlHTTP({
       return {
         result,
         selfRemoval: route.allowSelfRemoval && identity.id === data?.id,
-        actorId: identity.id,
-        actorRole: identity.role
+        actorId: identity.id
       }
     }, options)
   }
@@ -754,15 +781,13 @@ export function controlHTTP({
     const recheck = () => {
       const current = store.identity(session.hash)
       authorize(route, current)
-      if (current.id !== done.actorId || current.role !== done.actorRole) {
-        throw new ControlError(403, 'access-denied')
-      }
+      if (current.id !== done.actorId) throw new ControlError(403, 'access-denied')
     }
     signal.throwIfAborted()
     recheck()
     try {
       const result = await route.act({
-        id, data, identity: { id: done.actorId, role: done.actorRole }, prepared: done.result, tv, games, recheck
+        id, data, identity: { id: done.actorId }, prepared: done.result, tv, games, recheck
       }, signal)
       return { ...done, result }
     } catch (failure) {
@@ -797,7 +822,7 @@ export function controlHTTP({
     }
     for (const [key, value] of Object.entries(headers)) response.setHeader(key, value)
     try {
-      const { route, session, id, query, identity: sender } = gate(req)
+      const { route, session, id, query, identity: sender } = gate(req, response)
       budget = requestBudget(req, route.body, timeout)
       if (expect) response.writeContinue()
       const data = await budget.wait(readBody(req, route.body, job => {
@@ -809,8 +834,8 @@ export function controlHTTP({
       const photoRoute = route.photoState === true
       const settingsWrite = req.method !== 'GET' && req.url.startsWith('/api/settings/')
       const uploadSender = route.body.read === readPhotoUpload ? sender : null
-      // Give member commits a common reply window after preparation, including repeats.
-      if (uploadSender?.role === 'member') replyAt = performance.now() + 350
+      // Whoever can't see hidden photos gets every answer after the same time, repeats included.
+      if (uploadSender && !can(uploadSender, 'photos')) replyAt = performance.now() + 350
       let result
       let prepared
       let acted
@@ -833,9 +858,7 @@ export function controlHTTP({
         const recheck = () => {
           const current = store.identity(session.hash)
           authorize(route, current)
-          if (current.id !== sender.id || current.role !== sender.role) {
-            throw new ControlError(403, 'access-denied')
-          }
+          if (current.id !== sender.id) throw new ControlError(403, 'access-denied')
         }
         recheck()
         acted = await budget.wait(route.act({ id, data, identity: sender, tv, games, recheck }, budget.signal))
@@ -849,16 +872,15 @@ export function controlHTTP({
       budget.signal.throwIfAborted()
       if (response.destroyed || socket.destroyed) return
       let identity = route.public ? { state: 'signed-out' } : store.identity(session.hash)
-      if (result?.selfRemoval && identity.state === 'removed') {
+      showAccess(response, identity)
+      if (result?.selfRemoval && !mayUse(route, identity)) {
         response.writeHead(204)
         response.end()
         return
       }
       authorize(route, identity)
-      if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
-        throw new ControlError(403, 'access-denied')
-      }
-      if (result && (route.act || number) && (identity.id !== result.actorId || identity.role !== result.actorRole)) {
+      if ((uploadSender && identity.id !== uploadSender.id) ||
+          (result && (route.act || number) && identity.id !== result.actorId)) {
         throw new ControlError(403, 'access-denied')
       }
       if (req.method === 'GET' && identity.state === 'active' && identity.last_seen <= now() - 60_000) {
@@ -883,6 +905,8 @@ export function controlHTTP({
         checkVisibility(route, { ...context, payload: result?.result })
       }
       let payload = result ? result.result : runHandler(route.handler, context)
+      // Rights can change while a photo is on its way, and the receipt follows them.
+      if (uploadSender) payload = store.uploadReceipt(id, identity)
       if (req.url === '/api/join') payload = identity
       if (id === undefined) checkVisibility(route, { ...context, payload })
       if (!route.public && session.token && (identity.state === 'active' || identity.state === 'waiting' ||

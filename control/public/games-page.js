@@ -27,7 +27,7 @@ const GAMES_ANIMALS = [
 const gamesAnimal = avatar => GAMES_ANIMALS[Number(avatar?.slice('avatar-'.length)) - 1] ?? 'Player'
 
 export function gamesScreen({
-  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onRoleChange, onAccessLost
+  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onAccessLost
 }) {
   forgetTvQuestion('/games')
 
@@ -275,7 +275,7 @@ export function gamesScreen({
     flow.phase = 'asking-return'
     const askSentAt = performance.now()
     showOpening('Checking the TV…')
-    const reply = await askTv(runId, '/api/tv/return')
+    const reply = await askTv(runId, '/api/games/tv/return')
     if (!reply) return
     if (reply.refused && reply.refused !== 'alreadyOpen') {
       finishStart(runId, startRefusedText(reply.refused, 'return'))
@@ -364,7 +364,7 @@ export function gamesScreen({
       flow.checkedAgain = true
     }
     try {
-      const { result } = await api('/api/tv/go', { ticket: ticketId })
+      const { result } = await api('/api/games/tv/go', { ticket: ticketId })
       if (!isStep()) return
       flow.lostReply = false
       flow.replied = true
@@ -467,7 +467,7 @@ export function gamesScreen({
     }
   }
 
-  // --- Choosing, and the owner's controls ---
+  // --- Choosing, and running a game ---
 
   // Sends one write. Its answer is the new state, unless a newer write has gone out since.
   async function sendWrite(command, payload) {
@@ -493,7 +493,8 @@ export function gamesScreen({
       if (error.message === 'access-denied') {
         cancelStart()
         await onAccessLost()
-        return null
+        // Still here means the switch was off for a moment only. It's a refusal like any other then.
+        if (!view.active) return null
       }
       if (error.message === 'games-outdated') keepFailure({ outdated: true })
       void refreshGames('now')
@@ -570,7 +571,7 @@ export function gamesScreen({
 
   // A question about this room, and maybe one player in it. It closes by itself when either is gone.
   function askFirst({ opener, room, playerId = null, title, text, label, sending, key, command, payload, done }) {
-    if (!view.active || viewer.role !== 'owner' || view.actionBusy) return
+    if (!view.active || view.actionBusy) return
     closeAction(view.dialog)
     const heading = fill(node('h2'), title)
     heading.id = 'dialog-title'
@@ -700,28 +701,14 @@ export function gamesScreen({
   optionsPanel.classList.add('games-options')
   playersPanel.classList.add('games-players-panel')
 
-  let ownerBar = null
-
-  function mountOwnerBar() {
-    if (ownerBar) return ownerBar
-    const skip = guardedButton('Skip turn', 'games-skip', () => {
-      const room = drawn?.room
-      if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
-    }, '', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
-    const end = guardedButton('End game', 'games-end', askEnd, 'danger', { getMeaning: () => 'end:' + drawn?.room?.id })
-    const bar = node('div', '', 'actions games-owner')
-    bar.append(skip, end)
-    playersPanel.append(bar)
-    return ownerBar = { bar, skip, end }
-  }
-
-  function unmountOwnerBar() {
-    if (!ownerBar) return
-    guard.unregister(ownerBar.skip)
-    guard.unregister(ownerBar.end)
-    ownerBar.bar.remove()
-    ownerBar = null
-  }
+  const skipButton = guardedButton('Skip turn', 'games-skip', () => {
+    const room = drawn?.room
+    if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
+  }, '', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
+  const endButton = guardedButton('End game', 'games-end', askEnd, 'danger', { getMeaning: () => 'end:' + drawn?.room?.id })
+  const roomActions = node('div', '', 'actions games-room-actions')
+  roomActions.append(skipButton, endButton)
+  playersPanel.append(roomActions)
 
   // --- Drawing ---
 
@@ -873,14 +860,17 @@ export function gamesScreen({
     const info = node('div', '', 'games-player-info')
     info.append(strong, details)
     const score = node('span', '', 'games-score')
+    // What it means includes the room: the next room's first player has the same id.
+    const remove = guardedButton('Remove', 'games-remove:' + id, opener => askRemove(id, opener), 'danger games-remove',
+      { getMeaning: () => 'remove:' + drawn?.room?.id + ':' + id })
     const right = node('div', '', 'actions games-player-right')
-    right.append(score)
+    right.append(score, remove)
     const line = node('div', '', 'row games-player-row')
     line.append(info, right)
     const item = node('li')
     item.dataset.playerId = id
     item.append(line)
-    return { item, place, name, details, score, right, remove: null }
+    return { item, place, name, details, score, remove }
   }
 
   function renderPlayers(room) {
@@ -913,21 +903,9 @@ export function gamesScreen({
       row.details.hidden = !details
       row.score.hidden = room.status === 'lobby' || player.score === null
       setTextIfChanged(row.score, player.score + (player.score === 1 ? ' pt' : ' pts'))
-      if (viewer.role === 'owner' && !row.remove) {
-        // What it means includes the room: the next room's first player has the same id.
-        row.remove = guardedButton('Remove', 'games-remove:' + id, opener => askRemove(id, opener), 'danger games-remove',
-          { getMeaning: () => 'remove:' + drawn?.room?.id + ':' + id })
-        row.right.append(row.remove)
-      } else if (viewer.role !== 'owner' && row.remove) {
-        guard.unregister(row.remove)
-        row.remove.remove()
-        row.remove = null
-      }
-      if (row.remove) {
-        setAriaDisabled(row.remove, view.actionBusy)
-        const label = spoken(['Remove ', nameOf(player)])
-        if (row.remove.getAttribute('aria-label') !== label) row.remove.setAttribute('aria-label', label)
-      }
+      setAriaDisabled(row.remove, view.actionBusy)
+      const label = spoken(['Remove ', nameOf(player)])
+      if (row.remove.getAttribute('aria-label') !== label) row.remove.setAttribute('aria-label', label)
       const there = playersList.children[index]
       if (there !== row.item) playersList.insertBefore(row.item, there ?? null)
     })
@@ -946,15 +924,10 @@ export function gamesScreen({
     fill(turnLine, !player ? ['Next turn soon.']
       : room.game === 'draw' ? ['Drawing now: ', nameOf(player)] : [nameOf(player), "'s turn"])
 
-    if (viewer.role !== 'owner') {
-      unmountOwnerBar()
-      return
-    }
-    const { skip, end } = mountOwnerBar()
-    skip.hidden = !view.kept.skip
-    setTextIfChanged(skip, view.kept.turn ? 'Skip turn' : 'Skip this one')
-    setAriaDisabled(skip, view.actionBusy || !room?.canSkip)
-    setAriaDisabled(end, view.actionBusy)
+    skipButton.hidden = !view.kept.skip
+    setTextIfChanged(skipButton, view.kept.turn ? 'Skip turn' : 'Skip this one')
+    setAriaDisabled(skipButton, view.actionBusy || !room?.canSkip)
+    setAriaDisabled(endButton, view.actionBusy)
   }
 
   // Why the TV can't be asked to open games right now, or ''.
@@ -1074,10 +1047,6 @@ export function gamesScreen({
     }
     if (!data) keepFailure({ serverDown: true })
     else {
-      if (viewer.role === 'owner' && data.canManage === false) {
-        onRoleChange('member')
-        closeAction(view.dialog)
-      }
       view.configured = Boolean(data.configured)
       view.guestUrl = data.guestUrl ?? null
       if (!data.configured) cancelStart()
@@ -1097,7 +1066,7 @@ export function gamesScreen({
     tv.refreshing = true
     let data = null
     try {
-      data = await api('/api/tv')
+      data = await api('/api/games/tv')
       if (!view.active || seq !== tv.seq) return
     } catch (error) {
       if (!view.active || seq !== tv.seq) return

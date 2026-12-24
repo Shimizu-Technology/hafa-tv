@@ -112,8 +112,8 @@ async function seed(config, { owner, secondOwner, member, member2, now } = {}) {
     const time = now ? now() : Date.now()
     for (const [device, role] of [[owner, 'owner'], [secondOwner, 'owner'], [member, 'member'], [member2, 'member']]) {
       if (!device) continue
-      db.prepare("INSERT INTO devices VALUES (?, 'Test device', ?, ?, 'active', ?, ?)")
-        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time)
+      db.prepare("INSERT INTO devices (id, name, role, token_hash, state, created, last_seen, rights) VALUES (?, 'Test device', ?, ?, 'active', ?, ?, ?)")
+        .run(device.id, role, hash(device.browser.slice('__Host-hafa='.length)), time, time, device.rights ?? 'tv-apps')
     }
   } finally {
     db.close()
@@ -676,7 +676,7 @@ test('socket hanging at each step, tampered lines, and oversized lines return 50
   // Hang at state -> GET /api/tv returns available: false, settings still work!
   sock.setHandler(msg => msg.command === 'state' ? 'HANDLED' : undefined)
   const hungState = await f.http('/api/tv', { cookie: owner.browser })
-  assert.deepEqual([hungState.status, hungState.data], [200, { available: false, state: null, canPause: true }])
+  assert.deepEqual([hungState.status, hungState.data], [200, { available: false, state: null }])
   const settingsOk = await f.http('/api/settings', { cookie: owner.browser })
   assert.equal(settingsOk.status, 200)
   assert.equal(settingsOk.data.seconds, 8)
@@ -782,7 +782,7 @@ test('without a TV service socket, GET /api/tv says unavailable while speed and 
   const f = client(control)
 
   const tvRes = await f.http('/api/tv', { cookie: owner.browser })
-  assert.deepEqual([tvRes.status, tvRes.data], [200, { available: false, state: null, canPause: true }])
+  assert.deepEqual([tvRes.status, tvRes.data], [200, { available: false, state: null }])
 
   const speedRes = await f.post('/api/settings/speed', { seconds: 15, version: 1 }, owner.browser)
   assert.equal(speedRes.status, 200)
@@ -1033,10 +1033,10 @@ test('tv.mjs drops state reads started before pause, resume, or go, and rejects 
   assert.equal(postOpen.state.reading.app, 'YouTube')
 })
 
-test('POST /api/tv/game allows owners and members when game is listed, enforces ticket owner, and rejects extra body', async t => {
+test('POST /api/tv/game allows owners and members with “Start games” when game is listed, enforces ticket owner, and rejects extra body', async t => {
   const config = tvConfiguration()
   const owner = actor()
-  const member = actor()
+  const member = { ...actor(), rights: 'games' }
   await seed(config, { owner, member })
   const sock = await createFakeTvSocket(config.statusDir, {
     initialState: {
@@ -1065,11 +1065,11 @@ test('POST /api/tv/game allows owners and members when game is listed, enforces 
   assert.equal(asked.data.ticket.question, false)
 
   // Owner cannot use member's game ticket.
-  const stolen = await f.post('/api/tv/go', { ticket: asked.data.ticket.id }, owner.browser)
+  const stolen = await f.post('/api/games/tv/go', { ticket: asked.data.ticket.id }, owner.browser)
   assert.deepEqual([stolen.status, stolen.data], [404, { error: 'invalid-ticket' }])
 
   // Member runs go with their own ticket.
-  const went = await f.post('/api/tv/go', { ticket: asked.data.ticket.id }, member.browser)
+  const went = await f.post('/api/games/tv/go', { ticket: asked.data.ticket.id }, member.browser)
   assert.equal(went.status, 200)
   assert.equal(went.data.result.what, 'game')
   assert.equal(went.data.result.outcome, 'working')

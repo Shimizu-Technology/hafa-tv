@@ -27,6 +27,29 @@ Run these commands as the control service account on the same host, with `HAFA_C
 
 Run the control tests with `node --test control/control.test.mjs control/control-page.test.mjs control/tv.test.mjs control/games.test.mjs`. The server tests start HTTPS on an ephemeral loopback port and use a freshly generated certificate and a temporary database.
 
+## Who may do what
+
+An owner may do everything, and only an owner invites, changes and removes people. A member may see photos and
+send new ones to be checked. An owner turns on the rest for each member under **Devices**, and it takes effect
+at the member's next request. An open page follows within three seconds.
+
+| Switch | Name in the code | What it allows |
+| --- | --- | --- |
+| Edit photos and albums | `photos` | Hide, bring back and delete photos, see hidden ones, approve or skip new ones (Immich included), albums, what plays |
+| Add photos without a check | `uploads` | Photos this member sends go straight to the TV |
+| Control the TV | `tv` | Open apps, go back to Hafa TV, pause, speed, message |
+| Start games | `games` | The Games page: start games on the TV, skip turns, remove players and end the game |
+
+A new invite starts with all four on. Members from before these switches keep what they could do: everything
+under Control the TV except pause and speed. That right is called `tv-apps` in the code and shows as **Partly**.
+
+[`public/rights.js`](public/rights.js) is the one definition, for the server and the page. Every route in
+`http.mjs` names what it `needs`: a switch, `member`, `owner`, `joining` (devices without access that ask for
+it) or `anyone`. Page files are `public` instead. The server doesn't start if a route has neither. To add an
+address, name what it needs there and add it to the test that asks for every address as every kind of person.
+The server looks the rights up again for every request, and every answer to a signed-in device carries them in
+the `Hafa-Access` header.
+
 ## Startup permissions
 
 Prepare the state directory for the account running the service. That account must own the directory and its SQLite files. The directory uses mode `0700`. Existing SQLite files must be regular files with one link and mode `0600`. The server creates the database and the local socket in this directory.
@@ -135,9 +158,9 @@ Run these commands as the control service account with `HAFA_CONTROL_STATE` set:
 When `HAFA_CONTROL_STATUS` and `HAFA_CONTROL_STATUS_UID` are configured and the
 TV service exposes `tv.sock` (mode `0660`, owned by `HAFA_CONTROL_STATUS_UID`,
 group `HAFA_CONTROL_SHARED_GID`) in that directory, `/tv` displays what is
-currently on the TV, offers listed app buttons and **Back to Hafa TV** for
-owners and members, and provides automatic-return pause and resume controls for
-owners. If the socket is absent or the TV service does not answer, `/tv` notes
+currently on the TV, offers listed app buttons and **Back to Hafa TV**, and
+provides automatic-return pause and resume controls. Which of these a member gets
+depends on [their switches](#who-may-do-what). If the socket is absent or the TV service does not answer, `/tv` notes
 that the TV service isn't answering while home screen messages and slideshow
 speed keep working.
 
@@ -147,7 +170,7 @@ Set `HAFA_CONTROL_GAMES`, `HAFA_CONTROL_GAMES_DIR`, and `HAFA_CONTROL_GAMES_UID`
 (plus optional `HAFA_CONTROL_GAMES_GID`) together, or leave all of them unset.
 Partial or invalid values refuse to start (`invalid-games-host`,
 `invalid-games-directory`, `invalid-games-uid`, `invalid-games-gid`). Without
-these settings, the header hides the **Games** link and `/games` reports that
+these settings, the header hides the **Games** link for everyone and `/games` reports that
 games aren't set up yet.
 
 The games control directory must use mode `0750` and `control.sock` must use
@@ -159,15 +182,24 @@ every write answer `{ v: 2, room, chosen, options, games }`. For any other
 version the page says "Update Hafa TV to use games." and nothing else, so update
 the game server and the control server together.
 
-| Request | Body | Who |
-|---|---|---|
-| `GET /api/games` | | owners and members |
-| `POST /api/games/choose` | `{ game }` | owners and members |
-| `POST /api/games/set` | `{ game, key, value }` | owners and members |
-| `POST /api/games/start` | `{ game, room, stage }` | owners and members |
-| `POST /api/games/skip` | `{ room, stage }` | owners |
-| `POST /api/games/remove` | `{ room, playerId }` | owners |
-| `POST /api/games/end` | `{ room }` | owners |
+| Request | Body |
+|---|---|
+| `GET /api/games` | |
+| `POST /api/games/choose` | `{ game }` |
+| `POST /api/games/set` | `{ game, key, value }` |
+| `POST /api/games/start` | `{ game, room, stage }` |
+| `POST /api/games/skip` | `{ room, stage }` |
+| `POST /api/games/remove` | `{ room, playerId }` |
+| `POST /api/games/end` | `{ room }` |
+| `GET /api/games/tv` | |
+| `POST /api/games/tv/return` | `{}` |
+| `POST /api/tv/game` | `{}` |
+| `POST /api/games/tv/go` | `{ ticket }` |
+
+They all need the switch **Start games**. The last four are for **Start on the
+TV**: what's on, asking to go back to Hafa TV, asking to open Games, and
+confirming either. They work like the addresses of the TV page, which need
+**Control the TV**. An app's ticket is refused at `/api/games/tv/go`.
 
 `room` is the room's own id, so a slow tap can't reach the next game. End and
 Remove carry no stage because a game moves on by itself while someone reads the

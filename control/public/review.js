@@ -1,3 +1,5 @@
+import { can } from './rights.js'
+
 const REVIEW_POLL_MS = 3000
 const REVIEW_SKIP_DWELL_MS = 700
 const REVIEW_APPROVE_DWELL_MS = 700
@@ -1320,7 +1322,7 @@ export function reviewScreen({
           onWaitingCount?.()
           return
         }
-        if (!view.active || viewer.role !== 'owner') return
+        if (!view.active || !can(viewer, 'photos')) return
         // If another write completed while this re-check was in flight, check again instead of dropping it.
         if (view.writeEpoch !== startEpoch) continue
         view.writeEpoch += 1
@@ -1416,7 +1418,7 @@ export function reviewScreen({
         reportBackMessage(item.id, source, 'Couldn’t reach Hafa TV, so this may not have been saved. Try again.', expectedBanner, true)
         return
       }
-      if (!view.active || viewer.role !== 'owner') return
+      if (!view.active || !can(viewer, 'photos')) return
       if (view.writeEpoch !== startEpoch) continue
       view.writeEpoch += 1
 
@@ -1541,7 +1543,7 @@ export function reviewScreen({
       if (source === 'skipped') {
         try {
           const skippedFresh = await api('/api/review/skipped')
-          if (!view.active || viewer.role !== 'owner') return
+          if (!view.active || !can(viewer, 'photos')) return
           const stillThere = (Array.isArray(skippedFresh.items) ? skippedFresh.items : [])
             .some(s => s.id === item.id && s.version === item.version)
           if (stillThere) {
@@ -1608,7 +1610,7 @@ export function reviewScreen({
         }
         return
       }
-      if (!view.active || viewer.role !== 'owner') return
+      if (!view.active || !can(viewer, 'photos')) return
       if (view.writeEpoch !== startEpoch) continue
       view.writeEpoch += 1
       const focusedNow = source === 'recent'
@@ -2416,7 +2418,7 @@ export function reviewScreen({
           return { text: 'You already have this photo. It’s hidden', action: { label: 'Restore', kind: 'restore' } }
         }
         if (photo.state === 'waiting') {
-          return { text: 'You already have this photo. It’s waiting for an owner', action: { label: 'Open Waiting', kind: 'open-waiting' } }
+          return { text: 'You already have this photo. It’s waiting to be checked', action: { label: 'Open Waiting', kind: 'open-waiting' } }
         }
         if (photo.state === 'skipped') {
           return { text: 'You already have this photo. It was skipped earlier', action: { label: 'Open Skipped', kind: 'open-skipped' } }
@@ -2674,17 +2676,17 @@ export function reviewScreen({
   function schedulePoll() {
     clearTimeout(view.timer)
     view.timer = null
-    if (!view.active || viewer.role !== 'owner' || document.visibilityState !== 'visible') return
+    if (!view.active || !can(viewer, 'photos') || document.visibilityState !== 'visible') return
     if (view.refreshing) return
     view.timer = setTimeout(() => {
       view.timer = null
-      if (!view.active || viewer.role !== 'owner' || document.visibilityState !== 'visible') return
+      if (!view.active || !can(viewer, 'photos') || document.visibilityState !== 'visible') return
       void refresh('background')
     }, REVIEW_POLL_MS)
   }
 
   function requestPostWriteRefresh() {
-    if (!view.active || viewer.role !== 'owner') return
+    if (!view.active || !can(viewer, 'photos')) return
     if (view.refreshing) {
       view.needsRefresh = true
       return
@@ -2693,7 +2695,7 @@ export function reviewScreen({
   }
 
   async function refresh(mode = 'background') {
-    if (!view.active || viewer.role !== 'owner') return
+    if (!view.active || !can(viewer, 'photos')) return
     if (view.refreshing) {
       if (mode !== 'background') view.needsRefresh = true
       if (mode === 'manual' && view.mode === 'skipped') void loadSkipped('reset')
@@ -2711,7 +2713,7 @@ export function reviewScreen({
       const requestedCurrentId = view.currentId
       const path = requestedCurrentId ? '/api/review?current=' + requestedCurrentId : '/api/review'
       const data = await api(path)
-      if (!view.active || viewer.role !== 'owner') return
+      if (!view.active || !can(viewer, 'photos')) return
       if (startEpoch !== view.writeEpoch) {
         // A write completed while this read was in flight; discard stale snapshot and re-read once.
         view.needsRefresh = true
@@ -2719,7 +2721,7 @@ export function reviewScreen({
       }
       applyOverviewSnapshot(data, requestedCurrentId)
     } catch (error) {
-      if (!view.active || viewer.role !== 'owner') return
+      if (!view.active || !can(viewer, 'photos')) return
       if (error.message === 'access-denied') {
         await onAccessLost()
         return
@@ -2734,7 +2736,7 @@ export function reviewScreen({
       if (view.mode === 'immich') renderAll()
     } finally {
       view.refreshing = false
-      if (view.active && viewer.role === 'owner') {
+      if (view.active && can(viewer, 'photos')) {
         if (view.needsRefresh) {
           view.needsRefresh = false
           void refresh('change')
@@ -2750,7 +2752,7 @@ export function reviewScreen({
 
   // mode: 'reset' (first load or manual Refresh), 'head' (re-enter tab preserving Show more pages), 'more' (Show more)
   async function loadSkipped(mode = 'reset') {
-    if (!view.active || viewer.role !== 'owner') return
+    if (!view.active || !can(viewer, 'photos')) return
     if (mode === 'more' && (view.skippedMoreLoading || !view.skippedNext)) return
     if (mode !== 'more' && view.skippedLoading) return
     const seq = ++view.skippedSeq
@@ -2766,7 +2768,7 @@ export function reviewScreen({
     try {
       const path = mode === 'more' ? '/api/review/skipped/' + view.skippedNext : '/api/review/skipped'
       const result = await api(path)
-      if (!view.active || viewer.role !== 'owner' || view.skippedSeq !== seq) return
+      if (!view.active || !can(viewer, 'photos') || view.skippedSeq !== seq) return
       if (startEpoch !== view.writeEpoch) {
         // A choice was saved while this read was in flight, so it may still list a photo that has left.
         stale = true
@@ -2830,7 +2832,7 @@ export function reviewScreen({
       view.skippedLoaded = true
       view.skippedError = ''
     } catch (error) {
-      if (!view.active || viewer.role !== 'owner' || view.skippedSeq !== seq) return
+      if (!view.active || !can(viewer, 'photos') || view.skippedSeq !== seq) return
       if (error.message === 'access-denied') {
         await onAccessLost()
         return
@@ -2843,7 +2845,7 @@ export function reviewScreen({
         view.skippedLoading = false
         view.skippedMoreLoading = false
         if (stale) void loadSkipped(mode)
-        else if (view.active && viewer.role === 'owner') {
+        else if (view.active && can(viewer, 'photos')) {
           renderSkipped()
           onWaitingCount?.()
         }
@@ -2882,7 +2884,7 @@ export function reviewScreen({
   }
 
   function onVisibilityChange() {
-    if (!view.active || viewer.role !== 'owner') return
+    if (!view.active || !can(viewer, 'photos')) return
     if (document.visibilityState !== 'visible') {
       clearTimeout(view.timer)
       view.timer = null
@@ -2897,7 +2899,7 @@ export function reviewScreen({
   }
 
   function onOnline() {
-    if (!view.active || viewer.role !== 'owner') return
+    if (!view.active || !can(viewer, 'photos')) return
     if (document.visibilityState === 'visible') {
       void refresh('background')
       retryFailedPictures()
@@ -2920,8 +2922,8 @@ export function reviewScreen({
     view.skippedTiles.clear()
   }
 
-  // Kick off initial overview fetch for owners (only when visible; otherwise wait for visibilitychange).
-  if (viewer.role === 'owner' && document.visibilityState === 'visible') {
+  // Ask for the first overview (only when visible; otherwise wait for visibilitychange).
+  if (can(viewer, 'photos') && document.visibilityState === 'visible') {
     void refresh('initial')
   }
 

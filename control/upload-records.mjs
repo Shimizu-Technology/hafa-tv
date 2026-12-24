@@ -1,6 +1,9 @@
 import { ControlError } from './devices.mjs'
+import { can } from './public/rights.js'
 
-const memberReceipt = Object.freeze({ message: 'Sent to an owner to check' })
+// Someone who can't see hidden photos never learns that theirs is one, so these say the same either way.
+const checkedReceipt = Object.freeze({ message: 'Sent to be checked' })
+const uncheckedReceipt = Object.freeze({ message: 'Received. New photos go straight to Hafa TV.' })
 
 export function uploadRecords(db, { select, addPhoto, event, now }) {
   db.exec(`
@@ -23,7 +26,7 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
 
   function result(row, identity) {
     if (!row) return null
-    if (identity.role !== 'owner' || row.role !== 'owner') return memberReceipt
+    if (!can(identity, 'photos')) return row.role === 'owner' ? uncheckedReceipt : checkedReceipt
     return { photo: select.get(row.photo) ?? { id: row.photo, state: 'deleted' } }
   }
 
@@ -38,9 +41,9 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
         if (previous.source_hash !== sourceHash) throw new ControlError(409, 'upload-request-used')
         return result(previous, identity)
       }
-      const state = identity.role === 'owner' ? 'shown' : 'waiting'
+      const unchecked = can(identity, 'uploads')
       const { id: photoId, alreadyKnown } = addPhoto({
-        state, source: 'upload', actor: identity.id,
+        state: unchecked ? 'shown' : 'waiting', source: 'upload', actor: identity.id,
         digests: [sourceHash, preparedHash, libraryHash], photo, thumbnail
       })
       const time = now()
@@ -48,8 +51,9 @@ export function uploadRecords(db, { select, addPhoto, event, now }) {
         mark.run(photoId)
         event.run(identity.id, 'upload-repeat', photoId, time)
       }
-      save.run(identity.id, id, sourceHash, photoId, identity.role, time)
-      return result({ photo: photoId, role: identity.role }, identity)
+      const role = unchecked ? 'owner' : 'member' // As an owner's photo, or as one that waits for a check.
+      save.run(identity.id, id, sourceHash, photoId, role, time)
+      return result({ photo: photoId, role }, identity)
     }
   }
 }
