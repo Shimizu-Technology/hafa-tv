@@ -793,6 +793,172 @@ test('removed player is never left in standings or moment ids, and leaving on la
   assert.equal(u.tv().standings.some(s => s.id === 'p4'), false)
 })
 
+test('early end (too-few-players) reports the game so far for remaining seats only, or null when nothing scored', () => {
+  // 1) Leave after scoring: leaver is omitted, remaining seat gets place 1 and its note.
+  const left = setup({ players: 3, options: { turns: 'once' } })
+  left.start()
+  left.wait(rules.READY_MS)
+  assert.ok(left.act(1, 'got-it').ok)
+  assert.ok(left.act(1, 'pick', { guesser: 'p2' }).ok)
+  assert.ok(left.act(1, 'got-it').ok)
+  assert.ok(left.act(1, 'pick', { guesser: 'p2' }).ok)
+  // p3 leaves (still 2 players), then p1 (the actor) leaves -> only p2 remains -> too-few-players!
+  assert.ok(left.run({ type: 'leave', tokenHash: 'tok-3' }).ok)
+  assert.ok(left.run({ type: 'leave', tokenHash: 'tok-1' }).ok)
+  const leftTv = left.tv()
+  assert.equal(leftTv.stage, 'results')
+  assert.equal(leftTv.endReason, 'too-few-players')
+  assert.equal(leftTv.moment.text, '2 words guessed so far!')
+  assert.deepEqual(leftTv.moment.ids, ['p2'])
+  assert.equal(leftTv.standings.length, 1)
+  assert.equal(leftTv.standings[0].id, 'p2')
+  assert.equal(leftTv.standings[0].place, 1)
+  assert.equal(leftTv.standings[0].score, 2)
+  assert.equal(leftTv.standings[0].note, 'Best guesser (2)')
+
+  // 2) 30 s away after scoring: both seats remain, both get places & notes.
+  const away = setup({ players: 2, options: { turns: 'once' } })
+  away.start()
+  away.wait(rules.READY_MS)
+  assert.ok(away.act(1, 'got-it').ok)
+  away.wait(rules.WORD_REVEAL_MS) // commits 2-player point
+  assert.ok(away.run({ type: 'disconnect', tokenHash: 'tok-2' }).ok)
+  away.wait(AWAY_MS)
+  away.wait(SHORT_OF_PLAYERS_MS)
+  const awayTv = away.tv()
+  assert.equal(awayTv.stage, 'results')
+  assert.equal(awayTv.endReason, 'too-few-players')
+  assert.equal(awayTv.moment.text, '1 word guessed so far!')
+  assert.deepEqual(awayTv.moment.ids, ['p1', 'p2'])
+  assert.deepEqual(
+    awayTv.standings.map(s => [s.id, s.place, s.score, s.note]),
+    [
+      ['p1', 1, 1, 'Best actor (1)'],
+      ['p2', 1, 1, 'Best guesser (1)'],
+    ],
+  )
+
+  // 3) Leave with 0 committed points (including inside uncommitted 2-player undo window) -> moment is null.
+  const none = setup({ players: 2 })
+  none.start()
+  none.wait(rules.READY_MS)
+  assert.ok(none.act(1, 'got-it').ok) // uncommitted pendingUndo
+  assert.ok(none.run({ type: 'leave', tokenHash: 'tok-2' }).ok)
+  assert.equal(none.tv().stage, 'results')
+  assert.equal(none.tv().endReason, 'too-few-players')
+  assert.equal(none.tv().moment, null)
+  assert.deepEqual(none.tv().standings.map(s => [s.id, s.score]), [['p1', 0]])
+})
+
+test('used list prevents repeats all evening, records only shown words, and recycles oldest first', async () => {
+  // 1) Normal words across consecutive games via t.again(), verifying only shown words are recorded.
+  const t = await startTable({
+    folder: new URL('.', import.meta.url),
+    players: 3,
+    seed: 17,
+    options: { words: 'easy', turns: 'once' },
+  })
+  const shownGame1 = new Set()
+  const record = () => {
+    const tv = t.tv()
+    if (tv.phase === 'ready' || tv.phase === 'acting') {
+      const card = t.phone(tv.actorId)?.card
+      if (card) shownGame1.add(card.word)
+    }
+  }
+  record() // Turn 1 word 1
+  // Enter acting, tap got-it, then undo on pick: must not add extra used ids!
+  t.waitForDeadline()
+  assert.ok(t.act('p1', 'got-it').ok)
+  assert.equal(t.room.getState().used.charades.ids.length, 1)
+  assert.ok(t.act('p1', 'undo').ok)
+  assert.equal(t.room.getState().used.charades.ids.length, 1)
+  // Pass once -> draws word 2
+  assert.ok(t.act('p1', 'pass').ok)
+  record()
+  assert.equal(t.room.getState().used.charades.ids.length, 2)
+  // End Game 1 early by skipping remaining turns -> only 4 words shown total (2 for p1, 1 for p2, 1 for p3)
+  t.skip(); record()
+  t.skip(); record()
+  t.skip()
+  assert.equal(t.view().stage, 'results')
+  assert.equal(t.room.getState().used.charades.ids.length, shownGame1.size)
+
+  // Play enough games to cycle all 40 Easy words with zero repeats before the 40th word.
+  const seenInOrder = [...t.room.getState().used.charades.ids]
+  const seenSet = new Set(seenInOrder)
+  while (seenSet.size < WORDS_DATA.easy.length) {
+    t.again()
+    while (t.view().stage === 'playing') {
+      const ids = t.room.getState().used.charades.ids
+      const newest = ids[ids.length - 1]
+      if (!seenSet.has(newest)) {
+        seenSet.add(newest)
+        seenInOrder.push(newest)
+      }
+      t.skip()
+    }
+  }
+  assert.equal(seenSet.size, WORDS_DATA.easy.length, 'every Easy word should appear once before any repeat')
+
+  // Next game starts recycling from the front of used (oldest first)!
+  const oldestBeforeNext = t.room.getState().used.charades.ids[0]
+  t.again()
+  const usedAfterRecycle = t.room.getState().used.charades.ids
+  assert.equal(usedAfterRecycle[usedAfterRecycle.length - 1], oldestBeforeNext)
+
+  // 2) Little pictures also honor evening used list across t.again()!
+  const littleTable = await startTable({
+    folder: new URL('.', import.meta.url),
+    players: 2,
+    seed: 23,
+    options: { turns: 'once' },
+    little: ['p1', 'p2'],
+  })
+  const firstGamePics = new Set()
+  while (littleTable.view().stage === 'playing') {
+    const tv = littleTable.tv()
+    const card = littleTable.phone(tv.actorId)?.card
+    if (card?.picture) firstGamePics.add(card.picture)
+    littleTable.skip()
+  }
+  assert.equal(firstGamePics.size, 2)
+  littleTable.again()
+  const secondGamePics = new Set()
+  while (littleTable.view().stage === 'playing') {
+    const tv = littleTable.tv()
+    const card = littleTable.phone(tv.actorId)?.card
+    if (card?.picture) secondGamePics.add(card.picture)
+    littleTable.skip()
+  }
+  assert.equal(secondGamePics.size, 2)
+  for (const pic of secondGamePics) {
+    assert.equal(firstGamePics.has(pic), false, `Little picture "${pic}" repeated across consecutive games`)
+  }
+})
+
+test('long 60-letter prompts and frozen loadWords()-shaped data (under data.words or data.charades) work cleanly', () => {
+  const longPrompts = Array.from({ length: 16 }, (_, i) =>
+    `Acting out a very long living room charade prompt number ${String(i + 1).padStart(2, '0')}`,
+  )
+  // Every prompt exceeds 40 chars (up to 60), exercising the short-id hash fallback.
+  assert.ok(longPrompts.every(p => p.length > 40 && p.length <= 60))
+  const frozenWords = Object.freeze({
+    pictures: Object.freeze(['dog', 'cat']),
+    easy: Object.freeze(longPrompts),
+    middle: Object.freeze(longPrompts.map(p => `${p}!`.slice(0, 60))),
+    hard: Object.freeze(longPrompts.map(p => `${p}?`.slice(0, 60))),
+  })
+
+  for (const data of [{ words: frozenWords }, { charades: frozenWords }]) {
+    const t = setup({ players: 2, options: { words: 'easy', turns: 'once' }, data })
+    assert.ok(t.start().ok)
+    const usedIds = t.room.getState().used.charades.ids
+    assert.equal(usedIds.length, 1)
+    assert.ok(usedIds[0].length >= 1 && usedIds[0].length <= 40)
+  }
+})
+
 test('exhausting the 17-word Little picture pool reshuffles cleanly with no immediate back-to-back repeat', () => {
   const t = setup({ players: 2, little: [1, 2] })
   t.start()

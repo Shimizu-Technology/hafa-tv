@@ -27,11 +27,29 @@ export const MIN_NEXT_WORD_MS = 2_000
 export const MAX_PASSES = 2
 export const MAX_TURNS = 16
 export const GOAL_LINE = 'Act it out. No talking!'
+const MAX_USED_ID_LENGTH = 40
 
 // Animals & easy-to-act subjects come first for Little players; static objects follow.
 const LITTLE_FIRST_PICTURES = new Set([
   'dog', 'cat', 'fish', 'turtle', 'crab', 'chicken', 'pig', 'butterfly',
 ])
+
+function hash32(text) {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36).padStart(7, '0')
+}
+
+function makeUsedId(kind, text) {
+  const prefix = kind === 'pic' ? 'p:' : 'w:'
+  const clean = text.trim().toLowerCase()
+  const raw = `${prefix}${clean}`
+  if (raw.length <= MAX_USED_ID_LENGTH) return raw
+  return `${raw.slice(0, MAX_USED_ID_LENGTH - 8)}#${hash32(clean)}`
+}
 
 export const actions = Object.freeze({
   'got-it': Object.freeze({ from: 'any', fields: Object.freeze({}) }),
@@ -65,7 +83,7 @@ function uniqueEntries(list) {
 }
 
 function normalizeWords(data) {
-  const source = data?.words
+  const source = data?.words ?? data?.charades
   if (!source || typeof source !== 'object') {
     throw new Error('charades requires { pictures, easy, middle, hard } in data/words.json')
   }
@@ -74,14 +92,14 @@ function normalizeWords(data) {
     if (!Array.isArray(source[level])) continue
     for (const raw of source[level]) {
       const word = typeof raw === 'string' ? raw.trim() : ''
-      if (word) words.push({ word, level, picture: null })
+      if (word) words.push({ id: makeUsedId('word', word), word, level, picture: null })
     }
   }
   const pictures = []
   if (Array.isArray(source.pictures)) {
     for (const raw of source.pictures) {
       const key = typeof raw === 'string' ? raw.trim() : ''
-      if (key) pictures.push({ word: pictureLabel(key), level: 'easy', picture: key })
+      if (key) pictures.push({ id: makeUsedId('pic', key), word: pictureLabel(key), level: 'easy', picture: key })
     }
   }
   const uniqueWords = uniqueEntries(words)
@@ -101,6 +119,17 @@ function shuffleLittlePool(pool, random) {
   return [...shuffle(first, random), ...shuffle(rest, random)]
 }
 
+function orderPool(pool, used, random, prioritizeAnimals = false) {
+  const usedPos = new Map()
+  for (let i = 0; i < used.length; i++) usedPos.set(used[i], i)
+  const fresh = pool.filter(entry => !usedPos.has(entry.id))
+  const stale = pool
+    .filter(entry => usedPos.has(entry.id))
+    .sort((a, b) => usedPos.get(a.id) - usedPos.get(b.id))
+  const orderedFresh = prioritizeAnimals ? shuffleLittlePool(fresh, random) : shuffle(fresh, random)
+  return [...orderedFresh, ...stale]
+}
+
 function buildPools({ words, pictures }, wordsOption) {
   const easy = words.filter(e => e.level === 'easy')
   const hard = words.filter(e => e.level === 'hard')
@@ -117,10 +146,10 @@ function drawWord(state, isLittle, random, avoidWord = null) {
   const poolKey = isLittle ? 'littlePool' : 'normalPool'
   const usedSet = new Set(state.usedWords)
   let deck = [...state[deckKey]]
-  let chosenIndex = deck.findIndex(entry => !usedSet.has(entry.word) && entry.word !== avoidWord)
+  let chosenIndex = deck.findIndex(entry => !usedSet.has(entry.id) && entry.word !== avoidWord)
 
   if (chosenIndex === -1) {
-    const fresh = isLittle ? shuffleLittlePool(state[poolKey], random) : shuffle(state[poolKey], random)
+    const fresh = orderPool(state[poolKey], state.usedWords, random, isLittle)
     chosenIndex = fresh.findIndex(entry => entry.word !== avoidWord)
     if (chosenIndex === -1) chosenIndex = 0
     deck = fresh
@@ -128,9 +157,10 @@ function drawWord(state, isLittle, random, avoidWord = null) {
 
   const chosen = deck[chosenIndex]
   const nextDeck = [...deck.slice(0, chosenIndex), ...deck.slice(chosenIndex + 1)]
-  const usedWords = usedSet.has(chosen.word) ? state.usedWords : [...state.usedWords, chosen.word]
+  const usedWords = [...state.usedWords.filter(id => id !== chosen.id), chosen.id]
   return {
     card: { word: chosen.word, picture: chosen.picture },
+    usedId: chosen.id,
     patch: { [deckKey]: nextDeck, usedWords },
   }
 }
@@ -174,7 +204,7 @@ function startNextTurn(state, seats, now, random) {
   whoSet.add(actorId)
   const who = seats.filter(seat => whoSet.has(seat.id)).map(seat => seat.id)
   const actorLittle = littleOnes(seats).includes(actorId)
-  const { card, patch } = drawWord(state, actorLittle, random, null)
+  const { card, usedId, patch } = drawWord(state, actorLittle, random, null)
   const nextState = {
     ...state,
     ...patch,
@@ -200,7 +230,7 @@ function startNextTurn(state, seats, now, random) {
       lastReveal: null,
     },
   }
-  return { state: nextState, window: true }
+  return { state: nextState, window: true, used: [usedId] }
 }
 
 function mergePoints(a, b) {
@@ -294,7 +324,7 @@ function settlePick(state, seats, guesserIds, guesserLabel, now, random) {
     }
   }
 
-  const { card, patch: deckPatch } = drawWord(state, turn.actorLittle, random, doneWord.word)
+  const { card, usedId, patch: deckPatch } = drawWord(state, turn.actorLittle, random, doneWord.word)
   return {
     state: {
       ...state,
@@ -317,6 +347,7 @@ function settlePick(state, seats, guesserIds, guesserLabel, now, random) {
     },
     points,
     window: true,
+    used: [usedId],
   }
 }
 
@@ -364,7 +395,7 @@ function totalTurnsCount(state) {
   return state.turnsStarted + state.turnQueue.length
 }
 
-export function start({ seats, options = {}, data = {}, now, random }) {
+export function start({ seats, options = {}, data = {}, used = [], now, random }) {
   const wordsOption = options.words === 'easy' || options.words === 'hard' ? options.words : 'mixed'
   const turnsOption = options.turns === 'once' || options.turns === 'twice' ? options.turns : 'auto'
   const timeOption = options.time === 's60' ? 's60' : 's45'
@@ -401,8 +432,8 @@ export function start({ seats, options = {}, data = {}, now, random }) {
     turnQueue,
     normalPool,
     littlePool,
-    normalDeck: shuffle(normalPool, random),
-    littleDeck: shuffleLittlePool(littlePool, random),
+    normalDeck: orderPool(normalPool, used, random, false),
+    littleDeck: orderPool(littlePool, used, random, true),
     usedWords: [],
     turn: null,
   }
@@ -578,7 +609,7 @@ export function act(state, { seats, player, action, now, random }) {
         }
       }
 
-      const { card, patch: deckPatch } = drawWord(base, activeTurn.actorLittle, random, doneWord.word)
+      const { card, usedId, patch: deckPatch } = drawWord(base, activeTurn.actorLittle, random, doneWord.word)
       return {
         state: {
           ...base,
@@ -600,6 +631,7 @@ export function act(state, { seats, player, action, now, random }) {
         },
         ...(Object.keys(flushedPoints).length > 0 ? { points: flushedPoints } : {}),
         window: true,
+        used: [usedId],
         reply: { outcome: 'got-it', guesserId },
       }
     }
@@ -659,7 +691,7 @@ export function act(state, { seats, player, action, now, random }) {
       guesserId: null,
       until: now + WORD_REVEAL_MS,
     }
-    const { card, patch: deckPatch } = drawWord(base, activeTurn.actorLittle, random, doneWord.word)
+    const { card, usedId, patch: deckPatch } = drawWord(base, activeTurn.actorLittle, random, doneWord.word)
     const nextPasses = activeTurn.passesLeft - 1
     return {
       state: {
@@ -678,6 +710,7 @@ export function act(state, { seats, player, action, now, random }) {
       },
       ...(Object.keys(flushedPoints).length > 0 ? { points: flushedPoints } : {}),
       window: true,
+      used: [usedId],
       reply: { outcome: 'pass', passesLeft: nextPasses },
     }
   }
@@ -883,11 +916,18 @@ export function phone(state, { seats, player, now }) {
   }
 }
 
-export function finished(state) {
-  if (!state.done) return null
+export function finished(state, { seats, early = false } = {}) {
+  if (!state.done && !early) return null
 
-  const order = new Map(state.seatIds.map((id, index) => [id, index]))
-  const sorted = [...state.seatIds].sort((a, b) => {
+  const isEarly = Boolean(early && !state.done)
+  const total = isEarly && state.turn?.pendingUndo
+    ? Math.max(0, state.familyTotal - 1)
+    : state.familyTotal
+  if (isEarly && total === 0) return null
+
+  const ids = Array.isArray(seats) ? seats.map(seat => seat.id) : state.seatIds
+  const order = new Map(ids.map((id, index) => [id, index]))
+  const sorted = [...ids].sort((a, b) => {
     const diff = (state.scores[b] ?? 0) - (state.scores[a] ?? 0)
     if (diff !== 0) return diff
     return (order.get(a) ?? 0) - (order.get(b) ?? 0)
@@ -915,17 +955,20 @@ export function finished(state) {
     standings.push(note === null ? { id, place } : { id, place, note })
   }
 
-  const total = state.familyTotal
   if (total === 0) {
     return {
       moment: { text: '0 words this time — try Easy!', ids: [] },
       standings,
     }
   }
-  const topIds = standings.filter(entry => entry.place === 1).map(entry => entry.id)
+  const topIds = standings
+    .filter(entry => entry.place === 1 && (state.scores[entry.id] ?? 0) > 0)
+    .map(entry => entry.id)
   return {
     moment: {
-      text: `${total} word${total === 1 ? '' : 's'} guessed together!`,
+      text: isEarly
+        ? `${total} word${total === 1 ? '' : 's'} guessed so far!`
+        : `${total} word${total === 1 ? '' : 's'} guessed together!`,
       ids: topIds,
     },
     standings,
