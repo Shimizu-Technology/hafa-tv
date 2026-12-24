@@ -13,12 +13,12 @@
 
 /* --- The photo, the two buttons and the next few. All in view at once, at any size of screen --- */
 
-.review-panel { --around: 17.5rem; gap: var(--s5); max-width: 760px; }
+.review-panel { --around: 19.5rem; --tall: clamp(170px, calc(100dvh - var(--dock) - var(--around)), 860px); gap: var(--s5); max-width: max(24rem, calc(var(--tall) * 1.55)); }
 .review-viewport { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 .review-viewport-idle { display: none; }
-.screen:has(> .review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
+main:has(.review-panel) { overflow-x: clip; } /* Where a photo leaves to. */
 .review-stage {
-  position: relative; height: clamp(170px, calc(100dvh - var(--dock) - var(--around)), 720px);
+  position: relative; height: var(--tall);
   touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
 /* The edge of the next one, while there is one. */
@@ -81,7 +81,7 @@
 .review-recent-thumb { flex: none; width: 52px; height: 52px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); }
 .review-recent-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .review-recent-info { display: grid; flex: 1 1 8.5rem; gap: 2px; min-width: 0; }
-.review-recent-text { font-weight: 600; line-height: 1.35; }
+.review-recent-text { color: var(--ink); font-weight: 600; line-height: 1.35; }
 .review-recent-meta, .review-recent-error { font-size: var(--small); }
 .review-recent-error { font-weight: 600; }
 .review-recent-action button { min-height: var(--touch); padding-inline: var(--s3); background: none; color: var(--accent); }
@@ -90,6 +90,7 @@
 /* --- Choosing many --- */
 
 .check-more { margin-top: var(--s4); }
+.check-grid .photo-group-all { flex: none; }
 
 /* --- On a phone. What's said goes over the top of the photo here, off the two buttons, and lets every other tap through --- */
 
@@ -98,18 +99,19 @@
     top: calc(7.4rem + env(safe-area-inset-top, 0px)); bottom: auto; pointer-events: none;
   }
   .review-immich-active:has(> .strip:not(:empty)) > #notice:not(:empty, .sr-only) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); bottom: auto; }
+  .review-immich-active > .strip:not(:empty) ~ .trying:not(:empty) { top: calc(9.6rem + env(safe-area-inset-top, 0px)); }
   .review-immich-active #notice button { pointer-events: auto; }
-  .review-panel { --around: calc(17.2rem + env(safe-area-inset-top, 0px)); }
+  .review-panel { --around: calc(17.2rem + env(safe-area-inset-top, 0px)); max-width: none; }
   /* With very large text the page is longer than the screen. The two buttons stay in reach. */
   .review-actions { position: sticky; bottom: calc(var(--dock) + var(--s2)); z-index: 2; border-radius: var(--r-control); box-shadow: 0 0 0 var(--s1) var(--page); }
 }
 /* A small phone keeps its room for the photo. The next few lie just below. */
 @media (max-height: 640px) and (max-width: 640px) {
-  .review-panel { --around: calc(12.6rem + env(safe-area-inset-top, 0px)); }
+  .review-panel { --around: calc(13.4rem + env(safe-area-inset-top, 0px)); }
 }
 /* A phone on its side: the buttons beside the photo. */
 @media (max-height: 460px) and (min-width: 520px) {
-  .review-panel { --around: calc(8rem + env(safe-area-inset-top, 0px)); max-width: none; }
+  .review-panel { --around: calc(11rem + env(safe-area-inset-top, 0px)); }
   .review-viewport { grid-template-columns: minmax(0, 1fr) 11rem; }
   .review-stage { grid-area: 1 / 1; }
   .review-actions { position: static; box-shadow: none; grid-area: 1 / 2; grid-template-columns: minmax(0, 1fr); align-content: center; }

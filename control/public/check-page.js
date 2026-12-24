@@ -180,7 +180,7 @@ export function checkScreen({
     const all = review.waitingCount() ?? 0
     grid.update([
       { key: 'sent', title: 'Sent by family', photos: sentNow() },
-      { key: 'library', title: all > library.length ? 'The newest from the photo library' : 'From the photo library', photos: library }
+      { key: 'library', title: all > library.length ? 'Newest in the photo library' : 'From the photo library', photos: library }
     ].filter(({ photos }) => photos.length), { settle: settle || !grid.isChoosing(), find: findOne })
     settle = false
     const words = all > library.length ? 'More from the photo library come as you go: ' + (all - library.length).toLocaleString('en') + ' after these.' : ''
