@@ -14,6 +14,10 @@ export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000
 export const ALL_AWAY_CLOSE_MS = 60_000
 
+// A timer this late means that the server itself stood still. Then it hasn't read yet what the phones said meanwhile,
+// so a phone that seems silent gets a little longer, once.
+const STOOD_STILL_MS = 50
+const HEAR_AGAIN_MS = 4_000 // Phones speak every 3 s.
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 
 export function formatSSE(event, data) {
@@ -53,6 +57,7 @@ export function createRoomHub({
   room: initialRoom = null,
   roomMeta: initialMeta = null,
   now = () => performance.now(),
+  processorTime, // For tests: games/live/world.mjs has its own.
   random,
   nextConnectionId = defaultConnectionId,
   onRoomClosed = () => {},
@@ -78,11 +83,13 @@ export function createRoomHub({
   let screenStream = null
   let nextBeatAt = null
   let timer = null
+  let timerDueAt = null
   let destroyed = false
 
   // Live rounds run beside the room. Their frames go only to the TV, on the same stream as its views.
   const live = createLiveClock({
     now,
+    processorTime,
     random: random ?? Math.random,
     autoTimer,
     tv: {
@@ -336,6 +343,7 @@ export function createRoomHub({
   }
 
   function processOverdue(targetNow) {
+    const stoodStill = timerDueAt !== null && targetNow - timerDueAt > STOOD_STILL_MS
     let guard = 0
     while (room && ++guard <= 2000) {
       // Find the earliest overdue timeout among silence, pending joins, room deadlines, and all-away close.
@@ -344,6 +352,10 @@ export function createRoomHub({
       let earliestData = null
 
       for (const [tokenHash, stream] of playerStreams) {
+        if (stoodStill && !stream.waitedFor && stream.lastHereAt + HERE_TIMEOUT_MS <= targetNow) {
+          stream.waitedFor = true
+          stream.lastHereAt = targetNow + HEAR_AGAIN_MS - HERE_TIMEOUT_MS
+        }
         const due = stream.lastHereAt + HERE_TIMEOUT_MS
         if (due <= targetNow && due < earliestTime) {
           earliestTime = due
@@ -426,8 +438,10 @@ export function createRoomHub({
 
   function schedule() {
     clearScheduledTimer()
+    timerDueAt = null
     if (!autoTimer || destroyed) return
     const next = nextTimerAt()
+    timerDueAt = next
     if (next === null) return
     const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, Math.ceil(next - now())))
     timer = setTimeout(() => {
@@ -580,6 +594,7 @@ export function createRoomHub({
       req,
       connectionId: result.reply.connectionId,
       lastHereAt: stepTime,
+      waitedFor: false,
       lastSig: null,
       closed: false,
       onClose: null,
@@ -708,6 +723,7 @@ export function createRoomHub({
       return check
     }
     check.stream.lastHereAt = time
+    check.stream.waitedFor = false
     schedule()
     return { ok: true, status: 200, reply: { ok: true } }
   }
