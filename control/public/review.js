@@ -1,5 +1,5 @@
 const REVIEW_POLL_MS = 3000
-const REVIEW_SKIP_DWELL_MS = 400
+const REVIEW_SKIP_DWELL_MS = 700
 const REVIEW_APPROVE_DWELL_MS = 700
 const REVIEW_PICTURE_LOAD_TIMEOUT_MS = 8000
 const REVIEW_PICTURE_RETRY_MS = 30_000
@@ -99,6 +99,15 @@ function reviewSetAriaDisabled(element, disabled) {
   else element.removeAttribute('aria-disabled')
 }
 
+function reviewCanApprove({ item, entry, stageGate, lastApprovedAt, nowMs }) {
+  if (!item) return false
+  if (entry?.status !== 'loaded' || entry.version !== item.version) return false
+  if (stageGate.id !== item.id || stageGate.version !== item.version || stageGate.loadedAt === null) return false
+  if (nowMs - stageGate.loadedAt < REVIEW_APPROVE_DWELL_MS) return false
+  if (lastApprovedAt !== null && nowMs - lastApprovedAt < REVIEW_APPROVE_DWELL_MS) return false
+  return true
+}
+
 export function reviewScreen({
   node, box, panel, button, api, notify, viewer,
   now = () => Date.now(), showingAlbums, addToAlbum, openTab,
@@ -150,6 +159,7 @@ export function reviewScreen({
     stageObservedRatio: null,
     stageObservedTarget: null,
     viewportBound: false,
+    dialogObserver: null,
     lastApprovedAt: null,
     armedButton: null, // { action, id, allowed, source, key }
     keyHeld: false,
@@ -232,17 +242,21 @@ export function reviewScreen({
       if (event?.isPrimary === false) return
       if (event?.pointerType === 'mouse' && event.button !== 0) return
       view.keyHeld = false
-      syncStageGate()
+      const at = eventTimeMs(event)
+      const allowed = canAct(action, at)
+      if (!allowed) syncStageGate()
       view.armedButton = {
         action,
         id: view.currentId,
-        allowed: canAct(action),
-        source: 'pointer'
+        version: view.queue[0]?.version ?? null,
+        allowed,
+        source: 'pointer',
+        at
       }
     })
     control.addEventListener('pointercancel', () => {
       if (view.armedButton?.action === action) {
-        view.armedButton = { action, id: null, allowed: false, source: 'cancel' }
+        view.armedButton = { action, id: null, version: null, allowed: false, source: 'cancel', at: null }
       }
     })
     control.addEventListener('keydown', event => {
@@ -251,19 +265,22 @@ export function reviewScreen({
         event.preventDefault()
         view.keyHeld = true
         if (view.armedButton?.action === action && event.key === 'Enter') {
-          view.armedButton = { action, id: null, allowed: false, source: 'repeat' }
+          view.armedButton = { action, id: null, version: null, allowed: false, source: 'repeat', at: null }
         }
         return
       }
       view.keyHeld = false
-      syncStageGate()
-      const allowed = canAct(action)
+      const at = eventTimeMs(event)
+      const allowed = canAct(action, at)
+      if (!allowed) syncStageGate()
       view.armedButton = {
         action,
         id: view.currentId,
+        version: view.queue[0]?.version ?? null,
         allowed,
         source: 'key',
-        key: event.key
+        key: event.key,
+        at
       }
       if (!allowed) event.preventDefault()
     })
@@ -282,19 +299,18 @@ export function reviewScreen({
     control.addEventListener('blur', () => {
       view.keyHeld = false
       if (view.armedButton?.action === action) {
-        view.armedButton = { action, id: null, allowed: false, source: 'blur' }
+        view.armedButton = { action, id: null, version: null, allowed: false, source: 'blur', at: null }
       }
     })
     control.addEventListener('click', event => {
-      syncStageGate()
       const armed = view.armedButton
       view.armedButton = null
       if (armed) {
-        if (!armed.allowed || armed.action !== action || armed.id !== view.currentId) return
+        if (!armed.allowed || armed.action !== action || armed.id !== view.currentId || armed.version !== (view.queue[0]?.version ?? null)) return
       } else if (view.keyHeld || event?.detail > 0 || event?.pointerType) {
         return
       }
-      void decide(action)
+      void decide(action, armed?.at)
     })
     return control
   }
@@ -383,6 +399,21 @@ export function reviewScreen({
     return typeof performance?.now === 'function' ? performance.now() : now()
   }
 
+  function resolveCheckTime(at) {
+    const nowMs = monotonicNow()
+    if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0 || at > nowMs) return nowMs
+    return at
+  }
+
+  function eventTimeMs(event) {
+    return resolveCheckTime(event?.timeStamp)
+  }
+
+  function isDialogOpen() {
+    const dlg = typeof document !== 'undefined' ? document.querySelector?.('dialog') : null
+    return Boolean(dlg?.open)
+  }
+
   function pictureBox(el) {
     if (!el || typeof el.getBoundingClientRect !== 'function') return null
     const r = el.getBoundingClientRect()
@@ -413,44 +444,52 @@ export function reviewScreen({
   }
 
   function isStageInView() {
-    if (!view.active || view.mode !== 'immich' || !view.loaded || stage.hidden) return false
+    if (!view.active || view.mode !== 'immich' || !view.loaded || stage.hidden || isDialogOpen()) return false
     const head = view.queue[0]
     const entry = head ? view.imagePool.get(head.id) : null
     const targetEl = entry?.status === 'loaded' && entry.img?.isConnected ? entry.img : stage
     const hasRect = typeof targetEl?.getBoundingClientRect === 'function'
     const win = typeof window !== 'undefined' ? window : null
     const doc = typeof document !== 'undefined' ? document : null
-    const vw = win?.visualViewport?.width ?? win?.innerWidth ?? doc?.documentElement?.clientWidth ?? 0
-    const vh = win?.visualViewport?.height ?? win?.innerHeight ?? doc?.documentElement?.clientHeight ?? 0
+    const vv = win?.visualViewport ?? null
+    const vw = vv?.width ?? win?.innerWidth ?? doc?.documentElement?.clientWidth ?? 0
+    const vh = vv?.height ?? win?.innerHeight ?? doc?.documentElement?.clientHeight ?? 0
 
     if (hasRect && vw > 0 && vh > 0) {
       const pic = pictureBox(targetEl)
       if (!pic) return false
-      let visLeft = 0
-      let visTop = 0
-      let visRight = vw
-      let visBottom = vh
+      const vvLeft = Number.isFinite(vv?.offsetLeft) ? vv.offsetLeft : 0
+      const vvTop = Number.isFinite(vv?.offsetTop) ? vv.offsetTop : 0
+      let visLeft = vvLeft
+      let visTop = vvTop
+      const visRight = visLeft + vw
+      let visBottom = visTop + vh
+      let headerCover = 0
+      let actionsCover = 0
 
-      const headerEl = document.querySelector?.('header')
+      const headerEl = doc?.querySelector?.('header')
       if (headerEl && typeof headerEl.getBoundingClientRect === 'function') {
         const hr = headerEl.getBoundingClientRect()
         if (hr && hr.width > 0 && hr.height > 0 && hr.bottom > visTop && hr.top < visBottom &&
             hr.top <= visTop + 4 && Math.min(pic.right, hr.right) > Math.max(pic.left, hr.left)) {
           visTop = Math.max(visTop, hr.bottom)
+          headerCover = Math.max(0, visTop - vvTop)
         }
       }
 
       if (!cardActions.hidden && typeof cardActions.getBoundingClientRect === 'function') {
         const ar = cardActions.getBoundingClientRect()
         if (ar && ar.width > 0 && ar.height > 0 && ar.top < visBottom && ar.bottom > visTop &&
+            ar.top < pic.bottom && ar.bottom > pic.top &&
             Math.min(pic.right, ar.right) > Math.max(pic.left, ar.left)) {
           visBottom = Math.min(visBottom, ar.top)
+          actionsCover = Math.max(0, Math.min(ar.bottom, vvTop + vh) - Math.max(ar.top, vvTop))
         }
       }
 
-      const availW = Math.max(0, visRight - visLeft)
-      const availH = Math.max(0, visBottom - visTop)
-      if (availW <= 0 || availH <= 0) return false
+      const availW = Math.max(0, vw)
+      const availH = Math.max(0, vh - headerCover - actionsCover)
+      if (availW <= 0 || availH <= 0 || visRight <= visLeft || visBottom <= visTop) return false
 
       const ixW = Math.max(0, Math.min(pic.right, visRight) - Math.max(pic.left, visLeft))
       const ixH = Math.max(0, Math.min(pic.bottom, visBottom) - Math.max(pic.top, visTop))
@@ -482,6 +521,16 @@ export function reviewScreen({
     doc?.addEventListener?.('scroll', onViewportChange, true)
     win?.visualViewport?.addEventListener?.('resize', onViewportChange, { passive: true })
     win?.visualViewport?.addEventListener?.('scroll', onViewportChange, { passive: true })
+    const dlg = doc?.querySelector?.('dialog')
+    dlg?.addEventListener?.('close', onViewportChange)
+    if (dlg && typeof MutationObserver === 'function') {
+      try {
+        view.dialogObserver = new MutationObserver(onViewportChange)
+        view.dialogObserver.observe(dlg, { attributes: true, attributeFilter: ['open'] })
+      } catch {
+        view.dialogObserver = null
+      }
+    }
   }
 
   function unbindViewportWatchers() {
@@ -494,6 +543,12 @@ export function reviewScreen({
     doc?.removeEventListener?.('scroll', onViewportChange, true)
     win?.visualViewport?.removeEventListener?.('resize', onViewportChange, { passive: true })
     win?.visualViewport?.removeEventListener?.('scroll', onViewportChange, { passive: true })
+    const dlg = doc?.querySelector?.('dialog')
+    dlg?.removeEventListener?.('close', onViewportChange)
+    if (view.dialogObserver) {
+      view.dialogObserver.disconnect()
+      view.dialogObserver = null
+    }
   }
 
   function ensureStageObserver() {
@@ -660,33 +715,33 @@ export function reviewScreen({
     if (prevInView !== inView) renderCardControls()
   }
 
-  function canSkipCurrent() {
+  function canSkipCurrent(at) {
     const item = view.queue[0]
     if (!view.active || view.mode !== 'immich' || !view.loaded || view.data?.immich === 'not-set-up') return false
     if (document.visibilityState !== 'visible') return false
     if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
     if (!isStageInView()) return false
     if (view.stageGate.id !== item.id || view.stageGate.version !== item.version || view.stageGate.shownAt === null) return false
-    return monotonicNow() - view.stageGate.shownAt >= REVIEW_SKIP_DWELL_MS
+    return resolveCheckTime(at) - view.stageGate.shownAt >= REVIEW_SKIP_DWELL_MS
   }
 
-  function canApproveCurrent() {
+  function canApproveCurrent(at) {
     const item = view.queue[0]
     if (!view.active || view.mode !== 'immich' || !view.loaded || view.data?.immich === 'not-set-up') return false
     if (document.visibilityState !== 'visible') return false
     if (!item || view.currentNotice?.id === item.id || view.inFlight.has(item.id)) return false
     if (!isStageInView()) return false
-    const entry = view.imagePool.get(item.id)
-    if (entry?.status !== 'loaded' || entry.version !== item.version) return false
-    if (view.stageGate.id !== item.id || view.stageGate.version !== item.version || view.stageGate.loadedAt === null) return false
-    const nowMs = monotonicNow()
-    if (nowMs - view.stageGate.loadedAt < REVIEW_APPROVE_DWELL_MS) return false
-    if (view.lastApprovedAt !== null && nowMs - view.lastApprovedAt < REVIEW_APPROVE_DWELL_MS) return false
-    return true
+    return reviewCanApprove({
+      item,
+      entry: view.imagePool.get(item.id),
+      stageGate: view.stageGate,
+      lastApprovedAt: view.lastApprovedAt,
+      nowMs: resolveCheckTime(at)
+    })
   }
 
-  function canAct(action) {
-    return action === 'approve' ? canApproveCurrent() : canSkipCurrent()
+  function canAct(action, at) {
+    return action === 'approve' ? canApproveCurrent(at) : canSkipCurrent(at)
   }
 
   function effectiveWaiting() {
@@ -1589,11 +1644,13 @@ export function reviewScreen({
 
   // --- Actions ---
 
-  async function decide(action) {
-    syncStageGate()
+  async function decide(action, at) {
     const item = view.queue[0]
     if (!view.active || !item || view.inFlight.has(item.id)) return
-    if (action === 'approve' ? !canApproveCurrent() : !canSkipCurrent()) return
+    if (action === 'approve' ? !canApproveCurrent(at) : !canSkipCurrent(at)) {
+      syncStageGate()
+      return
+    }
 
     if (action === 'approve') view.lastApprovedAt = monotonicNow()
     const order = ++view.tapOrder
@@ -2221,7 +2278,7 @@ export function reviewScreen({
       return
     }
     const entry = view.imagePool.get(item.id)
-    // Keep button look steady during the 400 ms / 700 ms dwell when in view; dim Approve while picture isn't loaded.
+    // Keep button look steady during the 700 ms dwell when in view; dim Approve while picture isn't loaded.
     reviewSetAriaDisabled(skipBtn, false)
     reviewSetAriaDisabled(approveBtn, entry?.status !== 'loaded' || entry.version !== item.version)
   }
@@ -2844,6 +2901,7 @@ export function reviewScreen({
     waitingCount,
     hasSkippedItems: () => view.skippedItems.length > 0 || view.skippedLoading || Boolean(view.skippedError) || Boolean(view.skippedNotice),
     onVisibilityChange,
+    onDialogChange: onViewportChange,
     onOnline,
     stop
   }
