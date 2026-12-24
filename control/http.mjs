@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { types } from 'node:util'
 import { PHOTO_ID } from '../published-manifest.mjs'
 import { ALBUM_ID } from './albums.mjs'
-import { ControlError, hashFor, isToken, token } from './devices.mjs'
+import { ControlError, hash, hashFor, isToken, token } from './devices.mjs'
 import { REVIEW_ID, SKIPPED_CURSOR } from './review.mjs'
 import { createTvClient } from './tv.mjs'
 
@@ -26,12 +26,20 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'signsIn'])
+const routeKeys = new Set(['method', 'public', 'roles', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless', 'signsIn'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
+// While the page is on the screen it asks something every 2 or 3 seconds. It only goes quiet when somebody
+// leaves it for a moment, to paste an invite into a message for example. 75 seconds covers that. Longer
+// would mostly keep connections of phones that have left.
+const restDeadline = 75_000
 const socketLimit = 128
 const peerLimit = 32
+// The page gives up on a change within a minute. The rest is for somebody who taps again.
+const rememberFor = 300_000
+const rememberedPerDevice = 200 // More than a device may change in the time the page keeps trying.
+const rememberedInAll = 1000
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
@@ -117,17 +125,27 @@ export const controlRoutes = new Map(Object.entries({
     const { secret, expires } = store.startCrossing(identity.id, otherAddress.place)
     return { link: new URL(`/across#${secret}`, origin).href, expires }
   }),
+  // Which device the link is for, so a person can say yes before this browser becomes it.
+  '/api/cross-preview': {
+    ...write(sessionRoles, ({ data, place, session, store }) => store.crossingPreview(data.secret, place, session.hash)),
+    harmless: true
+  },
+  // Afterwards the browser is another device than before. Only a route that signs in may do that.
   '/api/cross': {
-    ...write(participant, ({ data, session, store }) => store.cross(data.secret, session.hash)),
+    ...write(sessionRoles, ({ data, session, store }) => store.cross(data.secret, session.hash)),
     signsIn: true
   },
-  '/api/join-cookie': write(participant, ({ identity, session }) => {
-    if (!session.token || (identity.state !== 'signed-out' && identity.state !== 'waiting')) {
-      session.token = token()
-    }
-    return {}
-  }),
-  '/api/join-preview': write(participant, ({ data, place, store }) => store.invitePreview(data.secret, place)),
+  // Harmless: doing it twice changes nothing, so a repeat just runs again.
+  '/api/join-cookie': {
+    ...write(participant, ({ identity, session }) => {
+      if (!session.token || (identity.state !== 'signed-out' && identity.state !== 'waiting')) {
+        session.token = token()
+      }
+      return {}
+    }),
+    harmless: true
+  },
+  '/api/join-preview': { ...write(participant, ({ data, place, store }) => store.invitePreview(data.secret, place)), harmless: true },
   '/api/join': write(participant, ({ data, session, store }) => store.join(data.secret, data.name, session.hash)),
   '/api/photos': { ...read(photoReaders, ({ identity, store }) => store.listPhotos(identity)), photoState: true },
   '/api/photos/:id/thumb': photoImage(true),
@@ -318,6 +336,7 @@ function validateRoutes(routes) {
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
         ('allowWhileUpdating' in route && (route.allowWhileUpdating !== true || route.method === 'GET')) ||
         ('signsIn' in route && (route.signsIn !== true || route.method === 'GET')) ||
+        ('harmless' in route && (route.harmless !== true || route.method === 'GET')) ||
         ('photoState' in route && (route.photoState !== true || route.public === true))) {
       throw Error('invalid-route')
     }
@@ -553,6 +572,49 @@ export function rateLimits(now) {
   }
 }
 
+function changeNumber(req) {
+  const number = req.headers['hafa-change']
+  if (number === undefined) return null // A page that was open before the server learned this.
+  if (!/^[0-9a-f]{32}$/.test(number)) throw new ControlError(400, 'invalid-change-number')
+  return number
+}
+
+// When an answer gets lost, the page sends the change again with the same number. The change happens once:
+// the repeat waits for the first one and gets its result. A refused change did nothing, so it isn't kept,
+// and a repeat is judged anew.
+function rememberedChanges(keepFor) {
+  const changes = new Map()
+
+  function makeRoom(device) {
+    const mine = [...changes].filter(([, change]) => change.device === device)
+    const full = mine.length >= rememberedPerDevice ? mine : changes.size >= rememberedInAll ? [...changes] : null
+    if (!full) return
+    const oldest = full.find(([, change]) => change.finished)
+    if (!oldest) throw new ControlError(429, 'slow-down')
+    clearTimeout(oldest[1].timer)
+    changes.delete(oldest[0])
+  }
+
+  return (device, number, content, perform) => {
+    const key = device + ':' + number
+    const known = changes.get(key)
+    if (known) {
+      if (known.content !== content) throw new ControlError(409, 'change-number-used')
+      return known.result
+    }
+    makeRoom(device)
+    const change = { device, content, finished: false, result: perform() }
+    changes.set(key, change)
+    // Only this change, never a newer one with the same number.
+    const forget = () => { if (changes.get(key) === change) changes.delete(key) }
+    change.result.then(() => {
+      change.finished = true
+      change.timer = setTimeout(forget, keepFor).unref()
+    }, forget)
+    return change.result
+  }
+}
+
 function runHandler(handler, context) {
   if (types.isAsyncFunction(handler)) throw Error('invalid-handler')
   let running = true
@@ -584,10 +646,15 @@ export function controlHTTP({
   reviewPicture = () => { throw new ControlError(503, 'picture-unavailable') },
   tv = createTvClient(),
   place = 'home', otherAddress = null, limits = rateLimits(now),
-  photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline
+  photoReady = () => {}, sockets = new Set(), timeout = requestDeadline, socketIdle = requestDeadline,
+  restFor = restDeadline, keepChanges = rememberFor
 }) {
   const matchRoute = validateRoutes(routes)
   const pending = new WeakMap()
+  // Connections waiting for their next request, the longest first, with the bytes they had received by then.
+  const resting = new Map()
+  const latest = new WeakMap() // The last response of each connection.
+  const doOnce = rememberedChanges(keepChanges)
 
   function gate(req) {
     const origin = getOrigin()
@@ -638,7 +705,9 @@ export function controlHTTP({
       }
       const peer = req.socket.remoteAddress
       if (req.url === '/api/join-preview') inviteState(data.secret, peer)
-      if (req.url === '/api/cross' && session.hash && !store.crossingWorks(data.secret, place)) wrongLink(peer, 'link-finished')
+      if (['/api/cross', '/api/cross-preview'].includes(req.url) && !store.crossingWorks(data.secret, place)) {
+        wrongLink(peer, 'link-finished')
+      }
       const joining = req.url === '/api/join'
       if (joining) {
         if (!session.hash) throw new ControlError(409, 'cookie-required')
@@ -670,11 +739,50 @@ export function controlHTTP({
     }, options)
   }
 
+  async function change(req, route, { session, data, id, uploadSender }, signal) {
+    // Taking a photo off the TV never waits for an earlier change to get there.
+    if ((route.photoState || req.url.startsWith('/api/settings/')) && !route.allowWhileUpdating) photoReady()
+    const mutation = mutate(req, route, session, data, id, uploadSender)
+    const done = types.isPromise(mutation) ? await mutation : mutation
+    if (!route.act) return done
+    const recheck = () => {
+      const current = store.identity(session.hash)
+      authorize(route, current)
+      if (current.id !== done.actorId || current.role !== done.actorRole) {
+        throw new ControlError(403, 'access-denied')
+      }
+    }
+    signal.throwIfAborted()
+    recheck()
+    try {
+      const result = await route.act({
+        id, data, identity: { id: done.actorId, role: done.actorRole }, prepared: done.result, tv, recheck
+      }, signal)
+      return { ...done, result }
+    } catch (failure) {
+      // The TV may have done it all the same. So this is an outcome to remember, not a refusal.
+      return { ...done, failure }
+    }
+  }
+
+  // A numbered change goes on when the connection breaks, because the page will ask for its result.
+  async function changeForRepeats(...args) {
+    const controller = new AbortController()
+    const deadline = setTimeout(() => controller.abort(new ControlError(408, 'request-timeout')), timeout)
+    try { return await change(...args, controller.signal) } finally { clearTimeout(deadline) }
+  }
+
   async function handle(req, response, expect = false) {
     const socket = req.socket
+    resting.delete(socket)
+    latest.set(socket, response)
+    response.once('finish', () => {
+      if (latest.get(socket) === response && !socket.destroyed) resting.set(socket, socket.bytesRead)
+    })
     pending.set(socket, (pending.get(socket) ?? 0) + 1)
     const cleanup = []
     let budget, replyAt
+    let number = null
     async function dispose(job) {
       try { await job() } catch { report('controlRequestCleanupFailed') }
     }
@@ -701,28 +809,16 @@ export function controlHTTP({
       let prepared
       let acted
       if (req.method !== 'GET') {
-        if (photoRoute || settingsWrite) {
-          if (!response.socket) await once(response, 'socket', { signal: budget.signal })
-          // Taking a photo off the TV never waits for an earlier change to get there.
-          if (!route.allowWhileUpdating) photoReady()
+        if ((photoRoute || settingsWrite) && !response.socket) {
+          await once(response, 'socket', { signal: budget.signal })
         }
-        const mutation = mutate(req, route, session, data, id, uploadSender)
-        result = types.isPromise(mutation) ? await budget.wait(mutation) : mutation
-        if (route.act) {
-          const recheck = () => {
-            const current = store.identity(session.hash)
-            authorize(route, current)
-            if (current.id !== result.actorId || current.role !== result.actorRole) {
-              throw new ControlError(403, 'access-denied')
-            }
-          }
-          recheck()
-          const actResult = await budget.wait(route.act({
-            id, data, identity: { id: result.actorId, role: result.actorRole },
-            prepared: result.result, tv, recheck
-          }, budget.signal))
-          result = { ...result, result: actResult }
-        }
+        const details = { session, data, id, uploadSender }
+        if (route.body.kind === 'json' && !route.harmless && session.hash) number = changeNumber(req)
+        result = await budget.wait(number
+          ? doOnce(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
+            () => changeForRepeats(req, route, details))
+          : change(req, route, details, budget.signal))
+        if (result?.failure) throw result.failure
       } else if (route.prepare) {
         if (photoRoute) photoReady()
         checkVisibility(route, { identity: sender, session, store, data, id })
@@ -752,12 +848,13 @@ export function controlHTTP({
         response.end()
         return
       }
-      // Signing in is only for a browser that isn't signed in yet, and by now it is.
-      if (!(route.signsIn && result)) authorize(route, identity)
+      authorize(route, identity)
       if (uploadSender && (identity.id !== uploadSender.id || identity.role !== uploadSender.role)) {
         throw new ControlError(403, 'access-denied')
       }
-      if (route.act && result && (identity.id !== result.actorId || identity.role !== result.actorRole)) {
+      if (result && route.signsIn) {
+        if (identity.state !== 'active' || identity.id !== result.result.device) throw new ControlError(403, 'access-denied')
+      } else if (result && (route.act || number) && (identity.id !== result.actorId || identity.role !== result.actorRole)) {
         throw new ControlError(403, 'access-denied')
       }
       if (req.method === 'GET' && identity.state === 'active' && identity.last_seen <= now() - 60_000) {
@@ -828,11 +925,24 @@ export function controlHTTP({
     ...tls, handshakeTimeout: headerDeadline, requestTimeout: 0,
     headersTimeout: headerDeadline, connectionsCheckingInterval: 250
   }, handle)
+  server.keepAliveTimeout = restFor
   const peers = new Map()
+  // A phone that lost its Wi-Fi leaves connections behind. They must not keep it, or anyone else, out.
+  function closeLongestResting(peer) {
+    for (const [socket, received] of resting) {
+      if (peer !== undefined && socket.remoteAddress !== peer) continue
+      if (socket.bytesRead !== received) continue // Its next request is on its way.
+      resting.delete(socket)
+      socket.destroy()
+      return true
+    }
+    return false
+  }
   server.prependListener('connection', socket => {
     const peer = socket.remoteAddress
     const count = peers.get(peer) ?? 0
-    if (!allowedPeer(peer) || count >= peerLimit || sockets.size >= socketLimit) {
+    if (!allowedPeer(peer) || (count >= peerLimit && !closeLongestResting(peer)) ||
+        (sockets.size >= socketLimit && !closeLongestResting())) {
       socket.destroy()
       return
     }
@@ -845,6 +955,7 @@ export function controlHTTP({
       else peers.delete(peer)
     })
   })
+  server.on('secureConnection', socket => socket.once('close', () => resting.delete(socket)))
   server.setTimeout(socketIdle, socket => {
     if (!pending.has(socket)) socket.destroy()
   })

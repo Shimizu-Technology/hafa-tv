@@ -52,6 +52,19 @@ With `HAFA_CONTROL_AWAY_NAME` set, the same page also listens on this Mac's own 
 
 The log says `controlAwayOpened` and `controlAwayClosed` when the listener comes and goes, `controlAwayNoCertificate` when the certificate lacks the second name, `controlAwayUnavailable` when it can't listen, and `controlAwayIgnored` when the name is wrong or the same as the home name.
 
+## Changes from the page
+
+A phone can lose its connection without noticing. So the page gives every change
+its own number, in the `Hafa-Change` header, and sends the change again with the
+same number when no answer comes. The server does it once and remembers the
+answer for up to five minutes, for the same device, address and content. The
+answer is gone sooner when too many are kept or the server restarts, and then the
+same number does the change again.
+
+A new change gets this by using `api(path, data)` in the page and `write(...)` in
+the server's route table. If a second tap must not make a second thing, keep the
+number and pass it again: `api(path, data, number)`.
+
 ## Photo library
 
 Set `HAFA_CONTROL_PUBLISHED` to the absolute path of the published directory and

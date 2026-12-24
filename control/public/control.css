@@ -137,6 +137,11 @@ button:disabled { cursor: wait; opacity: .67; }
 .heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 dialog { width: min(calc(100% - 32px), 460px); max-height: calc(100% - 32px); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
 dialog::backdrop { background: #1020189c; }
+.trying {
+  position: fixed; z-index: 2; inset-inline: 12px; top: calc(10px + env(safe-area-inset-top));
+  width: fit-content; margin: 0 auto; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px;
+  color: var(--ink); background: var(--surface); box-shadow: 0 4px 16px #0002; pointer-events: none;
+}
 #notice:not(:empty):not(.sr-only) { width: fit-content; margin-top: 12px; background: var(--wash); color: var(--ink); padding: 10px 14px; border-radius: 9px; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 

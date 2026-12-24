@@ -9,6 +9,8 @@ export const hash = value => createHash('sha256').update(value).digest('hex')
 const awayMark = 'away-'
 export const hashFor = (place, value) => (place === 'away' ? awayMark : '') + hash(value)
 export const placeOf = stored => stored.startsWith(awayMark) ? 'away' : 'home'
+// Where a device has no sign-in, a value that no cookie can match.
+const signedOutMark = 'signed-out-'
 const crossingLife = 120_000
 export const isRole = value => value === 'owner' || value === 'member'
 
@@ -192,6 +194,15 @@ export function deviceStore(db, now, nextCode = randomInt) {
     `).all()
   }
 
+  // For the operator, before the second address is taken out: who could still get in at home?
+  function devicesByAddress() {
+    const signIns = db.prepare('SELECT token_hash FROM devices WHERE id = ?1 UNION ALL SELECT token_hash FROM other_sign_ins WHERE device = ?1')
+    return devices().map(device => ({
+      ...device,
+      signedInAt: signIns.all(device.id).map(row => row.token_hash).filter(stored => !stored.startsWith(signedOutMark)).map(placeOf).sort()
+    }))
+  }
+
   // Links that take a signed-in device to the page's other address: one for each device and direction,
   // for two minutes. Only in memory, so a restart ends them all.
   const crossings = new Map()
@@ -199,6 +210,13 @@ export function deviceStore(db, now, nextCode = randomInt) {
     if (!isToken(secret)) return null
     const found = crossings.get(hashFor(place, secret))
     return found && found.expires > now() && activeById.get(found.device) ? found.device : null
+  }
+
+  // One address only. The device stays, and can come back with a link from where it's still signed in.
+  function signOut(device, tokenHash) {
+    db.prepare('DELETE FROM other_sign_ins WHERE token_hash = ?').run(tokenHash)
+    db.prepare('UPDATE devices SET token_hash = ? WHERE token_hash = ?').run(signedOutMark + randomUUID(), tokenHash)
+    event(device, 'device-signed-out-' + placeOf(tokenHash), device)
   }
 
   cancelInvalidHostInvites()
@@ -215,6 +233,16 @@ export function deviceStore(db, now, nextCode = randomInt) {
       return { secret, expires }
     },
     crossingWorks: (secret, place) => crossing(secret, place) !== null,
+    crossingPreview(secret, place, tokenHash) {
+      const device = crossing(secret, place)
+      if (!device) throw new ControlError(404, 'link-finished')
+      const here = identity(tokenHash)
+      return {
+        name: db.prepare('SELECT name FROM devices WHERE id = ?').get(device).name,
+        already: here.id === device,
+        here: here.state === 'active' ? here.name : null
+      }
+    },
     // This browser becomes the device that made the link, at this address too. The browser that had
     // the device's sign-in here before loses it.
     cross(secret, tokenHash) {
@@ -222,8 +250,11 @@ export function deviceStore(db, now, nextCode = randomInt) {
       const place = placeOf(tokenHash)
       const device = crossing(secret, place)
       if (!device) throw new ControlError(404, 'link-finished')
-      if (!['signed-out', 'waiting'].includes(identity(tokenHash).state)) throw new ControlError(409, 'fresh-cookie-required')
+      const here = identity(tokenHash)
+      if (!['signed-out', 'waiting', 'active'].includes(here.state)) throw new ControlError(409, 'fresh-cookie-required')
       crossings.delete(hashFor(place, secret))
+      if (here.id === device) return { device }
+      if (here.id) signOut(here.id, tokenHash)
       db.prepare("UPDATE joins SET state = 'declined' WHERE token_hash = ? AND state = 'waiting'").run(tokenHash)
       const joined = db.prepare('SELECT token_hash FROM devices WHERE id = ?').get(device).token_hash
       const setMain = value => db.prepare('UPDATE devices SET token_hash = ? WHERE id = ?').run(value, device)
@@ -237,9 +268,10 @@ export function deviceStore(db, now, nextCode = randomInt) {
         setOther(joined)
       }
       event(device, 'device-crossed-' + place, device)
-      return {}
+      return { device }
     },
     identity,
+    devicesByAddress,
     joinInviteState: (secret, place) => inviteState(lookupInvite(secret, place)),
     invitePreview(secret, place) {
       const invite = lookupInvite(secret, place)

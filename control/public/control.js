@@ -16,6 +16,7 @@ let viewer
 let poll
 let recheckSignIn = null
 let toast
+let changesTrying = 0
 let inviteLink
 let inviteExpiry
 let screenGeneration = 0
@@ -51,11 +52,15 @@ const problem = {
   'access-denied': 'Access changed. Reload the page to continue.',
   'link-finished': 'This link was already used or is more than 2 minutes old.',
   'away-off': 'Hafa TV isn’t connected to Tailscale right now, so the away page can’t open. Try again later.',
-  'try-again': 'Couldn’t connect to Hafa TV. Try again.'
+  'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
+  // No answer came. Every page shows these two through error.reason.
+  get offline() { return away.noAnswer('offline') },
+  get unreachable() { return away.noAnswer('unreachable') },
+  'try-again': 'Something went wrong on Hafa TV. Try again.'
 }
 
 const away = awayScreens({
-  node, box, panel, button, api, showDialog, showEntry, reload: () => void load(),
+  node, box, panel, button, api, run, status, showDialog, showEntry, newNumber: () => changeNumber(), reload: () => void load(),
   place: () => viewer?.place,
   remember: key => { try { localStorage.setItem(draftPrefix + key, '1') } catch { /* The hint just shows again. */ } },
   recall: key => { try { return localStorage.getItem(draftPrefix + key) !== null } catch { return false } }
@@ -96,6 +101,7 @@ function status() {
 
 function setStatus(line, error) {
   line.hidden = !error
+  line.classList.toggle('inline-error', true)
   line.textContent = error ? (problem[error.message] ?? problem['try-again']) : ''
 }
 
@@ -106,26 +112,81 @@ function notify(message, announceOnly = false) {
   toast = setTimeout(() => { notice.textContent = '' }, 4000)
 }
 
-async function api(path, data) {
-  const options = { signal: AbortSignal.timeout(10_000) }
-  if (data !== undefined) {
-    options.method = 'POST'
-    options.headers = { 'Content-Type': 'application/json' }
-    options.body = JSON.stringify(data)
+const trying = node('p', '', 'trying')
+trying.role = 'alert' // It appears together with its text, which a status line wouldn't announce.
+
+function placeTrying() {
+  if (trying.parentElement) trying.remove()
+  if (!changesTrying) return
+  (dialog.open ? dialog : document.body).append(trying) // Behind an open dialog nobody would see it.
+  trying.textContent = 'Trying again…'
+}
+
+// An error without a status means no answer came, so a change may or may not have happened.
+async function ask(path, options) {
+  let reply, value
+  try {
+    reply = await fetch(path, { ...options, signal: AbortSignal.timeout(10_000) })
+    value = reply.status === 204 ? {} : await reply.json()
+    if (reply.status === 408) throw Error('request-timeout')
+  } catch (error) {
+    const code = navigator.onLine === false ? 'offline' : 'unreachable'
+    throw Object.assign(Error(code), { reason: problem[code], dropped: error.name === 'TypeError' })
   }
-  const reply = await fetch(path, options)
-  if (reply.status === 204) return {}
-  const value = await reply.json()
+  connectionWorks()
   if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
   return value
 }
 
-// Opening a page or its list: a request that drops is tried twice more before the page
-// says so. Never use this for a change, because the first one may have arrived.
+function connectionBack(ms) {
+  return new Promise(resolve => {
+    if (navigator.onLine !== false) return setTimeout(resolve, ms)
+    window.addEventListener('online', resolve, { once: true })
+    setTimeout(resolve, 8000)
+  })
+}
+
+const changeNumber = () => crypto.randomUUID().replaceAll('-', '')
+
+// Every request goes through here, except sending a photo, which has its own recovery.
+// With data it's a change. A phone can lose the connection without noticing, and then nobody knows
+// whether the change arrived. So each change has a number: the page sends it again with the same number,
+// and the server does it once and gives the same answer.
+async function api(path, data, number = changeNumber()) {
+  if (data === undefined) return ask(path)
+  const change = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Hafa-Change': number },
+    body: JSON.stringify(data)
+  }
+  const waits = [600, 2500, 7000] // Together long enough for a restart of Hafa TV.
+  let again = false
+  try {
+    for (;;) {
+      try { return await ask(path, change) } catch (error) {
+        const wait = waits.shift()
+        if (error.status !== undefined || !wait) throw error
+        if (!again) {
+          again = true
+          changesTrying++
+          placeTrying()
+        }
+        await connectionBack(wait)
+      }
+    }
+  } finally {
+    if (again) {
+      changesTrying--
+      placeTrying()
+    }
+  }
+}
+
+// Opening a page or its list: a request that drops is tried twice more before the page says so.
 async function read(path, wanted) {
   for (const wait of [300, 1000]) {
     try { return await api(path) } catch (error) {
-      if (error.name !== 'TypeError') throw error
+      if (!error.dropped) throw error
       await new Promise(resolve => setTimeout(resolve, wait))
       if (!wanted()) throw error
     }
@@ -133,13 +194,38 @@ async function read(path, wanted) {
   return api(path)
 }
 
+const unanswered = new Map()
+
+// This line says there's no connection. It changes by itself once that's no longer true.
+function untilBack(line) {
+  unanswered.set(line, line.textContent)
+}
+
+function connectionWorks() {
+  for (const [line, text] of unanswered) {
+    if (line.textContent !== text) continue // It says something else by now.
+    line.textContent = 'Hafa TV is back. Check what’s shown here first, then try again.'
+    line.classList.toggle('inline-error', false)
+  }
+  unanswered.clear()
+}
+
 async function run(control, errorLine, action) {
   if (control.disabled) return
   control.disabled = true
+  unanswered.delete(errorLine)
   setStatus(errorLine)
   try { await action() } catch (error) {
     if (error.message === 'access-denied' && errorLine.isConnected) await load()
-    else setStatus(errorLine, error)
+    else {
+      setStatus(errorLine, error)
+      if (error.reason) {
+        errorLine.textContent += ' This may not have gone through.'
+        untilBack(errorLine)
+      }
+      // Somebody closed the question meanwhile. A closed dialog keeps its content.
+      if (!errorLine.isConnected || (dialog.contains(errorLine) && !dialog.open)) notify(errorLine.textContent)
+    }
   } finally {
     control.disabled = false
   }
@@ -1681,7 +1767,7 @@ async function refreshPhotos(view, mode = 'background') {
       view.offline = true
       renderPhotoMessage(view)
     } else {
-      const line = node('p', 'Couldn’t load photos.', 'inline-error')
+      const line = node('p', 'Couldn’t load photos.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
       line.role = 'status'
       view.recovery.replaceChildren(line, button('Try again', () => void refreshPhotos(view, 'manual')))
     }
@@ -1776,7 +1862,12 @@ function inviteForm() {
       const generation = screenGeneration
       const rawName = nameInput.value
       const payload = rawName ? { role: select.value, name: rawName } : { role: select.value }
-      const invitation = await api('/api/invites', payload)
+      const content = JSON.stringify(payload)
+      // Tapping again after no answer came asks for the same invite, not for a second one.
+      const view = devicesView
+      if (view.lastInvite?.content !== content) view.lastInvite = { content, number: changeNumber() }
+      const invitation = await api('/api/invites', payload, view.lastInvite.number)
+      view.lastInvite = null
       cooldownUntil = performance.now() + 600
       if (generation !== screenGeneration) return
       select.value = 'member' // The next invite shouldn't make an owner by accident.
@@ -1962,6 +2053,7 @@ function focusNearestControl(root, key, fallback) {
 }
 
 function notifyDialogChange() {
+  placeTrying()
   photosView?.reviewPanel?.onDialogChange?.()
 }
 
@@ -2099,7 +2191,10 @@ const deviceSections = [
     return row(title, (viewer.place ? away.inviteKind(item.place) + ' · ' : '') + 'Expires ' + expires + recovery,
       rowButton('cancel:' + item.id, 'Cancel invite', opener => {
         showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
-          await api('/api/invites/cancel', { id: item.id })
+          if (devicesView) devicesView.lastInvite = null // It may be this one, and it won't work anymore.
+          try { await api('/api/invites/cancel', { id: item.id }) } catch (error) {
+            if (error.message !== 'cancelled') throw error // Somebody else did it, or an earlier try did.
+          }
           if (inviteLink?.id === item.id) {
             setInviteLink(null)
             devicesView?.share.replaceChildren()
@@ -2132,12 +2227,15 @@ function mountDevices() {
   main.firstChild.classList.add('heading')
   main.firstChild.append(refreshButton)
   columns.hidden = true
-  devicesView = { lists: sections.map(section => section.lastChild), columns, loading, recovery, retry, refreshButton, share }
+  devicesView = { lists: sections.map(section => section.lastChild), columns, loading, recovery, error, retry, refreshButton, share }
   enterScreen(heading)
 }
 
 function updateDevices(view, overview) {
   if (inviteLink && !overview.invites.some(item => item.id === inviteLink.id)) removeInviteLink()
+  // An invite that's gone may be the one that got no answer. Asking for it again would bring back a dead link.
+  if (view.invites?.some(old => !overview.invites.some(item => item.id === old.id))) view.lastInvite = null
+  view.invites = overview.invites
   const active = document.activeElement
   const soleOwner = overview.devices.filter(device => device.role === 'owner').length === 1
   for (const [index, [kind, , empty, render]] of deviceSections.entries()) {
@@ -2182,6 +2280,7 @@ async function refresh({ automatic = false, opener } = {}) {
     if (error.message === 'access-denied') await load()
     else {
       view.loading.hidden = true
+      view.error.textContent = 'Couldn’t refresh Devices.' + (error.reason ? ' ' + error.reason : '')
       view.recovery.hidden = false
     }
   } finally {
@@ -2213,6 +2312,7 @@ async function load(message) {
     const session = await read('/api/session', () => generation === screenGeneration)
     if (generation !== screenGeneration) return
     viewer = session
+    away.signedIn()
     if (viewer.state === 'active') {
       clearOwnerDrafts(viewer.role === 'owner' ? viewer.id : null)
       if (location.pathname === '/join') {
@@ -2254,7 +2354,7 @@ async function load(message) {
       } else if (location.pathname === '/tv') {
         tvView = tvScreen({
           main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-          viewer, openModal, closeModal, setDialogBusy,
+          viewer, openModal, closeModal, setDialogBusy, untilBack,
           onRoleChange(role) {
             viewer.role = role
             renderNav()
@@ -2278,9 +2378,27 @@ async function load(message) {
     if (message) notify(message)
   } catch (error) {
     if (generation !== screenGeneration) return
-    showEntry('Couldn’t load Hafa TV', node('p', problem[error.message] ?? problem['try-again']),
+    const words = problem[error.message] ?? problem['try-again']
+    showEntry('Couldn’t load Hafa TV', node('p', error.reason ? words + ' This page keeps trying.' : words),
       button('Try again', () => void load(), 'primary'))
+    if (error.reason) loadWhenBack(generation)
   }
+}
+
+// The connection usually comes back by itself, and then so does the page.
+function loadWhenBack(generation) {
+  let checking = false
+  async function check() {
+    if (checking) return
+    checking = true
+    const back = await api('/api/session').then(() => true, () => false)
+    checking = false
+    if (generation === screenGeneration && back) void load()
+  }
+  recheckSignIn = () => void check()
+  poll = setInterval(() => {
+    if (document.visibilityState === 'visible') void check()
+  }, 3000)
 }
 
 window.addEventListener('hashchange', () => {
@@ -2305,9 +2423,13 @@ window.addEventListener('visibilitychange', () => {
   if (albumsView && document.visibilityState === 'visible') {
     void albumsView.refresh()
   }
+  if (devicesView && document.visibilityState === 'visible') void refresh({ automatic: true })
 })
 window.addEventListener('online', () => {
+  recheckSignIn?.()
+  if (devicesView) void refresh({ automatic: true })
   if (photosView) {
+    void refreshPhotos(photosView)
     void photosView.uploads.resume()
     photosView.reviewPanel?.onOnline()
   }

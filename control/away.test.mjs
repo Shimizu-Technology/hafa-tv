@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:https'
 import { Socket } from 'node:net'
@@ -60,14 +60,14 @@ async function until(check, note) {
   assert.fail(note)
 }
 
-async function fixture(t, { config, address = () => '127.0.0.1' } = {}) {
+async function fixture(t, { config, address = () => '127.0.0.1', beforeReply } = {}) {
   let time = Date.now()
   const reports = []
   const control = await startControl({
     state: join(root, String(++index)), name: homeName, awayName, port: 0, interface: 'home0',
     tlsDirectory: bothNames, tlsUid: process.geteuid(), tlsGid: process.getegid(), ...config
   }, {
-    now: () => time, report: event => reports.push(event), awayAddress: address,
+    now: () => time, report: event => reports.push(event), awayAddress: address, beforeReply,
     address: () => ({ address: '127.0.0.1', netmask: '255.0.0.0' })
   })
   t.after(() => control.close())
@@ -97,13 +97,16 @@ async function fixture(t, { config, address = () => '127.0.0.1' } = {}) {
       })
     }
     const session = async place => (await ask(place, '/api/session')).data
-    // What the page does with a link to the other address.
-    async function cross(link) {
+    // What the page does with a link to the other address, once the person said yes.
+    async function cross(link, number = randomUUID().replaceAll('-', '')) {
       const { host, hash, pathname } = new URL(link)
       const place = host === new URL(control.origin).host ? 'home' : 'away'
       assert.equal(pathname, '/across')
-      const cookie = await ask(place, '/api/join-cookie', {})
-      return cookie.status === 200 ? ask(place, '/api/cross', { secret: hash.slice(1) }) : cookie
+      const secret = hash.slice(1)
+      const asked = await ask(place, '/api/cross-preview', { secret })
+      if (asked.status !== 200 || asked.data.already) return asked
+      if (!asked.data.here) assert.ok([200, 409].includes((await ask(place, '/api/join-cookie', {})).status))
+      return ask(place, '/api/cross', { secret }, { headers: { 'Hafa-Change': number } })
     }
     return { cookies, ask, session, cross }
   }
@@ -231,7 +234,6 @@ test('the link signs in the same device, once, at the other address only, for tw
   assert.equal((await phone.session('away')).id, phone.id)
   assert.equal((await phone.ask('home', '/api/devices')).data.devices.length, 1, 'still one device')
   assert.equal((await thief.cross(made.link)).data.error, 'link-finished', 'only once')
-  assert.equal((await phone.cross(made.link)).data.error, 'already-approved', 'the page reads this as done')
 
   const late = (await phone.ask('home', '/api/crossing', {})).data
   assert.equal(late.expires - made.expires, 0)
@@ -297,10 +299,109 @@ test('crossing again moves the sign-in to the newest browser and leaves nobody w
   assert.equal((await again.cross((await second.ask('away', '/api/crossing', {})).data.link)).status, 200)
   assert.equal((await again.session('home')).id, phone.id)
   assert.equal((await phone.session('home')).state, 'signed-out')
-  // A browser that's already another device here stays that device.
-  const tablet = await f.invited(again, 'home')
-  assert.equal((await tablet.cross((await second.ask('away', '/api/crossing', {})).data.link)).data.error, 'already-approved')
-  assert.equal((await tablet.session('home')).id, tablet.id)
+})
+
+test('a crossing sent again after a lost answer gives the same answer and one sign-in', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  const { link } = (await phone.ask('home', '/api/crossing', {})).data
+  const secret = new URL(link).hash.slice(1), number = 'ab'.repeat(16)
+  const send = (browser, change = number) => browser.ask('away', '/api/cross', { secret }, { headers: { 'Hafa-Change': change } })
+  await phone.ask('away', '/api/join-cookie', {})
+  const cookie = phone.cookies.away
+  const both = await Promise.all([send(phone), send(phone)])
+  both.push(await send(phone))
+  for (const answer of both) assert.deepEqual([answer.status, answer.data], [200, { device: phone.id }])
+  assert.equal(phone.cookies.away, cookie, 'the browser keeps the cookie it had, so no answer can go missing')
+  assert.equal((await phone.session('away')).id, phone.id)
+  // Another browser with the same number and link gets nothing. Neither does a new number.
+  const other = f.browser()
+  await other.ask('away', '/api/join-cookie', {})
+  assert.equal((await send(other)).data.error, 'link-finished')
+  assert.equal((await other.session('away')).state, 'signed-out')
+  assert.equal((await send(phone, 'cd'.repeat(16))).data.error, 'link-finished')
+  assert.equal((await phone.session('away')).id, phone.id)
+  assert.equal((await phone.ask('home', '/api/devices')).data.devices.length, 1)
+})
+
+test('only signing in may change who the browser is before the answer goes out', async t => {
+  let meanwhile = null
+  const f = await fixture(t, { beforeReply: async path => { if (path === meanwhile?.path) { const { act } = meanwhile; meanwhile = null; await act() } } })
+  const phone = await f.owner()
+  const tablet = await f.invited(phone, 'home', 'owner')
+  const numbered = { headers: { 'Hafa-Change': 'ef'.repeat(16) } }
+  // Removed while its crossing was on the way: no yes.
+  const { link } = (await tablet.ask('home', '/api/crossing', {})).data
+  meanwhile = { path: '/api/cross', act: () => phone.ask('home', '/api/devices/remove', { id: tablet.id }) }
+  assert.equal((await tablet.cross(link)).data.error, 'access-denied')
+  assert.equal((await tablet.session('away')).state, 'removed')
+  // Any other change by a browser that became another device meanwhile is refused, as before.
+  const first = await f.invited(phone, 'home', 'owner'), second = await f.invited(phone, 'home', 'owner')
+  await second.cross((await second.ask('home', '/api/crossing', {})).data.link)
+  const back = new URL((await second.ask('away', '/api/crossing', {})).data.link).hash.slice(1)
+  meanwhile = { path: '/api/devices/rename', act: () => first.ask('home', '/api/cross', { secret: back }) }
+  assert.equal((await first.ask('home', '/api/devices/rename', { id: first.id, name: 'New name' }, numbered)).data.error, 'access-denied')
+})
+
+test('the page can name the device first, and nothing is signed in until the yes', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  const { link } = (await phone.ask('home', '/api/crossing', {})).data
+  const secret = new URL(link).hash.slice(1), browser = f.browser()
+  for (let i = 0; i < 3; i++) {
+    const { data, set } = await browser.ask('away', '/api/cross-preview', { secret })
+    assert.deepEqual([data, set], [{ name: 'Test owner', already: false, here: null }, undefined])
+  }
+  assert.equal((await browser.session('away')).state, 'signed-out')
+  assert.equal((await browser.ask('home', '/api/cross-preview', { secret })).data.error, 'link-finished')
+  assert.equal((await browser.cross(link)).status, 200)
+  const again = (await phone.ask('home', '/api/crossing', {})).data.link
+  assert.deepEqual((await browser.ask('away', '/api/cross-preview', { secret: new URL(again).hash.slice(1) })).data,
+    { name: 'Test owner', already: true, here: 'Test owner' })
+})
+
+test('a browser that is another device here can switch, and that device is signed out at this address only', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  const tablet = await f.invited(phone, 'home')
+  await tablet.cross((await tablet.ask('home', '/api/crossing', {})).data.link)
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const places = async id => (await adminCommand(f.control.socket, ['devices'])).data.find(device => device.id === id).signedInAt
+  assert.deepEqual([await places(phone.id), await places(tablet.id)], [['away', 'home'], ['away', 'home']])
+  for (const place of ['home', 'away']) {
+    // The tablet's browser at this address becomes the owner's phone.
+    const other = place === 'home' ? 'away' : 'home'
+    const { link } = (await phone.ask(other, '/api/crossing', {})).data
+    const asked = (await tablet.ask(place, '/api/cross-preview', { secret: new URL(link).hash.slice(1) })).data
+    assert.deepEqual(asked, { name: 'Test owner', already: false, here: 'Test tablet' })
+    assert.equal((await tablet.session(place)).id, tablet.id, 'asking changes nothing')
+    assert.equal((await tablet.cross(link)).status, 200)
+    assert.equal((await tablet.session(place)).id, phone.id)
+    assert.equal((await phone.session(place)).state, 'signed-out', 'the newest browser has the sign-in')
+    if (place === 'home') {
+      assert.deepEqual(await places(tablet.id), ['away'])
+      // The device is still approved and can come back from where it's signed in.
+      const returned = f.browser()
+      assert.equal((await returned.cross((await tablet.ask('away', '/api/crossing', {})).data.link)).status, 200)
+      assert.equal((await returned.session('home')).id, tablet.id)
+      assert.deepEqual(await places(tablet.id), ['away', 'home'])
+      // Give the phone its own browser back at home, for the second round.
+      assert.equal((await phone.cross((await phone.ask('away', '/api/crossing', {})).data.link)).status, 200)
+    }
+  }
+  assert.deepEqual(await places(tablet.id), ['home'])
+})
+
+test('a browser whose device was removed needs a new cookie before a link signs it in', async t => {
+  const f = await fixture(t)
+  const phone = await f.owner()
+  await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
+  const tablet = await f.invited(phone, 'away')
+  await phone.ask('home', '/api/devices/remove', { id: tablet.id })
+  const { link } = (await phone.ask('home', '/api/crossing', {})).data
+  assert.equal((await tablet.ask('away', '/api/cross', { secret: new URL(link).hash.slice(1) })).data.error, 'fresh-cookie-required')
+  assert.equal((await tablet.cross(link)).status, 200, 'the link was not used up')
+  assert.equal((await tablet.session('away')).id, phone.id)
 })
 
 test('home sign-ins still work after going back to a version from before the second address', async t => {
@@ -374,6 +475,16 @@ test('a certificate without the second name, or a wrong name, never touches the 
     const device = await other.owner()
     assert.equal((await device.session('home')).place, undefined)
   }
+})
+
+test('no second address while the home interface is itself a Tailscale one', async () => {
+  const reports = []
+  // Nothing here has that address, so the start ends at the listener. The second name is refused before that.
+  await assert.rejects(startControl({
+    state: join(root, 'tailscale-home'), name: homeName, awayName, port: 0, interface: 'home0',
+    tlsDirectory: bothNames, tlsUid: process.geteuid(), tlsGid: process.getegid()
+  }, { report: event => reports.push(event), address: () => ({ address: '100.64.0.1', netmask: '255.192.0.0' }), awayAddress: () => '127.0.0.1' }))
+  assert.ok(reports.includes('controlAwayIgnored'))
 })
 
 test('without a second name nothing about it shows', async t => {

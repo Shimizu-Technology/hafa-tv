@@ -267,7 +267,9 @@ export async function startControl(config, {
   function command(input) {
     if (!store || stopped.signal.aborted) throw new ControlError(503, 'try-again')
     const [command, argument] = Array.isArray(input) ? input : []
-    if (command === 'devices' && input.length === 1) return store.devices()
+    if (command === 'devices' && input.length === 1) {
+      return config.awayName === undefined ? store.devices() : store.devicesByAddress()
+    }
     if (command === 'import') {
       if (!config.publishedDir) throw new ControlError(503, 'photos-unavailable')
       if (importing) throw new ControlError(409, 'import-in-progress')
