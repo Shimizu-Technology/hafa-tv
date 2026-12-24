@@ -840,6 +840,51 @@ test('two devices starting a game on the TV at once produce one send', async t =
   assert.equal(tvSock.sends, 1)
 })
 
+test('repeating a change with its number, or its TV ticket with another one, does it once', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const tvSock = await createExtendedFakeTvSocket(config.statusDir)
+  t.after(() => tvSock.close())
+  const gamesSock = await createFakeGameServer(config.gamesDir)
+  t.after(() => gamesSock.close())
+  const control = await startControl(config)
+  t.after(() => control.close())
+  const f = client(control)
+  const number = () => randomBytes(16).toString('hex')
+  const send = (path, body, change) => f.post(path, body, owner.browser, { 'Hafa-Change': change })
+
+  // Asking again with the same number gives the same ticket, so there's only one that can be sent.
+  const asking = number()
+  const [first, second] = await Promise.all([send('/api/tv/game', {}, asking), send('/api/tv/game', {}, asking)])
+  const ticket = first.data.ticket.id
+  assert.equal(second.data.ticket.id, ticket)
+  const going = number()
+  const replies = [
+    ...await Promise.all([send('/api/tv/go', { ticket }, going), send('/api/tv/go', { ticket }, going)]),
+    await send('/api/tv/go', { ticket }, number())
+  ]
+  for (const { status, data } of replies) assert.deepEqual([status, data.result.id, data.result.outcome], [200, ticket, 'working'])
+  assert.equal(tvSock.sends, 1)
+
+  // The game server did it and its answer got lost. The repeat gets that answer, and the game server hears nothing more.
+  const room = gamesSock.games.openRoom([player(1), player(2)])
+  const removes = () => gamesSock.calls.filter(call => call.path === '/remove').length
+  gamesSock.setHandler((entry, res) => {
+    if (entry.path !== '/remove') return false
+    gamesSock.games.handle('remove', entry.body)
+    res.destroy()
+    return true
+  })
+  const removing = number()
+  for (let i = 0; i < 2; i++) {
+    const reply = await send('/api/games/remove', { room: room.id, playerId: 'p2' }, removing)
+    assert.deepEqual([reply.status, reply.data], [503, { error: 'games-unavailable' }])
+  }
+  assert.equal(removes(), 1)
+  assert.deepEqual(room.players.map(item => item.id), ['p1'])
+})
+
 test('games.mjs enforces max 4 concurrent connections and reserves a slot for state reads', async t => {
   const config = gamesConfiguration()
   const srv = await createFakeGameServer(config.gamesDir)
