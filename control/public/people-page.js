@@ -1,15 +1,18 @@
-import { accessChooser, accessSummary, personScreen, roleName } from './people.js'
+import { icon, initial, listCard, listRow } from './parts.js'
+import { accessChooser, accessSummary, endsText, personScreen } from './people.js'
 import { qrSvg } from './qr.js'
 import { switches, withRight } from './rights.js'
 
-// People, for owners: who waits for a yes, everybody and what they may do, invites, and this device away from home.
+// People, for owners: who waits for a yes, the family and what each may do, invites, and this page away from home.
 export function peopleScreen({
-  main, viewer, isShown, awake, node, box, panel, button, status, run, inputWithDraft, readDraft, saveDraft, rowButton,
-  api, read, changeNumber, problem, notify, enterScreen, showDialog, dialog, findControl, onAccessLost, away, reload, tell
+  main, viewer, isShown, awake, node, box, button, status, run, inputWithDraft, readDraft, saveDraft, rowButton,
+  api, read, changeNumber, problem, notify, toast, strip, enterScreen, openModal, closeModal, showDialog, dialog, findControl,
+  onAccessLost, away, reload, tell
 }) {
   let devicesView
   let inviteLink
   let inviteExpiry
+  let shareSheet = null // What's in the sheet with the link, as long as there's a link.
   let inviteGeneration = 0
   let refreshSequence = 0
 
@@ -25,7 +28,16 @@ export function peopleScreen({
     }
   }
 
-  function inviteForm() {
+  const sheetTitle = text => {
+    const title = node('h2', text)
+    title.id = 'dialog-title'
+    title.tabIndex = -1
+    return title
+  }
+
+  // Who, and what they may do. The link comes in the same sheet.
+  function openInvite(opener) {
+    const title = sheetTitle('Invite somebody')
     const form = node('form')
     const nameDraft = ownerDraft('invite-name')
     const nameWrapper = node('label', 'Who is it for? (optional)')
@@ -42,7 +54,7 @@ export function peopleScreen({
       const { role, rights } = JSON.parse(readDraft(draft))
       access = { role: role === 'owner' ? role : 'member', rights: switches.filter(right => rights.includes(right)) }
     } catch { /* Start with a member who may do everything. */ }
-    const chooser = accessChooser({ node, button }, 'invite', {
+    const chooser = accessChooser({ node }, 'invite', {
       onRole: role => choose({ ...access, role }),
       onRight: (right, on) => choose({ ...access, rights: withRight(access.rights, right, on) })
     })
@@ -52,16 +64,15 @@ export function peopleScreen({
       chooser.update(access)
     }
     choose(access)
-    form.append(nameWrapper, chooser.element)
     const error = status()
     const control = node('button', 'Create invite link', 'primary')
     control.type = 'submit'
     control.dataset.singleTap = ''
-    form.append(control, error)
-    let cooldownUntil = -Infinity
+    form.append(title, nameWrapper, chooser.element, control, error)
+    let finished = false // One form makes one invite, however often it's pressed.
     form.addEventListener('submit', event => {
       event.preventDefault()
-      if (control.disabled || performance.now() < cooldownUntil) return
+      if (control.disabled || finished) return
       void run(control, error, async () => {
         const generation = inviteGeneration
         const rawName = nameInput.value
@@ -73,29 +84,23 @@ export function peopleScreen({
         const view = devicesView
         if (view.lastInvite?.content !== content) view.lastInvite = { content, number: changeNumber() }
         const invitation = await api('/api/invites', payload, view.lastInvite.number)
+        finished = true
         view.lastInvite = null
-        cooldownUntil = performance.now() + 600
         if (generation !== inviteGeneration) return
-        choose(starting) // The next invite shouldn't make an owner by accident.
-        nameInput.value = ''
+        saveDraft(draft, null) // The next invite shouldn't make an owner by accident.
         saveDraft(nameDraft, null)
         setInviteLink({
           id: invitation.id,
           url: location.origin + '/join#' + invitation.secret,
-          name: invitation.name ?? null
+          name: invitation.name ?? null,
+          expires: invitation.expires
         }, invitation.expires)
-        devicesView.share.replaceChildren(sharePanel())
-        if (!dialog.open && (document.activeElement === document.body || form.contains(document.activeElement))) {
-          const linkInput = devicesView.share.querySelector('input')
-          linkInput.focus()
-          linkInput.setSelectionRange?.(0, 0)
-          devicesView.share.querySelector('svg')?.scrollIntoView({ block: 'nearest' })
-        }
-        notify('Invite link created.')
+        if (dialog.open && dialog.firstChild === form) openShare(control)
+        else toast({ text: 'The invite is ready.', tone: 'good', ...(isShown() && !dialog.open && { action: { label: 'Show it', onClick: () => openShare(devicesView?.invite) } }) })
         await refresh()
       })
     })
-    return form
+    openModal(opener, form, { focus: () => title.focus() })
   }
 
   const inviteLife = 24 * 60 * 60 * 1000
@@ -110,44 +115,50 @@ export function peopleScreen({
   }
 
   function removeInviteLink() {
+    const showing = shareSheet
     setInviteLink(null)
-    if (!devicesView) return
-    const returnFocus = devicesView.share.contains(document.activeElement)
-    devicesView.share.replaceChildren()
-    if (returnFocus) devicesView.heading.focus()
+    shareSheet = null
+    if (!showing || !dialog.open || dialog.firstChild !== showing) return
+    closeModal(showing)
+    notify('That invite is finished.')
   }
 
-  function sharePanel() {
-    const link = inviteLink.url
-    const name = inviteLink.name
-    const qrWrap = node('div', '', 'invite-qr')
-    try {
-      qrWrap.append(qrSvg(link, { label: 'QR code for the invite link' }))
-    } catch {
-      // Keep the link and share actions available if a host address exceeds QR capacity.
-    }
+  function openShare(opener) {
+    if (!inviteLink) return
+    const { id, url: link, name, expires } = inviteLink
+    const title = sheetTitle(name ? 'Invite for ' + name : 'The invite is ready')
+    const content = box(title, node('p', 'Point the other phone’s camera at this, or send the link.'))
+    content.classList.add('invite-share')
     const label = node('label', 'Invite link')
     const input = node('input')
     input.readOnly = true
     input.value = link
     label.append(input)
-    const actions = node('div', '', 'actions')
-    actions.append(button('Copy link', async () => {
+    label.hidden = true // Only for when copying doesn't work.
+    try {
+      const code = node('div', '', 'invite-qr')
+      code.append(qrSvg(link, { label: 'QR code for the invite link' }))
+      content.append(code)
+    } catch {
+      label.hidden = false // An address too long for a code. The link still works.
+    }
+    const actions = node('div', '', 'invite-ways')
+    const { mailto, sms } = inviteShareLinks(link, name)
+    const email = node('a', 'Email', 'button-link')
+    email.href = mailto
+    const smsLink = node('a', 'Message', 'button-link')
+    smsLink.href = sms
+    actions.append(smsLink, email, button('Copy link', async () => {
       try {
         await navigator.clipboard.writeText(link)
         notify('Invite link copied.')
       } catch {
+        label.hidden = false
         input.focus()
         input.select()
         notify('Select and copy the invite link.')
       }
-    }, 'primary'))
-    const { mailto, sms } = inviteShareLinks(link, name)
-    const email = node('a', 'Email', 'button-link')
-    email.href = mailto
-    const smsLink = node('a', 'Text message', 'button-link')
-    smsLink.href = sms
-    actions.append(email, smsLink)
+    }))
     if (navigator.share) actions.append(button('Share link', async () => {
       try {
         await navigator.share({ title: 'Join Hafa TV', url: link })
@@ -155,72 +166,92 @@ export function peopleScreen({
         if (error.name !== 'AbortError') notify('Sharing is unavailable. Copy the link instead.')
       }
     }))
-    const details = box(label, ...(viewer.place ? [node('p', away.inviteKind(viewer.place) + '.', 'details')] : []), actions)
-    details.classList.add('invite-share-details')
-    const result = node('div', '', 'invite-link')
-    if (qrWrap.childElementCount) result.append(qrWrap)
-    result.append(details)
-    return result
+    actions.dataset.count = String(actions.childElementCount)
+    const cancel = button('Cancel this invite', event => cancelInvite(event.currentTarget, { id, name }), 'danger')
+    cancel.dataset.control = 'cancel:' + id
+    const until = 'It works once, until ' + endsText(expires) + (viewer.place ? '. ' + away.inviteKind(viewer.place) : '') + '. ' +
+      (viewer.place === 'away' ? 'For someone without Tailscale, make the link on the home page. ' : '') +
+      'When they ask to join, you see their code here.'
+    content.append(actions, label, node('p', until, 'details'), cancel)
+    shareSheet = content
+    openModal(opener, content, { focus: () => title.focus() })
   }
 
-  function rows(items, empty, render) {
-    if (!items.length) return node('p', empty)
-    const list = node('ul', '', 'rows')
-    for (const item of items) {
-      const entry = node('li')
-      entry.append(render(item))
-      list.append(entry)
-    }
-    return list
+  // An invite that's still open. Its link is only known where it was made, and only until that page closes.
+  function openOpenInvite(opener, item) {
+    if (inviteLink?.id === item.id) openShare(opener)
+    else cancelInvite(opener, item, 'This link can’t be shown again. If it got lost, cancel this invite and make a new one. ')
   }
 
-  function row(title, details, ...buttons) {
-    const element = node('div', '', 'row')
-    const description = node('div')
-    description.append(node('strong', title), node('p', details, 'details'))
-    const actions = node('div', '', 'actions')
-    actions.append(...buttons)
-    element.append(description, actions)
-    return element
+  function cancelInvite(opener, item, before = '') {
+    showDialog(opener, before ? inviteTitle(item) : 'Cancel this invite?', node('p', before + 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
+      if (devicesView) devicesView.lastInvite = null // It may be this one, and it won't work anymore.
+      try { await api('/api/invites/cancel', { id: item.id }) } catch (error) {
+        if (error.message !== 'cancelled') throw error // Somebody else did it, or an earlier try did.
+      }
+      if (inviteLink?.id === item.id) removeInviteLink()
+      return 'Invite cancelled.'
+    }, { danger: true })
   }
 
-  function editName(opener, device, approval) {
-    const draft = ownerDraft((approval ? 'confirm:' : 'rename:') + device.id)
-    const field = inputWithDraft('Device name', draft, device.name)
-    const description = approval
-      ? box(node('p', 'Check that they see this same code on their device.'), node('output', device.code, 'code'),
-        node('p', roleName(device.role) + ' · ' + accessSummary(device), 'details'))
-      : node('p', 'Use a name that helps you recognize this device.')
-    showDialog(opener, approval ? 'Match the codes' : 'Rename device', description,
-      approval ? 'Codes match' : 'Save name', async () => {
-        if (!field.input.reportValidity()) throw Error('invalid-name')
-        const payload = { id: device.id, name: field.input.value }
-        if (approval) payload.code = device.code
-        let message = approval ? 'Device approved.' : 'Name saved.'
-        try {
-          const reply = await api(approval ? '/api/joins/confirm' : '/api/devices/rename', payload)
-          if (reply.alreadyApproved) message = 'This device was already approved.'
-        } catch (error) {
-          if (!approval || !['used', 'cancelled', 'expired', 'join-unavailable'].includes(error.message)) throw error
-          message = {
-            used: 'Someone already approved a device with this invite.',
-            cancelled: 'This invite was cancelled.',
-            expired: 'This invite expired.',
-            'join-unavailable': 'This request is no longer waiting for approval.'
-          }[error.message]
-        }
-        if (readDraft(draft) === payload.name) saveDraft(draft, null)
-        return message
-      }, { field, explicit: approval, discard: approval ? undefined : () => saveDraft(draft, null) })
+  const inviteTitle = item => 'Invite for ' + (item.name || (item.role === 'owner' ? 'an owner' : 'a member'))
+
+  function rename(opener, device) {
+    const draft = ownerDraft('rename:' + device.id)
+    const field = inputWithDraft('Name', draft, device.name)
+    showDialog(opener, 'Rename', node('p', 'A name everybody recognizes, such as Grandma’s phone.'), 'Save name', async () => {
+      const name = checkedName(field)
+      await api('/api/devices/rename', { id: device.id, name })
+      if (readDraft(draft) === name) saveDraft(draft, null)
+      return 'Name saved.'
+    }, { field, discard: () => saveDraft(draft, null) })
+  }
+
+  function checkedName({ input }) {
+    if (!input.reportValidity()) throw Error('invalid-name')
+    return input.value
+  }
+
+  // Whoever has the link can ask. The same code on both screens says it's the phone in front of them.
+  function letIn(opener, item) {
+    devicesView?.asking?.close()
+    const draft = ownerDraft('confirm:' + item.id)
+    const field = inputWithDraft('Name', draft, item.name)
+    showDialog(opener, 'Is this the code on that phone?', box(node('output', item.code, 'code'),
+      node('p', item.role === 'owner' ? 'They become an owner: they can do everything, and invite, change and remove people, including you.'
+        : 'They’ll be a member. ' + accessSummary(item) + '.', 'details'),
+      node('p', 'Another code there? Then it’s somebody else. Go back and cancel the invite.', 'details')),
+    'Same code, let in', async () => {
+      const name = checkedName(field)
+      let message = name.trim() + ' is in.'
+      try {
+        const reply = await api('/api/joins/confirm', { id: item.id, name, code: item.code })
+        if (reply.alreadyApproved) message = 'Somebody already let them in.'
+      } catch (error) {
+        const ended = {
+          used: 'Somebody else already joined with this invite.',
+          cancelled: 'This invite was cancelled.',
+          expired: 'This invite expired.',
+          'join-unavailable': 'They aren’t waiting any more.'
+        }[error.message]
+        if (!ended) throw error
+        message = ended
+      }
+      if (readDraft(draft) === name) saveDraft(draft, null)
+      return message
+    }, { field, explicit: true })
   }
 
   function removeDevice(opener, device) {
-    showDialog(opener, 'Remove device?', node('p', device.name + ' will need a new invite to use Hafa TV again.'),
-      'Remove device', async () => {
+    const self = device.id === viewer.id
+    showDialog(opener, 'Remove ' + (self ? 'yourself' : device.name) + '?',
+      node('p', (self ? 'You' : 'They') + ' will need a new invite to use Hafa TV again. The photos stay.'),
+      'Remove', async () => {
         await api('/api/devices/remove', { id: device.id })
-        if (device.id === viewer.id) await reload('Device removed.')
-        return 'Device removed.'
-      })
+        const message = device.name + ' was removed.'
+        if (self) await reload(message)
+        return message
+      }, { danger: true })
   }
 
   function changeRole(opener, device, role) {
@@ -264,7 +295,7 @@ export function peopleScreen({
     const person = devices.find(device => device.id === id)
     if (id && !person) {
       history.replaceState(null, '', location.pathname)
-      if (!document.querySelector('#notice').textContent) notify('That device was removed.')
+      if (!document.querySelector('#notice').textContent) notify('That person was removed.')
     }
     const previous = view.screen
     if (previous && previous.id !== person?.id) {
@@ -272,13 +303,12 @@ export function peopleScreen({
       view.screen = null
       view.person.replaceChildren()
     }
-    view.header.hidden = view.columns.hidden = Boolean(person)
+    view.header.hidden = view.lists.hidden = Boolean(person)
     view.person.hidden = !person
     if (person && !view.screen) {
       view.screen = personScreen({
-        node, panel, button, api, notify, isViewer: device => device.id === viewer.id,
-        onBack: () => backToDevices(view),
-        onRename: (opener, device) => editName(opener, device, false),
+        node, box, button, api, toast, isViewer: device => device.id === viewer.id,
+        onBack: () => backToDevices(view), onRename: rename,
         onRole: changeRole, onRemove: removeDevice, onSaved: () => void refresh(),
         errorText: error => problem[error.message] ?? problem['try-again']
       }, person)
@@ -294,74 +324,74 @@ export function peopleScreen({
     }
   }
 
-  function rowButton(key, label, action, className) {
-    const control = button(label, event => action(event.currentTarget), className)
-    control.dataset.control = key
-    return control
+  function personRow(item) {
+    const row = listRow({
+      picture: initial(item.name), title: item.name,
+      details: (item.role === 'owner' ? 'Owner' : accessSummary(item)) + (item.id === viewer.id ? ' · You' : ''),
+      onTap: () => showPerson(devicesView, item)
+    })
+    row.dataset.control = 'person:' + item.id
+    return row
   }
 
-  const deviceSections = [
-    ['waiting', 'Waiting for approval', 'No devices waiting for approval.', item =>
-      row(item.name, roleName(item.role) + ' · Code ' + item.code,
-        rowButton('review:' + item.id, 'Review code', opener => editName(opener, item, true), 'primary'))],
-    ['devices', 'People', 'No approved devices.', item => {
-      const control = rowButton('person:' + item.id, '', () => showPerson(devicesView, item), 'person-row')
-      const text = node('span', '', 'person-row-text')
-      text.append(node('strong', item.name),
-        node('span', roleName(item.role) + ' · ' + accessSummary(item) + (item.id === viewer.id ? ' · This device' : ''), 'details'))
-      const arrow = node('span', '', 'person-row-arrow')
-      arrow.setAttribute('aria-hidden', 'true')
-      control.append(text, arrow)
-      return control
-    }],
-    ['invites', 'Open invites', 'No open invites.', item => {
-      const expires = new Date(item.expires).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
-      const recovery = inviteLink?.id === item.id ? '' : '. This link can’t be shown again. If you lost it, cancel this invite and make a new one.'
-      const title = item.name ? item.name + ' · ' + roleName(item.role) : roleName(item.role) + ' invite'
-      return row(title, (viewer.place ? away.inviteKind(item.place) + ' · ' : '') + accessSummary(item) + '. Expires ' + expires + recovery,
-        rowButton('cancel:' + item.id, 'Cancel invite', opener => {
-          showDialog(opener, 'Cancel invite?', node('p', 'Anyone waiting on this link will need a new invite.'), 'Cancel invite', async () => {
-            if (devicesView) devicesView.lastInvite = null // It may be this one, and it won't work anymore.
-            try { await api('/api/invites/cancel', { id: item.id }) } catch (error) {
-              if (error.message !== 'cancelled') throw error // Somebody else did it, or an earlier try did.
-            }
-            if (inviteLink?.id === item.id) {
-              setInviteLink(null)
-              devicesView?.share.replaceChildren()
-            }
-            return 'Invite cancelled.'
-          })
-        }, 'danger'))
-    }]
-  ]
+  function waitingCard(item) {
+    const card = node('div', '', 'panel waiting')
+    const words = node('div', '', 'waiting-words')
+    const question = node('p', 'Is the code on that phone ')
+    question.append(node('strong', item.code, 'waiting-code'), node('span', '?'))
+    words.append(node('strong', item.name + ' wants to join'), question)
+    if (item.role === 'owner') words.append(node('p', 'As an owner', 'details'))
+    card.append(initial(item.name), words, rowButton('review:' + item.id, 'Let in', opener => letIn(opener, item), 'primary'))
+    return card
+  }
+
+  function inviteRow(item) {
+    const row = listRow({
+      title: inviteTitle(item),
+      details: (item.role === 'owner' ? 'Owner' : accessSummary(item)) + ' · Ends ' + endsText(item.expires) +
+        (viewer.place ? ' · ' + away.inviteKind(item.place) : ''),
+      onTap: () => openOpenInvite(row, item)
+    })
+    row.dataset.control = 'open-invite:' + item.id
+    return row
+  }
+
+  // Each part of the list, and what it's made of. A part with nothing in it isn't there.
+  const parts = {
+    waiting: items => items.map(waitingCard),
+    devices: items => [node('h2', 'Family'), listCard(...[...items].sort((a, b) => (b.id === viewer.id) - (a.id === viewer.id)).map(personRow))],
+    invites: items => [node('h2', 'Open invites'), listCard(...items.map(inviteRow))]
+  }
 
   function mountDevices() {
-    const share = node('div', '', 'share-slot')
-    if (inviteLink) share.append(sharePanel())
-    const invite = panel(node('h2', 'Invite a device'), node('p', 'Each link works once and lasts 24 hours.' +
-      (viewer.place === 'away' ? ' Links made on this page need Tailscale. For someone without it, make the link on the home page.' : '')), inviteForm(), share)
-    const sections = deviceSections.map(([, title]) => panel(node('h2', title), node('div')))
-    const columns = node('div', '', 'controls')
-    const [waiting, people, openInvites] = sections
-    people.firstChild.after(node('p', 'Tap somebody to change what they can do.', 'details'))
-    columns.append(box(waiting, people), box(invite, openInvites, ...away.panels()))
     const heading = node('h1', 'People')
-    const error = node('p', 'Couldn’t refresh People.', 'inline-error')
-    error.role = 'status'
-    const retry = button('Try again', event => void refresh({ opener: event.currentTarget }))
-    const recovery = box(error, retry)
-    recovery.hidden = true
-    const loading = node('p', 'Loading devices…')
+    const back = node('a', '', 'people-back')
+    back.href = '/'
+    back.setAttribute('aria-label', 'Back to Home')
+    back.append(icon('left'))
+    const invite = rowButton('invite-open', '', openInvite, 'primary')
+    invite.append(icon('plus'), node('span', 'Invite'))
+    const header = node('div', '', 'heading people-heading')
+    header.append(back, heading, invite)
+    const loading = node('p', 'Looking who’s here…')
     loading.role = 'status'
-    const header = box(heading, loading)
-    header.classList.add('heading')
+    const error = node('p', '', 'inline-error')
+    error.role = 'status'
+    const recovery = box(error, button('Try again', () => void refresh()))
+    recovery.hidden = true
+    const slots = Object.fromEntries(Object.keys(parts).map(kind => {
+      const slot = node('section', '', 'people-part people-' + kind)
+      slot.hidden = true
+      return [kind, slot]
+    }))
+    const lists = node('div', '', 'people-lists')
+    const other = node('div', '', 'people-other')
+    other.append(slots.invites, ...away.panels())
+    lists.append(loading, recovery, slots.waiting, slots.devices, other)
     const person = node('div')
-    main.replaceChildren(header, recovery, columns, person)
-    columns.hidden = person.hidden = true
-    devicesView = {
-      lists: sections.map(section => section.lastChild), header, columns, person, loading, recovery, error, retry, heading, share,
-      overview: null, screen: null
-    }
+    person.hidden = true
+    main.replaceChildren(header, lists, person)
+    devicesView = { slots, header, lists, person, loading, recovery, error, heading, invite, overview: null, screen: null, told: new Set() }
     enterScreen(heading)
   }
 
@@ -371,22 +401,30 @@ export function peopleScreen({
     if (view.invites?.some(old => !overview.invites.some(item => item.id === old.id))) view.lastInvite = null
     view.invites = overview.invites
     const active = document.activeElement
-    for (const [index, [kind, , empty, render]] of deviceSections.entries()) {
-      const list = view.lists[index]
+    for (const [kind, render] of Object.entries(parts)) {
+      const slot = view.slots[kind]
       const items = overview[kind]
       // Last seen changes all the time and the list doesn't show it.
-      const signature = JSON.stringify([items.map(({ lastSeen, ...item }) => item), kind === 'invites' ? inviteLink?.id : null])
-      if (list.dataset.signature === signature) continue
-      list.dataset.signature = signature
-      list.parentElement.classList.toggle('empty-list', !items.length)
-      list.parentElement.firstChild.hidden = !items.length
-      list.replaceChildren(rows(items, empty, render))
+      const signature = JSON.stringify(items.map(({ lastSeen, ...item }) => item))
+      if (slot.dataset.signature === signature) continue
+      slot.dataset.signature = signature
+      slot.hidden = !items.length
+      slot.replaceChildren(...items.length ? render(items) : [])
     }
     if (!dialog.open && active.dataset.control && !active.isConnected) restoreControl(view, active.dataset.control)
     view.loading.hidden = true
     view.overview = overview
     tell({ joining: overview.waiting.length })
+    tellWaiting(view, overview.waiting)
     renderPerson(view)
+  }
+
+  // Somebody asks while the sheet with their link is still open over the list. It's said there, with the way on.
+  function tellWaiting(view, waiting) {
+    const next = waiting.find(item => !view.told.has(item.id))
+    if (!next || !shareSheet || !dialog.open || dialog.firstChild !== shareSheet) return
+    view.told.add(next.id)
+    view.asking = toast({ text: [{ name: next.name }, ' wants to join.'], stays: true, action: { label: 'Check the code', onClick: opener => letIn(opener, next) } })
   }
 
   function restoreControl(view, key) {
@@ -395,27 +433,31 @@ export function peopleScreen({
     target.focus({ preventScroll: true })
   }
 
-  async function refresh({ automatic = false, opener } = {}) {
+  async function refresh({ automatic = false } = {}) {
     const view = devicesView
     if (!view || (automatic && view.refreshing)) return
     view.refreshing = true
     const sequence = ++refreshSequence
     const current = () => view === devicesView && sequence === refreshSequence
-    const active = document.activeElement
     try {
       const overview = await read('/api/devices', current)
       if (!current()) return
-      if (!dialog.open && (document.activeElement === view.retry ||
-          (opener === view.retry && document.activeElement === active))) (view.screen?.back ?? view.heading).focus()
+      const lost = document.activeElement !== document.body && view.recovery.contains(document.activeElement)
       view.recovery.hidden = true
+      if (lost && !dialog.open) view.heading.focus()
+      strip('')
       updateDevices(view, overview)
     } catch (error) {
       if (!current()) return
       if (error.message === 'access-denied') await onAccessLost()
       else {
         view.loading.hidden = true
-        view.error.textContent = 'Couldn’t refresh People.' + (error.reason ? ' ' + error.reason : '')
-        view.recovery.hidden = false
+        // With the list on the screen a line over it is enough: it's asked for again every few seconds.
+        if (view.overview) strip('Couldn’t refresh People. Trying again.')
+        else {
+          view.error.textContent = 'Couldn’t open People.' + (error.reason ? ' ' + error.reason : '')
+          view.recovery.hidden = false
+        }
       }
     } finally {
       if (current()) view.refreshing = false
@@ -432,12 +474,14 @@ export function peopleScreen({
     refresh: ({ changed = false } = {}) => refresh({ automatic: !changed }),
     onShow: () => renderPerson(devicesView),
     onHashChange: () => renderPerson(devicesView),
+    // The list under the sheet says it too.
+    onDialogChange() { if (!dialog.open) devicesView?.asking?.close() },
     returnFocus: key => restoreControl(devicesView, key),
     stop() {
       inviteGeneration++
       clearInterval(poll)
       setInviteLink(null)
-      devicesView = null
+      shareSheet = devicesView = null
     }
   }
 }
