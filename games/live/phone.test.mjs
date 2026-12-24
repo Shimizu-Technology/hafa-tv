@@ -209,6 +209,21 @@ test('letting go of everything also sends what was waiting its turn, and tries a
   assert.equal(h.waiting(), 0)
 })
 
+test('a button held over a new round or a reconnect, and then a lock: the next press counts', async () => {
+  for (const target of [{ connection: 'a', round: 2 }, { connection: 'b', round: 1 }]) {
+    const h = hand()
+    h.thumb.press(true)
+    await h.passSlowly(100)
+    h.target = target
+    h.thumb.refresh()
+    h.thumb.release()
+    await h.passSlowly(100)
+    h.thumb.press(true)
+    await h.passSlowly(100)
+    assert.deepEqual([h.sent.at(-1).round, h.sent.at(-1).connection, h.sent.at(-1).button], [target.round, target.connection, 1])
+  }
+})
+
 // Just enough of a page for the pad, without a browser.
 function fakePage(t) {
   const node = () => Object.assign(new EventTarget(), {

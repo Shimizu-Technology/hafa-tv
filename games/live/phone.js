@@ -110,10 +110,10 @@
       },
       // Everything at once, now: the page may not get another turn.
       release() {
+        down = false // Also when the count began again under a held button, and there's nothing to tell.
         if (!held() && !changed) return
         x = null
         y = null
-        down = false
         button += button % 2
         changed = true
         clearTimer(timer)
