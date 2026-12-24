@@ -4,12 +4,30 @@ import HafaTVOperator
 import HafaTVPairing
 import HafaTVOperatorPairing
 
-/// Decoded representation of `phoneActions` in settings so an invalid shape
+/// Decoded representation of `phoneActions` and `remoteKeys` in settings so an invalid shape
 /// (anything other than an array of strings) never stops the service.
-enum PhoneActionsSetting: Equatable, Sendable, PrivateValue {
+enum WordsSetting: Equatable, Sendable, PrivateValue {
     case absent
     case list([String])
     case invalid
+
+    /// The words as values of `Value`. One unknown or repeated word drops the whole list (`nil`).
+    func parsed<Value: RawRepresentable & Hashable>(_: Value.Type) -> [Value]? where Value.RawValue == String {
+        switch self {
+        case .absent: return []
+        case .invalid: return nil
+        case .list(let words):
+            let values = words.compactMap(Value.init(rawValue:))
+            return values.count == words.count && Set(values).count == values.count ? values : nil
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func words(_ key: Key) -> WordsSetting {
+        if !contains(key) || (try? decodeNil(forKey: key)) == true { return .absent }
+        return (try? decode([String].self, forKey: key)).map(WordsSetting.list) ?? .invalid
+    }
 }
 
 struct Settings: Decodable, PrivateValue {
@@ -25,11 +43,13 @@ struct Settings: Decodable, PrivateValue {
     let publishedOwner: String?
     let sharedGroup: String?
     let statusDir: String?
-    let phoneActions: PhoneActionsSetting
+    let phoneActions: WordsSetting
+    /// The keys of the TV's remote that the control page offers, only ones this TV answers to.
+    let remoteKeys: WordsSetting
 
     private enum CodingKeys: String, CodingKey {
         case hostname, localAddress, localInterface, certificate, key, jellyfinServer, reviewFile, stateDir
-        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions
+        case photosDir, iconsDir, publishedDir, publishedOwner, sharedGroup, statusDir, phoneActions, remoteKeys
     }
 
     init(from decoder: Decoder) throws {
@@ -48,13 +68,8 @@ struct Settings: Decodable, PrivateValue {
         publishedOwner = try c.decodeIfPresent(String.self, forKey: .publishedOwner)
         sharedGroup = try c.decodeIfPresent(String.self, forKey: .sharedGroup)
         statusDir = try c.decodeIfPresent(String.self, forKey: .statusDir)
-        if !c.contains(.phoneActions) || (try? c.decodeNil(forKey: .phoneActions)) == true {
-            phoneActions = .absent
-        } else if let words = try? c.decode([String].self, forKey: .phoneActions) {
-            phoneActions = .list(words)
-        } else {
-            phoneActions = .invalid
-        }
+        phoneActions = c.words(.phoneActions)
+        remoteKeys = c.words(.remoteKeys)
     }
 
     static func load(file: URL) throws -> Settings {
@@ -81,6 +96,8 @@ struct Configuration: Sendable, PrivateValue {
     let sharedGID: gid_t?
     let phoneActions: [PhoneAction]
     let phoneActionsIgnored: Bool
+    let remoteKeys: [RemoteKey]
+    let remoteKeysIgnored: Bool
     let node = "/opt/homebrew/bin/node"
 
     static func lookupUser(_ name: String) -> uid_t? {
@@ -157,32 +174,12 @@ struct Configuration: Sendable, PrivateValue {
             publishedUID = nil
             sharedGID = nil
         }
-        switch values.phoneActions {
-        case .absent:
-            phoneActions = []
-            phoneActionsIgnored = false
-        case .invalid:
-            phoneActions = []
-            phoneActionsIgnored = true
-        case .list(let rawList):
-            var parsedActions: [PhoneAction] = []
-            var seenActions: Set<PhoneAction> = []
-            var invalidEntry = false
-            for raw in rawList {
-                guard let action = PhoneAction(rawValue: raw), seenActions.insert(action).inserted else {
-                    invalidEntry = true
-                    break
-                }
-                parsedActions.append(action)
-            }
-            if invalidEntry {
-                phoneActions = []
-                phoneActionsIgnored = true
-            } else {
-                phoneActions = parsedActions
-                phoneActionsIgnored = false
-            }
-        }
+        let actions = values.phoneActions.parsed(PhoneAction.self)
+        phoneActions = actions ?? []
+        phoneActionsIgnored = actions == nil
+        let keys = values.remoteKeys.parsed(RemoteKey.self)
+        remoteKeys = keys ?? []
+        remoteKeysIgnored = keys == nil
         let review = URL(fileURLWithPath: values.reviewFile)
         guard values.iconFolder.hasPrefix("/"), !values.iconFolder.utf8.contains(0),
               values.reviewFile.hasPrefix("/"), values.certificate.hasPrefix("/"), values.key.hasPrefix("/"),

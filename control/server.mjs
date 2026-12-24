@@ -422,6 +422,7 @@ export async function startControl(config, {
       prepareTvOpen: tvStep('tv-open', tv.prepareOpen),
       prepareTvReturn: tvStep('tv-return', tv.prepareReturn),
       prepareTvGo: tvStep('tv-go', tv.prepareGo),
+      prepareTvKey: tv.prepareKey, // Not kept in the log: it would be mostly volume.
       prepareTvPause: tvStep('tv-pause', tv.preparePause),
       prepareTvResume: tvStep('tv-resume', tv.prepareResume)
     })

@@ -84,6 +84,10 @@ struct PairingEndpoint: Sendable, PrivateValue {
                   FixedLauncher.accepts(body) || (nativeApps?.acceptsLaunchBody(body) ?? false) else {
                 throw PairingFailure.unavailable
             }
+        case RemoteKey.path:
+            guard nativeApps != nil, let body = input.body, input.token != nil, RemoteKey.accepts(body) else {
+                throw PairingFailure.unavailable
+            }
         default:
             throw PairingFailure.unavailable
         }
@@ -154,6 +158,7 @@ actor PinnedTransport: LaunchTransport {
     private var launch: URLSession?
     private var closed = false
     private var busy = false
+    private static let keyTimeout: TimeInterval = 3
 
     init(_ endpoint: PairingEndpoint, pollTimeout: TimeInterval? = nil) {
         nativeApps = endpoint.nativeApps
@@ -189,12 +194,12 @@ actor PinnedTransport: LaunchTransport {
         return config
     }
 
-    // Launches go only through dispatch.
+    // Launches and keys go only through dispatch.
     func exchange(_ input: VizioRequest) async throws -> Data {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
-        guard input.path != FixedLauncher.path else { throw PairingFailure.unavailable }
+        guard input.path != FixedLauncher.path, input.path != RemoteKey.path else { throw PairingFailure.unavailable }
         busy = true
         defer { busy = false }
         let request = try peer.endpoint.build(input)
@@ -213,12 +218,19 @@ actor PinnedTransport: LaunchTransport {
         guard !closed, !Task.isCancelled else { throw PairingFailure.cancelled }
         guard !busy else { throw PairingFailure.busy }
         guard !peer.pinFailure else { throw PairingFailure.reconfirmDevice }
-        guard input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
+        let isKey = input.path == RemoteKey.path
+        guard isKey || input.path == FixedLauncher.path else { throw PairingFailure.unavailable }
         let request = try peer.endpoint.build(input)
         busy = true
         // Earlier pairing handshakes must not affect evidence for this launch.
         let launchPeer = PinnedPeer(peer.endpoint)
-        let once = URLSession(configuration: Self.configuration(relay: peer.endpoint.relay), delegate: launchPeer, delegateQueue: nil)
+        let config = Self.configuration(relay: peer.endpoint.relay)
+        if isKey {
+            // Somebody is holding a phone and waiting.
+            config.timeoutIntervalForRequest = Self.keyTimeout
+            config.timeoutIntervalForResource = Self.keyTimeout
+        }
+        let once = URLSession(configuration: config, delegate: launchPeer, delegateQueue: nil)
         launch = once
         defer {
             busy = false
@@ -236,6 +248,7 @@ actor PinnedTransport: LaunchTransport {
         } catch {
             // Only rejection before any trust grant proves the PUT could not leave.
             if launchPeer.pinFailure { closed = true; session.invalidateAndCancel() }
+            else if isKey, error is TVRefused { throw error }
             throw launchPeer.launchFailure
         }
     }
@@ -266,7 +279,7 @@ actor PinnedTransport: LaunchTransport {
         let ok = (200..<300).contains(http.statusCode)
         let authenticated = request.value(forHTTPHeaderField: "AUTH") != nil
         guard ok || (authenticated && [401, 403].contains(http.statusCode)) else {
-            throw PairingFailure.unavailable
+            throw TVRefused()
         }
         var data = Data()
         var cancelled = false
@@ -288,7 +301,10 @@ actor PinnedTransport: LaunchTransport {
         // A status code alone never revokes pairing. Only a complete denial
         // on an authenticated request can survive a cancelled stream or 401/403.
         if !ok || cancelled {
-            guard authenticated, VizioChannel.isExplicitDenial(data) else { throw PairingFailure.unavailable }
+            guard authenticated, VizioChannel.isExplicitDenial(data) else {
+                if !ok, !cancelled { throw TVRefused() }
+                throw PairingFailure.unavailable
+            }
         }
         return data
     }

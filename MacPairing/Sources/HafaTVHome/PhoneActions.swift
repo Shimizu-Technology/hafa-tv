@@ -55,6 +55,11 @@ enum PhoneActionLimits {
     static let maxActiveTickets = 8
     static let lastActionRetentionMs: Int64 = 3_600_000
     static let confirmPollInterval: Duration = .milliseconds(250)
+    /// A key press relies on what the daemon saw this recently, and looks for itself otherwise.
+    static let keyReadingFreshness: Duration = .seconds(3)
+    static let keyReadTimeout: Duration = .seconds(2)
+    /// How long the TV may take to come on after somebody turned it on from the page.
+    static let wakeWindow: Duration = .seconds(60)
 }
 
 /// Parsed command received over the control socket.
@@ -64,6 +69,7 @@ enum SocketCommand: Equatable, Sendable {
     case go(ticket: String)
     case pause(minutes: PhonePauseMinutes)
     case resume
+    case key(RemoteKey)
 }
 
 // MARK: - Wire Vocabulary
@@ -102,6 +108,12 @@ enum WireOutcome: String, Equatable, Sendable {
     case expired
     case notSent
     case busy
+    case mayHaveSent
+}
+
+enum WireKeyOutcome: String, Equatable, Sendable {
+    case sent
+    case notTaken
     case mayHaveSent
 }
 
@@ -150,8 +162,11 @@ struct WireState: Equatable, Sendable, Encodable {
     let actions: [String]
     let pause: WirePause?
     let last: WireResult?
+    /// The keys that make sense right now. Left out without `remoteKeys` in the settings,
+    /// because a control page from before the remote refuses fields it doesn't know.
+    var keys: [String]?
 
-    private enum CodingKeys: String, CodingKey { case reading, live, busy, actions, pause, last }
+    private enum CodingKeys: String, CodingKey { case reading, live, busy, actions, pause, last, keys }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -161,6 +176,7 @@ struct WireState: Equatable, Sendable, Encodable {
         try c.encode(actions, forKey: .actions)
         try c.encode(pause, forKey: .pause)
         try c.encode(last, forKey: .last)
+        try c.encodeIfPresent(keys, forKey: .keys)
     }
 }
 
@@ -190,9 +206,10 @@ enum SocketResponse: Equatable, Sendable, Encodable {
     case ticket(WireTicket)
     case result(WireResult)
     case pause(WirePause?)
+    case key(WireKeyOutcome)
     case refused(WireRefusal)
 
-    private enum CodingKeys: String, CodingKey { case state, ticket, result, pause, refused }
+    private enum CodingKeys: String, CodingKey { case state, ticket, result, pause, key, refused }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -201,6 +218,7 @@ enum SocketResponse: Equatable, Sendable, Encodable {
         case .ticket(let value): try c.encode(value, forKey: .ticket)
         case .result(let value): try c.encode(value, forKey: .result)
         case .pause(let value): try c.encode(value, forKey: .pause)
+        case .key(let value): try c.encode(value.rawValue, forKey: .key)
         case .refused(let value): try c.encode(value.rawValue, forKey: .refused)
         }
     }
@@ -379,6 +397,7 @@ actor PhoneActions {
 
     private let gate: TurnGate
     private let configuredActions: [PhoneAction]
+    private let configuredKeys: [RemoteKey]
     private let launcherURL: String
     private let jellyfinURL: @Sendable (String) -> String
     private let now: @Sendable () -> ContinuousClock.Instant
@@ -415,10 +434,13 @@ actor PhoneActions {
     private var executionTask: Task<Void, Never>?
     private var confirmationTask: Task<Void, Never>?
     private var isShutDown = false
+    /// Somebody turned the TV on from the page. Until then it may still have to be brought to Hafa TV.
+    private var wakeUntil: ContinuousClock.Instant?
 
     init(
         gate: TurnGate,
         configuredActions: [PhoneAction],
+        configuredKeys: [RemoteKey] = [],
         launcherURL: String,
         jellyfinURL: @escaping @Sendable (String) -> String,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
@@ -434,6 +456,7 @@ actor PhoneActions {
     ) {
         self.gate = gate
         self.configuredActions = configuredActions
+        self.configuredKeys = configuredKeys
         self.launcherURL = launcherURL
         self.jellyfinURL = jellyfinURL
         self.now = now
@@ -600,6 +623,8 @@ actor PhoneActions {
             return await handlePause(minutes: minutes)
         case .resume:
             return await handleResume()
+        case .key(let key):
+            return await handleKey(key)
         }
     }
 
@@ -631,8 +656,110 @@ actor PhoneActions {
             busy: busy,
             actions: actions,
             pause: pause,
-            last: last
+            last: last,
+            keys: configuredKeys.isEmpty ? nil : effectiveKeys().map(\.rawValue)
         ))
+    }
+
+    // MARK: - key
+
+    /// One press of the TV's own remote, sent at most once. Everybody's key goes through here one at a time,
+    /// and a press that can't go out now is refused, never kept for later.
+    private func handleKey(_ key: RemoteKey) async -> SocketResponse {
+        func refuse(_ why: WireRefusal) -> SocketResponse {
+            emitLog("phoneKeyRefused")
+            return .refused(why)
+        }
+        guard !isShutDown else { return refuse(.failed) }
+        guard configuredKeys.contains(key) else { return refuse(.notListed) }
+        if tvStatus == .needsPairing { return refuse(.needsPairing) }
+        guard tvStatus == .connected, let conn = connection else { return refuse(.unreachable) }
+
+        if lastReading.map({ now() >= $0.arrivedAt + PhoneActionLimits.keyReadingFreshness }) ?? true {
+            switch await readWithTimeout(reader: conn.reader, timeout: PhoneActionLimits.keyReadTimeout) {
+            case .success(let observation):
+                let screen = classify(observation.reading, registry: conn.registry, home: conn.home,
+                                      launcher: launcherURL, jellyfin: conn.jellyfinURL)
+                await recordObservation(screen: screen, observation: observation, registry: conn.registry)
+            case .failure(let error):
+                if let failure = error as? PairingFailure, [.pairingRejected, .forgetRequired].contains(failure) {
+                    noteNeedsPairing()
+                    return refuse(.needsPairing)
+                }
+                return refuse((error as? PairingFailure) == .busy ? .busy : .unreachable)
+            }
+        }
+        guard let reading = lastReading else { return refuse(.unreachable) }
+        switch reading.screen {
+        case .unreachable: return refuse(.unreachable)
+        case .off: guard key == .powerOn else { return refuse(.off) }
+        default: guard key != .powerOn else { return refuse(.alreadyOpen) }
+        }
+
+        guard let pass = await gate.takeKey(alongsideSent: key.isVolume) else { return refuse(.busy) }
+        guard !isShutDown, !Task.isCancelled, tvStatus == .connected, connection?.id == conn.id else {
+            await gate.finishKey(pass)
+            return refuse(.unreachable)
+        }
+        let result = await conn.coordinator.press(key, on: conn.target, window: pass)
+        await gate.finishKey(pass)
+        if result == .pairingRejected || result == .notSent(.forgetRequired) { noteNeedsPairing() }
+
+        switch result {
+        case .sent, .uncertain:
+            // Whoever presses something else after turning the TV on is choosing for themselves.
+            if !key.isVolume { wakeUntil = nil }
+            if key == .powerOn { await prepareWake() }
+            emitLog(result == .sent ? "phoneKeySent" : "phoneKeyUncertain")
+            return .key(result == .sent ? .sent : .mayHaveSent)
+        case .notTaken:
+            emitLog("phoneKeyNotTaken")
+            return .key(.notTaken)
+        case .pairingRejected:
+            return refuse(.needsPairing)
+        case .notSent(let reason):
+            switch reason {
+            case .busy: return refuse(.busy)
+            case .forgetRequired: return refuse(.needsPairing)
+            case .storageUnavailable: return refuse(.failed)
+            default: return refuse(.unreachable)
+            }
+        }
+    }
+
+    /// Turning the TV on brings Hafa TV up, so like Return it ends a pause and gives back every try.
+    private func prepareWake() async {
+        wakeUntil = now() + PhoneActionLimits.wakeWindow
+        let clearer = clearPause
+        do {
+            let (_, seq) = try await runPauseIO { try clearer() }
+            if seq > appliedPauseSeq {
+                appliedPauseSeq = seq
+                pauseUntil = nil
+            }
+        } catch {
+            emitLog("phonePauseFailed")
+        }
+        await gate.resetAutomaticTries()
+    }
+
+    /// The TV was turned on from the page and came up on something else, such as another input.
+    /// `true` asks for Vizio Home once, and the usual return does the rest.
+    func wakeNeedsHome(_ screen: Screen) -> Bool {
+        guard let until = wakeUntil else { return false }
+        guard now() < until else { wakeUntil = nil; return false }
+        switch screen {
+        case .off, .unreachable, .unknown: return false
+        case .home, .bootHome, .launcher: wakeUntil = nil; return false
+        case .otherInput, .native, .web, .jellyfin: return true
+        }
+    }
+
+    func noteWakeHomeSent() { wakeUntil = nil }
+
+    private func effectiveKeys() -> [RemoteKey] {
+        guard tvStatus == .connected, let screen = lastReading?.screen, screen != .unreachable else { return [] }
+        return configuredKeys.filter { ($0 == .powerOn) == (screen == .off) }
     }
 
     // MARK: - pause / resume
@@ -748,6 +875,7 @@ actor PhoneActions {
         }
 
         lastAskAt = startTime
+        wakeUntil = nil // Somebody is choosing what to open.
         inFlightAsks += 1
         defer { inFlightAsks -= 1 }
 

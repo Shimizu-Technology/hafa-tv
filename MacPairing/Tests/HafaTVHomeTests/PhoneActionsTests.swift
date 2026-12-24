@@ -76,6 +76,8 @@ private final class PhoneTestClock: @unchecked Sendable {
 
     var now: ContinuousClock.Instant { lock.withLock { current } }
     var wallNow: Date { lock.withLock { wall } }
+    /// Time passes without anybody waking up for it.
+    func shiftNow(by duration: Duration) { lock.withLock { current += duration } }
     func shiftWall(by seconds: TimeInterval) { lock.withLock { wall = wall.addingTimeInterval(seconds) } }
     func nowClosure() -> @Sendable () -> ContinuousClock.Instant { { [self] in self.now } }
     func wallClosure() -> @Sendable () -> Date { { [self] in self.wallNow } }
@@ -464,6 +466,7 @@ private enum FakeDispatchMode: Sendable {
     case dropAfterPUT(switchTo: FakeScreen?)
     case failBeforeClaim
     case advanceBeforeClaim(Duration)
+    case refuse
 }
 
 private actor FakePhoneTV: LaunchTransport {
@@ -476,6 +479,7 @@ private actor FakePhoneTV: LaunchTransport {
     private var scriptedDispatches: [FakeDispatchMode] = []
     private(set) var sendCount = 0
     private(set) var sentBodies: [Data] = []
+    private(set) var keys: [RemoteKey] = []
     private(set) var appReadCount = 0
     private var readHoldGate: StepGate?
     private var beforeAppRead: (@Sendable (Int) async -> FakeScreen?)?
@@ -539,7 +543,16 @@ private actor FakePhoneTV: LaunchTransport {
 
     func performDispatch(_ request: VizioRequest, window: LaunchWindow) async throws -> Data {
         let mode = scriptedDispatches.isEmpty ? dispatchMode : scriptedDispatches.removeFirst()
+        defer {
+            if window.wasClaimed, let key = RemoteKey.allCases.first(where: { (try? $0.body()) == request.body }) {
+                keys.append(key)
+            }
+        }
         switch mode {
+        case .refuse:
+            guard window.claim() else { throw PairingFailure.unavailable }
+            sendCount += 1
+            return Data(#"{"STATUS":{"RESULT":"INVALID_PARAMETER"}}"#.utf8)
         case .failBeforeClaim:
             throw PairingFailure.unavailable
         case .advanceBeforeClaim(let delay):
@@ -912,6 +925,7 @@ private struct Harness {
         screen: FakeScreen = .launcher,
         phoneActions: [PhoneAction] = [.return, .youtube, .netflix, .hulu],
         phoneActionsIgnored: Bool = false,
+        remoteKeys: [RemoteKey] = [],
         clock: PhoneTestClock = PhoneTestClock(),
         turnStore: FakeTurnStore = FakeTurnStore(),
         pauseStore: FakePauseStore = FakePauseStore(),
@@ -968,6 +982,7 @@ private struct Harness {
             clearPause: { try pauseStore.clear() },
             phoneActions: phoneActions,
             phoneActionsIgnored: phoneActionsIgnored,
+            remoteKeys: remoteKeys,
             socketConfig: socketConfig,
             nextTicketID: makeTicketIDs(),
             phoneLog: phoneLog,
@@ -2778,5 +2793,145 @@ struct PhoneActionsTests {
         #expect(logs.withLock { $0.filter { $0 == "phoneActionsIgnored" }.count } == 1)
         #expect(await h.tv.sendCount == 1)
         await h.stop()
+    }
+}
+
+// MARK: - The remote
+
+@Suite(.serialized)
+struct RemoteKeyActionTests {
+    @MainActor
+    private func waitForScreen(_ h: Harness, _ on: WireOn) async -> Bool {
+        await stepClock(h.clock, step: .milliseconds(100), maxSteps: 60) { (await h.state()).reading.on == on }
+    }
+
+    @MainActor
+    @Test func offersAndPressesOnlyTheListedKeysThatMakeSenseNow() async throws {
+        let h = await Harness.start(screen: .native(.netflix),
+                                    remoteKeys: [.powerOn, .powerOff, .volumeUp, .volumeDown, .ok])
+        await h.waitConnectedAndPolled()
+        #expect((await h.state()).keys == ["powerOff", "volumeUp", "volumeDown", "ok"])
+        let actions = h.daemon.phoneActions
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.sent))
+        #expect(await actions.handle(.key(.home)) == .refused(.notListed))
+        #expect(await actions.handle(.key(.powerOn)) == .refused(.alreadyOpen))
+        #expect(await h.tv.keys == [.volumeUp])
+
+        await h.tv.setScreen(.otherInput)
+        #expect(await waitForScreen(h, .otherInput))
+        #expect(await actions.handle(.key(.volumeDown)) == .key(.sent))
+
+        await h.tv.setScreen(.off)
+        #expect(await waitForScreen(h, .off))
+        #expect((await h.state()).keys == ["powerOn"])
+        #expect(await actions.handle(.key(.volumeUp)) == .refused(.off))
+        #expect(await actions.handle(.key(.powerOff)) == .refused(.off))
+        #expect(await h.tv.keys == [.volumeUp, .volumeDown])
+        await h.stop()
+
+        // Without the setting an older control page keeps getting the fields it knows.
+        let plain = await Harness.start(screen: .native(.netflix))
+        await plain.waitConnectedAndPolled()
+        #expect((await plain.state()).keys == nil)
+        let line = String(decoding: try SocketResponse.state(await plain.state()).encodedLine(), as: UTF8.self)
+        #expect(!line.contains("keys"))
+        #expect(await plain.daemon.phoneActions.handle(.key(.volumeUp)) == .refused(.notListed))
+        #expect(await plain.tv.sendCount == 0)
+        await plain.stop()
+    }
+
+    @MainActor
+    @Test func saysWhatTheTVDidWithItAndNeverPressesTwice() async throws {
+        let h = await Harness.start(screen: .native(.netflix), remoteKeys: [.volumeUp, .input])
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        await h.tv.scriptDispatches([.refuse, .dropAfterPUT(switchTo: nil), .failBeforeClaim])
+        #expect(await actions.handle(.key(.input)) == .key(.notTaken))
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.mayHaveSent))
+        #expect(await actions.handle(.key(.volumeUp)) == .refused(.unreachable))
+        #expect(await h.tv.keys == [.input, .volumeUp])
+        // The lost answer cost nobody the session, so Hafa TV's page stays up.
+        await h.clock.advance(by: .seconds(5))
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.sent))
+        #expect(await h.tv.keys == [.input, .volumeUp, .volumeUp])
+        #expect(h.connectCount.withLock { $0 } == 1)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func looksForItselfWhenTheLastReadingIsOld() async throws {
+        let h = await Harness.start(screen: .native(.netflix), remoteKeys: [.volumeUp])
+        await h.waitConnectedAndPolled()
+        await h.tv.setScreen(.off) // Nobody has seen this yet.
+        h.clock.shiftNow(by: .seconds(4))
+        #expect(await h.daemon.phoneActions.handle(.key(.volumeUp)) == .refused(.off))
+        #expect(await h.tv.sendCount == 0)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func waitsForNobodyWhileSomethingOpensExceptVolume() async throws {
+        let h = await Harness.start(screen: .native(.netflix), remoteKeys: [.volumeUp, .ok])
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        await h.tv.setDispatchMode(.accept(switchTo: nil)) // Sent, but never seen to open.
+        guard case .ticket(let ticket) = await actions.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); await h.stop(); return
+        }
+        _ = await actions.handle(.go(ticket: ticket.id))
+        #expect(await stepClock(h.clock, step: .milliseconds(20), maxSteps: 60) {
+            await h.gate.snapshot().activeTurn?.step == .sent(answered: true)
+        })
+        #expect(await actions.handle(.key(.ok)) == .refused(.busy))
+        #expect(await actions.handle(.key(.volumeUp)) == .key(.sent))
+        #expect(await h.tv.keys == [.volumeUp])
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func turningTheTVOnBringsHafaTVUp() async throws {
+        let clock = PhoneTestClock()
+        let pause = FakePauseStore(until: clock.wallNow.addingTimeInterval(60 * 60))
+        let h = await Harness.start(screen: .off, remoteKeys: [.powerOn], clock: clock, pauseStore: pause)
+        await h.waitConnectedAndPolled()
+        // It comes on with whatever was plugged in last, and the pause from yesterday is still running.
+        await h.tv.scriptDispatches([.accept(switchTo: .otherInput), .accept(switchTo: .home), .accept(switchTo: .launcher)])
+        #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+        #expect(try pause.read() == nil)
+        #expect(await stepClock(clock, step: .milliseconds(100), maxSteps: 300) { (await h.state()).live })
+        #expect(await h.tv.keys == [.powerOn])
+        #expect(await h.tv.sendCount == 3)
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func wakingLeavesWhatSomebodyChoosesAlone() async throws {
+        let h = await Harness.start(screen: .off, remoteKeys: [.powerOn, .input, .volumeUp])
+        await h.waitConnectedAndPolled()
+        let actions = h.daemon.phoneActions
+        await h.tv.scriptDispatches([.accept(switchTo: .home)])
+        #expect(await actions.handle(.key(.powerOn)) == .key(.sent))
+        #expect(await actions.wakeNeedsHome(.otherInput))
+        #expect(await !actions.wakeNeedsHome(.unknown))
+        await h.tv.setScreen(.otherInput)
+        #expect(await actions.handle(.key(.volumeUp)) != .key(.mayHaveSent))
+        h.clock.shiftNow(by: .seconds(4))
+        #expect(await actions.handle(.key(.input)) == .key(.sent))
+        #expect(await !actions.wakeNeedsHome(.otherInput))
+        await h.stop()
+    }
+
+    @MainActor
+    @Test func wakingWaitsAMinuteAtMostAndStopsAtHafaTV() async throws {
+        for (screen, wait) in [(Screen.home, Duration.zero), (.launcher, .zero), (.native, .seconds(61))] {
+            let h = await Harness.start(screen: .off, remoteKeys: [.powerOn])
+            await h.waitConnectedAndPolled()
+            await h.tv.scriptDispatches([.accept(switchTo: nil)])
+            #expect(await h.daemon.phoneActions.handle(.key(.powerOn)) == .key(.sent))
+            h.clock.shiftNow(by: wait)
+            #expect(await !h.daemon.phoneActions.wakeNeedsHome(screen))
+            #expect(await !h.daemon.phoneActions.wakeNeedsHome(.otherInput))
+            await h.stop()
+        }
     }
 }

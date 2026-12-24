@@ -31,7 +31,7 @@ const choiceBody = { kind: 'json', size: 4096 }
 const albumPhotosBody = { kind: 'json', size: 8192 }
 const mediaType = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i
 const sniffableTypes = new Set(['image/jpeg', 'image/webp'])
-const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless'])
+const routeKeys = new Set(['method', 'public', 'needs', 'body', 'type', 'handler', 'visible', 'prepare', 'act', 'tvAction', 'tvKey', 'allowSelfRemoval', 'allowPendingPublish', 'allowWhileUpdating', 'photoState', 'param', 'query', 'etag', 'harmless'])
 const headerDeadline = 10_000
 const requestDeadline = 15_000
 export const uploadDeadlines = Object.freeze({ receiveMs: 300_000, idleMs: 20_000, processMs: 60_000 })
@@ -45,6 +45,10 @@ const peerLimit = 32
 const rememberFor = 300_000
 const rememberedPerDevice = 200 // More than a device may change in the time the page keeps trying.
 const rememberedInAll = 1000
+// Holding the volume button makes some 4 presses a second. They have an allowance and a memory of their own,
+// so they never use up what other changes need.
+const keysPerMinute = 300
+const rememberKeyFor = 30_000
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
@@ -113,6 +117,7 @@ export const controlRoutes = new Map(Object.entries({
   '/people.js': readCode('people.js', 'text/javascript; charset=utf-8'),
   '/rights.js': readCode('rights.js', 'text/javascript; charset=utf-8'),
   '/review.js': readCode('review.js', 'text/javascript; charset=utf-8'),
+  '/remote.js': readCode('remote.js', 'text/javascript; charset=utf-8'),
   '/tv-page.js': readCode('tv-page.js', 'text/javascript; charset=utf-8'),
   '/upload-page.js': readCode('upload-page.js', 'text/javascript; charset=utf-8'),
   '/control.css': readCode('control.css', 'text/css; charset=utf-8'),
@@ -241,6 +246,11 @@ export const controlRoutes = new Map(Object.entries({
     tvAction: true,
     act: ({ prepared, identity, tv, recheck }, signal) => tv.go(prepared.ticket, identity.id, { signal, recheck })
   },
+  '/api/tv/key': {
+    ...write('tv', ({ data, identity, store }) => store.prepareTvKey(data, identity)),
+    tvKey: true,
+    act: ({ prepared, tv, recheck }, signal) => tv.key(prepared.key, { signal, recheck })
+  },
   '/api/tv/pause': {
     ...write('tv', ({ data, identity, store }) => store.prepareTvPause(data, identity)),
     tvAction: true,
@@ -321,6 +331,7 @@ function validateRoutes(routes) {
         ('prepare' in route && (typeof route.prepare !== 'function' || route.method !== 'GET' || !route.visible || route.public === true)) ||
         ('act' in route && (typeof route.act !== 'function' || route.public === true)) ||
         ('tvAction' in route && (route.tvAction !== true || route.method === 'GET' || route.public === true)) ||
+        ('tvKey' in route && (route.tvKey !== true || !route.act || route.tvAction || route.body?.kind !== 'json' || route.public === true)) ||
         (route.public !== true && route.type !== json && !route.visible) ||
         ('allowSelfRemoval' in route && (route.allowSelfRemoval !== true || route.method === 'GET')) ||
         ('allowPendingPublish' in route && (route.allowPendingPublish !== true || route.method === 'GET')) ||
@@ -651,6 +662,7 @@ export function controlHTTP({
   const pending = new WeakMap()
   const resting = new Set() // Connections waiting for their next request, the longest first.
   const doOnce = rememberedChanges(keepChanges)
+  const pressOnce = rememberedChanges(rememberKeyFor)
 
   function gate(req, response) {
     const origin = getOrigin()
@@ -709,7 +721,10 @@ export function controlHTTP({
           limits.take('join-all')
         }
       }
-      if (identity.state === 'active') {
+      if (route.tvKey) {
+        limits.check(`key:${identity.id}`, keysPerMinute)
+        limits.take(`key:${identity.id}`)
+      } else if (identity.state === 'active') {
         const bucket = `device:${identity.id}`
         limits.check(bucket, 120)
         if (route.tvAction) limits.check(`tv:${identity.id}`, 10)
@@ -797,8 +812,10 @@ export function controlHTTP({
         }
         const details = { session, data, id, uploadSender }
         if (route.body.kind === 'json' && !route.harmless && session.hash) number = changeNumber(req)
+        // A browser may send a request again by itself when the connection breaks. For a key that must show.
+        if (route.tvKey && !number) throw new ControlError(400, 'invalid-change-number')
         result = await budget.wait(number
-          ? doOnce(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
+          ? (route.tvKey ? pressOnce : doOnce)(session.hash, number, hash(req.url + '\n' + JSON.stringify(data)),
             () => changeForRepeats(req, route, details))
           : change(req, route, details, budget.signal))
         if ('failure' in result) throw result.failure

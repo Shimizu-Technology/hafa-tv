@@ -43,6 +43,23 @@ import CryptoKit
         let result = await read.value
         let connected = await coordinator.isConnected
         precondition(read.isCancelled && result == .failed(.reconfirmDevice) && !connected)
+        try await keys(address: address, port: port, pin: pin, registry: registry, token: token)
+    }
+
+    /// One press each: taken, answered with no, and an answer that never comes.
+    static func keys(address: String, port: Int, pin: Data, registry: VerifiedNativeAppRegistry,
+                     token: PairingToken) async throws {
+        let transport = PinnedTransport(try PairingEndpoint(address: address, port: port, pin: pin, nativeApps: registry))
+        func press(_ key: RemoteKey) async throws {
+            _ = try await transport.dispatch(.init(path: RemoteKey.path, body: key.body(), token: token),
+                                             window: LaunchWindow(deadline: .now + .seconds(10)))
+        }
+        try await press(.volumeUp)
+        do { try await press(.input); fatalError("Unexpected yes") } catch is TVRefused {}
+        do { try await press(.home); fatalError("Unexpected answer") } catch is DispatchUncertain {}
+        do { try await press(.back); fatalError("Unexpected answer") } catch is DispatchUncertain {}
+        try await press(.mute)
+        await transport.close()
     }
 
     /// The system never uses a proxy for this Mac's own addresses, so the TV has a made-up address

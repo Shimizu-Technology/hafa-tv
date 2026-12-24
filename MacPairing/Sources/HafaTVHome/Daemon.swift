@@ -19,17 +19,19 @@ struct Report: Codable, Equatable {
         }
     }
 
-    func statusLine(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) -> String {
+    func statusLine(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false,
+                    remoteKeysIgnored: Bool = false) -> String {
         let live = abs(updated.timeIntervalSinceNow) < 35
         let value = live ? screen : .unreachable
         let takeover = takeover(live: live, paused: paused)
-        let suffix = phoneActionsIgnored ? " phoneActions=ignored" : ""
+        let suffix = (phoneActionsIgnored ? " phoneActions=ignored" : "") + (remoteKeysIgnored ? " remoteKeys=ignored" : "")
         return "paired=\(paired ? "yes" : "no") reachable=\(value == .unreachable ? "no" : "yes") " +
                "power=\(value.power) app=\(value.rawValue) takeover=\(takeover) host=\(live && listening ? "listening" : "down")\(suffix)"
     }
 
-    func printStatus(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false) {
-        print(statusLine(paired: paired, paused: paused, phoneActionsIgnored: phoneActionsIgnored))
+    func printStatus(paired: Bool, paused: Bool, phoneActionsIgnored: Bool = false, remoteKeysIgnored: Bool = false) {
+        print(statusLine(paired: paired, paused: paused, phoneActionsIgnored: phoneActionsIgnored,
+                         remoteKeysIgnored: remoteKeysIgnored))
     }
 }
 
@@ -97,6 +99,8 @@ struct DaemonRuntime: Sendable {
     let reconfirmDevice: @Sendable () async throws -> Void
     let phoneActions: [PhoneAction]
     let phoneActionsIgnored: Bool
+    let remoteKeys: [RemoteKey]
+    let remoteKeysIgnored: Bool
     let socketConfig: ControlSocketConfig?
     let nextTicketID: @Sendable () -> String
     let phoneLog: @Sendable (String) -> Void
@@ -121,6 +125,8 @@ struct DaemonRuntime: Sendable {
         clearPause: @escaping @Sendable () throws -> Void = {},
         phoneActions: [PhoneAction] = [],
         phoneActionsIgnored: Bool = false,
+        remoteKeys: [RemoteKey] = [],
+        remoteKeysIgnored: Bool = false,
         socketConfig: ControlSocketConfig? = nil,
         nextTicketID: @escaping @Sendable () -> String = PhoneActions.randomTicketID,
         phoneLog: @escaping @Sendable (String) -> Void = log,
@@ -144,6 +150,8 @@ struct DaemonRuntime: Sendable {
         self.reconfirmDevice = reconfirmDevice
         self.phoneActions = phoneActions
         self.phoneActionsIgnored = phoneActionsIgnored
+        self.remoteKeys = remoteKeys
+        self.remoteKeysIgnored = remoteKeysIgnored
         self.socketConfig = socketConfig
         self.nextTicketID = nextTicketID
         self.phoneLog = phoneLog
@@ -193,6 +201,8 @@ struct DaemonRuntime: Sendable {
             clearPause: { try config.clearPause() },
             phoneActions: config.phoneActions,
             phoneActionsIgnored: config.phoneActionsIgnored,
+            remoteKeys: config.remoteKeys,
+            remoteKeysIgnored: config.remoteKeysIgnored,
             socketConfig: config.controlSocketConfig
         )
     }
@@ -260,6 +270,7 @@ final class Daemon {
         self.phoneActions = PhoneActions(
             gate: gate,
             configuredActions: runtime.phoneActions,
+            configuredKeys: runtime.remoteKeys,
             launcherURL: runtime.launcherURL,
             jellyfinURL: runtime.jellyfinURL,
             now: runtime.now,
@@ -320,6 +331,9 @@ final class Daemon {
     func run() async {
         if runtime.phoneActionsIgnored {
             runtime.phoneLog("phoneActionsIgnored")
+        }
+        if runtime.remoteKeysIgnored {
+            runtime.phoneLog("remoteKeysIgnored")
         }
         await phoneActions.start()
         if let socketConfig = runtime.socketConfig {
@@ -473,11 +487,13 @@ final class Daemon {
                 throw error
             }
             let wanted = await stillWanted()
-            guard screen == expected, observation.identity.isPresent, allowed, wanted,
+            // Another input has no app to identify.
+            let known = expected == .otherInput || observation.identity.isPresent
+            guard screen == expected, known, allowed, wanted,
                   !feed.failed, await tv.coordinator.isConnected,
                   let pass = await gate.issuePass(for: handle, readingArrivedAt: observation.arrivedAt) else {
                 let reason: TurnRefusalReason = !allowed ? .refused :
-                    (screen != expected || !observation.identity.isPresent || !wanted ? .changed : .timedOut)
+                    (screen != expected || !known || !wanted ? .changed : .timedOut)
                 _ = await gate.refuse(for: handle, reason: reason)
                 return false
             }
@@ -702,6 +718,12 @@ final class Daemon {
                                 .powerOnReopen, from: .bootHome, seen: screen,
                                 message: "Vizio Home in power-on state. Reopening it before Hafa TV."
                             )
+                        } else if !blocked, await phoneActions.wakeNeedsHome(screen) {
+                            let sent = try await reopenHome(
+                                .powerOnReopen, from: screen, seen: screen,
+                                message: "Turned on from the control page. Opening Vizio Home before Hafa TV."
+                            )
+                            if sent { await phoneActions.noteWakeHomeSent() }
                         } else if recoveryDue {
                             // Only this child's page counts: any newer revision is a page or a choice.
                             let sent = try await reopenHome(

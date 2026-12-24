@@ -65,7 +65,8 @@ struct Home {
                 try status.printStatus(
                     paired: config.store.paired,
                     paused: config.paused(),
-                    phoneActionsIgnored: config.phoneActionsIgnored
+                    phoneActionsIgnored: config.phoneActionsIgnored,
+                    remoteKeysIgnored: config.remoteKeysIgnored
                 )
             default:
                 let owner = try config.state.lock()

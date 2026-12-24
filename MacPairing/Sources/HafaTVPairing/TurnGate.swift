@@ -271,6 +271,8 @@ package actor TurnGate {
 
     private var turnNumber: UInt64
     private var active: ActiveTurn?
+    /// One press of the remote on its way. No turn starts meanwhile.
+    private var keyPass: LaunchWindow?
     private var lastTurn: TurnRecord?
     private var lastPhoneAction: PhoneActionRecord?
     private var lastPhoneActionMonotonic: ContinuousClock.Instant?
@@ -390,7 +392,7 @@ package actor TurnGate {
         if let holdUntil = restartHoldUntil, current < holdUntil {
             return .refused(.restartHold)
         }
-        if active != nil { return .refused(.busy) }
+        if active != nil || keyPass != nil { return .refused(.busy) }
         guard turnNumber < UInt64.max else { return .refused(.storageUnavailable) }
 
         let kind: TurnKind
@@ -456,6 +458,24 @@ package actor TurnGate {
         }
         onTurnTaken?(turnNumber, current)
         return .taken(handle)
+    }
+
+    /// Lets one key press of the remote go out within a second, or `nil` when something else is being sent.
+    /// A key opens no turn, so there is nothing to confirm afterwards. `alongsideSent` also allows it while
+    /// a turn is only waiting to see its result on the screen. Always pair it with `finishKey`.
+    package func takeKey(alongsideSent: Bool) -> LaunchWindow? {
+        reconcileClaimIfNeeded()
+        let current = now()
+        if let holdUntil = restartHoldUntil, current < holdUntil { return nil }
+        guard !shutDown, keyPass == nil,
+              active == nil || (alongsideSent && active?.step == .sent(answered: true)) else { return nil }
+        let pass = LaunchWindow(readingArrivedAt: current, turnDeadline: current + TurnLimits.readingFreshness, now: now)
+        keyPass = pass
+        return pass
+    }
+
+    package func finishKey(_ pass: LaunchWindow) {
+        if keyPass === pass { keyPass = nil }
     }
 
     /// Registers an observer invoked synchronously whenever any turn is taken.
@@ -724,6 +744,7 @@ package actor TurnGate {
     /// Validates that a `LaunchWindow` was issued by this gate for its active saved `sending` turn.
     func accepts(_ window: LaunchWindow) -> Bool {
         reconcileClaimIfNeeded()
+        if keyPass === window { return !shutDown }
         guard let current = active,
               current.step == .sending(saved: true),
               current.pass === window,
@@ -746,6 +767,7 @@ package actor TurnGate {
         shutDown = true
         cancelTurnTimer()
         cancelSaveRetryTimer()
+        _ = keyPass?.cancelBeforeSend()
         saveTask?.cancel()
         saveTask = nil
         activeSave = nil
