@@ -503,7 +503,7 @@ test('a TV that shows an old stage after it was stuck is found, whatever its clo
   })
   assert.equal((await live([[300, 110], [350, 1_300], [400, 1_301]])).failed, '')
   assert.match((await live([[300, 110], [900, 1_300]])).failed, /for 600 ms it drew step 110/)
-  assert.match((await live([])).failed, /never got to step/)
+  assert.match((await live([])).failed, /the last one was step 100/)
   assert.match((await live([[300, 1_300], [350, 110]])).failed, /older frame/)
 })
 

@@ -276,11 +276,11 @@ async function tvStopsReading(context) {
   if (isLive) await until(() => phones.some(phone => context.turnOf(phone)) || !isOn(), 'a round', 60_000).catch(() => {})
   // Old frames may still come in: they were on their way. What counts is what the TV draws from them.
   const place = ({ stage: round, step }) => round * 1e6 + step
-  const goalFrom = drawn => {
+  const movedOn = drawn => {
     const before = drawn.filter(({ at }) => at < cameBackAt).at(-1)
-    return now > stage || !before ? now * 1e6 : place(before) + away * 0.03 - LIVE_STEPS // 30 steps a second.
+    return moment => moment.stage >= now && (!before || place(moment) > place(before) + LIVE_STEPS)
   }
-  if (isLive) await until(async () => { const { drawn } = await tv.log(); return !isOn() || drawn.some(moment => place(moment) >= goalFrom(drawn)) }, 'the newest picture', 12_000).catch(() => {})
+  if (isLive) await until(async () => { const { drawn } = await tv.log(); return !isOn() || drawn.some(movedOn(drawn)) }, 'the newest picture', 12_000).catch(() => {})
   await pause(2_000)
   const { painted, drawn } = await tv.log()
   // What waited in the line comes all at once, in order. It may flash by, but not stay.
@@ -297,12 +297,13 @@ async function tvStopsReading(context) {
   }
   check('the TV never goes back', painted.every(({ stage: shown }, i) => i === 0 || shown >= painted[i - 1].stage), painted.map(({ stage: shown }) => shown).join(', '))
   if (!isLive) return
-  const goal = goalFrom(drawn)
+  // An old picture is one it has to jump from later on. The new one goes on step by step.
+  const jumps = drawn.filter((moment, i) => i > 0 && moment.stage === drawn[i - 1].stage && moment.step - drawn[i - 1].step > LIVE_STEPS)
   const last = drawn.at(-1)
-  const live = flash(drawn, moment => place(moment) >= goal)
+  const live = flash(drawn, moment => movedOn(drawn)(moment) && !jumps.some(jump => jump.at > moment.at))
   check('the TV draws the round where it is now', live.fresh && live.late <= FLASH_MS, live.fresh
     ? `for ${live.late.toFixed(0)} ms it drew step ${live.first.step} of stage ${live.first.stage}`
-    : `it never got to step ${Math.round(goal % 1e6)} of stage ${now}${last ? `, and the last one was step ${last.step} of stage ${last.stage}` : ''}`)
+    : `the last one was ${last ? `step ${last.step} of stage ${last.stage}` : 'never drawn'}, and the game was at stage ${now}`)
   if (live.fresh) say(`  it draws the newest picture ${Math.round(live.fresh.at - cameBackAt)} ms later`)
   check('the picture never goes back', drawn.every((moment, i) => i === 0 || place(moment) >= place(drawn[i - 1])), 'an older frame came after a newer one')
 }
