@@ -17,6 +17,7 @@ import {
 import { DEFAULT_AVATARS, pickQuestionChoices } from './packs.mjs'
 import { createRoom } from './room.mjs'
 import { assertEventsSafe, assertViewSafe, mulberry32 } from './test-helpers.mjs'
+import { loadWords } from './words/words.mjs'
 
 const EXPECTED_KIDS_KEYS = [
   'dog', 'cat', 'fish', 'turtle', 'crab', 'chicken', 'pig', 'butterfly',
@@ -74,14 +75,19 @@ test('real repo art and kids pack pass startup validation with exact 1-to-1 key 
     assert.equal(avatarSet.has(key), false, `Pack key "${key}" overlaps player avatars`)
   }
 
-  // Exact bijection: every listed key has an SVG file, and every SVG file is listed.
-  const expectedAllKeys = new Set([...kidsKeys, ...DEFAULT_AVATARS])
+  // Exact bijection: every SVG file is an avatar, in kids.json, or used by imposter/charades words.
+  const words = loadWords()
+  const wordKeys = [
+    ...Object.values(words.imposter.pictures),
+    ...words.charades.pictures,
+  ]
+  const expectedAllKeys = new Set([...kidsKeys, ...wordKeys, ...DEFAULT_AVATARS])
   const diskSvgKeys = new Set(
     fs.readdirSync(DEFAULT_ART_DIR)
       .filter(f => f.endsWith('.svg'))
       .map(f => f.slice(0, -4)),
   )
-  assert.equal(expectedAllKeys.size, 36)
+  assert.ok(expectedAllKeys.size >= 36 + 48, `Expected at least 84 SVGs, got ${expectedAllKeys.size}`)
   assert.deepEqual([...diskSvgKeys].sort(), [...expectedAllKeys].sort())
   assert.deepEqual([...content.art.keys()].sort(), [...expectedAllKeys].sort())
 

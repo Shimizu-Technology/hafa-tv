@@ -364,7 +364,10 @@ export function checkFake(raw, sources) {
 
 export function checkImposter(raw, sources) {
   return attempt(() => {
-    objectWith(raw, ['groups'], 'imposter.json')
+    const keys = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'pictures')
+      ? ['groups', 'pictures']
+      : ['groups']
+    objectWith(raw, keys, 'imposter.json')
     const groups = listOf(raw.groups, MINIMUMS.groups, 200, 'groups').map((entry, i) => {
       objectWith(entry, ['name', 'words'], `groups[${i}]`)
       const name = plainText(entry.name, LIMITS.groupName, `groups[${i}].name`)
@@ -375,7 +378,24 @@ export function checkImposter(raw, sources) {
     })
     refuseRepeats(groups.map(group => group.name), 'group names')
     refuseRepeats(groups.flatMap(group => group.words), 'words')
-    return Object.freeze({ groups: Object.freeze(groups) })
+
+    const knownWords = new Set(groups.flatMap(group => group.words))
+    const pictures = {}
+    if (Object.hasOwn(raw, 'pictures')) {
+      if (raw.pictures === null || typeof raw.pictures !== 'object' || Array.isArray(raw.pictures)) {
+        refuse('bad-shape', 'pictures must be an object mapping words to picture names')
+      }
+      for (const [word, key] of Object.entries(raw.pictures)) {
+        if (!knownWords.has(word)) {
+          refuse('unknown-word', `pictures names "${word}", which is not in any group`)
+        }
+        if (typeof key !== 'string' || !ID_RE.test(key)) {
+          refuse('bad-shape', `pictures["${word}"] must be a picture name`)
+        }
+        pictures[word] = key
+      }
+    }
+    return Object.freeze({ groups: Object.freeze(groups), pictures: Object.freeze(pictures) })
   })
 }
 
@@ -457,7 +477,12 @@ const HOLD_BACK = Object.freeze({
       .map(group => Object.freeze({ name: group.name, words: Object.freeze(group.words.filter(keep)) }))
       .filter(group => group.words.length >= GROUP_WORDS_LEFT)
     listOf(groups, MINIMUMS.groups, 200, 'groups, without unchecked words,')
-    return { groups: Object.freeze(groups) }
+    const keptWords = new Set(groups.flatMap(group => group.words))
+    const pictures = {}
+    for (const [word, key] of Object.entries(value.pictures ?? {})) {
+      if (keptWords.has(word)) pictures[word] = key
+    }
+    return { groups: Object.freeze(groups), pictures: Object.freeze(pictures) }
   },
   charades(value, uncheckedIn, note) {
     const left = { pictures: value.pictures }

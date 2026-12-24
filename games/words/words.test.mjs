@@ -5,7 +5,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { after, describe } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import {
+  DEFAULT_ART_DIR,
+  MAX_SVG_BYTES,
+  PALETTE,
+  validateSvg,
+} from '../content.mjs'
+import { DEFAULT_AVATARS } from '../packs.mjs'
 import {
   DEFAULT_WORDS_DIR,
   GAMES,
@@ -17,7 +23,6 @@ import {
 } from './words.mjs'
 
 const FILES = ['fake.json', 'imposter.json', 'charades.json', 'likely.json', 'sources.json']
-const KIDS_PACK = fileURLToPath(new URL('../packs/kids.json', import.meta.url))
 const tempDirs = []
 
 function readReal(file) {
@@ -93,10 +98,35 @@ describe('the real words', () => {
     for (const level of LEVELS) assert.equal(words.charades[level].length, 40, level)
   })
 
-  test("the charades pictures are all in the kids' pack", () => {
-    const pack = JSON.parse(fs.readFileSync(KIDS_PACK, 'utf8'))
-    const keys = new Set(pack.entries.map(item => item.key))
-    for (const key of words.charades.pictures) assert.ok(keys.has(key), key)
+  test('every named picture in imposter and charades exists in games/art and is safe', () => {
+    const avatarSet = new Set(DEFAULT_AVATARS)
+    const paletteColors = new Set(Object.values(PALETTE).map(c => c.toUpperCase()))
+    const allPictureKeys = new Set([
+      ...Object.values(words.imposter.pictures),
+      ...words.charades.pictures,
+    ])
+    assert.ok(allPictureKeys.size >= 70, `Expected at least 70 pictured keys, got ${allPictureKeys.size}`)
+
+    for (const key of allPictureKeys) {
+      assert.equal(avatarSet.has(key), false, `Picture "${key}" must not reuse an avatar`)
+      const filePath = path.join(DEFAULT_ART_DIR, `${key}.svg`)
+      const stat = fs.lstatSync(filePath)
+      assert.ok(stat.isFile(), `${key}.svg must be a regular file`)
+      const source = fs.readFileSync(filePath, 'utf8')
+      const checked = validateSvg(source, { maxBytes: MAX_SVG_BYTES })
+      assert.equal(checked.ok, true, `${key}.svg failed safety check: ${checked.reason}`)
+      for (const match of source.matchAll(/#[0-9a-fA-F]{3,6}/g)) {
+        assert.ok(paletteColors.has(match[0].toUpperCase()), `${key}.svg uses undocumented color ${match[0]}`)
+      }
+    }
+  })
+
+  test('imposter covers at least 12 groups with 4 or more pictured words', () => {
+    const picturedGroups = words.imposter.groups.filter(
+      group => group.words.filter(word => Object.hasOwn(words.imposter.pictures, word)).length >= 4,
+    )
+    assert.ok(picturedGroups.length >= 12, `Expected >= 12 groups with >= 4 pictured words, got ${picturedGroups.length}`)
+    assert.ok(Object.isFrozen(words.imposter.pictures))
   })
 
   test('likely has 100 lines, at least a third for children', () => {
@@ -288,17 +318,33 @@ describe('a Chamorro word the grandparents have not checked', () => {
   })
 
   test('is found in a decoy, a group name, a thing to act and a line, in any spelling', () => {
-    const words = loadWith({ ...added, sources: marked(() => false) })
+    const words = loadWith({
+      ...added,
+      imposter: file => {
+        file.groups[2].name = 'Titiyas table'
+        file.pictures.kelaguen = 'egg'
+      },
+      sources: marked(() => false),
+    })
     assert.deepEqual(words.rejectedWords, [])
     assert.ok(!has(words, 'kelaguen') && !has(words, 'titiyas'))
+    assert.equal(Object.hasOwn(words.imposter.pictures, 'kelaguen'), false)
     assert.equal(words.fake.questions.length, 78)
     assert.equal(words.imposter.groups.length, 24)
     assert.equal(words.charades.easy.length, 39)
     assert.equal(words.likely.lines.length, 99)
     for (const game of GAMES) assert.ok(words.heldBack.some(entry => entry.game === game), game)
 
-    const checked = loadWith({ ...added, sources: marked(() => true) })
+    const checked = loadWith({
+      ...added,
+      imposter: file => {
+        file.groups[2].name = 'Titiyas table'
+        file.pictures.kelaguen = 'egg'
+      },
+      sources: marked(() => true),
+    })
     assert.deepEqual([checked.rejectedWords, checked.heldBack], [[], []])
+    assert.equal(checked.imposter.pictures.kelaguen, 'egg')
     assert.equal(checked.likely.lines.length, 100)
   })
 
@@ -320,6 +366,9 @@ describe('imposter, charades and likely', () => {
     ['imposter', 'a long word', 'too-long', f => { f.groups[0].words[0] = 'x'.repeat(LIMITS.groupWord + 1) }],
     ['imposter', 'an unmarked word', 'unmarked-word', f => { f.groups[0].words[0] = "å'pan" }],
     ['imposter', 'a blank', 'bad-letters', f => { f.groups[0].words[0] = '___' }],
+    ['imposter', 'pictures that is not an object', 'bad-shape', f => { f.pictures = ['dog'] }],
+    ['imposter', 'a picture for an unknown word', 'unknown-word', f => { f.pictures['not-a-word'] = 'dog' }],
+    ['imposter', 'a bad imposter picture name', 'bad-shape', f => { f.pictures.dog = '../dog' }],
     ['charades', 'a blank', 'bad-letters', f => { f.easy[0] = 'A dog and a ___' }],
     ['charades', 'a missing level', 'bad-shape', f => { delete f.hard }],
     ['charades', 'the same thing on two levels', 'repeat', f => { f.hard[0] = f.easy[0] }],
