@@ -358,12 +358,14 @@
     return (setup && setup.v === 2) ? 'Set ' + gameId + ' ' + key + ' ' + value : 'Set ' + key + ' ' + value
   }
 
-  function signalForStart(setup) {
-    return (setup && setup.v === 2) ? 'Start' : 'Start game'
+  function signalForStart(setup, gameId) {
+    var id = gameId || (setup && setup.chosen) || ''
+    return (setup && setup.v === 2 && id) ? 'Start ' + id : 'Start game'
   }
 
-  function signalForContinue(setup) {
-    return (setup && setup.v === 2) ? 'Continue' : 'Start game'
+  function signalForContinue(setup, gameId) {
+    var id = gameId || (setup && setup.chosen) || ''
+    return id ? 'Continue ' + id : ((setup && setup.v === 2) ? 'Continue' : 'Start game')
   }
 
   function resultsWinnerLine(view) {
@@ -1762,7 +1764,7 @@
       }, PENDING_SIGNAL_TIMEOUT_MS)
       lastStartAt = nowMono()
       sound.play('start')
-      emitSignal(signalForStart(setup), {
+      emitSignal(signalForStart(setup, game.id), {
         kind: 'start',
         game: game.id,
         stage: stage,
@@ -2329,7 +2331,7 @@
       }, PENDING_SIGNAL_TIMEOUT_MS)
       sound.play('pick')
       var setup = normalizeTvSetup(currentView)
-      var sig = (currentView.howTo && currentView.howTo.signal) || signalForContinue(setup)
+      var sig = (currentView.howTo && currentView.howTo.signal) || signalForContinue(setup, currentView.game)
       emitSignal(sig, {
         kind: 'continue',
         game: currentView.game,

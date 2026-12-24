@@ -146,7 +146,8 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.deepEqual(grouped[2].games.map(g => g.id), ['fake', 'imposter', 'likely', 'year'])
   assert.equal(Screen.signalForChoose(twelve, 'splash'), 'Choose splash')
   assert.equal(Screen.signalForOption(twelve, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
-  assert.equal(Screen.signalForStart(twelve), 'Start')
+  assert.equal(Screen.signalForStart(twelve, 'splash'), 'Start splash')
+  assert.equal(Screen.signalForContinue(twelve, 'splash'), 'Continue splash')
 
   // Every game's goal line is <= 8 words
   for (const id of Object.keys(Screen.GAME_GOALS)) {
@@ -418,26 +419,13 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await page.run(`window.__heldPulse(); window.fetch = window.__realFetch`)
   await new Promise(resolve => setTimeout(resolve, 350))
   assert.equal(roomState().status, 'lobby', 'queued Start for match must be dropped when chosen changed to draw')
-  assert.deepEqual(await page.run(`window.__sentAfterHold.filter(n => n === 'Start')`), [])
+  assert.deepEqual(await page.run(`window.__sentAfterHold.filter(n => n.startsWith('Start'))`), [])
   await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start'`)
 
   // 6. Finding 2: Start never locks on "Starting…" if server refuses (e.g. player leaves right as Start fires)
   games.hub.dispatch({ type: 'choose', game: 'draw' })
   await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
-  // Remove p2 so Draw and Guess (min 2) will refuse Start, while holding /event briefly so TV still thinks 2 are in
-  await page.run(`(() => {
-    window.__dropStart = true
-    window.__realFetch2 = window.fetch
-    window.fetch = (url, opts) => {
-      if (url === '/event' && window.__dropStart && JSON.parse(opts.body)[0] === 'Start') {
-        window.__dropStart = false
-        // Simulate server refusing Start silently (still returns valid next challenge on active state, room stays lobby)
-        return window.__realFetch2(url, { ...opts, body: opts.body })
-      }
-      return window.__realFetch2(url, opts)
-    }
-  })()`)
-  // Dispatch leave for p2 on the server right after Start click before network settles
+  // Dispatch leave for p2 on the server right after Start click
   const startPromise = page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
   games.hub.dispatch({ type: 'leave', tokenHash: p2.tokenHash })
   await startPromise
@@ -446,11 +434,19 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   const p2b = addPlayer('Mina', 'avatar-03')
   await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Start' && !document.querySelector('[data-focus-key="action:start"]').disabled`, 'Start button recovers from Starting…', 6_000)
 
-  // 7. Real remote OK starts Coconut Catch -> finish it -> Finding 3: Another game -> choose Draw -> Back -> Play again starts Coconut Catch (NOT Draw)!
+  // 7. Real remote OK starts Coconut Catch -> enters real how-to -> OK sends Continue coconut -> playing -> finish ->
+  //    Finding 3: Another game -> choose Draw -> Back -> Play again starts Coconut Catch (NOT Draw)!
   games.hub.dispatch({ type: 'choose', game: 'coconut' })
   await page.until(`document.querySelector('[data-game-id="coconut"]').classList.contains('is-chosen')`)
   await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
   await waitUntil(() => roomState().status === 'playing' && roomState().game.kind === 'coconut')
+  if (roomState().game.stage === 'how-to') {
+    await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'how-to'`)
+    // Double-OK right after Start is ignored; wait past double-tap guard then press OK to send real Continue coconut
+    await new Promise(resolve => setTimeout(resolve, 650))
+    await pressKey('Enter', 13)
+    await waitUntil(() => roomState().status === 'playing' && roomState().game.stage !== 'how-to')
+  }
 
   // Finish the game cleanly without jumping past screen.mjs's 9 s silence limit
   games.hub.dispatch({ type: 'operator-skip', stage: roomState().stageNumber })
@@ -468,6 +464,7 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await page.run(`document.querySelector('[data-focus-key="results:again"]').click()`)
   await waitUntil(() => roomState().status === 'playing')
   assert.equal(roomState().game.kind, 'coconut', 'Play again from Coconut Catch Results must restart coconut, not draw')
+  assert.notEqual(roomState().game.stage, 'how-to', 'Play again of the game that just ended skips how-to')
   assert.ok(p1.id && p2b.id)
 })
 
