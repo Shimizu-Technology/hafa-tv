@@ -327,6 +327,9 @@
   margin: 3vh 0;
 }
 
+/* Up to eight: rows of four, so seven are 4 and 3 instead of 5 and 2. */
+.game-imposter .imp-words.is-short { max-width: 60vw; }
+
 .game-imposter .imp-word {
   width: 13.6vw;
   height: 13vh;

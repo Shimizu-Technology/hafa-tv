@@ -224,7 +224,7 @@ const draws = {
     }
     ctx.buzz(60)
     add(root, 'h1', 'imp-title', 'Name the word for 1 point')
-    const grid = add(root, 'div', 'imp-words')
+    const grid = add(root, 'div', view.words.length > 8 ? 'imp-words' : 'imp-words is-short')
     const name = ctx.act('name')
     const all = view.words.map((word, entry) => button(grid, 'imp-choice', word, async () => {
       ctx.buzz()

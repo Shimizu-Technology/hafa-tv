@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import { DEFAULT_WORDS_DIR, answerKey, loadWords } from '../../words/words.mjs'
 import * as rules from './rules.mjs'
 
-const { CARD_BYTES, TIMES, nextImposter } = rules
-const data = { imposter: JSON.parse(readFileSync(new URL('data/imposter.json', import.meta.url))) }
+const { CARD_BYTES, GROUPS, TIMES, groupsOf, nextImposter } = rules
 const GAMES = Number(process.env.IMPOSTER_GAMES ?? 40) // 2,000 before the game is called done
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 
@@ -65,7 +67,7 @@ test('before the reveal nothing sent shows who it is: the TV and the sizes are t
         const { deck, n } = state
         const other = { ...state, imposter, deck: deck.map((round, i) => {
           const now = i === n - 1 ? long ?? round : round
-          return { ...now, word: now.words[wordAt] }
+          return { ...now, word: now.words[wordAt % now.words.length] }
         }) }
         return {
           tv: JSON.stringify(rules.tv(other, { seats, now: t.now() })),
@@ -387,13 +389,60 @@ test('a little one sees the word drawn when there is a picture of it', () => {
     ['mango', 'egg', 'moon', 'ball', 'plain', 'plain'])
 })
 
-test('the words fit, are plain, and ten different ones are in each group', async () => {
-  const names = data.imposter.groups.map(({ name }) => name)
+test('a word the grandparents have not checked never reaches a game', async () => {
+  const held = loadWords().heldBack.filter(({ game }) => game === 'imposter').map(({ text }) => answerKey(text))
+  assert.ok(GROUPS.every(({ words }) => words.every(word => !held.includes(answerKey(word)))))
+  for (let seed = 1; seed <= 60; seed++) {
+    const t = await table({ players: 3, seed, words: 'five' })
+    const said = t.at().deck.flatMap(({ words, word }) => [...words, word]).map(answerKey)
+    assert.deepEqual(said.filter(word => held.includes(word)), [])
+  }
+
+  // Also when every word is checked one day: take the yes back from one, and it's gone.
+  const dir = mkdtempSync(join(tmpdir(), 'imposter-words-'))
+  try {
+    cpSync(DEFAULT_WORDS_DIR, dir, { recursive: true })
+    const sources = JSON.parse(readFileSync(join(dir, 'sources.json')))
+    const save = yes => writeFileSync(join(dir, 'sources.json'),
+      JSON.stringify({ ...sources, words: sources.words.map(entry => ({ ...entry, checkedByGrandparents: yes(entry) })) }))
+    const all = () => groupsOf(loadWords({ dir })).flatMap(({ words }) => words).map(answerKey)
+    save(() => true)
+    const everything = all()
+    const one = sources.words.find(({ word }) => everything.includes(answerKey(word)))
+    save(entry => entry !== one)
+    assert.ok(!all().includes(answerKey(one.word)))
+    assert.ok(all().length < everything.length)
+    // Nobody can tell what was checked: no game rather than a wrong word.
+    writeFileSync(join(dir, 'sources.json'), '{}')
+    assert.throws(() => groupsOf(loadWords({ dir })), /no words/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a group can be short: a place past its end is refused, every place in it counts', async () => {
+  const most = Math.max(...GROUPS.map(({ words }) => words.length))
+  for (const size of [5, 7, 9, 10]) {
+    const t = await table({ players: 4 })
+    t.catch()
+    const { imposter, deck: [{ words, ...first }, ...rest] } = t.at()
+    const state = { ...t.at(), deck: [{ ...first, words: words.slice(0, size), word: words[size - 1] }, ...rest] }
+    const seats = t.players().map(id => ({ id, connected: true, away: false, little: false, crown: false }))
+    const name = entry => rules.act(state, { seats, player: { id: imposter }, action: { type: 'name', entry }, now: t.now(), random: () => 0 })
+    for (let entry = size; entry < most; entry++) assert.deepEqual(name(entry), { refuse: 'bad-choice' })
+    if (size <= words.length) assert.equal(name(size - 1).points[imposter], 1)
+    refused(t.act(imposter, 'name', { entry: most }), 'bad-fields')
+    assert.equal(t.at().stage, 'guess')
+  }
+})
+
+test('the words fit, are plain and different, and there are enough for the longest game', async () => {
+  const names = GROUPS.map(({ name }) => name)
   assert.equal(new Set(names).size, names.length)
-  assert.ok(names.length >= 25)
-  for (const { name, words } of data.imposter.groups) {
+  assert.ok(names.length >= 5)
+  for (const { name, words } of GROUPS) {
     assert.ok([...name].length <= 24, name)
-    assert.equal(new Set(words.map(word => word.toLowerCase())).size, 10, name)
+    assert.ok(words.length >= 5 && new Set(words.map(word => word.toLowerCase())).size === words.length, name)
     for (const word of words) assert.ok([...word].length <= 24 && /^[\p{L}\p{M}' -]+$/u.test(word), word)
   }
 })
@@ -427,7 +476,7 @@ async function play({ players, seed, calm }) {
           const target = chance(0.35) && id !== state.imposter ? state.imposter : here.filter(other => other !== id)[Math.floor(random() * (here.length - 1))]
           return plan(id, 3_000, 16_000, 'vote', { entry: state.who.indexOf(target) })
         }),
-        guess: () => [plan(state.imposter, 4_000, 14_000, 'name', { entry: Math.floor(random() * 10) })],
+        guess: () => [plan(state.imposter, 4_000, 14_000, 'name', { entry: Math.floor(random() * state.deck[state.n - 1].words.length) })],
       }[state.stage]?.() ?? []
       plans.sort((a, b) => a.at - b.at)
     }

@@ -144,7 +144,7 @@
       var line = add(box, 'div', 'imp-line')
       face(line, 'is-middle', view.imposter, true)
       add(line, 'h1', 'imp-title', nameOf(view.imposter) + ', which word was it?')
-      var words = add(box, 'div', 'imp-words')
+      var words = add(box, 'div', view.words.length > 8 ? 'imp-words' : 'imp-words is-short')
       for (var i = 0; i < view.words.length; i++) add(words, 'div', 'imp-word', view.words[i])
       add(box, 'p', 'imp-sub', 'Everyone else: don\u2019t say it!')
     },

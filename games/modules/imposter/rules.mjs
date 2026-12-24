@@ -12,6 +12,16 @@
 //   - Who starts, the talk lines and the seats in a list never depend on who the imposter is.
 
 import { allDone, littleOnes, shuffle, whoPlays } from '../../rounds.mjs'
+import { loadWords } from '../../words/words.mjs'
+
+// Only from loadWords(), never from the file: it leaves out the words the grandparents haven't checked, so a
+// group can have fewer than ten. Without words this throws, and the loader leaves the whole game out.
+export function groupsOf({ imposter, rejectedWords }) {
+  if (imposter) return imposter.groups
+  throw new Error(`no words: ${rejectedWords.map(({ file, reason }) => `${file}: ${reason}`).join('; ')}`)
+}
+export const GROUPS = groupsOf(loadWords())
+const MOST_WORDS = Math.max(...GROUPS.map(({ words }) => words.length))
 
 export const LEAST = 3
 export const TIMES = Object.freeze({
@@ -53,7 +63,7 @@ export const actions = {
   done: { from: 'any', fields: {} },
   ready: { from: 'any', fields: {} },
   vote: { from: 'any', fields: { entry: { min: 0, max: 7 } } }, // a place in `who`
-  name: { from: 'any', fields: { entry: { min: 0, max: 9 } } }, // one of the group's ten words
+  name: { from: 'any', fields: { entry: { min: 0, max: MOST_WORDS - 1 } } }, // a place in the group's words
 }
 
 const to = (state, stage, ms, now, more = {}) => ({ ...state, ...more, stage, ms, dueAt: now + ms })
@@ -63,8 +73,8 @@ const pick = (items, random) => shuffle(items, random)[0]
 const left = state => state.who.filter(id => !state.gone.includes(id))
 const hereOf = (state, seats) => left(state).filter(id => seats.some(seat => seat.id === id && !seat.away))
 
-export function start({ seats, options, data, now, random }) {
-  const deck = shuffle(data.imposter.groups, random)
+export function start({ seats, options, now, random }) {
+  const deck = shuffle(GROUPS, random)
     .slice(0, ROUNDS[options?.words] ?? ROUNDS.three)
     .map(({ name, words }) => ({ group: name, words: shuffle(words.map(big), random), word: big(pick(words, random)) }))
   const state = { deck, n: 0, talkMs: TALK[options?.talk] ?? TALK.normal, been: [], score: {}, escapes: {}, who: [], gone: [] }
@@ -204,9 +214,12 @@ export function act(state, { seats, player, action, now, random }) {
       if (id === player.id || !left(state).includes(id)) return { refuse: 'bad-choice' }
       return settle({ ...state, votes: { ...state.votes, [player.id]: id } }, seats, now, random)
     }
-    default:
+    default: {
       if (player.id !== state.imposter) return { refuse: 'not-you' }
-      return toResult(state, now, state.deck[state.n - 1].words[action.entry])
+      // This group can be shorter than the longest one.
+      const { words } = state.deck[state.n - 1]
+      return action.entry < words.length ? toResult(state, now, words[action.entry]) : { refuse: 'bad-choice' }
+    }
   }
 }
 
