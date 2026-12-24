@@ -700,13 +700,17 @@
       g.appendChild(svgEl('circle', { cx: '204', cy: '192', r: '34', fill: '#43C667' }))
       g.appendChild(svgEl('path', { d: 'M188 192 L199 204 L222 178', fill: 'none', stroke: '#FFFFFF', 'stroke-width': '11' }))
     } else if (gameId === 'draw') {
+      g.setAttribute('transform', 'translate(-6 0)')
       g.appendChild(svgEl('rect', { x: '24', y: '44', width: '174', height: '174', rx: '24', fill: '#FFFDF8' }))
       g.appendChild(svgEl('path', { d: 'M52 178 C54 134 94 126 106 154 C118 182 146 164 146 130 C146 98 112 86 84 100', fill: 'none', stroke: '#3BA3F8', 'stroke-width': '14' }))
       g.appendChild(svgEl('circle', { cx: '80', cy: '102', r: '10', fill: '#EF4B4C', 'stroke-width': '6' }))
       var pen = svgEl('g', { transform: 'rotate(38 184 108)' })
       pen.appendChild(svgEl('rect', { x: '164', y: '28', width: '40', height: '130', rx: '8', fill: '#FFD13B' }))
       pen.appendChild(svgEl('rect', { x: '164', y: '28', width: '40', height: '26', rx: '8', fill: '#FF9BB3' }))
+      pen.appendChild(svgEl('rect', { x: '164', y: '50', width: '40', height: '14', fill: '#CBD7E3' }))
       pen.appendChild(svgEl('polygon', { points: '164,158 204,158 184,198', fill: '#F2C58D' }))
+      pen.appendChild(svgEl('polygon', { points: '175,180 193,180 184,198', fill: '#1A2332', stroke: 'none' }))
+      pen.appendChild(svgEl('line', { x1: '184', y1: '64', x2: '184', y2: '158', 'stroke-width': '6' }))
       g.appendChild(pen)
     } else {
       g.appendChild(svgEl('rect', { x: '34', y: '34', width: '188', height: '188', rx: '36', fill: '#9FF3DC' }))
