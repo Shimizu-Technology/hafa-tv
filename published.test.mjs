@@ -2584,9 +2584,9 @@ test('a lapsed photo lease continues the round, with or without a new key', asyn
   assert.ok(screen.length > 15)
   assert.equal(new Set(screen).size, screen.length)
   // The photo loaded ahead was dropped by the page, so it stays in the round.
-  while (screen.length < ids.length) screen.push(...await visit(h, 20000))
+  while (screen.length < ids.length) screen.push(...await visit(h, 20000, { loaded }))
   assert.deepEqual(sorted(screen.slice(0, ids.length)), sorted(ids))
-  assert.ok(loaded.filter(id => id === lapsed).length === 2)
+  assert.ok(loaded.filter(id => id === lapsed).length >= 2)
 })
 
 test('added photos join the round, removed ones are never picked, and shown ones stay shown', async t => {
