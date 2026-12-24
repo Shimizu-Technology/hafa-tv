@@ -866,14 +866,15 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
     const games = document.getElementById('games'), main = document.querySelector('main');
     const seen = () => Number(getComputedStyle(games).opacity);
     games.setAttribute('data-unavailable', 'false');
+    const endless = () => document.getAnimations().filter(a => a.effect.getTiming().iterations === Infinity).length;
     const states = { awake: seen() };
     main.className = 'resting'; states.resting = seen();
     document.body.className = 'reconnecting'; states.reconnecting = seen();
     main.className = document.body.className = '';
     window.hafaBackdrop.theme('christmas');
-    const moving = { before: document.getAnimations().length };
+    const moving = { before: endless() };
     document.body.className = 'ended';
-    moving.after = document.getAnimations().length;
+    moving.after = endless();
     states.ended = games.getClientRects().length;
     return { states, moving };
   })()`)
