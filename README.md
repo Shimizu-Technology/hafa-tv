@@ -413,6 +413,17 @@ socket can't be opened, the log says `gameLinkFailed` once and the service tries
 again every 30 seconds. Until the game server connects, the Games button is dimmed.
 
 To let phones start a game too, add `"game"` to the `phoneActions` list.
+Update the control page before you do: an older one refuses the service's answer
+once games are in it.
+
+A game ends with **End game** on the TV or a phone, or with Home on a remote. The
+service then puts the TV on its own Home and opens Hafa TV again, as it does at
+any other time. If the game server stops or its page goes quiet, the same happens
+after about 20 seconds. The service never opens Hafa TV over a game that is
+starting, on or ending. A pause set during a game leaves the game alone, and
+Hafa TV comes back when the pause is over. Starting a game ends a pause.
+
+To switch games off, take the four keys and `"game"` out and restart the service.
 
 ### Optional private app icons
 
