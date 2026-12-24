@@ -57,12 +57,11 @@
   // This page can't sign in twice, but the Mac opens a new one by itself once it has missed this
   // one for a while. Say so and keep the photos, and ask for Home only when that didn't happen.
   // An unconfirmed Jellyfin may be on its way to the screen, so the Mac leaves that one alone.
-  function lost(message, leaving) {
+  function lost(message) {
     if (ended) return
     if (!comesBack || selected === 'Jellyfin') return end(message)
     close()
-    if (leaving || document.hidden || !backdrop || typeof backdrop.hold !== 'function') dropPictures()
-    else backdrop.hold()
+    if (!backdrop || typeof backdrop.hold !== 'function' || !backdrop.hold()) dropPictures()
     photoKey = null
     if (document.body) document.body.className += ' reconnecting'
     check.textContent = 'Connection lost'
@@ -83,8 +82,8 @@
     status.textContent = message + (unattended || comesBack ? ' Press Home to return.' : launcher ?
       ' Press Home and ask the operator to relaunch Hafa TV.' : ' Press Home and ask the operator for a fresh test.')
   }
-  function failed(leaving) {
-    lost(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.', leaving === true)
+  function failed() {
+    lost(selected ? selected + ' choice unconfirmed.' : 'Connection unconfirmed.')
   }
   function deadline() {
     if (unattended && active) return contact + 9000
@@ -372,7 +371,7 @@
     if (e.keyCode === 13 || e.key === 'Enter') held = false
   })
   window.addEventListener('blur', function () { held = false })
-  window.addEventListener('pagehide', function () { failed(true) })
+  window.addEventListener('pagehide', failed)
   document.addEventListener('visibilitychange', function () { if (document.hidden) failed() })
   document.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
   window.addEventListener('freeze', function () { if (publishedPhotos) { clearPhotos(); clearMessage() } })
