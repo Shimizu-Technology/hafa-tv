@@ -1,3 +1,5 @@
+import { can } from './rights.js'
+
 const MAX_MESSAGE = 120
 const MIN_SECONDS = 5
 const MAX_SECONDS = 60
@@ -22,6 +24,11 @@ const EXPIRY_OPTIONS = [
   ['7d', '7 days']
 ]
 const SPEED_PRESETS = [5, 8, 15, 30, 60]
+const THEMES = [
+  ['auto', 'By date', 'Dresses up by itself for the season. Christmas is up from December 1 to 26.'],
+  ['christmas', 'Christmas', 'Snow, lights and “Merry Christmas” until you change it.'],
+  ['none', 'None', 'Just the photos, all year.']
+]
 const TV_APPS = ['YouTube', 'Disney+', 'Netflix', 'Hulu', 'Peacock']
 const PAUSE_OPTIONS = [
   [15, '15 min'],
@@ -60,7 +67,7 @@ function cleanText(raw) {
 
 const countCharacters = raw => [...cleanText(raw)].length
 
-const UNCONFIRMED = 'Couldn’t reach Hafa TV, so this may not have been saved. Check what’s shown here, then try again.'
+const UNCONFIRMED = ' This may not have been saved. Check what’s shown here, then try again.'
 
 function previewExpiry(choice, time) {
   if (choice === '1h') return time + HOUR_MS
@@ -108,7 +115,7 @@ function speedLabel(seconds) {
 }
 
 function messageErrorText(error) {
-  if (error.status === undefined) return UNCONFIRMED
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + UNCONFIRMED
   return {
     'message-empty': 'Type a message before posting.',
     'message-too-long': 'Message is too long. Shorten it to 120 characters or fewer.',
@@ -117,18 +124,27 @@ function messageErrorText(error) {
     'invalid-expiry': 'Choose when the message should leave the TV.',
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error?.message] ?? 'Couldn’t save the message. Try again.'
 }
 
 function speedErrorText(error) {
-  if (error.status === undefined) return UNCONFIRMED
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + UNCONFIRMED
   return {
     'invalid-seconds': 'Choose a whole number between 5 and 60 seconds.',
     'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
     'slow-down': 'Wait a minute and try again.',
-    'try-again': 'Couldn’t reach Hafa TV. Try again.'
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
   }[error?.message] ?? 'Couldn’t save the slideshow speed. Try again.'
+}
+
+function themeErrorText(error) {
+  if (error.status === undefined) return (error.reason ?? 'Can’t reach Hafa TV.') + UNCONFIRMED
+  return {
+    'photo-checking': 'Still updating the TV from an earlier change. Try again in a moment.',
+    'slow-down': 'Wait a minute and try again.',
+    'try-again': 'Something went wrong on Hafa TV. Try again.'
+  }[error?.message] ?? 'Couldn’t change the theme. Try again.'
 }
 
 function tvOnNowText(state, readingAge) {
@@ -575,7 +591,7 @@ function createButtonGuard({ main, onObserve } = {}) {
 
 export function tvScreen({
   main, node, box, panel, button, api, notify, enterScreen, readDraft, saveDraft,
-  viewer, openModal, closeModal, onRoleChange, onAccessLost
+  viewer, openModal, closeModal, untilBack, onAccessLost
 }) {
   // Discard any stale #confirm fragment from a reload or Back navigation.
   if (location.hash === TV_CONFIRM_HASH) {
@@ -585,11 +601,11 @@ export function tvScreen({
   const draftPrefix = 'tv:' + viewer.id + ':'
   const draftTextKey = draftPrefix + 'message'
   const draftExpiryKey = draftPrefix + 'expiry'
-  const draftSpeedKey = 'owner:' + viewer.id + ':tv-speed'
+  const draftSpeedKey = draftPrefix + 'speed'
 
   const savedExpiry = readDraft(draftExpiryKey)
   const initialExpiry = EXPIRY_OPTIONS.some(([value]) => value === savedExpiry) ? savedExpiry : 'midnight'
-  const savedSpeedDraft = viewer.role === 'owner' ? Number(readDraft(draftSpeedKey)) : NaN
+  const savedSpeedDraft = can(viewer, 'tv') ? Number(readDraft(draftSpeedKey)) : NaN
 
   const view = {
     active: true,
@@ -605,8 +621,11 @@ export function tvScreen({
     // version the save returned. Someone else's later change is not this one.
     pendingMessage: null,
     pendingSpeed: null,
+    busyTheme: null,
+    pendingTheme: null,
     // A post whose reply was lost, and the version it made if it did get through.
     lostPost: null,
+    lostPostLine: false, // The line under the message is about that post, and not about something newer.
     foundVersion: null,
     wasLive: false,
     expiry: initialExpiry,
@@ -860,7 +879,7 @@ export function tvScreen({
   const content = node('div', '', 'stack tv-content')
   content.hidden = true
 
-  // --- On the TV section (live state, apps, Back to Hafa TV, owner pause) ---
+  // --- On the TV section (live state, apps, Back to Hafa TV, pause) ---
   const tvStatusCard = node('div', '', 'tv-current stack')
   const tvStatusText = node('p', 'Checking the TV…', 'tv-on-now')
   const tvPauseStatus = node('p', '', 'details tv-pause-status')
@@ -896,7 +915,7 @@ export function tvScreen({
 
   tvAppsWrap.append(tvAppButtonsGrid, returnButton, returnPauseHint, jellyfinNote)
 
-  // Owner-only pause controls inside the TV panel.
+  // Pause controls inside the TV panel, for whoever has the whole TV switch.
   let pauseSection = null
   let pauseButtons = null
   let resumeButton = null
@@ -1032,7 +1051,44 @@ export function tvScreen({
   const messagePanel = panel(node('h2', 'Home screen message'), currentWrap, form)
   messagePanel.hidden = true
 
-  // --- Slideshow speed section (under message, owners only) ---
+  // --- Theme section (between message and speed, for whoever has the whole TV switch) ---
+  let themePanel = null
+  let themeNote = null
+  let themeError = null
+  let themeStatus = null
+  let themeChoices = null
+
+  function mountThemePanel() {
+    if (themePanel) return
+    themeNote = node('p', '', 'details')
+    const group = node('div', '', 'actions tv-choices')
+    group.setAttribute('role', 'group')
+    group.setAttribute('aria-label', 'Theme')
+    themeChoices = new Map()
+    for (const [theme, label] of THEMES) {
+      const control = guardedButton(label, 'tv-theme:' + theme, () => void saveTheme(theme))
+      control.dataset.control = 'tv-theme:' + theme
+      themeChoices.set(theme, control)
+      group.append(control)
+    }
+    themeError = node('p', '', 'inline-error')
+    themeError.role = 'status'
+    themeError.hidden = true
+    themeStatus = node('p', '', 'details tv-status')
+    themeStatus.role = 'status'
+    themeStatus.hidden = true
+    themePanel = panel(node('h2', 'Theme'), group, themeNote, themeError, themeStatus)
+    messagePanel.after(themePanel)
+  }
+
+  function unmountThemePanel() {
+    if (!themePanel) return
+    for (const control of themeChoices.values()) guard.unregister(control)
+    themePanel.remove()
+    themePanel = themeNote = themeError = themeStatus = themeChoices = null
+  }
+
+  // --- Slideshow speed section (under message, for whoever has the whole TV switch) ---
   let speedPanel = null
   let speedReadout = null
   let speedNote = null
@@ -1124,6 +1180,12 @@ export function tvScreen({
     if (!element) return
     element.hidden = !text
     if (element.textContent !== (text || '')) element.textContent = text || ''
+    if (text && (element === messageError || element === speedError || element === themeError)) element.classList.toggle('inline-error', true)
+  }
+
+  // The speed panel, and its line, can be gone by the time a save fails.
+  function checkWhenBack(line, error) {
+    if (line && error.reason) untilBack(line)
   }
 
   function setTextIfChanged(element, text) {
@@ -1552,7 +1614,7 @@ export function tvScreen({
   }
 
   async function requestPause(minutes) {
-    if (!view.active || isPauseButtonsDisabled() || viewer.role !== 'owner') return
+    if (!view.active || isPauseButtonsDisabled() || !can(viewer, 'tv')) return
     const sentAt = performance.now()
     invalidateTvPolls()
     view.tv.busyPause = true
@@ -1612,7 +1674,7 @@ export function tvScreen({
   }
 
   async function requestResume() {
-    if (!view.active || isPauseButtonsDisabled() || viewer.role !== 'owner') return
+    if (!view.active || isPauseButtonsDisabled() || !can(viewer, 'tv')) return
     invalidateTvPolls()
     view.tv.busyPause = true
     setPauseMessage('')
@@ -1665,9 +1727,6 @@ export function tvScreen({
   }
 
   function reconcileTvState(data, sentAt = performance.now(), pollSeq = ++view.tv.eventSeq) {
-    if (viewer.role === 'owner' && data.canPause === false) {
-      onRoleChange('member')
-    }
     view.tv.loaded = true
     view.tv.serverDown = false
     view.tv.serverAnswerSeq = pollSeq
@@ -1769,7 +1828,7 @@ export function tvScreen({
       } else {
         tvAppsWrap.hidden = true
       }
-      if (viewer.role === 'owner' && pauseSection) {
+      if (can(viewer, 'tv') && pauseSection) {
         for (const control of pauseButtons.values()) setAriaDisabled(control, true)
         setAriaDisabled(resumeButton, true)
         setTextIfChanged(pauseErrorLine, view.tv.pauseMessage?.text ?? '')
@@ -1843,7 +1902,7 @@ export function tvScreen({
       jellyfinNote.hidden = false
     }
 
-    if (viewer.role === 'owner') {
+    if (can(viewer, 'tv')) {
       mountPauseSection()
       const pauseDisabled = isPauseButtonsDisabled()
       for (const control of pauseButtons.values()) {
@@ -1975,7 +2034,7 @@ export function tvScreen({
   }
 
   function renderSpeed() {
-    if (viewer.role !== 'owner' || typeof view.data?.seconds !== 'number') {
+    if (!can(viewer, 'tv') || typeof view.data?.seconds !== 'number') {
       unmountSpeedPanel()
       guard.syncAll()
       return
@@ -1990,6 +2049,22 @@ export function tvScreen({
     }
     speedSave.disabled = view.busySpeed || chosen === view.data.seconds
     speedSave.classList.toggle('tv-save-unchanged', !view.busySpeed && chosen === view.data.seconds)
+    guard.syncAll()
+  }
+
+  function renderTheme() {
+    if (!can(viewer, 'tv') || typeof view.data?.theme !== 'string') {
+      unmountThemePanel()
+      guard.syncAll()
+      return
+    }
+    mountThemePanel()
+    const chosen = view.busyTheme ?? view.data.theme
+    for (const [theme, control] of themeChoices) {
+      control.setAttribute('aria-pressed', String(theme === chosen))
+      control.disabled = view.busyTheme !== null
+    }
+    themeNote.textContent = THEMES.find(([theme]) => theme === chosen)?.[2] ?? ''
     guard.syncAll()
   }
 
@@ -2012,6 +2087,7 @@ export function tvScreen({
     }
     messagePanel.hidden = false
     renderCurrent()
+    renderTheme()
     renderSpeed()
     guard.syncAll()
   }
@@ -2023,6 +2099,10 @@ export function tvScreen({
       setInline(messageError, '')
       setInline(messageStatus, '')
       view.wasLive = false
+    }
+    if (view.data.themeVersion !== data.themeVersion) {
+      setInline(themeError, '')
+      setInline(themeStatus, '')
     }
     if (view.data.secondsVersion !== data.secondsVersion) {
       setInline(speedError, '')
@@ -2059,8 +2139,17 @@ export function tvScreen({
       const text = message.kind === 'clear' ? 'Cleared.'
         : activeMessage() ? 'Message is on the TV.'
           : 'That message’s time ran out before it reached the TV.'
+      if (view.lostPostLine) setInline(messageError, '')
       setInline(messageStatus, text)
       notify(text, true)
+    }
+    const theme = view.pendingTheme
+    if (theme && data.themeVersion !== theme.version) {
+      view.pendingTheme = null
+    } else if (theme && data.published) {
+      view.pendingTheme = null
+      setInline(themeStatus, 'Theme saved.')
+      notify('Theme saved.', true)
     }
     const speed = view.pendingSpeed
     if (speed && data.secondsVersion !== speed.version) {
@@ -2074,9 +2163,6 @@ export function tvScreen({
 
   function applySettings(data) {
     view.offline = false
-    if (viewer.role === 'owner' && typeof data.seconds !== 'number') {
-      onRoleChange('member')
-    }
     forgetOldLines(data)
     view.data = data
     if (typeof data.serverTime === 'number') {
@@ -2109,6 +2195,7 @@ export function tvScreen({
 
   async function postMessage() {
     if (view.busyMessage || !view.data) return
+    view.lostPostLine = false
     setInline(messageError, '')
     setInline(messageStatus, '')
     const raw = textarea.value
@@ -2146,8 +2233,12 @@ export function tvScreen({
           ? 'Someone else updated the message. Review what’s on the TV now, then tap Post again to replace it.'
           : 'Someone else cleared the message. Tap Post again to send yours.')
       } else {
-        if (error.status === undefined) view.lostPost = { raw, version }
+        if (error.status === undefined) {
+          view.lostPost = { raw, version }
+          view.lostPostLine = true
+        }
         setInline(messageError, messageErrorText(error))
+        checkWhenBack(messageError, error)
       }
     } finally {
       view.busyMessage = false
@@ -2160,6 +2251,7 @@ export function tvScreen({
 
   async function clearMessage() {
     if (view.busyMessage || !view.data) return
+    view.lostPostLine = false
     setInline(messageError, '')
     setInline(messageStatus, '')
     view.busyMessage = true
@@ -2183,8 +2275,12 @@ export function tvScreen({
         setInline(messageError, error.current.message
           ? 'Someone else updated the message. Review it before clearing.'
           : 'The message was already cleared.')
+      } else if (error.status === undefined && !view.data.message) {
+        view.pendingMessage = { kind: 'clear', version: view.data.messageVersion } // Only the answer got lost.
+        settlePending(view.data)
       } else {
         setInline(messageError, messageErrorText(error))
+        checkWhenBack(messageError, error)
       }
     } finally {
       view.busyMessage = false
@@ -2196,7 +2292,7 @@ export function tvScreen({
   }
 
   async function saveSpeed() {
-    if (view.busySpeed || !view.data || viewer.role !== 'owner') return
+    if (view.busySpeed || !view.data || !can(viewer, 'tv')) return
     const chosen = view.speedDraft ?? view.data.seconds
     if (chosen === view.data.seconds) return
     setInline(speedError, '')
@@ -2226,11 +2322,51 @@ export function tvScreen({
           : currentSpeed === chosen
             ? 'The speed is already ' + speedLabel(currentSpeed) + '.'
             : 'Someone else set the speed to ' + speedLabel(currentSpeed) + '. Tap Save speed to use ' + speedLabel(chosen) + ' instead.')
+      } else if (error.status === undefined && view.data.seconds === chosen) {
+        view.pendingSpeed = { version: view.data.secondsVersion } // Only the answer got lost.
+        settlePending(view.data)
       } else {
         setInline(speedError, speedErrorText(error))
+        checkWhenBack(speedError, error)
       }
     } finally {
       view.busySpeed = false
+      if (view.active) {
+        guard.resetAll()
+        render()
+      }
+    }
+  }
+
+  async function saveTheme(theme) {
+    if (view.busyTheme !== null || !view.data || !can(viewer, 'tv') || theme === view.data.theme) return
+    setInline(themeError, '')
+    setInline(themeStatus, '')
+    view.busyTheme = theme
+    renderTheme()
+    try {
+      const result = await api('/api/settings/theme', { theme, version: view.data.themeVersion })
+      if (!view.active) return
+      view.pendingTheme = { version: result.themeVersion }
+      applySaved(result)
+    } catch (error) {
+      if (!view.active) return
+      if (error.message === 'access-denied') {
+        await onAccessLost()
+        return
+      }
+      if (error.status === 409 && error.current) {
+        applySaved(error.current)
+        if (error.current.theme !== theme) setInline(themeError, 'Someone else just changed the theme. Tap again to use yours.')
+      } else if (error.status === undefined && view.data.theme === theme) {
+        view.pendingTheme = { version: view.data.themeVersion } // Only the answer got lost.
+        settlePending(view.data)
+      } else {
+        setInline(themeError, themeErrorText(error))
+        checkWhenBack(themeError, error)
+      }
+    } finally {
+      view.busyTheme = null
       if (view.active) {
         guard.resetAll()
         render()
@@ -2257,7 +2393,7 @@ export function tvScreen({
         renderTvPanel()
       } else {
         loading.hidden = true
-        const line = node('p', 'Couldn’t load TV settings.', 'inline-error')
+        const line = node('p', 'Couldn’t load TV settings.' + (error.reason ? ' ' + error.reason : ''), 'inline-error')
         line.role = 'status'
         if (recoveryRetryBtn) guard.unregister(recoveryRetryBtn)
         recoveryRetryBtn = guardedButton('Try again', 'tv-retry', () => void refresh('manual'))
@@ -2298,6 +2434,14 @@ export function tvScreen({
     refresh() {
       void refresh('background')
       void refreshTv('background')
+    },
+    // Pause and speed come and go. A message being typed stays.
+    accessChanged() {
+      renderTvPanel()
+      renderTheme()
+      renderSpeed()
+      void refresh('manual')
+      void refreshTv('manual')
     },
     onHashChange() {
       if (view.tv.question && location.hash !== TV_CONFIRM_HASH) {

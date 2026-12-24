@@ -354,3 +354,61 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
     assert.equal(endedCheck.endedDisplay, 'none', `${width}x${height}: .ended hides message`)
   }
 })
+
+// The page with only what a theme touches. `at` is the time in Guam.
+function themedPage(at) {
+  let now = Date.parse(at + '+10:00')
+  const timers = []
+  const elements = Object.fromEntries(['status', 'clock', 'date', 'greeting', 'check', 'backdrop', 'theme'].map(id => [id, {}]))
+  let drawn = 0
+  Object.defineProperty(elements.theme, 'innerHTML', { get: () => elements.theme.markup ?? '', set(value) { drawn += 1; elements.theme.markup = value } })
+  const window = { addEventListener() {} }
+  class Clock extends Date {
+    constructor(value = now) { super(value) }
+    static now() { return now }
+  }
+  runInNewContext(js, {
+    window, Date: Clock, Image: class {}, setTimeout() {}, clearTimeout() {}, setInterval: fn => timers.push(fn),
+    document: {
+      addEventListener() {}, getElementById: id => elements[id] ?? null, querySelector: () => null,
+      querySelectorAll: () => [{ setAttribute() {}, focus() {} }]
+    }
+  })
+  return {
+    theme: value => window.hafaBackdrop.theme(value),
+    look: () => ({ dressed: elements.theme.innerHTML !== '', greeting: elements.greeting.textContent }),
+    drawn: () => drawn,
+    goTo(later) { now = Date.parse(later + '+10:00'); timers.forEach(fn => fn()) }
+  }
+}
+
+test('the theme follows the date in Guam by itself: Christmas from December 1 to 26', () => {
+  const plain = { dressed: false, greeting: 'Buenas noches' }
+  const christmas = { dressed: true, greeting: 'Merry Christmas' }
+  const page = themedPage('2026-11-30T23:59:50')
+  page.theme(undefined) // A host that says nothing about a theme means the date decides.
+  assert.deepEqual(page.look(), plain)
+  page.goTo('2026-12-01T00:00:05')
+  assert.deepEqual(page.look(), christmas)
+  page.goTo('2026-12-26T23:59:59')
+  assert.deepEqual(page.look(), christmas)
+  assert.equal(page.drawn(), 1, 'drawn once, not on every tick')
+  page.goTo('2026-12-27T00:00:05')
+  assert.deepEqual(page.look(), plain)
+})
+
+test('a chosen theme wins over the date, and an unknown one goes by the date', () => {
+  const page = themedPage('2026-12-24T22:00:00')
+  assert.equal(page.look().dressed, false, 'nothing before a session says so')
+  page.theme('none')
+  assert.deepEqual(page.look(), { dressed: false, greeting: 'Buenas noches' })
+  page.theme('christmas')
+  page.goTo('2027-03-01T22:00:00')
+  assert.equal(page.look().dressed, true)
+  page.theme('auto')
+  assert.equal(page.look().dressed, false)
+  page.goTo('2027-12-24T22:00:00')
+  page.theme('<img src=x>')
+  assert.equal(page.look().dressed, true)
+  assert.doesNotMatch(move.christmas(), /<img|script|url\(|href|undefined|NaN/)
+})

@@ -3,11 +3,12 @@ import { constants, closeSync, fstatSync, lstatSync, readFileSync, readSync, ope
 import { basename, isAbsolute, join } from 'node:path'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import {
-  DEFAULT_SECONDS, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
+  DEFAULT_SECONDS, DEFAULT_THEME, isPhotoId, MANIFEST_FILENAME, MAX_MANIFEST_BYTES, MAX_NOW_BYTES, MAX_PHOTOS, NOW_FILENAME,
   PHOTOS_SUBDIR, parseManifest, parseNowStatus, serializeManifest, MAX_PHOTO_BYTES, SHARED_DIR_MODE, SHARED_FILE_MODE
 } from '../published-manifest.mjs'
 import { createAlbumTables } from './albums.mjs'
 import { ControlError } from './devices.mjs'
+import { can } from './public/rights.js'
 import {
   atomicPhotoFile, directory, discardFile, preparedJpeg, readPhotoFile, syncDirectory
 } from './photo-files.mjs'
@@ -44,7 +45,7 @@ const date = new Intl.DateTimeFormat('sv-SE', {
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const fullName = id => id + '.jpg'
 const thumbName = id => id + '.thumb.jpg'
-const canSee = (identity, state) => identity.role === 'owner' || state === 'shown'
+const canSee = (identity, state) => state === 'shown' || can(identity, 'photos')
 const missing = () => new ControlError(404, 'not-found')
 
 // Every shown photo plays. Only a library too big for one published set takes turns by day.
@@ -192,18 +193,19 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   let renamed = false
   let changed = false
   const written = []
-  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null }
+  const currentSettings = (time = now()) => readSettings ? readSettings(time) : { seconds: DEFAULT_SECONDS, message: null, theme: DEFAULT_THEME }
   const sameMessage = (a, b) => a === b || (!!a && !!b && a.text === b.text && a.until === b.until)
   const sameSet = (photos, settings) => !!manifest &&
     manifest.photos.length === photos.length &&
     photos.every((id, index) => manifest.photos[index] === id) &&
     manifest.seconds === settings.seconds &&
+    manifest.theme === settings.theme &&
     sameMessage(manifest.message, settings.message)
 
   function isSettingsPublished(settings, time = now()) {
     if (!publishedDir || !manifest) return false
     const live = manifest.message && manifest.message.until > time ? manifest.message : null
-    return manifest.seconds === settings.seconds && sameMessage(live, settings.message)
+    return manifest.seconds === settings.seconds && manifest.theme === settings.theme && sameMessage(live, settings.message)
   }
 
   function publish(photos, settings = currentSettings()) {
@@ -212,6 +214,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       revision,
       photos,
       seconds: settings.seconds,
+      theme: settings.theme,
       ...(settings.message ? { message: settings.message } : {})
     })
     atomicPhotoFile(publishedDir, MANIFEST_FILENAME, bytes, shared, () => {
@@ -297,12 +300,12 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
             status.photos.every(id => inRotation.has(id))) onTV = status.photos
       } catch { /* The status is advisory. */ }
     }
-    const owner = canSee(identity, 'hidden')
+    const editor = can(identity, 'photos')
     const visible = photos => photos.flatMap(photo => {
       if (available(photo.id)) return [photo]
-      return owner ? [{ ...photo, fileMissing: true }] : []
+      return editor ? [{ ...photo, fileMissing: true }] : []
     })
-    const resent = owner ? uploads.resends() : new Set()
+    const resent = editor ? uploads.resends() : new Set()
     const marked = photos => visible(photos).map(photo => resent.has(photo.id) ? { ...photo, sentAgain: true } : photo)
     return {
       shown: marked(shown.all()).map(photo => ({
@@ -310,7 +313,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
         inRotation: !photo.fileMissing && inRotation.has(photo.id),
         onTV: !photo.fileMissing && onTV.includes(photo.id)
       })),
-      ...(owner && { hidden: marked(hidden.all()), waiting: marked(review.all('waiting')), skipped: marked(review.all('skipped')) })
+      ...(editor && { hidden: marked(hidden.all()), waiting: marked(review.all('waiting')), skipped: marked(review.all('skipped')) })
     }
   }
 
@@ -415,7 +418,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     visiblePhoto(id, identity) {
       if (!isPhotoId(id)) return false
       const photo = select.get(id)
-      return !!photo && canSee(identity, photo.state) && (identity.role === 'owner' || available(id))
+      return !!photo && canSee(identity, photo.state) && (can(identity, 'photos') || available(id))
     },
     confirmPhotoResult(result) {
       const current = select.get(result.id)
