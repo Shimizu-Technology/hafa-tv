@@ -237,7 +237,7 @@ test('real browser pages: 2 players blocked, 3 players play through reload, late
   for (let r = 3; r <= 8; r++) {
     await tv.until(says(`Question ${r} of 8`))
     server.advanceTime(4_000)
-    await phone.until(`document.querySelectorAll('.game-likely .lk-card:not(:disabled)').length === 4`)
+    for (const each of [phone, late]) await each.until(`document.querySelectorAll('.game-likely .lk-card:not(:disabled)').length === 4`)
     if (r === 3) {
       await phone.run(`document.querySelectorAll('.game-likely .lk-card')[1].click()`)
       await late.run(`document.querySelectorAll('.game-likely .lk-card')[1].click()`)
