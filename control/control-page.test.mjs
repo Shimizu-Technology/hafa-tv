@@ -2762,6 +2762,32 @@ test('a late theme reply never takes away a speed chosen since, whichever reply 
   assert.equal(g.screen.main.querySelector('input').value, '15')
 })
 
+test('a speed set on another device while ours is being saved is shown and never saved over', async () => {
+  const ours = Promise.withResolvers()
+  const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? ours.promise : undefined })
+  await setImmediate()
+  f.screen.advance(600)
+  f.screen.button('30s').fire('click')
+  f.screen.advance(600)
+  f.screen.button('Save speed').fire('click')
+  f.setState({ seconds: 30, secondsVersion: 2 })
+  const reply = f.getState()
+  f.setState({ seconds: 15, secondsVersion: 3 })
+  f.screen.tick(3000)
+  await setImmediate()
+  ours.resolve(reply)
+  await setImmediate()
+  const settled = () => {
+    assert.equal(f.screen.main.querySelector('input').value, '15')
+    assert.equal(f.screen.button('Save speed').disabled, true)
+    assert.doesNotMatch(f.screen.main.textContent, /Slideshow speed saved/)
+  }
+  settled()
+  f.screen.tick(3000)
+  await setImmediate()
+  settled()
+})
+
 test('a speed save that fails after the speed panel is gone is no problem', async () => {
   const lost = Promise.withResolvers()
   const f = tvPage({}, { onPost: path => path === '/api/settings/speed' ? lost.promise : undefined })
