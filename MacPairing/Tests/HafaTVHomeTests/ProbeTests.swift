@@ -128,14 +128,14 @@ private func makeFullSessionInputs(answer: String = "y") -> [String?] {
         "", "3", answer,
         // Step 6: ready, sees(1=Hafa TV), answer
         "", "1", answer,
-        // Step G1: ready, glyphs y, done SSE, done fetch, press Back last, sees after Home(1), answer
-        "", "y", "", "", "", "1", answer,
+        // Step G1: ready, glyphs y, done SSE + lines y, done fetch + lines y, press Back last, sees after Home(1), Home answer
+        "", "y", "", "y", "", "y", "", "1", answer,
         // Step G2: ready, on Vizio Home enter, sees after Home(1), answer
         "", "", "1", answer,
-        // Step 8: ready, Jellyfin playing enter, sees(1=Hafa TV), answer
-        "", "", "1", answer,
-        // Step 8b: ready, press OK on Jellyfin -> Enter AT ONCE, sees after 15 s(3), answer
-        "", "", "3", answer,
+        // Step 8: ready, Jellyfin playing enter, pre-send sees(4=Jellyfin), sees(1=Hafa TV), answer
+        "", "", "4", "1", answer,
+        // Step 8b: ready, press OK on Jellyfin -> Enter AT ONCE, sees after 15 s(3), Jellyfin started before YouTube(y), answer
+        "", "", "3", "y", answer,
         // Step 9: ready, sees(2=Vizio Home), answer
         "", "2", answer,
         // Step 7 (optional, last): ready, fromHafaTV enter + sees(4) + answer, fromYouTube enter + sees(4) + answer
@@ -152,7 +152,10 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
         }
     }
     terminal.onPrompt = { prompt, _ in
-        if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
+        if prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
         } else if prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -370,7 +373,7 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
 }
 
 @MainActor
-@Test func clockAt22MinutesStopsStartingNewStepsAndMarksRemainingNotProven() async throws {
+@Test func clockAt30MinutesStopsStartingNewStepsAndMarksRemainingNotProven() async throws {
     let outDir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: outDir) }
 
@@ -380,14 +383,14 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
     let terminal = ScriptedTerminal(makeFullSessionInputs(answer: "y"))
     terminal.onPrompt = { prompt, _ in
         if prompt.contains("Did Hafa TV stay on screen") {
-            // Advance past 22 minutes right at the end of Step 1
-            fakeTime += 22 * 60 + 5
+            // Advance past 30 minutes right at the end of Step 1
+            fakeTime += 30 * 60 + 5
         }
         return nil
     }
 
     var t = ProbeTiming.fastTest
-    t.clockWarnSeconds = 22 * 60
+    t.clockWarnSeconds = 30 * 60
     let recorder = try ProbeRecorder(outDir: outDir.path)
     let runner = ProbeRunner(
         tv: tv, server: server, terminal: terminal, recorder: recorder,
@@ -396,8 +399,9 @@ private func wireStandardTransitions(_ tv: FakeProbeTV, terminal: ScriptedTermin
         sessionClock: { fakeTime }
     )
     let record = try await runner.run()
-    #expect(record.outcome == "stoppedAt22Min")
-    #expect(record.stopReason == "clock22Min")
+    #expect(record.outcome == "stoppedAtClockLimit")
+    #expect(record.stopReason == "clockLimit")
+    #expect(terminal.output.contains("--more-time"))
     #expect(record.steps.first(where: { $0.id == "step1" })?.status == "completed")
     // All remaining 11 steps were NOT started and count as notProven (never pass)
     let unrun = record.steps.filter { $0.id != "step1" }
@@ -547,7 +551,10 @@ func ctrlCAtEveryStepStopsCleanlyClosesServerAndSavesProgress(cancelAtCode: Stri
             taskToCancel?.cancel()
             return nil
         }
-        if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
+        if prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
         } else if prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -596,7 +603,7 @@ func ctrlCAtEveryStepStopsCleanlyClosesServerAndSavesProgress(cancelAtCode: Stri
 }
 
 @MainActor
-@Test(arguments: allStepCodes)
+@Test(arguments: allStepCodes.filter { $0 != "9" })
 func connectionDropAtEveryStepStopsSafelyWithoutSecondSend(dropAtCode: String) async throws {
     let outDir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: outDir) }
@@ -617,7 +624,10 @@ func connectionDropAtEveryStepStopsSafelyWithoutSecondSend(dropAtCode: String) a
         if !dropped && terminal.output.contains(marker) && prompt.contains("Ready?") {
             dropped = true
             tv.failNextReadWithDrop()
-        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube") {
+        } else if prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
         } else if prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -691,7 +701,10 @@ func tvGoingOffAtEveryStepPreventsSendAndRecordsOff(offAtCode: String) async thr
             return "q"
         } else if turnedOff && prompt.contains("[y/n") {
             return "n"
-        } else if !turnedOff && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube")) {
+        } else if !turnedOff && prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if !turnedOff && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin")) {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
         } else if !turnedOff && prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -777,7 +790,10 @@ func tvChangingToOtherInputAtEveryStepPreventsSendAndRecordsChange(switchAtCode:
             return "q"
         } else if switched && prompt.contains("[y/n") {
             return "n"
-        } else if !switched && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube")) {
+        } else if !switched && prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if !switched && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin")) {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
         } else if !switched && prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -869,7 +885,10 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
             return "q"
         } else if changed && prompt.contains("[y/n") {
             return "n"
-        } else if !changed && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE to send YouTube")) {
+        } else if !changed && prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if !changed && (prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin")) {
             tv.setState(readingClass: "launcher", app: nil, exact: true, live: false)
         } else if !changed && prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -1079,7 +1098,7 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
             "s",                                    // Step 2 skip
             "", "4", "2", "y",                      // Step 3: pre-send 4, saw Vizio Home (mismatch!)
             "s", "s", "s",                          // Skip 4, 5, 6
-            "", "n", "", "", "", "1", "y",          // Step G1: letters = "n"
+            "", "n", "", "y", "", "y", "", "1", "y",          // Step G1: letters = "n"
             "q"                                     // Stop at G2
         ])
         terminal.onWrite = { text in
@@ -1113,7 +1132,7 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
         b.homeReturnWorks = false
         let tv = FakeProbeTV(behavior: b)
         let terminal = ScriptedTerminal([
-            "", "y", "", "", "", "1", "y",
+            "", "y", "", "y", "", "y", "", "1", "y",
             "q"
         ])
         terminal.onWrite = { text in
@@ -1139,7 +1158,7 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
         defer { try? FileManager.default.removeItem(at: outDir) }
         let tv = FakeProbeTV()
         let terminal = ScriptedTerminal([
-            "", "y", "", "", "", "2", "y",
+            "", "y", "", "y", "", "y", "", "2", "y",
             "q"
         ])
         terminal.onWrite = { text in
@@ -1190,10 +1209,11 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
         var b = FakeProbeTV.Behavior()
         b.failApps = [.youtube]
         let tv = FakeProbeTV(behavior: b)
-        let terminal = ScriptedTerminal(["", "", "4", "n", "q"])
+        let terminal = ScriptedTerminal(["", "", "4", "y", "n", "q"])
         terminal.onPrompt = { prompt, _ in
             if prompt.contains("press Enter AT ONCE to send YouTube") {
                 tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+                tv.emitJellyfinChildEvent()
             }
             return nil
         }
@@ -1219,10 +1239,11 @@ func tvChangingAppAtEveryStepRecordsChangeWithoutFalseMatchOrDoubleSend(changeAt
         let tv = FakeProbeTV(behavior: b)
         var t = ProbeTiming.fastTest
         t.step8bHoldSeconds = 0.25
-        let terminal = ScriptedTerminal(["", "", "4", "n", "q"])
+        let terminal = ScriptedTerminal(["", "", "4", "y", "n", "q"])
         terminal.onPrompt = { prompt, _ in
             if prompt.contains("press Enter AT ONCE to send YouTube") {
                 tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+                tv.emitJellyfinChildEvent()
             }
             return nil
         }
@@ -1376,13 +1397,13 @@ func everyStepAllowsAtMostOneRepeat(stepCode: String) async throws {
     case "6":
         repeatInputs = ["", "", "1", "r", "", "1", "r", "n", "q"]
     case "G1":
-        repeatInputs = ["", "y", "", "", "", "1", "r", "y", "", "", "", "1", "r", "n", "q"]
+        repeatInputs = ["", "y", "", "y", "", "y", "", "1", "r", "y", "", "y", "", "y", "", "1", "r", "n", "q"]
     case "G2":
         repeatInputs = ["", "", "1", "r", "", "1", "r", "n", "q"]
     case "8":
-        repeatInputs = ["", "", "1", "r", "", "1", "r", "n", "q"]
+        repeatInputs = ["", "", "4", "1", "r", "", "4", "1", "r", "n", "q"]
     case "8b":
-        repeatInputs = ["", "", "3", "r", "", "3", "r", "n", "q"]
+        repeatInputs = ["", "", "3", "y", "r", "", "3", "y", "r", "n", "q"]
     case "9":
         repeatInputs = ["", "2", "r", "2", "r", "n", "q"]
     case "7":
@@ -1412,7 +1433,10 @@ func everyStepAllowsAtMostOneRepeat(stepCode: String) async throws {
     terminal.onPrompt = { prompt, _ in
         if prompt.contains("YouTube video is playing") || prompt.contains("open YouTube with the TV remote") {
             tv.setState(readingClass: "recordedApp", app: "YouTube", exact: true, live: false)
-        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") || prompt.contains("press Enter AT ONCE") {
+        } else if prompt.contains("press Enter AT ONCE") {
+            tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        } else if prompt.contains("Jellyfin is loading") || prompt.contains("press OK on Jellyfin") {
             tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
         } else if prompt.contains("Vizio Home is showing") {
             tv.setState(readingClass: "home", app: nil, exact: true, live: false)
@@ -1932,7 +1956,7 @@ func liveProbeTVItem1AnswersWarningDuringLongPromptAndReturnStillWorks() async t
         }
     }
 
-    let terminal = SlowPromptTerminal(["", "", "1", "y", "q"]) {
+    let terminal = SlowPromptTerminal(["", "", "4", "1", "y", "q"]) {
         h.state.setJellyfin()
         await Task.detached {
             h.state.callControl("/tv-choose-jellyfin", body: ["fetchIndex": false])
@@ -2030,7 +2054,7 @@ func liveProbeTVItem2ThreeStrikeReconnectMarksNotProvenAndResumes() async throws
     #expect(rec1.outcome == "connectionLost")
     #expect(rec1.steps.first(where: { $0.id == "step1" })?.status == "completed")
     #expect(rec1.steps.first(where: { $0.id == "step2" })?.status == "notProven")
-    #expect(terminal1.output.contains("--resume \(recorder.fileURL.path) --from 2"))
+    #expect(terminal1.output.contains("--resume '\(recorder.fileURL.path)' --from 2"))
 
     h.state.withLock { h.state.failNextCurrentReads = 0 }
     let (resumedRecorder, loadedRecord) = try ProbeRecorder.loadForResume(filePath: recorder.fileURL.path)
@@ -2407,7 +2431,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         let tv = FakeProbeTV()
         let terminal = ScriptedTerminal([
             "", "", "4", "r",       // Attempt 1: late send -> refused, person presses r to repeat
-            "", "3", "y",           // Attempt 2: timely send -> passes
+            "", "3", "y", "y",      // Attempt 2: timely send -> passes
             "q"
         ])
         var attemptCount = 0
@@ -2482,10 +2506,11 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         var t = ProbeTiming.fastTest
         t.step8bHoldSeconds = 0.25
         t.step8bHoldLimitMs = 13_000
-        let terminal = ScriptedTerminal(["", "", "4", "n", "q"])
+        let terminal = ScriptedTerminal(["", "", "4", "y", "n", "q"])
         terminal.onPrompt = { prompt, _ in
             if prompt.contains("press Enter AT ONCE to send YouTube") {
                 tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+                tv.emitJellyfinChildEvent()
             }
             return nil
         }
@@ -2517,10 +2542,11 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         var t = ProbeTiming.fastTest
         t.step8bHoldSeconds = 0.25
         t.step8bHoldLimitMs = 20 // Scaled threshold for fast test: lostMs (~45 ms) > 20 ms simulates past 13 s from OK
-        let terminal = ScriptedTerminal(["", "", "4", "n", "q"])
+        let terminal = ScriptedTerminal(["", "", "4", "y", "n", "q"])
         terminal.onPrompt = { prompt, _ in
             if prompt.contains("press Enter AT ONCE to send YouTube") {
                 tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+                tv.emitJellyfinChildEvent()
             }
             return nil
         }
@@ -2656,7 +2682,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         func markJellyfinRaceStart() { inner.markJellyfinRaceStart() }
         func jellyfinOpenBegan() async -> Bool { await inner.jellyfinOpenBegan() }
         func jellyfinOKTimestamp() -> TimeInterval? { inner.jellyfinOKTimestamp() }
-        func jellyfinReleaseDelayMs() -> Int { inner.jellyfinReleaseDelayMs() }
+        func jellyfinReleaseTimestamp() -> TimeInterval? { inner.jellyfinReleaseTimestamp() }
         func drainAutoSends() -> [String] { inner.drainAutoSends() }
         func close() async { await inner.close() }
     }
@@ -2687,7 +2713,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
     let outDir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: outDir) }
     let tv = FakeProbeTV()
-    let terminal = ScriptedTerminal(["", "y", "", "", "", "1", "y", "q"])
+    let terminal = ScriptedTerminal(["", "y", "", "y", "", "y", "", "1", "y", "q"])
     terminal.onPrompt = { prompt, _ in
         if prompt.contains("press Back on the TV remote") {
             // Simulate Back exiting the test page straight to Vizio Home!
@@ -2726,7 +2752,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
                                        medianDelayMs: 55.0, p95DelayMs: 70.0, maxDelayMs: 80.0, medianRawAckMs: 56.0,
                                        frames: 20, slowFramesOver34ms: 0, medianFrameMs: 16.6, p95FrameMs: 17.0, maxFrameMs: 17.5)
     let tv = FakeProbeTV()
-    let terminal = ScriptedTerminal(["", "y", "", "", "", "1", "y", "q"])
+    let terminal = ScriptedTerminal(["", "y", "", "y", "", "y", "", "1", "y", "q"])
     terminal.onWrite = { text in
         if text.contains("Ask the person to press Home on the TV remote now.") {
             tv.simulateHomePress()
@@ -2905,7 +2931,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         )
         let rec = try await runner.run()
         #expect(rec.outcome == "connectionLost")
-        #expect(terminal.output.contains("/path/to/probe-copy/hafa-tv-home --config /path/to/probe-copy/config.json probe --resume \(recorder.fileURL.path) --from 2"))
+        #expect(terminal.output.contains("/path/to/probe-copy/hafa-tv-home --config /path/to/probe-copy/config.json probe --resume '\(recorder.fileURL.path)' --from 2"))
     }
 
     // Subcase B: Send reply is lost during Step 5 Disney+ -> STILL asks what person saw and prints full resume command!
@@ -2937,7 +2963,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         let s5 = try #require(rec.steps.first(where: { $0.id == "step5" }))
         let disney = try #require(s5.attempts.first(where: { $0.subLabel == "Disney+" }))
         #expect(disney.personSees == "the app", "Must still ask what the person saw when a send reply is lost")
-        #expect(terminal.output.contains("/path/to/probe-copy/hafa-tv-home --config /path/to/probe-copy/config.json probe --resume \(recorder.fileURL.path) --from 5"))
+        #expect(terminal.output.contains("/path/to/probe-copy/hafa-tv-home --config /path/to/probe-copy/config.json probe --resume '\(recorder.fileURL.path)' --from 5"))
     }
 }
 
@@ -3040,7 +3066,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
     let savedElapsed = try #require(rec1.elapsedSeconds)
     #expect(savedElapsed >= 599 && savedElapsed <= 601, "Expected ~600 s elapsed (excluding 180 s pre-Enter wait), got \(savedElapsed)")
 
-    // Resume from Step 2 and advance 12.5 more minutes -> total 22.5 min >= 22 min stops before Step 3!
+    // Resume from Step 2 and advance 20.5 more minutes -> total 30.5 min >= 30 min stops before Step 3!
     let (recorder2, loaded) = try ProbeRecorder.loadForResume(filePath: recorder1.fileURL.path)
     var resumeTime: TimeInterval = 9000
     let tv2 = FakeProbeTV()
@@ -3049,7 +3075,7 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         if prompt.contains("Jellyfin is loading") {
             tv2.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
         } else if prompt.contains("Did Jellyfin open from Hafa TV") {
-            resumeTime += 12.5 * 60
+            resumeTime += 20.5 * 60
         }
         return nil
     }
@@ -3061,8 +3087,8 @@ func item1EveryPromptHandlesQSWrongKeyAndEmptyLineWithoutSending() async throws 
         initialRecord: loaded, startFromStepCode: "2"
     )
     let rec2 = try await r2.run()
-    #expect(rec2.outcome == "stoppedAt22Min")
-    #expect(rec2.stopReason == "clock22Min")
+    #expect(rec2.outcome == "stoppedAtClockLimit")
+    #expect(rec2.stopReason == "clockLimit")
     #expect(rec2.steps.first(where: { $0.id == "step3" })?.status == "notProven")
 }
 
@@ -3169,5 +3195,808 @@ func item23LiveProbeTVDoesNotConfirmJellyfinOnLauncherAddress() async throws {
     }
     #expect(h.liveTV.currentHostState == .confirmedJellyfin)
     await h.cleanup()
+}
+
+// MARK: - Rework 5 Regression Tests (Merge + Items 1–7)
+
+/// Merge checks: Settings decodes probePort with main's CodingKeys/init(from:),
+/// a closed Turn.json with reason `alreadyHome` counts as finished, lock refusal works,
+/// and probe never creates main's phone control socket.
+@MainActor
+@Test func rework5MergeConfigDecodesProbePortAlreadyHomeTurnAndNoPhoneControl() async throws {
+    let base = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let stateDir = base.appendingPathComponent("state")
+    let photosDir = base.appendingPathComponent("photos")
+    let statusDir = base.appendingPathComponent("status")
+    try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try FileManager.default.createDirectory(at: photosDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try FileManager.default.createDirectory(at: statusDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o750])
+
+    let reviewFile = base.appendingPathComponent("review.json")
+    let reviewJSON = """
+    {"launcherHost":"placeholder.shimizu-technology.com","frontendAddress":"10.0.0.10","serverAddress":"10.0.0.30","operatorApproved":true,"trustedLan":true,"storageReviewed":true,"provenanceVerified":true,"licenseCompatible":true,"browserCompatible":true,"tvLayoutVerified":true,"approvedVersion":"10.11.6"}
+    """
+    try Data(reviewJSON.utf8).write(to: reviewFile)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: reviewFile.path)
+
+    let cfgFile = base.appendingPathComponent("config.json")
+    let cfgJSON: [String: Any] = [
+        "hostname": "placeholder.shimizu-technology.com",
+        "localAddress": "10.0.0.10",
+        "certificate": base.appendingPathComponent("cert.pem").path,
+        "key": base.appendingPathComponent("key.pem").path,
+        "jellyfinServer": "10.0.0.30",
+        "reviewFile": reviewFile.path,
+        "stateDir": stateDir.path,
+        "photosDir": photosDir.path,
+        "probePort": 8758,
+        "phoneActions": ["youtube"]
+    ]
+    try JSONSerialization.data(withJSONObject: cfgJSON).write(to: cfgFile)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cfgFile.path)
+
+    // probePort MUST be decoded (not silently ignored by main's CodingKeys/init(from:))
+    let loaded = try Settings.load(file: cfgFile)
+    #expect(loaded.probePort == 8758)
+    #expect(loaded.phoneActions == .list(["youtube"]))
+    #expect(try ProbePreflight.validateProbePort(loaded.probePort) == 8758)
+
+    // Finished Turn.json with reason `alreadyHome` must be read as finished (not unfinished)
+    let turnURL = stateDir.appendingPathComponent("Turn.json")
+    let alreadyHomeTurn = TurnFile(
+        turn: TurnRecord(id: "t-ah", turnNumber: 1, kind: .phone(action: "return"),
+                         step: .closed, outcome: .notSent, reason: .alreadyHome,
+                         pauseEnded: false, updatedAt: Date()),
+        lastPhoneAction: PhoneActionRecord(id: "t-ah", action: "return", outcome: .notSent,
+                                           reason: .alreadyHome, pauseEnded: false, updatedAt: Date())
+    )
+    try alreadyHomeTurn.encoded().write(to: turnURL)
+    #expect(!Configuration.hasUnfinishedJournal(in: stateDir.path))
+
+    // Holding stateDir lock still refuses another sender with PairingFailure.busy
+    let priv = try PrivateDirectory(stateDir.path)
+    let lock = try priv.lock()
+    defer { try? lock.close() }
+    #expect(throws: PairingFailure.busy) {
+        _ = try priv.lock()
+    }
+
+    // Running probe never creates main's phone control socket
+    let runner = ProbeRunner(
+        tv: FakeProbeTV(), server: MockProbeServer(), terminal: ScriptedTerminal(["q"]),
+        recorder: try ProbeRecorder(outDir: base.path),
+        timing: .fastTest, rehearsal: false,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false }
+    )
+    _ = try await runner.run()
+    #expect(!FileManager.default.fileExists(atPath: statusDir.appendingPathComponent(ControlSocketLimits.socketName).path))
+}
+
+/// Item 1 (Blocker) — Step 8: pressing Home, opening Netflix, landing on a dead Hafa TV page,
+/// or landing on an unknown screen must NEVER pass Step 8.
+@MainActor
+@Test func rework5Item1Step8RefusesHomeNetflixDeadPageAndUnknownScreen() async throws {
+    let cases: [(name: String, cls: String, app: String?, live: Bool, personChoice: String)] = [
+        ("home_honest", "home", nil, false, "2"),
+        ("home_wrongAnswer4", "home", nil, false, "4"),
+        ("netflix_honest", "recordedApp", "Netflix", false, "3"),
+        ("netflix_wrongAnswer4", "recordedApp", "Netflix", false, "4"),
+        ("deadHafaTV_honest", "launcher", nil, false, "1"),
+        ("unknown_honest", "other", nil, false, "5"),
+        ("unknown_wrongAnswer4", "other", nil, false, "4")
+    ]
+    for c in cases {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let tv = FakeProbeTV()
+        let terminal = ScriptedTerminal([
+            "",                 // Step 8 Ready
+            "",                 // Enter after "press OK on Jellyfin and start playing"
+            c.personChoice,     // What's on the TV now?
+            "1", "y",           // Post-step sees + y (even if operator answers y!)
+            "q"
+        ])
+        terminal.onWrite = { text in
+            if text.contains("Ask the person to press Home on the TV remote now.") {
+                tv.simulateHomePress()
+            }
+        }
+        terminal.onPrompt = { prompt, _ in
+            if prompt.contains("press OK on Jellyfin and start playing") {
+                tv.setState(readingClass: c.cls, app: c.app, exact: c.cls != "other", live: c.live)
+            }
+            return nil
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "8"
+        )
+        let rec = try await runner.run()
+        let s8 = try #require(rec.steps.first(where: { $0.id == "step8" }))
+        #expect(s8.attempts[0].actionSent == nil, "Case \(c.name) must send nothing")
+        #expect(!tv.sentActions.contains("home"), "Case \(c.name) must not send Vizio Home")
+        #expect(rec.summary?.returnFromJellyfinOffered == false, "Case \(c.name) must NOT pass Step 8")
+        let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step 8:") }))
+        #expect(!dec.answer.hasPrefix("Pass"), "Case \(c.name) decision must not be Pass: \(dec.answer)")
+    }
+}
+
+/// Item 1 (Blocker) — Step 8b: pressing Home, opening Netflix, landing on a dead Hafa TV page,
+/// or landing on an unknown screen must NEVER pass Step 8b, and answering "n" to
+/// "Did Jellyfin start to open before YouTube?" must also prevent a pass.
+@MainActor
+@Test func rework5Item1Step8bRefusesHomeNetflixDeadPageUnknownAndRequiresJellyfinBeforeYouTube() async throws {
+    let badScreens: [(name: String, cls: String, app: String?, live: Bool, emitChildEvent: Bool)] = [
+        ("home_noEvent", "home", nil, false, false),
+        ("home_evenWithEvent", "home", nil, false, true),
+        ("netflix_noEvent", "recordedApp", "Netflix", false, false),
+        ("netflix_evenWithEvent", "recordedApp", "Netflix", false, true),
+        ("deadHafaTV_noEvent", "launcher", nil, false, false),
+        ("unknown_noEvent", "other", nil, false, false),
+        ("unknown_evenWithEvent", "other", nil, false, true)
+    ]
+    for c in badScreens {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let tv = FakeProbeTV()
+        let terminal = ScriptedTerminal(["", "", "3", "y", "q"])
+        terminal.onPrompt = { prompt, _ in
+            if prompt.contains("press Enter AT ONCE to send YouTube") {
+                tv.setState(readingClass: c.cls, app: c.app, exact: c.cls != "other", live: c.live)
+                if c.emitChildEvent { tv.emitJellyfinChildEvent() }
+            }
+            return nil
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "8b"
+        )
+        let rec = try await runner.run()
+        let s8b = try #require(rec.steps.first(where: { $0.id == "step8b" }))
+        #expect(s8b.attempts[0].actionSent == nil, "Case \(c.name) must not send YouTube")
+        #expect(tv.sentActions.isEmpty, "Case \(c.name) must send nothing")
+        let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step 8b") }))
+        #expect(!dec.answer.hasPrefix("Pass"), "Case \(c.name) must NOT pass Step 8b: \(dec.answer)")
+    }
+
+    // Even when child event fired and YouTube held 15 s, answering "n" to "Did Jellyfin start to open before YouTube?" prevents Pass!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let tv = FakeProbeTV()
+        let terminal = ScriptedTerminal(["", "", "3", "n", "y", "q"])
+        terminal.onPrompt = { prompt, _ in
+            if prompt.contains("press Enter AT ONCE to send YouTube") {
+                tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+                tv.emitJellyfinChildEvent()
+            }
+            return nil
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "8b"
+        )
+        let rec = try await runner.run()
+        let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step 8b") }))
+        #expect(!dec.answer.hasPrefix("Pass"), "Answering n to Jellyfin-before-YouTube must NOT pass")
+        #expect(dec.answer.contains("Not proven"))
+        #expect(terminal.prompts.contains(where: { $0.contains("Did Jellyfin start to open before YouTube?") }))
+    }
+}
+
+/// Item 1 (Blocker) on real LiveProbeTV: losing live Hafa TV (Home, Netflix, dead page, unknown)
+/// without the Node child emitting its own Jellyfin event MUST NOT count as jellyfinOpenBegan.
+@MainActor
+@Test(.enabled(if: liveTestNode != nil), .timeLimit(.minutes(2)))
+func rework5Item1LiveProbeTVStep8bOnlyAcceptsChildJellyfinEvent() async throws {
+    let h = try await LiveFakeTVHarness.start(initialHome: true)
+    defer { Task { await h.cleanup() } }
+    // Bring Hafa TV live
+    h.liveTV.setAutoReturnPaused(false)
+    let liveEnd = ProcessInfo.processInfo.systemUptime + 4.0
+    while !(await h.liveTV.launcherLive()) && ProcessInfo.processInfo.systemUptime < liveEnd {
+        try await h.liveTV.pumpHost()
+        await h.liveTV.waitForHostEvent(timeout: 0.05)
+    }
+    #expect(await h.liveTV.launcherLive() == true)
+    h.liveTV.setAutoReturnPaused(true)
+
+    h.liveTV.markJellyfinRaceStart()
+    // Simulate TV moving to Home, Netflix, dead page (clock advance kills heartbeat -> pageEnded), unknown
+    h.state.setHome(boot: false)
+    #expect(await h.liveTV.jellyfinOpenBegan() == false)
+    #expect(h.liveTV.jellyfinReleaseTimestamp() == nil)
+
+    if let nfID = h.appIDs[.netflix] {
+        h.state.setApp(appID: nfID, namespace: 5, message: nil)
+    }
+    #expect(await h.liveTV.jellyfinOpenBegan() == false)
+    #expect(h.liveTV.jellyfinReleaseTimestamp() == nil)
+
+    // Advance child clock so Hafa TV heartbeat expires (dead page -> pageEnded/ended) without Jellyfin choice!
+    h.state.setLauncher()
+    await Task.detached { h.state.callControl("/advance-clock", body: ["ms": 20000]) }.value
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await h.liveTV.jellyfinOpenBegan() == false)
+    #expect(h.liveTV.jellyfinReleaseTimestamp() == nil)
+    await h.cleanup()
+}
+
+/// Item 2: Step 8b's lateness limit must NOT grow with operator lateness.
+/// Enter 4.4 s after OK (with child release shortly after OK) must be rejected as sentTooLate.
+@MainActor
+@Test func rework5Item2Step8bLatenessLimitFixedAtChildEventAndRejects4400msLate() async throws {
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+    let tv = FakeProbeTV()
+    let terminal = ScriptedTerminal(["", "", "3", "y", "q"])
+    terminal.onPrompt = { prompt, _ in
+        if prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+            // OK happened 4.4 s ago; child released 0.2 s after OK (4.2 s ago) -> limit is 2.2 s, NOT 5.0 s!
+            let now = ProcessInfo.processInfo.systemUptime
+            tv.emitJellyfinChildEvent(okAt: now - 4.4, releasedAt: now - 4.2)
+        }
+        return nil
+    }
+    let runner = ProbeRunner(
+        tv: tv, server: MockProbeServer(), terminal: terminal,
+        recorder: try ProbeRecorder(outDir: outDir.path),
+        timing: .fastTest, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        startFromStepCode: "8b"
+    )
+    let rec = try await runner.run()
+    let s8b = try #require(rec.steps.first(where: { $0.id == "step8b" }))
+    #expect(s8b.attempts[0].note == "sentTooLate")
+    #expect(s8b.attempts[0].actionSent == nil)
+    #expect(tv.sentActions.isEmpty)
+    let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step 8b") }))
+    #expect(dec.answer.contains("Not proven: sent too late"))
+}
+
+/// Item 2 on real LiveProbeTV: release timestamp is captured when the child event arrives,
+/// so pressing Enter >2 s later is rejected as sentTooLate rather than stretching the limit.
+@MainActor
+@Test(.enabled(if: liveTestNode != nil), .timeLimit(.minutes(2)))
+func rework5Item2LiveProbeTVStep8bRejectsLateEnterAfterChildRelease() async throws {
+    let h = try await LiveFakeTVHarness.start(initialHome: true)
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+    var t = ProbeTiming.fastTest
+    t.launchWatchSeconds = 4.0
+    t.homeReturnWaitSeconds = 4.0
+    t.step8bMaxOkToSendMs = 300 // Tight threshold so test finishes quickly while proving release time isn't stretched!
+
+    let terminal = ScriptedTerminal(["", "", "4", "n", "q"])
+    terminal.onAsyncPrompt = { prompt in
+        if prompt.contains("press Enter AT ONCE to send YouTube") {
+            h.state.setJellyfin()
+            await Task.detached {
+                h.state.callControl("/tv-choose-jellyfin", body: ["fetchIndex": true])
+            }.value
+            // Wait 600 ms (> 300 ms limit) AFTER child emits confirmingJellyfin while promptServingHost pumps!
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+    }
+    let runner = ProbeRunner(
+        tv: h.liveTV, server: MockProbeServer(), terminal: terminal,
+        recorder: try ProbeRecorder(outDir: outDir.path),
+        timing: t, rehearsal: false,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        startFromStepCode: "8b"
+    )
+    let rec = try await runner.run()
+    let launches = h.state.withLock { h.state.launchRequests }
+    await h.cleanup()
+
+    let s8b = try #require(rec.steps.first(where: { $0.id == "step8b" }))
+    #expect(s8b.attempts[0].note == "sentTooLate")
+    #expect(s8b.attempts[0].actionSent == nil)
+    #expect(!launches.contains(where: { $0.contains("YouTube") }))
+}
+
+/// Item 3: Clock stops at 30 minutes, prints --more-time in the resume command,
+/// resuming without --more-time stops immediately, and resuming WITH --more-time allows 15 more minutes.
+@MainActor
+@Test func rework5Item3ClockStopsAt30MinAndMoreTimeAdds15Min() async throws {
+    // CLI flag parsing for --more-time
+    #expect(try Command(["probe", "--resume", "/tmp/p.json", "--from", "2", "--more-time"]) ==
+            .probe(outDir: nil, rehearse: false, resumeFile: "/tmp/p.json", fromStep: "2", moreTime: true))
+    #expect(throws: HomeError.self) { try Command(["probe", "--out", "/tmp/p", "--more-time"]) }
+    #expect(throws: HomeError.self) { try Command(["probe", "--resume", "/tmp/p.json", "--more-time", "--more-time"]) }
+
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+    var clock1: TimeInterval = 1000
+    let term1 = ScriptedTerminal(["", "1", "y"])
+    term1.onPrompt = { prompt, _ in
+        if prompt.contains("Did Hafa TV stay on screen") {
+            clock1 += 30 * 60 + 10 // 30m 10s elapsed
+        }
+        return nil
+    }
+    let recorder1 = try ProbeRecorder(outDir: outDir.path)
+    let r1 = ProbeRunner(
+        tv: FakeProbeTV(), server: MockProbeServer(), terminal: term1, recorder: recorder1,
+        timing: .fastTest, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        sessionClock: { clock1 }
+    )
+    let rec1 = try await r1.run()
+    #expect(rec1.outcome == "stoppedAtClockLimit")
+    #expect(rec1.stopReason == "clockLimit")
+    #expect(term1.output.contains("--resume '\(recorder1.fileURL.path)' --from 2 --more-time"))
+
+    // Resuming WITHOUT --more-time stops immediately without running Step 2
+    let (recNoMore, loaded1) = try ProbeRecorder.loadForResume(filePath: recorder1.fileURL.path)
+    let termNoMore = ScriptedTerminal(["", "", "4", "", "4", "", "4", "y"])
+    let rNoMore = ProbeRunner(
+        tv: FakeProbeTV(), server: MockProbeServer(), terminal: termNoMore, recorder: recNoMore,
+        timing: .fastTest, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        initialRecord: loaded1, startFromStepCode: "2", moreTime: false
+    )
+    let outNoMore = try await rNoMore.run()
+    #expect(outNoMore.outcome == "stoppedAtClockLimit")
+    #expect(outNoMore.steps.first(where: { $0.id == "step2" })?.status == "notProven")
+
+    // Resuming WITH --more-time allows 15 more minutes: Step 2 runs, then +15m 5s stops before Step 3!
+    let (recMore, loaded2) = try ProbeRecorder.loadForResume(filePath: recorder1.fileURL.path)
+    var clock2: TimeInterval = 5000
+    let tv2 = FakeProbeTV()
+    let term2 = ScriptedTerminal(["", "", "4", "", "4", "", "4", "y", "", "4", "3", "y"])
+    term2.onPrompt = { prompt, _ in
+        if prompt.contains("Jellyfin is loading") {
+            tv2.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+        } else if prompt.contains("Did Jellyfin open from Hafa TV") {
+            clock2 += 15 * 60 + 5 // Exceeds the +15 min extension
+        }
+        return nil
+    }
+    let rMore = ProbeRunner(
+        tv: tv2, server: MockProbeServer(), terminal: term2, recorder: recMore,
+        timing: .fastTest, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        sessionClock: { clock2 },
+        initialRecord: loaded2, startFromStepCode: "2", moreTime: true
+    )
+    let outMore = try await rMore.run()
+    #expect(outMore.steps.first(where: { $0.id == "step2" })?.status == "completed")
+    #expect(outMore.outcome == "stoppedAtClockLimit")
+    #expect(outMore.steps.first(where: { $0.id == "step3" })?.status == "notProven")
+}
+
+/// Item 4: Resuming at Step 5 on a dead Hafa TV page prepares Hafa TV BEFORE Disney+ attempt 1
+/// so Disney+'s only repeat is not wasted.
+@MainActor
+@Test func rework5Item4ResumeStep5OnDeadHafaTVPreparesBeforeDisneyPlus() async throws {
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+    var b = FakeProbeTV.Behavior()
+    b.initialClass = "launcher"
+    b.initialExact = true
+    b.initialLive = false // Dead Hafa TV page!
+    let tv = FakeProbeTV(behavior: b)
+    let terminal = ScriptedTerminal([
+        "",             // Step 5 Ready
+        "", "3", "y",   // Disney+ passes on attempt 1!
+        "q"             // Stop at Hulu
+    ])
+    terminal.onWrite = { text in
+        if text.contains("Ask the person to press Home on the TV remote now.") {
+            tv.simulateHomePress()
+        }
+    }
+    let runner = ProbeRunner(
+        tv: tv, server: MockProbeServer(), terminal: terminal,
+        recorder: try ProbeRecorder(outDir: outDir.path),
+        timing: .fastTest, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        startFromStepCode: "5"
+    )
+    let rec = try await runner.run()
+    let s5 = try #require(rec.steps.first(where: { $0.id == "step5" }))
+    let disneyAttempts = s5.attempts.filter { $0.subLabel == "Disney+" }
+    #expect(disneyAttempts.count == 1, "Disney+ must succeed on attempt 1 without wasting its repeat")
+    #expect(disneyAttempts[0].actionSent == "Disney+")
+    #expect(disneyAttempts[0].exactMatch == true)
+    #expect(tv.sentActions == ["autoReturn:launcher", "native:Disney+"])
+}
+
+/// Item 6: Real LiveProbeTV sends NOTHING to the TV while automatic return is paused
+/// (on bootHome, on home, and even if launchPending arrives after pausing).
+@MainActor
+@Test(.enabled(if: liveTestNode != nil), .timeLimit(.minutes(2)))
+func rework5Item6LiveProbeTVSendsNothingWhileAutoReturnPaused() async throws {
+    let h = try await LiveFakeTVHarness.start(initialHome: true)
+    defer { Task { await h.cleanup() } }
+    #expect(h.liveTV.isAutoReturnPaused == true)
+
+    // 1) TV on bootHome while paused for >0.8 s (past Watcher dwell): ZERO sends!
+    h.state.setHome(boot: true)
+    let bootEnd = ProcessInfo.processInfo.systemUptime + 0.8
+    while ProcessInfo.processInfo.systemUptime < bootEnd {
+        try await h.liveTV.pumpHost()
+        await h.liveTV.waitForHostEvent(timeout: 0.05)
+    }
+    #expect(h.state.withLock { h.state.launchRequests }.isEmpty, "Must send nothing on bootHome while paused")
+
+    // 2) TV on Vizio Home while paused for >0.8 s (past Watcher dwell): ZERO sends!
+    h.state.setHome(boot: false)
+    let homeEnd = ProcessInfo.processInfo.systemUptime + 0.8
+    while ProcessInfo.processInfo.systemUptime < homeEnd {
+        try await h.liveTV.pumpHost()
+        await h.liveTV.waitForHostEvent(timeout: 0.05)
+    }
+    #expect(h.state.withLock { h.state.launchRequests }.isEmpty, "Must send nothing on Vizio Home while paused")
+
+    // 3) Unpause briefly to trigger `.start`, then re-pause BEFORE `launchPending` is handled: STILL zero sends!
+    h.liveTV.setAutoReturnPaused(false)
+    try await h.liveTV.pumpHost()
+    try await Task.sleep(for: .milliseconds(600))
+    try await h.liveTV.pumpHost()
+    h.liveTV.setAutoReturnPaused(true)
+    let pendingEnd = ProcessInfo.processInfo.systemUptime + 3.0
+    while h.liveTV.answeredUnexpectedLaunchPending == 0 && ProcessInfo.processInfo.systemUptime < pendingEnd {
+        try await h.liveTV.pumpHost()
+        await h.liveTV.waitForHostEvent(timeout: 0.05)
+    }
+    #expect(h.liveTV.answeredUnexpectedLaunchPending >= 1)
+    #expect(h.state.withLock { h.state.launchRequests }.isEmpty, "Must not send launcher when paused before launchPending")
+
+    // 4) Now unpause -> launcher IS sent and Hafa TV becomes live!
+    h.liveTV.setAutoReturnPaused(false)
+    let liveEnd = ProcessInfo.processInfo.systemUptime + 4.0
+    while !(await h.liveTV.launcherLive()) && ProcessInfo.processInfo.systemUptime < liveEnd {
+        try await h.liveTV.pumpHost()
+        await h.liveTV.waitForHostEvent(timeout: 0.05)
+    }
+    #expect(await h.liveTV.launcherLive() == true)
+    #expect(!h.state.withLock { h.state.launchRequests }.isEmpty)
+    await h.cleanup()
+}
+
+/// Item 7a: Step 8b's summary names the actual screen seen when YouTube is replaced by a non-Jellyfin screen.
+@MainActor
+@Test func rework5Item7aStep8bSummaryNamesNonJellyfinScreen() async throws {
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+    let tv = FakeProbeTV()
+    var t = ProbeTiming.fastTest
+    t.step8bHoldSeconds = 0.25
+    let terminal = ScriptedTerminal(["", "", "2", "y", "n", "q"]) // Person saw Vizio Home (2)
+    terminal.onPrompt = { prompt, _ in
+        if prompt.contains("press Enter AT ONCE to send YouTube") {
+            tv.setState(readingClass: "jellyfin", app: nil, exact: true, live: false)
+            tv.emitJellyfinChildEvent()
+        }
+        return nil
+    }
+    terminal.onWrite = { text in
+        if text.contains("YouTube opened at ") {
+            tv.setState(readingClass: "home", app: nil, exact: true, live: false)
+        }
+    }
+    let runner = ProbeRunner(
+        tv: tv, server: MockProbeServer(), terminal: terminal,
+        recorder: try ProbeRecorder(outDir: outDir.path),
+        timing: t, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        startFromStepCode: "8b"
+    )
+    let rec = try await runner.run()
+    let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step 8b") }))
+    #expect(!dec.decision.contains("Jellyfin came back"), "Must not claim Jellyfin came back when Vizio Home appeared")
+    #expect(dec.decision.contains("Vizio Home"))
+    #expect(dec.answer.contains("Vizio Home"))
+}
+
+/// Item 7b: Step G1 asks about each drawing mode (SSE, 100 ms fetch) and Home return separately.
+@MainActor
+@Test func rework5Item7bStepG1AsksDrawingModesAndHomeSeparately() async throws {
+    // Subcase A: SSE visual = n, 100 ms fetch visual = y, Home = y -> fallback to 100 ms fetch works!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let tv = FakeProbeTV()
+        let terminal = ScriptedTerminal(["", "y", "", "n", "", "y", "", "1", "y", "q"])
+        terminal.onWrite = { text in
+            if text.contains("Ask the person to press Home on the TV remote now.") {
+                tv.simulateHomePress()
+            }
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "G1"
+        )
+        let rec = try await runner.run()
+        #expect(terminal.prompts.contains(where: { $0.contains("Phase 1 (SSE)?") }))
+        #expect(terminal.prompts.contains(where: { $0.contains("Phase 2 (100 ms fetch)?") }))
+        #expect(terminal.prompts.contains(where: { $0.contains("Did pressing Home bring Hafa TV back cleanly?") }))
+        let g1 = try #require(rec.steps.first(where: { $0.id == "stepG1" }))
+        #expect(g1.attempts[0].sseDrawAnswer == "n")
+        #expect(g1.attempts[0].fetchDrawAnswer == "y")
+        #expect(g1.attempts[0].homeReturnAnswer == "y")
+        let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step G1") }))
+        #expect(dec.decision.contains("100 ms fetch loop works as fallback"))
+    }
+
+    // Subcase B: SSE = y, fetch = y, Home = n -> G1 not proven due to Home!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let tv = FakeProbeTV()
+        let terminal = ScriptedTerminal(["", "y", "", "y", "", "y", "", "1", "n", "q"])
+        terminal.onWrite = { text in
+            if text.contains("Ask the person to press Home on the TV remote now.") {
+                tv.simulateHomePress()
+            }
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "G1"
+        )
+        let rec = try await runner.run()
+        let dec = try #require(rec.summary?.decisions.first(where: { $0.question.contains("Step G1") }))
+        #expect(dec.decision.contains("not proven"))
+        #expect(dec.decision.contains("Home return answer was n"))
+    }
+}
+
+/// Item 7c: Resume commands quote the recording path (both on connection drop and in summary).
+@MainActor
+@Test func rework5Item7cResumeCommandQuotesPathWithSpaces() async throws {
+    let base = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let spacedDir = base.appendingPathComponent("probe dir with spaces")
+    try FileManager.default.createDirectory(at: spacedDir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+
+    let tv = FakeProbeTV()
+    let terminal = ScriptedTerminal([""])
+    terminal.onPrompt = { prompt, _ in
+        if prompt.contains("Ready?") { tv.failNextReadWithDrop() }
+        return nil
+    }
+    let recorder = try ProbeRecorder(outDir: spacedDir.path)
+    let runner = ProbeRunner(
+        tv: tv, server: MockProbeServer(), terminal: terminal, recorder: recorder,
+        timing: .fastTest, rehearsal: false,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false }
+    )
+    let rec = try await runner.run()
+    #expect(rec.outcome == "connectionLost")
+    let quoted = "'\(recorder.fileURL.path)'"
+    let matches = terminal.output.components(separatedBy: "--resume \(quoted) --from 1").count - 1
+    #expect(matches >= 2, "Both inline connection-loss and summary resume commands must quote the recording path")
+}
+
+/// Item 7d: If the reply to the G1 handoff or an automatic return is lost, still ask what the person sees.
+@MainActor
+@Test func rework5Item7dLostReplyOnG1HandoffAndAutoReturnAsksPersonSees() async throws {
+    // Subcase A: G1 handoff drops connection -> still asks what the person sees!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        let tv = FakeProbeTV()
+        let terminal = ScriptedTerminal([
+            "",     // G1 Ready -> handoff drops!
+            "5"     // Person reports what they see after lost handoff reply!
+        ])
+        terminal.onPrompt = { prompt, _ in
+            if prompt.contains("Ready?") { tv.failNextSendWithDrop() }
+            return nil
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "G1"
+        )
+        let rec = try await runner.run()
+        #expect(rec.outcome == "connectionLost")
+        let g1 = try #require(rec.steps.first(where: { $0.id == "stepG1" }))
+        #expect(g1.attempts[0].actionSent == "probeHandoff")
+        #expect(g1.attempts[0].personSees == "something else")
+    }
+
+    // Subcase B: Step 1 automatic return drops connection -> still asks what the person sees!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        var b = FakeProbeTV.Behavior()
+        b.initialClass = "home"
+        b.initialLive = false
+        b.homeReturnWorks = false
+        let tv = FakeProbeTV(behavior: b)
+        let terminal = ScriptedTerminal([
+            "",     // Step 1 Ready -> autoReturn starts and drops!
+            "1"     // Person reports what they see after lost auto-return reply!
+        ])
+        terminal.onWrite = { text in
+            if text.contains("Ending pause so automatic return opens Hafa TV") {
+                tv.failNextReadWithDrop()
+            }
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false }
+        )
+        let rec = try await runner.run()
+        #expect(rec.outcome == "connectionLost")
+        let s1 = try #require(rec.steps.first(where: { $0.id == "step1" }))
+        #expect(s1.attempts[0].actionSent == "autoReturn")
+        #expect(s1.attempts[0].personSees == "Hafa TV")
+    }
+}
+
+/// Item 7e: Step 9 tells the person to press Home first and states the off/wait/on time limits.
+@MainActor
+@Test func rework5Item7eStep9SaysPressHomeFirstAndTimeLimits() async throws {
+    let outDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: outDir) }
+    let tv = FakeProbeTV()
+    var t = ProbeTiming.fastTest
+    t.step9PowerOffTimeoutSeconds = 60
+    t.step9PowerOffWaitSeconds = 0.02
+    t.step9PowerOnTimeoutSeconds = 60
+    let terminal = ScriptedTerminal(["", "2", "n", "q"])
+    terminal.onWrite = { text in
+        if text.contains("turn the TV OFF") {
+            let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
+                                         exactMatch: false, slotMatch: false,
+                                         shortFingerprint: "000000000000", slotShortFingerprint: "000000000000",
+                                         messageKind: "none", personSees: nil)
+            let boot = ProbeReadingRecord(elapsedMs: 25, readingClass: "bootHome", recordedApp: nil,
+                                          exactMatch: false, slotMatch: true,
+                                          shortFingerprint: "bbbbbbbbbbbb", slotShortFingerprint: "bbbb00000000",
+                                          messageKind: "other", personSees: nil)
+            tv.enqueueReadings([off, boot])
+            tv.setState(readingClass: "bootHome", app: nil, exact: false, live: false)
+        }
+    }
+    let runner = ProbeRunner(
+        tv: tv, server: MockProbeServer(), terminal: terminal,
+        recorder: try ProbeRecorder(outDir: outDir.path),
+        timing: t, rehearsal: true,
+        checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+        startFromStepCode: "9"
+    )
+    _ = try await runner.run()
+    #expect(terminal.output.contains("press Home"))
+    #expect(terminal.output.contains("60 s"))
+}
+
+/// Item 7f: Two slow returns (over 10 s) ask instead of ending the session,
+/// and a network drop while the TV restarts in Step 9 asks again without ending the session.
+@MainActor
+@Test func rework5Item7fTwoSlowReturnsAndStep9NetworkDropAskAgain() async throws {
+    // Subcase A: Two slow returns (> launchWatchSeconds) ask the operator; pressing Enter continues session!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        var b = FakeProbeTV.Behavior()
+        b.homeReturnWorks = false
+        let tv = FakeProbeTV(behavior: b)
+        // Step 1 starts on Vizio Home -> slow return #1 -> repeat -> slow return #2 -> asks to continue -> Enter! -> finishes Step 1 -> Step 2 starts!
+        tv.setState(readingClass: "home", app: nil, exact: true, live: false)
+        let terminal = ScriptedTerminal([
+            "",             // Step 1 Ready (slow return #1)
+            "2", "r",       // Repeat Step 1 (slow return #2 -> asks whether to continue!)
+            "",             // Enter to keep going (does NOT end session!)
+            "2", "n",       // Finish Step 1
+            "q"             // Reach Step 2 cleanly and quit!
+        ])
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false }
+        )
+        let rec = try await runner.run()
+        #expect(rec.stopReason != "homeReturnFailedTwice")
+        #expect(terminal.output.contains("Step 2 ["), "Session must continue to Step 2 after pressing Enter on 2 slow returns")
+    }
+
+    // Subcase B: Network drop while TV restarts in Step 9 does NOT end session; asks again and completes Step 9 + reaches Step 7!
+    do {
+        let outDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outDir) }
+        var b = FakeProbeTV.Behavior()
+        b.powerOnLaunchWorks = true
+        let tv = FakeProbeTV(behavior: b)
+        let terminal = ScriptedTerminal([
+            "",             // Step 9 Ready
+            "",             // Press Enter after network drop during off wait
+            "",             // Press Enter after network drop during restart/on wait
+            "3", "y",       // Step 9 sees YouTube, passes!
+            "s"             // Step 7 reached and skipped!
+        ])
+        terminal.onWrite = { text in
+            if text.contains("turn the TV OFF") {
+                tv.failNextReadsTransiently(1)
+                let off = ProbeReadingRecord(elapsedMs: 5, readingClass: "off", recordedApp: nil,
+                                             exactMatch: false, slotMatch: false,
+                                             shortFingerprint: "000000000000", slotShortFingerprint: "000000000000",
+                                             messageKind: "none", personSees: nil)
+                tv.enqueueReadings([off])
+            } else if text.contains("turn the TV ON") {
+                tv.failNextReadsTransiently(1)
+                let boot = ProbeReadingRecord(elapsedMs: 25, readingClass: "bootHome", recordedApp: nil,
+                                              exactMatch: false, slotMatch: true,
+                                              shortFingerprint: "bbbbbbbbbbbb", slotShortFingerprint: "bbbb00000000",
+                                              messageKind: "other", personSees: nil)
+                tv.enqueueReadings([boot])
+                tv.setState(readingClass: "bootHome", app: nil, exact: false, live: false)
+            }
+        }
+        let runner = ProbeRunner(
+            tv: tv, server: MockProbeServer(), terminal: terminal,
+            recorder: try ProbeRecorder(outDir: outDir.path),
+            timing: .fastTest, rehearsal: true,
+            checkNormalServiceStopped: { true }, checkUnfinishedAction: { false },
+            startFromStepCode: "9"
+        )
+        let rec = try await runner.run()
+        #expect(rec.outcome == "completed")
+        #expect(rec.stopReason == nil)
+        let s9 = try #require(rec.steps.first(where: { $0.id == "step9" }))
+        #expect(s9.status == "completed")
+        #expect(s9.attempts[0].exactMatch == true)
+        #expect(terminal.output.contains("Step 7 ["), "Session must continue to Step 7 after Step 9 network drop")
+    }
+}
+
+/// Item 7g: Stale scratch folder cleanup removes ONLY the tool's own exact `<prefix><UUID>` directories
+/// and never touches output folders, non-matching names, or symlinks.
+@Test func rework5Item7gScratchCleanupRemovesOnlyExactPatternOwnedDirs() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let fm = FileManager.default
+
+    let ownLive = dir.appendingPathComponent("hafa-tv-probe-home-" + UUID().uuidString)
+    let ownRehearse = dir.appendingPathComponent("hafa-tv-rehearse-" + UUID().uuidString)
+    let rehearseOut = dir.appendingPathComponent("hafa-tv-rehearse-out-" + UUID().uuidString)
+    let badSuffix = dir.appendingPathComponent("hafa-tv-probe-home-not-a-uuid")
+    let extraChars = dir.appendingPathComponent("hafa-tv-probe-home-" + UUID().uuidString + "-extra")
+    let unrelated = dir.appendingPathComponent("unrelated-folder")
+    let symTarget = dir.appendingPathComponent("real-target")
+    let symMatching = dir.appendingPathComponent("hafa-tv-probe-home-" + UUID().uuidString)
+
+    for u in [ownLive, ownRehearse, rehearseOut, badSuffix, extraChars, unrelated, symTarget] {
+        try fm.createDirectory(at: u, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    }
+    try fm.createSymbolicLink(atPath: symMatching.path, withDestinationPath: symTarget.path)
+
+    let removed = ProbePreflight.cleanupStaleScratchFolders(in: dir)
+    #expect(removed == 2)
+    #expect(!fm.fileExists(atPath: ownLive.path))
+    #expect(!fm.fileExists(atPath: ownRehearse.path))
+    #expect(fm.fileExists(atPath: rehearseOut.path))
+    #expect(fm.fileExists(atPath: badSuffix.path))
+    #expect(fm.fileExists(atPath: extraChars.path))
+    #expect(fm.fileExists(atPath: unrelated.path))
+    #expect(fm.fileExists(atPath: symTarget.path))
+    var st = stat()
+    #expect(lstat(symMatching.path, &st) == 0, "Symlink must not be followed or removed")
 }
 

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -57,10 +58,10 @@ test('hafa-tv-home probe --rehearse runs all 12 steps, shows QR before clock sta
     '', '3', 'y',                       //   Peacock
     '', '3', 'y',                       //   Netflix
     '', '1', 'y',                       // Step 6 (Return from Netflix + arrow)
-    '', 'y', '', '', '', '1', 'y',      // Step G1 (handoff + glyphs + keys/SSE + fetch + Back last + Home return)
+    '', 'y', '', 'y', '', 'y', '', '1', 'y', // Step G1 (handoff + glyphs + SSE + SSE y + fetch + fetch y + Back last + Home return)
     '', '', '1', 'y',                   // Step G2 (launch from Vizio Home + Home return)
-    '', '', '1', 'y',                   // Step 8 (Jellyfin + Return via Vizio Home)
-    '', '', '3', 'y',                   // Step 8b (Jellyfin OK -> immediately YouTube -> watch 15 s)
+    '', '', '4', '1', 'y',              // Step 8 (Jellyfin + pre-send 4=Jellyfin + Return via Vizio Home)
+    '', '', '3', 'y', 'y',              // Step 8b (Jellyfin OK -> immediately YouTube -> watch 15 s + Jellyfin started before YouTube y)
     '', '2', 'n',                       // Step 9 (power-on launch -> stays on bootHome)
     '', '', '4', 'y', '', '4', 'y'      // Step 7 (optional direct Jellyfin from Hafa TV & from YouTube)
   ]
@@ -217,6 +218,18 @@ test('PROBE.md stages the full single-commit asset list without mixing installed
 
   // Rework 4 Item 22: phone must scan again after --resume
   assert.ok(probeDoc.includes('scan the new QR code'), 'PROBE.md must tell the phone to scan again after resume')
+
+  // Rework 5 Item 5: unfinished Turn.json way back, ports 8753 & 8754 + probePort, Bootstrap failed, step times <= 30 min
+  assert.ok(probeDoc.includes('How to clear an unfinished `Turn.json`'), 'PROBE.md must explain clearing unfinished Turn.json')
+  assert.ok(probeDoc.includes('iTCP:8753,8754,8758'), 'PROBE.md must check ports 8753 and 8754 as well as probePort')
+  assert.ok(probeDoc.includes('Bootstrap failed'), 'PROBE.md must explain what to do on Bootstrap failed')
+  assert.ok(probeDoc.includes('--more-time'), 'PROBE.md must document --more-time after 30:00')
+
+  // Parse all Part 2 step heading times (~X min) and assert their sum fits within the 30-minute stop!
+  const stepHeadings = [...probeDoc.matchAll(/^### Step [0-9A-Za-z]+.*\(~([0-9.]+) min\)/gm)]
+  assert.equal(stepHeadings.length, 12, 'Expected 12 step headings with times in PROBE.md')
+  const totalMinutes = stepHeadings.reduce((sum, m) => sum + Number(m[1]), 0)
+  assert.ok(totalMinutes <= 30, `PROBE.md step times sum to ${totalMinutes} min, exceeding 30 min`)
 })
 
 test('closing the terminal (stdout + stdin closed + SIGHUP) and SIGKILL in the middle of a run leave clean state', {
@@ -255,7 +268,7 @@ test('closing the terminal (stdout + stdin closed + SIGHUP) and SIGKILL in the m
     assert.equal(record.steps.find(s => s.id === 'step1').status, 'completed')
   }
 
-  // 2) SIGKILL mid-run (while probe-server is active in G1!): child probe-server must exit when parent pipe closes!
+  // 2) SIGKILL mid-run (while probe-server is active in G1!): child probe-server process MUST exit when parent dies!
   {
     const outDir = mkdtempSync(join(tmpdir(), 'synthetic-probe-sigkill-'))
     t.after(() => rmSync(outDir, { recursive: true, force: true }))
@@ -264,10 +277,21 @@ test('closing the terminal (stdout + stdin closed + SIGHUP) and SIGKILL in the m
     const child = spawn(bin, ['probe', '--rehearse', '--out', outDir], { stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let killed = false
+    let serverPort = null
+    let serverPid = null
     const exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })))
     child.stdout.on('data', chunk => {
       stdout += chunk.toString('utf8')
       if (!killed && stdout.includes('ONE-TIME PHONE LINK (open/refresh on one phone):')) {
+        const m = stdout.match(/ONE-TIME PHONE LINK \(open\/refresh on one phone\): https:\/\/[^:]+:(\d+)\/phone\//)
+        if (m) {
+          serverPort = Number(m[1])
+          try {
+            const out = execFileSync('lsof', ['-t', '-nP', `-iTCP:${serverPort}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim()
+            const pids = out.split(/\s+/).map(Number).filter(n => Number.isInteger(n) && n > 1)
+            if (pids.length > 0) serverPid = pids[0]
+          } catch {}
+        }
         killed = true
         child.kill('SIGKILL')
       }
@@ -276,6 +300,30 @@ test('closing the terminal (stdout + stdin closed + SIGHUP) and SIGKILL in the m
     child.stdin.write(['', '1', 'y', 's', 's', 's', 's', 's', ''].join('\n') + '\n')
     const { signal } = await exited
     assert.equal(signal, 'SIGKILL')
+    assert.ok(serverPort && serverPort > 0, 'Must observe live probe-server port before SIGKILL')
+    assert.ok(serverPid && serverPid > 1, 'Must observe live probe-server PID before SIGKILL')
+
+    // Wait up to 5 s for the probe-server child process to exit on stdin EOF after parent SIGKILL
+    const deadline = Date.now() + 5000
+    let gone = false
+    while (Date.now() < deadline) {
+      try {
+        process.kill(serverPid, 0)
+      } catch (err) {
+        if (err.code === 'ESRCH') { gone = true; break }
+      }
+      await new Promise(r => setTimeout(r, 50))
+    }
+    assert.equal(gone, true, `probe-server PID ${serverPid} on port ${serverPort} must exit when parent dies`)
+
+    // Confirm nothing is listening on that ephemeral port anymore
+    const refused = await new Promise(resolve => {
+      const sock = createConnection({ host: '127.0.0.1', port: serverPort })
+      sock.once('error', err => resolve(err.code === 'ECONNREFUSED'))
+      sock.once('connect', () => { sock.destroy(); resolve(false) })
+    })
+    assert.equal(refused, true, `Port ${serverPort} must be closed after parent SIGKILL`)
+
     // Prior Step 1 recording was already saved atomically with 0600 permissions before SIGKILL!
     const files = readdirSync(outDir).filter(f => f.startsWith('probe-') && f.endsWith('.json'))
     assert.equal(files.length, 1)
