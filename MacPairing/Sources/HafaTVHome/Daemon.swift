@@ -237,6 +237,7 @@ final class Daemon {
     private let runtime: DaemonRuntime
     private let origin: ContinuousClock.Instant
     var watcher = Watcher()
+    private(set) var recovery = PageRecovery()
     private let statusCleaner = NowStatusCleaner()
     private var report: Report?
     private var lastMessage = ""
@@ -419,7 +420,7 @@ final class Daemon {
         var accepted: TimeInterval?
         var pendingAutoTurn: TurnHandle?
         var confirmingAutoTurn: TurnHandle?
-        var confirmingPowerOnTurn: TurnHandle?
+        var confirmingHomeTurn: TurnHandle?
 
         func ms(_ start: TimeInterval, _ end: TimeInterval) -> Int {
             let scaled = ((end - start) * 1000).rounded()
@@ -433,6 +434,69 @@ final class Daemon {
         let startup = elapsed()
         func send(_ action: OperatorAction, _ revision: Int) throws {
             guard child.send(action.line(revision: revision)) else { throw HomeError.child }
+        }
+        /// Opens Vizio Home under a turn of its own. `true` when it was sent.
+        /// The last look must still show `expected`, with nobody's choice, pause or page in between.
+        func reopenHome(_ request: TurnRequest, from expected: Screen, seen: Screen, message: String,
+                        stillWanted: () async -> Bool = { true }) async throws -> Bool {
+            let handle: TurnHandle
+            switch await gate.take(request) {
+            case .refused(.storageUnavailable):
+                reportStorageBlocked(true)
+                try? publish(seen, .storageBlocked, listening: true)
+                return false
+            case .refused:
+                return false
+            case .taken(let taken):
+                handle = taken
+            }
+            let begin = await gate.beginSending(for: handle)
+            guard begin == .ready else {
+                if begin == .refused(.storageUnavailable) {
+                    reportStorageBlocked(true)
+                    try? publish(seen, .storageBlocked, listening: true)
+                }
+                return false
+            }
+            let screen: Screen
+            let observation: PanelObservation
+            let allowed: Bool
+            do {
+                (screen, observation) = try await readObserved(tv)
+                allowed = try !runtime.isPaused(runtime.wallNow())
+            } catch {
+                _ = await gate.refuse(for: handle, reason: .failed)
+                throw error
+            }
+            let wanted = await stillWanted()
+            guard screen == expected, observation.identity.isPresent, allowed, wanted,
+                  !feed.failed, await tv.coordinator.isConnected,
+                  let pass = await gate.issuePass(for: handle, readingArrivedAt: observation.arrivedAt) else {
+                let reason: TurnRefusalReason = !allowed ? .refused :
+                    (screen != expected || !observation.identity.isPresent || !wanted ? .changed : .timedOut)
+                _ = await gate.refuse(for: handle, reason: reason)
+                return false
+            }
+            log(message)
+            let result = await tv.coordinator.openRecordedHome(on: tv.target, window: pass)
+            let sent = pass.wasClaimed
+            if sent {
+                switch request {
+                case .pageRecovery:
+                    recovery.recordSent(at: elapsed())
+                    watcher.noteRecoveryHomeSent()
+                default:
+                    watcher.recordNormalizationSent(at: elapsed())
+                }
+                _ = await gate.tvAnswered(for: handle)
+                if result == .acceptedByTV { confirmingHomeTurn = handle }
+            } else {
+                let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
+                _ = await gate.refuse(for: handle, reason: reason)
+            }
+            try checkDispatch(result)
+            nextPoll = elapsed()
+            return sent
         }
         func refusePendingAuto(reason: TurnRefusalReason) async {
             guard let handle = pendingAutoTurn else { return }
@@ -561,12 +625,14 @@ final class Daemon {
                     lastMessage = ""
 
                     // Feed fresh readings to confirm active turns before deciding on new work.
-                    if let handle = confirmingPowerOnTurn {
+                    if let handle = confirmingHomeTurn {
                         if screen == .home && observation.identity.isPresent,
                            await gate.confirmOpened(for: handle, proofArrivedAt: observation.arrivedAt) {
-                            confirmingPowerOnTurn = nil
+                            confirmingHomeTurn = nil
+                            // We opened Vizio Home, so Hafa TV gets its full set of tries from there.
+                            if handle.kind == .pageRecovery { await gate.resetAutomaticTries() }
                         } else if await gate.snapshot().activeTurn?.handle != handle {
-                            confirmingPowerOnTurn = nil
+                            confirmingHomeTurn = nil
                         }
                     }
                     if let handle = confirmingAutoTurn, await gate.snapshot().activeTurn?.handle != handle {
@@ -608,53 +674,40 @@ final class Daemon {
                             spentTries: gateSnap.spentAutomaticTries
                         )
                         let confirmingPhone = await phoneActions.isConfirmingTurn
-                        nextPoll = pollStart + ((confirmingPowerOnTurn != nil || confirmingPhone) ? 0.25 : watcher.interval)
+                        let look = PageRecovery.Look(
+                            screen: screen,
+                            ours: gateSnap.launcherPage,
+                            pageActive: event?.state == .active,
+                            childBusy: !ready || event?.state == .confirmedJellyfin,
+                            turnOpen: gateSnap.activeTurn != nil || gateSnap.restartHoldActive,
+                            deciding: await phoneActions.isDeciding,
+                            paused: paused
+                        )
+                        let recoveryDue = recovery.isDue(look, at: elapsed())
+                        if recovery.shouldRetryFromHome(
+                            screen, triesSpent: gateSnap.spentAutomaticTries >= TurnLimits.maxAutomaticTries,
+                            turnOpen: look.turnOpen, paused: blocked, at: elapsed()
+                        ) {
+                            await gate.resetAutomaticTries()
+                        }
+                        nextPoll = pollStart + ((confirmingHomeTurn != nil || confirmingPhone) ? 0.25 : watcher.interval)
 
                         if watcher.shouldNormalize(screen, at: elapsed(), paused: blocked) {
-                            switch await gate.take(.powerOnReopen) {
-                            case .refused(.storageUnavailable):
-                                reportStorageBlocked(true)
-                                try? publish(screen, .storageBlocked, listening: true)
-                            case .refused:
-                                break
-                            case .taken(let handle):
-                                let begin = await gate.beginSending(for: handle)
-                                if begin == .ready {
-                                    let recheckScreen: Screen
-                                    let recheckObs: PanelObservation
-                                    let stillAllowed: Bool
-                                    do {
-                                        (recheckScreen, recheckObs) = try await readObserved(tv)
-                                        stillAllowed = try !runtime.isPaused(runtime.wallNow())
-                                    } catch {
-                                        _ = await gate.refuse(for: handle, reason: .failed)
-                                        throw error
-                                    }
-                                    if recheckScreen == .bootHome, recheckObs.identity.isPresent, stillAllowed,
-                                       !feed.failed, await tv.coordinator.isConnected,
-                                       let pass = await gate.issuePass(for: handle, readingArrivedAt: recheckObs.arrivedAt) {
-                                        log("Vizio Home in power-on state. Reopening it before Hafa TV.")
-                                        let result = await tv.coordinator.openRecordedHome(on: tv.target, window: pass)
-                                        if pass.wasClaimed {
-                                            watcher.recordNormalizationSent(at: elapsed())
-                                            _ = await gate.tvAnswered(for: handle)
-                                            if result == .acceptedByTV { confirmingPowerOnTurn = handle }
-                                        } else {
-                                            let reason: TurnRefusalReason = result == .notSent(.cancelled) ? .cancelled : .failed
-                                            _ = await gate.refuse(for: handle, reason: reason)
-                                        }
-                                        try checkDispatch(result)
-                                        nextPoll = elapsed()
-                                    } else {
-                                        let reason: TurnRefusalReason = !stillAllowed ? .refused :
-                                            (recheckScreen != .bootHome || !recheckObs.identity.isPresent ? .changed : .timedOut)
-                                        _ = await gate.refuse(for: handle, reason: reason)
-                                    }
-                                } else if begin == .refused(.storageUnavailable) {
-                                    reportStorageBlocked(true)
-                                    try? publish(screen, .storageBlocked, listening: true)
+                            _ = try await reopenHome(
+                                .powerOnReopen, from: .bootHome, seen: screen,
+                                message: "Vizio Home in power-on state. Reopening it before Hafa TV."
+                            )
+                        } else if recoveryDue {
+                            // Only this child's page counts: any newer revision is a page or a choice.
+                            let sent = try await reopenHome(
+                                .pageRecovery, from: .launcher, seen: screen,
+                                message: "Hafa TV's page is gone. Opening it again.",
+                                stillWanted: { [phoneActions] in
+                                    let deciding = await phoneActions.isDeciding
+                                    return !deciding && feed.event?.revision == revision
                                 }
-                            }
+                            )
+                            if !sent { recovery.recordRefused(at: elapsed()) }
                         } else if launch {
                             switch await gate.take(.automaticReturn) {
                             case .refused(.storageUnavailable):

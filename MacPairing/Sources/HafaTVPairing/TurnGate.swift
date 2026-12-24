@@ -37,12 +37,12 @@ package typealias TurnLoadFunction = @Sendable () throws -> Data?
 
 /// Caller-supplied intent when taking a turn. Automatic try counts are assigned by the gate.
 package enum TurnRequest: Equatable, Sendable {
-    case automaticReturn, powerOnReopen, tile, phone(action: String), gameStart, gameEnd
+    case automaticReturn, powerOnReopen, pageRecovery, tile, phone(action: String), gameStart, gameEnd
 }
 
 /// Persisted sender kind of a turn.
 package enum TurnKind: Codable, Equatable, Sendable {
-    case automaticReturn(attempt: Int), powerOnReopen, tile, phone(action: String), gameStart, gameEnd
+    case automaticReturn(attempt: Int), powerOnReopen, pageRecovery, tile, phone(action: String), gameStart, gameEnd
 }
 
 /// In-memory step of an active turn.
@@ -115,11 +115,36 @@ package struct TurnFile: Codable, Equatable, Sendable {
     package let version: Int
     package let turn: TurnRecord?
     package let lastPhoneAction: PhoneActionRecord?
+    /// Whether a launcher address on the TV is our own page. Jellyfin is opened from our page and can
+    /// still read as the launcher address, so the address alone never proves whose page it is.
+    /// Files from before this field have none.
+    package let launcherPage: Bool?
 
-    package init(version: Int = Self.currentVersion, turn: TurnRecord?, lastPhoneAction: PhoneActionRecord?) {
+    package init(
+        version: Int = Self.currentVersion,
+        turn: TurnRecord?,
+        lastPhoneAction: PhoneActionRecord?,
+        launcherPage: Bool? = nil
+    ) {
         self.version = version
         self.turn = turn
         self.lastPhoneAction = lastPhoneAction
+        self.launcherPage = launcherPage
+    }
+
+    /// Whose page a launcher address is after a restart. An open tile turn may have released Jellyfin;
+    /// an open automatic return may have loaded our page, and it starts only from the TV's Home.
+    package var recoveredLauncherPage: Bool {
+        if let turn, turn.step == .sending {
+            switch turn.kind {
+            case .automaticReturn: return true
+            case .tile, .gameStart: return false
+            default: break
+            }
+        }
+        if let launcherPage { return launcherPage }
+        if let turn, case .automaticReturn = turn.kind { return turn.outcome != .notSent }
+        return false
     }
 
     package func encoded() throws -> Data {
@@ -176,6 +201,7 @@ package struct TurnRecovery: Equatable, Sendable {
     package let spentAutomaticTries: Int
     package let powerOnReopenBlocked: Bool
     package let lastTurnNumber: UInt64
+    package let launcherPage: Bool
 }
 
 /// Read-only view of an active turn.
@@ -198,6 +224,7 @@ package struct TurnGateSnapshot: Equatable, Sendable {
     package let automaticResetCount: UInt64
     package let powerOnReopenBlocked: Bool
     package let recoveryKind: TurnRecovery.Kind
+    package let launcherPage: Bool
 }
 
 private final class TaskTimerHandle: TurnTimerHandle, @unchecked Sendable {
@@ -226,6 +253,8 @@ package actor TurnGate {
         var isExternalSend: Bool
         var pauseEnded: Bool
         var pass: LaunchWindow?
+        /// Whose page the launcher address was before this turn could open another one.
+        var launcherPageBefore: Bool
     }
 
     private struct SendingWaiter {
@@ -248,6 +277,7 @@ package actor TurnGate {
     private var spentAutomaticTries: Int
     private var automaticResetCount: UInt64 = 0
     private var powerOnReopenBlocked: Bool
+    private var launcherPage: Bool
     private var automaticRefusalCooldownUntil: ContinuousClock.Instant?
     private var restartHoldUntil: ContinuousClock.Instant?
     private let recoveryKind: TurnRecovery.Kind
@@ -275,7 +305,7 @@ package actor TurnGate {
         TurnRecovery(
             kind: .unreadable, restartHoldUntil: now + TurnLimits.restartHold,
             lastTurn: nil, lastPhoneAction: nil,
-            spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0
+            spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0, launcherPage: false
         )
     }
 
@@ -292,14 +322,15 @@ package actor TurnGate {
         guard let bytes else {
             return TurnRecovery(
                 kind: .missing, restartHoldUntil: nil, lastTurn: nil, lastPhoneAction: nil,
-                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0
+                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: 0, launcherPage: false
             )
         }
         guard let file = TurnFile.decoded(from: bytes) else { return unreadableRecovery(now: now) }
         guard let turn = file.turn, turn.step == .sending else {
             return TurnRecovery(
                 kind: .closed, restartHoldUntil: nil, lastTurn: file.turn, lastPhoneAction: file.lastPhoneAction,
-                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: file.turn?.turnNumber ?? 0
+                spentAutomaticTries: 0, powerOnReopenBlocked: false, lastTurnNumber: file.turn?.turnNumber ?? 0,
+                launcherPage: file.recoveredLauncherPage
             )
         }
 
@@ -322,7 +353,7 @@ package actor TurnGate {
             kind: .open(turn), restartHoldUntil: now + TurnLimits.restartHold,
             lastTurn: closedTurn, lastPhoneAction: recoveredPhone,
             spentAutomaticTries: spentTries, powerOnReopenBlocked: turn.kind == .powerOnReopen,
-            lastTurnNumber: turn.turnNumber
+            lastTurnNumber: turn.turnNumber, launcherPage: file.recoveredLauncherPage
         )
     }
 
@@ -347,6 +378,7 @@ package actor TurnGate {
         self.spentAutomaticTries = recovery.spentAutomaticTries
         self.powerOnReopenBlocked = recovery.powerOnReopenBlocked
         self.turnNumber = recovery.lastTurnNumber
+        self.launcherPage = recovery.launcherPage
     }
 
     /// Attempts to take the single open turn. Refuses immediately without queueing.
@@ -376,6 +408,8 @@ package actor TurnGate {
                 return .refused(.powerOnReopenBlocked)
             }
             kind = .powerOnReopen
+        case .pageRecovery:
+            kind = .pageRecovery
         case .tile:
             kind = .tile
         case .phone(let action):
@@ -403,7 +437,8 @@ package actor TurnGate {
             sentAt: nil,
             isExternalSend: false,
             pauseEnded: false,
-            pass: nil
+            pass: nil,
+            launcherPageBefore: launcherPage
         )
         if case .phone(let action) = kind {
             lastPhoneAction = PhoneActionRecord(
@@ -467,7 +502,10 @@ package actor TurnGate {
         }
 
         current.step = .sending(saved: false)
+        current.launcherPageBefore = launcherPage
         active = current
+        // Saved with `sending`, so before a tile can release Jellyfin.
+        if Self.leavesLauncherPage(handle.kind) { launcherPage = false }
 
         let saveOutcome: TurnBeginResult = await withCheckedContinuation { continuation in
             let seq = enqueueCurrentFile(turnNumber: handle.turnNumber, turnID: handle.id)
@@ -641,6 +679,11 @@ package actor TurnGate {
         automaticResetCount &+= 1
     }
 
+    /// Jellyfin and a game open from our page and can keep its address.
+    private static func leavesLauncherPage(_ kind: TurnKind) -> Bool {
+        kind == .tile || kind == .gameStart
+    }
+
     /// Returns the recorded current or last phone action if its ID matches.
     package func phoneAction(for id: String) -> PhoneActionRecord? {
         reconcileClaimIfNeeded()
@@ -673,7 +716,8 @@ package actor TurnGate {
             spentAutomaticTries: spentAutomaticTries,
             automaticResetCount: automaticResetCount,
             powerOnReopenBlocked: powerOnReopenBlocked,
-            recoveryKind: recoveryKind
+            recoveryKind: recoveryKind,
+            launcherPage: launcherPage
         )
     }
 
@@ -741,6 +785,8 @@ package actor TurnGate {
     private func transitionToSent(claimedAt: ContinuousClock.Instant) {
         guard var current = active, case .sending = current.step else { return }
         countAutomaticTryIfNeeded(current.handle.kind)
+        // A tile with a pass is a recorded app, sent by us. Our own page is still behind it.
+        if current.handle.kind == .tile { launcherPage = current.launcherPageBefore }
         current.sentAt = claimedAt
         let answerDeadline = claimedAt + TurnLimits.tvAnswerTimeout
         let currentTime = now()
@@ -769,6 +815,7 @@ package actor TurnGate {
     private func countAutomaticTryIfNeeded(_ kind: TurnKind) {
         if case .automaticReturn = kind {
             spentAutomaticTries += 1
+            launcherPage = true
         }
     }
 
@@ -816,6 +863,11 @@ package actor TurnGate {
         guard let current = active else { return }
         cancelTurnTimer()
         active = nil
+
+        // `notSent` means a tile or game released nothing: the TV still shows the page from before.
+        if outcome == .notSent, current.step != .taken, Self.leavesLauncherPage(current.handle.kind) {
+            launcherPage = current.launcherPageBefore
+        }
 
         if let waiter = sendingWaiter, waiter.turnNumber == current.handle.turnNumber {
             sendingWaiter = nil
@@ -918,7 +970,7 @@ package actor TurnGate {
         } else {
             persistedTurn = lastTurn
         }
-        return TurnFile(turn: persistedTurn, lastPhoneAction: lastPhoneAction)
+        return TurnFile(turn: persistedTurn, lastPhoneAction: lastPhoneAction, launcherPage: launcherPage)
     }
 
     private func enqueueCurrentFile(turnNumber number: UInt64, turnID: String?) -> UInt64 {

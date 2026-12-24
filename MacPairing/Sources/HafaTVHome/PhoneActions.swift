@@ -557,6 +557,12 @@ actor PhoneActions {
         confirmingTurn != nil
     }
 
+    /// Someone has the "are you sure" question open on a phone, or just asked. Tickets last 15 s.
+    var isDeciding: Bool {
+        let current = now()
+        return inFlightAsks > 0 || activeTickets.values.contains { $0.expiresAt > current }
+    }
+
     var needsPairingDetected: Bool {
         tvStatus == .needsPairing
     }

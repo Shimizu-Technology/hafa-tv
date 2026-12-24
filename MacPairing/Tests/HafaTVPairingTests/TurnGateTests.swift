@@ -2327,4 +2327,64 @@ struct TurnGateProtectionTests {
         #expect(events.map(\.0) == [1, 2, 3])
         await gate.shutdown()
     }
+
+    /// Jellyfin opens from our page and may keep its address, so the gate remembers whose page it is.
+    @Test func remembersWhosePageTheLauncherAddressIs() async throws {
+        func sent(_ request: TurnRequest, on gate: TurnGate, _ clock: ManualClock) async throws -> TurnHandle {
+            guard case .taken(let handle) = await gate.take(request) else { throw TestSaveError.diskFull }
+            #expect(await gate.beginSending(for: handle) == .ready)
+            let pass = try #require(await gate.issuePass(for: handle, readingArrivedAt: clock.now))
+            #expect(pass.claim())
+            #expect(await gate.tvAnswered(for: handle))
+            return handle
+        }
+        func saved(_ probe: SaveProbe) async throws -> TurnFile {
+            let last = try #require(await probe.requests.last)
+            return try #require(TurnFile.decoded(from: last.payload))
+        }
+        let (gate, clock, probe) = makeGate()
+        #expect(await gate.snapshot().launcherPage == false)
+        let opened = try await sent(.automaticReturn, on: gate, clock)
+        #expect(await gate.snapshot().launcherPage)
+        await clock.advance(by: .milliseconds(1))
+        #expect(await gate.confirmOpened(for: opened, proofArrivedAt: clock.now))
+        await gate.flushWrites()
+        #expect(try await saved(probe).launcherPage == true)
+
+        // A refused tile released nothing.
+        guard case .taken(let refused) = await gate.take(.tile) else { Issue.record("no turn"); return }
+        #expect(await gate.beginSending(for: refused) == .ready)
+        // On disk before the tile may go on: a crash now must not call Jellyfin our page.
+        #expect(try await saved(probe).launcherPage == false)
+        #expect(try await saved(probe).recoveredLauncherPage == false)
+        #expect(await gate.refuse(for: refused))
+        #expect(await gate.snapshot().launcherPage)
+
+        // An app tile is sent with a pass, so our page is still behind the app.
+        let app = try await sent(.tile, on: gate, clock)
+        #expect(await gate.snapshot().launcherPage)
+        await clock.advance(by: .seconds(11))
+        #expect(await gate.snapshot().lastTurn?.id == app.id)
+        #expect(await gate.snapshot().launcherPage)
+
+        // The phone, power-on and recovery open Vizio Home or an app, and change nothing.
+        for request in [TurnRequest.phone(action: "return"), .powerOnReopen, .pageRecovery] {
+            _ = try await sent(request, on: gate, clock)
+            await clock.advance(by: .seconds(11))
+            #expect(await gate.snapshot().launcherPage)
+        }
+
+        // Jellyfin: the page moved by itself. It stays Jellyfin until we open Hafa TV again.
+        guard case .taken(let film) = await gate.take(.tile) else { Issue.record("no turn"); return }
+        #expect(await gate.beginSending(for: film) == .ready)
+        #expect(await gate.markExternalSend(for: film))
+        await clock.advance(by: .seconds(14))
+        #expect(await gate.snapshot().activeTurn == nil)
+        #expect(await gate.snapshot().launcherPage == false)
+        await gate.flushWrites()
+        #expect(try await saved(probe).recoveredLauncherPage == false)
+        _ = try await sent(.automaticReturn, on: gate, clock)
+        #expect(await gate.snapshot().launcherPage)
+        await gate.shutdown()
+    }
 }

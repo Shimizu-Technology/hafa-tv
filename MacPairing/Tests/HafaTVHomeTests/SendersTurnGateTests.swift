@@ -999,7 +999,8 @@ private func makeDaemon(
     clock: TestClock,
     probe: TurnSaveProbe,
     state: HarnessState = HarnessState(),
-    load: @escaping TurnLoadFunction = { nil }
+    load: @escaping TurnLoadFunction = { nil },
+    phoneActions: [PhoneAction] = []
 ) async -> (Daemon, TurnGate, HarnessState) {
     let gate = TurnGate(
         load: load,
@@ -1054,7 +1055,8 @@ private func makeDaemon(
         clearNowStatus: {},
         launcherURL: testLauncherURL,
         jellyfinURL: testJellyfinURL,
-        reconfirmDevice: {}
+        reconfirmDevice: {},
+        phoneActions: phoneActions
     )
     let daemon = await MainActor.run { Daemon(gate: gate, runtime: runtime) }
     return (daemon, gate, state)
@@ -2886,5 +2888,246 @@ struct SendersTurnGateTests {
             runTask.cancel()
             await runTask.value
         }
+    }
+}
+
+// MARK: - Hafa TV comes back by itself after its page went silent
+
+/// `Turn.json` as it is after our page came up, or after a tile opened Jellyfin.
+private func savedTurn(_ kind: TurnKind, outcome: TurnOutcome = .opened, launcherPage: Bool?) throws -> Data {
+    let turn = TurnRecord(id: "before-restart", turnNumber: 7, kind: kind, step: .closed, outcome: outcome,
+                          reason: nil, pauseEnded: false, updatedAt: Date(timeIntervalSince1970: 1_749_999_000))
+    return try TurnFile(turn: turn, lastPhoneAction: nil, launcherPage: launcherPage).encoded()
+}
+
+private func opensHome(_ body: Data) -> Bool {
+    String(decoding: body, as: UTF8.self).contains("synthetic-home")
+}
+
+@Suite(.timeLimit(.minutes(2)))
+struct PageRecoveryDaemonTests {
+    private let ourPage = try! savedTurn(.automaticReturn(attempt: 1), launcherPage: true)
+
+    private struct Running {
+        let clock: TestClock
+        let tv: FakeTV
+        let daemon: Daemon
+        let gate: TurnGate
+        let state: HarnessState
+        let probe: TurnSaveProbe
+        let host: FakeDaemonHost
+        let task: Task<Void, Never>
+
+        func pass(_ seconds: Int) async {
+            for _ in 0..<(seconds * 2) { await clock.advance(by: .milliseconds(500)) }
+        }
+        func stop() async {
+            task.cancel()
+            await task.value
+        }
+    }
+
+    /// A service that just started and finds the TV as it is, with `Turn.json` from before.
+    private func start(
+        _ screen: FakeTVScreen = .launcher, saved: Data?, phoneActions: [PhoneAction] = [],
+        state: HarnessState = HarnessState()
+    ) async throws -> Running {
+        let clock = TestClock()
+        let tv = FakeTV(clock: clock, screen: screen)
+        let probe = TurnSaveProbe(initialBytes: saved)
+        let (daemon, gate, _) = await makeDaemon(
+            tv: tv, clock: clock, probe: probe, state: state, load: { saved }, phoneActions: phoneActions
+        )
+        let task = Task { await daemon.run() }
+        let host = try await waitForReadyHost(clock: clock, state: state)
+        return Running(clock: clock, tv: tv, daemon: daemon, gate: gate, state: state, probe: probe, host: host, task: task)
+    }
+
+    @Test func silentPageIsOpenedAgainWithoutTheRemote() async throws {
+        let run = try await start(.home, saved: nil)
+        await run.tv.scriptDispatches([
+            .accept(switchTo: .launcher), // Hafa TV, the first time
+            .accept(switchTo: .home), .accept(switchTo: .launcher) // recovery
+        ])
+        #expect(await stepUntil(clock: run.clock) { run.host.actions.contains("match") })
+        await run.pass(60)
+        #expect(await run.tv.sendCount == 1, "a page that is alive is left alone")
+
+        await run.host.emitStateAndWaitConsumed("pageEnded")
+        await run.pass(14)
+        #expect(await run.tv.sendCount == 1, "a short gap heals by itself")
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(250), maxSteps: 24) {
+            await run.tv.sendCount == 3
+        })
+        let bodies = await run.tv.sentBodies
+        #expect(opensHome(bodies[1]))
+        #expect(!opensHome(bodies[2]))
+        #expect(await stepUntil(clock: run.clock) { run.host.actions.filter { $0 == "match" }.count == 2 })
+        await run.gate.flushWrites()
+        let turns = await run.probe.requests.compactMap { TurnFile.decoded(from: $0.payload)?.turn }
+        #expect(turns.contains { $0.kind == .pageRecovery && $0.outcome == .opened })
+        await run.pass(120)
+        #expect(await run.tv.sendCount == 3, "one recovery is enough")
+        await run.stop()
+    }
+
+    @Test func pageFromBeforeARestartIsOpenedAgain() async throws {
+        // `nil`: the update from a version that didn't save whose page it is.
+        for known in [true, nil] as [Bool?] {
+            let run = try await start(saved: try savedTurn(.automaticReturn(attempt: 1), launcherPage: known))
+            await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+            await run.pass(13)
+            #expect(await run.tv.sendCount == 0)
+            #expect(await stepUntil(clock: run.clock) { run.host.actions.contains("match") })
+            #expect(await run.tv.sendCount == 2)
+            await run.stop()
+        }
+    }
+
+    /// Jellyfin opened from our page can still read as the launcher address.
+    @Test func jellyfinBehindOurAddressIsNeverClosed() async throws {
+        let run = try await start(saved: ourPage)
+        // A tile that releases Jellyfin in the TV's browser: no send of ours.
+        let seq = run.host.sendTileCurrent(attempt: "film")
+        #expect(await run.host.waitTileReply(seq: seq)["status"] as? String == "app")
+        await run.pass(20)
+        #expect(await run.gate.snapshot().lastTurn?.outcome == .unconfirmed)
+        await run.host.emitStateAndWaitConsumed("pageEnded")
+        await run.pass(600)
+        #expect(await run.tv.sendCount == 0)
+        await run.gate.flushWrites()
+        let saved = try #require(await run.probe.savedBytes)
+        await run.stop()
+
+        // Nor after an update or restart in the middle of the film.
+        let later = try await start(saved: saved)
+        await later.pass(600)
+        #expect(await later.tv.sendCount == 0)
+        await later.stop()
+        let old = try await start(saved: try savedTurn(.tile, outcome: .unconfirmed, launcherPage: nil))
+        await old.pass(120)
+        #expect(await old.tv.sendCount == 0)
+        await old.stop()
+    }
+
+    /// An app tile is a send of ours, so what's behind it is still our own page.
+    @Test func pageLeftBehindByAnAppThatDidNotOpenComesBack() async throws {
+        let run = try await start(saved: ourPage)
+        await run.tv.scriptDispatches([
+            .accept(switchTo: nil), .accept(switchTo: .home), .accept(switchTo: .launcher)
+        ])
+        let look = run.host.sendTileCurrent(attempt: "app")
+        #expect(await run.host.waitTileReply(seq: look)["status"] as? String == "app")
+        let launch = run.host.sendTileLaunch(attempt: "app", app: .youtube)
+        #expect(await run.host.waitTileReply(seq: launch)["status"] as? String == "accepted")
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { run.host.actions.contains("match") })
+        #expect(await run.tv.sendCount == 3)
+        await run.stop()
+    }
+
+    @Test func nothingElseOnTheTVIsEverClosed() async throws {
+        let others: [FakeTVScreen] = [.off, .otherInput, .jellyfin, .web, .native(.netflix),
+                                      .incompleteAppReply, .incompleteLauncherReply]
+        for screen in others {
+            let run = try await start(screen, saved: ourPage)
+            await run.pass(90)
+            #expect(await run.tv.sendCount == 0, "\(screen)")
+            await run.stop()
+        }
+    }
+
+    @Test func pauseHoldsItAndTheEndOfThePauseFreesIt() async throws {
+        let state = HarnessState()
+        state.isPaused = true
+        let run = try await start(saved: ourPage, state: state)
+        await run.pass(120)
+        #expect(await run.tv.sendCount == 0)
+        await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        state.isPaused = false
+        await run.pass(13)
+        #expect(await run.tv.sendCount == 0, "the quiet time starts again")
+        #expect(await stepUntil(clock: run.clock) { await run.tv.sendCount == 2 })
+        await run.stop()
+    }
+
+    @Test func someoneDecidingOnAPhoneIsNotOvertaken() async throws {
+        let run = try await start(saved: ourPage, phoneActions: [.youtube])
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        await run.pass(14)
+        guard case .ticket = await run.daemon.phoneActions.handle(.ask(what: .youtube)) else {
+            Issue.record("no question on the phone"); return
+        }
+        await run.pass(13)
+        #expect(await run.tv.sendCount == 0)
+        #expect(await stepUntil(clock: run.clock) { await run.tv.sendCount == 1 }, "the question is over after 15 s")
+        await run.stop()
+    }
+
+    @Test func theLastLookStopsItWhenAnythingChanged() async throws {
+        // Another screen, a pause, or a fresh page, each only after the turn was saved.
+        for change in ["app", "pause", "page"] {
+            let run = try await start(saved: ourPage)
+            await run.probe.setOnSaveCompleted { request in
+                guard let turn = TurnFile.decoded(from: request.payload)?.turn,
+                      turn.kind == .pageRecovery, turn.step == .sending else { return }
+                switch change {
+                case "app": await run.tv.setScreen(.native(.netflix))
+                case "pause": run.state.isPaused = true
+                default: await run.host.emitStateAndWaitConsumed("active")
+                }
+            }
+            #expect(await stepUntil(clock: run.clock, step: .milliseconds(250)) {
+                await run.gate.snapshot().lastTurn?.kind == .pageRecovery
+            })
+            await run.pass(30)
+            #expect(await run.gate.snapshot().lastTurn?.outcome == .notSent, "\(change)")
+            #expect(await run.tv.sendCount == 0, "\(change)")
+            await run.stop()
+        }
+    }
+
+    @Test func waitsGrowWhenTheTVDoesNotFollow() async throws {
+        let run = try await start(saved: ourPage)
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil)) // accepted, and nothing happens
+        let started = run.clock.now
+        let sentAt = OSAllocatedUnfairLock<[Double]>(initialState: [])
+        await run.tv.setAfterDispatch {
+            let passed = started.duration(to: run.clock.now)
+            sentAt.withLock { $0.append(Double(passed.components.seconds)) }
+        }
+        await run.pass(900)
+        let times = sentAt.withLock { $0 }
+        try #require(times.count == 6)
+        let gaps = zip(times.dropFirst(), times).map { $0 - $1 }
+        for (gap, wait) in zip(gaps, [30.0, 60, 120, 300, 300]) {
+            #expect(gap >= wait && gap < wait + 5, "\(gaps)")
+        }
+        await run.stop()
+    }
+
+    @Test func anUnreachableTVIsLeftAloneAndPickedUpWhenItIsBack() async throws {
+        let run = try await start(saved: ourPage)
+        await run.pass(5)
+        await run.tv.setScreen(.unavailable)
+        await run.pass(300)
+        #expect(await run.tv.sendCount == 0)
+        await run.tv.scriptDispatches([.accept(switchTo: .home), .accept(switchTo: .launcher)])
+        await run.tv.setScreen(.launcher)
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) {
+            run.state.latestHost?.actions.contains("match") == true
+        })
+        #expect(await run.tv.sendCount == 2)
+        await run.stop()
+    }
+
+    /// Three tries from Vizio Home are enough when a person went there, but we did.
+    @Test func hafaTVIsNotLeftOnVizioHome() async throws {
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, state: state)
+        await run.tv.scriptDispatches([.accept(switchTo: .home)])
+        await run.pass(480)
+        #expect(await run.tv.sendCount > 4)
+        await run.stop()
     }
 }
