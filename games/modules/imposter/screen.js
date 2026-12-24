@@ -75,7 +75,7 @@
   var draws = {
     /* Four phones light up: three have the word and one hasn't. */
     look: function (box) {
-      add(box, 'h1', 'imp-title', 'One of you doesn\u2019t know the word.')
+      add(box, 'h1', 'imp-title', view.first ? 'One of you doesn\u2019t know the word.' : 'A new word! Look at your phone.')
       var phones = add(box, 'div', 'imp-phones')
       for (var i = 0; i < 4; i++) {
         var phone = add(phones, 'div', 'imp-phone is-' + (i + 1))
@@ -188,7 +188,7 @@
     if (talking) ask(left)
   }
 
-  /* One question after another, each for a third of the time. */
+  /* One question after another, each for the same time. */
   function ask(left) {
     if (!view.lines.length) return
     var share = 1 - Math.max(0, Math.min(1, left / view.durationMs))

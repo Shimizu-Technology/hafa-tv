@@ -28,6 +28,7 @@ export const TIMES = Object.freeze({
   dropped: 5_000,
 })
 const ROUNDS = { two: 2, three: 3, five: 5 }
+const LINE_MS = 12_000
 const TALK = { short: 45_000, normal: 60_000, long: 90_000 }
 
 export const CARD_BYTES = 240
@@ -56,6 +57,8 @@ export const actions = {
 }
 
 const to = (state, stage, ms, now, more = {}) => ({ ...state, ...more, stage, ms, dueAt: now + ms })
+// "Red rice", like "Imposter": a small first letter would tell them apart.
+const big = word => word[0].toUpperCase() + word.slice(1)
 const pick = (items, random) => shuffle(items, random)[0]
 const left = state => state.who.filter(id => !state.gone.includes(id))
 const hereOf = (state, seats) => left(state).filter(id => seats.some(seat => seat.id === id && !seat.away))
@@ -63,7 +66,7 @@ const hereOf = (state, seats) => left(state).filter(id => seats.some(seat => sea
 export function start({ seats, options, data, now, random }) {
   const deck = shuffle(data.imposter.groups, random)
     .slice(0, ROUNDS[options?.words] ?? ROUNDS.three)
-    .map(({ name, words }) => ({ group: name, words: shuffle(words, random), word: pick(words, random) }))
+    .map(({ name, words }) => ({ group: name, words: shuffle(words.map(big), random), word: big(pick(words, random)) }))
   const state = { deck, n: 0, talkMs: TALK[options?.talk] ?? TALK.normal, been: [], score: {}, escapes: {}, who: [], gone: [] }
   return deal(state, seats, now, random)
 }
@@ -116,12 +119,11 @@ function clueFrom(state, turn, seats, now, random) {
       return { state: to(state, 'clue', TIMES.clue, now, { turn: next }), window: true }
     }
   }
-  const asked = shuffle(here, random).slice(0, 3)
-  const lines = shuffle(TALK_LINES, random)
-  return {
-    state: to(state, 'talk', state.talkMs, now, { lines: asked.map((id, i) => ({ id, text: lines[i] })) }),
-    window: true,
-  }
+  // A new question every 12 seconds or so, going round so nobody is asked twice before the others.
+  const asked = shuffle(here, random)
+  const lines = shuffle(TALK_LINES, random).slice(0, here.length && Math.round(state.talkMs / LINE_MS))
+    .map((text, i) => ({ id: asked[i % asked.length], text }))
+  return { state: to(state, 'talk', state.talkMs, now, { lines }), window: true }
 }
 
 const toVote = (state, now) => ({ state: to(state, 'vote', TIMES.vote, now), window: true })
@@ -263,7 +265,7 @@ export function tv(state, { seats }) {
   const { group } = state.deck[state.n - 1]
   const ids = left(state)
   switch (state.stage) {
-    case 'look': return { ...base(state), group, ids, done: state.seen.filter(id => ids.includes(id)) }
+    case 'look': return { ...base(state), group, ids, first: state.n === 1, done: state.seen.filter(id => ids.includes(id)) }
     case 'clue': return {
       ...base(state), group,
       ids: state.order.filter(id => ids.includes(id)),
@@ -282,7 +284,7 @@ export function tv(state, { seats }) {
 export function cardFor(state, id) {
   const { word } = state.deck[state.n - 1]
   const knows = id !== state.imposter
-  const drawn = word.toLowerCase()
+  const drawn = word.toLowerCase().split(' ').at(-1).replace(/s$/, '') // "Beach ball" is a ball, "Eggs" an egg
   const card = {
     top: knows ? 'Your word is' : "You're the",
     big: knows ? word : 'Imposter',
@@ -318,11 +320,14 @@ export function finished(state) {
   if (state.stage !== 'over') return null
   const most = Math.max(0, ...Object.values(state.score))
   if (most === 0) return { moment: { text: 'No points this time!', ids: [] } }
+  // It stands on everyone's phone, the losers' too, so it speaks about the winners.
   const ids = Object.keys(state.score).filter(id => state.score[id] === most)
   const fooled = ids.filter(id => state.escapes[id]).length
-  if (ids.length > 1 && !fooled) return { moment: { text: 'Caught the imposter together!', ids } }
-  if (ids.length > 1) return { moment: { text: fooled === ids.length ? 'Fooled everyone and got away!' : 'Level at the top!', ids } }
-  if (!fooled) return { moment: { text: 'Best at catching imposters!', ids } }
-  const times = state.escapes[ids[0]]
-  return { moment: { text: times > 1 ? `Fooled everyone ${times} times!` : 'Fooled everyone and got away!', ids } }
+  const say = text => ({ moment: { text, ids } })
+  if (ids.length > 1) {
+    if (!fooled) return say('They caught the imposters together!')
+    return say(fooled === ids.length ? 'Nobody could catch them!' : 'Level at the top!')
+  }
+  if (!fooled) return say('The winner caught the most imposters!')
+  return say(state.escapes[ids[0]] > 1 ? `The winner fooled everyone ${state.escapes[ids[0]]} times!` : 'The winner fooled everyone!')
 }

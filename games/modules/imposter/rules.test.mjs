@@ -10,7 +10,7 @@ const data = { imposter: JSON.parse(readFileSync(new URL('data/imposter.json', i
 const GAMES = Number(process.env.IMPOSTER_GAMES ?? 40) // 2,000 before the game is called done
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 
-const LONGEST = { group: 'W'.repeat(24), words: Array.from({ length: 10 }, (_, i) => `${i}${'å'.repeat(17)}`) }
+const LONGEST = { group: 'W'.repeat(24), words: Array.from({ length: 10 }, (_, i) => `${i}${'å'.repeat(23)}`) }
 
 // The shared table, with what this game does all the time.
 async function table({ players = 5, seed = 7, words, talk, little = [] } = {}) {
@@ -88,6 +88,18 @@ test('before the reveal nothing sent shows who it is: the TV and the sizes are t
   }
 })
 
+test('what a phone is really sent is as long for the imposter as for everyone else', async () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const t = await table({ players: 6, seed })
+    while (t.at().stage !== 'count') {
+      // p1 has the crown, and with it the list of players for the settings.
+      const sizes = t.at().who.filter(id => id !== 'p1').map(id => bytes(t.view(id)))
+      assert.equal(new Set(sizes).size, 1, `${t.at().stage}: ${sizes}`)
+      t.waitForDeadline()
+    }
+  }
+})
+
 test('the one who starts is no likelier and no less likely to be the imposter', async () => {
   const firsts = { it: 0, not: 0 }
   const starters = new Set()
@@ -105,7 +117,7 @@ test('nothing on a phone or the TV tells who has been the imposter before', asyn
   t.catch()
   t.skip()
   for (const id of t.at().who) assert.doesNotMatch(JSON.stringify(t.phone(id)), /been|before/i)
-  assert.deepEqual(Object.keys(t.tv()), ['stage', 'pill', 'durationMs', 'group', 'ids', 'done'])
+  assert.deepEqual(Object.keys(t.tv()), ['stage', 'pill', 'durationMs', 'group', 'ids', 'first', 'done'])
 })
 
 test('nobody is it twice while three could still be it, and then everyone goes back in the hat', async () => {
@@ -185,7 +197,9 @@ test('nobody waits for a speaker who left or went away', async () => {
 test('more than half ready starts the vote', async () => {
   const t = await table({ players: 5 })
   t.until('talk')
-  assert.equal(t.tv().lines.length, 3)
+  const { lines } = t.tv()
+  assert.equal(lines.length, 5)
+  assert.equal(new Set(lines.map(({ id }) => id)).size, 5)
   t.act('p1', 'ready')
   t.act('p2', 'ready')
   assert.deepEqual([t.tv().ready, t.tv().need], [2, 3])
@@ -340,22 +354,28 @@ test('the settings change the number of words and the time to talk', async () =>
 
 test('the end says who won and why', async () => {
   const end = (score, escapes = {}) => rules.finished({ stage: 'over', score, escapes }).moment
-  assert.deepEqual(end({ p1: 5, p2: 4 }, { p1: 1 }), { text: 'Fooled everyone and got away!', ids: ['p1'] })
-  assert.deepEqual(end({ p1: 6, p2: 4 }, { p1: 2 }), { text: 'Fooled everyone 2 times!', ids: ['p1'] })
-  assert.deepEqual(end({ p1: 6, p2: 4 }), { text: 'Best at catching imposters!', ids: ['p1'] })
-  assert.deepEqual(end({ p1: 6, p2: 6, p3: 4 }), { text: 'Caught the imposter together!', ids: ['p1', 'p2'] })
+  assert.deepEqual(end({ p1: 5, p2: 4 }, { p1: 1 }), { text: 'The winner fooled everyone!', ids: ['p1'] })
+  assert.deepEqual(end({ p1: 6, p2: 4 }, { p1: 2 }), { text: 'The winner fooled everyone 2 times!', ids: ['p1'] })
+  assert.deepEqual(end({ p1: 6, p2: 4 }), { text: 'The winner caught the most imposters!', ids: ['p1'] })
+  assert.deepEqual(end({ p1: 6, p2: 6, p3: 4 }), { text: 'They caught the imposters together!', ids: ['p1', 'p2'] })
   assert.deepEqual(end({ p1: 4, p2: 4 }, { p1: 1 }), { text: 'Level at the top!', ids: ['p1', 'p2'] })
-  assert.deepEqual(end({ p1: 3, p2: 3 }, { p1: 1, p2: 1 }), { text: 'Fooled everyone and got away!', ids: ['p1', 'p2'] })
+  assert.deepEqual(end({ p1: 3, p2: 3 }, { p1: 1, p2: 1 }), { text: 'Nobody could catch them!', ids: ['p1', 'p2'] })
+})
+
+test('a little one sees the word drawn when there is a picture of it', () => {
+  const drawn = word => rules.cardFor({ deck: [{ word }], n: 1, imposter: 'p9', little: ['p1'] }, 'p1').picture
+  assert.deepEqual(['Mango', 'Eggs', 'The moon', 'Beach ball', 'Star fruit', 'Kelaguen'].map(drawn),
+    ['mango', 'egg', 'moon', 'ball', 'plain', 'plain'])
 })
 
 test('the words fit, are plain, and ten different ones are in each group', async () => {
   const names = data.imposter.groups.map(({ name }) => name)
   assert.equal(new Set(names).size, names.length)
-  assert.ok(names.length >= 5)
+  assert.ok(names.length >= 25)
   for (const { name, words } of data.imposter.groups) {
     assert.ok([...name].length <= 24, name)
     assert.equal(new Set(words.map(word => word.toLowerCase())).size, 10, name)
-    for (const word of words) assert.ok([...word].length <= 18 && /^[\p{L}\p{M}' -]+$/u.test(word), word)
+    for (const word of words) assert.ok([...word].length <= 24 && /^[\p{L}\p{M}' -]+$/u.test(word), word)
   }
 })
 

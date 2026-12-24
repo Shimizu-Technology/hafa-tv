@@ -12,7 +12,7 @@
       { "value": "short", "label": "45 s" }, { "value": "normal", "label": "60 s" }, { "value": "long", "label": "90 s" }
     ] }
   ],
-  "needs": ["words"],
+  "needs": [],
   "kind": "turns",
   "phone": ["phone.js", "phone.css", "mask.svg", "plain.svg", "thumb.svg"],
   "tv": ["screen.js", "screen.css", "mask.svg"],

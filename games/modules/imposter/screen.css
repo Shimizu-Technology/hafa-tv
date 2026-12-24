@@ -114,6 +114,7 @@
 /* Animals */
 .game-imposter .imp-face {
   position: relative;
+  flex: 0 0 auto;
 }
 
 .game-imposter .imp-face img {
