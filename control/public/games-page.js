@@ -7,12 +7,14 @@ import {
 const GAMES_POLL_MS = 1_000
 const GAMES_STATE_MAX_AGE_MS = 5_000
 const GAMES_FEEDBACK_TTL_MS = 8_000
+const GAMES_SHADE_MS = 600 // how long a tap where a message just was still does nothing
 const GAMES_RETURN_WAIT_MS = 45_000
 const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the page says so
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
 const GAMES_CLOSING_MS = 20_000 // from a room ending to the TV having left the game
-const GAMES_OPENED_TEXT = 'On the TV now. Scan the code to join.'
+const GAMES_OPENED_TEXT = 'Games are on the TV now.'
 const GAMES_OPENING_TEXT = 'Opening games on the TV…'
+const GAMES_BACK_TEXT = 'Hafa TV is back. Check the game, then try again.'
 const GAMES_CHECKING_TEXT = 'Checking what happened…'
 const GAMES_ENDED_TEXT = 'That game already ended.'
 const GAMES_PLAYER_LEFT_TEXT = 'That player already left.'
@@ -25,7 +27,7 @@ const GAMES_ANIMALS = [
 const gamesAnimal = avatar => GAMES_ANIMALS[Number(avatar?.slice('avatar-'.length)) - 1] ?? 'Player'
 
 export function gamesScreen({
-  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, onRoleChange, onAccessLost
+  main, node, box, panel, api, enterScreen, viewer, openModal, closeModal, setDialogBusy, onRoleChange, onAccessLost
 }) {
   forgetTvQuestion('/games')
 
@@ -49,6 +51,7 @@ export function gamesScreen({
     actionBusy: false,
     feedback: null,
     feedbackTimer: null,
+    shadeTimer: null,
     dialog: null,
     openedUntil: 0,
     endedAt: -Infinity, // when this page saw a room end
@@ -95,7 +98,7 @@ export function gamesScreen({
 
   function refusalText(error, what, state) {
     const chosen = gameById(state, state?.chosen)
-    if (error.status === undefined) return "Couldn't reach Hafa TV. Check the page and try again."
+    if (error.status === undefined) return (error.reason ?? "Can't reach Hafa TV.") + ' This may not have gone through.'
     switch (error.message) {
       case 'no-room': return GAMES_ENDED_TEXT
       // Another room's id gets the same word as an old stage. Remove and End name only the room.
@@ -117,10 +120,11 @@ export function gamesScreen({
     }
   }
 
-  // `text` is words, or a list of words and names.
-  function setFeedback(text, tone = 'status', { sticky = false } = {}) {
+  // `text` is words, or a list of words and names. An error is over once the room is another one or at another
+  // point than `room`. An `away` one, about a service that didn't answer, is over as soon as it does.
+  function setFeedback(text, tone = 'status', { sticky = false, away = false, room = roomNow(view.state) } = {}) {
     clearTimeout(view.feedbackTimer)
-    view.feedback = text ? { parts: [text].flat(), tone, sticky } : null
+    view.feedback = text ? { parts: [text].flat(), tone, sticky, away, room, at: performance.now() } : null
     if (text && !sticky) {
       view.feedbackTimer = setTimeout(() => {
         view.feedback = null
@@ -130,7 +134,24 @@ export function gamesScreen({
     renderFeedback()
   }
 
+  function showRefusal(error, command) {
+    const away = error.status === undefined || ['games-unavailable', 'games-outdated'].includes(error.message)
+    // The next look shows what the refusal was about, so only a change after that one ends it.
+    setFeedback(refusalText(error, command, view.state), 'error', away ? { away } : { room: null })
+  }
+
+  function endOldError(state, fetchedAt) {
+    const { feedback } = view
+    if (feedback?.tone !== 'error') return
+    const room = roomNow(state)
+    feedback.room ??= room
+    if (feedback.room !== room) setFeedback('')
+    else if (feedback.away && fetchedAt > feedback.at) setFeedback(GAMES_BACK_TEXT)
+  }
+
   // --- What's known now ---
+
+  const roomNow = state => state?.room ? state.room.id + ':' + state.room.status : ''
 
   const since = at => Math.max(0, Math.round(performance.now() - at))
 
@@ -143,7 +164,7 @@ export function gamesScreen({
   const isHafaLive = ({ state, readingAge }) => readingAge !== null && readingAge <= TV_READING_MAX_AGE_MS &&
     state.reading.on === 'hafaTV' && state.live && state.game !== 'on'
 
-  // "On the TV now" is over once it starts, or ends.
+  // "Games are on the TV now" is over once it starts, or ends.
   function forgetOpened() {
     if (view.feedback && plain(view.feedback.parts) === GAMES_OPENED_TEXT) setFeedback('')
   }
@@ -151,6 +172,7 @@ export function gamesScreen({
   function keepState(state, fetchedAt, stateAge = 0) {
     const before = view.state?.room
     Object.assign(view, { loaded: true, failed: false, outdated: false, serverDown: false, state, stateAge, fetchedAt })
+    endOldError(state, fetchedAt)
     if (state.room) {
       view.endedAt = -Infinity
     } else if (before) {
@@ -206,11 +228,11 @@ export function gamesScreen({
     }
   }
 
-  function finishStart(runId, message, tone = 'error') {
+  function finishStart(runId, message, tone = 'error', options) {
     if (!isRun(runId)) return
     cancelStart()
     if (message === GAMES_OPENED_TEXT) view.openedUntil = performance.now() + GAMES_OPENED_MS
-    setFeedback(message, tone)
+    setFeedback(message, tone, options)
     render()
   }
 
@@ -234,7 +256,7 @@ export function gamesScreen({
       if (error.message === 'access-denied') {
         cancelStart()
         await onAccessLost()
-      } else finishStart(runId, tvAskErrorText(error, otherwise))
+      } else finishStart(runId, tvAskErrorText(error, otherwise), 'error', { away: error.status === undefined })
       return null
     }
   }
@@ -456,7 +478,11 @@ export function gamesScreen({
     try {
       const state = await api('/api/games/' + command, payload)
       if (!view.active) return null
-      if (write === view.writeSeq) {
+      if (write === view.writeSeq && view.fetchedAt > sentAt) {
+        // A look came back meanwhile. This may be the answer to an earlier try, so nobody can say which is newer.
+        await refreshGames('now')
+        if (!view.active) return null
+      } else if (write === view.writeSeq) {
         view.pollSeq += 1
         view.refreshing = false
         keepState(state, sentAt)
@@ -489,7 +515,7 @@ export function gamesScreen({
         const reply = await sendWrite(command, payload)
         view.changes.shift()
         if (!reply) return
-        if (reply.error) setFeedback(refusalText(reply.error, command, view.state), 'error')
+        if (reply.error) showRefusal(reply.error, command)
         else if (command === 'set' && reply.state.chosen !== payload.game) {
           setFeedback('Someone chose another game first. That setting was saved for ' + gameTitle(reply.state, payload.game) + '.')
         } else if (view.feedback?.tone === 'error') setFeedback('')
@@ -505,21 +531,33 @@ export function gamesScreen({
   async function act(command, payload, done, dialog) {
     if (!view.active || view.actionBusy) return
     view.actionBusy = true
-    if (dialog) dialog.sent = true
+    if (dialog) holdDialog(dialog)
     render()
     try {
       const reply = await sendWrite(command, payload)
       if (!reply) return
       if (dialog) closeAction(dialog)
-      if (reply.error) setFeedback(refusalText(reply.error, command, view.state), 'error')
-      else setFeedback(done) // Start has nothing to say, and what was said before it is over.
+      if (reply.error) showRefusal(reply.error, command)
+      else setFeedback(done)
+      // On a phone Start is a screen or more below what a game shows.
+      if (command === 'start' && !reply.error) window.scrollTo(0, 0)
     } finally {
+      if (dialog) setDialogBusy(false, dialog.content)
       view.actionBusy = false
       if (view.active) {
         guard.resetAll()
         render()
       }
     }
+  }
+
+  // It can't be taken back once it's sent, so nothing may look as if it could.
+  function holdDialog(dialog) {
+    dialog.sent = true
+    setDialogBusy(true, dialog.content)
+    setAriaDisabled(dialog.cancel, true)
+    setAriaDisabled(dialog.confirm, true)
+    dialog.confirm.textContent = dialog.sending
   }
 
   function closeAction(dialog, { closeDialog = true } = {}) {
@@ -531,19 +569,20 @@ export function gamesScreen({
   }
 
   // A question about this room, and maybe one player in it. It closes by itself when either is gone.
-  function askFirst({ opener, room, playerId = null, title, text, label, key, command, payload, done }) {
+  function askFirst({ opener, room, playerId = null, title, text, label, sending, key, command, payload, done }) {
     if (!view.active || viewer.role !== 'owner' || view.actionBusy) return
     closeAction(view.dialog)
     const heading = fill(node('h2'), title)
     heading.id = 'dialog-title'
     const actions = node('div', '', 'actions')
-    const dialog = { room, playerId, sent: false }
-    dialog.cancel = guardedButton('Cancel', key + '-cancel', () => closeAction(dialog))
+    const dialog = { room, playerId, sending, sent: false }
+    dialog.cancel = guardedButton('Cancel', key + '-cancel', () => { if (!dialog.sent) closeAction(dialog) })
     dialog.confirm = guardedButton(label, key + '-confirm', () => {
       if (view.dialog === dialog && !dialog.sent) void act(command, payload, done, dialog)
     }, 'danger')
     actions.append(dialog.cancel, dialog.confirm)
     dialog.content = box(heading, fill(node('p'), text), actions)
+    actions.classList.add('games-asking')
     view.dialog = dialog
     openModal(opener, dialog.content, {
       focus: () => dialog.cancel.focus({ preventScroll: true }),
@@ -559,7 +598,7 @@ export function gamesScreen({
       opener, room: drawn.room.id, playerId: id,
       title: ['Remove ', nameOf(player), '?'],
       text: [nameOf(player), ' will be removed from this game.'],
-      label: 'Remove', key: 'games-remove-player',
+      label: 'Remove', sending: 'Removing…', key: 'games-remove-player',
       command: 'remove', payload: { room: drawn.room.id, playerId: id }, done: [nameOf(player), ' removed.']
     })
   }
@@ -569,7 +608,7 @@ export function gamesScreen({
     askFirst({
       opener, room: drawn.room.id,
       title: ['End game?'], text: ['This closes the game on the TV for everyone.'],
-      label: 'End game', key: 'games-end-game',
+      label: 'End game', sending: 'Ending…', key: 'games-end-game',
       command: 'end', payload: { room: drawn.room.id }, done: 'Game ended.'
     })
   }
@@ -596,8 +635,12 @@ export function gamesScreen({
   const feedbackLine = node('p', '', 'games-feedback')
   feedbackLine.role = 'status'
   // The line keeps the same room, and its words lie over the page, so nothing moves when they come and go.
+  // A tap on them closes them, and never reaches what they cover. The shade keeps that so for a moment after.
   const feedbackWords = node('span', '', 'games-feedback-words')
-  feedbackLine.append(feedbackWords)
+  feedbackWords.addEventListener('click', () => setFeedback(''))
+  const feedbackShade = node('span', '', 'games-feedback-shade')
+  feedbackShade.hidden = true
+  feedbackLine.append(feedbackShade, feedbackWords)
   const notice = node('p', '', 'inline-error games-unavailable')
   notice.role = 'status'
 
@@ -610,7 +653,7 @@ export function gamesScreen({
 
   const turnLine = node('p', '', 'games-turn')
   const playersHeading = node('h2', 'Players')
-  const playersEmpty = node('p', 'No players yet. Scan the code on the TV to join.', 'details')
+  const playersEmpty = node('p', 'No players yet.', 'details')
   const playersList = node('ul', '', 'rows games-players')
   const playersPanel = panel(playersHeading, playersEmpty, playersList)
   const playerRows = new Map()
@@ -632,7 +675,9 @@ export function gamesScreen({
     if (!drawn) return
     const { room, chosen } = drawn
     if (!room) void beginStartOnTv(opener)
-    else if (room.status !== 'playing') void act('start', { game: chosen, room: room.id, stage: room.stage })
+    else if (room.status !== 'playing') {
+      void act('start', { game: chosen, room: room.id, stage: room.stage }, gameTitle(drawn, chosen) + ' started.')
+    }
   }, 'primary games-start', { getMeaning: startMeaning, pinned: true })
   // On a phone the settings are a long way down, under all the pictures.
   const settingsButton = guardedButton('Change settings', 'games-settings', () => {
@@ -700,6 +745,13 @@ export function gamesScreen({
 
   function renderFeedback() {
     const { parts = [], tone } = view.feedback ?? {}
+    if (feedbackWords.textContent && feedbackWords.textContent !== plain(parts)) {
+      const { width, height } = feedbackWords.getBoundingClientRect()
+      Object.assign(feedbackShade.style, { width: width + 'px', height: height + 'px' })
+      feedbackShade.hidden = false
+      clearTimeout(view.shadeTimer)
+      view.shadeTimer = setTimeout(() => { feedbackShade.hidden = true }, GAMES_SHADE_MS)
+    }
     fill(feedbackWords, parts)
     feedbackLine.classList.toggle('inline-error', tone === 'error')
     feedbackLine.classList.toggle('tv-status', tone === 'status')
@@ -932,7 +984,7 @@ export function gamesScreen({
     const game = games.find(item => item.id === chosen)
     const here = room.players.filter(player => player.connected).length
     if (!canChoose(game)) return { text, hint: game.title + ' ' + shortReason(game).toLowerCase() + '.' }
-    if (!here) return { text, hint: room.players.length ? 'Everyone is away. Open the game on a phone again.' : 'Scan the code to join first.' }
+    if (!here) return { text, hint: room.players.length ? 'Everyone is away. Open the game on a phone again.' : 'Somebody needs to join first.' }
     if (here < room.needed) return { text, hint: game.title + ' needs ' + players(room.needed) + '.' }
     return { text, off: view.actionBusy }
   }
@@ -1101,6 +1153,7 @@ export function gamesScreen({
       view.active = false
       clearTimeout(view.timer)
       clearTimeout(view.feedbackTimer)
+      clearTimeout(view.shadeTimer)
       cancelStart({ closeDialog: false, fromHistory: true })
       closeAction(view.dialog, { closeDialog: false })
       guard.stop()

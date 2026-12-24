@@ -2354,7 +2354,7 @@ async function load(message) {
       } else if (location.pathname === '/games') {
         gamesView = gamesScreen({
           main, node, box, panel, button, api, notify, enterScreen,
-          viewer, openModal, closeModal,
+          viewer, openModal, closeModal, setDialogBusy,
           onRoleChange(role) {
             viewer.role = role
             renderNav()

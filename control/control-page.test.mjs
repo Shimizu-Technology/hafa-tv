@@ -54,6 +54,7 @@ function page(path, respond, storage = new Map(), env = {}) {
     }
     children = []
     dataset = {}
+    style = {}
     events = new Map()
     attributes = new Map()
     classes = new Set()
@@ -9651,7 +9652,7 @@ test('Show more still reaches every skipped photo after more than a page of new 
 })
 
 // The Games page in front of a made-up game server that moves on by itself, and a made-up TV.
-function gamesPage({ role = 'owner', configured = true, on, fake = {}, tv: tvOver = {}, storage } = {}) {
+function gamesPage({ role = 'owner', configured = true, on, fake = {}, tv: tvOver = {}, storage, env } = {}) {
   let screen
   const games = fakeGames({ now: () => screen?.now ?? 0, ...fake })
   const tv = {
@@ -9698,14 +9699,15 @@ function gamesPage({ role = 'owner', configured = true, on, fake = {}, tv: tvOve
     }
   }
   const ask = what => ({ ticket: { id: what + '-' + ++tickets, what, question: !live(), on: tv.reading.on, app: tv.reading.app, left: 15_000 } })
-  screen = page('/games', (path, data) => {
-    const custom = on?.(path, data, f)
+  screen = page('/games', (path, data, number) => {
+    const custom = on?.(path, data, f, number)
     if (custom !== undefined) return custom
     if (f.down) throw Error('offline')
     if (answers[path]) return answers[path](data)
     const { status, body } = games.handle(path.replace('/api/games/', ''), data)
     return status === 200 ? body : { status, ...body }
-  }, storage)
+  }, storage, env)
+  f.answer = (path, data) => answers[path](data)
   return f
 }
 
@@ -9967,7 +9969,7 @@ test('Start on the TV asks first, waits for Hafa TV, then opens the game, and ne
 
   f.finish('opened', { on: 'game' })
   await f.screen.pass(1_000)
-  assert.equal(f.said(), 'On the TV now. Scan the code to join.')
+  assert.equal(f.said(), 'Games are on the TV now.')
   assert.equal(f.link().href, 'https://games.example.test:8756/')
   assert.equal(f.link().parentElement.hidden, false)
   assert.equal(f.screen.dialog.open, false)
@@ -10035,7 +10037,7 @@ test('an answer about Switch that comes after the TV already said how it went ne
     assert.equal(f.said(), 'Opening games on the TV…', outcome)
     f.finish('opened', { on: 'game' })
     await f.screen.pass(1_000)
-    assert.equal(f.said(), 'On the TV now. Scan the code to join.', outcome)
+    assert.equal(f.said(), 'Games are on the TV now.', outcome)
   }
 })
 
@@ -10236,16 +10238,15 @@ test('no message on the Games page moves what is below it', async () => {
 
   const f = await openGames()
   const line = f.screen.main.querySelectorAll('p').find(item => item.className === 'games-feedback')
-  const words = line.children[0]
+  const words = line.children[1]
   await f.tap(f.get('games-start'))
   f.finish('opened', { on: 'game' })
   f.games.openRoom()
   await f.screen.pass(1_000)
-  assert.equal(words.textContent, 'On the TV now. Scan the code to join.')
-  assert.equal(line.children.length, 1)
+  assert.equal(words.textContent, 'Games are on the TV now.')
   await f.screen.pass(9_000)
   assert.equal(words.textContent, '')
-  assert.deepEqual([line.children.length, line.children[0] === words, Boolean(line.hidden)], [1, true, false])
+  assert.deepEqual([line.children[1] === words, Boolean(line.hidden)], [true, false])
   const bar = f.get('games-start').parentElement
   assert.equal(bar.children.at(-1).className, 'details games-start-hint')
 })
@@ -10259,7 +10260,258 @@ test('"Skipped." does not stay for the next game', async () => {
   await f.screen.pass(1_000)
   await f.tap(f.get('games-start'))
   assert.equal(room.status, 'playing')
+  assert.equal(f.said(), 'Picture Match-Up started.')
+})
+
+test('while Remove or End is on its way nothing on the question can be tapped, and it is sent once', async () => {
+  for (const [ask, key, sending, command] of [
+    ['games-remove:p2', 'games-remove-player', 'Removing…', 'remove'], ['games-end', 'games-end-game', 'Ending…', 'end']
+  ]) {
+    for (const refused of [false, true]) {
+      const slow = Promise.withResolvers()
+      const f = await openGames({ on: path => path === '/api/games/' + command ? slow.promise : undefined })
+      await inRoom(f, 3, 'draw')
+      const words = () => f.screen.dialog.textContent
+      await f.tap(f.get(ask))
+      const [cancel, confirm] = [f.inDialog(key + '-cancel'), f.inDialog(key + '-confirm')]
+      await f.tap(confirm)
+      assert.equal(confirm.textContent, sending)
+      assert.deepEqual([cancel, confirm].map(item => item.getAttribute('aria-disabled')), ['true', 'true'])
+      await f.tap(confirm)
+      await f.tap(cancel)
+      assert.equal(f.screen.event('keydown', { key: 'Escape' }), true)
+      f.screen.dialog.fire('cancel')
+      await f.tap(f.get(ask)) // Another question can't open either.
+      assert.equal(f.screen.dialog.open, true)
+      assert.match(words(), new RegExp(sending))
+      assert.equal(f.writes().length, 1)
+
+      slow.resolve(refused ? { status: 409, error: 'unknown-player' } : f.games.state())
+      await settle()
+      assert.equal(f.screen.dialog.open, false)
+      assert.equal(f.said(), refused ? 'That player already left.' : command === 'end' ? 'Game ended.' : 'Guest 2 removed.')
+      await f.tap(f.get(ask))
+      assert.equal(f.screen.dialog.open, true)
+      f.screen.dialog.fire('cancel')
+      assert.equal(f.screen.dialog.open, false, 'Escape works again')
+    }
+  }
+})
+
+test('a second tap on a slow Start or Skip sends nothing more', async () => {
+  for (const command of ['start', 'skip']) {
+    const slow = Promise.withResolvers()
+    const f = await openGames({ on: path => path === '/api/games/' + command ? slow.promise : undefined })
+    await inRoom(f, 2, command === 'skip' ? 'draw' : undefined)
+    await f.tap(f.get('games-' + command))
+    await f.tap(f.get('games-' + command))
+    assert.equal(f.writes().length, 1, command)
+    slow.resolve(f.games.state())
+    await settle()
+    await f.tap(f.get('games-' + command))
+    assert.equal(f.writes().length, 2, command)
+  }
+})
+
+test('a tap on a message closes it and never reaches what it covers', async () => {
+  const css = readFileSync(new URL('./public/control.css', import.meta.url), 'utf8')
+  for (const name of ['.games-feedback-words:not(:empty)', '.games-feedback-shade']) {
+    const rule = css.slice(css.indexOf('\n' + name + ' {'))
+    assert.match(rule.slice(0, rule.indexOf('}')), /pointer-events: auto;/, name)
+  }
+  const f = await openGames({ env: { repeats: true } }) // real time for a 600 ms timer
+  await inRoom(f, 2, 'match')
+  const [shade, words] = f.screen.main.querySelectorAll('p').find(item => item.className === 'games-feedback').children
+  const skip = async () => {
+    await f.tap(f.get('games-skip'))
+    assert.equal(words.textContent, 'Skipped.')
+  }
+  await skip()
+  words._rect = { left: 4, top: 8, width: 210, height: 61 }
+  const before = f.writes().length
+  words.fire('click')
   assert.equal(f.said(), '')
+  // The place it had catches the second tap of a double tap, and one aimed at a message that just faded.
+  assert.deepEqual([shade.hidden, shade.style.width, shade.style.height], [false, '210px', '61px'])
+  await f.screen.pass(500)
+  assert.equal(shade.hidden, false)
+  await f.screen.pass(100)
+  assert.equal(shade.hidden, true)
+  assert.equal(f.writes().length, before)
+
+  await skip()
+  await f.screen.pass(8_000)
+  assert.deepEqual([f.said(), shade.hidden], ['', false])
+  await f.screen.pass(600)
+  assert.equal(shade.hidden, true)
+})
+
+test('after your own Start the page says which game started and goes to the top, and only then', async () => {
+  const f = await openGames()
+  const room = await inRoom(f, 3)
+  f.screen.scroll(900)
+  await f.tap(f.get('games-choose:fake'))
+  assert.equal(f.screen.scrollY, 900)
+  await f.tap(f.get('games-start'))
+  assert.deepEqual([room.status, f.said(), f.screen.scrollY], ['playing', 'Fake Answer started.', 0])
+
+  // Somebody else's start, or one that was refused, leaves the page where it is.
+  const g = await openGames({ on: path => path === '/api/games/start' ? { status: 409, error: 'needs-players' } : undefined })
+  const other = await inRoom(g, 3)
+  g.screen.scroll(900)
+  await g.tap(g.get('games-start'))
+  assert.deepEqual([g.said(), g.screen.scrollY], ['Picture Match-Up needs 1 player.', 900])
+  g.games.handle('start', { game: 'match', room: other.id, stage: other.stage })
+  await g.screen.pass(1_000)
+  assert.equal(g.screen.scrollY, 900)
+  assert.doesNotMatch(g.text(), /started/)
+})
+
+test('an error goes away when the room appears or changes, or the service is back', async () => {
+  // Two owners start at once: the TV is busy with the other one's start.
+  const busy = await openGames({ on: path => path === '/api/tv/game' ? { refused: 'busy' } : undefined })
+  await busy.tap(busy.get('games-start'))
+  assert.equal(busy.said(), 'The TV is busy. Try again in a few seconds.')
+  await busy.screen.pass(1_000)
+  assert.equal(busy.said(), 'The TV is busy. Try again in a few seconds.')
+  busy.games.openRoom()
+  await busy.screen.pass(1_000)
+  assert.equal(busy.said(), '')
+
+  // What a refusal was about shows with the next look. That one doesn't end it. A later change does.
+  const late = await openGames({ on: path => path === '/api/games/start' ? { status: 409, error: 'stage-changed' } : undefined })
+  const room = await inRoom(late, 2)
+  await late.screen.pass(600)
+  Object.assign(room, { status: 'playing', game: 'match', stage: 2 })
+  press(late.get('games-start'))
+  await settle()
+  await late.screen.pass(2_000)
+  assert.equal(late.said(), 'The game moved on before that tap arrived.')
+  Object.assign(room, { status: 'results', stage: 3 })
+  await late.screen.pass(1_000)
+  assert.equal(late.said(), '')
+
+  const nothing = { configured: true, available: false, state: null, guestUrl: null, canManage: true }
+  for (const [down, words] of [
+    [path => path === '/api/games' ? nothing : { status: 503, error: 'games-unavailable' }, /^The games service isn't answering\./],
+    [() => { throw TypeError('Load failed') }, /^Can’t reach Hafa TV\. .*This may not have gone through\.$/]
+  ]) {
+    let away = false
+    const f = await openGames({ on: path => away ? down(path) : undefined })
+    await inRoom(f, 2)
+    await f.screen.pass(600)
+    away = true
+    press(f.get('games-choose:draw'))
+    await settle()
+    assert.match(f.said(), words)
+    await f.screen.pass(2_000)
+    assert.match(f.said(), words)
+    away = false
+    await f.screen.pass(1_000)
+    assert.equal(f.said(), 'Hafa TV is back. Check the game, then try again.')
+  }
+})
+
+test('the lobby says "Scan the code" once', async () => {
+  const f = await openGames()
+  await f.tap(f.get('games-start'))
+  f.finish('opened', { on: 'game' })
+  f.games.openRoom()
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /Games are on the TV now\./)
+  assert.match(f.text(), /No players yet\./)
+  assert.match(f.text(), /Somebody needs to join first\./)
+  assert.equal(f.text().match(/scan the code/gi).length, 1)
+})
+
+// A control server that remembers numbered changes, in front of a TV service that remembers its tickets.
+function numberedTv() {
+  const answers = new Map()
+  const seen = []
+  const lose = new Map() // path -> how the next tries go: 'before' never arrives, 'after' loses the answer
+  return {
+    seen, lose,
+    on(path, data, f, number) {
+      if (!path.startsWith('/api/tv/')) return undefined
+      seen.push([path.slice(8), data.ticket, number])
+      const way = lose.get(path)?.shift()
+      if (way === 'before') throw TypeError('Load failed')
+      if (!answers.has(number)) answers.set(number, f.answer(path, data))
+      if (way === 'after') throw TypeError('Load failed')
+      return answers.get(number)
+    }
+  }
+}
+
+test('Start on the TV happens once when its answers get lost, with its ticket and the number of each change', async () => {
+  for (const path of ['/api/tv/return', '/api/tv/go', '/api/tv/game']) {
+    for (const ways of [['before'], ['after'], ['after', 'before'], ['after', 'after', 'after']]) {
+      const name = path + ' ' + ways
+      const server = numberedTv()
+      const sent = []
+      const f = await openGames({ tv: netflix, on: server.on, env: { repeats: true } })
+      const { tv } = f
+      let { last } = tv
+      Object.defineProperty(tv, 'last', { enumerable: true, get: () => last, set(value) { if (value?.id !== last?.id) sent.push(value.id); last = value } })
+      server.lose.set(path, [...ways])
+      const asked = () => server.seen.filter(([what]) => '/api/tv/' + what === path)
+      const goOn = async () => { await f.screen.pass(4_000); await settle() }
+
+      await f.tap(f.get('games-start'))
+      await goOn()
+      if (path === '/api/tv/return' && ways.length === 3) {
+        // Three tries without an answer: only asking was lost, so nothing was sent.
+        assert.deepEqual([asked().length, sent], [3, []], name)
+        continue
+      }
+      await f.tap(f.inDialog('games-confirm-switch'))
+      await goOn()
+      f.finish('throughHome', { on: 'hafaTV' })
+      await goOn()
+      await goOn()
+      if (path === '/api/tv/game' && ways.length === 3) {
+        assert.deepEqual([asked().length, sent], [3, ['return-1']], name)
+        continue
+      }
+      f.finish('opened', { on: 'game' })
+      f.games.openRoom()
+      await goOn()
+      assert.deepEqual(sent, ['return-1', 'game-2'], name)
+      assert.equal(f.said(), 'Games are on the TV now.', name)
+      // Each try of one change has the same number, and every other change its own.
+      const tries = asked().slice(0, Math.min(ways.length + 1, 3))
+      assert.equal(new Set(tries.map(([, , number]) => number)).size, 1, name)
+      assert.equal(new Set(server.seen.map(([what, ticket, number]) => what + ticket + number)).size,
+        new Set(server.seen.map(([, , number]) => number)).size, name)
+    }
+  }
+})
+
+test('an answer that took several tries never puts back how the game was before', async () => {
+  let losing = true
+  let answer
+  const f = await openGames({
+    env: { repeats: true },
+    on(path, data, { games }) {
+      if (path !== '/api/games/choose') return undefined
+      answer ??= games.handle('choose', data).body
+      if (losing) throw TypeError('Load failed')
+      return answer // the one from the first try, as the server remembers it
+    }
+  })
+  await inRoom(f, 2)
+  await f.tap(f.get('games-choose:draw'))
+  losing = false
+  f.games.chosen = 'sumo' // somebody else, right after
+  await f.screen.pass(500)
+  const shownNow = []
+  for (let i = 0; i < 4; i++) {
+    await f.screen.pass(300)
+    await settle()
+    shownNow.push(...chosenCard(f))
+  }
+  assert.deepEqual(new Set(shownNow), new Set(['sumo']))
+  assert.equal(f.writes().length, 2)
 })
 
 test('Skip is about the turn on the page, so a late one skips nothing', async () => {
@@ -10329,13 +10581,13 @@ test('an open question goes away when the games do: not answering, another versi
   }
 })
 
-test('"On the TV now" goes away when the room ends somewhere else', async () => {
+test('"Games are on the TV now" goes away when the room ends somewhere else', async () => {
   const f = await openGames()
   await f.tap(f.get('games-start'))
   f.finish('opened', { on: 'game' })
   f.games.openRoom()
   await f.screen.pass(1_000)
-  assert.equal(f.said(), 'On the TV now. Scan the code to join.')
+  assert.equal(f.said(), 'Games are on the TV now.')
   f.games.closeRoom()
   await f.screen.pass(1_000)
   assert.equal(f.said(), '')
@@ -10491,7 +10743,7 @@ test('results keep the order they come in, and Play again only for the same game
   const room = await inRoom(f, 0)
   assert.match(f.text(), /Scan the code on the TV to join\./)
   assert.equal(f.get('games-start').textContent, 'Start game')
-  assert.match(f.text(), /Scan the code to join first\./)
+  assert.match(f.text(), /Somebody needs to join first\./)
   room.players = [player(2, { score: 250, place: 1 }), player(1, { score: 100, place: 2 }), player(3, { score: 1, connected: false })]
   Object.assign(room, { status: 'results', game: 'match', stage: 9 })
   await f.screen.pass(1_000)

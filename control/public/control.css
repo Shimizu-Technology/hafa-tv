@@ -659,9 +659,11 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 }
 /* Laid over the page: however long the words are, nothing moves when they come and go. */
 .games-feedback-words:not(:empty) {
-  position: absolute; top: -8px; left: -12px; width: max-content; max-width: calc(100% + 24px); padding: 8px 12px;
-  border-radius: 10px; background: var(--bg); box-shadow: 0 1px 6px rgb(0 0 0 / .18); overflow-wrap: anywhere;
+  position: absolute; top: -8px; left: -12px; width: max-content; max-width: calc(100% + 24px); padding: 7px 11px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 1px 6px rgb(0 0 0 / .18);
+  overflow-wrap: anywhere; pointer-events: auto; cursor: pointer; touch-action: manipulation;
 }
+.games-feedback-shade { position: absolute; top: -8px; left: -12px; pointer-events: auto; }
 .games-content { display: flex; flex-direction: column; gap: 14px; }
 .games-stale { opacity: .6; }
 .games-play-link {
@@ -738,12 +740,16 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 .games-options { scroll-margin-top: 12px; }
 .games-start-title { font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .games-start { width: 100%; min-height: 52px; margin-top: 4px; border-radius: 12px; font-size: 1.05rem; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-.games-start[aria-disabled="true"], .games-owner [aria-disabled="true"], .games-remove[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+.games-start[aria-disabled="true"], .games-asking [aria-disabled="true"], .games-owner [aria-disabled="true"], .games-remove[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
 @media (min-width: 900px) {
-  .games-setup { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(270px, 1fr); gap: 14px 32px; align-items: start; }
-  .games-setup-note { grid-column: 1 / -1; }
-  .games-side { display: grid; gap: 14px; position: sticky; top: 56px; }
+  /* The settings and Start stand beside everything else, so the players never push Start off the screen. */
+  .games-content {
+    display: grid; grid-template: repeat(4, auto) 1fr / minmax(0, 1.7fr) minmax(270px, 1fr); gap: 14px 32px; align-items: start;
+  }
+  .games-content > *, .games-setup > * { grid-column: 1; }
+  .games-setup > .games-side { display: grid; gap: 14px; grid-column: 2; grid-row: 1 / span 5; position: sticky; top: 56px; }
+  .games-side .games-bar { position: sticky; bottom: 4rem; }
   .games-settings-button, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }
   .games-cards { grid-template-columns: repeat(auto-fill, minmax(max(5.4rem, (100% - 33px) / 5), 1fr)); }
   .games-guest-wrap, .games-turn, .games-players-panel { width: 100%; max-width: 680px; }
