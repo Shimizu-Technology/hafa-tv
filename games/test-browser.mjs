@@ -32,12 +32,14 @@ export async function openBrowser(t) {
   const profile = mkdtempSync(join(tmpdir(), 'hafa-browser-'))
   const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--mute-audio', '--no-first-run',
     '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'pipe'] })
+  { stdio: ['ignore', 'ignore', 'pipe'], detached: true }) // In a process group of its own.
   const gone = new Promise(resolve => child.once('exit', resolve))
   let quit = () => child.kill('SIGKILL')
   // A test file that is stopped doesn't get to its `after`, and Chrome would run on without it.
+  // Its helpers go with it: any still alive would write the folder again.
   const stopped = () => {
-    child.kill('SIGKILL')
+    try { process.kill(-child.pid, 'SIGKILL') } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200) // Nothing else can wait in here.
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch {}
   }
   const stop = () => process.exit(1)
