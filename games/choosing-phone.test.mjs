@@ -1,0 +1,323 @@
+// Choosing among twelve games on the phones, always with the real server: real pages in a headless Chrome,
+// the two older games and the ten of test-games.mjs. Where a test holds or loses a request, it does so on the
+// phone's own side, as bad Wi-Fi would.
+
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+import { startFixtureServer } from './fixture-server.mjs'
+import { HOW_TO_MS } from './how-to.mjs'
+import Screen from './screen/screen.js'
+import { openBrowser } from './test-browser.mjs'
+import { writeTestGames } from './test-games.mjs'
+import { makeWordsPack, mulberry32 } from './test-helpers.mjs'
+
+const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
+const onScreen = screen => `(document.getElementById('app').dataset.screen === '${screen}')`
+const tile = id => `document.querySelector('[data-game-id="${id}"]')`
+const isChosen = id => `${tile(id)}.getAttribute('aria-pressed') === 'true'`
+const setting = label => `[...document.querySelectorAll('.setting-seg-btn')].find(btn => btn.textContent === '${label}')`
+const isOn = label => `${setting(label)}.getAttribute('aria-pressed') === 'true'`
+const disclosure = text => `[...document.querySelectorAll('.disclosure-btn')].find(btn => btn.textContent.includes('${text}'))`
+const START = `document.querySelector('.crown-wall-shell .kids-hero-btn')`
+const REPLAY = `document.querySelector('.kids-hero-btn-replay')`
+const ALL = ['coconut', 'match', 'splash', 'canoe', 'sumo', 'draw', 'charades', 'photo', 'fake', 'imposter', 'likely', 'year']
+
+// What the phone sends. While `held` is a list, nothing leaves until `letGo()`; while `lost`, nothing arrives.
+const WATCH = `window.sent = []; window.held = null; window.lost = false
+  const real = window.fetch
+  window.letGo = () => { const list = held; held = null; list.forEach(go => go()) }
+  window.fetch = async (url, options) => {
+    if (url !== '/api/do') return real(url, options)
+    sent.push(JSON.parse(options.body))
+    if (held) await new Promise(go => held.push(go))
+    if (lost) throw new TypeError('no Wi-Fi')
+    return real(url, options)
+  }`
+
+async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {}) {
+  const browser = await openBrowser(t)
+  if (!browser) {
+    t.skip('no Chrome here')
+    return null
+  }
+  const server = await startFixtureServer({
+    moduleDirs: [writeTestGames(t)], extraPacks: [makeWordsPack()], random: mulberry32(7), restartDelayMs: null, howToMs: HOW_TO_MS, ...more,
+  })
+  t.after(() => server.close())
+  const room = () => server.getRoom().getState()
+  async function join(place) {
+    const page = await browser.page({ width, height, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+    await page.until(onScreen('avatar-pick'))
+    await page.run(WATCH)
+    await page.run(`document.querySelectorAll('.avatar-tile')[${place}].click()`)
+    await page.until(onScreen('lobby'))
+    return page
+  }
+  const crown = await join(0)
+  const guest = await join(1)
+  for (let n = 0; n < bots; n++) server.addBotPlayer({ name: `Bot ${n + 1}` })
+  const tap = (page, node) => page.run(`${node}.click()`)
+  const sent = (page, type) => page.run(`sent.filter(body => body.type === '${type}')`)
+  // The game on the button, as soon as the server says so.
+  async function choose(id) {
+    await tap(crown, tile(id))
+    await crown.until(isChosen(id))
+  }
+  async function toGame() {
+    await crown.until(onScreen('how-to'))
+    await crown.until(`document.querySelector('.howto-ok-btn')?.click() || !${onScreen('how-to')}`)
+  }
+  const endGame = () => server.botDispatch({ tokenHash: room().players[1].tokenHash }, { type: 'act', stage: room().stageNumber, action: 'tap', fields: {} })
+  return { browser, server, room, crown, guest, tap, sent, choose, toGame, endGame }
+}
+
+test('what the phone reads from the server: the chosen game, who has the crown, and why it can wait', () => {
+  const sandbox = { module: { exports: {} } }
+  vm.runInNewContext(readFileSync(new URL('./public/app.js', import.meta.url), 'utf8'), sandbox)
+  const { crownLine, gameGoalLine, safeIconSrc, whyNotText } = sandbox.module.exports
+  assert.equal(crownLine({ id: 'p1', name: 'Tasi', avatar: 'avatar-01' }), 'Tasi is choosing')
+  assert.equal(crownLine({ id: 'p1', name: null, avatar: 'avatar-01' }), 'Lion is choosing')
+  assert.equal(whyNotText({ ok: false, why: 'players', min: 3 }), 'Needs 3 players')
+  assert.equal(whyNotText({ ok: false, why: 'photos', min: 1 }), 'Needs photos')
+  for (const id of ALL) assert.equal(gameGoalLine(id), Screen.gameGoalLine(id)) // The TV says the same.
+  assert.equal(safeIconSrc('/games/canoe/icon.svg'), '/games/canoe/icon.svg')
+  for (const src of ['javascript:alert(1)', 'https://example.test/a.svg', '/games/../a.svg', '//example.test/a.svg', null]) {
+    assert.equal(safeIconSrc(src), '')
+  }
+})
+
+test('the crown phone chooses a game and its settings, and every phone shows what the server says', { timeout: 90_000 }, async t => {
+  const table = await openTable(t)
+  if (!table) return
+  const { server, room, crown, guest, tap, sent } = table
+  assert.deepEqual(await crown.run(`[...document.querySelectorAll('.phone-wall-tile')].map(btn => btn.dataset.gameId)`), ALL)
+  assert.deepEqual(await crown.run(`[...document.querySelectorAll('.phone-wall-group-label')].map(node => node.textContent)`),
+    ['Little kids', 'Everyone', 'Teens and adults'])
+  await guest.until(says('Lion is choosing'))
+  assert.equal(await guest.run(`document.querySelectorAll('.phone-wall-tile').length`), 0)
+  server.hub.dispatch({ type: 'set-name', tokenHash: room().players[0].tokenHash, name: 'Tasi' })
+  await guest.until(says('Tasi is choosing'))
+
+  // Tapped, but the server hasn't said yes: nothing claims to be chosen.
+  await crown.run('held = []')
+  await tap(crown, tile('splash'))
+  await tap(crown, START) // It still says Picture Match-Up, and is about to change.
+  assert.deepEqual(await crown.run(`[${isChosen('splash')}, ${isChosen('match')}, ${START}.textContent]`), [false, true, 'Play Picture Match-Up'])
+  assert.equal(room().settings.chosen, 'match')
+  await crown.run('letGo()')
+  await crown.until(isChosen('splash'))
+  assert.deepEqual([room().settings.chosen, room().status, await crown.run(`${START}.textContent`)], ['splash', 'lobby', 'Play Color Splash'])
+  assert.deepEqual(await sent(crown, 'start-game'), [])
+  await guest.until(`document.querySelector('.guest-chosen-title').textContent === 'Color Splash'`)
+  await guest.until(`document.querySelector('.guest-chosen-img').src.endsWith('/games/splash/icon.svg')`)
+
+  // Its settings, the same way.
+  await tap(crown, disclosure('Change settings'))
+  assert.equal(await crown.run(`document.querySelectorAll('.setting-row-card').length`), 3)
+  await crown.run('held = []')
+  await tap(crown, setting('5 rounds'))
+  assert.deepEqual(await crown.run(`[${isOn('5 rounds')}, ${isOn('3 rounds')}]`), [false, true])
+  await crown.run('letGo()')
+  await crown.until(isOn('5 rounds'))
+  assert.equal(room().settings.options.splash.rounds, 'five')
+
+  // Without Wi-Fi it says so, and shows what is still true.
+  await crown.run('lost = true')
+  await tap(crown, setting('1 round'))
+  await crown.until(says('Could not change setting. Try again.'))
+  await tap(crown, tile('canoe'))
+  await crown.until(says('Could not switch game. Try again.'))
+  await tap(crown, disclosure('Players'))
+  const little = `document.querySelectorAll('.little-pill-switch')[1].getAttribute('aria-checked')`
+  await tap(crown, `document.querySelectorAll('.little-pill-switch')[1]`)
+  await crown.until(says('Could not update Little player.'))
+  await crown.run('lost = false')
+  assert.deepEqual(await crown.run(`[${isOn('5 rounds')}, ${isChosen('canoe')}, ${isChosen('splash')}, ${little}]`), [true, false, true, 'false'])
+  await tap(crown, `document.querySelectorAll('.little-pill-switch')[1]`)
+  await crown.until(`${little} === 'true'`)
+  assert.equal(room().players[1].little, true)
+
+  // Chosen on the TV or the control page: it changes in place, under a finger and with its focus.
+  await crown.run(`window.kept = ${tile('canoe')}; kept.focus()`)
+  server.hub.dispatch({ type: 'choose', game: 'fake' })
+  await crown.until(isChosen('fake'))
+  server.hub.dispatch({ type: 'choose', game: 'photo' })
+  await crown.until(`${isChosen('photo')} && ${START}.disabled`)
+  assert.equal(await crown.run(`kept === ${tile('canoe')} && kept === document.activeElement`), true)
+  assert.match(await crown.run(`${tile('photo')}.textContent`), /Needs photos/)
+  await guest.until(`${says('Photo Reveal')} && ${says('Needs photos')}`)
+
+  // Two quick taps: the second one leaves after the first was answered, so it is the one that counts.
+  await crown.run('sent.length = 0; held = []')
+  await tap(crown, tile('sumo'))
+  await tap(crown, tile('coconut'))
+  assert.deepEqual((await sent(crown, 'choose-game')).map(body => body.game), ['sumo'])
+  await crown.run('letGo()')
+  await crown.until(isChosen('coconut'))
+  assert.deepEqual((await sent(crown, 'choose-game')).map(body => body.game), ['sumo', 'coconut'])
+  assert.equal(room().settings.chosen, 'coconut')
+
+  // The crown goes to the next player, and the choosing with it.
+  server.hub.dispatch({ type: 'leave', tokenHash: room().players[0].tokenHash })
+  await guest.until(`document.querySelectorAll('.phone-wall-tile').length === 12`)
+})
+
+test('Start takes the settings from any screen with it, also one tapped just before', { timeout: 90_000 }, async t => {
+  const table = await openTable(t)
+  if (!table) return
+  const { server, room, crown, guest, tap, sent, toGame } = table
+  // Cards chosen on the TV.
+  server.hub.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' })
+  await tap(crown, disclosure('Change settings'))
+  await crown.until(isOn('Test Words'))
+  // A setting tapped just before Start gets there first.
+  await crown.run('held = []')
+  await tap(crown, setting('5'))
+  await tap(crown, START)
+  assert.deepEqual(await sent(crown, 'start-game'), [])
+  await crown.run('letGo()')
+  await crown.until(onScreen('how-to'))
+  assert.deepEqual((await sent(crown, 'start-game')).map(({ connection, ...body }) => body), [{ type: 'start-game', game: 'match', stage: 1 }])
+  await guest.until(onScreen('how-to'))
+  for (const page of [crown, guest]) assert.ok(await page.run(`${says('Match the picture on the TV!')} && document.querySelector('.howto-svg') !== null`))
+  assert.deepEqual([await crown.run(`document.querySelector('.howto-ok-btn').hidden`), await guest.run(`document.querySelector('.howto-ok-btn').hidden`)], [false, true])
+  await toGame()
+  await crown.until(onScreen('match-get-ready'))
+  assert.deepEqual([room().game.packId, room().game.totalQuestions, room().settings.options.match.pack], ['test-words', 5, 'test-words'])
+})
+
+test('a double tap keeps the how-to, the results have one big button at a time, and a late tap counts for nothing', { timeout: 90_000 }, async t => {
+  const table = await openTable(t)
+  if (!table) return
+  const { server, room, crown, guest, tap, sent, choose, toGame, endGame } = table
+  await choose('splash')
+  // Four taps in a row: one start, and none of them lands on the how-to.
+  await crown.run(`${START}.click(); ${START}.click()`)
+  await crown.until(onScreen('how-to'))
+  await crown.run(`document.querySelector('.howto-ok-btn').click(); document.querySelector('.howto-ok-btn').click()`)
+  assert.deepEqual([(await sent(crown, 'start-game')).length, (await sent(crown, 'continue')).length], [1, 0])
+  assert.equal(room().game.stage, 'how-to')
+  await toGame()
+  await crown.until(onScreen('panel'))
+  assert.equal((await sent(crown, 'continue')).length, 1)
+
+  // The results: one big button at a time.
+  endGame()
+  await crown.until(onScreen('results'))
+  await guest.until(`${says('Next game: Color Splash')} && ${says('Lion is choosing')}`)
+  const big = `[...document.querySelectorAll('.kids-hero-btn')].filter(btn => btn.offsetParent).map(btn => btn.textContent)`
+  assert.deepEqual(await crown.run(big), ['Play again'])
+  await tap(crown, REPLAY)
+  await crown.until(onScreen('panel')) // No how-to for the same game.
+  endGame()
+  await crown.until(onScreen('results'))
+  await tap(crown, `document.querySelector('.results-another-btn')`)
+  assert.deepEqual(await crown.run(big), ['Play Color Splash'])
+  await choose('draw')
+  await guest.until(says('Next game: Draw and Guess'))
+  // It was started on the TV while this tap was on its way: the tap counts for nothing.
+  await crown.run('held = []')
+  await tap(crown, tile('canoe'))
+  server.hub.dispatch({ type: 'operator-start', game: 'draw', stage: room().stageNumber })
+  await crown.until(onScreen('how-to'))
+  await crown.run('letGo()')
+  await crown.until(says('Draw it fast. Guess what it is!'))
+  assert.deepEqual([room().settings.chosen, room().game.kind], ['draw', 'draw'])
+})
+
+test('the how-to waits for a phone that is locked, and goes on by itself', { timeout: 90_000 }, async t => {
+  const table = await openTable(t, { bots: 0 })
+  if (!table) return
+  const { server, room, crown, tap, choose } = table
+  await choose('sumo')
+  const [, { tokenHash, connectionId }] = room().players
+  await tap(crown, START)
+  await crown.until(onScreen('how-to'))
+  await crown.run('new Promise(done => setTimeout(done, 500))') // Past the time of a double tap.
+  server.hub.dispatch({ type: 'disconnect', tokenHash, connectionId })
+  await tap(crown, `document.querySelector('.howto-ok-btn')`)
+  await crown.until(says('Waiting for everyone to come back.'))
+  await crown.until(`!document.querySelector('.howto-ok-btn').disabled`)
+  assert.equal(room().game.stage, 'how-to')
+  server.hub.dispatch({ type: 'connect', tokenHash, connectionId })
+  await crown.until(onScreen('panel'))
+})
+
+test('Start stays in view with twelve games on every size, nothing sticks out, and large text is large everywhere', { timeout: 90_000 }, async t => {
+  const table = await openTable(t, { bots: 6, width: 320, height: 568 })
+  if (!table) return
+  const { server, room, crown, guest, tap, choose, toGame, endGame } = table
+  for (const { tokenHash } of room().players) server.hub.dispatch({ type: 'set-name', tokenHash, name: 'WWWWWWWWWWWW' })
+  await choose('likely') // The longest title.
+  const inView = async (button, label) => {
+    // At the top, half way and at the last game, before the page's own end.
+    for (const node of ['.player-bar', '[data-game-id="draw"]', '[data-game-id="year"]']) {
+      const box = await crown.run(`(() => {
+        document.querySelector('${node}')?.scrollIntoView({ block: 'center' })
+        const { top, bottom, left, right } = ${button}.getBoundingClientRect()
+        return [top >= 0, bottom <= innerHeight, left >= 0, right <= innerWidth, document.elementFromPoint((left + right) / 2, (top + bottom) / 2)?.closest('button') === ${button}]
+      })()`)
+      assert.deepEqual(box, [true, true, true, true, true], `${label}, at ${node}`)
+    }
+  }
+  // Compared with the size that was set: a page that is too wide makes innerWidth grow with it.
+  const fits = async (page, width, label) =>
+    assert.deepEqual(await page.run(`[document.documentElement.scrollWidth, innerWidth]`), [width, width], label)
+  const sizes = [[320, 568], [390, 844], [667, 375], [768, 1024], [1024, 768], [320, 568, '200%']]
+  async function everySize(page, label, check = () => {}) {
+    for (const [width, height, text = ''] of sizes) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+      await page.run(`document.documentElement.style.fontSize = '${text}'`)
+      const name = `${label}, ${width}x${height} ${text}`
+      await fits(page, width, name)
+      await check(name)
+    }
+    // Every text on it grows by half or more. At its smallest it would be the same.
+    const small = await page.run(`(() => {
+      const html = document.documentElement
+      const texts = [...document.querySelectorAll('#app *')].filter(node => node.offsetParent && [...node.childNodes].some(child => child.nodeType === 3 && child.data.trim()))
+      const read = () => texts.map(node => parseFloat(getComputedStyle(node).fontSize))
+      const large = read()
+      html.style.fontSize = ''
+      const normal = read()
+      return texts.filter((node, i) => large[i] < normal[i] * 1.5).map(node => node.textContent)
+    })()`)
+    assert.deepEqual(small, [], label)
+    const [[width, height]] = sizes
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+  }
+  await everySize(crown, 'lobby', name => inView(START, name))
+  await everySize(guest, "the others' lobby")
+  // A refused start tells why, and nothing moves under the finger.
+  const place = `JSON.stringify(${START}.getBoundingClientRect())`
+  const before = await crown.run(place)
+  await crown.run('lost = true')
+  await tap(crown, START)
+  await crown.until(says('Could not start right now. Try again.'))
+  assert.equal(await crown.run(place), before)
+  await crown.run('lost = false')
+  await tap(crown, disclosure('Players'))
+  await everySize(crown, 'lobby, players open')
+
+  // The next screen begins at its top, also from the end of a long one.
+  await choose('splash')
+  await crown.run(`document.documentElement.style.fontSize = '200%'; scrollTo(0, 1e6)`)
+  await tap(crown, START)
+  await crown.until(onScreen('how-to'))
+  assert.deepEqual(await crown.run('[scrollY, document.documentElement.scrollHeight > innerHeight]'), [0, true])
+  await everySize(crown, 'how-to', name => inView(`document.querySelector('.howto-ok-btn')`, name))
+  await toGame()
+  await crown.until(onScreen('panel'))
+  endGame()
+  await crown.until(onScreen('results'))
+  await everySize(crown, 'results', name => inView(REPLAY, name))
+  await everySize(guest, "the others' results")
+  // "Another game" shows the wall, wherever the page was.
+  await crown.run('scrollTo(0, 0)')
+  await tap(crown, `document.querySelector('.results-another-btn')`)
+  const top = await crown.run(`document.querySelector('.phone-wall-groups').getBoundingClientRect().top`)
+  assert.ok(Math.abs(top) < 20, `the wall begins at ${top}`)
+  await everySize(crown, 'results, choosing', name => inView(START, name))
+})

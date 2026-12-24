@@ -130,7 +130,7 @@ test("a game started on the phone uses what was chosen for it, and the TV has th
   await press('Picture Match-Up')
   await press('Play Picture Match-Up')
   await tv.until(says('Picture 1 of 8'))
-  assert.equal(room().game.packId, 'kids', 'the big button is for small children')
+  assert.equal(room().game.packId, 'test-words', 'cards chosen on another screen stay')
   assert.equal(room().settings.chosen, 'match')
 })
 
