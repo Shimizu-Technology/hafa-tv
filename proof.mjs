@@ -64,6 +64,8 @@ export function gridHandler(host, tv, page, report, {
 // A page keeps photo access only while its signed session answers. Pages heartbeat every two
 // seconds and give up after nine without contact, so ten seconds covers one live page.
 export const PHOTO_GRACE = 10000
+// A published page drops its photos eight seconds after sending its last answered heartbeat.
+const PHOTO_LEASE = 8000
 export const MANIFEST_READ_TIMEOUT = 2000
 export const PHOTO_READ_TIMEOUT = 5000
 const MAX_INFLIGHT_READS = 2
@@ -142,7 +144,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // so speed or message changes do not blink photos, while the grant still records the full
   // manifest setId for now.json.
   // With published.order the host picks each photo, so a round continues across keys and page
-  // loads. The number in the URL then only tells the page's requests apart.
+  // loads. The number in the URL then only tells the page's requests apart: the same one again
+  // is the same photo.
   let grant = null, photoEpoch = 0, grantSeq = 0
   let lastMono = null, lastOffset = null, messageBlockedSetId = null
   const holder = () => typeof trial.live === 'function' ? trial.live() ?? null : null
@@ -198,7 +201,6 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
     }
   }
   function close() {
-    void published?.order?.flush()
     const current = grant
     if (current) {
       retireGrant(current, true)
@@ -260,18 +262,27 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
           return
         }
         const order = published.order
-        // The page loads one photo ahead, so asking for another means the last one was on screen.
-        if (activeGrant.waiting) order?.shown(activeGrant.waiting)
-        activeGrant.waiting = null
-        const photoId = order ? order.next(manifest.photos) : manifest.photos[index]
+        let photoId = manifest.photos[index]
+        if (order && activeGrant.last?.index === index) photoId = activeGrant.last.photoId
+        else if (order) {
+          // The page loads one photo ahead, so asking for another means the last one was on screen.
+          if (activeGrant.waiting) order.shown(activeGrant.waiting)
+          activeGrant.waiting = null
+          photoId = order.next(manifest.photos, activeGrant.reading)
+          activeGrant.last = { index, photoId }
+        }
+        activeGrant.reading.add(photoId)
         const data = await readPhoto(photoId)
         if (!data) {
+          activeGrant.reading.delete(photoId)
+          if (activeGrant.last?.photoId === photoId) activeGrant.last = null
           order?.failed(photoId)
           if (writable()) deny()
           return
         }
         // Recheck manifest, session, photosId and expiry together right after reading bytes and before sending.
         const confirmed = await readManifest()
+        activeGrant.reading.delete(photoId)
         if (grant !== activeGrant || clock() >= activeGrant.until || holder() !== activeGrant.session ||
             !confirmed || typeof confirmed.photosId !== 'string' || confirmed.photosId !== activeGrant.photosId) {
           retireGrant(activeGrant, true)
@@ -363,8 +374,11 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
             res.setHeader('X-Hafa-Photo-Count', '0')
           } else {
             const count = manifest.photos.length
+            // Past its lease the page has already dropped its photos. A new key starts it afresh, so
+            // the photo it had loaded ahead stays in the round.
             const samePhotos = ownedGrant !== null && grant === ownedGrant &&
-              ownedGrant.session === session && ownedGrant.photosId === manifest.photosId && nowMono < ownedGrant.until
+              ownedGrant.session === session && ownedGrant.photosId === manifest.photosId &&
+              nowMono < ownedGrant.until - PHOTO_GRACE + PHOTO_LEASE
             if (samePhotos) {
               ownedGrant.until = nowMono + PHOTO_GRACE
               ownedGrant.setId = manifest.setId
@@ -378,7 +392,7 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
               if (grantBefore) retireGrant(grantBefore, false)
               grant = { token: randomBytes(16).toString('hex'), session,
                 photosId: manifest.photosId, setId: manifest.setId,
-                until: nowMono + PHOTO_GRACE, recent: [] }
+                until: nowMono + PHOTO_GRACE, recent: [], reading: new Set() }
               grantSeq++
               clearNowStatus()
             }

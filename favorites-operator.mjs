@@ -181,7 +181,7 @@ export function favoritesOperator({ env, input, output, unattended = false,
       try { store?.close?.() } catch { return failed(false) }
       return failed()
     }
-    let trial, server, shutdown, serve
+    let trial, server, shutdown, serve, photoOrder
     try {
       const frontend = options => {
         const server = createFrontend(options)
@@ -210,15 +210,16 @@ export function favoritesOperator({ env, input, output, unattended = false,
       let published, nowStatus
       if (usePublished) {
         const mod = await import('./published.mjs')
+        // HOME is the service's private state directory. This child is replaced whenever the TV
+        // connection drops, so the round has to outlive it.
+        photoOrder = mod.createPhotoOrder({ dir: env.HOME })
         published = {
           ...mod.createPublishedReader({
             dir: env.PUBLISHED_PHOTOS,
             ownerUid: parseId(env.PUBLISHED_UID),
             groupGid: parseId(env.SHARED_GID)
           }),
-          // HOME is the service's private state directory. This child is replaced whenever the
-          // TV connection drops, so the round has to outlive it.
-          order: mod.createPhotoOrder({ dir: env.HOME })
+          order: photoOrder
         }
         if (typeof env.STATUS_DIR === 'string' && env.STATUS_DIR.length > 0) {
           nowStatus = mod.createNowStatusWriter({
@@ -271,7 +272,9 @@ export function favoritesOperator({ env, input, output, unattended = false,
       tick() { trial.tick(); serve.sync() },
       close(options) {
         serve.close()
-        return trial.close(options)
+        // Save the photo round alongside, so it is on disk before this child reports its end.
+        const saved = photoOrder?.flush()
+        return trial.close(options).finally(() => saved)
       }
     })
     run(supervised, shutdown)
