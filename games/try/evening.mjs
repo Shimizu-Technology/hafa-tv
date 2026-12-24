@@ -1,7 +1,7 @@
 // A whole evening in one room, without a restart, through the real screens for choosing:
 //
 //   node games/try/evening.mjs --film out/                          six games, with people leaving, coming and reloading
-//   node games/try/evening.mjs --games fake,sumo --players 5        these games, one after another
+//   node games/try/evening.mjs --games fake,sumo:reload             these games, one after another, with a trouble in Sumo
 //   node games/try/evening.mjs --each --players 3 --games fake      choose, change a setting, play, play again, choose another
 //
 //   --by both       who chooses and starts: tv, control or both (choose.mjs)
@@ -20,6 +20,7 @@ import { hasFfmpeg } from './film.mjs'
 import { openParty } from './party.mjs'
 import { closeAll } from './play.mjs'
 import { pause, until } from './server.mjs'
+import { TROUBLES } from './trouble.mjs'
 
 // What happens in which game. A latecomer comes before anybody leaves for good.
 const EVENING = [
@@ -93,7 +94,10 @@ async function main() {
   const ids = values.games?.split(',')
   const plan = values.each
     ? ids.flatMap(game => [{ game, set: SHORT[game] }, { game, again: true }])
-    : ids?.map(game => ({ game, set: SHORT[game] })) ?? EVENING
+    // A trouble needs the time to come back into the game, so it's played as long as it usually is.
+    : ids?.map(one => one.split(':')).map(([game, trouble = null]) => ({ game, trouble, set: trouble ? {} : SHORT[game] })) ?? EVENING
+  const wrong = plan.find(({ trouble }) => trouble && !TROUBLES[trouble])?.trouble
+  if (wrong) throw new Error(`There is no trouble "${wrong}". There are: ${Object.keys(TROUBLES).join(', ')}`)
   const always = []
   const closers = []
   let stopping = false
