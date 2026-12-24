@@ -112,7 +112,7 @@ test('module loader accepts games/modules/charades and keeps data private', asyn
   assert.equal(mod.manifest.players.max, 8)
   assert.equal(mod.manifest.group, 'everyone')
   assert.equal(mod.manifest.kind, 'turns')
-  assert.ok(Array.isArray(mod.data.words.words))
+  assert.ok(Array.isArray(mod.data.words.easy) && Array.isArray(mod.data.words.pictures))
   assert.equal(mod.files.phone.has('/games/charades/data/words.json'), false)
   assert.equal(mod.files.tv.has('/games/charades/data/words.json'), false)
   assert.equal(mod.files.phone.has('/games/charades/rules.mjs'), false)
@@ -122,29 +122,24 @@ test('module loader accepts games/modules/charades and keeps data private', asyn
   assert.ok(mod.files.tv.has('/games/charades/icon.svg'))
 })
 
-test('word list has 120 unique words across levels and valid kids picture keys', () => {
-  const list = WORDS_DATA.words
-  assert.equal(list.length, 120)
+test('word list has 120 unique prompts across easy/middle/hard and 17 valid kids picture keys', () => {
   const seen = new Set()
-  const counts = { easy: 0, middle: 0, hard: 0 }
-  let pictured = 0
-  for (const item of list) {
-    assert.equal(typeof item.word, 'string')
-    assert.ok(item.word.trim().length > 0)
-    const lower = item.word.toLowerCase()
-    assert.equal(seen.has(lower), false, `duplicate word: ${item.word}`)
-    seen.add(lower)
-    assert.ok(Object.hasOwn(counts, item.level), `unexpected level: ${item.level}`)
-    counts[item.level]++
-    if (item.picture) {
-      pictured++
-      assert.ok(existsSync(join(ART_DIR, `${item.picture}.svg`)), `missing art SVG for ${item.picture}`)
+  for (const level of ['easy', 'middle', 'hard']) {
+    assert.ok(Array.isArray(WORDS_DATA[level]), `missing ${level}`)
+    assert.equal(WORDS_DATA[level].length, 40, `${level} should have 40 prompts`)
+    for (const phrase of WORDS_DATA[level]) {
+      assert.equal(typeof phrase, 'string')
+      assert.ok(phrase.trim().length > 0)
+      const lower = phrase.toLowerCase()
+      assert.equal(seen.has(lower), false, `duplicate prompt: ${phrase}`)
+      seen.add(lower)
     }
   }
-  assert.equal(counts.easy, 40)
-  assert.equal(counts.middle, 40)
-  assert.equal(counts.hard, 40)
-  assert.equal(pictured, 24)
+  assert.equal(seen.size, 120)
+  assert.equal(WORDS_DATA.pictures.length, 17)
+  for (const key of WORDS_DATA.pictures) {
+    assert.ok(existsSync(join(ART_DIR, `${key}.svg`)), `missing art SVG for ${key}`)
+  }
 })
 
 test('turn counts follow default (2x for 2-3 players, 1x for 4-8) and explicit turns setting', () => {
@@ -660,13 +655,13 @@ test('pick pause budget caps turn length cleanly and handles zero remaining cloc
   assert.ok(turnLen >= 45_000 && turnLen <= 75_000, `turnLen ${turnLen} ms outside 45-75 s`)
 })
 
-test('exhausting the 24-word Little picture pool reshuffles cleanly with no immediate back-to-back repeat', () => {
+test('exhausting the 17-word Little picture pool reshuffles cleanly with no immediate back-to-back repeat', () => {
   const t = setup({ players: 2, little: [1, 2] })
   t.start()
   t.wait(rules.READY_MS)
   let prev = t.phone(1).panel.card.word
   const seen = new Set([prev])
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < 30; i++) {
     assert.ok(t.act(1, 'got-it').ok)
     const next = t.phone(1).panel.card.word
     assert.ok(t.phone(1).panel.card.picture !== null)
@@ -674,7 +669,7 @@ test('exhausting the 24-word Little picture pool reshuffles cleanly with no imme
     seen.add(next)
     prev = next
   }
-  assert.equal(seen.size, 24, 'all 24 pictured words should appear before reshuffling')
+  assert.equal(seen.size, 17, 'all 17 pictured words should appear before reshuffling')
 })
 
 // Reusable seeded simulator for both the repo's 40-game check and the 2,000-game proof.

@@ -37,6 +37,13 @@ export const actions = Object.freeze({
   }),
 })
 
+function pictureLabel(key) {
+  return key
+    .split('-')
+    .map(part => (part ? part.charAt(0).toUpperCase() + part.slice(1) : ''))
+    .join(' ')
+}
+
 function normalizeEntry(raw, fallbackLevel = 'easy') {
   if (typeof raw === 'string') {
     const word = raw.trim()
@@ -52,30 +59,7 @@ function normalizeEntry(raw, fallbackLevel = 'easy') {
   return { word, level, picture }
 }
 
-function normalizeWords(data) {
-  const source = data?.words ?? data
-  const list = []
-  if (Array.isArray(source)) {
-    for (const item of source) {
-      const entry = normalizeEntry(item, 'easy')
-      if (entry) list.push(entry)
-    }
-  } else if (source && typeof source === 'object') {
-    if (Array.isArray(source.words)) {
-      for (const item of source.words) {
-        const entry = normalizeEntry(item, 'easy')
-        if (entry) list.push(entry)
-      }
-    } else {
-      for (const [bucket, level] of [['easy', 'easy'], ['middle', 'middle'], ['medium', 'middle'], ['hard', 'hard']]) {
-        if (!Array.isArray(source[bucket])) continue
-        for (const item of source[bucket]) {
-          const entry = normalizeEntry(item, level)
-          if (entry) list.push(entry)
-        }
-      }
-    }
-  }
+function uniqueEntries(list) {
   const seen = new Set()
   const unique = []
   for (const entry of list) {
@@ -84,21 +68,61 @@ function normalizeWords(data) {
     seen.add(key)
     unique.push(entry)
   }
-  if (unique.length === 0) {
-    throw new Error('charades requires at least one word in data/words.json')
-  }
   return unique
 }
 
-function buildPools(entries, wordsOption) {
-  const easy = entries.filter(e => e.level === 'easy')
-  const hard = entries.filter(e => e.level === 'hard')
-  const pictured = entries.filter(e => e.picture !== null)
+function normalizeWords(data) {
+  const source = data?.words ?? data
+  const words = []
+  const pictures = []
+
+  if (Array.isArray(source)) {
+    for (const item of source) {
+      const entry = normalizeEntry(item, 'easy')
+      if (entry) words.push(entry)
+    }
+  } else if (source && typeof source === 'object') {
+    if (Array.isArray(source.pictures)) {
+      for (const item of source.pictures) {
+        const key = typeof item === 'string' ? item.trim() : ''
+        if (key) pictures.push({ word: pictureLabel(key), level: 'easy', picture: key })
+      }
+    }
+    if (Array.isArray(source.words)) {
+      for (const item of source.words) {
+        const entry = normalizeEntry(item, 'easy')
+        if (entry) words.push(entry)
+      }
+    } else {
+      for (const [bucket, level] of [['easy', 'easy'], ['middle', 'middle'], ['medium', 'middle'], ['hard', 'hard']]) {
+        if (!Array.isArray(source[bucket])) continue
+        for (const item of source[bucket]) {
+          const entry = normalizeEntry(item, level)
+          if (entry) words.push(entry)
+        }
+      }
+    }
+  }
+
+  const uniqueWords = uniqueEntries(words)
+  const uniquePictures = uniqueEntries(pictures.length > 0 ? pictures : uniqueWords.filter(e => e.picture !== null))
+  if (uniqueWords.length === 0 && uniquePictures.length === 0) {
+    throw new Error('charades requires at least one word in data/words.json')
+  }
+  return {
+    words: uniqueWords.length > 0 ? uniqueWords : uniquePictures,
+    pictures: uniquePictures,
+  }
+}
+
+function buildPools({ words, pictures }, wordsOption) {
+  const easy = words.filter(e => e.level === 'easy')
+  const hard = words.filter(e => e.level === 'hard')
   let normalPool
-  if (wordsOption === 'easy') normalPool = easy.length > 0 ? easy : entries
-  else if (wordsOption === 'hard') normalPool = hard.length > 0 ? hard : entries
-  else normalPool = entries
-  const littlePool = pictured.length > 0 ? pictured : (easy.length > 0 ? easy : entries)
+  if (wordsOption === 'easy') normalPool = easy.length > 0 ? easy : words
+  else if (wordsOption === 'hard') normalPool = hard.length > 0 ? hard : words
+  else normalPool = words
+  const littlePool = pictures.length > 0 ? pictures : (easy.length > 0 ? easy : words)
   return { normalPool, littlePool }
 }
 
@@ -312,9 +336,9 @@ function visibleReveal(turn, now) {
 function phaseDurationMs(state, phase) {
   if (phase === 'ready') return READY_MS
   if (phase === 'acting') return state.turnDurationMs
-  if (phase === 'pick') return PICK_TIMEOUT_MS
+  if (phase === 'pick') return null
   if (phase === 'turn-reveal') return WORD_REVEAL_MS
-  return 0
+  return null
 }
 
 function clockLeft(turn, now) {
@@ -659,12 +683,14 @@ export function tv(state, { now }) {
     }
   }
   const { turn } = state
+  const totalTurns = totalTurnsCount(state)
   return {
     phase: turn.phase,
+    pill: `Turn ${state.turnsStarted} of ${totalTurns}`,
     goal: GOAL_LINE,
     actorId: turn.actorId,
     turnNumber: state.turnsStarted,
-    totalTurns: totalTurnsCount(state),
+    totalTurns,
     durationMs: phaseDurationMs(state, turn.phase),
     clockLeftMs: clockLeft(turn, now),
     passesLeft: turn.passesLeft,
@@ -685,11 +711,13 @@ export function phone(state, { seats, player, now }) {
   const { turn } = state
   if (!turn.who.includes(player.id)) return null
 
+  const totalTurns = totalTurnsCount(state)
   const base = {
     phase: turn.phase,
+    pill: `Turn ${state.turnsStarted} of ${totalTurns}`,
     actorId: turn.actorId,
     turnNumber: state.turnsStarted,
-    totalTurns: totalTurnsCount(state),
+    totalTurns,
     durationMs: phaseDurationMs(state, turn.phase),
     clockLeftMs: clockLeft(turn, now),
     familyTotal: state.familyTotal,
