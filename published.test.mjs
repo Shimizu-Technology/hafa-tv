@@ -3916,3 +3916,73 @@ test('anything odd about a request leaves the photos as they are, and a new key 
   assert.ok(b.images.slice(3).every(image => !image.src?.includes('/show/')))
   assert.equal(b.images[2].src, undefined)
 })
+
+test('a photo asked for that the host cannot give costs the round nothing', async t => {
+  const ids = idsOf(10)
+  const X = syntheticPhotoId(900) // Its file isn't there.
+  for (let turn = 0; turn < 4; turn++) {
+    const h = hostHarness(t, { photos: ids, order: createPhotoOrder() })
+    const run = await showSession(h, 8050 * 14, {
+      ids: [...ids, X],
+      during: async (at, b) => {
+        if (at === 10000) h.fx.publish(ids, { show: { photo: X, request: ASK, at: b.wall } })
+      }
+    })
+    assert.deepEqual(sorted(run.screen.slice(0, ids.length)), sorted(ids), 'every photo once before any repeats')
+  }
+})
+
+async function askedPage() {
+  const K = '1'.repeat(32)
+  const page = { show: undefined }
+  const b = browserHarness({
+    onEvent: async () => ({ key: K, count: 3, home: { seconds: 8, message: null, ...(page.show && { show: page.show }) } })
+  })
+  page.b = b
+  page.beat = async at => { b.advance(at - b.time); await b.until(() => b.hasTimerAt(at + 2000)) }
+  page.load = () => { for (const image of b.images) if (image.src && !image.src.includes('/show/')) image.onload?.() }
+  await b.activate()
+  b.images[0].onload()
+  b.images[1].onload()
+  page.show = { ticket: ASK, left: SHOW_MS }
+  await page.beat(2500)
+  page.first = b.images[2]
+  page.first.onload()
+  assert.deepEqual(b.shown(), [page.first])
+  b.advance(1200)
+  return page
+}
+
+test('when the photo that replaces another cannot be had, the one before leaves at once', async () => {
+  const page = await askedPage()
+  const { b, beat, load, first } = page
+  page.show = { ticket: ASK2, left: SHOW_MS }
+  await beat(4500)
+  b.images.find(image => image.src?.includes(ASK2)).onerror()
+  b.advance(1001)
+  load()
+  assert.notEqual(b.shown().at(-1), first)
+})
+
+test('a photo taken back leaves within seconds even while no other photo loads, and the show goes on after it', async () => {
+  const page = await askedPage()
+  const { b, beat, load, first } = page
+  page.show = undefined
+  await beat(4500)
+  assert.deepEqual(b.shown(), [first], 'a moment for the next one to come in')
+  await beat(6600)
+  assert.deepEqual(b.shown(), [])
+  load()
+  assert.equal(b.shown().length, 1)
+  assert.notEqual(b.shown()[0], first)
+})
+
+test('a photo whose time is over stays while no other photo loads', async () => {
+  const page = await askedPage()
+  const { b, beat, first } = page
+  let at = 4500
+  for (; at < 2500 + SHOW_MS + 3000; at += 2000) await beat(at)
+  page.show = undefined
+  for (const end = at + 8000; at < end; at += 2000) await beat(at)
+  assert.deepEqual(b.shown(), [first])
+})

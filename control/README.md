@@ -288,7 +288,8 @@ only brings them back, as with the TV's remote.
 
 Whoever has **Control the TV** can put one photo on the TV at once: `POST /api/tv/show`
 with `{ photo }`. The photo fades in within about three seconds, stays 30 seconds
-(`SHOW_MS` in `published-manifest.mjs`) and then the slideshow goes on where it was.
+(`SHOW_MS` in `published-manifest.mjs`), or as long as the other photos when they stay
+longer (a minute at most), and then the slideshow goes on where it was.
 The photo the TV had loaded ahead stays in the round, and the one shown counts as shown.
 
 The answer is `{ sent: { request, photo, state, age } }` or `{ refused }`. A refusal never
@@ -313,7 +314,7 @@ photos and their order stay the same, so the TV keeps its key and nothing blinks
 photo that doesn't play (other albums are chosen) still may be asked for. Its file is
 copied into the published `photos` folder for the request, and the clean-up keeps it
 only while the request is in the manifest. The request leaves the manifest after
-45 seconds, when it's missed, when another one replaces it, and in the same change
+80 seconds, when it's missed, when another one replaces it, and in the same change
 that hides, deletes or turns the photo. It's only in memory, so a restart takes it out.
 
 The TV takes a request only within 5 seconds of `at`, only when it was made after the

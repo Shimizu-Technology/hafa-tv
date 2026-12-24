@@ -340,3 +340,22 @@ test('a request left in the manifest by a version that was rolled back is taken 
   assert.deepEqual(f.manifest().photos, old.photos)
   assert.ok(existsSync(path))
 })
+
+test('a replacement that cannot be saved leaves the request before it alone, and no file behind', async t => {
+  const f = await library(t)
+  assert.equal((await f.ask(f.ana, '/api/tv-choice', { version: 1, mode: 'albums', albums: [albumId(0)] })).status, 200)
+  const [first, odd, second] = f.photos
+  f.report([first.id])
+  const { request } = (await f.show(f.ana, second.id)).data.sent
+  f.report([second.id])
+  assert.equal((await f.showing()).state, 'on')
+  chmodSync(f.publishedDir, 0o550) // Nothing can be written there.
+  f.advance(2_000)
+  assert.equal((await f.show(f.ana, odd.id)).status, 503)
+  assert.ok(f.copies().includes(odd.id), 'its file was already copied')
+  chmodSync(f.publishedDir, 0o750)
+  f.report([second.id])
+  assert.deepEqual([(await f.showing()).request, (await f.showing()).state], [request, 'on'])
+  await until(() => !f.copies().includes(odd.id), 'the file of the request that failed leaves')
+  assert.equal(f.manifest().show.request, request, 'the one on the TV is still asked for')
+})

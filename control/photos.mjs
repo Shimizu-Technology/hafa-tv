@@ -296,6 +296,8 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   // leaves the TV, is turned, another one is asked for, or the TV hasn't shown it by SHOW_MISSED_MS.
   let show = null // { id, file, request, at, started, on, wasOn, ended }
   let showBefore = null
+  let endedBefore = false
+  let showUndone = false // A request that wasn't saved may have left a file in the TV's folder.
   function observeShow(record, time) {
     const status = record.ended ? null : readNow(time)
     // Only a report about the manifest as it is now counts. Until the TV has caught up, nothing changes.
@@ -455,6 +457,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       const asked = liveShow(time)
       if (asked) names.add(fullName(asked.file))
       cleanup(output, name => names.has(name), /^(?:[0-9a-f]{32}\.jpg|\.[0-9a-f]{32}\.jpg\.[0-9a-f]{16}\.tmp)$/)
+      showUndone = false
       cleanup(publishedDir, () => false, /^\.manifest\.json\.[0-9a-f]{16}\.tmp$/)
     }
     cleanup(assets, name => isPhotoId(name.split('.')[0]) && keptFile(name.split('.')[0]),
@@ -574,7 +577,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
   }
 
   return {
-    begin() { renamed = changed = false; written.length = 0; showBefore = show },
+    begin() { renamed = changed = false; written.length = 0; showBefore = show; endedBefore = !!show?.ended },
     markChanged() { changed = true },
     playable() {
       return tvPhotos.all().map(({ id }) => id).filter(available)
@@ -595,7 +598,7 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
     get renamed() { return renamed },
     get changed() { return changed },
     isSettingsPublished,
-    needsMaintenance: () => copying || publishedDate !== date.format(now()) || manifest?.photos.some(file => !validFiles(file)) ||
+    needsMaintenance: () => copying || showUndone || publishedDate !== date.format(now()) || manifest?.photos.some(file => !validFiles(file)) ||
       leftOut.some(available) || (!!manifest && !sameShow(manifest.show, manifestShow())),
     beforeCommit() {
       if (!changed) return
@@ -618,7 +621,9 @@ export function photoStore(db, { state, publishedDir, sharedGid, statusDir, stat
       if (show !== showBefore) {
         if (show) show.ended = true
         show = showBefore
+        showUndone = true
       }
+      if (show) show.ended = endedBefore
       let removed = false
       for (const id of written.splice(0)) {
         if (keptFile(id)) continue

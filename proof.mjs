@@ -274,6 +274,15 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
   // counts as shown, and one the page had only loaded ahead stays in the round.
   async function serveShow(activeGrant, ticket, droppedAhead, writable, deny, res) {
     const current = showing
+    // The page has dropped the photo it had loaded ahead, whatever becomes of this request. It was
+    // never on screen, so it stays in the round, and one still being read for the page is refused.
+    if (droppedAhead) {
+      const dropped = activeGrant.waiting
+      activeGrant.waiting = null
+      activeGrant.last = null
+      activeGrant.recent = activeGrant.recent.filter(id => id !== dropped)
+      activeGrant.showSeq = (activeGrant.showSeq ?? 0) + 1
+    }
     if (!current || current.grant !== activeGrant || current.request !== ticket || showEnded(current, clock())) {
       return deny()
     }
@@ -308,13 +317,12 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       current.servedAt = clock()
       activeGrant.showSeq = (activeGrant.showSeq ?? 0) + 1
       const order = published.order
-      const dropped = droppedAhead ? activeGrant.waiting : null
       // Without a photo loaded ahead, the one waiting is the one on screen.
-      if (!dropped && activeGrant.waiting) order?.shown(activeGrant.waiting)
+      if (activeGrant.waiting) order?.shown(activeGrant.waiting)
       if (confirmed.photos.includes(current.photo)) order?.shown(current.photo)
       activeGrant.waiting = null
       activeGrant.last = null
-      activeGrant.recent = [...activeGrant.recent.filter(id => id !== dropped && id !== current.photo), current.photo].slice(-2)
+      activeGrant.recent = [...activeGrant.recent.filter(id => id !== current.photo), current.photo].slice(-2)
     }
     activeGrant.setId = confirmed.setId
     updateNowStatus(activeGrant.setId, activeGrant.recent)

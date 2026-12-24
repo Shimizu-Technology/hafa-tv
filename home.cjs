@@ -156,7 +156,7 @@
     var wakingKey = null, wakingHeld = false, wakingClick = false, wakingTimer = null
     // "Show on the TV now": the request being shown, the last one started (never twice), and whether
     // a photo loaded ahead was dropped for it, so the host keeps that one in the round.
-    var showTicket = null, lastTicket = null, aheadDropped = false
+    var showTicket = null, lastTicket = null, aheadDropped = false, dropping = null
     // Without a key for a while the tiles, clock and shading fade off the photo (.resting in home.html).
     // Only opacity changes, so focus and what a screen reader finds stay where they are.
     // Photos and the end of the session pass through here, so a fault in the fade must never reach them.
@@ -193,6 +193,7 @@
       clearTimeout(deadline)
       clearTimeout(retry)
       clearTimeout(cleanup)
+      clearTimeout(dropping)
       clearTimeout(leaseTimer)
       discard(front)
       discard(next)
@@ -363,9 +364,12 @@
         next = null
         discard(image)
         if (key !== imageKey || !alive()) return
-        // The photo asked for can't be had: the one on screen keeps its normal time.
+        // The photo asked for can't be had: the one on screen keeps its normal time, or goes now if it
+        // was asked for too, because nobody asks for that one any more.
         if (asked) {
           showTicket = null
+          aheadDropped = false
+          if (front && front._show) front._show = 1
           if (front) scheduleRotation(imageKey)
         }
         // Avoid a busy loop if every image fails.
@@ -407,7 +411,7 @@
         if (typeof image.decode !== 'function') return decoded()
         image.decode().then(decoded, failed)
       }
-      deadline = setTimeout(failed, 15000)
+      deadline = setTimeout(failed, asked ? 8000 : 15000)
       if (asked) {
         image.src = '/photos/' + imageKey + '/show/' + asked.ticket + '/' + (aheadDropped ? 1 : 0)
       } else {
@@ -434,14 +438,16 @@
       // Nothing loads (held, or no photos): the show goes on as it was.
       if (!next) {
         showTicket = null
+        aheadDropped = false
         if (front) scheduleRotation(key)
         preload()
       }
     }
-    // The host no longer asks for it (hidden, deleted, replaced or over): it leaves now.
+    // The host no longer asks for it (hidden, deleted or over): it leaves now.
     function endShow() {
-      if (!showTicket) return
+      if (!showTicket && !(front && front._show)) return
       showTicket = null
+      aheadDropped = false
       var ended = false
       if (next && next._show) {
         clearTimeout(deadline)
@@ -454,12 +460,29 @@
       if (front && front._show) {
         clearTimeout(rotation)
         rotation = null
+        // Taken back before its time, it may be hidden now. It doesn't wait long for the next photo.
+        var early = monotonic() - shownAt < front._show
         front._show = 1
         ended = true
         if (ready) show(key)
-        else scheduleRotation(key)
+        else {
+          scheduleRotation(key)
+          if (early) dropSoon(front)
+        }
       }
       if (ended && !next && !retiring) preload()
+    }
+    function dropSoon(image) {
+      clearTimeout(dropping)
+      dropping = setTimeout(function () {
+        if (stopped || front !== image) return
+        clearTimeout(rotation)
+        rotation = null
+        discard(image)
+        front = shownAt = null
+        awake()
+        preload()
+      }, 2000)
     }
     function onSuspend() {
       if (publishedMode || lease) clear()
