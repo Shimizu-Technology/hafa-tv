@@ -36,8 +36,9 @@ function stream() {
   return { req, res }
 }
 
-function party({ players = 2, rules = {}, screen = true, onProblem, start = true } = {}) {
+function party({ players = 2, rules = {}, screen = true, onProblem, start = true, autoTimer = false } = {}) {
   let time = 10_000
+  let worked = 0
   let connections = 0
   const reports = []
   const room = createRoom({
@@ -45,7 +46,7 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
     modules: [{ ...dots, rules: { ...dots.rules, ...rules } }],
   })
   const hub = createRoomHub({
-    room, now: () => time, random: mulberry32(5), autoTimer: false, report: code => reports.push(code),
+    room, now: () => time, processorTime: () => worked, random: mulberry32(5), autoTimer, report: code => reports.push(code),
     nextConnectionId: () => `c${++connections}`,
   })
   const tokens = []
@@ -73,7 +74,7 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
         hub.tick()
       }
     },
-    slow(ms) { time += ms }, // A step that takes this long.
+    slow(ms, work = ms) { time += ms; worked += work }, // A step that takes this long, and this much of the processor.
     jump(ms) { time += ms; hub.tick() },
     say(i, thumb = {}, more = {}) {
       const who = tokens[i]
@@ -199,13 +200,11 @@ test('after a stall of 2 s the world catches up 3 steps and lets the rest go', (
   assert.ok(Math.abs(p.tv.of('frame', 'scene').at(-1).data.t - after - 30) <= 1)
 })
 
-test('steps that take too long are never done three at a time, and one over 500 ms ends the game', () => {
-  let takes = 40
+test('steps that take too long are never done three at a time', () => {
   let steps = 0
-  const problems = []
   let p
-  const step = (...all) => { steps += 1; p?.slow(takes); return dots.rules.step(...all) }
-  p = party({ rules: { step }, onProblem: (id, error) => problems.push(error.message) })
+  const step = (...all) => { steps += 1; p?.slow(40); return dots.rules.step(...all) }
+  p = party({ rules: { step } })
   for (let i = 0; i < 60; i++) {
     steps = 0
     p.jump(1)
@@ -217,13 +216,125 @@ test('steps that take too long are never done three at a time, and one over 500 
   assert.equal(steps, 0, 'the rest of the server gets a turn between two slow steps')
   p.pass(500)
   assert.equal(p.state().status, 'playing')
-  takes = 499
-  p.pass(100)
+})
+
+function until(done, p) {
+  for (let i = 0; i < 500 && !done(); i++) p.jump(5)
+  assert.ok(done(), 'it never happened')
+}
+
+// `works` says what the next step takes: [ms by the clock, ms of the processor].
+function heavy(works) {
+  const problems = []
+  let p
+  const step = (...all) => { p?.slow(...works()); return dots.rules.step(...all) }
+  p = party({ rules: { step }, onProblem: (id, error) => problems.push(error.message) })
+  return { p, problems }
+}
+
+test('three steps in a row that use the processor for over 500 ms end the game', () => {
+  let steps = 0
+  const { p, problems } = heavy(() => { steps += 1; return [600, 501] })
+  until(() => steps === 2, p)
   assert.equal(p.state().status, 'playing')
-  takes = 501
   p.pass(100)
+  assert.equal(steps, 3)
   assert.equal(p.state().status, 'results')
-  assert.match(problems.join(), /took 501 ms/)
+  assert.equal(p.state().lastResult.endReason, 'problem')
+  assert.match(problems.join(), /3 steps in a row .* 501 ms/)
+})
+
+test('a heavy step now and then only slows the round down, and a new round counts from none', () => {
+  let steps = 0
+  const { p, problems } = heavy(() => [600, ++steps % 3 === 0 ? 500 : 501])
+  p.pass(20_000)
+  assert.ok(steps > 25, `${steps} steps`)
+  assert.equal(p.state().status, 'playing')
+
+  until(() => steps % 3 === 2, p) // Two heavy ones, and then the round is over.
+  p.hub.dispatch({ type: 'operator-skip', stage: p.stage() })
+  assert.ok(p.startGame().ok)
+  p.jump(3_000)
+  steps = 0
+  until(() => steps === 2, p)
+  assert.equal(p.state().status, 'playing')
+  assert.deepEqual(problems, [])
+})
+
+for (const ms of [600, 5_000]) {
+  test(`the whole server stands still for ${ms} ms, between two steps or in one: the round waits, and nobody is let go or jumps`, t => {
+    for (const inside of [false, true]) {
+      let next = 0
+      const problems = []
+      let p
+      const step = (...all) => { p?.slow(next, 0.1); next = 0; return dots.rules.step(...all) }
+      p = party({ rules: { step }, players: 3, autoTimer: true, onProblem: (id, error) => problems.push(error.message) })
+      t.after(() => p.hub.destroy())
+      const last = () => p.tv.of('frame', 'scene').at(-1).data
+      p.pass(1_000)
+      p.pass(2_500, { here: false }) // They say they're there every 3 s, and were about to.
+      p.say(0, { x: 50 })
+      p.pass(150, { here: false })
+      p.tv.stuck = true // A frame was on its way to the TV just then.
+      p.pass(80, { here: false })
+      const before = last()
+      if (inside) {
+        next = ms
+        until(() => next === 0, p)
+      } else p.jump(ms)
+      p.tv.read()
+      p.jump(5) // Nobody was heard yet. What the phones sent meanwhile is read after this.
+      const what = `${ms} ms, ${inside ? 'in a step' : 'between two'}`
+      assert.deepEqual(problems, [], what)
+      assert.equal(p.tv.destroyed, false, what)
+      assert.ok(p.state().players.every(({ connected, away }) => connected && !away), what)
+      p.pass(65)
+      const { t: at, f } = last()
+      assert.ok(at > before.t && at - before.t <= 7, `${what}: ${at - before.t} steps`)
+      assert.ok(f[1][0] - before.f[1][0] > 0 && f[1][0] - before.f[1][0] <= 7 * 9, what)
+      assert.equal(f[1][2], 1, `${what}: the thumb is still down`)
+      assert.equal(p.say(0).ok, true)
+      p.pass(1_000)
+      assert.ok(Math.abs(last().t - at - 30) <= 2, what)
+    }
+  })
+}
+
+test('after a standstill a phone that stays silent is still found, a little later, and the next standstill saves only the others', t => {
+  const quiet = () => {
+    const p = party({ players: 3, autoTimer: true })
+    t.after(() => p.hub.destroy())
+    p.pass(100)
+    p.tokens.pop() // It says nothing any more.
+    p.jump(6_500)
+    return p
+  }
+  const connected = p => p.state().players.map(player => player.connected)
+  const p = quiet()
+  assert.deepEqual(connected(p), [true, true, true])
+  p.pass(3_900)
+  assert.deepEqual(connected(p), [true, true, true])
+  p.pass(200)
+  assert.deepEqual(connected(p), [true, true, false])
+
+  const q = quiet()
+  q.pass(100)
+  q.jump(6_500)
+  assert.deepEqual(connected(q), [true, true, false])
+})
+
+test('the time a round waits for a TV that is gone leaves out a standstill', () => {
+  const p = party({ screen: false })
+  const steer = ms => { for (let i = 0; i < ms; i += 50) { p.pass(50); p.say(0) } } // A thumb doesn't make it longer or shorter.
+  steer(6_000)
+  p.jump(5_000)
+  steer(3_800)
+  p.tv = p.openTv()
+  assert.equal(p.tv.of('scene')[0].data.t, 0)
+  p.tv.destroy()
+  steer(400)
+  p.tv = p.openTv()
+  assert.ok(p.tv.of('scene')[0].data.t > 0)
 })
 
 test('a thumb is never longer than 1, whatever a phone sends', () => {

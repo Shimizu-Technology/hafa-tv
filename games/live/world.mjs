@@ -14,7 +14,8 @@ export const FRAMES_PER_SECOND = 20
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
-export const MAX_STEP_MS = 500
+export const MAX_STEP_MS = 500 // Of the processor, not of the clock: a server that stood still isn't the game's fault.
+export const MAX_HEAVY_STEPS = 3 // In a row, each over that, and the game ends.
 export const MAX_FRAME_BYTES = 1024
 export const MAX_SCENE_BYTES = 32 * 1024
 export const MAX_FRAME_GAP_STEPS = STEPS_PER_SECOND // Longer than this since the TV's last frame: a scene instead.
@@ -128,9 +129,15 @@ export function createSlots() {
   }
 }
 
+// What this whole process has used so far. A step has it to itself, but for a little cleaning up.
+const processorMs = () => {
+  const { user, system } = process.cpuUsage()
+  return (user + system) / 1000
+}
+
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
 // finish: takes the room's `world` command
-export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
+export function createLiveClock({ now, processorTime = processorMs, random, tv, finish, autoTimer = true }) {
   const slots = createSlots()
   let room = null
   let stage = null
@@ -138,11 +145,23 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
   let broken = null
   let timer = null
   let nextStepAt = 0
+  let seenAt = 0
+  let lost = 0
   let lastTickAt = 0
+  let heavySteps = 0
   let waited = 0
   let framesDue = 0
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
+
+  // The time without the server's own standstills (a backup, a disk that wakes up, a computer far too busy): of any
+  // gap only as much as the world catches up on. What was held before one is held after it, and nobody is late
+  // for what they couldn't say meanwhile.
+  function lived(time) {
+    lost += Math.max(0, time - seenAt - MAX_CATCH_UP_STEPS * STEP_MS)
+    seenAt = time
+    return time - lost
+  }
 
   function schedule() {
     clearTimeout(timer)
@@ -200,7 +219,10 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
     if (round) {
       const time = now()
       nextStepAt = time + STEP_MS
+      seenAt = time
+      lost = 0
       lastTickAt = time
+      heavySteps = 0
       waited = 0
       framesDue = 0
       shown = null
@@ -210,23 +232,27 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
     schedule()
   }
 
-  function step(time) {
+  function step(time, livedAt) {
     const due = Math.floor((time - nextStepAt) / STEP_MS) + 1
     nextStepAt += due * STEP_MS
     let outcome = null
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
-      outcome = round.step(slots.read(room.getState().players, time))
-      const took = now() - began
-      if (took > MAX_STEP_MS) throw new Error(`a live step took ${Math.round(took)} ms`)
-      if (took >= STEP_MS) {
+      const usedBefore = processorTime()
+      outcome = round.step(slots.read(room.getState().players, livedAt))
+      const used = processorTime() - usedBefore
+      heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
+      if (heavySteps >= MAX_HEAVY_STEPS && outcome === null) {
+        throw new Error(`${heavySteps} steps in a row were too heavy, the last one used ${Math.round(used)} ms`)
+      }
+      if (now() - began >= STEP_MS) {
         // Too slow to catch up. The rest of the server gets a turn first, and the round goes on slower.
         nextStepAt = now() + STEP_MS
         break
       }
     }
     const frames = Math.floor(round.tick * FRAMES_PER_SECOND / STEPS_PER_SECOND)
-    if (frames > framesDue || outcome !== null) show(time)
+    if (frames > framesDue || outcome !== null) show(livedAt)
     framesDue = frames
     return outcome
   }
@@ -236,15 +262,16 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
     const { stage: playing } = round ?? {}
     let ending = null
     if (round) {
+      const livedAt = lived(time)
       // The TV's stream is gone: the round waits for it, for so long in all, and then goes on without it.
       if (!tv.here() && waited < TV_WAIT_MS) {
-        waited += time - lastTickAt
+        waited += livedAt - lastTickAt
         nextStepAt = time + STEP_MS
       }
-      lastTickAt = time
+      lastTickAt = livedAt
       if (time >= nextStepAt) {
         guard(() => {
-          const outcome = step(time)
+          const outcome = step(time, livedAt)
           if (outcome !== null) ending = { type: 'world', stage: playing, outcome }
         })
       }
@@ -267,13 +294,13 @@ export function createLiveClock({ now, random, tv, finish, autoTimer = true }) {
     input(id, connection, input, time) {
       if (!round) return 'not-live'
       if (input.round !== round.stage) return 'old-round'
-      return slots.put(id, connection, input, time)
+      return slots.put(id, connection, input, lived(time))
     },
     letGo: id => slots.clear(id),
     newScreen() {
       shown = null
       stuckSince = null
-      if (round) guard(() => show(now()))
+      if (round) guard(() => show(lived(now())))
       schedule()
     },
     stop: () => sync(null),
