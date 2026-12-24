@@ -2709,6 +2709,33 @@ struct PhoneActionsTests {
         await h.stop()
     }
 
+    /// The service looks for an open question and takes its turn in one step. A turn would close the question.
+    @MainActor
+    @Test func theServiceTakesNoTurnWhileSomebodyDecides() async throws {
+        let beforeTakeHold = StepGate()
+        let h = await Harness.start(
+            screen: .native(.netflix), phoneActions: [.youtube],
+            hooks: PhoneActionHooks(beforeGoTake: { _ in await beforeTakeHold.enterAndWait() })
+        )
+        await h.waitConnectedAndPolled()
+        await h.tv.setDispatchMode(.accept(switchTo: .native(.youtube)))
+        let phone = h.daemon.phoneActions
+
+        guard case .ticket(let t) = await phone.handle(.ask(what: .youtube)) else {
+            Issue.record("expected ticket"); beforeTakeHold.release(); await h.stop(); return
+        }
+        #expect(await phone.takeUnlessDeciding(.pageRecovery) == nil, "the question is open")
+        let goTask = Task { await phone.handle(.go(ticket: t.id)) }
+        await beforeTakeHold.waitEntered()
+        #expect(await phone.takeUnlessDeciding(.pageRecovery) == nil, "the answer is on its way")
+        beforeTakeHold.release()
+        guard case .result(let result) = await goTask.value else {
+            Issue.record("expected go result"); await h.stop(); return
+        }
+        #expect(result.outcome == .working)
+        await h.stop()
+    }
+
     // Item 11: damaged saved dates (extreme finite or non-finite TimeIntervals) clamp without crashing.
     @MainActor
     @Test func damagedSavedDatesClampWithoutCrashing() async throws {

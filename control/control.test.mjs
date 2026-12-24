@@ -195,9 +195,13 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/albums': { method: 'GET', who: 'public', status: [200] },
     '/join': { method: 'GET', who: 'public', status: [200] },
     '/devices': { method: 'GET', who: 'public', status: [200] },
+    '/across': { method: 'GET', who: 'public', status: [200] },
+    '/away.js': { method: 'GET', who: 'public', status: [200] },
     '/control.js': { method: 'GET', who: 'public', status: [200] },
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
+    '/photo-changes.js': { method: 'GET', who: 'public', status: [200] },
+    '/photo-select.js': { method: 'GET', who: 'public', status: [200] },
     '/people.js': { method: 'GET', who: 'public', status: [200] },
     '/rights.js': { method: 'GET', who: 'public', status: [200] },
     '/review.js': { method: 'GET', who: 'public', status: [200] },
@@ -206,6 +210,10 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/control.css': { method: 'GET', who: 'public', status: [200] },
     '/api/session': { method: 'GET', who: 'anyone', status: [200] },
     '/api/join-cookie': { method: 'POST', body: {}, who: 'joining', status: [200] },
+    // This server has no second address, so nobody can make or use a link to one.
+    '/api/crossing': { method: 'POST', body: {}, who: 'member', status: [404] },
+    '/api/cross-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'anyone', status: [404] },
+    '/api/cross': { method: 'POST', body: { secret: openInvite.secret }, who: 'anyone', status: [404] },
     '/api/join-preview': { method: 'POST', body: { secret: openInvite.secret }, who: 'joining', status: [200] },
     '/api/join': { method: 'POST', body: { secret: openInvite.secret, name: 'Test' }, who: 'joining', status: [200, 409] },
     '/api/photos': { method: 'GET', who: 'member', status: [200] },
@@ -219,6 +227,10 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/photos/:id/hide': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     '/api/photos/:id/restore': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
     '/api/photos/:id/delete': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
+    '/api/photos/:id/undelete': { method: 'POST', body: { version: 1 }, who: 'photos', status: [404] },
+    '/api/photos/:id/turn': { method: 'POST', body: { version: 1, to: 'left' }, who: 'photos', status: [404] },
+    ...Object.fromEntries(['hide', 'restore', 'delete', 'undelete', 'remove'].map(action => ['/api/photos/many/' + action,
+      { method: 'POST', body: { photos: [{ id: syntheticPhotoId(0), version: 1 }] }, who: action === 'remove' ? 'owner' : 'photos', status: [200] }])),
     '/api/albums': { method: 'GET', who: 'photos', status: [200] },
     '/api/albums/create': { method: 'POST', body: { name: 'Test album' }, who: 'photos', status: [200, 409] },
     '/api/albums/:id/rename': { method: 'POST', body: { version: 1, name: 'Test album' }, who: 'photos', status: [404] },
@@ -256,6 +268,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
   }
   assert.deepEqual([...controlRoutes.keys()].sort(), Object.keys(checks).sort())
   for (const person of people) {
+    f.advance(61_000) // Each person tries two wrong links, and only five a minute are allowed.
     const before = await f.http('/api/devices', { cookie: owner.browser })
     for (const [path, route] of controlRoutes) {
       const { method, body, headers, status, id, who } = checks[path]
@@ -554,6 +567,9 @@ test('route table rejects undeclared methods, access, bodies, limits and options
     [{ method: 'GET', prepare: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ method: 'GET', prepare: () => {} }, 'invalid-route'],
     [{ method: 'POST', prepare: () => {}, visible: () => true }, 'invalid-route'],
+    [{ method: 'GET', first: () => {}, visible: () => true }, 'invalid-route'],
+    [{ method: 'POST', first: () => {} }, 'invalid-route'],
+    [{ method: 'POST', first: 'not-a-function', visible: () => true }, 'invalid-route'],
     [{ harmless: 'yes' }, 'invalid-route'],
     [{ method: 'GET', harmless: true }, 'invalid-route'],
     [{ typo: true }, 'invalid-route']
@@ -588,6 +604,18 @@ async function standalone(t, options = {}) {
   origin = new URL('https://localhost:' + port)
   return { ...client({ origin, port }), origin: origin.origin, port, sockets, server }
 }
+
+test('the work before a change only starts for something this person may see', async t => {
+  let worked = 0
+  const f = await standalone(t, { routes: new Map([['/change/:id', syntheticRoute({
+    method: 'POST', body: { kind: 'json', size: 100 }, param: /[0-9a-f]{32}/, visible: ({ id }) => id === idSeen,
+    first: async () => ++worked, handler: ({ prepared }) => ({ prepared })
+  })]]) })
+  const idSeen = syntheticPhotoId(1)
+  assert.equal((await f.http('/change/' + syntheticPhotoId(2), { method: 'POST', body: {} })).status, 404)
+  assert.equal(worked, 0)
+  assert.deepEqual((await f.http('/change/' + idSeen, { method: 'POST', body: {} })).data, { prepared: 1 })
+})
 
 test('bodyless non-GET checks Origin and authorizes inside its transaction', async t => {
   let inTransaction = false
@@ -996,7 +1024,8 @@ test('every change on the page can be repeated, and a new one can too without do
   const done = new Map()
   const count = path => () => {
     done.set(path, (done.get(path) ?? 0) + 1)
-    return { done: done.get(path) }
+    // A route that signs in answers with the device it signed in as.
+    return { done: done.get(path), ...(controlRoutes.get(path).signsIn && { device: identity.id }) }
   }
   const identity = { id: 'example-owner', role: 'owner', state: 'active' }
   const changes = [...controlRoutes].filter(([, route]) => route.method !== 'GET')
@@ -1004,10 +1033,10 @@ test('every change on the page can be repeated, and a new one can too without do
   const f = await standalone(t, {
     store: {
       identity: () => current.needs === 'joining' ? { state: 'waiting' } : identity,
-      joinInviteState: () => 'open', touch() {}
+      joinInviteState: () => 'open', crossingWorks: () => true, touch() {}
     },
     routes: new Map(changes.map(([path, route]) => [path, {
-      ...route, ...(route.visible && { visible: () => true }),
+      ...route, ...(route.visible && { visible: () => true }), ...(route.first && { first: async () => ({}) }),
       ...(route.act ? { handler: () => ({}), act: async () => count(path)() } : { handler: count(path) })
     }]))
   })
@@ -1028,7 +1057,7 @@ test('every change on the page can be repeated, and a new one can too without do
     if (done.get(path) === 2) runsAgain.push(path)
     else assert.deepEqual(replies[1].data, replies[0].data, path)
   }
-  assert.deepEqual(runsAgain, ['/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
+  assert.deepEqual(runsAgain, ['/api/cross-preview', '/api/join-cookie', '/api/join-preview'], 'only what changes nothing may run again')
 })
 
 test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {
@@ -2093,7 +2122,18 @@ async function seedPhotos(config, { count, hidden = 0, waiting = 0, skipped = 0,
 
 const photoActor = () => ({ id: randomUUID(), browser: '__Host-hafa=' + token() })
 
-test('hide publishes immediately, stale changes return current state, and deletion removes both files', async t => {
+// A server that runs until the recently deleted photos, the only ones there are, have gone for good.
+async function runFor30Days(config, options) {
+  let ran = 0
+  const control = await startControl(config, { ...options, ran: () => ran })
+  ran = 31 * day
+  for (let i = 0; i < 300 && readdirSync(join(config.state, 'photos')).length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return control
+}
+
+test('hide publishes immediately, stale changes return current state, and a deleted photo leaves for good after 30 days', async t => {
   const config = photoConfiguration()
   const owner = photoActor()
   const member = photoActor()
@@ -2118,15 +2158,21 @@ test('hide publishes immediately, stale changes return current state, and deleti
   assert.deepEqual(published(config).photos, [photo.id])
   const deleted = await change(f, owner, restored.data, 'delete')
   assert.equal(deleted.status, 200)
+  assert.deepEqual(deleted.data, { id: photo.id, state: 'deleted', version: 4 })
   assert.deepEqual(published(config).photos, [])
-  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  assert.deepEqual(readdirSync(join(config.publishedDir, 'photos')), [])
+  assert.equal(readdirSync(join(config.state, 'photos')).length, 2)
   await control.close()
+  assert.deepEqual(readRows(config).map(row => ({ ...row })), [deleted.data])
+  const later = await runFor30Days(config)
+  assert.deepEqual(readdirSync(join(config.state, 'photos')), [])
+  await later.close()
   assert.deepEqual(readRows(config), [])
 })
 
 test('a browser may keep the page code but checks it each time, and nothing else is kept', async t => {
   const f = await fixture(t)
-  const code = ['/control.js', '/qr.js', '/albums.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
+  const code = ['/control.js', '/qr.js', '/albums.js', '/photo-changes.js', '/photo-select.js', '/review.js', '/tv-page.js', '/upload-page.js', '/control.css']
   const tags = new Set()
   for (const path of code) {
     const first = await f.http(path)
@@ -2609,7 +2655,7 @@ test('missing or damaged private renditions stay out of the rotation after resta
   assert.equal((await change(f, owner, kept, 'hide')).status, 200)
   assert.deepEqual(published(config).photos, [])
   await control.close()
-  assert.deepEqual(readRows(config).map(photo => photo.id), [kept.id])
+  assert.deepEqual(readRows(config).filter(photo => photo.state !== 'deleted').map(photo => photo.id), [kept.id])
 })
 
 test('a photo whose file is put back returns to the TV by itself, and an import names a missing one', async t => {
@@ -2695,7 +2741,9 @@ test('rotation boundaries, Guam rollover and valid, expired, malformed and wrong
       assert.deepEqual(await marked(Buffer.from('{')), [])
       await marked(makeStatus(time))
       time += 1_000
-      for (let attempt = 0; attempt < 30 && published(config).setId === initial.setId; attempt++) await delay(50)
+      // A slow computer brings the new day's photos to the TV in more than one step.
+      const today = JSON.stringify(expected('2026-01-04'))
+      for (let attempt = 0; attempt < 200 && JSON.stringify(published(config).photos) !== today; attempt++) await delay(50)
       assert.deepEqual(published(config).photos, expected('2026-01-04'))
       assert.notEqual(published(config).setId, initial.setId)
       assert.deepEqual((await request()).data.shown.filter(photo => photo.onTV), [])
@@ -2941,9 +2989,8 @@ test('photo events record import, hide, restore and delete and prune at 90 days'
     .map(([actor, action], index) => [actor, action, photo.id, time - (3 - index) * day])
   assert.deepEqual(events(), expectedEvents)
   time += 88 * day
-  const restarted = await startControl(config, { now })
-  await restarted.close()
-  assert.deepEqual(events(), expectedEvents.slice(2))
+  await (await runFor30Days(config, { now })).close()
+  assert.deepEqual(events(), [...expectedEvents.slice(2), [null, 'expired', photo.id, time]])
 })
 
 test('deleting a photo erases freed SQLite row bytes', async t => {
@@ -2960,6 +3007,7 @@ test('deleting a photo erases freed SQLite row bytes', async t => {
   t.after(() => control.close())
   assert.equal((await change(client(control), owner, photo, 'delete')).status, 200)
   await control.close()
+  await (await runFor30Days(config)).close()
   assert.equal(readFileSync(path).includes(sentinel), false)
 })
 
@@ -3285,7 +3333,7 @@ test('member uploads stay private and all repeat states return the same receipt'
   assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
   await upload()
   const [again] = (await listPhotos(f, f.owner)).waiting
-  assert.notEqual(again.id, waiting.id)
+  assert.equal(again.id, waiting.id, 'the recently deleted photo itself comes back, to be checked again')
   assert.deepEqual(await listPhotos(f, second), { shown: [] })
   assert.ok(timings.every(value => value >= 340), timings.join(', '))
   assert.deepEqual(readdirSync(f.work), [])
@@ -3295,6 +3343,40 @@ test('member uploads stay private and all repeat states return the same receipt'
     const digest = createHash('sha1').update(source).digest('hex')
     assert.equal(db.prepare('SELECT photo FROM digests WHERE hash = ?').get('sha1:' + digest).photo, again.id)
   } finally { db.close() }
+})
+
+test('adding a recently deleted photo again brings that photo back, and a hidden one stays hidden', async t => {
+  const f = await uploadFixture(t)
+  const source = Buffer.from([42, 7])
+  const { photo } = (await send(f, f.owner, source)).data
+  assert.equal((await change(f, f.owner, photo, 'delete')).status, 200)
+  assert.deepEqual(published(f.configs).photos, [])
+
+  const back = (await send(f, f.owner, source)).data.photo
+  assert.deepEqual([back.id, back.state], [photo.id, 'shown'])
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+  assert.deepEqual((await listPhotos(f, f.owner)).deleted, [])
+
+  const hidden = (await change(f, f.owner, back, 'hide')).data
+  assert.equal((await change(f, f.owner, hidden, 'delete')).status, 200)
+  const still = (await send(f, f.owner, source)).data.photo
+  assert.deepEqual([still.id, still.state], [photo.id, 'hidden'])
+  assert.deepEqual(published(f.configs).photos, [])
+  const list = await listPhotos(f, f.owner)
+  assert.deepEqual([list.shown.length, list.hidden.length, list.deleted.length], [0, 1, 0])
+
+  // Its files got lost meanwhile: the new ones take their place.
+  const shown = (await change(f, f.owner, still, 'restore')).data
+  assert.equal((await change(f, f.owner, shown, 'delete')).status, 200)
+  const files = join(f.configs.state, 'photos')
+  rmSync(join(files, photo.id + '.jpg'))
+  writeFileSync(join(files, photo.id + '.thumb.jpg'), 'damaged')
+  assert.equal((await send(f, f.owner, source)).data.photo.state, 'shown')
+  assert.deepEqual(published(f.configs).photos, [photo.id])
+  for (const kind of ['full', 'thumb']) {
+    assert.equal((await f.http(`/api/photos/${photo.id}/${kind}`, { cookie: f.owner.browser })).status, 200, kind)
+  }
+  assert.equal((await listPhotos(f, f.owner)).shown[0].fileMissing, undefined)
 })
 
 test('the upload pool admits one upload per device and three total; conversion serializes concurrent repeats', async t => {
@@ -3890,6 +3972,13 @@ test('photoState flag marks every photo, upload, album, choice and review route 
     '/api/photos/:id/show',
     '/api/photos/:id/skip',
     '/api/photos/:id/thumb',
+    '/api/photos/:id/turn',
+    '/api/photos/:id/undelete',
+    '/api/photos/many/delete',
+    '/api/photos/many/hide',
+    '/api/photos/many/remove',
+    '/api/photos/many/restore',
+    '/api/photos/many/undelete',
     '/api/photos/receipt/:id',
     '/api/photos/upload/:id',
     '/api/review',
@@ -3908,7 +3997,7 @@ test('photoState flag marks every photo, upload, album, choice and review route 
       assert.equal(route.photoState, true, path)
     }
   }
-  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 8192)
+  assert.equal(controlRoutes.get('/api/albums/:id/photos').body.size, 401_024)
   assert.equal(controlRoutes.get('/api/tv-choice').body.size, 4096)
   for (const overrides of [
     { photoState: false },
@@ -4082,10 +4171,14 @@ test('album routes, owner GET /api/photos enrichment, member byte-for-byte isola
     assert.equal((await f.post(path, body, owner.browser, { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
   }
 
-  // Body size limits: 8 KB on /api/albums/:id/photos, 4 KB on /api/tv-choice.
+  // Body size limits: enough for a whole library on /api/albums/:id/photos, 4 KB on /api/tv-choice.
   const ids200 = Array.from({ length: 200 }, (_, i) => syntheticPhotoId(500 + i))
   assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, { add: ids200, remove: [] }, owner.browser)).status, 200)
-  assert.equal((await f.post(`/api/albums/${albumA.id}/photos`, 'x'.repeat(8193), owner.browser)).status, 413)
+  const tooLong = f.open(`/api/albums/${albumA.id}/photos`, { method: 'POST', cookie: owner.browser,
+    headers: { 'Content-Length': 401_025, Expect: '100-continue' } })
+  tooLong.req.once('continue', () => tooLong.req.destroy(Error('oversized body was accepted')))
+  tooLong.req.flushHeaders()
+  assert.equal((await tooLong.result).status, 413)
   assert.equal((await f.post('/api/tv-choice', 'x'.repeat(4097), owner.browser)).status, 413)
 
   // Removing an album never deletes its photos.

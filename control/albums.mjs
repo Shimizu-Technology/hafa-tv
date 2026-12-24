@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto'
+import { MAX_PHOTOS } from '../published-manifest.mjs'
 import { ControlError } from './devices.mjs'
 
 export const ALBUM_ID = /^[0-9a-f]{32}$/
 
 const maxAlbums = 50
 const maxNameLength = 40
-const maxPhotoIds = 200
+const maxPhotoIds = MAX_PHOTOS
 const visibleName = /[^\p{Default_Ignorable_Code_Point}\p{White_Space}\p{C}\p{M}\u2800]/u
 const forbiddenName = /[\p{Cc}\p{Bidi_Control}]/u
 const isHex32 = value => typeof value === 'string' && ALBUM_ID.test(value)
@@ -173,8 +174,9 @@ export function albumStore(db, now, photos) {
     const { name, key } = requireAlbumName(rawName)
     if (selectByKey.get(key)) throw conflict('album-name-taken')
     if (countAlbums.get().count >= maxAlbums) throw conflict('too-many-albums')
-    insertAlbum.run(randomBytes(16).toString('hex'), name, key, now())
-    return list()
+    const id = randomBytes(16).toString('hex')
+    insertAlbum.run(id, name, key, now())
+    return { ...list(), created: id }
   }
 
   function rename(id, version, rawName) {
@@ -236,17 +238,19 @@ export function albumStore(db, now, photos) {
     if ((confirmedEmpty || choiceVersion !== undefined) && choice.version !== choiceVersion) {
       throw conflict('choice-changed')
     }
-    const { ignored, touchedShown } = guardEmpty(confirmedEmpty, () => {
+    const { ignored, changed, touchedShown } = guardEmpty(confirmedEmpty, () => {
       let ignored = 0
       let touchedShown = false
+      const changed = [] // What an undo has to put back.
       for (const photoId of addSet) {
         const photo = selectPhoto.get(photoId)
         if (!photo || (photo.state !== 'shown' && photo.state !== 'hidden')) {
           ignored++
           continue
         }
-        if (insertAlbumPhoto.run(id, photoId).changes > 0 && photo.state === 'shown') {
-          touchedShown = true
+        if (insertAlbumPhoto.run(id, photoId).changes > 0) {
+          changed.push(photoId)
+          if (photo.state === 'shown') touchedShown = true
         }
       }
       for (const photoId of removeSet) {
@@ -255,14 +259,15 @@ export function albumStore(db, now, photos) {
           ignored++
           continue
         }
-        if (deleteAlbumPhoto.run(id, photoId).changes > 0 && photo.state === 'shown') {
-          touchedShown = true
+        if (deleteAlbumPhoto.run(id, photoId).changes > 0) {
+          changed.push(photoId)
+          if (photo.state === 'shown') touchedShown = true
         }
       }
-      return { ignored, touchedShown }
+      return { ignored, changed, touchedShown }
     })
     if (choice.mode === 'albums' && album.on_tv === 1 && touchedShown) photos.markChanged()
-    return { ...list(), ignored }
+    return { ...list(), ignored, changed }
   }
 
   function choose(version, mode, albumIds, { allowEmpty = false } = {}) {

@@ -445,12 +445,14 @@ final class Daemon {
         func reopenHome(_ request: TurnRequest, from expected: Screen, seen: Screen, message: String,
                         stillWanted: () async -> Bool = { true }) async throws -> Bool {
             let handle: TurnHandle
-            switch await gate.take(request) {
+            // A recovery waits for a question on a phone. Reopening after power-on doesn't.
+            let yields = if case .pageRecovery = request { true } else { false }
+            switch yields ? await phoneActions.takeUnlessDeciding(request) : await gate.take(request) {
             case .refused(.storageUnavailable):
                 reportStorageBlocked(true)
                 try? publish(seen, .storageBlocked, listening: true)
                 return false
-            case .refused:
+            case .refused, nil:
                 return false
             case .taken(let taken):
                 handle = taken
@@ -715,11 +717,12 @@ final class Daemon {
                             )
                             if !sent { recovery.recordRefused(at: elapsed()) }
                         } else if launch, !recovery.holdsLaunch(deciding: look.deciding) {
-                            switch await gate.take(.automaticReturn) {
+                            switch recovery.leftOnHome
+                                ? await phoneActions.takeUnlessDeciding(.automaticReturn) : await gate.take(.automaticReturn) {
                             case .refused(.storageUnavailable):
                                 reportStorageBlocked(true)
                                 try? publish(screen, .storageBlocked, listening: true)
-                            case .refused:
+                            case .refused, nil:
                                 break
                             case .taken(let handle):
                                 let begin = await gate.beginSending(for: handle)

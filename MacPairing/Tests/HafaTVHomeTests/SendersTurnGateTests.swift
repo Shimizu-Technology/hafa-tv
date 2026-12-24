@@ -985,7 +985,8 @@ private func makeDaemon(
     probe: TurnSaveProbe,
     state: HarnessState = HarnessState(),
     load: @escaping TurnLoadFunction = { nil },
-    phoneActions: [PhoneAction] = []
+    phoneActions: [PhoneAction] = [],
+    phoneHooks: PhoneActionHooks = .none
 ) async -> (Daemon, TurnGate, HarnessState) {
     let gate = TurnGate(
         load: load,
@@ -1044,7 +1045,8 @@ private func makeDaemon(
         jellyfinURL: { $0.isEmpty ? testJellyfinURL : Configuration.jellyfinURL(at: $0) },
         moved: { $0 != state.local },
         reconfirmDevice: {},
-        phoneActions: phoneActions
+        phoneActions: phoneActions,
+        phoneHooks: phoneHooks
     )
     let daemon = await MainActor.run { Daemon(gate: gate, runtime: runtime) }
     return (daemon, gate, state)
@@ -2920,13 +2922,14 @@ struct PageRecoveryDaemonTests {
     /// A service that just started and finds the TV as it is, with `Turn.json` from before.
     private func start(
         _ screen: FakeTVScreen = .launcher, saved: Data?, phoneActions: [PhoneAction] = [],
-        state: HarnessState = HarnessState()
+        phoneHooks: PhoneActionHooks = .none, state: HarnessState = HarnessState()
     ) async throws -> Running {
         let clock = TestClock()
         let tv = FakeTV(clock: clock, screen: screen)
         let probe = TurnSaveProbe(initialBytes: saved)
         let (daemon, gate, _) = await makeDaemon(
-            tv: tv, clock: clock, probe: probe, state: state, load: { saved }, phoneActions: phoneActions
+            tv: tv, clock: clock, probe: probe, state: state, load: { saved },
+            phoneActions: phoneActions, phoneHooks: phoneHooks
         )
         let task = Task { await daemon.run() }
         let host = try await waitForReadyHost(clock: clock, state: state)
@@ -3196,6 +3199,30 @@ struct PageRecoveryDaemonTests {
             #expect(await run.tv.sendCount > sent)
             await run.stop()
         }
+    }
+
+    /// A question between the last look and the turn would be closed while somebody reads it.
+    @Test func aQuestionAskedWhileARecoveryStartsIsToldBusyAtOnce() async throws {
+        let daemon = OSAllocatedUnfairLock<Daemon?>(initialState: nil)
+        let answers = OSAllocatedUnfairLock<[SocketResponse]>(initialState: [])
+        let state = HarnessState()
+        state.autoActivateOnLaunchAccepted = false
+        let run = try await start(saved: ourPage, phoneActions: [.youtube], phoneHooks: PhoneActionHooks(beforeServiceTake: {
+            guard let phone = await daemon.withLock({ $0 })?.phoneActions else { return }
+            let answer = await phone.handle(.ask(what: .youtube))
+            answers.withLock { $0.append(answer) }
+        }), state: state)
+        daemon.withLock { $0 = run.daemon }
+        await run.tv.scriptDispatches([.accept(switchTo: .home)])
+        await run.tv.setDispatchBehavior(.accept(switchTo: nil))
+        // The page's recovery, then the tries from the Vizio Home that it opened.
+        #expect(await stepUntil(clock: run.clock, step: .milliseconds(500)) { await run.tv.sendCount == 3 })
+        let heard = answers.withLock { $0 }
+        #expect(heard.count >= 2)
+        for answer in heard {
+            guard case .refused(.busy) = answer else { Issue.record("\(answer)"); continue }
+        }
+        await run.stop()
     }
 
     @Test func aNewAddressOfThisMacStartsTheServiceAgainOnIt() async throws {
