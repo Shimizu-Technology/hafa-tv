@@ -3,31 +3,31 @@
     {
       "id": "rota-wave", "about": "pacific",
       "question": "On the island of Rota, near Guam, drivers have a custom. They ___ every car they pass.",
-      "answer": "wave at", "accept": ["smile and wave at", "wave hello to", "say hi to"],
+      "answer": "wave at", "accept": ["wave", "say hi to", "greet"],
       "decoys": ["honk at", "race", "sing to", "bow to"]
     },
     {
       "id": "snake-lasso", "about": "pacific",
       "question": "Brown tree snakes on Guam can climb a fat pole by twisting themselves into a ___.",
-      "answer": "lasso", "accept": ["loop", "lasso loop", "lariat"],
+      "answer": "lasso", "accept": ["loop", "lariat", "noose"],
       "decoys": ["ladder", "spring", "pretzel", "bow tie"]
     },
     {
       "id": "mouse-parachute", "about": "pacific",
       "question": "In 2013, dead mice were dropped on Guam's jungle as snake bait. Each mouse had its own tiny ___.",
-      "answer": "parachute", "accept": ["paper parachute", "cardboard parachute", "little parachute"],
+      "answer": "parachute", "accept": ["chute", "paper parachute", "little parachute"],
       "decoys": ["helmet", "hat", "flashlight", "bell"]
     },
     {
       "id": "guam-biathlon", "about": "pacific",
       "question": "Guam sent a team of one to the Winter Olympics in 1988. The sport was skiing mixed with ___.",
-      "answer": "rifle shooting", "accept": ["shooting", "target shooting", "shooting a rifle"],
+      "answer": "rifle shooting", "accept": ["shooting", "rifle", "target practice"],
       "decoys": ["ballet", "juggling", "ice fishing", "spear throwing"]
     },
     {
       "id": "deep-chocolate", "about": "pacific",
       "question": "The first two people at the deepest spot in the ocean, near Guam, sat down there and ate ___.",
-      "answer": "chocolate bars", "accept": ["chocolate", "Hershey bars", "candy bars"],
+      "answer": "chocolate bars", "accept": ["chocolate", "candy", "Hershey bars"],
       "decoys": ["cold rice", "tuna sandwiches", "bananas", "birthday cake"]
     },
     {
@@ -45,13 +45,13 @@
     {
       "id": "megapode", "about": "pacific",
       "question": "The megapode, a bird of the Marianas, never sits on its eggs. Some use the heat of a ___ instead.",
-      "answer": "volcano", "accept": ["hot volcano", "volcanic vent", "volcanic ash"],
+      "answer": "volcano", "accept": ["volcanic vent", "volcanic ash", "lava"],
       "decoys": ["rice cooker", "campfire", "sleeping dog", "toaster"]
     },
     {
       "id": "flag-shape", "about": "pacific",
       "question": "The pointed oval on Guam's flag is the shape of something people used to throw: a ___.",
-      "answer": "slingstone", "accept": ["sling stone", "stone for a sling", "slingshot stone"],
+      "answer": "slingstone", "accept": ["stone", "sling", "rock"],
       "decoys": ["coconut", "breadfruit", "mango seed", "fruit bat"]
     },
     {
@@ -63,7 +63,7 @@
     {
       "id": "guam-rail", "about": "pacific",
       "question": "The Guam rail can't fly, but it was the second bird ever to come back from ___.",
-      "answer": "extinction in the wild", "accept": ["extinction", "being extinct", "dying out"],
+      "answer": "extinction in the wild", "accept": ["extinction", "extinct", "dying out"],
       "decoys": ["outer space", "early retirement", "the North Pole", "a long vacation"]
     },
     {
@@ -75,13 +75,13 @@
     {
       "id": "stone-money", "about": "pacific",
       "question": "On Yap, one giant piece of stone money still counts, even though it is ___.",
-      "answer": "under the sea", "accept": ["in the ocean", "underwater", "in the sea"],
+      "answer": "under the sea", "accept": ["underwater", "ocean", "sea"],
       "decoys": ["stuck in a tree", "part of a bridge", "lost in the mail", "in someone's kitchen"]
     },
     {
       "id": "palau-pledge", "about": "pacific",
       "question": "Visitors to Palau must sign a promise to look after the islands. It is written to Palau's ___.",
-      "answer": "children", "accept": ["kids", "youth", "children of Palau"],
+      "answer": "children", "accept": ["kids", "child", "youth"],
       "decoys": ["fish", "grandmothers", "ghosts", "trees"]
     },
     {
@@ -93,7 +93,7 @@
     {
       "id": "tuvalu-tv", "about": "pacific",
       "question": "Tiny Tuvalu paid to join the United Nations with money it made from its ___.",
-      "answer": "web address", "accept": ["internet address", ".tv", "domain name"],
+      "answer": "web address", "accept": ["website", "internet", "domain"],
       "decoys": ["coconut jam", "school choir", "pearl farm", "lottery ticket"]
     },
     {
@@ -105,7 +105,7 @@
     {
       "id": "sea-post", "about": "pacific",
       "question": "Vanuatu built a real post office where, to mail a postcard, you have to ___.",
-      "answer": "go underwater", "accept": ["dive", "swim", "snorkel"],
+      "answer": "go underwater", "accept": ["underwater", "dive", "swim"],
       "decoys": ["climb a volcano", "ride a pig", "sing a song", "whisper"]
     },
     {
@@ -129,13 +129,13 @@
     {
       "id": "given-birthday", "about": "pacific",
       "question": "The man who wrote Treasure Island lived in Samoa. With legal papers, he gave a girl his ___.",
-      "answer": "birthday", "accept": ["birth day", "his birthday", "date of birth"],
+      "answer": "birthday", "accept": ["birth day", "birthdate", "date of birth"],
       "decoys": ["last name", "parrot", "pirate ship", "shadow"]
     },
     {
       "id": "post-a-nut", "about": "pacific",
       "question": "At a post office on Molokai, Hawaii, people put stamps on a ___ and mail it with no box.",
-      "answer": "coconut", "accept": ["whole coconut", "coconuts", "painted coconut"],
+      "answer": "coconut", "accept": ["whole coconut", "coconuts", "nut"],
       "decoys": ["flip-flop", "pineapple", "surfboard", "fish"]
     },
     {
@@ -147,7 +147,7 @@
     {
       "id": "sand-poop", "about": "pacific",
       "question": "A lot of the soft white sand on tropical beaches started out as ___.",
-      "answer": "fish poop", "accept": ["poop", "parrotfish poop", "fish droppings"],
+      "answer": "fish poop", "accept": ["poop", "poo", "droppings"],
       "decoys": ["old pearls", "whale dandruff", "lost salt", "broken plates"]
     },
     {
@@ -171,13 +171,13 @@
     {
       "id": "pitohui", "about": "pacific",
       "question": "New Guinea has a pretty orange and black bird that is ___.",
-      "answer": "poisonous", "accept": ["poison", "toxic", "poisonous to touch"],
+      "answer": "poisonous", "accept": ["poison", "toxic", "venomous"],
       "decoys": ["always asleep", "magnetic", "afraid of heights", "invisible at noon"]
     },
     {
       "id": "bath-toys", "about": "pacific",
       "question": "In 1992, thousands of ___ fell off a ship in the Pacific and floated around for years.",
-      "answer": "bath toys", "accept": ["rubber ducks", "rubber duckies", "toy ducks"],
+      "answer": "bath toys", "accept": ["toys", "ducks", "duckies"],
       "decoys": ["pillows", "basketballs", "umbrellas", "watermelons"]
     },
     {
@@ -201,19 +201,19 @@
     {
       "id": "tin-can-mail", "about": "pacific",
       "question": "An island in Tonga once got its mail in tin cans thrown into the sea. At first, it was picked up by ___.",
-      "answer": "swimmers", "accept": ["people swimming", "swimming mailmen"],
+      "answer": "swimmers", "accept": ["swimming", "people swimming"],
       "decoys": ["trained seals", "kites", "very brave dogs", "surprised fish"]
     },
     {
       "id": "smiley-spider", "about": "pacific",
       "question": "Hawaii has a tiny spider with ___ on its back.",
-      "answer": "a smiley face", "accept": ["smiley face", "a happy face", "a smile"],
+      "answer": "a smiley face", "accept": ["smile", "smiling", "happy face"],
       "decoys": ["a question mark", "a tiny star", "a baby pineapple", "a number eight"]
     },
     {
       "id": "sorry-rocks", "about": "pacific",
       "question": "People who are sorry keep mailing ___ back to Hawaii's volcano park.",
-      "answer": "lava rocks", "accept": ["rocks", "stolen rocks", "volcanic rocks"],
+      "answer": "lava rocks", "accept": ["rocks", "lava", "stones"],
       "decoys": ["wet towels", "umbrellas", "love letters", "old sandals"]
     },
     {
@@ -255,7 +255,7 @@
     {
       "id": "ice-hotel", "about": "world",
       "question": "Sweden told a hotel made of ice and snow that it had to put in ___.",
-      "answer": "fire alarms", "accept": ["a fire alarm", "smoke alarms", "smoke detectors"],
+      "answer": "fire alarms", "accept": ["alarms", "detectors", "smoke alarms"],
       "decoys": ["heaters", "a freezer", "a swimming pool", "bunk beds"]
     },
     {
@@ -267,19 +267,19 @@
     {
       "id": "space-sandwich", "about": "world",
       "question": "In 1965, an astronaut got in trouble for sneaking a ___ into space.",
-      "answer": "corned beef sandwich", "accept": ["sandwich", "beef sandwich", "corned beef"],
+      "answer": "corned beef sandwich", "accept": ["sandwich", "beef", "corned beef"],
       "decoys": ["kitten", "guitar", "yo-yo", "water balloon"]
     },
     {
       "id": "space-song", "about": "world",
       "question": "The first song people played on instruments in space was ___.",
-      "answer": "Jingle Bells", "accept": ["Jingle Bell", "Jingle Bells song", "Jingle Bells on harmonica"],
+      "answer": "Jingle Bells", "accept": ["Jingle", "Jingle Bell"],
       "decoys": ["Happy Birthday", "Twinkle Twinkle", "Row Your Boat", "Old MacDonald"]
     },
     {
       "id": "broken-pointer", "about": "world",
       "question": "The first thing sold on eBay was a broken ___.",
-      "answer": "laser pointer", "accept": ["laser", "laser light", "laser pen"],
+      "answer": "laser pointer", "accept": ["laser", "pointer", "laser pen"],
       "decoys": ["umbrella", "toaster", "doorbell", "heart"]
     },
     {
@@ -309,7 +309,7 @@
     {
       "id": "coffee-cam", "about": "world",
       "question": "The world's first webcam was set up to watch a ___.",
-      "answer": "coffee pot", "accept": ["coffeepot", "coffee maker", "coffee machine"],
+      "answer": "coffee pot", "accept": ["coffee", "coffeepot", "coffee maker"],
       "decoys": ["sleeping cat", "parking space", "fish tank", "cookie jar"]
     },
     {
@@ -321,13 +321,13 @@
     {
       "id": "tire-maker", "about": "world",
       "question": "The company that makes the most tires in the world is a ___ company.",
-      "answer": "toy", "accept": ["LEGO", "toys", "toy brick"],
+      "answer": "toy", "accept": ["LEGO", "toys", "toymaker"],
       "decoys": ["shoe", "doughnut", "bicycle", "tractor"]
     },
     {
       "id": "goldfish-driver", "about": "world",
       "question": "Scientists in Israel taught goldfish to ___.",
-      "answer": "drive", "accept": ["drive a car", "drive a tank", "drive a robot car"],
+      "answer": "drive", "accept": ["driving", "steer", "drive a car"],
       "decoys": ["sing", "play chess", "clap", "count money"]
     },
     {
@@ -339,7 +339,7 @@
     {
       "id": "puffin-toss", "about": "world",
       "question": "In one Icelandic town, children help lost baby puffins get home by ___.",
-      "answer": "throwing them off cliffs", "accept": ["throwing them", "throwing them in the air", "tossing them off a cliff"],
+      "answer": "throwing them off cliffs", "accept": ["throwing", "throw", "tossing"],
       "decoys": ["putting them on a bus", "knitting them hats", "drawing them a map", "calling their mothers"]
     },
     {
@@ -387,7 +387,7 @@
     {
       "id": "lonely-guinea-pig", "about": "world",
       "question": "In Switzerland, it is against the law to own just one ___.",
-      "answer": "guinea pig", "accept": ["ginny pig", "cavy"],
+      "answer": "guinea pig", "accept": ["pig", "ginny pig", "cavy"],
       "decoys": ["dog", "hamster", "ski", "cookie"]
     },
     {
@@ -417,7 +417,7 @@
     {
       "id": "uranus-smell", "about": "world",
       "question": "Scientists say the clouds of the planet Uranus would smell like ___.",
-      "answer": "rotten eggs", "accept": ["rotten egg", "bad eggs", "stinky eggs"],
+      "answer": "rotten eggs", "accept": ["eggs", "bad eggs", "sulfur"],
       "decoys": ["burnt toast", "wet dog", "old cheese", "feet"]
     },
     {
@@ -435,13 +435,13 @@
     {
       "id": "wooden-mouse", "about": "world",
       "question": "The first computer mouse was made of ___.",
-      "answer": "wood", "accept": ["a block of wood", "wooden block", "wood and wheels"],
+      "answer": "wood", "accept": ["wooden", "timber", "wooden block"],
       "decoys": ["cheese", "soap", "a tuna can", "bone"]
     },
     {
       "id": "square-melon", "about": "world",
       "question": "So they fit in the refrigerator, a farmer in Japan grew watermelons that were ___.",
-      "answer": "square", "accept": ["cubes", "cube shaped", "squares"],
+      "answer": "square", "accept": ["cubes", "cubed", "cube shaped"],
       "decoys": ["flat", "foldable", "as small as grapes", "hollow"]
     },
     {
@@ -459,7 +459,7 @@
     {
       "id": "baby-mail", "about": "world",
       "question": "In 1913, a family in Ohio paid 15 cents in postage to mail their ___ to Grandma.",
-      "answer": "baby", "accept": ["baby boy", "child", "infant"],
+      "answer": "baby", "accept": ["child", "kid", "infant"],
       "decoys": ["piano", "cow", "Christmas tree", "front door"]
     },
     {
@@ -471,7 +471,7 @@
     {
       "id": "trash-music", "about": "world",
       "question": "In Taiwan, garbage trucks drive down the street playing ___.",
-      "answer": "Beethoven", "accept": ["Fur Elise", "piano music", "classical music"],
+      "answer": "Beethoven", "accept": ["Fur Elise", "piano", "classical"],
       "decoys": ["bagpipes", "pirate songs", "jokes", "the news"]
     },
     {
