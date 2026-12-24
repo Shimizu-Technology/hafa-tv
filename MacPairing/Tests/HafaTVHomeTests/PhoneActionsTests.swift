@@ -2009,7 +2009,7 @@ struct PhoneActionsTests {
                 Issue.record("expected t2"); await h.stop(); return
             }
             _ = await h.daemon.phoneActions.handle(.go(ticket: t2.id))
-            #expect(await waitFor { await h.tv.sendCount == 1 })
+            #expect(await waitFor { await h.gate.snapshot().activeTurn?.step == .sent(answered: true) })
             await clock.advance(by: .seconds(10))
             #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
                 (await h.state()).last?.outcome == .unconfirmed
