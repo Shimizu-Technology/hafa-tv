@@ -123,13 +123,13 @@ function sendPhoto(id, file, { onProgress, onUploadDone }) {
 
 // Sending photos: one after another, on whatever tab somebody is meanwhile. A quiet strip above the tabs says how far it
 // is, and opens the list, where each photo has its own line, its own problem and its own Try again.
-//   openList(content, opener)  opens the list in the sheet
+//   openList(content, opener)  opens the list in the sheet, and closeList(content) closes it
 //   say(text, action)          the toast at the end
 //   known()                    the ids that are there now, to tell which ones were sent twice
 //   describe(photo)            what a sent photo is by now: { state, notPlaying, showing }
 //   chooseAlbum(photos, opener)  "Add to album" for what was just sent
 export function uploadPanel({
-  node, button, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, describe, chooseAlbum, onSendingChange, openList, say, known, albums,
+  node, button, api, readDraft, saveDraft, key, refresh, openPhoto, canEdit, describe, chooseAlbum, onSendingChange, openList, closeList, say, known, albums,
   onAlbums, onAccessLost
 }) {
   let entries
@@ -167,12 +167,29 @@ export function uploadPanel({
     paused = false
     void resume()
   }, 'primary')
+  // For a cut connection: everything that can go again without choosing a file, one after another.
+  const againButton = button('Try all again', () => {
+    recentlyChosen = true
+    paused = false
+    void run(async () => {
+      for (const row of entries.filter(canGoAgain)) if (stopped || !(await attempt(row))) break
+    })?.then(() => void resume())
+  }, 'primary')
+  const doneButton = button('Clear the list', () => {
+    if (busy) return
+    entries = entries.filter(row => row.phase === 'received' && !row.albumProblem)
+    persist()
+    render()
+    closeList(wrapper)
+  })
+  const listActions = node('div', '', 'actions')
+  listActions.append(againButton, continueButton, doneButton)
   const title = node('h2', 'Adding photos')
   title.id = 'dialog-title'
   const results = node('ol', '', 'upload-results')
   results.setAttribute('aria-label', 'Upload results')
   const wrapper = node('div', '', 'stack upload-results-panel')
-  wrapper.append(title, continueButton, results)
+  wrapper.append(title, listActions, results)
 
   const stripWords = node('span', '', 'sending-words')
   const stripBar = node('span', '', 'sending-bar')
@@ -219,6 +236,8 @@ export function uploadPanel({
   }
 
   const needsHelp = row => ['unknown', 'missing', 'failed'].includes(row.phase) || (row.phase === 'queued' && (!row.file || (paused && !busy))) || Boolean(row.albumProblem)
+
+  const canGoAgain = row => ['unknown', 'missing', 'failed'].includes(row.phase) && Boolean(row.file || row.picked) && !needsReplacement.has(row.error)
 
   // "Sending 3 of 12", or how many need somebody. When all went well it goes, and the toast says so.
   function renderStrip() {
@@ -279,6 +298,10 @@ export function uploadPanel({
     const active = document.activeElement?.dataset.uploadRow
     renderStrip()
     continueButton.hidden = busy || !entries.some(row => row.phase === 'queued' && row.file)
+    againButton.hidden = busy || entries.filter(canGoAgain).length < 2
+    if (!againButton.hidden) continueButton.hidden = true // It goes on with the rest too.
+    doneButton.hidden = busy || !entries.some(needsHelp)
+    listActions.hidden = againButton.hidden && continueButton.hidden && doneButton.hidden
     rowViews.clear()
     results.replaceChildren()
     for (const [index, row] of entries.entries()) {
@@ -612,21 +635,27 @@ export function uploadPanel({
 
   function retry(row) {
     recentlyChosen = true
-    return run(async () => {
-      if (row.picked || row.phase === 'unknown' || row.phase === 'missing' || row.error === 'server-error') {
-        const outcome = await check(row)
-        if (outcome !== 'missing') {
-          if (outcome === 'error' && !stopped && document.visibilityState === 'visible') paused = true
-          return
-        }
+    return run(() => attempt(row))
+  }
+
+  // Asks first whether it arrived after all. Whether the ones after it can go.
+  async function attempt(row) {
+    if (row.picked || row.phase === 'unknown' || row.phase === 'missing' || row.error === 'server-error') {
+      const outcome = await check(row)
+      if (outcome !== 'missing') {
+        if (outcome === 'error' && !stopped && document.visibilityState === 'visible') paused = true
+        return outcome === 'received'
       }
-      if (row.picked) {
-        // Only now, so the receipt of an earlier photo never gets this one's name.
-        row.file = row.picked
-        row.picked = null
-      }
-      if (!stopped && !(await send(row)) && document.visibilityState === 'visible') paused = true
-    })
+    }
+    if (row.picked) {
+      // Only now, so the receipt of an earlier photo never gets this one's name.
+      row.file = row.picked
+      row.picked = null
+    }
+    if (stopped) return false
+    if (await send(row)) return true
+    if (document.visibilityState === 'visible') paused = true
+    return false
   }
 
   function resume() {

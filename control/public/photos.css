@@ -205,6 +205,11 @@ main:has(~ .sending:not([hidden])) .screen { padding-bottom: calc(var(--touch) +
 .upload-result progress { width: 100%; height: 4px; margin-top: var(--s1); accent-color: var(--accent); }
 .upload-picture { grid-column: 1; grid-row: 1 / span 4; display: grid; place-items: center; align-self: start; width: 48px; height: 48px; overflow: hidden; border-radius: var(--r-small); background: var(--sunken); color: var(--dim); }
 .upload-picture img { width: 100%; height: 100%; object-fit: cover; }
+/* A photo that arrived has its one button beside it, so the ones with a problem stand out. */
+@media (min-width: 360px) {
+  .upload-result[data-state="done"]:not(:has(button ~ button)) { grid-template-columns: 48px minmax(0, 1fr) auto; }
+  .upload-result[data-state="done"]:not(:has(button ~ button)) button { grid-column: 3; grid-row: 1 / span 4; align-self: center; margin: 0; }
+}
 .upload-result[data-state="done"] .upload-picture { color: var(--good); }
 .upload-result[data-state="problem"] .upload-picture { color: var(--bad); }
 

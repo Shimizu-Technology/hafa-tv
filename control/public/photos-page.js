@@ -112,6 +112,7 @@ export function photosScreen({
       if (!isShown()) visit('/photos')
       openModal(opener, content)
     },
+    closeList: closeModal,
     async openPhoto({ id }) {
       dismissDialog()
       await list.refresh('change')
