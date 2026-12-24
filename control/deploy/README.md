@@ -105,11 +105,15 @@ sudo "$installer" update-page
 ```
 
 - If the new page doesn't start, the page from before is put back by itself, and the script says so. That can take three minutes, because a first start may have photos to prepare.
-- `rollback-page` goes back to the page before the last `update-page`, also without touching the TV service. It works once. `rollback` still goes back to both versions from before the last `update`.
+- `rollback-page` goes back to the page before the last `update-page`, also without touching the TV service. It works once. Read "Go back" about open invites first. `rollback` still goes back to both versions from before the last `update`.
 - After a power cut in the middle, run `rollback-page`. The TV service isn't affected.
 - If it says the TV service's job file differs, compare `MacPairing/deploy/com.shimizu.hafa-tv-home.plist` with the one in `/Library/LaunchDaemons`. No step installs that file. Put the right one in place by hand. The TV service reads it the next time it's loaded.
 
 ## Go back
+
+**Cancel the open invites first**, on the page under Devices, Open invites. This goes for `rollback` and `rollback-page` when the version you go back to is from before the switches for each member (#125). That version doesn't know the switches. If it approves an invite, the next update gives that person part of Control the TV (opening apps, going back to Hafa TV and messages), even if the invite had it off. If the page can't be reached, don't approve anybody until you've updated again, or check each new person under Devices after the update.
+
+The people already there keep their switches for the next update. Until then every member can do what members could before, so somebody with Control the TV off can open apps again.
 
 `rollback` undoes the last `switch` or `update`. It works when the new version crashes, is stopped or can't be reached. It only refuses when the service's own recent status says someone may be watching. Turn the TV off and run it again.
 
