@@ -229,6 +229,232 @@ test('all 12 game choosing-wall icons exist, pass validateSvg, and have zero let
   }
 })
 
+// Pure-Node 2D affine SVG bounds estimator (supports translate/rotate/scale,
+// circle/ellipse/rect/line/polygon/path + inherited stroke-width) so CI on
+// Ubuntu and macOS catches any icon outline that clips or enters the 2% margin.
+function mulMat(a, b) {
+  return [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ]
+}
+
+function parseTransform(str) {
+  let m = [1, 0, 0, 1, 0, 0]
+  if (!str) return m
+  for (const match of str.matchAll(/(translate|rotate|scale)\(([^)]+)\)/g)) {
+    const fn = match[1]
+    const nums = match[2].trim().split(/[\s,]+/).map(Number)
+    if (fn === 'translate') {
+      m = mulMat(m, [1, 0, 0, 1, nums[0] || 0, nums[1] || 0])
+    } else if (fn === 'scale') {
+      const sx = nums[0] ?? 1
+      const sy = nums[1] ?? sx
+      m = mulMat(m, [sx, 0, 0, sy, 0, 0])
+    } else if (fn === 'rotate') {
+      const rad = (nums[0] || 0) * Math.PI / 180
+      const cos = Math.cos(rad)
+      const sin = Math.sin(rad)
+      const cx = nums[1] || 0
+      const cy = nums[2] || 0
+      let r = [cos, sin, -sin, cos, 0, 0]
+      if (cx || cy) {
+        r = mulMat([1, 0, 0, 1, cx, cy], mulMat(r, [1, 0, 0, 1, -cx, -cy]))
+      }
+      m = mulMat(m, r)
+    }
+  }
+  return m
+}
+
+function applyMat(m, x, y) {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
+}
+
+function matMaxScale(m) {
+  return Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]))
+}
+
+function sampleSvgPath(d) {
+  const pts = []
+  const tokens = d.match(/[MmLlHhVvCcQqZz]|-?(?:\d+\.?\d*|\.\d+)/g) || []
+  let i = 0
+  let cmd = ''
+  let cx = 0
+  let cy = 0
+  let sx = 0
+  let sy = 0
+  const nextNum = () => Number(tokens[i++])
+  while (i < tokens.length) {
+    if (/^[A-Za-z]$/.test(tokens[i])) {
+      cmd = tokens[i++]
+      if (cmd === 'Z' || cmd === 'z') {
+        cx = sx
+        cy = sy
+        continue
+      }
+    }
+    if (cmd === 'M' || cmd === 'L') {
+      const x = nextNum()
+      const y = nextNum()
+      cx = x
+      cy = y
+      if (cmd === 'M') { sx = cx; sy = cy; cmd = 'L' }
+      pts.push([cx, cy])
+    } else if (cmd === 'm' || cmd === 'l') {
+      cx += nextNum()
+      cy += nextNum()
+      if (cmd === 'm') { sx = cx; sy = cy; cmd = 'l' }
+      pts.push([cx, cy])
+    } else if (cmd === 'H') {
+      cx = nextNum()
+      pts.push([cx, cy])
+    } else if (cmd === 'h') {
+      cx += nextNum()
+      pts.push([cx, cy])
+    } else if (cmd === 'V') {
+      cy = nextNum()
+      pts.push([cx, cy])
+    } else if (cmd === 'v') {
+      cy += nextNum()
+      pts.push([cx, cy])
+    } else if (cmd === 'C' || cmd === 'c') {
+      const rel = cmd === 'c'
+      const x0 = cx
+      const y0 = cy
+      const x1 = (rel ? x0 : 0) + nextNum()
+      const y1 = (rel ? y0 : 0) + nextNum()
+      const x2 = (rel ? x0 : 0) + nextNum()
+      const y2 = (rel ? y0 : 0) + nextNum()
+      const x3 = (rel ? x0 : 0) + nextNum()
+      const y3 = (rel ? y0 : 0) + nextNum()
+      for (let s = 0; s <= 16; s++) {
+        const t = s / 16
+        const u = 1 - t
+        pts.push([
+          u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
+          u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3,
+        ])
+      }
+      cx = x3
+      cy = y3
+    } else if (cmd === 'Q' || cmd === 'q') {
+      const rel = cmd === 'q'
+      const x0 = cx
+      const y0 = cy
+      const x1 = (rel ? x0 : 0) + nextNum()
+      const y1 = (rel ? y0 : 0) + nextNum()
+      const x2 = (rel ? x0 : 0) + nextNum()
+      const y2 = (rel ? y0 : 0) + nextNum()
+      for (let s = 0; s <= 16; s++) {
+        const t = s / 16
+        const u = 1 - t
+        pts.push([
+          u * u * x0 + 2 * u * t * x1 + t * t * x2,
+          u * u * y0 + 2 * u * t * y1 + t * t * y2,
+        ])
+      }
+      cx = x2
+      cy = y2
+    } else {
+      i++
+    }
+  }
+  return pts
+}
+
+function measureSvgBounds(svgSource) {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  const stack = [{ mat: [1, 0, 0, 1, 0, 0], stroke: 'none', strokeWidth: 1 }]
+
+  for (const m of svgSource.matchAll(/<(\/?)([a-zA-Z]+)([^>]*?)(\/?)>/g)) {
+    const isClose = m[1] === '/'
+    const tag = m[2]
+    const attrStr = m[3]
+    const selfClosing = m[4] === '/'
+    if (isClose) {
+      if (stack.length > 1) stack.pop()
+      continue
+    }
+    const attrs = {}
+    for (const a of attrStr.matchAll(/([a-zA-Z0-9-]+)="([^"]*)"/g)) {
+      attrs[a[1]] = a[2]
+    }
+    const parent = stack[stack.length - 1]
+    const mat = attrs.transform ? mulMat(parent.mat, parseTransform(attrs.transform)) : parent.mat
+    const stroke = attrs.stroke ?? parent.stroke
+    const strokeWidth = attrs['stroke-width'] !== undefined ? Number(attrs['stroke-width']) : parent.strokeWidth
+    const pad = stroke !== 'none' ? (strokeWidth * matMaxScale(mat)) / 2 : 0
+
+    const localPts = []
+    if (tag === 'circle') {
+      const cx = Number(attrs.cx || 0)
+      const cy = Number(attrs.cy || 0)
+      const r = Number(attrs.r || 0)
+      for (let k = 0; k < 24; k++) {
+        const ang = (k / 24) * Math.PI * 2
+        localPts.push([cx + Math.cos(ang) * r, cy + Math.sin(ang) * r])
+      }
+    } else if (tag === 'ellipse') {
+      const cx = Number(attrs.cx || 0)
+      const cy = Number(attrs.cy || 0)
+      const rx = Number(attrs.rx || 0)
+      const ry = Number(attrs.ry || 0)
+      for (let k = 0; k < 24; k++) {
+        const ang = (k / 24) * Math.PI * 2
+        localPts.push([cx + Math.cos(ang) * rx, cy + Math.sin(ang) * ry])
+      }
+    } else if (tag === 'rect') {
+      const x = Number(attrs.x || 0)
+      const y = Number(attrs.y || 0)
+      const w = Number(attrs.width || 0)
+      const h = Number(attrs.height || 0)
+      localPts.push([x, y], [x + w, y], [x + w, y + h], [x, y + h])
+    } else if (tag === 'line') {
+      localPts.push([Number(attrs.x1 || 0), Number(attrs.y1 || 0)], [Number(attrs.x2 || 0), Number(attrs.y2 || 0)])
+    } else if (tag === 'polygon' && attrs.points) {
+      const nums = attrs.points.trim().split(/[\s,]+/).map(Number)
+      for (let k = 0; k + 1 < nums.length; k += 2) localPts.push([nums[k], nums[k + 1]])
+    } else if (tag === 'path' && attrs.d) {
+      localPts.push(...sampleSvgPath(attrs.d))
+    }
+
+    for (const [lx, ly] of localPts) {
+      const [gx, gy] = applyMat(mat, lx, ly)
+      if (gx - pad < minX) minX = gx - pad
+      if (gx + pad > maxX) maxX = gx + pad
+      if (gy - pad < minY) minY = gy - pad
+      if (gy + pad > maxY) maxY = gy + pad
+    }
+
+    if (!selfClosing) {
+      stack.push({ mat, stroke, strokeWidth })
+    }
+  }
+
+  return { minX, minY, maxX, maxY, left: minX, top: minY, right: 256 - maxX, bottom: 256 - maxY }
+}
+
+test('all 12 game choosing-wall icons keep at least 2% empty margin on all four sides', () => {
+  const minMargin = 256 * 0.02 // 5.12 SVG units (>= 6 px at 300 px)
+  for (const id of EXPECTED_ICONS) {
+    const src = fs.readFileSync(path.join(ICONS_DIR, `${id}.svg`), 'utf8')
+    const b = measureSvgBounds(src)
+    assert.ok(
+      b.left >= minMargin && b.top >= minMargin && b.right >= minMargin && b.bottom >= minMargin,
+      `Icon ${id}.svg encroaches on 2% (${minMargin.toFixed(2)}) safe margin: ` +
+      `L=${b.left.toFixed(1)} T=${b.top.toFixed(1)} R=${b.right.toFixed(1)} B=${b.bottom.toFixed(1)}`,
+    )
+  }
+})
+
 test('all CSS class names in tokens.css, phone-kit.css, and screen-kit.css start with k-', () => {
   for (const file of ['tokens.css', 'phone-kit.css', 'screen-kit.css']) {
     const css = fs.readFileSync(path.join(LOOK_DIR, file), 'utf8')
