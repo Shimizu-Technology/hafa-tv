@@ -67,10 +67,12 @@ body:has(.home:not([hidden])) .tabs .live { visibility: hidden; }
 .home-section { display: grid; gap: var(--s2); margin-top: var(--s6); }
 .home-section h2 { font-size: var(--large); }
 
-/* What a setting is set to stays on one line. The whole of it is in its sheet. */
-.setting-row .list-row-words { flex: 0 1 auto; min-width: min-content; overflow-wrap: break-word; }
+/* What a setting is set to has two lines at most. The whole of it is in its sheet. When it's tight, the name wraps first. */
+.setting-row .list-row-words { flex: 1 10000 auto; min-width: min-content; overflow-wrap: break-word; }
 .home-round .round-text { overflow-wrap: break-word; }
-.setting-row .list-row-value { flex: 1 1 0; min-width: 5.4em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.setting-row .list-row-value {
+  display: -webkit-box; flex: 0 1 auto; max-width: 46%; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.35; overflow-wrap: break-word;
+}
 
 .photo-stack { display: flex; }
 .photo-stack img { display: block; width: 30px; height: 40px; border-radius: var(--r-small); object-fit: cover; box-shadow: 0 0 0 2px var(--surface); }

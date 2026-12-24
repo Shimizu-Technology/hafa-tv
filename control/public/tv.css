@@ -46,15 +46,16 @@ dialog .tv-pause-status { display: grid; align-content: center; flex: 1 1 auto; 
 /* --- Remote --- */
 
 .remote-screen { --key: 56px; max-width: 520px; margin-inline: auto; }
-.remote-screen > .heading { flex-wrap: nowrap; margin-bottom: var(--s3); }
+.remote-screen > .heading { margin-bottom: var(--s3); }
+.remote-screen > .heading h1 { flex: 1 1 auto; min-width: min-content; overflow-wrap: normal; }
 .tv-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
 
 .tv-strip {
-  display: flex; align-items: center; gap: var(--s3); min-height: 74px; padding: var(--s2) var(--s2) var(--s2) var(--s3);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-height: 74px; padding: var(--s2) var(--s2) var(--s2) var(--s3);
   border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline);
 }
 .tv-strip-picture { display: grid; flex: none; color: var(--dim); }
-.tv-strip-words { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.tv-strip-words { display: grid; gap: 1px; flex: 1 1 7em; min-width: 0; } /* With very large letters the button goes under it. */
 .tv-on-now { color: var(--ink); font-weight: 600; line-height: 1.35; }
 .tv-strip .tv-pause-status { font-weight: 400; color: var(--dim); }
 .tv-on-now span { display: block; }
@@ -76,6 +77,7 @@ button.tv-return-button { flex: none; min-height: var(--touch); padding-inline: 
 .remote-key:active:not([aria-disabled="true"]), .remote-key[data-held] { transform: scale(.97); background: color-mix(in srgb, var(--surface), var(--ink) 12%); }
 .remote-key[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 .remote-label { overflow-wrap: anywhere; min-width: 0; }
+.remote-sound .remote-key { font-size: min(var(--small), 7vw); }
 .remote-round { width: var(--touch); min-height: var(--touch); padding: 0; border-radius: 50%; }
 .remote-power-off { color: var(--bad); }
 .remote-steps, .remote-sound { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--s2); }
@@ -125,5 +127,6 @@ button.tv-return-button { flex: none; min-height: var(--touch); padding-inline: 
 }
 @media (max-width: 24em) {
   .tv-strip-picture { display: none; }
-  .tv-strip { padding-left: var(--s4); }
+  .tv-strip { min-height: 84px; padding-block: var(--s1); padding-left: var(--s4); } /* The longest words fit, so the keys stay. */
+  .tv-on-now { font-size: .94rem; line-height: 1.3; }
 }
