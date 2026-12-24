@@ -1,0 +1,806 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { MAX_NOTE_LETTERS, MAX_REPLY_BYTES, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS } from '../../module-game.mjs'
+import { loadModules } from '../../modules.mjs'
+import { DEFAULT_AVATARS } from '../../packs.mjs'
+import { AWAY_MS, createRoom } from '../../room.mjs'
+import { makeKidsPack, mulberry32 } from '../../test-helpers.mjs'
+import * as rules from './rules.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ART_DIR = join(HERE, '..', '..', 'art')
+const MANIFEST = JSON.parse(readFileSync(join(HERE, 'game.json'), 'utf8'))
+const WORDS_DATA = JSON.parse(readFileSync(join(HERE, 'data', 'words.json'), 'utf8'))
+
+function makeManifest(optionOverrides = {}) {
+  return {
+    ...MANIFEST,
+    options: MANIFEST.options.map(row => (
+      Object.hasOwn(optionOverrides, row.key) ? { ...row, value: optionOverrides[row.key] } : row
+    )),
+  }
+}
+
+function setup({ players = 4, options = {}, data = { words: WORDS_DATA }, seed = 11, little = [] } = {}) {
+  let now = 10_000
+  const random = mulberry32(seed)
+  const room = createRoom({
+    now,
+    random,
+    packs: [makeKidsPack()],
+    modules: [{ manifest: makeManifest(options), rules, data }],
+  })
+  const { code } = room.getState()
+  const run = command => room.dispatch(command, now, random)
+  const stage = () => room.getState().stageNumber
+  const join = (n, more = {}) => run({
+    type: 'join',
+    code,
+    tokenHash: `tok-${n}`,
+    avatar: DEFAULT_AVATARS[(n - 1) % DEFAULT_AVATARS.length],
+    connectionId: `conn-${n}`,
+    little: little.includes(n),
+    ...more,
+  })
+  for (let n = 1; n <= players; n++) {
+    assert.ok(join(n).ok, `join player ${n}`)
+  }
+  const start = () => run({ type: 'start-game', tokenHash: 'tok-1', game: 'charades', stage: stage() })
+  return {
+    room,
+    run,
+    stage,
+    join,
+    start,
+    now: () => now,
+    act: (n, action, fields = {}, at = stage()) => run({ type: 'act', tokenHash: `tok-${n}`, stage: at, action, fields }),
+    wait: ms => { now += ms; return run({ type: 'tick' }) },
+    tv: () => room.view({ role: 'tv' }, now),
+    phone: n => room.view({ role: 'player', tokenHash: `tok-${n}` }, now),
+    scores: () => Object.fromEntries(room.getState().players.map(p => [p.id, p.score])),
+    gameState: () => room.getState().game?.state ?? null,
+    playerNum: id => Number(id.slice(1)),
+  }
+}
+
+function stripPastReveal(view, secretWord) {
+  if (!view || typeof view !== 'object' || !view.panel || typeof view.panel !== 'object') return view
+  const { reveal, ...restPanel } = view.panel
+  if (reveal) {
+    assert.notEqual(reveal.word, secretWord, `reveal leaked active word "${secretWord}"`)
+  }
+  return { ...view, panel: restPanel }
+}
+
+function assertNoActiveSecretLeak(t, lastReply = null, lastEvents = []) {
+  const gs = t.gameState()
+  if (!gs || gs.done || !gs.turn) return
+  const active = gs.turn.current
+  if (!active) return
+  const secretWord = active.word
+  const tvBytes = JSON.stringify(stripPastReveal(t.tv(), secretWord))
+  assert.equal(tvBytes.includes(secretWord), false, `TV leaked active word "${secretWord}" in phase ${gs.turn.phase}`)
+  if (active.picture) {
+    assert.equal(tvBytes.includes(`"picture":"${active.picture}"`), false, `TV leaked active picture "${active.picture}"`)
+  }
+  for (const p of t.room.getState().players) {
+    if (p.id === gs.turn.actorId) continue
+    const phoneView = stripPastReveal(t.room.view({ role: 'player', tokenHash: p.tokenHash }, t.now()), secretWord)
+    const phoneBytes = JSON.stringify(phoneView)
+    assert.equal(phoneBytes.includes(secretWord), false, `Guesser ${p.id} leaked active word "${secretWord}"`)
+    if (active.picture) {
+      assert.equal(phoneBytes.includes(`"picture":"${active.picture}"`), false, `Guesser ${p.id} leaked active picture "${active.picture}"`)
+    }
+  }
+  if (lastReply !== null) {
+    const replyBytes = JSON.stringify(lastReply)
+    assert.equal(replyBytes.includes(secretWord), false, `Reply leaked active word "${secretWord}"`)
+  }
+  const eventBytes = JSON.stringify(lastEvents)
+  assert.equal(eventBytes.includes(secretWord), false, `Events leaked active word "${secretWord}"`)
+}
+
+test('module loader accepts games/modules/charades and keeps data private', async () => {
+  const { modules, rejected } = await loadModules([join(HERE, '..')])
+  assert.deepEqual(rejected, [])
+  const mod = modules.find(m => m.manifest.id === 'charades')
+  assert.ok(mod, 'charades module should load')
+  assert.equal(mod.manifest.players.min, 2)
+  assert.equal(mod.manifest.players.max, 8)
+  assert.equal(mod.manifest.group, 'everyone')
+  assert.equal(mod.manifest.kind, 'turns')
+  assert.ok(Array.isArray(mod.data.words.words))
+  assert.equal(mod.files.phone.has('/games/charades/data/words.json'), false)
+  assert.equal(mod.files.tv.has('/games/charades/data/words.json'), false)
+  assert.equal(mod.files.phone.has('/games/charades/rules.mjs'), false)
+  assert.equal(mod.files.tv.has('/games/charades/rules.mjs'), false)
+  assert.equal(mod.files.phone.has('/games/charades/rules.test.mjs'), false)
+  assert.ok(mod.files.phone.has('/games/charades/icon.svg'))
+  assert.ok(mod.files.tv.has('/games/charades/icon.svg'))
+})
+
+test('word list has 120 unique words across levels and valid kids picture keys', () => {
+  const list = WORDS_DATA.words
+  assert.equal(list.length, 120)
+  const seen = new Set()
+  const counts = { easy: 0, middle: 0, hard: 0 }
+  let pictured = 0
+  for (const item of list) {
+    assert.equal(typeof item.word, 'string')
+    assert.ok(item.word.trim().length > 0)
+    const lower = item.word.toLowerCase()
+    assert.equal(seen.has(lower), false, `duplicate word: ${item.word}`)
+    seen.add(lower)
+    assert.ok(Object.hasOwn(counts, item.level), `unexpected level: ${item.level}`)
+    counts[item.level]++
+    if (item.picture) {
+      pictured++
+      assert.ok(existsSync(join(ART_DIR, `${item.picture}.svg`)), `missing art SVG for ${item.picture}`)
+    }
+  }
+  assert.equal(counts.easy, 40)
+  assert.equal(counts.middle, 40)
+  assert.equal(counts.hard, 40)
+  assert.equal(pictured, 24)
+})
+
+test('turn counts follow default (2x for 2-3 players, 1x for 4-8) and explicit turns setting', () => {
+  for (const [players, options, expectedTurns] of [
+    [2, {}, 4],
+    [3, {}, 6],
+    [4, {}, 4],
+    [8, {}, 8],
+    [2, { turns: 'once' }, 2],
+    [3, { turns: 'once' }, 3],
+    [4, { turns: 'twice' }, 8],
+    [8, { turns: 'twice' }, 16],
+  ]) {
+    const t = setup({ players, options })
+    assert.ok(t.start().ok)
+    assert.equal(t.tv().panel.totalTurns, expectedTurns, `players=${players} options=${JSON.stringify(options)}`)
+    assert.equal(t.tv().panel.goal, 'Act it out. No talking!')
+  }
+})
+
+test('ready lasts 5 s, actor sees word early, TV and guessers never see active word', () => {
+  const t = setup({ players: 4 })
+  assert.ok(t.start().ok)
+  const tv = t.tv()
+  assert.equal(tv.panel.phase, 'ready')
+  assert.equal(tv.panel.actorId, 'p1')
+  assert.equal(tv.timeLeftMs, rules.READY_MS)
+  assert.equal(tv.panel.reveal, null)
+
+  const actorPhone = t.phone(1).panel
+  assert.equal(actorPhone.role, 'actor')
+  assert.equal(actorPhone.phase, 'ready')
+  assert.ok(typeof actorPhone.card.word === 'string' && actorPhone.card.word.length > 0)
+  assert.equal(actorPhone.card.picture, null)
+
+  const guesserPhone = t.phone(2).panel
+  assert.equal(guesserPhone.role, 'guesser')
+  assert.equal(guesserPhone.phase, 'ready')
+  assertNoActiveSecretLeak(t)
+
+  // Cannot act during ready.
+  assert.equal(t.act(1, 'got-it').code, 'not-now')
+  assert.equal(t.act(1, 'pass').code, 'not-now')
+  assert.equal(t.act(2, 'got-it').code, 'not-you')
+
+  // Advances to acting at 5 s with 45 s clock and keeps the same first word.
+  const firstWord = actorPhone.card.word
+  const readyStage = t.stage()
+  t.wait(rules.READY_MS)
+  assert.equal(t.stage(), readyStage + 1)
+  assert.equal(t.tv().panel.phase, 'acting')
+  assert.equal(t.tv().timeLeftMs, rules.TURN_MS_SHORT)
+  assert.equal(t.phone(1).panel.card.word, firstWord)
+  assertNoActiveSecretLeak(t)
+})
+
+test('60 s time option sets 60 s acting clock', () => {
+  const t = setup({ players: 3, options: { time: 's60' } })
+  t.start()
+  t.wait(rules.READY_MS)
+  assert.equal(t.tv().timeLeftMs, rules.TURN_MS_LONG)
+  assert.equal(t.tv().panel.durationMs, rules.TURN_MS_LONG)
+})
+
+test('got-it -> pick guesser or Everyone awards +1/+1, pauses clock, reveals for exact 3 s, and blocks double taps', () => {
+  const t = setup({ players: 4 })
+  t.start()
+  t.wait(rules.READY_MS)
+
+  // Wait 5 s into acting, then tap Got it.
+  t.wait(5_000)
+  const word1 = t.phone(1).panel.card.word
+  const stageBeforeGotIt = t.stage()
+  const gotItRes = t.act(1, 'got-it')
+  assert.equal(gotItRes.ok, true)
+  assert.deepEqual(gotItRes.reply, { reply: { outcome: 'pick' } })
+  assertNoActiveSecretLeak(t, gotItRes.reply, gotItRes.events)
+
+  // Double tap on got-it with the old stage is refused (never skips a word).
+  assert.equal(t.act(1, 'got-it', {}, stageBeforeGotIt).ok, true) // exact same action = idempotent replay
+  assert.equal(t.act(1, 'pass', {}, stageBeforeGotIt).code, 'stale-stage')
+
+  // During pick: clock is paused at 40 s, TV still hasn't revealed the word, actor sees guessers.
+  assert.equal(t.tv().panel.phase, 'pick')
+  assert.equal(t.tv().panel.clockLeftMs, 40_000)
+  assert.equal(JSON.stringify(t.tv()).includes(word1), false)
+  assert.deepEqual(t.phone(1).panel.guessers, ['p2', 'p3', 'p4'])
+  assert.equal(t.phone(1).panel.doneWord, word1)
+
+  // Actor cannot pick themselves or an unknown id; guessers cannot pick.
+  assert.equal(t.act(1, 'pick', { guesser: 'p1' }).code, 'bad-choice')
+  assert.equal(t.act(1, 'pick', { guesser: 'p9' }).code, 'bad-choice')
+  assert.equal(t.act(2, 'pick', { guesser: 'p2' }).code, 'not-you')
+
+  // Spend 2 s picking p3; clock stays paused at 40 s.
+  t.wait(2_000)
+  const pickStage = t.stage()
+  const pickRes = t.act(1, 'pick', { guesser: 'p3' })
+  assert.equal(pickRes.ok, true)
+  assert.deepEqual(t.scores(), { p1: 1, p2: 0, p3: 1, p4: 0 })
+  assert.equal(t.tv().panel.familyTotal, 1)
+  assert.equal(t.tv().panel.phase, 'acting')
+  assert.equal(t.tv().timeLeftMs, 40_000)
+  assert.equal(t.stage(), pickStage + 1)
+
+  // Fresh word dealt, different from word1, and NEVER leaked on TV or guessers!
+  const word2 = t.phone(1).panel.card.word
+  assert.notEqual(word2, word1)
+  assertNoActiveSecretLeak(t, pickRes.reply, pickRes.events)
+
+  // TV shows word1 for exact 3 s (2_999 ms visible, 3_000 ms gone).
+  assert.equal(t.tv().panel.reveal.word, word1)
+  assert.equal(t.tv().panel.reveal.outcome, 'got-it')
+  assert.equal(t.tv().panel.reveal.guesserId, 'p3')
+  assert.equal(t.tv().panel.reveal.showMs, 3_000)
+  t.wait(2_999)
+  assert.equal(t.tv().panel.reveal.word, word1)
+  assert.equal(t.tv().panel.reveal.showMs, 1)
+  t.wait(1)
+  assert.equal(t.tv().panel.reveal, null)
+
+  // Test "Everyone": actor +1 and all active guessers +1, familyTotal +1.
+  t.act(1, 'got-it')
+  const everyoneRes = t.act(1, 'pick', { guesser: 'everyone' })
+  assert.equal(everyoneRes.ok, true)
+  assert.deepEqual(t.scores(), { p1: 2, p2: 1, p3: 2, p4: 1 })
+  assert.equal(t.tv().panel.familyTotal, 2)
+  assert.equal(t.tv().panel.reveal.word, word2)
+  assert.equal(t.tv().panel.reveal.guesserId, 'everyone')
+  assertNoActiveSecretLeak(t)
+})
+
+test('2-player game skips unnecessary pick screen on got-it and still raises stage window', () => {
+  const t = setup({ players: 2 })
+  t.start()
+  t.wait(rules.READY_MS)
+  const word1 = t.phone(1).panel.card.word
+  const st1 = t.stage()
+  const res = t.act(1, 'got-it')
+  assert.equal(res.ok, true)
+  assert.deepEqual(res.reply, { reply: { outcome: 'got-it', guesserId: 'p2' } })
+  assert.equal(t.tv().panel.phase, 'acting')
+  assert.equal(t.stage(), st1 + 1)
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1 })
+  assert.equal(t.tv().panel.reveal.word, word1)
+  assert.equal(t.tv().panel.reveal.guesserId, 'p2')
+  const word2 = t.phone(1).panel.card.word
+  assert.notEqual(word2, word1)
+  assertNoActiveSecretLeak(t)
+
+  // Stale tap from previous word is rejected (pass with old stage).
+  assert.equal(t.act(1, 'pass', {}, st1).code, 'stale-stage')
+  assert.equal(t.phone(1).panel.card.word, word2)
+})
+
+test('pass is allowed twice per turn, starts fresh window, reveals passed word for 3 s, refuses third pass', () => {
+  const t = setup({ players: 3 })
+  t.start()
+  t.wait(rules.READY_MS)
+
+  const w1 = t.phone(1).panel.card.word
+  const st1 = t.stage()
+  const p1 = t.act(1, 'pass')
+  assert.equal(p1.ok, true)
+  assert.equal(t.stage(), st1 + 1)
+  assert.equal(t.phone(1).panel.passesLeft, 1)
+  assert.equal(t.tv().panel.reveal.word, w1)
+  assert.equal(t.tv().panel.reveal.outcome, 'pass')
+  const w2 = t.phone(1).panel.card.word
+  assert.notEqual(w2, w1)
+  assertNoActiveSecretLeak(t)
+
+  // Stale double-tap with old stage cannot skip w2.
+  assert.equal(t.act(1, 'got-it', {}, st1).code, 'stale-stage')
+
+  const p2 = t.act(1, 'pass')
+  assert.equal(p2.ok, true)
+  assert.equal(t.phone(1).panel.passesLeft, 0)
+  assert.equal(t.tv().panel.reveal.word, w2)
+
+  // Third pass refused; word stays w3.
+  const w3 = t.phone(1).panel.card.word
+  assert.equal(t.act(1, 'pass').code, 'not-now')
+  assert.equal(t.phone(1).panel.card.word, w3)
+  assert.deepEqual(t.scores(), { p1: 0, p2: 0, p3: 0 })
+})
+
+test('pick timeout auto-resolves as Everyone after 8 s and never gets stuck', () => {
+  const t = setup({ players: 3 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.wait(10_000)
+  const w1 = t.phone(1).panel.card.word
+  t.act(1, 'got-it')
+  assert.equal(t.tv().panel.phase, 'pick')
+
+  t.wait(rules.PICK_TIMEOUT_MS)
+  assert.equal(t.tv().panel.phase, 'acting')
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1, p3: 1 })
+  assert.equal(t.tv().panel.reveal.word, w1)
+  assert.equal(t.tv().panel.reveal.guesserId, 'everyone')
+  assertNoActiveSecretLeak(t)
+})
+
+test('time up shows final word on TV for 3 s, then moves to next actor', () => {
+  const t = setup({ players: 4 })
+  t.start()
+  t.wait(rules.READY_MS)
+  const lastWord = t.phone(1).panel.card.word
+  t.wait(rules.TURN_MS_SHORT)
+
+  assert.equal(t.tv().panel.phase, 'turn-reveal')
+  assert.equal(t.tv().timeLeftMs, rules.WORD_REVEAL_MS)
+  assert.equal(t.tv().panel.reveal.word, lastWord)
+  assert.equal(t.tv().panel.reveal.outcome, 'time-up')
+
+  t.wait(rules.WORD_REVEAL_MS)
+  assert.equal(t.tv().panel.phase, 'ready')
+  assert.equal(t.tv().panel.actorId, 'p2')
+  assert.equal(t.tv().panel.turnNumber, 2)
+  assertNoActiveSecretLeak(t)
+})
+
+test('actor going away for 10 s or leaving advances to next actor and keeps already-earned points', () => {
+  // Actor goes away after 10 s.
+  const t = setup({ players: 4 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.act(1, 'got-it')
+  t.act(1, 'pick', { guesser: 'p2' })
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1, p3: 0, p4: 0 })
+
+  t.run({ type: 'disconnect', tokenHash: 'tok-1' })
+  t.wait(AWAY_MS - 1)
+  assert.equal(t.tv().panel.actorId, 'p1') // still their turn before 10 s
+  t.wait(1)
+  assert.equal(t.tv().panel.phase, 'ready')
+  assert.equal(t.tv().panel.actorId, 'p2')
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1, p3: 0, p4: 0 })
+
+  // Actor comes back mid-turn and rejoins as a guesser on p2's turn!
+  t.run({ type: 'connect', tokenHash: 'tok-1' })
+  assert.equal(t.phone(1).panel.role, 'guesser')
+  t.wait(rules.READY_MS)
+  t.act(2, 'got-it')
+  assert.ok(t.phone(2).panel.guessers.includes('p1'))
+
+  // Actor leaves mid-turn -> immediately next actor, points stay!
+  t.act(2, 'pick', { guesser: 'p3' })
+  t.run({ type: 'leave', tokenHash: 'tok-2' })
+  assert.equal(t.tv().panel.phase, 'ready')
+  assert.equal(t.tv().panel.actorId, 'p3')
+  assert.deepEqual(t.scores(), { p1: 1, p3: 1, p4: 0 })
+})
+
+test('latecomer waits for next turn and gets scheduled to act', () => {
+  const t = setup({ players: 4 })
+  t.start()
+  t.wait(rules.READY_MS)
+
+  assert.ok(t.join(5).ok)
+  assert.equal(t.phone(5).panel, null) // "You're in next"
+  assert.equal(t.act(5, 'got-it').code, 'not-you')
+  assert.equal(t.tv().panel.totalTurns, 5) // scheduled into queue!
+
+  // Latecomer cannot be picked during current turn.
+  t.act(1, 'got-it')
+  assert.equal(t.phone(1).panel.guessers.includes('p5'), false)
+  assert.equal(t.act(1, 'pick', { guesser: 'p5' }).code, 'bad-choice')
+  t.act(1, 'pick', { guesser: 'p2' })
+
+  // Finish turn 1 -> p5 participates in turn 2 and eventually acts on turn 5.
+  t.wait(rules.TURN_MS_SHORT + rules.WORD_REVEAL_MS)
+  assert.equal(t.phone(5).panel.role, 'guesser')
+
+  const actors = [t.tv().panel.actorId]
+  while (t.tv().stage === 'playing') {
+    const due = t.room.nextDeadline()
+    t.wait(due - t.now())
+    if (t.tv().stage === 'playing' && t.tv().panel.phase === 'ready') {
+      actors.push(t.tv().panel.actorId)
+    }
+  }
+  assert.ok(actors.includes('p5'), `latecomer p5 should get a turn to act, saw ${actors.join(',')}`)
+})
+
+test('Skip ends current turn with no new points, raises stage, and belongs to crown and owner', () => {
+  const t = setup({ players: 3 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.act(1, 'got-it')
+  t.act(1, 'pick', { guesser: 'p2' })
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1, p3: 0 })
+
+  const drawn = t.stage()
+  assert.equal(t.run({ type: 'skip', tokenHash: 'tok-2', stage: drawn }).code, 'not-host')
+  assert.equal(t.phone(1).canSkip, true)
+  assert.equal(t.phone(2).canSkip, false)
+
+  assert.ok(t.run({ type: 'skip', tokenHash: 'tok-1', stage: drawn }).ok)
+  assert.equal(t.stage(), drawn + 1)
+  assert.equal(t.tv().panel.phase, 'ready')
+  assert.equal(t.tv().panel.actorId, 'p2')
+  assert.deepEqual(t.scores(), { p1: 1, p2: 1, p3: 0 })
+
+  // Owner skip also works.
+  assert.ok(t.run({ type: 'operator-skip', stage: t.stage() }).ok)
+  assert.equal(t.tv().panel.actorId, 'p3')
+})
+
+test('Little player always gets a picture even on Hard, read at turn start, and never leaks', () => {
+  const t = setup({ players: 3, options: { words: 'hard' }, little: [1] })
+  t.start()
+
+  // Turn 1: p1 is Little -> gets pictured word even on Hard!
+  const p1Card = t.phone(1).panel.card
+  assert.equal(t.phone(1).panel.little, true)
+  assert.ok(typeof p1Card.picture === 'string' && p1Card.picture.length > 0)
+  assertNoActiveSecretLeak(t)
+
+  // Crown toggles p1 little OFF mid-turn -> current turn keeps picture (read at start of round).
+  assert.ok(t.run({ type: 'set-little', tokenHash: 'tok-1', targetPlayerId: 'p1', little: false }).ok)
+  t.wait(rules.READY_MS)
+  t.act(1, 'pass')
+  assert.ok(typeof t.phone(1).panel.card.picture === 'string' && t.phone(1).panel.card.picture.length > 0)
+
+  // Crown toggles p2 little ON before p2's turn -> p2 gets pictured words!
+  assert.ok(t.run({ type: 'set-little', tokenHash: 'tok-1', targetPlayerId: 'p2', little: true }).ok)
+  t.run({ type: 'skip', tokenHash: 'tok-1', stage: t.stage() })
+  assert.equal(t.tv().panel.actorId, 'p2')
+  assert.equal(t.phone(2).panel.little, true)
+  assert.ok(typeof t.phone(2).panel.card.picture === 'string' && t.phone(2).panel.card.picture.length > 0)
+
+  // Turn 3: p3 is NOT little -> gets Hard word with picture === null.
+  t.run({ type: 'skip', tokenHash: 'tok-1', stage: t.stage() })
+  assert.equal(t.tv().panel.actorId, 'p3')
+  assert.equal(t.phone(3).panel.little, false)
+  assert.equal(t.phone(3).panel.card.picture, null)
+})
+
+test('too few players ends kindly: at once on leave, after 30 s when away', () => {
+  const t = setup({ players: 2 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.act(1, 'got-it')
+  t.run({ type: 'leave', tokenHash: 'tok-2' })
+  assert.equal(t.tv().stage, 'results')
+  assert.equal(t.tv().endReason, 'too-few-players')
+  assert.equal(t.tv().endMessage, 'Charades needs 2 players.')
+  assert.equal(t.tv().standings[0].score, 1)
+
+  const u = setup({ players: 2 })
+  u.start()
+  u.wait(rules.READY_MS)
+  u.run({ type: 'disconnect', tokenHash: 'tok-2' })
+  u.wait(AWAY_MS + SHORT_OF_PLAYERS_MS - 1)
+  assert.equal(u.tv().stage, 'playing')
+  u.wait(1)
+  assert.equal(u.tv().stage, 'results')
+  assert.equal(u.tv().endReason, 'too-few-players')
+})
+
+test('end screen shows family total first, best actor and best guesser, and shares ties cleanly', () => {
+  const t = setup({ players: 3, options: { turns: 'once' } })
+  t.start()
+
+  // Turn 1 (p1 acts): p2 guesses twice -> p1 acted 2, p2 guessed 2.
+  t.wait(rules.READY_MS)
+  t.act(1, 'got-it'); t.act(1, 'pick', { guesser: 'p2' })
+  t.act(1, 'got-it'); t.act(1, 'pick', { guesser: 'p2' })
+  t.wait(rules.TURN_MS_SHORT + rules.WORD_REVEAL_MS)
+
+  // Turn 2 (p2 acts): p3 guesses twice -> p2 acted 2 (ties p1 for best actor!), p3 guessed 2 (ties p2 for best guesser!).
+  t.wait(rules.READY_MS)
+  t.act(2, 'got-it'); t.act(2, 'pick', { guesser: 'p3' })
+  t.act(2, 'got-it'); t.act(2, 'pick', { guesser: 'p3' })
+  t.wait(rules.TURN_MS_SHORT + rules.WORD_REVEAL_MS)
+
+  // Turn 3 (p3 acts): 0 words.
+  t.wait(rules.READY_MS + rules.TURN_MS_SHORT + rules.WORD_REVEAL_MS)
+
+  const tv = t.tv()
+  assert.equal(tv.stage, 'results')
+  assert.equal(tv.moment.text, '4 words guessed together!')
+  assert.deepEqual(tv.moment.ids, ['p2'])
+  assert.deepEqual(
+    tv.standings.map(s => [s.id, s.place, s.score, s.note]),
+    [
+      ['p2', 1, 4, 'Best actor (2) & guesser (2)'],
+      ['p1', 2, 2, 'Best actor (2)'],
+      ['p3', 2, 2, 'Best guesser (2)'],
+    ],
+  )
+  for (const s of tv.standings) {
+    if (s.note) assert.ok([...s.note].length <= MAX_NOTE_LETTERS)
+  }
+})
+
+test('zero-word game ends cleanly with kind family message and tied standings', () => {
+  const t = setup({ players: 2, options: { turns: 'once' } })
+  t.start()
+  while (t.tv().stage === 'playing') {
+    const due = t.room.nextDeadline()
+    t.wait(due - t.now())
+  }
+  const tv = t.tv()
+  assert.equal(tv.stage, 'results')
+  assert.equal(tv.moment.text, '0 words this time — try Easy!')
+  assert.deepEqual(tv.moment.ids, [])
+  assert.deepEqual(tv.standings.map(s => [s.id, s.place, s.score]), [['p1', 1, 0], ['p2', 1, 0]])
+})
+
+test('8 players with longest 4-byte UTF-8 words stay well within view, reply and note byte limits', () => {
+  const longWord = '🌊'.repeat(15) + 'A'.repeat(15) // 30 letters, 75 UTF-8 bytes
+  const customData = {
+    words: Array.from({ length: 10 }, (_, i) => ({
+      word: `${longWord.slice(0, 28)}${i}`,
+      level: 'easy',
+      picture: 'dog',
+    })),
+  }
+  const t = setup({ players: 8, data: customData, little: [1, 2, 3, 4, 5, 6, 7, 8] })
+  t.start()
+  t.wait(rules.READY_MS)
+  const res1 = t.act(1, 'got-it')
+  const res2 = t.act(1, 'pick', { guesser: 'p8' })
+
+  const tvBytes = Buffer.byteLength(JSON.stringify(t.tv().panel), 'utf8')
+  assert.ok(tvBytes <= MAX_VIEW_BYTES, `tv panel ${tvBytes} > ${MAX_VIEW_BYTES}`)
+  for (let n = 1; n <= 8; n++) {
+    const phoneBytes = Buffer.byteLength(JSON.stringify(t.phone(n).panel), 'utf8')
+    assert.ok(phoneBytes <= MAX_VIEW_BYTES, `phone ${n} panel ${phoneBytes} > ${MAX_VIEW_BYTES}`)
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(res1.reply), 'utf8') <= MAX_REPLY_BYTES)
+  assert.ok(Buffer.byteLength(JSON.stringify(res2.reply), 'utf8') <= MAX_REPLY_BYTES)
+})
+
+test('all guessers going away during pick auto-resolves without getting stuck', () => {
+  const t = setup({ players: 3 })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.act(1, 'got-it')
+  assert.equal(t.tv().panel.phase, 'pick')
+  assert.deepEqual(t.phone(1).panel.guessers, ['p2', 'p3'])
+
+  t.run({ type: 'disconnect', tokenHash: 'tok-2' })
+  t.run({ type: 'disconnect', tokenHash: 'tok-3' })
+  // After 8 s pick timeout or 10 s away, game moves cleanly forward without hanging.
+  t.wait(AWAY_MS)
+  assert.equal(t.tv().panel.phase, 'acting')
+  assert.equal(t.scores().p1, 1)
+
+  // Also verify leaving mid-pick when another guesser goes away first.
+  const u = setup({ players: 3 })
+  u.start()
+  u.wait(rules.READY_MS)
+  u.act(1, 'got-it')
+  u.run({ type: 'leave', tokenHash: 'tok-3' })
+  assert.equal(u.tv().panel.phase, 'pick')
+  assert.deepEqual(u.phone(1).panel.guessers, ['p2'])
+  assert.ok(u.act(1, 'pick', { guesser: 'p2' }).ok)
+  assert.deepEqual(u.scores(), { p1: 1, p2: 1 })
+})
+
+test('removed player is never left in standings or moment ids, and leaving on last turn ends cleanly', () => {
+  const t = setup({ players: 3, options: { turns: 'once' } })
+  t.start()
+  t.wait(rules.READY_MS)
+  t.act(1, 'got-it'); t.act(1, 'pick', { guesser: 'p2' })
+  t.run({ type: 'skip', tokenHash: 'tok-1', stage: t.stage() }) // p2
+  t.run({ type: 'skip', tokenHash: 'tok-1', stage: t.stage() }) // p3 (last turn)
+  assert.equal(t.tv().panel.actorId, 'p3')
+
+  // Remove p2 (who scored!) and have p3 leave on the last turn -> only p1 left -> too-few-players, p2 absent.
+  assert.ok(t.run({ type: 'operator-remove', targetPlayerId: 'p2', stage: t.stage() }).ok)
+  assert.equal(t.tv().stage, 'playing')
+  t.run({ type: 'leave', tokenHash: 'tok-3' })
+  assert.equal(t.tv().stage, 'results')
+  assert.equal(t.tv().standings.some(s => s.id === 'p2'), false)
+
+  // 4 players, last turn actor leaves -> 3 remain -> game finishes normally with results!
+  const u = setup({ players: 4, options: { turns: 'once' } })
+  u.start()
+  u.run({ type: 'skip', tokenHash: 'tok-1', stage: u.stage() }) // p2
+  u.run({ type: 'skip', tokenHash: 'tok-1', stage: u.stage() }) // p3
+  u.run({ type: 'skip', tokenHash: 'tok-1', stage: u.stage() }) // p4 (last turn)
+  assert.equal(u.tv().panel.actorId, 'p4')
+  u.run({ type: 'leave', tokenHash: 'tok-4' })
+  assert.equal(u.tv().stage, 'results')
+  assert.equal(u.tv().endReason, 'completed')
+  assert.equal(u.tv().standings.some(s => s.id === 'p4'), false)
+})
+
+test('pick pause budget caps turn length cleanly and handles zero remaining clock on pick', () => {
+  const t = setup({ players: 3 })
+  t.start()
+  const turnStart = t.now()
+  t.wait(rules.READY_MS)
+
+  // Rapidly score 10 words, each taking 3 s in pick (30 s picking > 18 s pause cap).
+  for (let i = 0; i < 10 && t.tv().panel.phase === 'acting'; i++) {
+    t.wait(2_000)
+    if (t.tv().panel.phase !== 'acting') break
+    t.act(1, 'got-it')
+    t.wait(3_000)
+    if (t.tv().panel.phase !== 'pick') break
+    t.act(1, 'pick', { guesser: 'p2' })
+  }
+  while (t.tv().stage === 'playing' && t.tv().panel.turnNumber === 1) {
+    t.wait(t.room.nextDeadline() - t.now())
+  }
+  const turnLen = t.now() - turnStart
+  assert.ok(turnLen >= 45_000 && turnLen <= 75_000, `turnLen ${turnLen} ms outside 45-75 s`)
+})
+
+test('exhausting the 24-word Little picture pool reshuffles cleanly with no immediate back-to-back repeat', () => {
+  const t = setup({ players: 2, little: [1, 2] })
+  t.start()
+  t.wait(rules.READY_MS)
+  let prev = t.phone(1).panel.card.word
+  const seen = new Set([prev])
+  for (let i = 0; i < 35; i++) {
+    assert.ok(t.act(1, 'got-it').ok)
+    const next = t.phone(1).panel.card.word
+    assert.ok(t.phone(1).panel.card.picture !== null)
+    assert.notEqual(next, prev, `word "${next}" repeated back-to-back on step ${i}`)
+    seen.add(next)
+    prev = next
+  }
+  assert.equal(seen.size, 24, 'all 24 pictured words should appear before reshuffling')
+})
+
+// Reusable seeded simulator for both the repo's 40-game check and the 2,000-game proof.
+export function simulateSeededGame({ players, seed, options = {}, littleMask = 0, withTrouble = false }) {
+  const random = mulberry32(seed)
+  const little = []
+  for (let n = 1; n <= players; n++) {
+    if ((littleMask >> (n - 1)) & 1) little.push(n)
+  }
+  const t = setup({ players, options, seed, little })
+  assert.ok(t.start().ok)
+
+  const turnLengths = []
+  let currentTurnStart = t.now()
+  let currentTurnSkippedOrAborted = false
+  let lastTurnNumber = 1
+  let steps = 0
+
+  while (t.tv().stage === 'playing') {
+    steps++
+    assert.ok(steps < 5000, `game stuck (players=${players}, seed=${seed})`)
+    assertNoActiveSecretLeak(t)
+
+    const tv = t.tv().panel
+    if (tv.turnNumber !== lastTurnNumber) {
+      if (!currentTurnSkippedOrAborted) turnLengths.push(t.now() - currentTurnStart)
+      currentTurnStart = t.now()
+      currentTurnSkippedOrAborted = false
+      lastTurnNumber = tv.turnNumber
+    }
+
+    const actorNum = t.playerNum(tv.actorId)
+    if (tv.phase === 'ready') {
+      // Occasional latecomer in trouble mode.
+      if (withTrouble && players < 8 && tv.turnNumber === 1 && random() < 0.15 && t.room.getState().players.length === players) {
+        t.join(players + 1)
+      }
+      t.wait(t.room.nextDeadline() - t.now())
+      continue
+    }
+
+    if (tv.phase === 'acting') {
+      const timeLeft = t.room.nextDeadline() - t.now()
+      // Realistic acting time per word: 5 s to 16 s.
+      const thinkMs = Math.floor(5_000 + random() * 11_000)
+      if (thinkMs >= timeLeft) {
+        t.wait(timeLeft)
+      } else {
+        t.wait(thinkMs)
+        if (t.tv().stage !== 'playing' || t.tv().panel.phase !== 'acting') continue
+        const roll = random()
+        if (withTrouble && roll < 0.03 && t.room.getState().players.length > 2) {
+          currentTurnSkippedOrAborted = true
+          t.run({ type: 'disconnect', tokenHash: `tok-${actorNum}` })
+          t.wait(AWAY_MS)
+          t.run({ type: 'connect', tokenHash: `tok-${actorNum}` })
+        } else if (roll < 0.22 && t.phone(actorNum).panel.passesLeft > 0) {
+          const res = t.act(actorNum, 'pass')
+          assert.equal(res.ok, true)
+          assertNoActiveSecretLeak(t, res.reply, res.events)
+        } else {
+          const res = t.act(actorNum, 'got-it')
+          assert.equal(res.ok, true)
+          assertNoActiveSecretLeak(t, res.reply, res.events)
+        }
+      }
+      continue
+    }
+
+    if (tv.phase === 'pick') {
+      const pickMs = Math.floor(800 + random() * 2_200)
+      const timeLeft = t.room.nextDeadline() - t.now()
+      if (pickMs >= timeLeft) {
+        t.wait(timeLeft)
+      } else {
+        t.wait(pickMs)
+        if (t.tv().stage !== 'playing' || t.tv().panel.phase !== 'pick') continue
+        const guessers = t.phone(actorNum).panel.guessers
+        const choice = random() < 0.15 || guessers.length === 0
+          ? 'everyone'
+          : guessers[Math.floor(random() * guessers.length)]
+        const res = t.act(actorNum, 'pick', { guesser: choice })
+        assert.equal(res.ok, true)
+        assertNoActiveSecretLeak(t, res.reply, res.events)
+      }
+      continue
+    }
+
+    // turn-reveal
+    t.wait(t.room.nextDeadline() - t.now())
+  }
+
+  if (!currentTurnSkippedOrAborted) turnLengths.push(t.now() - currentTurnStart)
+  const finalTv = t.tv()
+  assert.equal(finalTv.stage, 'results')
+  assert.ok(finalTv.moment && finalTv.moment.text.length > 0 && [...finalTv.moment.text].length <= MAX_NOTE_LETTERS)
+  // Verify room scores match standings exactly.
+  const scoreMap = t.scores()
+  for (const entry of finalTv.standings) {
+    assert.equal(entry.score, scoreMap[entry.id])
+  }
+  return { turnLengths, finalTv }
+}
+
+test('40 seeded games for every player count (2 to 8): always finishes, zero leaks, 95%+ turns in 45-75 s', () => {
+  const wordsModes = ['easy', 'mixed', 'hard']
+  for (let players = 2; players <= 8; players++) {
+    let totalTurns = 0
+    let inBand = 0
+    for (let i = 0; i < 40; i++) {
+      const words = wordsModes[i % wordsModes.length]
+      const littleMask = i % 5 === 0 ? 1 : (i % 7 === 0 ? (1 << players) - 1 : 0)
+      const withTrouble = i % 8 === 0
+      const { turnLengths } = simulateSeededGame({
+        players,
+        seed: players * 10_000 + i + 1,
+        options: { words },
+        littleMask,
+        withTrouble,
+      })
+      for (const ms of turnLengths) {
+        totalTurns++
+        if (ms >= 45_000 && ms <= 75_000) inBand++
+      }
+    }
+    const pct = totalTurns > 0 ? inBand / totalTurns : 1
+    assert.ok(pct >= 0.95, `players=${players}: only ${(pct * 100).toFixed(1)}% of turns in 45-75 s`)
+  }
+})

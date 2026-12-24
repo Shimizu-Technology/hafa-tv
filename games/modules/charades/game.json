@@ -1,0 +1,43 @@
+{
+  "id": "charades",
+  "title": "Charades",
+  "group": "everyone",
+  "players": { "min": 2, "max": 8 },
+  "icon": "icon.svg",
+  "options": [
+    {
+      "key": "words",
+      "label": "Words",
+      "value": "mixed",
+      "values": [
+        { "value": "easy", "label": "Easy" },
+        { "value": "mixed", "label": "Mixed" },
+        { "value": "hard", "label": "Hard" }
+      ]
+    },
+    {
+      "key": "turns",
+      "label": "Turns",
+      "value": "auto",
+      "values": [
+        { "value": "auto", "label": "Normal" },
+        { "value": "once", "label": "1 each" },
+        { "value": "twice", "label": "2 each" }
+      ]
+    },
+    {
+      "key": "time",
+      "label": "Time",
+      "value": "s45",
+      "values": [
+        { "value": "s45", "label": "45 s" },
+        { "value": "s60", "label": "60 s" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "turns",
+  "phone": ["phone.js"],
+  "tv": ["screen.js"],
+  "server": ["data/words.json"]
+}
