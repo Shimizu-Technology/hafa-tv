@@ -237,6 +237,9 @@
     if (choiceRequest && body && body[0] === selected) options.signal = choiceRequest.signal
     var sentMono = performance.now(), sentWall = Date.now()
     return fetch(path, options).then(function (response) {
+      // The Mac is there and refuses this page. That is no lost connection, so nothing says that these
+      // photos may still be shown.
+      if (!response.ok) dropPictures()
       if (!response.ok || !live()) throw Error()
       return Promise.resolve(response.json()).then(function (data) {
         return { data: data, response: response, sentMono: sentMono, sentWall: sentWall }

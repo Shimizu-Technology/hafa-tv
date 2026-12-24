@@ -1275,6 +1275,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
         return { ok: true, headers: { get: () => null }, json: async () => ({ state: 'comparing', challenge }) }
       }
       const plan = onEvent ? await onEvent(event, options.headers['X-Hafa-Photos'] ?? null) : responsePlan(event)
+      if (plan.refused) return { ok: false, status: plan.refused, headers: { get: () => null }, json: async () => ({}) }
       if (plan.rawReply !== undefined) {
         return {
           ok: true,
@@ -2946,6 +2947,7 @@ test('a lost page says Reconnecting and keeps the photos it has, and asks for Ho
   assert.equal(says(), WAITING)
   b.advance(20000)
   assert.match(b.elements.status.textContent, /couldn’t reconnect\. Press Home to return\./)
+  assert.equal(b.elements.check.textContent, 'Connection lost')
   assert.equal(b.layers.length, 0)
   assert.match(b.document.body.className, /ended/)
 })
@@ -2963,6 +2965,32 @@ test('a request that fails at once keeps the photo, and the page still counts fr
   b.advance(2000)
   assert.equal(b.layers.length, 0)
   assert.match(b.elements.status.textContent, /Press Home/)
+})
+
+test('a page that the Mac refuses drops its photos at once, also while it waits to come back', async () => {
+  for (const refused of [403, 409, 500]) {
+    const { b, net, says } = await reconnecting()
+    b.images[1].onload()
+    net.answer = async () => ({ refused })
+    b.advance(2000)
+    await b.until(() => b.elements.focused.textContent === 'Reconnecting…')
+    assert.equal(b.layers.length, 0, 'a photo that was just hidden is gone')
+    assert.equal(says(), WAITING)
+    b.advance(60000)
+    assert.equal(b.layers.length, 0)
+  }
+  // The refusal comes in after the page gave up waiting for it.
+  const { b, net, says } = await reconnecting()
+  let answer
+  net.answer = () => new Promise(resolve => { answer = resolve })
+  b.advance(2000)
+  await b.until(() => answer)
+  b.advance(9000)
+  assert.equal(says(), WAITING)
+  assert.equal(b.shown().length, 1)
+  answer({ refused: 403 })
+  await b.until(() => b.layers.length === 0)
+  assert.equal(says(), WAITING)
 })
 
 test('a slow answer just before the page gives up goes on as if nothing happened', async () => {

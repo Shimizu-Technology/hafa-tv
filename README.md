@@ -492,8 +492,9 @@ screen and an unreachable TV hold it back. Repeats wait 30, 60, 120 and then
 After a restart or update the same check brings Hafa TV back if it was on.
 Meanwhile the page says "Reconnecting…" and keeps the photos it already has. A
 photo hidden just before can therefore stay up to three minutes after the
-connection was lost, instead of eight seconds. After three minutes the page
-drops its photos and asks for Home.
+connection was lost, instead of eight seconds. A page that the Mac answers and
+refuses drops its photos at once. After three minutes the page drops its photos
+and asks for Home.
 
 A changed TV certificate or rejected credential stops control and
 logs `re-pair needed`. Unload, verify the physical TV, move the old pairing file

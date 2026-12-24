@@ -1903,7 +1903,8 @@ struct PhoneActionsTests {
                 Issue.record("expected ticket"); await h.stop(); return
             }
             _ = await h.daemon.phoneActions.handle(.go(ticket: t.id))
-            #expect(await waitFor { await h.tv.sendCount == 1 })
+            // The ten seconds for the proof start when the TV's side is done, not with the send.
+            #expect(await waitFor { await h.gate.snapshot().activeTurn?.step == .sent(answered: true) })
             await clock.advance(by: .seconds(11))
             #expect(await stepClock(clock, step: .milliseconds(50), maxSteps: 20) {
                 (await h.state()).last?.outcome == .unconfirmed
