@@ -68,7 +68,7 @@ test('the list is refused whole when anything in it is wrong, and the largest li
   for (const bytes of [Buffer.alloc(0), Buffer.from('{'), Buffer.from([0xff]), Buffer.alloc(MAX_GAME_LIST_BYTES + 1, 32), 'text', null]) {
     assert.equal(parseGameList(bytes), null)
   }
-  assert.throws(() => serializeGameList({ until, photos: [{ ...first, name: '' }] }), /invalid-game-list/)
+  for (const name of ['', null]) assert.throws(() => serializeGameList({ until, photos: [{ ...first, name }] }), /invalid-game-list/)
 
   const many = count => Array.from({ length: count }, (_, i) => ({
     ...first, id: id(i + 1), name: '"'.repeat(30),

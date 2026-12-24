@@ -88,11 +88,17 @@ export function gamePhotosPanel({
 
   // A reply that says what was asked for is already true counts as done: the first one got lost.
   async function send(id, action, data, done) {
+    const saved = (game, behind) => {
+      if (behind) warning.hidden = false
+      return { game, behind }
+    }
     try {
-      const { game } = await api('/api/photos/' + id + '/' + action, data)
-      return { game }
+      const { game, gamesBehind } = await api('/api/photos/' + id + '/' + action, data)
+      if (!start.isConnected) return { gone: true } // The page went on to something else meanwhile.
+      return saved(game, gamesBehind)
     } catch (error) {
-      if (error.message === 'game-photo-changed' && done(error.current)) return { game: error.current }
+      if (!start.isConnected) return { gone: true }
+      if (error.message === 'game-photo-changed' && done(error.current)) return saved(error.current, error.gamesBehind)
       if (error.message === 'access-denied') {
         await onAccessLost()
         return { gone: true }
@@ -328,7 +334,7 @@ export function gamePhotosPanel({
       say('')
       working(true)
       const { id } = photo
-      const { game, error, gone } = await send(id, 'games', { version, ...wanted }, current => gameSameMark(current, wanted))
+      const { game, behind, error, gone } = await send(id, 'games', { version, ...wanted }, current => gameSameMark(current, wanted))
       working(false)
       if (gone) return
       if (error) {
@@ -346,7 +352,8 @@ export function gamePhotosPanel({
         return
       }
       closeModal(form)
-      notify(editing ? 'Saved.' : 'Added to the games.')
+      notify(!editing ? 'Added to the games.' : behind
+        ? 'Saved, but the games couldn’t be updated. A game may still show the old name or year for up to 10 minutes.' : 'Saved.')
     }
 
     async function remove() {
@@ -372,7 +379,8 @@ export function gamePhotosPanel({
     const result = await send(id, 'games-remove', { version }, current => !current)
     if (!result.error && !result.gone) {
       keep(id, null)
-      notify('Taken out of the games.')
+      notify(result.behind ? 'Taken out, but the games couldn’t be updated. A game may still show it for up to 10 minutes.'
+        : 'Taken out of the games.')
     }
     return result
   }
@@ -418,7 +426,11 @@ export function gamePhotosPanel({
       section.append(node('p', gameMarkText(photo.game)), node('p', gameStateText(photo), 'details'), error,
         gameCanBeUsed(photo) ? actionRow(edit, remove) : actionRow(remove))
     }
-    if (active) Array.from(section.querySelectorAll('[data-control]')).find(item => item.dataset.control === active)?.focus({ preventScroll: true })
+    if (active) {
+      const controls = Array.from(section.querySelectorAll('[data-control]'))
+      const same = controls.find(item => item.dataset.control === active) ?? controls[0]
+      same?.focus({ preventScroll: true })
+    }
   }
 
   return {

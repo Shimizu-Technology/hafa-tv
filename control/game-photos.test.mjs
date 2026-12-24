@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import fs, {
-  chmodSync, chownSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync
+  chmodSync, chownSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync
 } from 'node:fs'
 import { request } from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
@@ -488,6 +488,12 @@ test('a list that can’t be replaced or removed is emptied, and if that fails t
   Object.assign(broken, { writes: true, list: 'all' })
   assert.equal((await h.change(h.owner, first, 'hide')).status, 200)
   assert.equal((await h.list(h.owner)).gamesBehind, true)
+  // So does the reply to the change itself, and to the same change again after a lost reply.
+  const { version } = await h.game(second)
+  const taken = await h.stop(h.owner, second, version)
+  assert.deepEqual([taken.status, taken.data], [200, { id: second.id, game: null, gamesBehind: true }])
+  const again = await h.stop(h.owner, second, version)
+  assert.deepEqual([again.status, again.data], [409, { error: 'game-photo-changed', current: null, gamesBehind: true }])
   assert.equal('gamesBehind' in await h.list(h.member), false)
   assert.equal((await h.reader.list()).length, 2)
   assert.equal(await h.reader.photo(id, 4), null, 'its pictures went, as far as the disk allows')
@@ -498,8 +504,8 @@ test('a list that can’t be replaced or removed is emptied, and if that fails t
   assert.equal((await h.list(h.owner)).gamesBehind, undefined)
   Object.assign(broken, { writes: false, list: false })
   h.advance(6_000)
-  await until(async () => (await h.reader.list()).length === 1, 'the right list')
-  assert.deepEqual(await gamesSee(h), ['Second'])
+  await h.mark(second, 'Second again')
+  assert.deepEqual(await gamesSee(h), ['Second again'])
 })
 
 test('a corrected name that can’t be written takes the wrong one away, and isn’t called ready', async t => {
@@ -627,8 +633,83 @@ test('a deleted photo loses its place in the games, however long the photo itsel
   db.exec("CREATE TABLE photos (id TEXT PRIMARY KEY) STRICT; CREATE TABLE review_items (photo TEXT, taken INTEGER) STRICT; CREATE TABLE events (actor, action, photo, created); INSERT INTO photos VALUES ('a'), ('b')")
   const store = gamePhotoStore(db, configuration(), { now: Date.now, photoStatus: () => ({ state: 'shown', plays: true }) })
   for (const photo of ['a', 'b']) store.use(photo, { version: 0, kind: 'person', name: 'Captain Test', year: null }, 'owner')
+  store.begin()
+  store.forget('unknown')
+  assert.equal(store.changed, false)
   store.forget('a')
+  assert.equal(store.changed, true, 'so the games are updated before the change is saved')
   assert.deepEqual([...store.marks().keys()], ['b'])
+})
+
+test('the server ends a deleted photo’s place in the games itself, not only through the database', async t => {
+  const h = await harness(t, ['shown', 'shown'])
+  await h.mark(h.photos[0], 'First')
+  await h.mark(h.photos[1], 'Second')
+  // Without the link between the two tables, as when a deleted photo is kept for a while.
+  await h.restart(db => db.exec(`
+    CREATE TABLE copy AS SELECT * FROM game_photos;
+    DROP TABLE game_photos;
+    CREATE TABLE game_photos (photo TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, name TEXT NOT NULL, year INTEGER, version INTEGER NOT NULL) STRICT;
+    INSERT INTO game_photos SELECT * FROM copy;
+    DROP TABLE copy;
+  `))
+  assert.deepEqual(await gamesSee(h), ['First', 'Second'])
+  assert.equal((await h.change(h.owner, h.photos[0], 'delete')).status, 200)
+  assert.deepEqual(await gamesSee(h), ['Second'])
+  assert.deepEqual(await h.restart(db => db.prepare('SELECT name FROM game_photos').all().map(({ name }) => name)), ['Second'])
+})
+
+test('a folder with a wrong mode or group gets no new files, and files still leave it', async t => {
+  for (const [what, spoil] of [['others can read', dir => chmodSync(dir, 0o755)], ['another group', dir => { chownSync(dir, uid, gid); chmodSync(dir, 0o750) }]]) {
+    const h = await harness(t, ['shown', 'shown', 'shown'])
+    const [first, second, third] = h.photos
+    const dir = h.config.gamePhotosDir
+    await h.mark(first, 'First')
+    await h.mark(second, 'Second')
+
+    // It goes wrong while pictures are being made.
+    const held = h.converter.held = Promise.withResolvers()
+    const before = h.folder()
+    const { calls } = h.converter
+    assert.equal((await h.use(h.owner, third, { name: 'Third' })).status, 200)
+    await until(() => h.converter.calls === calls + 1, 'pictures being made')
+    spoil(dir)
+    held.resolve()
+    await until(async () => (await h.game(third)).state === 'stuck', what)
+    assert.deepEqual(h.folder(), before, what)
+
+    // Hidden: its files go, although nothing may be written.
+    assert.equal((await h.change(h.owner, first, 'hide')).status, 200)
+    assert.equal(h.folder().filter(name => name.endsWith('.jpg')).length, 5, what)
+    assert.deepEqual(await h.reader.list(), [], what)
+
+    // Nothing is even made while it's wrong.
+    h.advance(700_000)
+    await delay(1_100)
+    assert.equal(h.converter.calls, calls + 1, what)
+    assert.equal(h.folder().filter(name => name.endsWith('.jpg')).length, 5, what)
+
+    chownSync(dir, uid, gamesGid)
+    chmodSync(dir, 0o750)
+    h.advance(6_000)
+    await h.ready(third)
+    assert.deepEqual(await gamesSee(h), ['Second', 'Third'], what)
+    await h.control.close()
+  }
+})
+
+test('files behind a link in place of the folder are left alone', async t => {
+  const h = await harness(t)
+  await h.mark(h.photos[0], 'Captain Test')
+  const dir = h.config.gamePhotosDir
+  const elsewhere = dir + '-elsewhere'
+  mkdirSync(elsewhere)
+  const name = gamePhotoFile('f'.repeat(32), 2)
+  writeFileSync(join(elsewhere, name), 'x')
+  renameSync(dir, dir + '-real')
+  symlinkSync(elsewhere, dir)
+  assert.equal((await h.change(h.owner, h.photos[0], 'hide')).status, 200)
+  assert.deepEqual(readdirSync(elsewhere), [name])
 })
 
 test('the list is renewed while the control server runs, and runs out after it stops', async t => {

@@ -9,7 +9,7 @@ import {
 import { SHARED_DIR_MODE, SHARED_FILE_MODE } from '../published-manifest.mjs'
 import { checkJpegOutput } from './convert.mjs'
 import { ControlError } from './devices.mjs'
-import { atomicPhotoFile, directory, discardFile, readPhotoFile, syncDirectory } from './photo-files.mjs'
+import { atomicPhotoFile, directory, discardFile, ownDirectory, readPhotoFile, syncDirectory } from './photo-files.mjs'
 
 const CHECK_EVERY_MS = 5_000
 const RETRY_MS = [30_000, 120_000, 600_000]
@@ -182,7 +182,7 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     })
     attempt(updateList)
     attempt(() => {
-      directory(dir, SHARED_DIR_MODE, uid, gid)
+      ownDirectory(dir, uid) // With a wrong mode or group nothing is written, but files still go.
       cleanup(readdirSync(dir))
     })
     if (failed) return unhealthy()
@@ -273,11 +273,16 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     return { kind, name, year, version, state }
   }
 
+  // The reply reads `gamesBehind` when it's sent, so after the folder was updated for this change.
+  const reply = (photo, game) => ({ id: photo, game, get gamesBehind() { return behind() || undefined } })
+
   function requireRow(photo, version, least) {
     if (!enabled) throw new ControlError(503, 'game-photos-unavailable')
     if (!Number.isSafeInteger(version) || version < least) throw new ControlError(400, 'invalid-version')
     const row = byPhoto.get(photo)
-    if ((row?.version ?? 0) !== version) throw new ControlError(409, 'game-photo-changed', { current: view(row) })
+    if ((row?.version ?? 0) !== version) {
+      throw new ControlError(409, 'game-photo-changed', { current: view(row), gamesBehind: behind() || undefined })
+    }
     return row
   }
 
@@ -308,7 +313,9 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
     },
     behind: () => enabled && behind(),
     // Deleting a photo ends its place in the games. If the photo comes back, an owner adds it again.
-    forget: photo => { remove.run(photo) },
+    forget(photo) {
+      if (remove.run(photo).changes) changed = true
+    },
     takenYears: () => new Map(takenRows.all().map(({ photo, taken }) => [photo, new Date(taken).getUTCFullYear()])
       .filter(([, year]) => isGameYear(year) && year <= guamYear(now()))),
     use(photo, { version, kind, name: rawName, year }, actor) {
@@ -326,14 +333,14 @@ export function gamePhotoStore(db, { gamePhotosDir: dir, gamePhotosGid: gid }, {
       }
       event.run(actor, row ? 'game-photo-edit' : 'game-photo-use', photo, now())
       changed = true
-      return { id: photo, game: view(byPhoto.get(photo)) }
+      return reply(photo, view(byPhoto.get(photo)))
     },
     stopUsing(photo, version, actor) {
       requireRow(photo, version, 1)
       remove.run(photo)
       event.run(actor, 'game-photo-remove', photo, now())
       changed = true
-      return { id: photo, game: null }
+      return reply(photo, null)
     }
   }
 }

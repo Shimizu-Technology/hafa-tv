@@ -11,6 +11,13 @@ import { MAX_PHOTO_BYTES } from '../published-manifest.mjs'
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const mode = info => info.mode & 0o7777
 
+// A real folder of this account at exactly this path, whatever its mode or group.
+export function ownDirectory(path, uid) {
+  const info = lstatSync(path)
+  if (realpathSync(path) !== resolve(path) || !info.isDirectory() || info.uid !== uid) throw Error('invalid-photo-directory')
+  return info
+}
+
 export function directory(path, permissions, uid, gid, create = false) {
   if (!isAbsolute(path)) throw Error('invalid-photo-directory')
   if (create) {
@@ -26,11 +33,8 @@ export function directory(path, permissions, uid, gid, create = false) {
       if (error.code !== 'EEXIST') throw error
     }
   }
-  const info = lstatSync(path)
-  if (realpathSync(path) !== resolve(path) || !info.isDirectory() ||
-      mode(info) !== permissions || info.uid !== uid || (gid !== undefined && info.gid !== gid)) {
-    throw Error('invalid-photo-directory')
-  }
+  const info = ownDirectory(path, uid)
+  if (mode(info) !== permissions || (gid !== undefined && info.gid !== gid)) throw Error('invalid-photo-directory')
 }
 
 export function readPhotoFile(path, { permissions, uid, gid, limit = MAX_PHOTO_BYTES }) {

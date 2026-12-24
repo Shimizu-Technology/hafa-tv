@@ -106,7 +106,7 @@ async function api(path, data) {
   const reply = await fetch(path, options)
   if (reply.status === 204) return {}
   const value = await reply.json()
-  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current })
+  if (!reply.ok) throw Object.assign(Error(value.error), { status: reply.status, current: value.current, gamesBehind: value.gamesBehind })
   return value
 }
 

@@ -9701,6 +9701,50 @@ test('losing owner access while saving closes the dialog', async () => {
   assert.equal(p.dialog.open, false)
 })
 
+test('taking a photo out says so itself when the games couldn’t be updated, also after a lost reply', async () => {
+  const game = { kind: 'person', name: 'Captain Test', year: null, version: 3, state: 'ready' }
+  for (const lose of [false, true]) {
+    let lost = false
+    const f = gamesHarness([gamePhoto(1, { game })], {
+      onGames({ apply }) {
+        const reply = { ...apply(), gamesBehind: true }
+        if (!lose || lost) return reply
+        lost = true
+        throw TypeError('Load failed')
+      }
+    })
+    const p = f.screen
+    await settled()
+    p.buttonByKey('open-photo:' + f.getPhotos()[0].id).click()
+    p.button('Take out of games', p.main).focus()
+    p.button('Take out of games', p.main).click()
+    await settled()
+    if (lose) {
+      p.button('Take out of games', p.main).click()
+      await settled()
+    }
+    assert.equal(p.notice.textContent, 'Taken out, but the games couldn’t be updated. A game may still show it for up to 10 minutes.')
+    assert.equal(p.document.activeElement, p.button('Use in games', p.main))
+  }
+})
+
+test('a reply that arrives after the page moved on opens nothing', async () => {
+  const reply = Promise.withResolvers()
+  const f = gamesHarness([gamePhoto(1)], { onGames: ({ apply }) => reply.promise.then(apply) })
+  const p = f.screen
+  await settled()
+  p.button('Photos for games', p.main).click()
+  p.button('Add 1 photo', p.dialog).click()
+  p.button('Event', p.dialog).click()
+  inputs(p)[0].value = 'Kite Day'
+  p.dialog.querySelector('form').fire('submit')
+  p.main.replaceChildren()
+  p.dialog.close()
+  reply.resolve()
+  await settled()
+  assert.equal(p.dialog.open, false)
+})
+
 test('the page says so when the games couldn’t be updated, and stops once they are', async () => {
   let gamesBehind = true
   const f = albumsHarness({
