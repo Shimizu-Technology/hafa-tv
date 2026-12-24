@@ -32,7 +32,7 @@ private func redirectLog(_ state: String) throws {
 func diagnostic(_ error: Error) -> String {
     switch error {
     case HomeError.usage:
-        "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate | probe [--rehearse] [--out /path | --resume /path/file.json] [--from <step>]"
+        "Usage: hafa-tv-home [--config /path] pair [address] | record <app> | record-home | run | status | pause [1-1440] | resume | validate | probe [--rehearse] [--out /path | --resume /path/file.json] [--from <step>] [--more-time]"
     case HomeError.invalidProbePort:
         "REFUSED: probePort is missing or forbidden (choose a port in 1024-65535 outside 8753-8756)."
     case HomeError.apps: "Check Apps.json, TV binding and firmware."
@@ -78,10 +78,11 @@ struct Home {
                 args.removeFirst(2)
             }
             let command = try Command(args)
-            if case .probe(let outDir, true, let resumeFile, let fromStep) = command {
+            if case .probe(let outDir, true, let resumeFile, let fromStep, let moreTime) = command {
                 let task = Task {
                     try await ProbeCLI.runRehearsal(outDir: outDir, resumeFile: resumeFile,
-                                                    fromStep: fromStep, executableDir: root,
+                                                    fromStep: fromStep, moreTime: moreTime,
+                                                    executableDir: root,
                                                     executablePath: executablePath)
                 }
                 let sources = [SIGTERM, SIGINT, SIGHUP].map { number in
@@ -118,7 +119,7 @@ struct Home {
                     phoneActionsIgnored: config.phoneActionsIgnored
                 )
             default:
-                if case .probe(let outDir, false, let resumeFile, _) = command {
+                if case .probe(let outDir, false, let resumeFile, _, _) = command {
                     guard outDir != nil || resumeFile != nil else { throw HomeError.usage }
                     // Check normal service & unfinished action BEFORE state.lock() so a loaded
                     // daemon prints the REFUSED: line instead of "Another operation owns this state."
@@ -147,11 +148,12 @@ struct Home {
                     do { try await tv.record(command, state: config.state, apps: config.apps) }
                     catch { await tv.close(); throw error }
                     await tv.close()
-                case .probe(let outDir, false, let resumeFile, let fromStep):
+                case .probe(let outDir, false, let resumeFile, let fromStep, let moreTime):
                     guard outDir != nil || resumeFile != nil else { throw HomeError.usage }
                     let task = Task {
                         try await ProbeCLI.runLive(config: config, outDir: outDir,
                                                    resumeFile: resumeFile, fromStep: fromStep,
+                                                   moreTime: moreTime,
                                                    executablePath: executablePath,
                                                    configPath: explicitConfigPath)
                     }

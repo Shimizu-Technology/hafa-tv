@@ -8,7 +8,7 @@ enum HomeError: Error {
 
 enum Command: Equatable {
     case pair(String?), record(NativeApp), recordHome, run, status, pause(Int), resume, validate
-    case probe(outDir: String?, rehearse: Bool, resumeFile: String? = nil, fromStep: String? = nil)
+    case probe(outDir: String?, rehearse: Bool, resumeFile: String? = nil, fromStep: String? = nil, moreTime: Bool = false)
 
     static let validProbeStepCodes: [String] = ["1", "2", "3", "4", "5", "6", "G1", "G2", "8", "8b", "9", "7"]
 
@@ -24,12 +24,16 @@ enum Command: Equatable {
             var rehearse = false
             var resumeFile: String?
             var fromStep: String?
+            var moreTime = false
             while !rest.isEmpty {
                 let flag = rest.removeFirst()
                 switch flag {
                 case "--rehearse":
                     guard !rehearse else { throw HomeError.usage }
                     rehearse = true
+                case "--more-time":
+                    guard !moreTime else { throw HomeError.usage }
+                    moreTime = true
                 case "--out":
                     guard outDir == nil, !rest.isEmpty else { throw HomeError.usage }
                     let value = rest.removeFirst()
@@ -50,8 +54,9 @@ enum Command: Equatable {
                 }
             }
             guard !(outDir != nil && resumeFile != nil) else { throw HomeError.usage }
+            if moreTime { guard resumeFile != nil else { throw HomeError.usage } }
             guard rehearse || outDir != nil || resumeFile != nil else { throw HomeError.usage }
-            self = .probe(outDir: outDir, rehearse: rehearse, resumeFile: resumeFile, fromStep: fromStep)
+            self = .probe(outDir: outDir, rehearse: rehearse, resumeFile: resumeFile, fromStep: fromStep, moreTime: moreTime)
             return
         }
         switch args {

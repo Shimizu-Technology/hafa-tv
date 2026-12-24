@@ -1032,9 +1032,10 @@ async function main() {
   if (process.stdin.isTTY || process.stdout.isTTY) {
     throw Error('Probe server runs under hafa-tv-home probe.')
   }
+  process.stdout.on('error', () => {})
   const emit = obj => {
     if (process.stdout.writable && !process.stdout.destroyed) {
-      process.stdout.write(JSON.stringify(obj) + '\n')
+      try { process.stdout.write(JSON.stringify(obj) + '\n') } catch {}
     }
   }
   const probe = createProbeServer({ env: process.env, onEvent: emit })
