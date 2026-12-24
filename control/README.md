@@ -95,15 +95,17 @@ and its files are removed right after. With nothing marked, nothing is written.
 
 The list is good for ten minutes, and the server renews it about every five. If
 the server stops, or an older version runs that doesn't know the folder, the games
-stop using family photos when the list runs out, also in the middle of a game. After going back to an older version, empty
-the folder to do that at once.
+stop using family photos when the list runs out, also in the middle of a game. After
+going back to an older version, or switching this off, stop the server and empty the
+folder to do that at once. A running server fills it again.
 
 If the folder can't be used, the log says `controlGamePhotosFailed`. The rest of
 the control page keeps working and the server tries again every few seconds. If
 the right list can't be written, for example because the disk is full, the list is
 removed, so the games have no family photos instead of a hidden one. Only when it
-can't be removed or emptied either does the page say that a game may still show a
-photo until the list runs out.
+can't be removed or emptied either do the page and the reply to a change say that a
+game may still show a photo until the list runs out. If only the folder's mode or
+group is wrong, nothing new is written, but files of hidden photos are still removed.
 
 `games-photos.mjs` in the repository root has the reader for the game server.
 
