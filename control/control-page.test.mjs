@@ -9765,7 +9765,7 @@ test('Start on the TV asks first, waits for Hafa TV, then opens the game, and ne
 
   f.finish('opened', { on: 'game' })
   await f.screen.pass(1_000)
-  assert.equal(f.said(), 'The game is on the TV. Scan the code there, or play on this phone.')
+  assert.equal(f.said(), 'On the TV now. Scan the code to join.')
   assert.equal(f.link().href, 'https://games.example.test:8756/')
   assert.equal(f.link().parentElement.hidden, false)
   assert.equal(f.screen.dialog.open, false)
@@ -9833,7 +9833,7 @@ test('an answer about Switch that comes after the TV already said how it went ne
     assert.equal(f.said(), 'Opening games on the TV…', outcome)
     f.finish('opened', { on: 'game' })
     await f.screen.pass(1_000)
-    assert.equal(f.said(), 'The game is on the TV. Scan the code there, or play on this phone.', outcome)
+    assert.equal(f.said(), 'On the TV now. Scan the code to join.', outcome)
   }
 })
 
@@ -10015,6 +10015,39 @@ test('End and Remove work however long the question is read while the game moves
   assert.deepEqual(f.writes(), [['remove', { room: room.id, playerId: 'p3' }], ['end', { room: room.id }]])
 })
 
+test('no message on the Games page moves what is below it', async () => {
+  const css = readFileSync(new URL('./public/control.css', import.meta.url), 'utf8').replace(/\/\*[^]*?\*\//g, '')
+  const rule = (selector, from = css) => {
+    const start = from.indexOf('\n' + selector + ' {')
+    assert.notEqual(start, -1, selector)
+    return from.slice(start, from.indexOf('}', start))
+  }
+  // The line is as high with words as without. The words are laid over the page.
+  assert.match(rule('.games-feedback'), /[ ;]height: 1\.4em;/)
+  assert.doesNotMatch(css, /\.games-feedback:/)
+  assert.match(rule('.games-feedback-words:not(:empty)'), /position: absolute;/)
+  // Why Start is off: over the page above the bar on a phone, and in its own free room under the button elsewhere.
+  assert.match(rule('.games-start-hint'), /position: absolute; top:/)
+  assert.match(rule('.games-bar'), /margin-bottom: 4rem;/)
+  assert.match(rule('  .games-start-hint'), /top: auto; bottom: 100%;/)
+  assert.doesNotMatch(rule('  .games-start-hint'), /position:/)
+
+  const f = await openGames()
+  const line = f.screen.main.querySelectorAll('p').find(item => item.className === 'games-feedback')
+  const words = line.children[0]
+  await f.tap(f.get('games-start'))
+  f.finish('opened', { on: 'game' })
+  f.games.openRoom()
+  await f.screen.pass(1_000)
+  assert.equal(words.textContent, 'On the TV now. Scan the code to join.')
+  assert.equal(line.children.length, 1)
+  await f.screen.pass(9_000)
+  assert.equal(words.textContent, '')
+  assert.deepEqual([line.children.length, line.children[0] === words, Boolean(line.hidden)], [1, true, false])
+  const bar = f.get('games-start').parentElement
+  assert.equal(bar.children.at(-1).className, 'details games-start-hint')
+})
+
 test('"Skipped." does not stay for the next game', async () => {
   const f = await openGames()
   const room = await inRoom(f, 2, 'match')
@@ -10094,13 +10127,13 @@ test('an open question goes away when the games do: not answering, another versi
   }
 })
 
-test('"The game is on the TV" goes away when the room ends somewhere else', async () => {
+test('"On the TV now" goes away when the room ends somewhere else', async () => {
   const f = await openGames()
   await f.tap(f.get('games-start'))
   f.finish('opened', { on: 'game' })
   f.games.openRoom()
   await f.screen.pass(1_000)
-  assert.equal(f.said(), 'The game is on the TV. Scan the code there, or play on this phone.')
+  assert.equal(f.said(), 'On the TV now. Scan the code to join.')
   f.games.closeRoom()
   await f.screen.pass(1_000)
   assert.equal(f.said(), '')

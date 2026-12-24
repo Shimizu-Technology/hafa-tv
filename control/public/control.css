@@ -649,11 +649,14 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 .games-unavailable { margin-top: 14px; font-weight: 600; max-width: 560px; }
 /* Stays in view, because the buttons it answers can be far down the page. */
 .games-feedback {
-  position: sticky; top: 8px; z-index: 2; width: fit-content; max-width: 100%; min-height: 1.4em;
+  position: sticky; top: 16px; z-index: 2; height: 1.4em;
   margin-block: 8px; font-weight: 600; line-height: 1.4; pointer-events: none;
 }
-/* Its padding takes the place of its margins, so a one-line message moves nothing when it comes and goes. */
-.games-feedback:not(:empty) { padding: 8px 12px; margin: 0 -12px; border-radius: 10px; background: var(--bg); box-shadow: 0 1px 6px rgb(0 0 0 / .18); }
+/* Laid over the page: however long the words are, nothing moves when they come and go. */
+.games-feedback-words:not(:empty) {
+  position: absolute; top: -8px; left: -12px; width: max-content; max-width: calc(100% + 24px); padding: 8px 12px;
+  border-radius: 10px; background: var(--bg); box-shadow: 0 1px 6px rgb(0 0 0 / .18); overflow-wrap: anywhere;
+}
 .games-content { display: flex; flex-direction: column; gap: 14px; }
 .games-stale { opacity: .6; }
 .games-play-link {
@@ -722,7 +725,9 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 }
 .games-value[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
-.games-bar { display: grid; gap: 4px; padding-block: 10px; background: var(--bg); }
+.games-bar { position: relative; display: grid; gap: 4px; margin-bottom: 4rem; padding-block: 10px; background: var(--bg); }
+/* Why Start is off. It lies in room kept free under the button, so nothing moves when it comes and goes. */
+.games-start-hint { position: absolute; top: calc(100% - 6px); inset-inline: 0; }
 .games-start-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
 .games-settings-button { flex: none; min-height: 44px; border: 0; padding-inline: 8px; margin-right: -8px; background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .games-options { scroll-margin-top: 12px; }
@@ -741,5 +746,12 @@ body:has(.album-picker:not([hidden])) { padding-bottom: 0; }
 /* A short screen, or one with very large letters, needs the room more than the bar. */
 @media (max-width: 899px) and (min-height: 34em) {
   .games-bar { position: sticky; bottom: 0; z-index: 1; margin-inline: calc(-1 * clamp(16px, 4vw, 44px)); padding-inline: clamp(16px, 4vw, 44px); border-top: 1px solid var(--line); }
-  html:has(.games-bar:not([hidden])) { scroll-padding-bottom: 10rem; }
+  /* Here the hint lies over the page above the bar. The room above is for the end of the page, so it covers nothing there. */
+  .games-bar { margin-block: 4.5rem 0; }
+  .games-start-hint {
+    top: auto; bottom: 100%; padding: 10px clamp(16px, 4vw, 44px) 0;
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .games-bar:has(.games-start-hint:not([hidden])) { border-top-color: transparent; }
+  html:has(.games-bar:not([hidden])) { scroll-padding-bottom: 14rem; }
 }

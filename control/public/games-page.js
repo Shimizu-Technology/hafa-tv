@@ -11,7 +11,7 @@ const GAMES_RETURN_WAIT_MS = 45_000
 const GAMES_GO_WAIT_MS = 20_000 // how long a start may go unheard of before the page says so
 const GAMES_OPENED_MS = 10_000 // from the TV opening a game to its room being there
 const GAMES_CLOSING_MS = 20_000 // from a room ending to the TV having left the game
-const GAMES_OPENED_TEXT = 'The game is on the TV. Scan the code there, or play on this phone.'
+const GAMES_OPENED_TEXT = 'On the TV now. Scan the code to join.'
 const GAMES_OPENING_TEXT = 'Opening games on the TV…'
 const GAMES_CHECKING_TEXT = 'Checking what happened…'
 const GAMES_ENDED_TEXT = 'That game already ended.'
@@ -143,7 +143,7 @@ export function gamesScreen({
   const isHafaLive = ({ state, readingAge }) => readingAge !== null && readingAge <= TV_READING_MAX_AGE_MS &&
     state.reading.on === 'hafaTV' && state.live && state.game !== 'on'
 
-  // "The game is on the TV" is over once it starts, or ends.
+  // "On the TV now" is over once it starts, or ends.
   function forgetOpened() {
     if (view.feedback && plain(view.feedback.parts) === GAMES_OPENED_TEXT) setFeedback('')
   }
@@ -595,6 +595,9 @@ export function gamesScreen({
   const subtitle = node('p', '', 'games-sub')
   const feedbackLine = node('p', '', 'games-feedback')
   feedbackLine.role = 'status'
+  // The line keeps the same room, and its words lie over the page, so nothing moves when they come and go.
+  const feedbackWords = node('span', '', 'games-feedback-words')
+  feedbackLine.append(feedbackWords)
   const notice = node('p', '', 'inline-error games-unavailable')
   notice.role = 'status'
 
@@ -639,7 +642,7 @@ export function gamesScreen({
   const startLine = node('div', '', 'games-start-line')
   startLine.append(startTitle, settingsButton)
   const startBar = node('div', '', 'games-bar')
-  startBar.append(startLine, startHint, startButton)
+  startBar.append(startLine, startButton, startHint) // The hint is last, so it can't push the button away.
 
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
@@ -697,7 +700,7 @@ export function gamesScreen({
 
   function renderFeedback() {
     const { parts = [], tone } = view.feedback ?? {}
-    fill(feedbackLine, parts)
+    fill(feedbackWords, parts)
     feedbackLine.classList.toggle('inline-error', tone === 'error')
     feedbackLine.classList.toggle('tv-status', tone === 'status')
   }
