@@ -6,6 +6,7 @@
 //   server.phoneUrl, server.tvUrl, server.guestPort, server.screenPort, server.room(), server.hub
 //   await server.openTv(), await server.matchTv()    what the TV service does before and after the TV signs in
 //   server.daemon                                    what the game server told the TV service
+//   server.control('/start', {...})                  the control page's private socket
 //   server.reports                                   what the server had to say (a rule that threw, a dropped stream)
 //   await server.close()
 
@@ -13,6 +14,7 @@ import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -91,6 +93,9 @@ export async function startServer({ moduleDirs, random, onChange = () => {} } = 
 
   try {
     daemon = await startDaemon(join(root, 'socket'))
+    const controlDir = join(root, 'control')
+    mkdirSync(controlDir, { mode: 0o750 })
+    chmodSync(controlDir, 0o750)
     const loopback = Object.keys(networkInterfaces()).find(name => networkInterfaces()[name].some(entry => entry.address === '127.0.0.1'))
     games = await startGames({
       screen: 'tv',
@@ -100,6 +105,7 @@ export async function startServer({ moduleDirs, random, onChange = () => {} } = 
       tlsUid: process.geteuid(),
       tlsGid: process.getegid(),
       socketPath: daemon.path,
+      controlDir,
       guestPort: 0,
       screenPort: 0,
     }, {
@@ -126,6 +132,20 @@ export async function startServer({ moduleDirs, random, onChange = () => {} } = 
     daemon,
     reports,
     close,
+    // What the control page's server says over its private socket: { status, text }.
+    control: (path, body) => new Promise((resolve, reject) => {
+      const json = body && JSON.stringify(body)
+      const call = request({
+        socketPath: join(root, 'control', 'control.sock'), path, method: body ? 'POST' : 'GET',
+        headers: json ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(json) } : {},
+      }, answer => {
+        let text = ''
+        answer.on('data', chunk => { text += chunk })
+        answer.on('end', () => resolve({ status: answer.statusCode, text }))
+      })
+      call.on('error', reject)
+      call.end(json || undefined)
+    }),
     async openTv() {
       daemon.send({ type: 'open', attempt, tv: TV_ADDRESS })
       await until(() => daemon.messages.some(message => message.type === 'armed'), 'the server to let a TV sign in')
