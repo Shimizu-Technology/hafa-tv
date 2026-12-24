@@ -197,6 +197,10 @@ test('steps that take too long are never done three at a time, and one over 500 
     p.jump(1)
     assert.ok(steps <= 1, `${steps} slow steps in one go`)
   }
+  while (steps === 0) p.jump(1)
+  steps = 0
+  p.jump(30)
+  assert.equal(steps, 0, 'the rest of the server gets a turn between two slow steps')
   p.pass(500)
   assert.equal(p.state().status, 'playing')
   takes = 499
